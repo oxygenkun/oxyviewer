@@ -12,6 +12,7 @@ workspace = true
 oxy-domain = { path = "../oxy-domain" }
 oxy-fs = { path = "../oxy-fs" }
 oxy-runtime = { path = "../oxy-runtime" }
+oxy-store = { path = "../oxy-store" }
 parking_lot.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
