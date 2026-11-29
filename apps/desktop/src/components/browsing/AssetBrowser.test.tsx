@@ -92,7 +92,12 @@ let root: Root;
 let host: HTMLDivElement;
 let client: QueryClient;
 
-const render = async (view: ViewMode, renderedAssets = assets, heldAsset?:AssetSummary) => {
+const render = async (
+  view: ViewMode,
+  renderedAssets = assets,
+  heldAsset?: AssetSummary,
+  isFetchingNextPage = false,
+) => {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <AssetBrowser
@@ -100,7 +105,7 @@ const render = async (view: ViewMode, renderedAssets = assets, heldAsset?:AssetS
         heldAsset={heldAsset}
         total={renderedAssets.length}
         hasNextPage={false}
-        isFetchingNextPage={false}
+        isFetchingNextPage={isFetchingNextPage}
         fetchNextPage={vi.fn()}
         onTrashAssets={trashAssets}
         onCopyAssetPath={vi.fn()}
@@ -164,6 +169,18 @@ function dragTarget(selector: string): HTMLElement {
   target.releasePointerCapture = () => { captured = false; };
   return target;
 }
+
+it("shows the pagination status outside the scrollable grid while loading", async () => {
+  const firstPage = assets.slice(0, 1);
+  await render("grid", firstPage, undefined, true);
+  const scroller = host.querySelector(".asset-scroll");
+  const status = host.querySelector(".loading-more[role='status']");
+  expect(status?.textContent).toBe("Loading...");
+  expect(status?.parentElement).toBe(scroller?.parentElement);
+
+  await render("grid", firstPage);
+  expect(host.querySelector(".loading-more")).toBeNull();
+});
 
 it("drags the selected original files in grid order without collapsing selection", async () => {
   useWorkspaceStore.setState({ activeId: "a2", selectedIds: ["a2", "a0"] });

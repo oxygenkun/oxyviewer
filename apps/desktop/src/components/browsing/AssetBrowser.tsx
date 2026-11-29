@@ -214,12 +214,15 @@ export function AssetBrowser(props: AssetBrowserProps) {
     );
   } else {
     content = (
-      <VirtualGrid
-        {...props}
-        keyboardSuppressed={Boolean(contextMenu)}
-        onAssetContextMenu={showContextMenu}
-        onAssetDrag={onAssetDrag}
-      />
+      <div className="asset-browser-grid">
+        <VirtualGrid
+          {...props}
+          keyboardSuppressed={Boolean(contextMenu)}
+          onAssetContextMenu={showContextMenu}
+          onAssetDrag={onAssetDrag}
+        />
+        {props.isFetchingNextPage ? <div className="loading-more" role="status">Loading...</div> : null}
+      </div>
     );
   }
 
@@ -521,7 +524,6 @@ function VirtualGrid({
           </div>
         ))}
       </div>
-      {isFetchingNextPage ? <div className="loading-more">Loading...</div> : null}
     </div>
   );
 }
