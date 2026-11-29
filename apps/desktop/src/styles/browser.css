@@ -157,6 +157,7 @@
 .filterbar__sort { gap: 5px; padding-left: 12px; border-left: 1px solid var(--surface-hover); color: var(--faint); }
 .filterbar__sort > button:last-child { display: grid; place-items: center; padding: 4px; color: var(--muted); background: transparent; }
 
+.asset-browser-grid { position: relative; display: grid; min-height: 0; }
 .asset-scroll { position: relative; min-height: 0; overflow: auto; scrollbar-color: var(--line-strong) transparent; scrollbar-width: thin; }
 .virtual-grid { position: relative; width: 100%; }
 .virtual-grid__row {
@@ -316,7 +317,20 @@
   font: var(--font-size-small) var(--font-mono);
   letter-spacing: .8px;
 }
-.loading-more { position: sticky; bottom: 8px; width: fit-content; margin: auto; padding: 4px 9px; border-radius: 20px; color: var(--accent); background: var(--surface-selected); font-size: var(--font-size-small); }
+.loading-more {
+  position: absolute;
+  z-index: 1;
+  inset-block-end: 8px;
+  inset-inline: 0;
+  inline-size: fit-content;
+  margin-inline: auto;
+  padding: 4px 9px;
+  border-radius: 20px;
+  color: var(--accent);
+  background: var(--surface-selected);
+  font-size: var(--font-size-small);
+  pointer-events: none;
+}
 
 /* The outer thumbnail keeps its existing grid/filmstrip dimensions. Container
    units fit the logical image without per-thumbnail ResizeObservers. */
