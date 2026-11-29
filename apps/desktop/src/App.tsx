@@ -496,10 +496,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const statusName = statusAsset && statusPath.endsWith(statusAsset.name) ? statusAsset.name : "";
   const statusDirectory = statusPath.slice(0, statusPath.length - statusName.length);
   const progressiveWorkPending = progressivelyFilterMetadata && (
-    progressiveMetadataQuery.isLoading ||
-    progressiveMetadataQuery.isFetchingNextPage ||
-    progressiveMetadataQuery.hasNextPage ||
-    metadataProjectionPending
+    progressiveMetadataQuery.isFetching ||
+    !progressiveMetadataQuery.isError && (progressiveMetadataQuery.hasNextPage || metadataProjectionPending)
   );
   const assetsLoading = progressivelyFilterMetadata
     ? assets.length === 0 && progressiveWorkPending
@@ -507,6 +505,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const assetsError = progressivelyFilterMetadata
     ? progressiveMetadataQuery.error
     : assetsQuery.error;
+  const resultsLoaded = progressivelyFilterMetadata ? !!progressiveMetadataQuery.data : !!resultData;
+  const retryAssets = () => {
+    if (progressiveMetadataQuery.isFetchNextPageError && progressivelyFilterMetadata) {
+      void progressiveMetadataQuery.fetchNextPage({ cancelRefetch: false });
+    } else {
+      void (progressivelyFilterMetadata ? progressiveMetadataQuery : assetsQuery).refetch();
+    }
+  };
   const fetchNextAssetsPage = useCallback(() => {
     if (progressivelyFilterMetadata) return;
     // Scroll events can race the query's fetching-state render. Repeated calls
@@ -542,7 +548,12 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     }
   }, [activeId, assets, fetchNextAssetsPage, filteredFocusAction, filteredFocusRestoreId, select]);
   const currentBrowseProgress = browseProgress?.sessionId === activeSession?.id && browseProgress?.directory === currentPath
-    ? browseProgress : assetsQuery.data?.pages[0]?.progress;
+    ? browseProgress : (progressivelyFilterMetadata ? progressiveMetadataQuery : assetsQuery).data?.pages[0]?.progress;
+  const readingFilterMetadata = progressivelyFilterMetadata && (
+    !!progressiveMetadataQuery.data ||
+    currentBrowseProgress?.stage === "ready" ||
+    currentBrowseProgress?.stage === "stale"
+  );
   const importSummary = folderImportSummary(folderImport);
   const importNotice: StatusNotice | undefined = folderImportNotice(folderImport, t);
   useEffect(() => {
@@ -596,16 +607,20 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
 
   useEffect(() => {
     if (
+      progressivelyFilterMetadata &&
       progressiveMetadataQuery.hasNextPage &&
-      !progressiveMetadataQuery.isFetchingNextPage
+      !progressiveMetadataQuery.isFetching &&
+      !progressiveMetadataQuery.isError
     ) {
-      void progressiveMetadataQuery.fetchNextPage();
+      void progressiveMetadataQuery.fetchNextPage({ cancelRefetch: false });
     }
   }, [
     progressiveMetadataQuery.data?.pages.length,
     progressiveMetadataQuery.fetchNextPage,
     progressiveMetadataQuery.hasNextPage,
-    progressiveMetadataQuery.isFetchingNextPage,
+    progressiveMetadataQuery.isFetching,
+    progressiveMetadataQuery.isError,
+    progressivelyFilterMetadata,
   ]);
 
   useEffect(() => {
@@ -1099,8 +1114,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         value={leftPanelWidth}
       />
       <section className={`workspace ${peopleLibraryOpen ? "workspace--people-library" : ""}`}>
-        {assetsError && resultData ? <div className="search-query-error" role="status">{String(assetsError)}
-          <button onClick={() => void assetsQuery.refetch()}>{t("retry")}</button></div> : null}
+        {assetsError && resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) ? <div className="search-query-error" role="status">{String(assetsError)}
+          <button onClick={retryAssets}>{t("retry")}</button></div> : null}
         {peopleMode && globalPeople.surface === "library" ? <PeopleLibrary key={globalPeople.libraryVisit} onOpenFolder={openPersonFolder} /> : <><Toolbar total={total} loading={assetsLoading || assetsQuery.isFetching || !activeSession && restoringFolders} t={t} />
         {!activeSession ? (
           <div className="workspace-empty">
@@ -1114,14 +1129,16 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             </>}
           </div>
         ) : assetsLoading && !resultData && !retainingReview ? (
-          <div className="workspace-loading"><Aperture size={24} /> {t("scanningFolder")} {currentPath?.split(/[\\/]/).pop() || activeSession.displayName}…
+          <div className="workspace-loading" role="status"><Aperture size={24} aria-hidden="true" /> {t(readingFilterMetadata ? "readingFilterMetadata" : "scanningFolder")} {currentPath?.split(/[\\/]/).pop() || activeSession.displayName}…
             {currentBrowseProgress && <span>{t("browseDiscovered")} {currentBrowseProgress.discoveredCount.toLocaleString()} {t("photos")}</span>}
           </div>
-        ) : assetsError && !resultData ? (
+        ) : assetsError && (!resultsLoaded || progressivelyFilterMetadata && assets.length === 0) ? (
           <div className="workspace-error is-selectable">
             <CircleAlert size={24} />
             <strong>{String(assetsError)}</strong>
-            <button onClick={handleOpen}><FolderPlus size={15} />{t("openFolder")}</button>
+            {progressivelyFilterMetadata
+              ? <button onClick={retryAssets}>{t("retry")}</button>
+              : <button onClick={handleOpen}><FolderPlus size={15} />{t("openFolder")}</button>}
           </div>
         ) : !retainingReview && !displayedAssets.length && !assetsQuery.isFetching && !assetsError && (tupleFilter || search || tagIds.length) ? (
           <div className="workspace-empty"><strong>{t("noSearchResults")}</strong>

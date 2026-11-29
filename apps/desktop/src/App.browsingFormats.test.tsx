@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { listAssets, listLibraryRoots } from "@/lib/api";
+import { listAssets, listLibraryRoots, requestMetadata } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
@@ -16,6 +16,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
   listAssets: vi.fn(),
   listLibraryRoots: vi.fn(),
+  requestMetadata: vi.fn(async () => []),
   preloadAssetThumbnail: vi.fn(async () => undefined),
 }));
 vi.mock("@/components/browsing/Thumbnail", () => ({
@@ -116,6 +117,64 @@ it("shares mixed-format results and metadata filters between Grid and Loupe", as
     host.remove();
     client.clear();
     useWorkspaceStore.setState(initialState);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it("stops metadata filter pagination on error and retries the failed page", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  });
+  const directory = "/demo/Field Notes";
+  const asset = (name: string): AssetSummary => ({
+    id: name, name, path: `${directory}/${name}`, extension: "hif",
+    kind: "heif", sizeBytes: 10, modifiedAtMs: 1, hasSidecar: false,
+  });
+  const first = asset("first.hif");
+  const second = asset("second.hif");
+  vi.mocked(listLibraryRoots).mockResolvedValue([directory]);
+  vi.mocked(listAssets).mockImplementation(async (_session, _directory, _query, cursor) => cursor
+    ? { items: [second], total: 2 }
+    : { items: [first], total: 2, nextCursor: 1 });
+  const filterCalls: string[][] = [];
+  vi.mocked(requestMetadata).mockImplementation(async (paths, priority) => {
+    if (priority !== "filter") return [];
+    filterCalls.push(paths);
+    if (filterCalls.length === 2) throw new Error("metadata unavailable");
+    return paths.map((path) => ({
+      path, sourceRevision: "source", stateRevision: 1, validAt: 1,
+      status: "ready", rating: path === second.path ? 3 : null, colorLabel: null, pickLabel: null,
+    }));
+  });
+  saveFolderOnboarding("done");
+  const initialState = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ locale: "en", view: "grid", search: "", minimumRating: 3 });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const flushUpdates = () => act(async () => { await vi.advanceTimersByTimeAsync(20); });
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>));
+    for (let frame = 0; frame < 5; frame++) await flushUpdates();
+    expect(host.querySelector(".workspace-error")?.textContent).toContain("metadata unavailable");
+    expect(filterCalls).toEqual([[first.path], [second.path]]);
+    await act(async () => host.querySelector<HTMLButtonElement>(".workspace-error button")!.click());
+    await flushUpdates();
+    await flushUpdates();
+    expect(filterCalls).toEqual([[first.path], [second.path], [second.path]]);
+    expect(host.querySelector(".statusbar")?.textContent).toContain("/ 1 photos");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    client.clear();
+    useWorkspaceStore.setState(initialState);
+    vi.mocked(requestMetadata).mockReset();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
