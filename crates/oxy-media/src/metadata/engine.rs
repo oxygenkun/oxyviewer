@@ -8,6 +8,8 @@ use oxy_metadata_parser::{Tag, core::TagValue};
 use sha2::{Digest, Sha256};
 use std::{fs, io::Read, path::Path};
 
+mod heif_xmp;
+
 /// A format-neutral metadata tag retained alongside OxyViewer's normalized
 /// fields. Unknown tags remain available when the application data model does
 /// not yet have a dedicated field for them.
@@ -84,6 +86,27 @@ fn document_from_tags(
     path: &Path,
     display_dimensions: Option<(u32, u32)>,
 ) -> MetadataDocument {
+    let editable = editable_from_tags(tags);
+    let capture = crate::metadata::capture::from_tags(tags, path);
+
+    MetadataDocument {
+        embedded_editable: editable.clone(),
+        editable,
+        capture,
+        focus: focus_from_tags(tags, display_dimensions),
+        raw: tags
+            .iter()
+            .map(|tag| RawMetadataTag {
+                namespace: tag.group.to_owned(),
+                name: tag.name.clone(),
+                value: tag.value.clone(),
+            })
+            .collect(),
+        diagnostics: Vec::new(),
+    }
+}
+
+fn editable_from_tags(tags: &[Tag]) -> EditableMetadata {
     let value = |group: &str, name: &str| {
         tags.iter()
             .find(|tag| tag.group == group && tag.name == name)
@@ -91,7 +114,7 @@ fn document_from_tags(
     };
 
     let rating_value = value("XMP", "Rating");
-    let editable = EditableMetadata {
+    EditableMetadata {
         rating: rating_value.and_then(parse_xmp_rating),
         color_label: value("XMP", "Label")
             .map(str::to_owned)
@@ -111,24 +134,6 @@ fn document_from_tags(
             .map(str::to_owned),
         keywords: xmp_list(tags, "Subject"),
         hierarchical_keywords: xmp_list(tags, "HierarchicalSubject"),
-    };
-
-    let capture = crate::metadata::capture::from_tags(tags, path);
-
-    MetadataDocument {
-        embedded_editable: editable.clone(),
-        editable,
-        capture,
-        focus: focus_from_tags(tags, display_dimensions),
-        raw: tags
-            .iter()
-            .map(|tag| RawMetadataTag {
-                namespace: tag.group.to_owned(),
-                name: tag.name.clone(),
-                value: tag.value.clone(),
-            })
-            .collect(),
-        diagnostics: Vec::new(),
     }
 }
 
@@ -257,12 +262,38 @@ fn read_heif_container_metadata(
 }
 
 pub fn heif_metadata_digest(path: &Path) -> Option<u64> {
-    let xmp = read_heif_xmp(path)
+    heif_summary_xmp(path).0
+}
+
+/// Returns the revision digest and the original packet when the container
+/// supports direct XMP reads. Other layouts use the full reader.
+pub fn heif_summary_xmp(path: &Path) -> (Option<u64>, Option<String>) {
+    if let Some(xmp) = heif_xmp::read_shif(path) {
+        return (Some(xmp_digest(&xmp)), Some(xmp));
+    }
+    let digest = read_heif_xmp(path)
         .ok()
         .flatten()
-        .or_else(|| read_bounded_xmp_fallback(path).ok().flatten())?;
+        .or_else(|| read_bounded_xmp_fallback(path).ok().flatten())
+        .as_deref()
+        .map(xmp_digest);
+    (digest, None)
+}
+
+fn xmp_digest(xmp: &str) -> u64 {
     let digest = Sha256::digest(xmp.as_bytes());
-    Some(u64::from_be_bytes(digest[..8].try_into().ok()?))
+    u64::from_be_bytes(
+        digest[..8]
+            .try_into()
+            .expect("SHA-256 prefix is eight bytes"),
+    )
+}
+
+pub fn editable_from_embedded_xmp(xmp: &str) -> EditableMetadata {
+    let tags = oxy_metadata_parser::xmp_tags(xmp).unwrap_or_default();
+    let mut editable = editable_from_tags(&tags);
+    overlay_xmp(&mut editable, xmp);
+    editable
 }
 
 /// Compatibility path for damaged and synthetic BMFF files that libheif
@@ -480,6 +511,21 @@ mod tests {
         assert_eq!(
             exif_only.capture.chroma_subsampling.as_deref(),
             Some("4:2:2")
+        );
+    }
+
+    #[test]
+    fn sony_hif_editable_summary_matches_full_read() {
+        let Some(path) = crate::metadata::sony_hif_fixture() else {
+            return;
+        };
+        let (digest, xmp) = heif_summary_xmp(&path);
+        let xmp = xmp.expect("Sony fixture should use the direct XMP reader");
+        assert_eq!(Some(xmp.as_str()), read_heif_xmp(&path).unwrap().as_deref());
+        assert_eq!(digest, Some(xmp_digest(&xmp)));
+        assert_eq!(
+            editable_from_embedded_xmp(&xmp),
+            NativeMetadataReader.read(&path, None).unwrap().editable
         );
     }
 

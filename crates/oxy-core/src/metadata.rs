@@ -30,7 +30,6 @@ use thiserror::Error;
 mod burst;
 pub use burst::*;
 
-use oxy_media::metadata::heif_metadata_digest;
 #[cfg(test)]
 use oxy_media::metadata::xmp::xmp_array_values;
 use oxy_media::metadata::xmp::{
@@ -39,6 +38,7 @@ use oxy_media::metadata::xmp::{
 pub use oxy_media::metadata::{
     MetadataDocument, MetadataReader, NativeMetadataReader, RawMetadataTag,
 };
+use oxy_media::metadata::{editable_from_embedded_xmp, heif_summary_xmp};
 
 #[derive(Debug, Error)]
 pub enum MetadataError {
@@ -80,7 +80,7 @@ struct CachedSummaryMetadata {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SummaryMetadataFingerprint {
+pub(crate) struct SummaryMetadataFingerprint {
     source_modified_at_ms: u64,
     source_size_bytes: u64,
     sidecar_modified_at_ns: Option<u128>,
@@ -88,13 +88,59 @@ struct SummaryMetadataFingerprint {
     metadata_digest: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SummaryMetadataSource {
+    pub(crate) fingerprint: SummaryMetadataFingerprint,
+    xmp: Option<Arc<SummaryXmp>>,
+}
+
+#[derive(Debug)]
+enum SummaryXmp {
+    Sidecar(std::io::Result<Vec<u8>>),
+    Embedded(String),
+}
+
+impl SummaryMetadataSource {
+    pub(crate) fn sidecar_editable(&self) -> Result<Option<EditableMetadata>, MetadataError> {
+        match self.xmp.as_deref() {
+            Some(SummaryXmp::Sidecar(bytes)) => parse_summary_sidecar(bytes).map(Some),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn parse_summary_sidecar(
+    bytes: &std::io::Result<Vec<u8>>,
+) -> Result<EditableMetadata, MetadataError> {
+    let bytes = bytes
+        .as_ref()
+        .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
+    let xml = std::str::from_utf8(bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    Ok(editable_from_sidecar_xml(xml))
+}
+
 /// Read lease bound to the source identity and logical time observed when the
 /// request entered the coordinator, rather than when its worker completes.
 #[derive(Debug, Clone)]
 pub struct MetadataObservation {
     asset: crate::browse::types::AssetSummary,
-    fingerprint: SummaryMetadataFingerprint,
+    source: SummaryMetadataSource,
     valid_at: u64,
+}
+
+impl MetadataObservation {
+    pub(crate) fn from_source(
+        asset: &crate::browse::types::AssetSummary,
+        source: SummaryMetadataSource,
+        valid_at: u64,
+    ) -> Self {
+        Self {
+            asset: asset.clone(),
+            source,
+            valid_at,
+        }
+    }
 }
 
 impl MetadataFacade {
@@ -175,11 +221,7 @@ impl MetadataFacade {
         asset: &crate::browse::types::AssetSummary,
         valid_at: u64,
     ) -> MetadataObservation {
-        MetadataObservation {
-            asset: asset.clone(),
-            fingerprint: summary_metadata_fingerprint(asset),
-            valid_at,
-        }
+        MetadataObservation::from_source(asset, summary_metadata_source(asset), valid_at)
     }
 
     pub fn restore_projection(
@@ -197,7 +239,7 @@ impl MetadataFacade {
             .insert(
                 observation.asset.path.clone(),
                 CachedSummaryMetadata {
-                    fingerprint: observation.fingerprint,
+                    fingerprint: observation.source.fingerprint,
                     valid_at: projection.valid_at,
                     state_revision: projection.state_revision,
                     rating: projection.rating,
@@ -221,7 +263,7 @@ impl MetadataFacade {
         )?;
         let projection = self.merge_summary_observation(
             &observation.asset,
-            observation.fingerprint,
+            observation.source.fingerprint,
             observation.valid_at,
             document.editable.rating,
             document.editable.color_label.clone(),
@@ -245,14 +287,14 @@ impl MetadataFacade {
         observation: &MetadataObservation,
     ) -> Result<(EditableMetadata, MetadataProjection), MetadataError> {
         let asset = &observation.asset;
-        let editable = if sidecar_path(&asset.path).is_file() {
-            read_sidecar(&asset.path)?
-        } else {
-            NativeMetadataReader.read(&asset.path, None)?.editable
+        let editable = match observation.source.xmp.as_deref() {
+            Some(SummaryXmp::Sidecar(bytes)) => parse_summary_sidecar(bytes)?,
+            Some(SummaryXmp::Embedded(xml)) => editable_from_embedded_xmp(xml),
+            None => NativeMetadataReader.read(&asset.path, None)?.editable,
         };
         let projection = self.merge_summary_observation(
             asset,
-            observation.fingerprint,
+            observation.source.fingerprint,
             observation.valid_at,
             editable.rating,
             editable.color_label.clone(),
@@ -294,7 +336,7 @@ impl MetadataFacade {
         }
         let (rating, color_label, pick_label) = cache
             .get(&observation.asset.path)
-            .filter(|current| current.fingerprint == observation.fingerprint)
+            .filter(|current| current.fingerprint == observation.source.fingerprint)
             .map(|current| {
                 (
                     current.rating,
@@ -307,7 +349,7 @@ impl MetadataFacade {
         cache.insert(
             observation.asset.path.clone(),
             CachedSummaryMetadata {
-                fingerprint: observation.fingerprint,
+                fingerprint: observation.source.fingerprint,
                 valid_at: observation.valid_at,
                 state_revision,
                 rating,
@@ -440,11 +482,11 @@ impl MetadataFacade {
         projection_from_cache(asset, cache.get(&asset.path).expect("inserted projection"))
     }
 
-    pub fn cached_projection(
+    pub(crate) fn cached_projection(
         &self,
         asset: &crate::browse::types::AssetSummary,
+        fingerprint: SummaryMetadataFingerprint,
     ) -> Option<MetadataProjection> {
-        let fingerprint = summary_metadata_fingerprint(asset);
         self.summary_cache
             .read()
             .expect("metadata summary cache lock poisoned")
@@ -498,18 +540,25 @@ impl MetadataFacade {
 fn summary_metadata_fingerprint(
     asset: &crate::browse::types::AssetSummary,
 ) -> SummaryMetadataFingerprint {
+    summary_metadata_source(asset).fingerprint
+}
+
+pub(crate) fn summary_metadata_source(
+    asset: &crate::browse::types::AssetSummary,
+) -> SummaryMetadataSource {
     let sidecar = sidecar_path(&asset.path);
     let sidecar_metadata = fs::metadata(&sidecar).ok();
-    let metadata_digest = if sidecar_metadata.is_some() {
-        fs::read(&sidecar)
-            .ok()
-            .map(|bytes| stable_bytes_digest(&bytes))
-    } else if is_sony_hif(&asset.path) {
-        heif_metadata_digest(&asset.path)
+    let (metadata_digest, xmp) = if sidecar_metadata.as_ref().is_some_and(fs::Metadata::is_file) {
+        let bytes = fs::read(&sidecar);
+        let digest = bytes.as_deref().ok().map(stable_bytes_digest);
+        (digest, Some(SummaryXmp::Sidecar(bytes)))
+    } else if sidecar_metadata.is_none() && has_hif_extension(&asset.path) {
+        let (digest, packet) = heif_summary_xmp(&asset.path);
+        (digest, packet.map(SummaryXmp::Embedded))
     } else {
-        None
+        (None, None)
     };
-    SummaryMetadataFingerprint {
+    let fingerprint = SummaryMetadataFingerprint {
         source_modified_at_ms: asset.modified_at_ms,
         source_size_bytes: asset.size_bytes,
         sidecar_modified_at_ns: sidecar_metadata
@@ -519,22 +568,28 @@ fn summary_metadata_fingerprint(
             .map(|duration| duration.as_nanos()),
         sidecar_size_bytes: sidecar_metadata.map(|metadata| metadata.len()),
         metadata_digest,
+    };
+    SummaryMetadataSource {
+        fingerprint,
+        xmp: xmp.map(Arc::new),
     }
 }
 
 pub fn metadata_source_revision(asset: &crate::browse::types::AssetSummary) -> String {
-    source_revision_from_fingerprint(summary_metadata_fingerprint(asset))
+    summary_metadata_fingerprint(asset).source_revision()
 }
 
-fn source_revision_from_fingerprint(fingerprint: SummaryMetadataFingerprint) -> String {
-    format!(
-        "{}:{}:{}:{}:{}",
-        fingerprint.source_modified_at_ms,
-        fingerprint.source_size_bytes,
-        fingerprint.sidecar_modified_at_ns.unwrap_or_default(),
-        fingerprint.sidecar_size_bytes.unwrap_or_default(),
-        fingerprint.metadata_digest.unwrap_or_default()
-    )
+impl SummaryMetadataFingerprint {
+    pub(crate) fn source_revision(self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.source_modified_at_ms,
+            self.source_size_bytes,
+            self.sidecar_modified_at_ns.unwrap_or_default(),
+            self.sidecar_size_bytes.unwrap_or_default(),
+            self.metadata_digest.unwrap_or_default()
+        )
+    }
 }
 
 fn stable_bytes_digest(bytes: &[u8]) -> u64 {
@@ -553,7 +608,7 @@ fn projection_from_cache(
 ) -> MetadataProjection {
     MetadataProjection {
         path: asset.path.clone(),
-        source_revision: source_revision_from_fingerprint(cached.fingerprint),
+        source_revision: cached.fingerprint.source_revision(),
         state_revision: cached.state_revision,
         valid_at: cached.valid_at,
         status: cached.status,
@@ -717,7 +772,7 @@ fn read_embedded_batch(
     Ok(result)
 }
 
-fn is_sony_hif(path: &Path) -> bool {
+fn has_hif_extension(path: &Path) -> bool {
     path.extension()
         .and_then(|value| value.to_str())
         .is_some_and(|value| value.eq_ignore_ascii_case("hif"))
@@ -783,7 +838,7 @@ fn embedded_command(
 ) -> Result<Command, MetadataError> {
     let mut command = exiftool_command(exiftool);
     command.args(["-overwrite_original", "-P"]);
-    let sony_hif = is_sony_hif(path);
+    let sony_hif = has_hif_extension(path);
     if sony_hif {
         // Imaging Edge Viewer expects its HIF rating fields in shorthand XMP
         // and uses lowercase color names plus explicit zero/None sentinels.
@@ -1317,6 +1372,33 @@ mod tests {
 
         shared_caller.invalidate_summary_directory(directory.path());
         assert!(facade.summary_cache.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn summary_rating_and_revision_use_the_same_sidecar_observation() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("photo.hif");
+        fs::write(&path, b"unreadable native metadata").unwrap();
+        let sidecar = sidecar_path(&path);
+        let old_xml = "<rdf:Description xmp:Rating='3' />";
+        fs::write(&sidecar, old_xml).unwrap();
+        let asset = crate::files::FsCatalog::default().get_asset(&path).unwrap();
+        let facade = MetadataFacade::default();
+        let observed = facade.observe_asset(&asset);
+
+        fs::write(&sidecar, "<rdf:Description xmp:Rating='5' />").unwrap();
+
+        let old = facade.read_summary_observation(&observed).unwrap();
+        assert_eq!(old.rating, Some(3));
+        assert!(
+            old.source_revision
+                .ends_with(&format!(":{}", stable_bytes_digest(old_xml.as_bytes())))
+        );
+        let fresh = facade
+            .read_summary_observation(&facade.observe_asset(&asset))
+            .unwrap();
+        assert_eq!(fresh.rating, Some(5));
+        assert_ne!(fresh.source_revision, old.source_revision);
     }
 
     #[test]

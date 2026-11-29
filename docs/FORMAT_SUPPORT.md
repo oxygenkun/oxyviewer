@@ -55,6 +55,10 @@ The parser is an image-only fork of SiftX pinned at the provenance recorded in
 normalized fields, raw namespace/name/value tags, and diagnostics so new file
 formats and MakerNotes do not require frontend or IPC changes.
 
+Sony HIF summary markings use a bounded read of the primary image's XMP item
+when the container layout is recognized. Other layouts and full metadata
+details use the general native reader. Adjacent XMP retains precedence.
+
 For supported Sony ARW, JPEG, and HEIF/HIF files, the loupe can show the
 shooting focus location from MakerNote tag `FocusLocation` as a green frame
 with a center marker. The exact `FocusFrameSize` is used when present. The

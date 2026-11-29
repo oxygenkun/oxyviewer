@@ -9,7 +9,8 @@ pub mod xmp;
 #[cfg(test)]
 pub(crate) use crate::sony_hif_fixture;
 pub use engine::{
-    MetadataDocument, MetadataReader, NativeMetadataReader, RawMetadataTag, heif_metadata_digest,
+    MetadataDocument, MetadataReader, NativeMetadataReader, RawMetadataTag,
+    editable_from_embedded_xmp, heif_metadata_digest, heif_summary_xmp,
 };
 use xmp::{
     is_rejected_xmp_rating, normalize_color_label, parse_pick_label, parse_xmp_rating, xmp_value,
