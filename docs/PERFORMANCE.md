@@ -42,6 +42,7 @@ For Sony HIF, rating, color and pick filtering reads the primary image's
 embedded XMP extent directly when there is no sidecar. The digest and summary
 share that packet. Supported layouts stay out of libheif's process-wide item
 read lock. Admission uses one fingerprint for the queue key and observation.
+The browser stops automatic filter pagination after an error and exposes retry.
 The [2026-10-15 sidecar validation](research/2026-10-15-sidecar-markings-validation.md)
 records exact XMP parity and local release component timings; it does not qualify
 cold NAS or first-paint budgets.
