@@ -29,13 +29,19 @@ limits work ahead, not guaranteed retained images: the 512 MiB pixel budget can
 evict large images sooner. Folder enumeration and thumbnail warming are unchanged.
 Release WebView/real-camera performance qualification for this behavior is pending.
 
-Sidecar markings and keywords are read directly by the metadata summary worker.
+Metadata summary admission captures the adjacent XMP once. The worker derives
+markings and keywords from the same bytes used for the projection fingerprint,
+and cache hits reuse those bytes for sidecar tag reconciliation.
 After directory pages render, the frontend admits discovered sidecars in batches
 of at most 32, yielding 200 ms between batches at background priority. Visible,
 filter and selected requests retain their higher priorities. This pass does not
 read native metadata for photos with sidecars or add work to folder enumeration.
 Changed tag imports coalesce UI invalidation and refresh only affected assignment
 queries and active tag-filter results.
+For Sony HIF, rating, color and pick filtering reads the primary image's
+embedded XMP extent directly when there is no sidecar. The digest and summary
+share that packet. Supported layouts stay out of libheif's process-wide item
+read lock. Admission uses one fingerprint for the queue key and observation.
 The [2026-10-15 sidecar validation](research/2026-10-15-sidecar-markings-validation.md)
 records exact XMP parity and local release component timings; it does not qualify
 cold NAS or first-paint budgets.

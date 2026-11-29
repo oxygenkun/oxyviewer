@@ -6,7 +6,8 @@ use crate::metadata::types::{
     AssetDetails, AssetDetailsResult, MetadataCapability, MetadataProvider,
 };
 use crate::metadata::{
-    MetadataDocument, MetadataFacade, MetadataObservation, metadata_source_revision,
+    MetadataDocument, MetadataFacade, MetadataObservation, SummaryMetadataSource,
+    summary_metadata_source,
 };
 use crate::resources::types::{
     DebugQueueItem, DebugQueueState, MetadataProjection, MetadataRequestPriority,
@@ -120,44 +121,64 @@ impl MetadataQueue {
         if app.is_stopping() {
             return Err("application is shutting down".into());
         }
-        let mut snapshots = Vec::with_capacity(paths.len());
-        for path in paths {
-            let asset = self
-                .files
-                .get_asset(&path)
-                .map_err(|error| error.to_string())?;
-            let optimistic = self
-                .projections
-                .metadata_projection_for_asset(&asset)
-                .map_err(|error| error.to_string())?;
-            if let Some(projection) = &optimistic {
-                let _ = app.publish(CoreEvent::MetadataProjectionUpdated(projection.clone()));
-            }
-            let source_revision = metadata_source_revision(&asset);
-            if let Some(cached) = self
-                .projections
-                .metadata_projection(&asset.path, &source_revision)
-                .map_err(|error| error.to_string())?
-                && cached.status == ResourceLoadStatus::Ready
-            {
-                // Projections written before keyword reconciliation was enabled
-                // still need their sidecar imported on a cache hit.
-                if asset.has_sidecar {
-                    let editable = crate::metadata::read_sidecar(&asset.path)
-                        .map_err(|error| error.to_string())?;
-                    self.import_sidecar_tags(app, &asset, &editable);
-                }
-                if optimistic.as_ref().map(|value| value.state_revision)
-                    != Some(cached.state_revision)
-                {
-                    let _ = app.publish(CoreEvent::MetadataProjectionUpdated(cached.clone()));
-                }
-                snapshots.push(cached);
-                continue;
-            }
-            snapshots.push(self.enqueue(app, asset, source_revision, priority, None)?);
+        paths
+            .into_iter()
+            .map(|path| self.with_path_gate(&path, || self.request_summary(app, &path, priority)))
+            .collect()
+    }
+
+    fn request_summary(
+        &self,
+        app: &CoreRuntime,
+        path: &Path,
+        priority: MetadataRequestPriority,
+    ) -> Result<MetadataProjection, String> {
+        if app.is_stopping() {
+            return Err("application is shutting down".into());
         }
-        Ok(snapshots)
+        let generation = self.request_generation.load(Ordering::Relaxed);
+        let path_generation = self.path_generation(path);
+        let asset = self
+            .files
+            .get_asset(path)
+            .map_err(|error| error.to_string())?;
+        let optimistic = self
+            .projections
+            .metadata_projection_for_asset(&asset)
+            .map_err(|error| error.to_string())?;
+        if let Some(projection) = &optimistic {
+            let _ = app.publish(CoreEvent::MetadataProjectionUpdated(projection.clone()));
+        }
+        let source = summary_metadata_source(&asset);
+        let key = RequestKey {
+            path: asset.path.clone(),
+            source_revision: source.fingerprint.source_revision(),
+            generation,
+            path_generation,
+        };
+        if !self.is_current(&key) {
+            return Err("metadata request invalidated during admission".into());
+        }
+        if let Some(cached) = self
+            .projections
+            .metadata_projection(&asset.path, &key.source_revision)
+            .map_err(|error| error.to_string())?
+            && cached.status == ResourceLoadStatus::Ready
+        {
+            // Existing Ready projections may still need sidecar tag reconciliation.
+            if let Some(editable) = source
+                .sidecar_editable()
+                .map_err(|error| error.to_string())?
+            {
+                self.import_sidecar_tags(app, &asset, &editable);
+            }
+            if optimistic.as_ref().map(|value| value.state_revision) != Some(cached.state_revision)
+            {
+                let _ = app.publish(CoreEvent::MetadataProjectionUpdated(cached.clone()));
+            }
+            return Ok(cached);
+        }
+        self.enqueue_admitted(app, asset, key, source, priority, None)
     }
 
     fn import_sidecar_tags(
@@ -293,10 +314,10 @@ impl MetadataQueue {
             .files
             .get_asset(&path)
             .map_err(|error| error.to_string())?;
-        let source_revision = metadata_source_revision(&asset);
+        let source = summary_metadata_source(&asset);
         let key = RequestKey {
             path: asset.path.clone(),
-            source_revision: source_revision.clone(),
+            source_revision: source.fingerprint.source_revision(),
             generation: self.request_generation.load(Ordering::Relaxed),
             path_generation: self.path_generation(&asset.path),
         };
@@ -315,7 +336,7 @@ impl MetadataQueue {
         self.enqueue(
             app,
             asset,
-            source_revision,
+            source,
             MetadataRequestPriority::Selected,
             Some(sender),
         )?;
@@ -326,19 +347,19 @@ impl MetadataQueue {
         &self,
         app: &CoreRuntime,
         asset: AssetSummary,
-        source_revision: String,
+        source: SummaryMetadataSource,
         priority: MetadataRequestPriority,
         detail_waiter: Option<Sender<AssetDetailsResult>>,
     ) -> Result<MetadataProjection, String> {
         let key = RequestKey {
             path: asset.path.clone(),
-            source_revision,
+            source_revision: source.fingerprint.source_revision(),
             generation: self.request_generation.load(Ordering::Relaxed),
             path_generation: self.path_generation(&asset.path),
         };
         let path = key.path.clone();
         self.with_path_gate(&path, || {
-            self.enqueue_admitted(app, asset, key, priority, detail_waiter)
+            self.enqueue_admitted(app, asset, key, source, priority, detail_waiter)
         })
     }
 
@@ -347,6 +368,7 @@ impl MetadataQueue {
         app: &CoreRuntime,
         asset: AssetSummary,
         key: RequestKey,
+        source: SummaryMetadataSource,
         priority: MetadataRequestPriority,
         detail_waiter: Option<Sender<AssetDetailsResult>>,
     ) -> Result<MetadataProjection, String> {
@@ -388,7 +410,7 @@ impl MetadataQueue {
             drop(work);
             return self
                 .metadata
-                .cached_projection(&asset)
+                .cached_projection(&asset, source.fingerprint)
                 .ok_or_else(|| "active metadata request has no projection".to_owned());
         }
         if work.pending.contains_key(&key) {
@@ -400,7 +422,7 @@ impl MetadataQueue {
             drop(work);
             return self
                 .metadata
-                .cached_projection(&asset)
+                .cached_projection(&asset, source.fingerprint)
                 .ok_or_else(|| "pending metadata request has no projection".to_owned());
         }
         drop(work);
@@ -409,7 +431,7 @@ impl MetadataQueue {
             .projections
             .next_resource_revision()
             .map_err(|error| error.to_string())?;
-        let observation = self.metadata.observe_asset_at(&asset, valid_at);
+        let observation = MetadataObservation::from_source(&asset, source, valid_at);
         if let Some(cached) = self
             .projections
             .metadata_projection(&asset.path, &key.source_revision)
@@ -468,12 +490,12 @@ impl MetadataQueue {
         let Ok(asset) = self.files.get_asset(&key.path) else {
             return;
         };
-        let revision = metadata_source_revision(&asset);
+        let source = summary_metadata_source(&asset);
         for waiter in waiters {
             let _ = self.enqueue(
                 app,
                 asset.clone(),
-                revision.clone(),
+                source.clone(),
                 MetadataRequestPriority::Selected,
                 Some(waiter),
             );
@@ -785,7 +807,9 @@ mod tests {
         let asset = files.get_asset(&path).unwrap();
         let key = RequestKey {
             path: path.clone(),
-            source_revision: metadata_source_revision(&asset),
+            source_revision: summary_metadata_source(&asset)
+                .fingerprint
+                .source_revision(),
             generation: 0,
             path_generation: 0,
         };
@@ -983,12 +1007,12 @@ mod tests {
         let admission_runtime = runtime.clone();
         let (finished, result) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            let revision = metadata_source_revision(&asset);
+            let source = summary_metadata_source(&asset);
             finished
                 .send(admission_queue.enqueue(
                     &admission_runtime,
                     asset,
-                    revision,
+                    source,
                     MetadataRequestPriority::Selected,
                     None,
                 ))
