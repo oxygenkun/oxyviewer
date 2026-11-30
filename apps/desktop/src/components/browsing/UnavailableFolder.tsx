@@ -23,14 +23,29 @@ export function UnavailableFolder({ path, error, restoring, onRetry, onRemove, o
   const [failure, setFailure] = useState<string>();
   const [plan, setPlan] = useState<RootRelocationPlan>();
   const [remove, setRemove] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const removeTrigger = useRef<HTMLButtonElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const rescanning = useRef(false);
+  const pointerDismissed = useRef(false);
   const run = async (action: () => Promise<void>) => {
     setBusy(true); setFailure(undefined);
     try { await action(); } catch (cause) { setFailure(String(cause)); }
     finally { setBusy(false); }
+  };
+  // The link button rescans the path first; relocation choices only appear when
+  // that rescan still cannot reach the folder.
+  const rescan = async () => {
+    // With the recovery menu open the click belongs to dismissing it, not a rescan.
+    if (menuOpen || rescanning.current || restoring) return;
+    rescanning.current = true;
+    setFailure(undefined); setBusy(true);
+    let failed = false;
+    try { await onRetry(path); }
+    catch (cause) { failed = true; setFailure(String(cause)); }
+    finally { rescanning.current = false; setBusy(false); if (failed) setMenuOpen(true); }
   };
   const uncertain = plan?.entries.filter(entry => entry.status !== "verified").length ?? 0;
   const name = path.replace(/[\\/]+$/, "").split(/[\\/]/).at(-1);
@@ -39,12 +54,27 @@ export function UnavailableFolder({ path, error, restoring, onRetry, onRemove, o
     <span className="tree-row__toggle" aria-hidden="true" />
     <div className={`tree-row__main ${styles.name}`}><FolderX size={15} aria-hidden="true" /><span>{name}</span></div>
     <span className={styles.srOnly}>{status}</span>
-    <Menu.Root>
+    <Menu.Root open={menuOpen} onOpenChange={setMenuOpen}>
       <Menu.Trigger ref={trigger} className={styles.trigger} disabled={busy || restoring}
-        title={t("folderRecoveryActions")} aria-label={`${t("folderRecoveryActions")}: ${path}`}>
+        title={busy || restoring ? t("folderRecovering") : t("folderRescanHint")}
+        aria-label={`${t("folderRecoveryActions")}: ${path}`}
+        onPointerDown={event => event.preventDefault()}
+        onKeyDown={event => {
+          if (event.key !== "Enter" && event.key !== " " && event.key !== "ArrowDown") return;
+          event.preventDefault();
+          void rescan();
+        }}
+        onClick={() => void rescan()}>
         {restoring || busy ? <LoaderCircle size={13} className="tree-row__loader" /> : <Link2 size={14} />}
       </Menu.Trigger>
-      <Menu.Portal><Menu.Content side="right" sideOffset={6} collisionPadding={8} onKeyDown={event => event.stopPropagation()}>
+      <Menu.Portal><Menu.Content side="right" sideOffset={6} collisionPadding={8} onKeyDown={event => event.stopPropagation()}
+        onPointerDownOutside={() => { pointerDismissed.current = true; }}
+        onCloseAutoFocus={event => {
+          // Radix menus are modal: an outside click closes the menu without marking
+          // the interaction inside, so it would focus the trigger and show its ring.
+          // Only hand focus back for keyboard dismissal.
+          if (pointerDismissed.current) { pointerDismissed.current = false; event.preventDefault(); }
+        }}>
         <Menu.Item onSelect={() => void run(async () => {
           const destination = await chooseFolder();
           if (destination) { setAcknowledged(false); setPlan(await planRootRelocation(path, destination)); }
