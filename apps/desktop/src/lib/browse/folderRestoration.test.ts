@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import type { FolderSession } from "@/types";
-import { insertRestoredFolder, mergeFolderRestoreStates, restoreFoldersProgressively, type FolderRestoreState } from "./folderRestoration";
+import { insertRestoredFolder, mergeFolderRestoreStates, replaceFolderRestoreFailure, restoreFoldersProgressively, type FolderRestoreState } from "./folderRestoration";
 
 const folder = (rootPath: string): FolderSession => ({
   id: rootPath, rootPath, displayName: rootPath, openedAtMs: 0, deletionMode: "trash",
@@ -106,4 +106,18 @@ it("retains failed state during a recheck and recovers without trusting a cached
 
 it("prunes persisted failures for roots removed from the library", () => {
   expect(mergeFolderRestoreStates([{ rootPath: "removed", status: "failed" }], [])).toEqual([]);
+});
+
+it("keeps a failed root in place when its recheck fails again", () => {
+  const states: FolderRestoreState[] = [
+    { rootPath: "a", status: "failed", error: "offline" },
+    { rootPath: "b", status: "failed", error: "offline" },
+    { rootPath: "c", status: "failed", error: "offline" },
+  ];
+  const updated = replaceFolderRestoreFailure(states, "a", "still offline");
+  expect(updated.map(state => state.rootPath)).toEqual(["a", "b", "c"]);
+  expect(updated[0]).toEqual({ rootPath: "a", status: "failed", error: "still offline" });
+  expect(states[0].error).toBe("offline");
+  expect(replaceFolderRestoreFailure(states, "late", "offline").map(state => state.rootPath))
+    .toEqual(["a", "b", "c", "late"]);
 });

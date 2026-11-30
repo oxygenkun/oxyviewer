@@ -18,6 +18,17 @@ export function mergeFolderRestoreStates(
   });
 }
 
+// A failed recheck must not move the row: the sidebar orders unavailable roots by
+// this list, so appending would make the clicked entry jump to the bottom.
+export function replaceFolderRestoreFailure(
+  states: FolderRestoreState[], rootPath: string, error: string,
+): FolderRestoreState[] {
+  const failure: FolderRestoreState = { rootPath, status: "failed", error };
+  const index = states.findIndex(state => state.rootPath === rootPath);
+  if (index < 0) return [...states, failure];
+  return states.map((state, position) => position === index ? failure : state);
+}
+
 // Publish each result independently: an offline root must not hide ready roots.
 export async function restoreFoldersProgressively(
   roots: string[],
