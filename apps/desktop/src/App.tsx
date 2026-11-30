@@ -57,7 +57,7 @@ import { removeAssetFromInfiniteData } from "@/lib/browse/assetQueryCache";
 import { useBackgroundAssetPagination } from "@/lib/hooks/useBackgroundAssetPagination";
 import { useSidecarMetadata } from "@/lib/hooks/useSidecarMetadata";
 import { refreshImportedTagQueries } from "@/lib/assets/tagActions";
-import { insertRestoredFolder, mergeFolderRestoreStates, restoreFoldersProgressively, type FolderRestoreState } from "@/lib/browse/folderRestoration";
+import { insertRestoredFolder, mergeFolderRestoreStates, replaceFolderRestoreFailure, restoreFoldersProgressively, type FolderRestoreState } from "@/lib/browse/folderRestoration";
 import {
   applyEntryFailure,
   applyEntryOpened,
@@ -764,7 +764,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [sessions, registerRoot, handleNavigate, clearSearch, continueAfterImport, globalPeople.setSurface]);
 
   const setRootFailure = useCallback((path: string, cause: unknown) => {
-    setFolderRestoreStates(current => [...current.filter(item => item.rootPath !== path), { rootPath: path, status: "failed", error: String(cause) }]);
+    setFolderRestoreStates(current => replaceFolderRestoreFailure(current, path, String(cause)));
   }, []);
 
   const recoverSession = useCallback(async (oldPath: string, path: string) => {
