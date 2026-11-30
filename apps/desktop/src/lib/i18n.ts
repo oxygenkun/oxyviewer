@@ -18,6 +18,7 @@ const messages = {
     folderRecoveryDone: "重新定位完成",
     folderRecoverySummary: "已关联 {linked} 张；待复核 {review} 张，缺失 {missing} 张；复用 {cached} 个预览，{failed} 项缓存迁移失败（将按需重建）。",
     folderRecovering: "正在检查…",
+    folderRescanHint: "点击重新检查路径；仍然无法访问时再选择是否重新定位。",
 
     externalApps: "外部软件",
     externalAdd: "＋ 添加软件",
@@ -432,6 +433,7 @@ const messages = {
     folderRecoveryDone: "Folder relocated",
     folderRecoverySummary: "Linked {linked}; review {review}, missing {missing}; reused {cached} previews; {failed} cache migrations failed and will regenerate on demand.",
     folderRecovering: "Checking…",
+    folderRescanHint: "Rechecks the path first; relocation choices appear only if it is still unreachable.",
 
     externalApps: "External applications",
     externalAdd: "+ Add application",
