@@ -144,6 +144,9 @@
   box-shadow: 0 -10px 28px rgb(0 0 0 / 45%);
 }
 .statusbar__notice-detail { color: var(--faint); font-size: 0.75rem; line-height: 1.6; }
+.statusbar__migration-progress { inline-size: 100%; accent-color: var(--accent); }
+.statusbar__migration-entry { display: grid; gap: 3px; }
+.statusbar__migration-entry + .statusbar__migration-entry { margin-block-start: 8px; }
 .statusbar__notice--error .statusbar__notice-panel {
   border-color: var(--danger-border);
   background: var(--danger-surface);

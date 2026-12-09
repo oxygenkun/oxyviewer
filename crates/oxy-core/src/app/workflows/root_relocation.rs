@@ -41,64 +41,12 @@ pub(crate) fn commit(
     if current != *expected {
         return Err(invalid("files changed since preview; inspect the new plan"));
     }
-    let folders = crate::people::repo::relocation::folder_paths(&transaction)?;
-    for entry in &current.entries {
-        let source = entry.old_path.to_string_lossy();
-        let destination = entry.new_path.to_string_lossy();
-        crate::tags::repo::move_asset(&transaction, &source, &destination)?;
-        crate::people::repo::relocation::move_asset(&transaction, &source, &destination)?;
-        let verified = entry.status == RelocationMatch::Verified;
-        crate::people::repo::relocation::rebind_instances(
-            &transaction,
-            &destination,
-            entry.old_identity_revision.as_deref(),
-            entry.new_identity_revision.as_deref(),
-            verified,
-        )?;
-        if let (true, Some(old), Some(new)) = (
-            verified,
-            &entry.old_identity_revision,
-            &entry.new_identity_revision,
-        ) {
-            let folder = entry
-                .new_path
-                .parent()
-                .ok_or_else(|| invalid("invalid asset path"))?
-                .to_string_lossy();
-            crate::people::repo::relocation::rebind_features(
-                &transaction,
-                &source,
-                &destination,
-                &folder,
-                old,
-                new,
-            )?;
-            crate::people::repo::relocation::rebind_detections(
-                &transaction,
-                &source,
-                &destination,
-                &folder,
-                old,
-                new,
-            )?;
-        }
-    }
-    for folder in folders {
-        if let Ok(relative) = Path::new(&folder).strip_prefix(&current.old_root) {
-            let destination = current.new_root.join(relative);
-            crate::people::repo::relocation::move_folder(
-                &transaction,
-                &folder,
-                &destination.to_string_lossy(),
-            )?;
-        }
-    }
-    for person in crate::people::repo::global::catalog(&transaction)? {
-        crate::app::workflows::person_tags::reconcile_global_person_sources(
-            &transaction,
-            &person.id,
-        )?;
-    }
+    apply_entries(
+        &transaction,
+        &current.old_root,
+        &current.new_root,
+        &current.entries,
+    )?;
     crate::library::repo::replace_root(
         &transaction,
         &current.old_root.to_string_lossy(),
@@ -118,6 +66,72 @@ pub(crate) fn commit(
         }
     }
     transaction.commit()?;
+    Ok(())
+}
+
+pub(super) fn apply_entries(
+    connection: &Connection,
+    old_root: &Path,
+    new_root: &Path,
+    entries: &[RelocationEntry],
+) -> Result<(), LibraryError> {
+    let folders = crate::people::repo::relocation::folder_paths(connection)?;
+    for entry in entries {
+        let source = entry.old_path.to_string_lossy();
+        let destination = entry.new_path.to_string_lossy();
+        crate::tags::repo::move_asset(connection, &source, &destination)?;
+        crate::people::repo::relocation::move_asset(connection, &source, &destination)?;
+        let verified = entry.status == RelocationMatch::Verified;
+        crate::people::repo::relocation::rebind_instances(
+            connection,
+            &destination,
+            entry.old_identity_revision.as_deref(),
+            entry.new_identity_revision.as_deref(),
+            verified,
+        )?;
+        if let (true, Some(old), Some(new)) = (
+            verified,
+            &entry.old_identity_revision,
+            &entry.new_identity_revision,
+        ) {
+            let folder = entry
+                .new_path
+                .parent()
+                .ok_or_else(|| invalid("invalid asset path"))?
+                .to_string_lossy();
+            crate::people::repo::relocation::rebind_features(
+                connection,
+                &source,
+                &destination,
+                &folder,
+                old,
+                new,
+            )?;
+            crate::people::repo::relocation::rebind_detections(
+                connection,
+                &source,
+                &destination,
+                &folder,
+                old,
+                new,
+            )?;
+        }
+    }
+    for folder in folders {
+        if let Ok(relative) = Path::new(&folder).strip_prefix(old_root) {
+            let destination = new_root.join(relative);
+            crate::people::repo::relocation::move_folder(
+                connection,
+                &folder,
+                &destination.to_string_lossy(),
+            )?;
+        }
+    }
+    for person in crate::people::repo::global::catalog(connection)? {
+        crate::app::workflows::person_tags::reconcile_global_person_sources(
+            connection, &person.id,
+        )?;
+    }
     Ok(())
 }
 fn plan(

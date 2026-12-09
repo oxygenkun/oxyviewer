@@ -134,6 +134,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_media::types::ResourceRegistryStats>(&mut types, &cfg);
     register::<oxy_core::contracts::ReviewPersonTuples>(&mut types, &cfg);
     register::<oxy_core::contracts::RootRelocationPlan>(&mut types, &cfg);
+    register::<oxy_core::contracts::FolderMigrationStatus>(&mut types, &cfg);
+    register::<oxy_core::contracts::FolderMigrationPhase>(&mut types, &cfg);
     register::<oxy_core::contracts::RootRelocationResult>(&mut types, &cfg);
     register::<oxy_core::contracts::RunPeopleGrouping>(&mut types, &cfg);
     register::<oxy_media::types::Sampling>(&mut types, &cfg);

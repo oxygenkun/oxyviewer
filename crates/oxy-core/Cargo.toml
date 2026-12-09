@@ -18,6 +18,7 @@ ts-rs = { version = "=12.0.1", optional = true }
 oxy-media = { path = "../oxy-media" }
 image.workspace = true
 flate2 = "1.1"
+fs2.workspace = true
 tar = "0.4"
 parking_lot.workspace = true
 rusqlite.workspace = true
@@ -30,8 +31,10 @@ thiserror.workspace = true
 trash.workspace = true
 ureq = { version = "3.4", default-features = false, features = ["native-tls", "win-system-proxy"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "coreml", "api-27"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -40,6 +43,7 @@ zip = { version = "2.4", default-features = false, features = ["deflate"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
 windows = { workspace = true, features = [
   "Win32_Foundation",
+  "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell",
   "Win32_System_Com",

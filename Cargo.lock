@@ -2607,6 +2607,7 @@ name = "oxy-core"
 version = "0.2.2"
 dependencies = [
  "flate2",
+ "fs2",
  "image",
  "libc",
  "libloading 0.8.9",

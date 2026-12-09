@@ -197,6 +197,7 @@ impl MetadataService {
                 if self.runtime.is_stopping() || ticket.is_cancelled() {
                     return Err("metadata edit cancelled".to_owned());
                 }
+                let _cutover = self.files.migration_cutover.read();
                 let asset = self
                     .files
                     .get_asset(&path)

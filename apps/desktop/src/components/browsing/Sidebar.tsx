@@ -6,6 +6,7 @@ import {
   Crosshair,
   FileInput,
   Folder,
+  FolderInput,
   FolderOpen,
   GripVertical,
   Images,
@@ -66,6 +67,8 @@ interface SidebarProps {
   onTrashFolder: (session: FolderSession, path: string) => void;
   onCopyFolderPath: (session: FolderSession, path: string, relative: boolean) => void;
   onOpenInFileManager: (path: string) => void;
+  onMigrateFolder?: (session: FolderSession, entry: DirectorySummary) => void;
+  migrationBusy?: boolean;
   onRefresh: () => void;
   isRefreshing: boolean;
   onSettings: () => void;
@@ -294,6 +297,8 @@ export function Sidebar({
   onTrashFolder,
   onCopyFolderPath,
   onOpenInFileManager,
+  onMigrateFolder,
+  migrationBusy,
   onRefresh,
   isRefreshing,
   onSettings,
@@ -935,6 +940,18 @@ export function Sidebar({
                 <FileInput size={13} />
                 {t("folderMetadataSync")}
               </button>
+              {onMigrateFolder ? <button
+                role="menuitem"
+                disabled={migrationBusy}
+                onClick={() => {
+                  const { session, entry } = contextMenu;
+                  setContextMenu(undefined);
+                  onMigrateFolder(session, entry);
+                }}
+              >
+                <FolderInput size={13} />
+                {t("folderMigration")}
+              </button> : null}
               <div role="separator" />
               <button
                 data-variant="danger"

@@ -313,6 +313,7 @@ impl MetadataService {
             if cancelled() {
                 break;
             }
+            let _cutover = self.files.migration_cutover.read();
             let outcome = self
                 .metadata
                 .sync_embedded_file(&asset.path, &mut session, &cancelled)

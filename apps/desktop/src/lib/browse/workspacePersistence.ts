@@ -29,6 +29,7 @@ export interface WorkspaceSnapshot {
   currentDirectories: Record<string, string>;
   folderSort?: FolderSort;
   folderDragEnabled?: boolean;
+  lastFolderMigration?: number;
 }
 
 interface StorageLike {
@@ -71,6 +72,7 @@ export function parseWorkspaceSnapshot(value: string | null): WorkspaceSnapshot 
     }
     return {
       activeRoot: typeof parsed.activeRoot === "string" ? parsed.activeRoot : undefined,
+      lastFolderMigration: Number.isSafeInteger(parsed.lastFolderMigration) ? parsed.lastFolderMigration : undefined,
       folderSort: parsed.folderSort === "import" || parsed.folderSort === "nameAscending" ||
         parsed.folderSort === "nameDescending" ? parsed.folderSort : undefined,
       folderDragEnabled: typeof parsed.folderDragEnabled === "boolean"

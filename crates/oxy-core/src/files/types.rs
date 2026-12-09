@@ -57,3 +57,36 @@ pub struct FileOperationRecovery {
     pub phase: String,
     pub detail: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum FolderMigrationPhase {
+    Checking,
+    Copying,
+    Switching,
+    Cleaning,
+    Complete,
+    Failed,
+    Interrupted,
+    SourceRetained,
+    Restored,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct FolderMigrationStatus {
+    pub id: String,
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    pub staging: Option<PathBuf>,
+    pub recovery: Option<PathBuf>,
+    pub phase: FolderMigrationPhase,
+    pub switched: bool,
+    pub copied_bytes: u64,
+    pub total_bytes: u64,
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub can_restore_source: bool,
+}

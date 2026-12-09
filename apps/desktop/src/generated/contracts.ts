@@ -134,6 +134,8 @@ centerX: number, centerY: number,
  * expose only the focus location, so these fields are optional.
  */
 width?: number | null, height?: number | null, };
+export type FolderMigrationPhase = "checking" | "copying" | "switching" | "cleaning" | "complete" | "failed" | "interrupted" | "sourceRetained" | "restored";
+export type FolderMigrationStatus = { id: string, source: string, destination: string, staging: string | null, recovery: string | null, phase: FolderMigrationPhase, switched: boolean, copiedBytes: number, totalBytes: number, detail: string | null, canRestoreSource: boolean, };
 export type FolderPeopleWorkspace = { folderPath: string, revision: string, groups: Array<PersonTupleGroup>, unknownCount: number, knownCount: number, noFaceCount: number, unavailableCount: number, hasAnalysis: boolean, notice: string | null, };
 export type FolderSession = { id: string, rootPath: string, displayName: string, openedAtMs: number, deletionMode: FileDeletionMode, };
 export type GlobalPerson = { id: string, displayName: string, revision: number, referenceInstanceIds: Array<string>, tagId: number | null, };
