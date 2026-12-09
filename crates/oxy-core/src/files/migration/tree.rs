@@ -24,6 +24,7 @@ struct Entry {
 struct VerifiedCopy {
     digest: [u8; 32],
     destination: FileObservation,
+    content_checked: bool,
 }
 
 impl Tree {
@@ -220,38 +221,64 @@ impl Tree {
         if observed.directories != self.directories || observed.files.len() != self.files.len() {
             return Err(changed(recovery));
         }
-        for (relative, original) in &self.files {
-            let now = observed
-                .files
-                .get(relative)
-                .ok_or_else(|| changed(recovery))?;
-            if !same_object(&now.source, &original.source) {
+        for ((relative, original), (current_path, now)) in self.files.iter().zip(&observed.files) {
+            if relative != current_path || !same_object(&now.source, &original.source) {
                 return Err(changed(&now.source.canonical_path));
             }
         }
         observed.validate_source_attributes(recovery, || Ok(()))
     }
 
+    pub(super) fn verify_staged_contents(
+        &mut self,
+        staging: &Path,
+        mut checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<()> {
+        for (relative, entry) in &mut self.files {
+            checkpoint()?;
+            let path = staging.join(relative);
+            let copy = entry.verified.as_mut().ok_or_else(|| changed(&path))?;
+            if !copy.content_checked {
+                if hash_file(&path, &mut checkpoint)? != copy.digest
+                    || observe_plain(&path)? != copy.destination
+                {
+                    return Err(changed(&path));
+                }
+                copy.content_checked = true;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn source_matches(
+        &self,
+        source: &Path,
+        checkpoint: impl FnMut() -> io::Result<()>,
+    ) -> io::Result<bool> {
+        let observed = Self::scan(source, checkpoint)?;
+        Ok(observed.directories == self.directories
+            && observed.files.len() == self.files.len()
+            && self
+                .files
+                .iter()
+                .zip(&observed.files)
+                .all(|((path, old), (new_path, entry))| {
+                    path == new_path && old.source == entry.source
+                }))
+    }
+
     pub(super) fn verify_staged_tree(
         &self,
         staging: &Path,
-        checkpoint: impl FnMut() -> io::Result<()>,
+        mut checkpoint: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
-        let mut checkpoint = checkpoint;
         let observed = Self::scan(staging, &mut checkpoint)?;
         if observed.directories != self.directories || observed.files.len() != self.files.len() {
             return Err(changed(staging));
         }
-        for (relative, original) in &self.files {
-            let now = observed
-                .files
-                .get(relative)
-                .ok_or_else(|| changed(staging))?;
+        for ((relative, original), (current_path, now)) in self.files.iter().zip(&observed.files) {
             let copy = verified(original)?;
-            if now.source != copy.destination
-                || hash_file(&now.source.canonical_path, &mut checkpoint)? != copy.digest
-                || observe_plain(&now.source.canonical_path)? != copy.destination
-            {
+            if relative != current_path || !copy.content_checked || now.source != copy.destination {
                 return Err(changed(&now.source.canonical_path));
             }
         }
@@ -328,9 +355,6 @@ fn copy_file(
         }
         temporary.as_file().set_times(times)?;
         temporary.as_file().sync_all()?;
-        if hash_file(temporary.path(), &mut checkpoint)? != digest {
-            return Err(changed(temporary.path()));
-        }
         temporary
             .persist_noclobber(destination)
             .map_err(|error| error.error)?;
@@ -341,6 +365,7 @@ fn copy_file(
             VerifiedCopy {
                 digest,
                 destination,
+                content_checked: false,
             },
         ));
     }

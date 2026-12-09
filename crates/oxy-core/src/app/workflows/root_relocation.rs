@@ -46,7 +46,11 @@ pub(crate) fn commit(
         &current.old_root,
         &current.new_root,
         &current.entries,
+        crate::people::repo::relocation::folder_paths(&transaction)?,
     )?;
+    for person in crate::people::repo::global::catalog(&transaction)? {
+        super::person_tags::reconcile_global_person_sources(&transaction, &person.id)?;
+    }
     crate::library::repo::replace_root(
         &transaction,
         &current.old_root.to_string_lossy(),
@@ -74,8 +78,8 @@ pub(super) fn apply_entries(
     old_root: &Path,
     new_root: &Path,
     entries: &[RelocationEntry],
+    folders: Vec<String>,
 ) -> Result<(), LibraryError> {
-    let folders = crate::people::repo::relocation::folder_paths(connection)?;
     for entry in entries {
         let source = entry.old_path.to_string_lossy();
         let destination = entry.new_path.to_string_lossy();
@@ -126,11 +130,6 @@ pub(super) fn apply_entries(
                 &destination.to_string_lossy(),
             )?;
         }
-    }
-    for person in crate::people::repo::global::catalog(connection)? {
-        crate::app::workflows::person_tags::reconcile_global_person_sources(
-            connection, &person.id,
-        )?;
     }
     Ok(())
 }

@@ -18,9 +18,12 @@ Refactoring guardrails and regression checks: [Performance invariants](PERFORMAN
 
 Folder migration runs one CoreRuntime worker and yields between copy/hash
 chunks when foreground browsing is active. Directory opens keep their existing
-non-recursive path during copying. The cutover does one final tree reconciliation
-and a SQLite path-rebinding transaction. The original tree remains on the
-source volume as a backup after cutover.
+non-recursive path during copying. Recopying changed files and hashing staged
+bytes run before acquiring the cutover gates. A final identity scan retries
+preparation outside those gates if the source changed. Cutover rebinds only
+facts under the moved path, and invalidates only the affected subtrees of
+surviving roots so the background reindex can reuse unrelated rows. The original
+tree remains on the source volume as a backup after cutover.
 
 Loupe full-image predecode starts only after the selected image's presentation
 is ready. Settings → Media stores a maximum of 0–20 subsequent images (default

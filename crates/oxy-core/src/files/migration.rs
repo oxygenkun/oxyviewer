@@ -246,21 +246,36 @@ impl FolderMigrationService {
             })
             .map_err(message)?;
 
-        // Catch most edits before taking the cutover fence. Tag decisions are
-        // still accepted by SQLite and move with the folder in the transaction.
-        manifest = manifest
-            .reconcile(&source, &staging, || self.background_checkpoint())
-            .map_err(message)?;
+        // Prepare and hash outside the cutover locks. If the final source
+        // scan sees more edits, release the locks before copying those files.
         let library = &self.library.library;
-        let index = library.index_gate.lock();
-        let file_actions = self.files.gate.lock();
-        let photo_writes = self.files.files.migration_cutover.write();
-        self.checkpoint().map_err(message)?;
+        let mut attempts = 0;
+        let (index, file_actions, photo_writes) = loop {
+            attempts += 1;
+            manifest = manifest
+                .reconcile(&source, &staging, || self.background_checkpoint())
+                .map_err(message)?;
+            manifest
+                .verify_staged_contents(&staging, || self.background_checkpoint())
+                .map_err(message)?;
+            let index = library.index_gate.lock();
+            let file_actions = self.files.gate.lock();
+            let photo_writes = self.files.files.migration_cutover.write();
+            self.checkpoint().map_err(message)?;
+            if manifest
+                .source_matches(&source, || self.checkpoint())
+                .map_err(message)?
+            {
+                break (index, file_actions, photo_writes);
+            }
+            if attempts == 3 {
+                return Err(
+                    "The source kept changing during migration. Retry when it is stable.".into(),
+                );
+            }
+        };
         status.phase = Phase::Switching;
         save(&self.files.store, id, status, true).map_err(message)?;
-        manifest = manifest
-            .reconcile(&source, &staging, || self.checkpoint())
-            .map_err(message)?;
         manifest
             .verify_staged_tree(&staging, || self.checkpoint())
             .map_err(message)?;

@@ -24,6 +24,18 @@ pub(crate) fn source_asset_paths(
         .collect::<Result<_, _>>()?)
 }
 
+pub(crate) fn person_source_ids_for_asset(
+    connection: &Connection,
+    path: &str,
+) -> Result<Vec<String>, StoreError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT DISTINCT source_id FROM asset_tag_sources WHERE asset_path=?1 AND source_kind='person'",
+    )?;
+    Ok(statement
+        .query_map([path], |row| row.get("source_id"))?
+        .collect::<Result<_, _>>()?)
+}
+
 /// One asset row in the pending XMP mirror write queue.
 pub fn enqueue_sync(connection: &Connection, paths: &[String]) -> Result<(), StoreError> {
     for path in paths {

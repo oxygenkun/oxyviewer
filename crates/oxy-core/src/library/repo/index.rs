@@ -34,6 +34,31 @@ pub(crate) fn forget_root(transaction: &Connection, root: &str) -> Result<(), ru
     Ok(())
 }
 
+pub(crate) fn invalidate_subtree(
+    connection: &Connection,
+    root: &Path,
+    folder: &Path,
+) -> Result<(), rusqlite::Error> {
+    let (lower, upper) = crate::storage::descendant_path_bounds(folder);
+    let root_text = root.to_string_lossy();
+    let folder = folder.to_string_lossy();
+    let bounds = params![root_text, folder, lower, upper];
+    connection.execute(
+        "DELETE FROM indexed_asset_search WHERE rowid IN (
+           SELECT search_rowid FROM indexed_asset_search_keys
+           WHERE root_path=?1 AND (path=?2 OR (path >= ?3 AND path < ?4)))",
+        bounds,
+    )?;
+    connection.execute("DELETE FROM indexed_asset_search_keys WHERE root_path=?1 AND (path=?2 OR (path >= ?3 AND path < ?4))", bounds)?;
+    connection.execute(
+        "DELETE FROM indexed_assets WHERE root_path=?1 AND (path=?2 OR (path >= ?3 AND path < ?4))",
+        bounds,
+    )?;
+    connection.execute("DELETE FROM indexed_directories WHERE root_path=?1 AND (path=?2 OR (path >= ?3 AND path < ?4))", bounds)?;
+    forget_asset_completion(connection, root)?;
+    forget_directory_completion(connection, root)
+}
+
 pub(crate) fn has_completed_directory_index(
     connection: &Connection,
     root: &str,
