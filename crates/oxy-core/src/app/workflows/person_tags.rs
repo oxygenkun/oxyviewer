@@ -53,32 +53,61 @@ pub fn reconcile_global_person_sources(
         )?)
         .collect::<BTreeSet<_>>();
     for path in paths {
-        let desired = crate::people::repo::global::person_source_tag(connection, person, &path)?;
-        let mut affected =
-            crate::tags::repo::source_tag_ids_of(connection, &path, PERSON_SOURCE, &source)?;
-        if let Some(tag) = desired {
-            affected.insert(tag);
+        reconcile_person_source_for_asset(connection, person, &source, &path)?;
+    }
+    Ok(())
+}
+
+pub(super) fn reconcile_asset_person_sources(
+    connection: &Connection,
+    path: &str,
+) -> Result<(), StoreError> {
+    let sources = db::people_for_asset(connection, path)?
+        .into_iter()
+        .map(|person| format!("global:{person}"))
+        .chain(crate::tags::repo::person_source_ids_for_asset(
+            connection, path,
+        )?)
+        .collect::<BTreeSet<_>>();
+    for source in sources {
+        if let Some(person) = source.strip_prefix("global:") {
+            reconcile_person_source_for_asset(connection, person, &source, path)?;
         }
-        let before = affected
-            .iter()
-            .map(|tag| {
-                crate::tags::repo::effective_assignment_present(connection, &path, *tag)
-                    .map(|value| (*tag, value))
-            })
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        crate::tags::repo::delete_sources_of(connection, &path, PERSON_SOURCE, &source)?;
-        if let Some(tag) = desired {
-            crate::tags::repo::insert_source(connection, &path, tag, PERSON_SOURCE, &source)?;
-        }
-        let mut changed = false;
-        for tag in affected {
-            crate::tags::repo::reconcile_effective(connection, &path, tag)?;
-            changed |= before.get(&tag).copied().unwrap_or(false)
-                != crate::tags::repo::effective_assignment_present(connection, &path, tag)?;
-        }
-        if changed {
-            crate::tags::repo::enqueue_sync(connection, &[path])?;
-        }
+    }
+    Ok(())
+}
+
+fn reconcile_person_source_for_asset(
+    connection: &Connection,
+    person: &str,
+    source: &str,
+    path: &str,
+) -> Result<(), StoreError> {
+    let desired = db::person_source_tag(connection, person, path)?;
+    let mut affected =
+        crate::tags::repo::source_tag_ids_of(connection, path, PERSON_SOURCE, source)?;
+    if let Some(tag) = desired {
+        affected.insert(tag);
+    }
+    let before = affected
+        .iter()
+        .map(|tag| {
+            crate::tags::repo::effective_assignment_present(connection, path, *tag)
+                .map(|value| (*tag, value))
+        })
+        .collect::<Result<HashMap<_, _>, _>>()?;
+    crate::tags::repo::delete_sources_of(connection, path, PERSON_SOURCE, source)?;
+    if let Some(tag) = desired {
+        crate::tags::repo::insert_source(connection, path, tag, PERSON_SOURCE, source)?;
+    }
+    let mut changed = false;
+    for tag in affected {
+        crate::tags::repo::reconcile_effective(connection, path, tag)?;
+        changed |= before.get(&tag).copied().unwrap_or(false)
+            != crate::tags::repo::effective_assignment_present(connection, path, tag)?;
+    }
+    if changed {
+        crate::tags::repo::enqueue_sync(connection, &[path.to_owned()])?;
     }
     Ok(())
 }

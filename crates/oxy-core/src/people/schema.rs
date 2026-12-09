@@ -116,7 +116,8 @@ fn cache_definitions() -> &'static [table::TableDef] {
 }
 
 pub(crate) fn initialize(connection: &Connection) -> Result<(), rusqlite::Error> {
-    connection.execute_batch("CREATE INDEX IF NOT EXISTS person_manual_instances_asset ON person_manual_instances(folder_path,asset_path);")
+    connection.execute_batch("CREATE INDEX IF NOT EXISTS person_manual_instances_asset ON person_manual_instances(folder_path,asset_path);
+        CREATE INDEX IF NOT EXISTS person_manual_instances_path ON person_manual_instances(asset_path);")
 }
 
 pub(crate) fn refresh_cache_format(connection: &mut Connection) -> Result<(), rusqlite::Error> {
@@ -125,6 +126,8 @@ pub(crate) fn refresh_cache_format(connection: &mut Connection) -> Result<(), ru
     connection.execute_batch("CREATE INDEX IF NOT EXISTS person_instances_cache_asset
         ON person_instances_cache(folder_path,asset_path,source_revision,producer_fingerprint);
         CREATE INDEX IF NOT EXISTS person_features_folder_space ON person_features_cache(folder_path,feature_space_id,asset_path,instance_id);
+        CREATE INDEX IF NOT EXISTS person_instances_cache_path ON person_instances_cache(asset_path);
+        CREATE INDEX IF NOT EXISTS person_features_cache_path ON person_features_cache(asset_path);
         CREATE INDEX IF NOT EXISTS person_analysis_runs_folder ON person_analysis_runs(folder_path,generation DESC);
         CREATE INDEX IF NOT EXISTS person_analysis_tasks_next ON person_analysis_tasks(run_id,state,asset_path,stage_order);")
 }

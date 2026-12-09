@@ -277,7 +277,7 @@ pub(crate) fn people_for_asset(
     connection: &crate::storage::Connection,
     path: &str,
 ) -> Result<Vec<String>, crate::storage::StoreError> {
-    let mut statement = connection.prepare("SELECT DISTINCT r.person_id FROM global_person_reviews r JOIN person_manual_instances i ON i.id=r.instance_id WHERE i.asset_path=?1")?;
+    let mut statement = connection.prepare_cached("SELECT DISTINCT r.person_id FROM global_person_reviews r JOIN person_manual_instances i ON i.id=r.instance_id WHERE i.asset_path=?1")?;
     Ok(statement
         .query_map([path], |row| row.get("person_id"))?
         .collect::<Result<_, _>>()?)

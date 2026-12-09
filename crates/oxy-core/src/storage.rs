@@ -14,6 +14,15 @@ use thiserror::Error;
 /// Internal handles for feature repositories and named transaction workflows.
 pub use rusqlite::{Connection, Transaction};
 
+/// Bounds for an indexed, binary-collated range of canonical descendant paths.
+pub(crate) fn descendant_path_bounds(path: &Path) -> (String, String) {
+    let separator = std::path::MAIN_SEPARATOR;
+    let upper = char::from_u32(separator as u32 + 1).expect("ASCII path separator");
+    let path = path.to_string_lossy();
+    let stem = path.trim_end_matches(separator);
+    (format!("{stem}{separator}"), format!("{stem}{upper}"))
+}
+
 /// Failures from opening or using the SQLite store itself.
 ///
 /// Domain errors — a missing tag parent, a conflicting person record, an

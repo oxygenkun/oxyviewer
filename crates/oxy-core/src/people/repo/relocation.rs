@@ -1,6 +1,7 @@
 //! Person rows affected by a confirmed root recovery.
-use crate::storage::{Connection, StoreError};
+use crate::storage::{Connection, StoreError, descendant_path_bounds};
 use rusqlite::params;
+use std::path::Path;
 pub(crate) fn forget_mismatched_features(
     connection: &Connection,
     path: &str,
@@ -28,6 +29,21 @@ pub fn folder_paths(connection: &Connection) -> Result<Vec<String>, StoreError> 
     let mut statement = connection.prepare("SELECT folder_path AS path FROM person_manual_instances UNION SELECT folder_path AS path FROM person_analysis_heads")?;
     Ok(statement
         .query_map([], |row| row.get("path"))?
+        .collect::<Result<_, _>>()?)
+}
+
+pub fn folder_paths_in(connection: &Connection, folder: &Path) -> Result<Vec<String>, StoreError> {
+    let (lower, upper) = descendant_path_bounds(folder);
+    let mut statement = connection.prepare(
+        "SELECT folder_path AS path FROM person_manual_instances
+         WHERE folder_path=?1 OR (folder_path >= ?2 AND folder_path < ?3)
+         UNION SELECT folder_path FROM person_analysis_heads
+         WHERE folder_path=?1 OR (folder_path >= ?2 AND folder_path < ?3)",
+    )?;
+    Ok(statement
+        .query_map(params![folder.to_string_lossy(), lower, upper], |row| {
+            row.get("path")
+        })?
         .collect::<Result<_, _>>()?)
 }
 
