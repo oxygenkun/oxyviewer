@@ -23,6 +23,10 @@ import { ResizeHandle } from "@/components/browsing/ResizeHandle";
 import { Toolbar } from "@/components/browsing/Toolbar";
 import { Button } from "@/components/ui/Button";
 import { FolderGuide, type GuideStep } from "@/components/browsing/FolderGuide";
+import { FolderMigrationStatus } from "@/components/browsing/FolderMigrationStatus";
+import { Dialog } from "@/components/ui/Dialog";
+import dialogActions from "@/components/overlay/ConfirmTrashDialog.module.css";
+import type { FolderMigrationStatus as Migration } from "@/generated/contracts";
 import {
   addLibraryRoot,
   checkLibraryRoot,
@@ -32,6 +36,8 @@ import {
   isTauri,
   listAssets,
   listLibraryRoots,
+  listFolderMigrations,
+  mapFolderMigrationSelection,
   openFolder,
   openInFileManager,
   openAssetWithApplication,
@@ -46,8 +52,10 @@ import {
   refreshDirectory,
   requestMetadata,
   removeLibraryRoot,
+  restoreFolderMigrationSource,
   reorderLibraryRoots,
   setActiveDirectory,
+  startFolderMigration,
   deletePaths,
 } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
@@ -87,6 +95,7 @@ import {
   useMetadataProjectionStore,
 } from "@/lib/projection/metadataProjection";
 import { isSameOrDescendantPath, parentFolderPath, relativeFolderPath } from "@/lib/browse/folderPaths";
+import { migrationInProgress, remapMigratedPath, remapMigratedWorkspace } from "@/lib/browse/folderMigration";
 import { translate } from "@/lib/i18n";
 import { LAYOUT_SIZE_LIMITS, maxInspectorWidth } from "@/lib/ui/layoutSizing";
 import {
@@ -104,7 +113,7 @@ import {
   saveWorkspace,
 } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "./store";
-import type { AssetQuery, AssetSummary, DirectoryBrowseProgress, DirectoryTreeSnapshot, FolderSession, MetadataProjection, Page, PerfScenario } from "./types";
+import type { AssetQuery, AssetSummary, DirectoryBrowseProgress, DirectorySummary, DirectoryTreeSnapshot, FolderSession, MetadataProjection, Page, PerfScenario } from "./types";
 
 const NO_METADATA_RECORDS: Record<string, MetadataProjection> = {};
 
@@ -126,6 +135,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const [browseProgress, setBrowseProgress] = useState<DirectoryBrowseProgress>();
   const retiredRoots = useRef(new Set<string>());
   const [recoveryNotice, setRecoveryNotice] = useState<string>();
+  const [migrationRequest, setMigrationRequest] = useState<{
+    sessionId: string; source: string; destinationParent: string; name: string;
+  }>();
+  const [startingMigration, setStartingMigration] = useState(false);
+  const [restoreMigration, setRestoreMigration] = useState<Migration>();
+  const restoreMigrationCancel = useRef<HTMLButtonElement>(null);
+  const [migrationFocus, setMigrationFocus] = useState<string>();
+  const applyingMigration = useRef<string | undefined>(undefined);
   const [folderRestoreStates, setFolderRestoreStates] = useState<FolderRestoreState[]>(() => perfScenario ? [] : loadFolderFailures());
   const [folderImport, setFolderImport] = useState<FolderImportState>(IDLE_FOLDER_IMPORT);
   const [onboarding, setOnboarding] = useState(() => loadFolderOnboarding());
@@ -136,6 +153,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const [noticeExpanded, setNoticeExpanded] = useState(false);
   const [loupeStatusTarget, setLoupeStatusTarget] = useState<HTMLSpanElement | null>(null);
   const queryClient = useQueryClient();
+  const folderMigrations = useQuery({
+    queryKey: ["folder-migrations"],
+    queryFn: listFolderMigrations,
+    enabled: isTauri() && !perfScenario,
+    refetchInterval: (query) => query.state.data?.some(migrationInProgress) ? 600 : false,
+  });
+  const migrationRecords = folderMigrations.data;
+  const migrationBusy = startingMigration || Boolean(migrationRecords?.some(migrationInProgress));
   const {
     peopleModuleVisible, peopleMode, setPeopleMode,
     view, thumbnailOrientation, burstGroupingEnabled, activeId, selectedIds, inspectorOpen, leftPanelOpen, settingsOpen, locale,
@@ -205,10 +230,13 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     (activeRootRestoring ? undefined : sortedSessions[0]);
   const activeRootPath = activeSession?.rootPath;
   useEffect(() => {
+    if (folderMigrations.isLoading || migrationRecords?.some(record =>
+      record.switched && Number(record.id) > (workspace.lastFolderMigration ?? 0)
+      && workspace.activeRoot === record.source)) return;
     if (activeSession && activeSession.rootPath !== workspace.activeRoot) {
       setWorkspace((current) => ({ ...current, activeRoot: activeSession.rootPath }));
     }
-  }, [activeSession, workspace.activeRoot]);
+  }, [activeSession, folderMigrations.isLoading, migrationRecords, workspace.activeRoot, workspace.lastFolderMigration]);
   useLayoutEffect(() => {
     restoreThumbnailOrientation(activeRootPath);
   }, [activeRootPath, restoreThumbnailOrientation]);
@@ -466,6 +494,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   // rebuilding the browser projection for a newly returned page.
   const deferredAssets = useDeferredValue(assets);
   const displayedAssets = useMemo(() => (tupleFilter ? assets : deferredAssets).filter(asset => !deletion.hiddenPaths.has(asset.path)), [tupleFilter, assets, deferredAssets, deletion.hiddenPaths]);
+  const migrationView = useRef({ currentPath, query, progressivelyFilterMetadata, assets });
+  migrationView.current = { currentPath, query, progressivelyFilterMetadata, assets };
   const preloadCandidates = useMemo(() => {
     const listed = progressivelyFilterMetadata ? assets : cheapAssets;
     const visibleIds = new Set(listed.map((asset) => asset.id));
@@ -506,6 +536,15 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     ? progressiveMetadataQuery.error
     : assetsQuery.error;
   const resultsLoaded = progressivelyFilterMetadata ? !!progressiveMetadataQuery.data : !!resultData;
+  useEffect(() => {
+    if (!migrationFocus) return;
+    const more = progressivelyFilterMetadata ? progressiveMetadataQuery.hasNextPage : assetsQuery.hasNextPage;
+    if (activeId !== migrationFocus || displayedAssets.some(asset => asset.id === migrationFocus)
+      || (resultsLoaded && !more && !assetsLoading && !assetsQuery.isFetching && !progressiveWorkPending)) {
+      setMigrationFocus(undefined);
+    }
+  }, [activeId, assetsLoading, assetsQuery.hasNextPage, assetsQuery.isFetching, displayedAssets, migrationFocus,
+    progressiveMetadataQuery.hasNextPage, progressiveWorkPending, progressivelyFilterMetadata, resultsLoaded]);
   const retryAssets = () => {
     if (progressiveMetadataQuery.isFetchNextPageError && progressivelyFilterMetadata) {
       void progressiveMetadataQuery.fetchNextPage({ cancelRefetch: false });
@@ -819,6 +858,157 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     catch (cause) { setRootFailure(result.rootPath, cause); }
   }, [forgetThumbnailOrientation, queryClient, recoverSession, setRootFailure, t]);
 
+  const chooseMigrationDestination = useCallback(async (session: FolderSession, entry: DirectorySummary) => {
+    try {
+      const destinationParent = await chooseFolder();
+      if (destinationParent) setMigrationRequest({ sessionId: session.id, source: entry.path, destinationParent, name: entry.name });
+    } catch (cause) {
+      setError(String(cause));
+    }
+  }, []);
+
+  const confirmMigration = async () => {
+    if (!migrationRequest || migrationBusy) return;
+    setMigrationRequest(undefined);
+    setStartingMigration(true);
+    setError(undefined);
+    try {
+      const request = migrationRequest;
+      const record = await startFolderMigration(request.sessionId, request.source, request.destinationParent);
+      queryClient.setQueryData<Migration[]>(["folder-migrations"], (current = []) =>
+        [record, ...current.filter(item => item.id !== record.id)]);
+      void queryClient.invalidateQueries({ queryKey: ["folder-migrations"] });
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setStartingMigration(false);
+    }
+  };
+
+  const confirmMigrationRestore = async () => {
+    if (!restoreMigration || migrationBusy) return;
+    const id = restoreMigration.id;
+    setRestoreMigration(undefined);
+    setStartingMigration(true);
+    setError(undefined);
+    try {
+      const record = await restoreFolderMigrationSource(id);
+      retiredRoots.current.delete(record.source);
+      setFolderRestoreStates(current => current.filter(item => item.rootPath !== record.source));
+      await Promise.all(["folder-migrations", "open-folders", "assets", "directory-tree"].map(key =>
+        queryClient.invalidateQueries({ queryKey: [key] })));
+    } catch (cause) {
+      setError(String(cause));
+    } finally {
+      setStartingMigration(false);
+    }
+  };
+
+  useEffect(() => {
+    const move = migrationRecords?.slice().reverse().find(record =>
+      record.switched && Number(record.id) > (workspace.lastFolderMigration ?? 0));
+    if (!move || applyingMigration.current) return;
+    applyingMigration.current = move.id;
+    const switchFolder = async () => {
+      const cached = queryClient.getQueryData<FolderSession[]>(["open-folders"]) ?? [];
+      const sourceSession = cached.find(session => session.rootPath === move.source);
+      if (sourceSession) retiredRoots.current.add(move.source);
+      try {
+        const destination = cached.find(session => session.rootPath === move.destination) ?? await openFolder(move.destination);
+        const current = migrationView.current;
+        const followsActive = Boolean(current.currentPath && isSameOrDescendantPath(move.source, current.currentPath));
+        const oldPath = followsActive ? current.currentPath : undefined;
+        if (oldPath && !current.progressivelyFilterMetadata) {
+          const path = remapMigratedPath(move, oldPath);
+          const queryKey = ["assets", destination.id, path, current.query];
+          if (!queryClient.getQueryData(queryKey)) {
+            try {
+              const active = current.assets.find(asset => asset.id === useWorkspaceStore.getState().activeId);
+              const [mappedActive] = active ? await mapFolderMigrationSelection(move.id, [active.path]) : [];
+              const pages: Page<AssetSummary>[] = [];
+              const pageParams: (typeof firstBrowseCursor)[] = [];
+              let cursor: typeof firstBrowseCursor | undefined = firstBrowseCursor;
+              // The source view stays mounted while the destination loads the
+              // pages needed to keep the active photo in view.
+              const pageLimit = Math.ceil(current.assets.length / 250) + 1;
+              while (cursor && pages.length < pageLimit && migrationView.current.currentPath === oldPath) {
+                const page = await listAssets(destination.id, path, current.query, cursor.offset, cursor.snapshotRevision);
+                pageParams.push(cursor);
+                pages.push(page);
+                if (!mappedActive || page.items.some(asset => asset.id === mappedActive)) break;
+                cursor = nextBrowseCursor(page);
+              }
+              if (pages.length) queryClient.setQueryData<InfiniteData<Page<AssetSummary>>>(queryKey, { pages, pageParams });
+            } catch {
+              // The destination stays selected if the regular browse query needs to retry.
+            }
+          }
+        }
+        const latest = migrationView.current;
+        if (latest.currentPath && isSameOrDescendantPath(move.source, latest.currentPath)) {
+          const selection = useWorkspaceStore.getState();
+          const paths = new Map(latest.assets.map(asset => [asset.id, asset.path]));
+          const ids = [...new Set([...selection.selectedIds, ...(selection.activeId ? [selection.activeId] : [])])]
+            .filter(id => paths.has(id));
+          const mapped = ids.length
+            ? await mapFolderMigrationSelection(move.id, ids.map(id => paths.get(id)!)).catch(cause => {
+              setError(String(cause));
+              return [];
+            })
+            : [];
+          if (migrationView.current.currentPath === latest.currentPath) {
+            const migratedIds = new Map(ids.map((id, index) => [id, mapped[index]]));
+            const state = useWorkspaceStore.getState();
+            const nextActive = state.activeId ? migratedIds.get(state.activeId) ?? undefined : undefined;
+            useWorkspaceStore.setState({
+              activeId: nextActive,
+              selectedIds: state.selectedIds.flatMap(id => migratedIds.get(id) ?? []),
+            });
+            filteredFocusRef.current = nextActive;
+            setMigrationFocus(nextActive);
+            setFolderReveal({ sessionId: destination.id, path: remapMigratedPath(move, latest.currentPath) });
+          }
+        }
+        queryClient.setQueryData<FolderSession[]>(["open-folders"], (current = []) => {
+          if (current.some(session => session.rootPath === move.destination)) return current.filter(session => session.rootPath !== move.source);
+          if (current.some(session => session.rootPath === move.source)) {
+            return current.map(session => session.rootPath === move.source ? destination : session);
+          }
+          return [...current, destination];
+        });
+        setFolderRestoreStates(current => current.filter(item => item.rootPath !== move.source && item.rootPath !== move.destination));
+        for (const session of cached.filter(session => session.rootPath !== move.source)) {
+          const changed = [...new Set([move.source, move.destination]
+            .filter(path => isSameOrDescendantPath(session.rootPath, path))
+            .map(parentFolderPath))];
+          if (!changed.length) continue;
+          void (async () => {
+            for (const directory of changed) {
+              const tree = await refreshDirectory(session.id, directory);
+              queryClient.setQueryData<DirectoryTreeSnapshot>(["directory-tree", session.id], current => acceptDirectoryTreeSnapshot(current, tree));
+            }
+            await queryClient.invalidateQueries({ queryKey: ["directory-search", session.id] });
+          })().catch(() => undefined);
+        }
+        void queryClient.invalidateQueries({ queryKey: ["folder-people"] });
+      } catch (cause) {
+        setRootFailure(move.destination, cause);
+        queryClient.setQueryData<FolderSession[]>(["open-folders"], (current = []) =>
+          current.filter(item => item.rootPath !== move.source));
+      } finally {
+        setTupleSelections(current => Object.fromEntries(
+          Object.entries(current).map(([path, selection]) => [remapMigratedPath(move, path), selection]),
+        ));
+        setWorkspace(current => ({
+          ...remapMigratedWorkspace(current, move),
+          lastFolderMigration: Number(move.id),
+        }));
+        applyingMigration.current = undefined;
+      }
+    };
+    void switchFolder();
+  }, [migrationRecords, queryClient, setRootFailure, workspace.lastFolderMigration]);
+
   const handleRemove = useCallback(async (session: FolderSession) => {
     setError(undefined);
     try {
@@ -1090,6 +1280,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         onTrashFolder={(session, path) => void handleTrashFolder(session, path)}
         onCopyFolderPath={(session, path, relative) => void handleCopyPath(session.rootPath, path, relative)}
         onOpenInFileManager={(path) => void handleOpenInFileManager(path)}
+        onMigrateFolder={isTauri() ? (session, entry) => void chooseMigrationDestination(session, entry) : undefined}
+        migrationBusy={migrationBusy}
         onRefresh={handleRefresh}
         isRefreshing={isRefreshing || restoringFolders}
         onSettings={toggleSettings}
@@ -1149,7 +1341,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             heldAsset={heldReviewAsset}
             deletionMode={activeSession.deletionMode}
             loupeStatusTarget={loupeStatusTarget}
-            restoringActiveId={filteredFocusAction === "none" ? undefined : filteredFocusRestoreId}
+            restoringActiveId={migrationFocus ?? (filteredFocusAction === "none" ? undefined : filteredFocusRestoreId)}
             total={total}
             view={view}
             hasNextPage={progressivelyFilterMetadata ? false : assetsQuery.hasNextPage}
@@ -1170,7 +1362,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           />
         )}
         </>}
-        {peopleMode && globalPeople.surface === "library" ? <footer className="statusbar"><span>全局人物库 · 跨文件夹的人工确认记录</span><span>{globalPeople.people.length} 位人物</span></footer> : <footer className="statusbar">
+        {peopleMode && globalPeople.surface === "library" ? <footer className="statusbar"><span>全局人物库 · 跨文件夹的人工确认记录</span>
+          {migrationRecords?.length ? <FolderMigrationStatus records={migrationRecords} onRestore={setRestoreMigration} t={t} /> : null}
+          <span>{globalPeople.people.length} 位人物</span></footer> : <footer className="statusbar">
           <div className="statusbar__asset">
             <span className="statusbar__asset-path" title={statusPath}>
               <i className="status-dot" aria-hidden="true" />
@@ -1212,6 +1406,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               ) : null}
             </span>
           ) : null}
+          {migrationRecords?.length ? <FolderMigrationStatus records={migrationRecords} onRestore={setRestoreMigration} t={t} /> : null}
           <span>{assetsLoading || !activeSession && restoringFolders ? t("loading") : `${activeOrdinal === undefined ? "–" : activeOrdinal.toLocaleString()} / ${total.toLocaleString()} ${t("photos")}`}</span>
           <span className="statusbar__thumbnail-controls">
             <button
@@ -1297,6 +1492,27 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           } : undefined}
           onSkip={() => setOnboarding("done")} t={t} />
       ) : null}
+      {restoreMigration ? <Dialog open role="alertdialog" initialFocusRef={restoreMigrationCancel} dismissOnOutsideClick={false}
+        onOpenChange={open => { if (!open) setRestoreMigration(undefined); }}
+        title={t("folderMigrationRestore")}
+        description={t("folderMigrationRestoreConfirm").replace("{recovery}", () => restoreMigration.recovery ?? "")
+          .replace("{source}", () => restoreMigration.source)}>
+        <div className={dialogActions.actions}>
+          <Button ref={restoreMigrationCancel} onClick={() => setRestoreMigration(undefined)}>{t("cancel")}</Button>
+          <Button variant="primary" disabled={migrationBusy} onClick={() => void confirmMigrationRestore()}>{t("folderMigrationRestore")}</Button>
+        </div>
+      </Dialog> : null}
+      {migrationRequest ? <Dialog open role="alertdialog" dismissOnOutsideClick
+        onOpenChange={open => { if (!open) setMigrationRequest(undefined); }}
+        title={t("folderMigration")}
+        description={t("folderMigrationConfirm").replace("{source}", () => migrationRequest.source)
+          .replace("{destination}", () => migrationRequest.destinationParent.replace(/[\\/]+$/, "")
+            + (migrationRequest.destinationParent.includes("\\") ? "\\" : "/") + migrationRequest.name)}>
+        <div className={dialogActions.actions}>
+          <Button onClick={() => setMigrationRequest(undefined)}>{t("cancel")}</Button>
+          <Button variant="primary" onClick={() => void confirmMigration()}>{t("folderMigrationStart")}</Button>
+        </div>
+      </Dialog> : null}
       {settingsOpen ? <SettingsPanel t={t} activeAsset={assets.find((asset) => asset.id === activeId)} onResetFolderGuide={resetOnboarding} /> : null}
       {perfScenario ? (
         <PerfHarness

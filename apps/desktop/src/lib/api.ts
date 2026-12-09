@@ -1,4 +1,5 @@
 import type { RootRelocationPlan, RootRelocationResult } from "@/types";
+import type { FolderMigrationStatus } from "@/generated/contracts";
 import type { GlobalPerson,PersonTuple,FolderPeopleWorkspace,PersonBox } from "@/types";
 
 const demoGlobalPeople:GlobalPerson[]=[];
@@ -1437,4 +1438,23 @@ export async function relocateLibraryRoot(plan: RootRelocationPlan): Promise<Roo
   if (index < 0 || demoRoots.includes(plan.newRoot)) throw new Error("Folder list changed");
   demoRoots[index] = plan.newRoot;
   return { rootPath: plan.newRoot, linkedFiles: 2, needsReview: 2, missingFiles: 1, reusedArtifacts: 1, cacheFailures: 0 };
+}
+
+export async function startFolderMigration(
+  sessionId: string, source: string, destinationParent: string,
+): Promise<FolderMigrationStatus> {
+  if (!isTauri()) throw new Error("Folder migration requires the desktop application.");
+  return invoke("start_folder_migration", { sessionId, source, destinationParent });
+}
+
+export async function listFolderMigrations(): Promise<FolderMigrationStatus[]> {
+  return isTauri() ? invoke("folder_migration_statuses") : [];
+}
+
+export async function restoreFolderMigrationSource(id: string): Promise<FolderMigrationStatus> {
+  return invoke("restore_folder_migration_source", { id });
+}
+
+export async function mapFolderMigrationSelection(id: string, paths: string[]): Promise<(string | null)[]> {
+  return isTauri() ? invoke("folder_migration_selection", { id, paths }) : paths.map(() => null);
 }

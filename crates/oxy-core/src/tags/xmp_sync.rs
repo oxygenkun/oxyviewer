@@ -121,6 +121,7 @@ impl TagXmpSync {
             if self.runtime.is_stopping() {
                 break;
             }
+            let _cutover = self.files.migration_cutover.read();
             if let Err(error) = sync_path(&self.tags, &self.files, &self.metadata, &path) {
                 self.tags
                     .fail_tag_xmp_sync(&path, &error)

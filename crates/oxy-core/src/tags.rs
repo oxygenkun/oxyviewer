@@ -34,6 +34,8 @@ pub enum TagError {
     TagHierarchyCycle,
     #[error("a tag with this name already exists at this level")]
     DuplicateTagName,
+    #[error("This photo path was retired by a folder move. Select the photo at its new location.")]
+    RetiredMigrationPath,
 }
 
 /// The tag vocabulary and the assignments over one store.
@@ -238,6 +240,9 @@ impl Tags {
         if !crate::tags::repo::tag_exists(&transaction, tag_id)? {
             return Err(TagError::MissingTagParent);
         }
+        if crate::files::repo::retired_migration_path(&transaction, paths)? {
+            return Err(TagError::RetiredMigrationPath);
+        }
         let path_strings = selection_paths(paths);
         for path in &path_strings {
             if assigned {
@@ -392,7 +397,9 @@ impl Tags {
         let transaction = connection.transaction().map_err(StoreError::from)?;
         // An edit may have committed while the vocabulary was being resolved.
         // Recheck under the write transaction before replacing sidecar sources.
-        if crate::tags::repo::has_pending_sync(&transaction, &asset_path)? {
+        if crate::tags::repo::has_pending_sync(&transaction, &asset_path)?
+            || crate::files::repo::retired_migration_path(&transaction, &[path.to_owned()])?
+        {
             return Ok(false);
         }
         let previous_tag_ids =

@@ -8,7 +8,7 @@ pub use external_apps::ExternalAppManager;
 use crate::{
     browse::{BrowseService, tree_queue::DirectoryTreeQueue},
     events::CoreEvent,
-    files::{FileService, FsCatalog},
+    files::{FileService, FolderMigrationService, FsCatalog},
     jobs::JobRegistry,
     library::{Library, LibraryService, scheduling::LibraryIndexQueue},
     metadata::{BurstScanner, MetadataService, provider::ProviderManager},
@@ -52,6 +52,7 @@ pub struct OxyApp {
     pub external_apps: Arc<ExternalAppManager>,
     pub files: Arc<FsCatalog>,
     pub file_service: Arc<FileService>,
+    pub folder_migration: Arc<FolderMigrationService>,
     pub jobs: Arc<JobRegistry>,
     pub library_service: Arc<LibraryService>,
     pub tags: Arc<Tags>,
@@ -185,6 +186,11 @@ impl OxyApp {
             runtime: runtime.clone(),
             gate: Default::default(),
         });
+        let folder_migration = Arc::new(FolderMigrationService {
+            files: file_service.clone(),
+            library: library_service.clone(),
+            data_dir: paths.data_dir,
+        });
         let browse = Arc::new(BrowseService {
             snapshots,
             projections,
@@ -207,6 +213,7 @@ impl OxyApp {
                 external_apps,
                 files,
                 file_service,
+                folder_migration,
                 jobs,
                 library_service,
                 tags,

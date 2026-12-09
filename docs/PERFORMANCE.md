@@ -16,6 +16,12 @@ end-to-end regression harness that enforces these budgets is described in
 
 Refactoring guardrails and regression checks: [Performance invariants](PERFORMANCE_INVARIANTS.md).
 
+Folder migration runs one CoreRuntime worker and yields between copy/hash
+chunks when foreground browsing is active. Directory opens keep their existing
+non-recursive path during copying. The cutover does one final tree reconciliation
+and a SQLite path-rebinding transaction. The original tree remains on the
+source volume as a backup after cutover.
+
 Loupe full-image predecode starts only after the selected image's presentation
 is ready. Settings → Media stores a maximum of 0–20 subsequent images (default
 2; 0 disables it), following the current browsing direction without wrapping.

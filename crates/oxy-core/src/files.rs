@@ -7,6 +7,7 @@ use crate::browse::types::{
     DirectoryTreeSnapshot, FolderSession, Page, SortDirection,
 };
 use crate::files::types::{FileDeletionMode, FileOperation, FileOperationResult};
+pub use migration::FolderMigrationService;
 use oxy_media::types::AssetKind;
 use parking_lot::{Mutex, RwLock};
 pub use service::FileService;
@@ -30,6 +31,7 @@ mod bulk_attributes;
 pub mod drag;
 pub mod external_apps;
 mod identity;
+pub(crate) mod migration;
 
 pub use identity::{FileObservation, observe_file, relocation_directory};
 
@@ -60,6 +62,7 @@ pub enum FsError {
 
 #[derive(Default)]
 pub struct FsCatalog {
+    pub(crate) migration_cutover: RwLock<()>,
     sessions: RwLock<HashMap<String, PathBuf>>,
     asset_cache: RwLock<HashMap<PathBuf, Arc<Vec<AssetSummary>>>>,
     directory_cache: RwLock<HashMap<PathBuf, Arc<Vec<DirectorySummary>>>>,
@@ -608,6 +611,9 @@ pub fn scan_index_directory(root: &Path) -> Result<DirectoryScan, FsError> {
     let mut directories = Vec::new();
     for entry in fs::read_dir(root)? {
         let Ok(entry) = entry else { continue };
+        if migration::is_workspace_entry(&entry.file_name()) {
+            continue;
+        }
         let path = entry.path();
         if path.is_dir() {
             let Some(name) = path
@@ -651,6 +657,9 @@ pub fn scan_index_directories_with_checkpoint(
     for entry in fs::read_dir(root)? {
         checkpoint();
         let entry = entry?;
+        if migration::is_workspace_entry(&entry.file_name()) {
+            continue;
+        }
         let path = entry.path();
         let is_directory = entry.file_type().map_or_else(
             |_| path.is_dir(),
@@ -1174,7 +1183,7 @@ fn summary_from_attributes(
         .to_owned();
 
     Ok(Some(AssetSummary {
-        id: stable_id(&path.to_string_lossy()),
+        id: asset_id(path),
         path: path.to_owned(),
         name,
         extension: extension.to_ascii_uppercase(),
@@ -1324,6 +1333,10 @@ fn ensure_available(path: &Path) -> Result<(), FsError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
     }
+}
+
+pub(crate) fn asset_id(path: &Path) -> String {
+    stable_id(&path.to_string_lossy())
 }
 
 fn stable_id(value: &impl Hash) -> String {

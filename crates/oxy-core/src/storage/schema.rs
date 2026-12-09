@@ -243,6 +243,7 @@ mod tests {
             .execute_batch(
                 "INSERT INTO library_roots(path, sort_order) VALUES ('/photos', 0);
                  INSERT INTO file_operation_recovery(operation_json,phase) VALUES ('{}','prepared');
+                 INSERT INTO folder_migrations(state_json,active) VALUES ('{}',1);
                  INSERT INTO custom_tags(id, name, name_key, sort_order) VALUES (1, 'People', 'people', 0);
                  INSERT INTO asset_tags(asset_path, tag_id) VALUES ('/photo.jpg', 1);
                  INSERT INTO asset_tag_sources(asset_path, tag_id, source_kind, source_id) VALUES ('/photo.jpg', 1, 'manual', '');
