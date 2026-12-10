@@ -58,7 +58,7 @@ fn has_extra_data(path: &Path) -> io::Result<bool> {
 pub(super) fn preserve_permissions(
     _source: &Path,
     target: &Path,
-    source: &fs::Metadata,
+    source: &std::fs::Metadata,
 ) -> io::Result<()> {
     use std::fs;
     use std::os::unix::fs::{MetadataExt, chown};
