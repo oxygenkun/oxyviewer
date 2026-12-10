@@ -11,7 +11,7 @@ import { requestMetadata, startAssetDrag } from "@/lib/api";
 import { useAssetDrag } from "@/lib/hooks/useAssetDrag";
 import type { MessageKey } from "@/lib/i18n";
 import { useExternalAppSettings } from "@/lib/media/externalApps";
-import { AssetContextMenu, type AssetMenuTarget } from "./AssetContextMenu";
+import { AssetContextMenu, type AssetMenuTarget, type FolderMenuTarget } from "./AssetContextMenu";
 import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
 import { matchesAction } from "@/lib/ui/shortcuts";
 import { listenShortcutInput } from "@/lib/ui/shortcutInput";
@@ -39,6 +39,8 @@ const NO_FOLDERS: TagBrowseFolder[] = [];
 interface AssetBrowserProps {
   folders?: TagBrowseFolder[];
   onOpenFolder?: (folder: TagBrowseFolder) => void;
+  onLocateInBrowse?: (target: AssetSummary | TagBrowseFolder) => void;
+  locatedPhoto?: Pick<AssetSummary, "id" | "path">;
   photoCount?: number;
   gridPosition?: GridPosition;
   heldIndex?: number;
@@ -137,6 +139,7 @@ const AssetCard = memo(function AssetCard({
       onFocus={onFocusAsset ? () => onFocusAsset(asset.id) : undefined}
       onClick={handleSelect}
       onDoubleClick={handleOpen}
+      onContextMenu={handleContextMenu}
       title={asset.path}
     >
       <Thumbnail
@@ -144,7 +147,6 @@ const AssetCard = memo(function AssetCard({
         enabled={resourcesEnabled}
         priority={priority}
         rank={rank}
-        onContextMenu={handleContextMenu}
       />
       {burst ? (
         <span
@@ -167,7 +169,7 @@ const AssetCard = memo(function AssetCard({
 });
 
 export function AssetBrowser(props: AssetBrowserProps) {
-  const [contextMenu, setContextMenu] = useState<AssetMenuTarget>();
+  const [contextMenu, setContextMenu] = useState<AssetMenuTarget | FolderMenuTarget>();
   const [dragError, setDragError] = useState<string>();
   const onAssetDrag = useCallback((asset: AssetSummary) => {
     const state = useWorkspaceStore.getState();
@@ -194,6 +196,11 @@ export function AssetBrowser(props: AssetBrowserProps) {
       y: event.clientY,
     });
   }, [select]);
+  const showFolderContextMenu = useCallback((event: React.MouseEvent, folder: TagBrowseFolder) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu({ folder, x: event.clientX, y: event.clientY });
+  }, []);
   const requestTrash = useCallback((asset: AssetSummary) => {
     const selected = new Set(useWorkspaceStore.getState().selectedIds);
     const targets = selected.has(asset.id)
@@ -236,6 +243,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
           {...props}
           keyboardSuppressed={Boolean(contextMenu)}
           onAssetContextMenu={showContextMenu}
+          onFolderContextMenu={props.onLocateInBrowse ? showFolderContextMenu : undefined}
           onAssetDrag={onAssetDrag}
         />
         {props.isFetchingNextPage ? <div className="loading-more" role="status">Loading...</div> : null}
@@ -250,7 +258,15 @@ export function AssetBrowser(props: AssetBrowserProps) {
         <button onClick={() => setDragError(undefined)}>{props.t("dismissNotice")}</button>
       </div> : null}
       {content}
-      {contextMenu ? <AssetContextMenu
+      {contextMenu && "folder" in contextMenu && props.onLocateInBrowse ? <AssetContextMenu
+        key={`${contextMenu.folder.path}:${contextMenu.x}:${contextMenu.y}`}
+        mode="folder"
+        target={contextMenu}
+        t={props.t}
+        onDismiss={dismissContextMenu}
+        onLocateInBrowse={props.onLocateInBrowse}
+      /> : null}
+      {contextMenu && "asset" in contextMenu ? <AssetContextMenu
         key={`${contextMenu.asset.id}:${contextMenu.x}:${contextMenu.y}`}
         target={contextMenu}
         settings={externalApps.data}
@@ -262,6 +278,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
         onSettings={() => openSettings("externalApps")}
         onCopy={props.onCopyAssetPath}
         onReveal={props.onOpenInFileManager}
+        onLocateInBrowse={props.onLocateInBrowse}
         selectionCount={useWorkspaceStore.getState().selectedIds.length}
         onTrash={requestTrash}
       /> : null}
@@ -274,6 +291,7 @@ function VirtualGrid({
   assets,
   folders = NO_FOLDERS,
   onOpenFolder,
+  locatedPhoto,
   gridPosition,
   total,
   hasNextPage,
@@ -282,10 +300,12 @@ function VirtualGrid({
   t,
   keyboardSuppressed = false,
   onAssetContextMenu,
+  onFolderContextMenu,
   onAssetDrag,
 }: AssetBrowserProps & {
   keyboardSuppressed?: boolean;
   onAssetContextMenu: (event: React.MouseEvent, asset: AssetSummary) => void;
+  onFolderContextMenu?: (event: React.MouseEvent, folder: TagBrowseFolder) => void;
   onAssetDrag: (asset: AssetSummary) => void;
 }) {
   const parentRef = useRef<HTMLDivElement>(null);
@@ -330,11 +350,16 @@ function VirtualGrid({
   const assetCount = virtualAssetCount(loadedCount, adjustedTotal);
   const rowCount = gridRowCount(assetCount, columns);
   const loadedRowCount = gridRowCount(loadedCount, columns);
-  const restoreActiveId = useRef(activeId).current;
+  const restoreActiveId = useRef(locatedPhoto ? undefined : activeId).current;
   const restoreAssetIndex = activeAssetIndex(gridAssets, restoreActiveId);
   const restoreRowIndex = restoreAssetIndex === undefined
     ? undefined
     : gridRowForAsset(restoreAssetIndex + folders.length, columns);
+  const locatedIndex = activeAssetIndex(gridAssets, locatedPhoto?.id);
+  const locatedRow = locatedIndex === undefined ? undefined : gridRowForAsset(locatedIndex + folders.length, columns);
+  const locatedGroup = locatedPhoto && byMember.get(locatedPhoto.path)?.representative;
+  const collapsedLocatedGroup = locatedGroup && locatedGroup !== locatedPhoto?.path && !expanded.has(locatedGroup)
+    ? locatedGroup : undefined;
   const restoreApplied = useRef(false);
   const virtualizer = useVirtualizer({
     count: rowCount,
@@ -344,7 +369,7 @@ function VirtualGrid({
   });
   const rows = virtualizer.getVirtualItems();
   const restoreScroll = useRef(gridPosition?.scrollTop ?? 0);
-  const restoreFocus = useRef(gridPosition?.focus);
+  const restoreFocus = useRef(locatedPhoto?.id ?? gridPosition?.focus);
   const positionApplied = useRef(false);
   useLayoutEffect(() => {
     const element = parentRef.current;
@@ -353,16 +378,6 @@ function VirtualGrid({
     if (element.scrollTop < restoreScroll.current && hasNextPage) return;
     positionApplied.current = true;
   }, [gridPosition, hasNextPage, assetCount]);
-  useLayoutEffect(() => {
-    const key = restoreFocus.current;
-    if (!key) return;
-    const card = parentRef.current?.querySelector<HTMLButtonElement>(`[data-grid-key="${CSS.escape(key)}"]`);
-    if (card) {
-      restoreFocus.current = undefined;
-      card.focus({ preventScroll: true });
-    }
-  }, [rows]);
-
   const collapsingRepresentativeRef = useRef<string | undefined>(undefined);
   const toggleBurst = useCallback((representative: string) => {
     if (expanded.has(representative)) {
@@ -445,6 +460,28 @@ function VirtualGrid({
     restoreApplied.current = true;
     virtualizer.scrollToIndex(restoreRowIndex, { align: "center" });
   }, [gridPosition, restoreRowIndex, rowHeight, virtualizer]);
+
+  useLayoutEffect(() => {
+    if (!locatedPhoto) return;
+    if (collapsedLocatedGroup) {
+      toggle(collapsedLocatedGroup);
+      return;
+    }
+    if (locatedRow === undefined) return;
+    if (gridPosition) gridPosition.focus = locatedPhoto.id;
+    restoreFocus.current = locatedPhoto.id;
+    virtualizer.scrollToIndex(locatedRow, { align: "auto" });
+  }, [collapsedLocatedGroup, gridPosition, locatedPhoto, locatedRow, toggle, virtualizer]);
+
+  useLayoutEffect(() => {
+    const key = restoreFocus.current;
+    if (!key) return;
+    const card = parentRef.current?.querySelector<HTMLButtonElement>(`[data-grid-key="${CSS.escape(key)}"]`);
+    if (card) {
+      restoreFocus.current = undefined;
+      card.focus({ preventScroll: true });
+    }
+  }, [locatedPhoto, locatedRow, rows]);
 
   useLayoutEffect(() => {
     const representative = collapsingRepresentativeRef.current;
@@ -579,6 +616,7 @@ function VirtualGrid({
                       if (gridPosition) gridPosition.focus = key;
                     }}
                     onClick={(event) => event.currentTarget.focus()}
+                    onContextMenu={onFolderContextMenu ? (event) => onFolderContextMenu(event, folder) : undefined}
                     onDoubleClick={() => onOpenFolder?.(folder)}
                     onKeyDown={(event) => {
                       if (event.key !== "Enter" || event.repeat) return;

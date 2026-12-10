@@ -1,30 +1,46 @@
-import { ChevronRight, Copy, ExternalLink, FolderOpen, Trash2 } from "lucide-react";
+import { ChevronRight, Copy, ExternalLink, FolderOpen, LocateFixed, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { platformFileManager } from "@/lib/browse/folderPaths";
 import type { MessageKey } from "@/lib/i18n";
-import type { AssetSummary, ExternalAppSettings, FileDeletionMode } from "@/types";
+import type { AssetSummary, ExternalAppSettings, FileDeletionMode, TagBrowseFolder } from "@/types";
 
 export interface AssetMenuTarget { asset: AssetSummary; x: number; y: number }
-interface Props {
+export interface FolderMenuTarget { folder: TagBrowseFolder; x: number; y: number }
+
+interface MenuProps {
+  t: (key: MessageKey) => string;
+  onDismiss: () => void;
+}
+
+interface AssetMenuProps extends MenuProps {
+  mode?: "asset";
   target: AssetMenuTarget;
   settings?: ExternalAppSettings;
   settingsError?: boolean;
   deletionMode: FileDeletionMode;
   selectionCount?: number;
-  t: (key: MessageKey) => string;
-  onDismiss: () => void;
   onOpen: (path: string, appId?: string) => void;
   onSettings: () => void;
   onCopy: (asset: AssetSummary, relative: boolean) => void;
   onReveal: (path: string) => void;
+  onLocateInBrowse?: (asset: AssetSummary) => void;
   onTrash: (asset: AssetSummary) => void;
+}
+
+interface FolderMenuProps extends MenuProps {
+  mode: "folder";
+  target: FolderMenuTarget;
+  onLocateInBrowse: (folder: TagBrowseFolder) => void;
 }
 
 const managerLabels = { finder: "openInFinder", windowsExplorer: "openInWindowsExplorer", generic: "openInFileManager" } as const;
 const clamp = (value: number, size: number, limit: number) => Math.max(8, Math.min(value, limit - size - 8));
 
-export function AssetContextMenu({ target, settings, settingsError, deletionMode, selectionCount = 1, t, onDismiss, onOpen, onSettings, onCopy, onReveal, onTrash }: Props) {
+export function AssetContextMenu(props: AssetMenuProps | FolderMenuProps) {
+  const { target, t, onDismiss } = props;
+  const assetMenu = props.mode === "folder" ? undefined : props;
+  const { settings, settingsError, deletionMode, selectionCount = 1 } = assetMenu ?? {};
   const root = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLDivElement>(null);
   const submenu = useRef<HTMLDivElement>(null);
@@ -101,27 +117,38 @@ export function AssetContextMenu({ target, settings, settingsError, deletionMode
   };
   const closeSubmenu = () => setExpanded(false);
   return createPortal(<div ref={root} onKeyDown={onKeyDown} onContextMenu={(event) => event.preventDefault()}>
-    <div ref={main} className="asset-context-menu asset-context-menu--external" role="menu" aria-label={target.asset.name} style={{ left: position.x, top: position.y }}>
-      {defaultApp ? <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => onOpen(target.asset.path, defaultApp.id))}><ExternalLink size={13} /><span>{label(defaultApp.name)}</span></button> : null}
-      <button ref={trigger} role="menuitem" aria-haspopup="menu" aria-expanded={expanded} onPointerEnter={() => setExpanded(true)}
-        onClick={() => {
-          if (expanded) submenu.current?.querySelector<HTMLButtonElement>("button")?.focus();
-          else { keyboardOpen.current = true; setExpanded(true); }
-        }}>
-        <ExternalLink size={13} /><span>{t("externalOpenWith")}</span><ChevronRight size={13} />
-      </button>
-      <div role="separator" />
-      <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => onCopy(target.asset, true))}><Copy size={13} />{t("copyRelativePath")}</button>
-      <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => onCopy(target.asset, false))}><Copy size={13} />{t("copyAbsolutePath")}</button>
-      <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => onReveal(target.asset.path))}><FolderOpen size={13} />{t(managerLabels[platformFileManager()])}</button>
-      <div role="separator" />
-      <button role="menuitem" data-variant="danger" onPointerEnter={closeSubmenu} onClick={() => run(() => onTrash(target.asset))}><Trash2 size={13} />{deleteLabel}</button>
+    <div ref={main} className="asset-context-menu asset-context-menu--external" role="menu"
+      aria-label={"asset" in target ? target.asset.name : target.folder.name} style={{ left: position.x, top: position.y }}>
+      {props.mode === "folder" ? (
+        <button role="menuitem" onClick={() => run(() => props.onLocateInBrowse(props.target.folder))}>
+          <LocateFixed size={13} />{t("locateInBrowse")}
+        </button>
+      ) : <>
+        {defaultApp ? <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onOpen(props.target.asset.path, defaultApp.id))}><ExternalLink size={13} /><span>{label(defaultApp.name)}</span></button> : null}
+        <button ref={trigger} role="menuitem" aria-haspopup="menu" aria-expanded={expanded} onPointerEnter={() => setExpanded(true)}
+          onClick={() => {
+            if (expanded) submenu.current?.querySelector<HTMLButtonElement>("button")?.focus();
+            else { keyboardOpen.current = true; setExpanded(true); }
+          }}>
+          <ExternalLink size={13} /><span>{t("externalOpenWith")}</span><ChevronRight size={13} />
+        </button>
+        <div role="separator" />
+        <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onCopy(props.target.asset, true))}><Copy size={13} />{t("copyRelativePath")}</button>
+        <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onCopy(props.target.asset, false))}><Copy size={13} />{t("copyAbsolutePath")}</button>
+        {props.onLocateInBrowse ? <button role="menuitem" onPointerEnter={closeSubmenu}
+          onClick={() => run(() => props.onLocateInBrowse?.(props.target.asset))}>
+          <LocateFixed size={13} />{t("locateInBrowse")}
+        </button> : null}
+        <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onReveal(props.target.asset.path))}><FolderOpen size={13} />{t(managerLabels[platformFileManager()])}</button>
+        <div role="separator" />
+        <button role="menuitem" data-variant="danger" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onTrash(props.target.asset))}><Trash2 size={13} />{deleteLabel}</button>
+      </>}
     </div>
-    {expanded ? <div ref={submenu} className="asset-context-menu asset-context-menu--external" role="menu" aria-label={t("externalOpenWith")} style={{ left: subPosition.x, top: subPosition.y }}>
-      {settings?.apps.map((app) => <button key={app.id} role="menuitem" title={app.executablePath} onClick={() => run(() => onOpen(target.asset.path, app.id))}><ExternalLink size={13} /><span>{label(app.name)}</span></button>)}
+    {expanded && assetMenu ? <div ref={submenu} className="asset-context-menu asset-context-menu--external" role="menu" aria-label={t("externalOpenWith")} style={{ left: subPosition.x, top: subPosition.y }}>
+      {settings?.apps.map((app) => <button key={app.id} role="menuitem" title={app.executablePath} onClick={() => run(() => assetMenu.onOpen(assetMenu.target.asset.path, app.id))}><ExternalLink size={13} /><span>{label(app.name)}</span></button>)}
       {settings?.apps.length ? <div role="separator" /> : null}
-      <button role="menuitem" onClick={() => run(() => onOpen(target.asset.path))}>{t("externalMore")}</button>
-      {!settings?.apps.length || settingsError ? <button role="menuitem" onClick={() => run(onSettings)}>{t("externalConfigure")}</button> : null}
+      <button role="menuitem" onClick={() => run(() => assetMenu.onOpen(assetMenu.target.asset.path))}>{t("externalMore")}</button>
+      {!settings?.apps.length || settingsError ? <button role="menuitem" onClick={() => run(assetMenu.onSettings)}>{t("externalConfigure")}</button> : null}
     </div> : null}
   </div>, document.body);
 }
