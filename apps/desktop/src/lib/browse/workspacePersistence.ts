@@ -11,6 +11,7 @@ const LOUPE_CONTROLS_AUTO_HIDE_KEY = "oxyviewer.loupe-controls-auto-hide.v1";
 const LOUPE_WHEEL_ZOOM_KEY = "oxyviewer.loupe-wheel-zoom.v1";
 const UI_FONT_SCALE_KEY = "oxyviewer.ui-font-scale.v1";
 const PEOPLE_MODULE_VISIBLE_KEY = "oxyviewer.people-module-visible.v1";
+const AUTO_CHECK_UPDATES_KEY = "oxyviewer.auto-check-updates.v1";
 const THUMBNAIL_ORIENTATIONS_KEY = "oxyviewer.thumbnail-orientations.v1";
 const TAG_FOLDER_LAYOUT_KEY = "oxyviewer.tag-folder-layout.v1";
 export const UI_FONT_SCALES = [0.8, 1, 1.25, 1.5, 1.75] as const;
@@ -289,6 +290,16 @@ export function savePeopleModuleVisible(visible: boolean, storage?: StorageLike)
   } catch {
     // Display preferences must never prevent the viewer from opening.
   }
+}
+
+export function loadAutoCheckUpdates(): boolean {
+  try { return window.localStorage.getItem(AUTO_CHECK_UPDATES_KEY) !== "false"; }
+  catch { return true; }
+}
+
+export function saveAutoCheckUpdates(enabled: boolean): void {
+  try { window.localStorage.setItem(AUTO_CHECK_UPDATES_KEY, String(enabled)); }
+  catch { /* The preference still applies for this session. */ }
 }
 
 export function loadUiFontScale(storage?: StorageLike): UiFontScale {

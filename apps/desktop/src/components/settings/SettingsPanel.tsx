@@ -25,6 +25,7 @@ import {
   updateCacheSettings,
 } from "@/lib/api";
 import { clearImageProjections } from "@/lib/projection/imageProjection";
+import { useAvailableUpdate } from "@/lib/hooks/useReleaseUpdates";
 import {
   GIB,
   MAX_CACHE_GB,
@@ -54,6 +55,7 @@ const languages: { value: Locale; label: string }[] = [
 ];
 
 export function SettingsPanel({ t, activeAsset, onResetFolderGuide }: SettingsPanelProps) {
+  const availableUpdate = useAvailableUpdate();
   const queryClient = useQueryClient();
   const [limitGb, setLimitGb] = useState(10);
   const [clearArmed, setClearArmed] = useState(false);
@@ -188,7 +190,12 @@ export function SettingsPanel({ t, activeAsset, onResetFolderGuide }: SettingsPa
                 }}
               >
                 {tab.icon}
-                <span>{tab.label}</span>
+                <span className="settings-panel__tab-label">
+                  <span>{tab.label}</span>
+                  {tab.id === "about" && availableUpdate ? (
+                    <span className="settings-panel__update-badge">{t("aboutUpdateBadge")}</span>
+                  ) : null}
+                </span>
               </button>
             ))}
           </nav>

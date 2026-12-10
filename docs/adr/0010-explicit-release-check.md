@@ -1,4 +1,4 @@
-# ADR 0010: Explicit-only release check in the About panel
+# ADR 0010: Advisory release checks
 
 ## Status
 
@@ -7,9 +7,8 @@ Accepted.
 ## Context
 
 Users need to know which OxyViewer build they are running, where the project
-lives, who publishes it, and whether a newer release exists. The application is
-otherwise local-first: the only outbound request in the shipping code is the
-ExifTool capability download, which is also user-initiated and hash-pinned
+lives, who publishes it, and whether a newer release exists. The application
+also supports a user-initiated, hash-pinned ExifTool capability download
 ([ADR 0007](0007-optional-exiftool-capability.md)).
 
 Three options were considered:
@@ -27,8 +26,12 @@ Three options were considered:
 
 Accept option 3, with these boundaries:
 
-- The check runs only when the user clicks "Check for updates" in Settings →
-  About. There is no polling, no start-up check, and no background request.
+- The desktop app checks once, one minute after startup, if automatic checking
+  is enabled at that point. The About tab stores this preference locally and
+  defaults it to enabled. "Check for updates" in About remains available at any
+  time. A manual check and a startup check share any request already in flight.
+- A newer release adds a dot to the settings gear and an update badge to the
+  About tab. About shows the release details and links to the release page.
 - The request happens in Rust on a blocking worker with a fixed 15-second
   timeout and a bounded response body, so the settings panel cannot hang on a
   slow or misbehaving network.
@@ -46,8 +49,8 @@ Accept option 3, with these boundaries:
   therefore shows no copyright line rather than a permanently empty one. The
   license still comes from `bundle.license`, which the generated config keeps,
   and is shown as a fixed AGPL link.
-- The result is advisory. Nothing is downloaded, executed, or installed, and a
-  failed check only reports an error.
+- Upgrades are initiated from the release page. A failed manual check reports an
+  error in About. A failed startup check is silent.
 - The panel cannot open arbitrary URLs. Repository, releases, and license links
   are compiled-in constants, and the release URL returned by the API is accepted
   only when it starts with the project release prefix.
@@ -56,10 +59,8 @@ Accept option 3, with these boundaries:
 
 - Users learn about newer releases without the app gaining an update channel,
   code-signing dependency, or rollback obligations.
-- Upgrading stays a manual download, and users on a network without GitHub access
-  see a plain error instead of an update prompt.
-- The check is subject to unauthenticated GitHub API rate limits; the UI reports
-  a rate-limit failure rather than retrying.
+- The check makes one request per attempt, subject to unauthenticated GitHub
+  API rate limits.
 - A future automatic updater is still gated on the requirements from ADR 0007:
   an OxyViewer-signed manifest, expanded-payload hashes, a `current` pointer,
   and rollback. This ADR does not weaken that bar.
