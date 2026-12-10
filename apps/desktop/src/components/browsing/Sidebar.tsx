@@ -43,6 +43,7 @@ import type { DirectorySummary, DirectoryTreeNode, DirectoryTreeSnapshot, Folder
 import { ConfirmTrashDialog } from "@/components/overlay/ConfirmTrashDialog";
 import { FolderMetadataSyncDialog } from "@/components/overlay/FolderMetadataSyncDialog";
 import { useFolderMetadataSync } from "@/lib/hooks/useFolderMetadataSync";
+import { useAvailableUpdate } from "@/lib/hooks/useReleaseUpdates";
 import { FolderNameButton } from "./FolderNameButton";
 import { UnavailableFolder } from "./UnavailableFolder";
 import type { RootRelocationPlan } from "@/types";
@@ -317,6 +318,10 @@ export function Sidebar({
 }: SidebarProps) {
   const peopleMode = mode === "people";
   const tagsMode = mode === "tags";
+  const availableUpdate = useAvailableUpdate();
+  const settingsLabel = availableUpdate
+    ? `${t("settings")} · ${t("aboutUpdateAvailable").replace("{version}", availableUpdate.latestVersion)}`
+    : t("settings");
   const queryClient = useQueryClient();
   const metadataSync = useFolderMetadataSync(t);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -1020,11 +1025,12 @@ export function Sidebar({
       <div className="sidebar__bottom">
         <button
           className="sidebar__bottom-btn"
-          title={t("settings")}
-          aria-label={t("settings")}
+          title={settingsLabel}
+          aria-label={settingsLabel}
           onClick={onSettings}
         >
           <Settings size={15} />
+          {availableUpdate ? <span className="sidebar__update-dot" aria-hidden="true" /> : null}
         </button>
       </div>
     </aside>

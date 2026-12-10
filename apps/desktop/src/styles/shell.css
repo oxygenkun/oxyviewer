@@ -411,6 +411,7 @@
   padding: 4px 5px;
 }
 .sidebar__bottom-btn {
+  position: relative;
   display: grid;
   place-items: center;
   width: 26px;
@@ -420,6 +421,16 @@
   background: transparent;
 }
 .sidebar__bottom-btn:hover { color: var(--text); background: var(--surface-hover); }
+.sidebar__update-dot {
+  position: absolute;
+  inset-block-start: 3px;
+  inset-inline-end: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-system-red) 72%, transparent);
+  pointer-events: none;
+}
 
 .workspace.workspace--people-library { grid-template-rows: minmax(0, 1fr) auto; }
 @media (max-width: 1180px) {

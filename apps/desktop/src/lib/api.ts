@@ -1392,8 +1392,7 @@ export async function getAppInfo(): Promise<AppInfo> {
 /**
  * Queries GitHub Releases for the newest published release.
  *
- * Only user-initiated: the app never polls for updates in the background, and it
- * never downloads or installs one from this path.
+ * Used by the startup check and the manual About action.
  */
 export async function checkForUpdates(): Promise<UpdateStatus> {
   if (!isTauri()) {

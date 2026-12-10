@@ -88,9 +88,6 @@ it("reports the running build and opens the fixed project links", async () => {
   expect(
     [...host.querySelectorAll(".about-settings__facts dd button")].at(-1)?.getAttribute("title"),
   ).toBe(appInfo.license);
-  // No network disclaimer: the check is explicit and the button says so.
-  expect(host.textContent).not.toContain("后台联网");
-
   await click("github.com/oxygenkun/oxyviewer");
   expect(openAboutLink).toHaveBeenCalledWith("repository");
 

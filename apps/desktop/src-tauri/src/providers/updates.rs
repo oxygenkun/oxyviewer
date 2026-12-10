@@ -1,9 +1,6 @@
-//! Manual release check backing the About settings panel.
+//! Advisory release check backing the startup notification and About panel.
 //!
-//! OxyViewer performs no background network I/O. A request is issued only when
-//! the user explicitly asks for a release check, and the answer is advisory: the
-//! app reports the newest published release and links to it, but never downloads
-//! or installs anything from this code path.
+//! The app reports the newest published release and links to its download page.
 //!
 //! Every value that reaches the frontend is either a fixed project URL or comes
 //! from the GitHub Releases API, so the About panel cannot be used to open an

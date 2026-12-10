@@ -68,6 +68,7 @@ import { recordBrowseTiming } from "@/lib/diagnostics/browseDiagnostics";
 import { firstBrowseCursor, nextBrowseCursor } from "@/lib/browse/browsePagination";
 import { removeAssetFromInfiniteData } from "@/lib/browse/assetQueryCache";
 import { useBackgroundAssetPagination } from "@/lib/hooks/useBackgroundAssetPagination";
+import { useStartupUpdateCheck } from "@/lib/hooks/useReleaseUpdates";
 import { useSidecarMetadata } from "@/lib/hooks/useSidecarMetadata";
 import { refreshImportedTagQueries } from "@/lib/assets/tagActions";
 import { insertRestoredFolder, mergeFolderRestoreStates, replaceFolderRestoreFailure, restoreFoldersProgressively, type FolderRestoreState } from "@/lib/browse/folderRestoration";
@@ -137,6 +138,7 @@ const IMPORT_NOTICE_MS = 6000;
 const NEXT_GUIDE_STEP = { folder: "grid", grid: "loupe", loupe: "inspector", inspector: "done" } as const;
 
 export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
+  useStartupUpdateCheck(isTauri() && !perfScenario);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(() => perfScenario ? { currentDirectories: {} } : loadWorkspace());
   const [browseProgress, setBrowseProgress] = useState<DirectoryBrowseProgress>();
   const retiredRoots = useRef(new Set<string>());

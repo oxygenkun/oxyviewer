@@ -13,6 +13,7 @@ import {
   type ShortcutSlots,
 } from "@/lib/ui/shortcuts";
 import {
+  loadAutoCheckUpdates,
   loadFocusAreasVisible,
   loadFullPredecodeCount,
   saveFullPredecodeCount,
@@ -26,6 +27,7 @@ import {
   loadThumbnailOrientations,
   loadUiFontScale,
   normalizeLoupeZoomSensitivity,
+  saveAutoCheckUpdates,
   saveFocusAreasVisible,
   saveLayoutSize,
   saveLoupeControlsAutoHide,
@@ -58,6 +60,8 @@ interface WorkspaceState {
   inspectorOpen: boolean;
   leftPanelOpen: boolean;
   settingsOpen: boolean;
+  autoCheckUpdates: boolean;
+  setAutoCheckUpdates: (enabled: boolean) => void;
   peopleModuleVisible: boolean;
   sidebarMode: SidebarMode;
   inactiveSelection: ViewSelection;
@@ -144,6 +148,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   inspectorOpen: true,
   leftPanelOpen: true,
   settingsOpen: false,
+  autoCheckUpdates: loadAutoCheckUpdates(),
+  setAutoCheckUpdates: (autoCheckUpdates) => {
+    saveAutoCheckUpdates(autoCheckUpdates);
+    set({ autoCheckUpdates });
+  },
   peopleModuleVisible: loadPeopleModuleVisible(),
   sidebarMode: "browse",
   inactiveSelection: { view: "grid", selectedIds: [] },

@@ -1,4 +1,4 @@
-//! About panel commands: build metadata, manual release check, and the fixed
+//! About panel commands: build metadata, release check, and the fixed
 //! external destinations that panel may open.
 
 use crate::providers::updates;
@@ -41,8 +41,7 @@ pub(crate) fn get_app_info(app: AppHandle) -> AppInfo {
 
 /// Checks GitHub Releases for a newer published release.
 ///
-/// The request runs on a blocking worker because `ureq` is synchronous, and it
-/// only happens when the user asks for it.
+/// The request runs on a blocking worker because `ureq` is synchronous.
 #[tauri::command]
 pub(crate) async fn check_for_updates(app: AppHandle) -> Result<UpdateStatus, String> {
     let current_version = app.package_info().version.to_string();
