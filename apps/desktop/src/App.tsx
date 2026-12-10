@@ -119,7 +119,7 @@ import {
   type WorkspaceSnapshot,
 } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "./store";
-import type { AssetQuery, AssetSummary, DirectoryBrowseProgress, DirectorySummary, DirectoryTreeSnapshot, FolderSession, MetadataProjection, Page, PerfScenario } from "./types";
+import type { AssetQuery, AssetSummary, DirectoryBrowseProgress, DirectorySummary, DirectoryTreeSnapshot, FolderSession, MetadataProjection, Page, PerfScenario, TagBrowseFolder } from "./types";
 
 const NO_METADATA_RECORDS: Record<string, MetadataProjection> = {};
 
@@ -154,6 +154,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const [onboarding, setOnboarding] = useState(() => loadFolderOnboarding());
   const [error, setError] = useState<string>();
   const [folderReveal, setFolderReveal] = useState<{ sessionId: string; path: string }>();
+  const [browsePhotoLocation, setBrowsePhotoLocation] = useState<{
+    sessionId: string; directory: string; photo: AssetSummary;
+  }>();
+  const tagLocateRequest = useRef(0);
   const [tupleSelections, setTupleSelections] = useState<Record<string, PersonTupleFilter | undefined>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [noticeExpanded, setNoticeExpanded] = useState(false);
@@ -511,6 +515,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   });
   const deletion = useDeferredDeletion();
   const tagBrowse = useTagBrowse({ enabled: tagsMode, activeId, inLoupe: view === "loupe", hiddenPaths: deletion.hiddenPaths });
+  useEffect(() => () => { tagLocateRequest.current += 1; }, [tagsMode, tagBrowse.scope]);
   const tagRoot = tagBrowse.root;
   const tagDirectory = tagBrowse.directory;
   const tagSession = sessions.find((session) => session.rootPath === tagRoot);
@@ -605,6 +610,23 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     ? progressiveMetadataQuery.error
     : assetsQuery.error;
   const resultsLoaded = progressivelyFilterMetadata ? !!progressiveMetadataQuery.data : !!resultData;
+  const locatedPhoto = sidebarMode === "browse" && browsePhotoLocation?.sessionId === activeSession?.id &&
+    browsePhotoLocation?.directory === currentPath && browsePhotoLocation?.photo.id === activeId
+    ? browsePhotoLocation?.photo : undefined;
+  useEffect(() => {
+    if (!browsePhotoLocation) return;
+    if (!locatedPhoto) {
+      setBrowsePhotoLocation(undefined);
+      return;
+    }
+    if (resultData && !assetsQuery.isFetching && !assetsQuery.hasNextPage && !assetsError &&
+        !assets.some((asset) => asset.id === locatedPhoto.id)) {
+      setBrowsePhotoLocation(undefined);
+      clearSelection();
+      setError(t("locatePhotoMissing").replace("{name}", locatedPhoto.name));
+    }
+  }, [assets, assetsError, assetsQuery.hasNextPage, assetsQuery.isFetching, browsePhotoLocation,
+    clearSelection, locatedPhoto, resultData, t]);
   useEffect(() => {
     if (!migrationFocus) return;
     const more = progressivelyFilterMetadata ? progressiveMetadataQuery.hasNextPage : assetsQuery.hasNextPage;
@@ -858,6 +880,49 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       currentDirectories: { ...current.currentDirectories, [session.rootPath]: path },
     }));
   }, [clearSelection, notifyActiveDirectory]);
+
+  const locateTagResult = async (target: AssetSummary | TagBrowseFolder) => {
+    const photo = "id" in target ? target : undefined;
+    const directory = photo ? parentFolderPath(photo.path) : target.path;
+    const rootPath = tagBrowse.tree?.roots.filter((root) => isSameOrDescendantPath(root, directory))
+      .sort((left, right) => right.length - left.length)[0];
+    const request = ++tagLocateRequest.current;
+    const isCurrent = () => request === tagLocateRequest.current && useWorkspaceStore.getState().sidebarMode === "tags";
+    try {
+      if (!rootPath) throw new Error(t("folderUnavailable"));
+      await checkLibraryRoot(directory);
+      if (!isCurrent()) return;
+      let session = queryClient.getQueryData<FolderSession[]>(["open-folders"])
+        ?.find((candidate) => candidate.rootPath === rootPath);
+      if (!session) {
+        const roots = await listLibraryRoots();
+        if (!isCurrent()) return;
+        if (!roots.includes(rootPath)) throw new Error(t("folderUnavailable"));
+        const opened = await openFolder(rootPath);
+        const currentRoots = await listLibraryRoots();
+        if (!isCurrent()) return;
+        if (opened.rootPath !== rootPath || !currentRoots.includes(rootPath)) throw new Error(t("folderUnavailable"));
+        const restored = queryClient.setQueryData<FolderSession[]>(["open-folders"], (current = []) =>
+          insertRestoredFolder(current, opened, currentRoots));
+        session = restored?.find((candidate) => candidate.rootPath === rootPath) ?? opened;
+        setFolderRestoreStates((current) => current.filter((state) => state.rootPath !== rootPath));
+      }
+      setSidebarMode("browse");
+      handleNavigate(session, directory);
+      clearSearch();
+      if (photo) {
+        filteredFocusRef.current = undefined;
+        useWorkspaceStore.setState({ minimumRating: undefined, colorLabels: [], pickLabels: [] });
+        select(photo.id);
+        setBrowsePhotoLocation({ sessionId: session.id, directory, photo });
+      }
+      useWorkspaceStore.setState({ view: "grid", leftPanelOpen: true });
+      setFolderReveal({ sessionId: session.id, path: directory });
+      setError(undefined);
+    } catch (cause) {
+      if (isCurrent()) setError(String(cause));
+    }
+  };
 
   const openPersonFolder = useCallback(async (path: string) => {
     const destination = await resolvePersonFolder(path, sessions, checkLibraryRoot,
@@ -1410,6 +1475,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               assets={tagBrowse.assets}
               folders={tagBrowse.folders}
               onOpenFolder={openTagFolder}
+              onLocateInBrowse={(target) => void locateTagResult(target)}
               heldAsset={tagBrowse.held?.asset}
               heldIndex={tagBrowse.held?.index}
               gridPosition={gridPosition}
@@ -1463,6 +1529,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           <AssetBrowser
             assets={displayedAssets}
             gridPosition={gridPosition}
+            locatedPhoto={locatedPhoto}
             heldAsset={heldReviewAsset}
             deletionMode={activeSession.deletionMode}
             loupeStatusTarget={loupeStatusTarget}
