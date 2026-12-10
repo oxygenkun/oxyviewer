@@ -36,7 +36,7 @@ pub fn run() {
                             let resource = registry.resolve(parts[1]);
                             return match resource {
                                 Some(resource) => {
-                                    let body = registry.materialize(&resource);
+                                    let body = registry.materialize_protocol(&resource);
                                     match body {
                                         Ok(body) => {
                                             let mut response = http::Response::builder()

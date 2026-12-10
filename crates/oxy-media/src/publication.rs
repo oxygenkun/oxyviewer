@@ -12,7 +12,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
@@ -118,6 +118,8 @@ struct RegistryInner {
     limits: ResourceRegistryLimits,
     materialized_responses: AtomicUsize,
     materialized_bytes: AtomicUsize,
+    materialization_gate: Mutex<()>,
+    materialization_ready: Condvar,
 }
 
 #[derive(Default)]
@@ -267,6 +269,8 @@ impl ResourceRegistry {
                 limits,
                 materialized_responses: AtomicUsize::new(0),
                 materialized_bytes: AtomicUsize::new(0),
+                materialization_gate: Mutex::new(()),
+                materialization_ready: Condvar::new(),
             }),
         }
     }
@@ -364,6 +368,24 @@ impl ResourceRegistry {
     /// reservations. Tauri currently requires a `Vec<u8>` protocol body, so
     /// file responses cannot be streamed on every platform.
     pub fn materialize(&self, resource: &ResourceReadLease) -> Result<Vec<u8>, MediaError> {
+        self.materialize_response(resource, Duration::ZERO)
+    }
+
+    /// A WebView may request several cached assets at once. Briefly wait for
+    /// temporary pressure while retaining the same byte and count reservations.
+    /// The protocol adapter calls this on its existing blocking dispatcher.
+    pub fn materialize_protocol(
+        &self,
+        resource: &ResourceReadLease,
+    ) -> Result<Vec<u8>, MediaError> {
+        self.materialize_response(resource, Duration::from_millis(500))
+    }
+
+    fn materialize_response(
+        &self,
+        resource: &ResourceReadLease,
+        wait: Duration,
+    ) -> Result<Vec<u8>, MediaError> {
         let byte_size = match &resource.payload {
             ResourcePayload::Encoded(bytes) => bytes.len(),
             ResourcePayload::File(path) => {
@@ -377,7 +399,8 @@ impl ResourceRegistry {
                 })?
             }
         };
-        let _reservation = MaterializedReservation::acquire(&self.inner, byte_size)?;
+        let _reservation =
+            MaterializedReservation::wait_for_capacity(&self.inner, byte_size, wait)?;
         let bytes = match &resource.payload {
             ResourcePayload::Encoded(bytes) => bytes.to_vec(),
             ResourcePayload::File(path) => {
@@ -593,6 +616,33 @@ struct MaterializedReservation {
 }
 
 impl MaterializedReservation {
+    fn wait_for_capacity(
+        registry: &Arc<RegistryInner>,
+        byte_size: usize,
+        wait: Duration,
+    ) -> Result<Self, MediaError> {
+        if wait.is_zero() || byte_size > registry.limits.max_materialized_bytes {
+            return Self::acquire(registry, byte_size);
+        }
+        let deadline = Instant::now() + wait;
+        let mut gate = registry
+            .materialization_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let result = Self::acquire(registry, byte_size);
+            let left = deadline.saturating_duration_since(Instant::now());
+            if result.is_ok() || left.is_zero() {
+                return result;
+            }
+            gate = registry
+                .materialization_ready
+                .wait_timeout(gate, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+        }
+    }
+
     fn acquire(registry: &Arc<RegistryInner>, byte_size: usize) -> Result<Self, MediaError> {
         if byte_size > registry.limits.max_materialized_bytes {
             return Err(budget_error(
@@ -640,12 +690,18 @@ impl MaterializedReservation {
 
 impl Drop for MaterializedReservation {
     fn drop(&mut self) {
+        let _gate = self
+            .registry
+            .materialization_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.registry
             .materialized_bytes
             .fetch_sub(self.byte_size, Ordering::AcqRel);
         self.registry
             .materialized_responses
             .fetch_sub(1, Ordering::AcqRel);
+        self.registry.materialization_ready.notify_all();
     }
 }
 
