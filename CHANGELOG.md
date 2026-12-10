@@ -12,6 +12,38 @@ Each release lists the English notes first, followed by the Simplified Chinese n
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-10
+
+### Added
+
+- Added a Tags view for browsing tagged photos across library folders in flat or tree layouts. Search by filename or tag, filter by rating, color label, or flag, and locate a photo or folder in Browse from its context menu.
+- Added tag scans for one library root or all roots. Scans read adjacent XMP files first and can be paused, resumed, or cancelled while keeping results already found.
+- Enabled mouse-wheel zoom in Loupe by default, anchored to the pointer. Turn it off in Display settings to use the wheel for panning.
+- Added an automatic check for new releases one minute after startup, with update indicators in Settings and an opt-out in About.
+
+### Fixed
+
+- Made library folder moves recoverable. Moves verify the destination, retain the original as a backup, and let users restore the source. The final switch also interrupts browsing for less time.
+- Rechecked unavailable library folders before offering relocation and kept folders in place when a recheck failed.
+- Reduced repeated XMP reads during metadata filtering, including on Sony HIF photos. The grid now shows filtering progress at the bottom and lets users retry a failed page.
+- Reduced preview failures when many cached images load at once.
+- Kept the status bar on one line when paths or messages are long.
+
+### 新增
+
+- 新增“标签”视图，可用平铺或树形布局跨图库文件夹浏览带标签的照片。支持按文件名或标签搜索、按评级、颜色标签或旗标筛选，并可通过右键菜单在“浏览”中定位照片或文件夹。
+- 支持扫描单个或全部图库根目录的标签。扫描会优先读取相邻的 XMP 文件，可暂停、继续或取消，并保留已找到的结果。
+- Loupe 默认启用鼠标滚轮缩放，以指针位置为中心。可在显示设置中关闭此选项，改用滚轮平移。
+- 启动一分钟后自动检查新版本，有更新时会在设置中提示。可在“关于”中关闭自动检查。
+
+### 修复
+
+- 图库文件夹移动支持恢复。移动时会验证目标内容，保留原目录作为备份，并允许恢复原目录。切换到目标位置时，浏览中断时间也更短。
+- 图库文件夹不可用时，先重新检查再提供重新定位选项；复查失败时，文件夹仍保留在原来的位置。
+- 减少元数据筛选时重复读取 XMP，包括索尼 HIF 照片。网格底部现在会显示筛选进度，分页加载失败后可以重试。
+- 减少同时加载大量缓存图像时的预览失败。
+- 路径或提示较长时，状态栏仍保持单行显示。
+
 ## [0.2.2] - 2026-11-26
 
 ### Added
@@ -259,7 +291,8 @@ Each release lists the English notes first, followed by the Simplified Chinese n
 - 可重建的媒体与图库缓存，支持可配置的存储管理和队列诊断。
 - macOS 与 Linux 安装包，以及双语 Windows NSIS EXE 和便携 ZIP 包，内置固定版本的 FFmpeg 工具；对应的 FFmpeg 源码作为独立发布资源提供。
 
-[Unreleased]: https://github.com/oxygenkun/oxyviewer/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/oxygenkun/oxyviewer/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/oxygenkun/oxyviewer/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/oxygenkun/oxyviewer/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/oxygenkun/oxyviewer/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/oxygenkun/oxyviewer/compare/v0.1.5...v0.2.0
