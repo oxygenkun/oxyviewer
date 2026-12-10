@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { addLibraryRoot, getPersonTupleAsset, listAssets, listLibraryRoots, removeLibraryRoot, startTagScan } from "@/lib/api";
+import { addLibraryRoot, getPersonTupleAsset, listAssets, listLibraryRoots, patchMetadata, removeLibraryRoot, startTagScan } from "@/lib/api";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "@/store";
 
@@ -26,7 +26,7 @@ vi.mock("@tanstack/react-virtual", () => ({
   }),
 }));
 
-it("locates a tagged folder and selects a tagged photo loaded on a later Browse page", async () => {
+it("filters tagged photos in the workspace and locates a match on a later Browse page", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class {
@@ -39,6 +39,7 @@ it("locates a tagged folder and selects a tagged photo loaded on a later Browse 
   const directory = `${library}/Trips/Coast`;
   const photo = await getPersonTupleAsset(`${directory}/proof-select.jpg`);
   const first = await getPersonTupleAsset(`${directory}/contact-sheet.webp`);
+  await patchMetadata([photo.path], { pickLabel: "accepted" });
   vi.mocked(listAssets).mockImplementation(async (_session, path, _query, cursor) => {
     if (path !== directory) return { items: [], total: 0 };
     if (!cursor) return { items: [first], total: 2, nextCursor: 1 };
@@ -68,6 +69,17 @@ it("locates a tagged folder and selects a tagged photo loaded on a later Browse 
   try {
     await act(async () => root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>));
     await advance();
+    const workspace = host.querySelector(".workspace--tags")!;
+    expect([...workspace.children].slice(0, 3).map((row) => row.className)).toEqual(["toolbar", "filterbar", "tag-pathbar"]);
+    expect(workspace.querySelector(".tag-pathbar > nav + select.tag-folder-layout")).not.toBeNull();
+    expect(workspace.querySelector(".tag-scan")).toBeNull();
+    expect(host.querySelector(".tag-sidebar .tag-scan")).not.toBeNull();
+    const cards = () => [...host.querySelectorAll(".tag-folder-card")].map((card) => card.getAttribute("title"));
+    const ascending = cards();
+    expect(ascending.length).toBeGreaterThan(1);
+    await act(async () => workspace.querySelector<HTMLButtonElement>('.filterbar__sort button[aria-label="Ascending"]')!.click());
+    await advance();
+    expect(cards()).toEqual([...ascending].reverse());
     await locate(folder());
     expect(useWorkspaceStore.getState().sidebarMode).toBe("browse");
     await advance();
@@ -76,8 +88,36 @@ it("locates a tagged folder and selects a tagged photo loaded on a later Browse 
 
     await act(async () => useWorkspaceStore.getState().setSidebarMode("tags"));
     await advance();
+    await act(async () => host.querySelector<HTMLButtonElement>('.tag-sidebar .tree-row__main[title="Places"]')!.click());
+    await advance();
+    const search = host.querySelector<HTMLInputElement>(".workspace--tags .search-field input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "proof #Coast");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await advance();
+    const suggestion = [...host.querySelectorAll<HTMLElement>('.search-field [role="option"]')]
+      .find((option) => option.textContent === "Places › Coast");
+    expect(suggestion).toBeDefined();
+    await act(async () => suggestion!.click());
+    await advance();
+    expect(search.value).toBe("proof");
+    expect(cards()).toEqual([directory]);
     await act(async () => folder().dispatchEvent(new MouseEvent("dblclick", { bubbles: true })));
     await advance();
+    const toggle = async (label: string) => {
+      const control = host.querySelector<HTMLButtonElement>(`.workspace--tags .filterbar button[aria-label="${label}"]`);
+      expect(control).not.toBeNull();
+      await act(async () => control!.click());
+      await advance();
+    };
+    await toggle("4★+");
+    await toggle("Green");
+    await toggle("Rejected");
+    expect(host.querySelector(".workspace-empty")?.textContent).toContain("No matching photos here");
+    await toggle("Accepted");
+    expect([...host.querySelectorAll(".asset-card")].map((card) => card.getAttribute("title"))).toEqual([photo.path]);
+    expect(useWorkspaceStore.getState().minimumRating).toBeUndefined();
     await act(async () => useWorkspaceStore.setState({ search: "other", minimumRating: 5, colorLabels: ["Red"] }));
     await locate(host.querySelector<HTMLButtonElement>(`.asset-card[title="${photo.path}"]`)!);
     await advance();
@@ -93,6 +133,7 @@ it("locates a tagged folder and selects a tagged photo loaded on a later Browse 
     await act(async () => root.unmount());
     host.remove();
     client.clear();
+    await patchMetadata([photo.path], { pickLabel: null });
     await removeLibraryRoot(library);
     useWorkspaceStore.setState(initialState);
     vi.unstubAllGlobals();

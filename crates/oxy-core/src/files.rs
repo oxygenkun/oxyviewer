@@ -913,32 +913,7 @@ pub fn page_assets(
         {
             continue;
         }
-        if query
-            .minimum_rating
-            .is_some_and(|minimum| summary.rating.unwrap_or_default() < minimum)
-        {
-            continue;
-        }
-        if !query.color_labels.is_empty()
-            && summary.color_label.as_deref().is_none_or(|value| {
-                !query
-                    .color_labels
-                    .iter()
-                    .any(|label| value.eq_ignore_ascii_case(label))
-            })
-        {
-            continue;
-        }
-        // Flags filter as OR within the group, matching the color labels. An
-        // unlabeled asset never matches: "any flag" is the cleared filter.
-        if !query.pick_labels.is_empty()
-            && summary.pick_label.is_none_or(|value| {
-                !query
-                    .pick_labels
-                    .iter()
-                    .any(|label| value.as_str().eq_ignore_ascii_case(label))
-            })
-        {
+        if !query.matches_markings(summary) {
             continue;
         }
         items.push(summary);
@@ -1158,6 +1133,25 @@ pub fn open_in_file_manager(path: &Path) -> Result<(), FsError> {
 
 pub fn sidecar_path(path: &Path) -> PathBuf {
     path.with_extension("xmp")
+}
+
+pub(crate) fn metadata_paths_within_roots(path: &Path, roots: &[PathBuf]) -> bool {
+    let Ok(photo) = path.canonicalize() else {
+        return false;
+    };
+    let sidecar = sidecar_path(path);
+    let canonical_sidecar = match sidecar.canonicalize() {
+        Ok(path) => Some(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return false,
+    };
+    roots.iter().any(|root| {
+        path.starts_with(root)
+            && photo.starts_with(root)
+            && canonical_sidecar
+                .as_ref()
+                .is_none_or(|sidecar| sidecar.starts_with(root))
+    })
 }
 
 fn summary_for_path(path: &Path) -> Result<Option<AssetSummary>, FsError> {

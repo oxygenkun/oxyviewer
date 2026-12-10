@@ -504,6 +504,7 @@ mod tests {
                         sort: AssetSort::Name,
                         direction: SortDirection::Ascending,
                         layout,
+                        ..Default::default()
                     },
                     0,
                 )
@@ -522,8 +523,8 @@ mod tests {
         assert_eq!(
             folders(TagFolderLayout::Tree, None),
             [
-                ("z-photos".into(), root.clone(), 3),
                 ("a-empty".into(), empty_root, 0),
+                ("z-photos".into(), root.clone(), 3),
             ]
         );
         assert_eq!(
@@ -880,7 +881,7 @@ mod tests {
             directory,
             sort: AssetSort::Name,
             direction: SortDirection::Ascending,
-            layout: Default::default(),
+            ..Default::default()
         };
         let started = Instant::now();
         let home = app.browse.tag_page(query(None), 0).unwrap();
@@ -888,6 +889,21 @@ mod tests {
         let started = Instant::now();
         let mixed = app.browse.tag_page(query(Some(root.clone())), 0).unwrap();
         let mixed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = Instant::now();
+        let filtered = app
+            .browse
+            .tag_page(
+                TagBrowseQuery {
+                    minimum_rating: Some(4),
+                    color_labels: vec!["Red".into()],
+                    pick_labels: vec!["accepted".into()],
+                    ..query(Some(root.clone()))
+                },
+                0,
+            )
+            .unwrap();
+        let filtered_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(filtered.photo_count <= mixed.photo_count);
         assert!(
             tree.count > 0
                 && home.total > 0
@@ -902,8 +918,13 @@ mod tests {
         assert_eq!(app.tag_scan.status().failed, 0);
         assert_eq!(app.tag_scan.status().processed, scan.processed);
         println!(
-            "processed={} failures={} tagged={} folders={} root_photos={} sidecar_ms={sidecar_ms:.2} scan_ms={scan_ms:.2} rescan_ms={rescan_ms:.2} tree_ms={tree_ms:.2} home_ms={home_ms:.2} mixed_ms={mixed_ms:.2}",
-            scan.processed, scan.failed, tree.count, home.total, mixed.photo_count
+            "processed={} failures={} tagged={} folders={} root_photos={} filtered_photos={} sidecar_ms={sidecar_ms:.2} scan_ms={scan_ms:.2} rescan_ms={rescan_ms:.2} tree_ms={tree_ms:.2} home_ms={home_ms:.2} mixed_ms={mixed_ms:.2} filtered_ms={filtered_ms:.2}",
+            scan.processed,
+            scan.failed,
+            tree.count,
+            home.total,
+            mixed.photo_count,
+            filtered.photo_count
         );
         assert!(app.shutdown(Duration::from_secs(4)));
     }

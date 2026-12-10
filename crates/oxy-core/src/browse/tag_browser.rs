@@ -1,8 +1,9 @@
-//! Committed, read-only tag browse projection. No source files or sessions are
-//! needed. A revision keeps cache hits and pagination on the same SQLite view.
+//! Committed, read-only tag browse projection. A revision keeps pagination on
+//! the same SQLite view. Explicit marking filters enrich only tag candidates.
 use super::{repo, types::*};
 use crate::{
     library,
+    metadata::MetadataFacade,
     storage::Store,
     tags::{self, observations},
 };
@@ -17,14 +18,16 @@ use std::{
 
 pub(crate) struct TagBrowser {
     store: Arc<Store>,
+    metadata: MetadataFacade,
     views: Mutex<VecDeque<Arc<View>>>,
     build: Mutex<()>,
 }
 
 impl TagBrowser {
-    pub(crate) fn new(store: Arc<Store>) -> Self {
+    pub(crate) fn new(store: Arc<Store>, metadata: MetadataFacade) -> Self {
         Self {
             store,
+            metadata,
             views: Mutex::default(),
             build: Mutex::default(),
         }
@@ -42,13 +45,46 @@ impl TagBrowser {
 
     pub(crate) fn page(
         &self,
-        query: TagBrowseQuery,
+        mut query: TagBrowseQuery,
         offset: usize,
+        cancelled: impl Fn() -> bool,
     ) -> Result<TagBrowsePage, String> {
         let view = self
             .cached_view(&query.revision)
             .ok_or("tag browse revision changed")?;
-        Ok(view.page(&query, offset))
+        let markings = AssetQuery {
+            minimum_rating: query.minimum_rating,
+            color_labels: std::mem::take(&mut query.color_labels),
+            pick_labels: std::mem::take(&mut query.pick_labels),
+            ..Default::default()
+        };
+        let roots = if markings.needs_metadata_enrichment() {
+            library::repo::list_roots(&self.store.read())
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let page = view.page(
+            &query,
+            offset,
+            &markings,
+            |asset| !cancelled() && crate::files::metadata_paths_within_roots(&asset.path, &roots),
+            |assets| {
+                if cancelled() {
+                    return Err("application is shutting down".to_owned());
+                }
+                self.metadata
+                    .enrich_summaries(assets)
+                    .map_err(|error| error.to_string())
+            },
+        )?;
+        if cancelled() {
+            return Err("application is shutting down".to_owned());
+        }
+        Ok(page)
     }
 
     fn cached_view(&self, revision: &str) -> Option<Arc<View>> {
@@ -88,6 +124,30 @@ struct View {
     directory_paths: Vec<(PathBuf, PathBuf)>,
     compact_children: HashMap<PathBuf, HashMap<PathBuf, PathBuf>>,
     matching: HashMap<String, Vec<usize>>,
+}
+
+struct FolderMatches<'a> {
+    root: &'a Path,
+    count: usize,
+    modified_at_ms: u64,
+    size_bytes: u64,
+}
+
+impl<'a> FolderMatches<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self {
+            root,
+            count: 0,
+            modified_at_ms: 0,
+            size_bytes: 0,
+        }
+    }
+
+    fn add(&mut self, asset: &AssetSummary) {
+        self.count += 1;
+        self.modified_at_ms = self.modified_at_ms.max(asset.modified_at_ms);
+        self.size_bytes = self.size_bytes.saturating_add(asset.size_bytes);
+    }
 }
 
 impl View {
@@ -254,28 +314,47 @@ impl View {
         Ok(view)
     }
 
-    fn page(&self, query: &TagBrowseQuery, offset: usize) -> TagBrowsePage {
+    fn page(
+        &self,
+        query: &TagBrowseQuery,
+        offset: usize,
+        markings: &AssetQuery,
+        eligible: impl Fn(&AssetSummary) -> bool,
+        enrich: impl Fn(&mut [AssetSummary]) -> Result<(), String>,
+    ) -> Result<TagBrowsePage, String> {
         let tree_layout = query.layout == TagFolderLayout::Tree;
         let tree_home = tree_layout && query.directory.is_none();
-        let mut folders = BTreeMap::<&Path, (&Path, usize)>::new();
+        let sort = AssetQuery {
+            sort: query.sort,
+            direction: query.direction,
+            ..Default::default()
+        };
+        let filter_markings = markings.needs_metadata_enrichment();
+        let search = query
+            .search
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_lowercase);
+        let search_tags = query
+            .tag_keys
+            .iter()
+            .map(|key| self.matching.get(key).map_or(&[][..], Vec::as_slice))
+            .collect::<Vec<_>>();
+        let mut folders = BTreeMap::<&Path, FolderMatches<'_>>::new();
         let mut photos = Vec::new();
-        let count = |index: usize, folders: &mut BTreeMap<_, _>, photos: &mut Vec<_>| {
-            let (member, home_root) = &self.directory_paths[self.directories[index]];
+        let mut count = |asset: &AssetSummary, directory_index: usize| {
+            let (member, home_root) = &self.directory_paths[directory_index];
+            let (member, home_root) = (member.as_path(), home_root.as_path());
             let (directory, root) = match (query.directory.as_deref(), query.root.as_deref()) {
-                (None, _) if tree_home => (home_root.as_path(), home_root.as_path()),
-                (None, _) => (member.as_path(), home_root.as_path()),
-                (Some(directory), Some(root))
-                    if self.tree.roots.iter().any(|path| path == root)
-                        && directory.starts_with(root) =>
-                {
-                    if tree_layout && root != home_root {
-                        return;
-                    }
+                (None, _) if tree_home => (home_root, home_root),
+                (None, _) => (member, home_root),
+                (Some(directory), Some(root)) => {
                     let Ok(relative) = member.strip_prefix(directory) else {
                         return;
                     };
                     let Some(child) = relative.components().next() else {
-                        photos.push(self.assets[index].clone());
+                        photos.push(asset.clone());
                         return;
                     };
                     // The child path is borrowed from the matching member path.
@@ -286,10 +365,15 @@ impl View {
                 }
                 _ => return,
             };
-            folders.entry(directory).or_insert((root, 0)).1 += 1;
+            folders
+                .entry(directory)
+                .or_insert_with(|| FolderMatches::new(root))
+                .add(asset);
         };
-        let range = match query.directory.as_ref() {
-            Some(directory) => {
+        let range = match (query.directory.as_ref(), query.root.as_ref()) {
+            (Some(directory), Some(root))
+                if self.tree.roots.contains(root) && directory.starts_with(root) =>
+            {
                 let mut subtree = self
                     .directory_ranges
                     .range(directory.clone()..)
@@ -298,59 +382,117 @@ impl View {
                     first.start..subtree.last().map_or(first.end, |(_, last)| last.end)
                 })
             }
-            None => 0..self.assets.len(),
+            (Some(_), _) => 0..0,
+            (None, _) => 0..self.assets.len(),
         };
-        if let Some(key) = &query.tag_key {
-            if let Some(indices) = self.matching.get(key) {
-                let start = indices.partition_point(|index| *index < range.start);
-                let end = indices.partition_point(|index| *index < range.end);
-                for &index in &indices[start..end] {
-                    count(index, &mut folders, &mut photos);
+        let indices = query.tag_key.as_ref().map(|key| {
+            let indices = self.matching.get(key).map_or(&[][..], Vec::as_slice);
+            let start = indices.partition_point(|index| *index < range.start);
+            let end = indices.partition_point(|index| *index < range.end);
+            &indices[start..end]
+        });
+        let candidates = indices
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(if indices.is_none() { range } else { 0..0 })
+            .filter_map(|index| {
+                let asset = &self.assets[index];
+                if search
+                    .as_ref()
+                    .is_some_and(|text| !asset.name.to_lowercase().contains(text))
+                {
+                    return None;
                 }
+                let matches_tag = |indices: &&[usize]| indices.binary_search(&index).is_ok();
+                if !search_tags.is_empty()
+                    && !match query.tag_match {
+                        TagMatchMode::All => search_tags.iter().all(matches_tag),
+                        TagMatchMode::Any => search_tags.iter().any(matches_tag),
+                    }
+                {
+                    return None;
+                }
+                let directory_index = self.directories[index];
+                let (_, home_root) = &self.directory_paths[directory_index];
+                if tree_layout
+                    && query.directory.is_some()
+                    && query.root.as_ref() != Some(home_root)
+                {
+                    return None;
+                }
+                Some((asset, directory_index))
+            });
+        if filter_markings {
+            let mut candidates = candidates.filter(|(asset, _)| eligible(asset));
+            let mut batch = Vec::with_capacity(64);
+            let mut assets = Vec::with_capacity(64);
+            loop {
+                batch.extend(candidates.by_ref().take(64));
+                if batch.is_empty() {
+                    break;
+                }
+                assets.extend(batch.iter().map(|(asset, _)| (*asset).clone()));
+                enrich(&mut assets)?;
+                for (asset, (_, directory_index)) in assets.iter().zip(batch.drain(..)) {
+                    if markings.matches_markings(asset) {
+                        count(asset, directory_index);
+                    }
+                }
+                assets.clear();
             }
         } else {
-            for index in range {
-                count(index, &mut folders, &mut photos);
+            for (asset, directory_index) in candidates {
+                count(asset, directory_index);
             }
         }
 
+        if tree_home && !filter_markings && search.is_none() && search_tags.is_empty() {
+            for root in &self.tree.roots {
+                folders
+                    .entry(root.as_path())
+                    .or_insert_with(|| FolderMatches::new(root));
+            }
+        }
         let photo_count = photos.len();
-        let folder_count = if tree_home {
-            self.tree.roots.len()
-        } else {
-            folders.len()
-        };
+        let folder_count = folders.len();
         let total = folder_count + photo_count;
         let page_size = library::DEFAULT_PAGE_SIZE;
-        let page_folders = if tree_home {
-            self.tree
-                .roots
-                .iter()
-                .skip(offset)
-                .take(page_size)
-                .map(|root| {
-                    (
-                        root.as_path(),
-                        root.as_path(),
-                        folders.get(root.as_path()).map_or(0, |(_, count)| *count),
-                    )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            folders
-                .into_iter()
-                .skip(offset)
-                .take(page_size)
-                .map(|(path, (root, count))| (path, root, count))
-                .collect()
-        };
-        let mut items = page_folders
+        let mut folders = folders
             .into_iter()
-            .map(|(path, root, count)| TagBrowseItem::Folder {
+            .map(|(path, matches)| {
+                let name = path
+                    .file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
+                    .to_lowercase();
+                (path, name, matches)
+            })
+            .collect::<Vec<_>>();
+        folders.sort_unstable_by(
+            |(left_path, left_name, left), (right_path, right_name, right)| {
+                let ordering = match query.sort {
+                    AssetSort::Modified => left.modified_at_ms.cmp(&right.modified_at_ms),
+                    AssetSort::Size => left.size_bytes.cmp(&right.size_bytes),
+                    AssetSort::Name | AssetSort::Kind => std::cmp::Ordering::Equal,
+                };
+                ordering
+                    .then_with(|| left_name.cmp(right_name))
+                    .then_with(|| left_path.cmp(right_path))
+            },
+        );
+        if matches!(query.direction, SortDirection::Descending) {
+            folders.reverse();
+        }
+        let mut items = folders
+            .into_iter()
+            .skip(offset)
+            .take(page_size)
+            .map(|(path, _, matches)| TagBrowseItem::Folder {
                 folder: if tree_layout && !tree_home {
-                    self.compact_folder(path, root, count)
+                    self.compact_folder(path, matches.root, matches.count)
                 } else {
-                    folder(path, root, count)
+                    folder(path, matches.root, matches.count)
                 },
             })
             .collect::<Vec<_>>();
@@ -358,10 +500,8 @@ impl View {
             let page = crate::files::page_assets(
                 &photos,
                 &AssetQuery {
-                    sort: query.sort,
-                    direction: query.direction,
                     page_size: Some(page_size - items.len()),
-                    ..Default::default()
+                    ..sort
                 },
                 offset.saturating_sub(folder_count),
             );
@@ -372,12 +512,12 @@ impl View {
             );
         }
         let end = offset.saturating_add(items.len());
-        TagBrowsePage {
+        Ok(TagBrowsePage {
             items,
             total,
             photo_count,
             next_cursor: (end < total).then_some(end),
-        }
+        })
     }
 
     fn compact_folder(&self, start: &Path, root: &Path, count: usize) -> TagBrowseFolder {
@@ -476,8 +616,10 @@ mod tests {
                     sort: AssetSort::Name,
                     direction: SortDirection::Ascending,
                     layout: TagFolderLayout::Flat,
+                    ..Default::default()
                 },
                 0,
+                || false,
             )
             .unwrap()
     }
@@ -532,7 +674,7 @@ mod tests {
         }
         drop(connection);
 
-        let browser = TagBrowser::new(store.clone());
+        let browser = TagBrowser::new(store.clone(), MetadataFacade::new(None));
         let tree = browser.tree().unwrap();
         assert_eq!(tree.count, 5);
         assert_eq!(
@@ -617,6 +759,103 @@ mod tests {
     }
 
     #[test]
+    fn search_and_markings_intersect_tags_before_folder_counts_and_offsets() {
+        let volume = tempfile::tempdir().unwrap();
+        let root = volume.path().canonicalize().unwrap();
+        let subfolder = root.join("subfolder");
+        std::fs::create_dir(&subfolder).unwrap();
+        let store = Arc::new(Store::in_memory().unwrap());
+        library::repo::insert_root(&store.write(), &root.to_string_lossy()).unwrap();
+        let tags = Tags::new(store.clone());
+        let parent = tags.create_custom_tag(None, "Places").unwrap();
+        let coast = tags.create_custom_tag(Some(parent.id), "Coast").unwrap();
+        let other = tags.create_custom_tag(None, "Other").unwrap();
+        for (directory, inputs) in [
+            (
+                &root,
+                &[
+                    ("match", 5, "Blue", 2, coast.id),
+                    ("low", 3, "Red", 3, coast.id),
+                    ("wrong-color", 5, "Yellow", 3, coast.id),
+                    ("wrong-flag", 5, "Red", 1, coast.id),
+                    ("wrong-tag", 5, "Red", 3, other.id),
+                ][..],
+            ),
+            (&subfolder, &[("match", 4, "Red", 3, coast.id)][..]),
+        ] {
+            let photos = inputs.iter().map(|(name, rating, color, flag, tag)| {
+                let photo = asset(directory.join(format!("{name}.jpg")));
+                std::fs::write(&photo.path, []).unwrap();
+                std::fs::write(crate::files::sidecar_path(&photo.path), format!(
+                    "<rdf:Description xmp:Rating='{rating}' xmp:Label='{color}' digiKam:PickLabel='{flag}' />"
+                )).unwrap();
+                tags.set_asset_tag(std::slice::from_ref(&photo.path), *tag, true).unwrap();
+                photo
+            }).collect::<Vec<_>>();
+            repo::store_snapshot(
+                &store.write(),
+                &root,
+                directory,
+                &serde_json::to_string(&photos).unwrap(),
+            )
+            .unwrap();
+        }
+        let browser = TagBrowser::new(store, MetadataFacade::new(None));
+        let tree = browser.tree().unwrap();
+        let query = TagBrowseQuery {
+            revision: tree.revision,
+            tag_key: Some("places".into()),
+            root: Some(root.clone()),
+            directory: Some(root.clone()),
+            search: Some(" MATCH ".into()),
+            tag_keys: vec!["places|coast".into(), "other".into()],
+            tag_match: TagMatchMode::Any,
+            minimum_rating: Some(4),
+            color_labels: vec!["RED".into(), "blue".into()],
+            pick_labels: vec!["accepted".into(), "pending".into()],
+            ..Default::default()
+        };
+        let first = browser.page(query.clone(), 0, || false).unwrap();
+        assert_eq!((first.total, first.photo_count), (2, 1));
+        assert!(
+            matches!(&first.items[0], TagBrowseItem::Folder { folder } if folder.path == subfolder && folder.count == 1)
+        );
+        let next = browser.page(query.clone(), 1, || false).unwrap();
+        assert_eq!((next.total, next.photo_count), (2, 1));
+        assert!(
+            matches!(next.items.as_slice(), [TagBrowseItem::Asset { asset }] if asset.name == "match.jpg" && asset.rating == Some(5))
+        );
+        let strict = browser
+            .page(
+                TagBrowseQuery {
+                    tag_match: TagMatchMode::All,
+                    ..query.clone()
+                },
+                0,
+                || false,
+            )
+            .unwrap();
+        assert_eq!(strict.total, 0);
+
+        let home = browser
+            .page(
+                TagBrowseQuery {
+                    revision: query.revision,
+                    sort: AssetSort::Size,
+                    direction: SortDirection::Descending,
+                    ..Default::default()
+                },
+                0,
+                || false,
+            )
+            .unwrap();
+        assert!(
+            matches!(home.items.as_slice(), [TagBrowseItem::Folder { folder: first }, TagBrowseItem::Folder { folder: second }]
+            if first.path == root && first.count == 5 && second.path == subfolder && second.count == 1)
+        );
+    }
+
+    #[test]
     fn removed_nested_root_rehomes_its_completed_index_without_reviving_tombstones() {
         let volume = tempfile::tempdir().unwrap();
         let root = volume.path().join("outer");
@@ -646,7 +885,7 @@ mod tests {
         let tag = tags.create_custom_tag(None, "shore").unwrap();
         tags.set_asset_tag(&[kept.path, retired.path], tag.id, true)
             .unwrap();
-        let browser = TagBrowser::new(store.clone());
+        let browser = TagBrowser::new(store.clone(), MetadataFacade::new(None));
         let before = browser.tree().unwrap();
         assert_eq!(before.count, 1);
         let snapshots = super::super::snapshots::BrowseSnapshots::new(
@@ -683,7 +922,7 @@ mod tests {
                 rusqlite::params![root_key, photo.path.to_string_lossy(), directory.to_string_lossy(), photo.id],
             ).unwrap();
         }
-        let browser = TagBrowser::new(store.clone());
+        let browser = TagBrowser::new(store.clone(), MetadataFacade::new(None));
         assert_eq!(browser.tree().unwrap().count, 0);
         store
             .write()

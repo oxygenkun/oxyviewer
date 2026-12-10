@@ -7,31 +7,28 @@ import { translate } from "@/lib/i18n";
 import type { TagScanStatus } from "@/types";
 import { TagBrowseBreadcrumbs, TagScanControls } from "./TagBrowseControls";
 
-it("keeps the layout menu at the end of the toolbar options when sorting appears", async () => {
+it("renders only the navigable tag and directory path in the breadcrumb row", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   const root = createRoot(host);
   const t = (key: Parameters<typeof translate>[1]) => translate("zh-CN", key);
+  const show = vi.fn();
   const render = (directory?: string) => act(async () => root.render(
     <TagBrowseBreadcrumbs t={t} browse={{
-      root: "/photos", directory, tag: undefined, tagKey: null, show: vi.fn(),
-      layout: "flat", selectLayout: vi.fn(), sort: "name", direction: "ascending",
-      setSort: vi.fn(), setDirection: vi.fn(),
+      root: "/photos", directory, tag: undefined, tagKey: null, show,
     }} />,
   ));
 
   try {
     await render();
-    const options = host.querySelector(".tag-browse-options");
-    const layout = options?.querySelector(".tag-folder-layout");
-    expect(options?.previousElementSibling?.tagName).toBe("NAV");
-    expect(options?.children).toHaveLength(1);
-    expect(layout).toBeTruthy();
+    expect(host.querySelector('nav [aria-current="page"]')?.textContent).toBe(t("allTags"));
 
     await render("/photos/trips");
-    expect(options?.querySelectorAll("select")).toHaveLength(2);
-    expect(options?.firstElementChild?.getAttribute("aria-label")).toBe(t("tagSort"));
-    expect(options?.lastElementChild).toBe(layout);
+    expect([...host.querySelectorAll("nav button")].map((button) => button.textContent))
+      .toEqual([t("allTags"), "photos", "trips"]);
+    expect(host.querySelector('nav [aria-current="page"]')?.getAttribute("title")).toBe("/photos/trips");
+    await act(async () => host.querySelector<HTMLButtonElement>('button[title="/photos"]')!.click());
+    expect(show).toHaveBeenCalledWith({ path: "/photos", root: "/photos" });
   } finally {
     await act(async () => root.unmount());
     vi.unstubAllGlobals();

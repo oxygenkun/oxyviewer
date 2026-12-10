@@ -12,6 +12,8 @@ export type AssetQuery = Pick<QueryFields, "sort" | "direction"> & {
   [K in Exclude<keyof QueryFields, "sort" | "direction">]?: NonNullable<QueryFields[K]>;
 } & { pageSize: number };
 
+export type AssetMarkingFilters = Pick<Native.TagBrowseQuery, "minimumRating" | "colorLabels" | "pickLabels">;
+
 /** UI paging also carries optional browse diagnostics and snapshot fencing. */
 export type Page<T> = Omit<Native.Page<T>, "nextCursor"> & {
   nextCursor?: Native.Page<T>["nextCursor"];

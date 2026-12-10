@@ -1,6 +1,6 @@
 import type { RootRelocationPlan, RootRelocationResult } from "@/types";
 import type { TagBrowseFolder, TagBrowsePage, TagBrowseQuery, TagBrowseTree, TagScanStatus } from "@/types";
-import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
+import { filterAndSortAssets, matchesAssetMarkings } from "@/lib/assets/assetFiltering";
 
 import type { FolderMigrationStatus } from "@/generated/contracts";
 import type { GlobalPerson,PersonTuple,FolderPeopleWorkspace,PersonBox } from "@/types";
@@ -1497,7 +1497,8 @@ function demoTagMembers() {
 
 export async function getTagBrowseRevision(): Promise<string> {
   if (isTauri()) return invoke("tag_browse_revision");
-  return JSON.stringify([demoRoots, demoTagMembers().map(({ asset, paths }) => [asset.id, paths])]);
+  return JSON.stringify([demoRoots, demoTagMembers().map(({ asset, paths }) =>
+    [asset.id, paths, asset.rating, asset.colorLabel, asset.pickLabel])]);
 }
 
 export async function getTagBrowseTree(): Promise<TagBrowseTree> {
@@ -1538,18 +1539,26 @@ export async function getTagBrowsePage(query: TagBrowseQuery, offset: number): P
   if (query.revision !== await getTagBrowseRevision()) throw new Error("tag browse revision changed");
   const treeLayout = query.layout === "tree";
   const treeHome = treeLayout && query.directory === null;
+  const filterMarkings = query.minimumRating !== null || query.colorLabels.length > 0 || query.pickLabels.length > 0;
+  const search = query.search?.trim().toLowerCase();
   const parentPath = (path: string) => path.slice(0, path.lastIndexOf("/"));
   const folderCard = (path: string, root: string, count: number): TagBrowseFolder => ({
     path, root, count, name: path.split("/").at(-1) ?? path, relativePath: path.slice(root.lastIndexOf("/") + 1),
   });
-  const folders = new Map<string, TagBrowseFolder>();
-  if (treeHome) for (const root of demoRoots) folders.set(root, folderCard(root, root, 0));
+  const folders = new Map<string, { card: TagBrowseFolder; modifiedAtMs: number; sizeBytes: number }>();
+  if (treeHome && !filterMarkings && !search && !query.tagKeys.length) {
+    for (const root of demoRoots) folders.set(root, { card: folderCard(root, root, 0), modifiedAtMs: 0, sizeBytes: 0 });
+  }
   const photos: AssetSummary[] = [];
   for (const member of demoTagMembers()) {
-    if (query.tagKey !== null && !member.paths.some((path) => {
+    const hasTag = (tagKey: string) => member.paths.some((path) => {
       const key = path.toLowerCase();
-      return key === query.tagKey || key.startsWith(`${query.tagKey}|`);
-    })) continue;
+      return key === tagKey || key.startsWith(`${tagKey}|`);
+    });
+    if (query.tagKey !== null && !hasTag(query.tagKey)) continue;
+    if (search && !member.asset.name.toLowerCase().includes(search)) continue;
+    if (query.tagKeys.length && !(query.tagMatch === "any" ? query.tagKeys.some(hasTag) : query.tagKeys.every(hasTag))) continue;
+    if (!matchesAssetMarkings(member.asset, query)) continue;
     const parent = parentPath(member.asset.path);
     const root = query.root ?? member.root;
     let folder = treeHome ? member.root : parent;
@@ -1562,14 +1571,21 @@ export async function getTagBrowsePage(query: TagBrowseQuery, offset: number): P
       if (!parent.startsWith(`${query.directory}/`)) continue;
       folder = `${query.directory}/${parent.slice(query.directory.length + 1).split("/")[0]}`;
     }
-    const existing = folders.get(folder);
-    if (existing) existing.count++;
-    else folders.set(folder, folderCard(folder, root, 1));
+    const entry = folders.get(folder) ?? { card: folderCard(folder, root, 0), modifiedAtMs: 0, sizeBytes: 0 };
+    entry.card.count++;
+    entry.modifiedAtMs = Math.max(entry.modifiedAtMs, member.asset.modifiedAtMs);
+    entry.sizeBytes += member.asset.sizeBytes;
+    folders.set(folder, entry);
   }
-  const visibleFolders = [...folders.values()];
-  if (!treeHome) visibleFolders.sort((a, b) => a.path.localeCompare(b.path));
+  const visibleFolders = [...folders.values()].sort((left, right) => {
+    const primary = query.sort === "modified" ? left.modifiedAtMs - right.modifiedAtMs
+      : query.sort === "size" ? left.sizeBytes - right.sizeBytes : 0;
+    const order = primary || left.card.name.toLowerCase().localeCompare(right.card.name.toLowerCase())
+      || left.card.path.localeCompare(right.card.path);
+    return query.direction === "descending" ? -order : order;
+  });
   const items: TagBrowsePage["items"] = [
-    ...visibleFolders.map((folder) => {
+    ...visibleFolders.map(({ card: folder }) => {
       if (!treeLayout || treeHome) return { type: "folder" as const, folder };
       let target = folder.path;
       while (!demoAssets.some((asset) => parentPath(asset.path) === target)) {
