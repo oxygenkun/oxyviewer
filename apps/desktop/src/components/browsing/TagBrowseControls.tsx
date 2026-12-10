@@ -161,24 +161,27 @@ export function TagScanControls({ browse, t }: { browse: Pick<TagBrowseView, "sc
           </span>
         </div>
       ) : null}
-      <select aria-label={t("tagScanRoot")} value={scope} onChange={(event) => setRoot(event.currentTarget.value)}
-        disabled={status?.running || !roots.length}>
-        <option value="">{t("scanAllTagRoots")}</option>
-        {roots.map((path) => <option value={path} key={path}>{path}</option>)}
-      </select>
-      <div className="tag-scan__actions">
-        {status?.running ? <>
-          <Button onClick={() => void run(() => setTagScanPaused(!status.paused))} disabled={busy || status.cancelled}>
-            {status.paused ? <Play size={14} /> : <Pause size={14} />}
-            {t(status.paused ? "resumeTagScan" : "pauseTagScan")}
-          </Button>
-          <Button onClick={() => void run(cancelTagScan)} disabled={busy || status.cancelled}>{t("cancel")}</Button>
-        </> : (
+      <div className="tag-scan__scope">
+        <select aria-label={t("tagScanRoot")} value={scope} onChange={(event) => setRoot(event.currentTarget.value)}
+          disabled={status?.running || !roots.length}>
+          <option value="">{t("scanAllTagRoots")}</option>
+          {roots.map((path) => <option value={path} key={path}>{path}</option>)}
+        </select>
+        {status?.running ? null : (
           <Button onClick={() => void run(() => startTagScan(scope || null))} disabled={busy || !roots.length}>
             <ScanLine size={14} /> {t("scanTags")}
           </Button>
         )}
       </div>
+      {status?.running ? (
+        <div className="tag-scan__actions">
+          <Button onClick={() => void run(() => setTagScanPaused(!status.paused))} disabled={busy || status.cancelled}>
+            {status.paused ? <Play size={14} /> : <Pause size={14} />}
+            {t(status.paused ? "resumeTagScan" : "pauseTagScan")}
+          </Button>
+          <Button onClick={() => void run(cancelTagScan)} disabled={busy || status.cancelled}>{t("cancel")}</Button>
+        </div>
+      ) : null}
       {error ? <span role="alert">{error}</span> : null}
     </div>
   );
