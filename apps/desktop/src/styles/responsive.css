@@ -21,5 +21,4 @@
   .filterbar { padding-inline: 8px; }
   .statusbar { gap: 6px; padding-inline: 8px; }
   .statusbar > span:first-child { display: none; }
-  .statusbar__thumbnail-controls { flex-shrink: 0; }
 }
