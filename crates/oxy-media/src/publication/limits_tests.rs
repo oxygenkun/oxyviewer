@@ -269,3 +269,33 @@ fn republished_grace_does_not_shorten_an_active_ui_lease() {
     let grace = registry.inner.state.lock().unwrap().entries[id].ui_lease_until;
     assert!(grace < active);
 }
+
+#[test]
+fn protocol_materialization_waits_for_one_reserved_slot() {
+    let mut limits = ResourceRegistryLimits::new(16, MIB);
+    limits.max_materialized_responses = 1;
+    let registry = ResourceRegistry::new(limits);
+    let asset = encoded(&registry, 8).unwrap();
+    let read = registry.resolve(&asset.descriptor.resource_id).unwrap();
+    let busy = MaterializedReservation::acquire(&registry.inner, 100).unwrap();
+    let (finished, result) = std::sync::mpsc::channel();
+    let reader = registry.clone();
+    let task = std::thread::spawn(move || {
+        finished.send(reader.materialize_protocol(&read)).unwrap();
+    });
+    assert!(matches!(
+        result.recv_timeout(Duration::from_millis(20)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert_eq!(registry.stats().materialized_responses, 1);
+    drop(busy);
+    assert_eq!(
+        result
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap()
+            .unwrap(),
+        vec![1; 8]
+    );
+    task.join().unwrap();
+    assert_eq!(registry.stats().materialized_responses, 0);
+}
