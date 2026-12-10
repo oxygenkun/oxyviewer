@@ -40,7 +40,8 @@ Release WebView/real-camera performance qualification for this behavior is pendi
 
 Metadata summary admission captures the adjacent XMP once. The worker derives
 markings and keywords from the same bytes used for the projection fingerprint,
-and cache hits reuse those bytes for sidecar tag reconciliation.
+and cache hits reuse the summary projection. Tag reconciliation verifies the
+adjacent XMP version separately and skips a source version it already observed.
 After directory pages render, the frontend admits discovered sidecars in batches
 of at most 32, yielding 200 ms between batches at background priority. Visible,
 filter and selected requests retain their higher priorities. This pass does not
@@ -55,6 +56,23 @@ The browser stops automatic filter pagination after an error and exposes retry.
 The [2026-10-15 sidecar validation](research/2026-10-15-sidecar-markings-validation.md)
 records exact XMP parity and local release component timings; it does not qualify
 cold NAS or first-paint budgets.
+
+Tag browsing builds one committed SQLite projection per revision on an
+independent WAL reader. Selecting a tag or opening a directory reuses that
+projection. Folder results carry no media requests. Directory media retains
+foreground priority while a manual scan or post-paint tag warm reads metadata.
+The tree layout starts at registered roots and pages matching branches from the
+same projection. It compacts single-child, file-free paths from directory facts
+committed during scanning. Manual pause parks the existing worker at its next
+checkpoint and resume keeps its traversal and progress.
+The manual scan commits adjacent XMP throughout the selected scope before
+starting native reads. The native pass reuses directory snapshots and skips
+files with current embedded observations and cached metadata facts. It saves
+normalized editable and capture metadata, focus, and dimensions for later
+inspector requests. The cache shares the photo's source proof and survives
+restart. Editing a sidecar does not require native metadata to be read again.
+See the [tag browser release check](research/2026-12-10-tag-browser-validation.md)
+for measured core timings and the remaining WebView qualification.
 
 Explicit sidecar-to-embedded writes submit one core batch and use a bounded pool
 of two reusable ExifTool sessions. Native embedded values are compared before

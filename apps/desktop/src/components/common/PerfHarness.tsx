@@ -1,3 +1,4 @@
+import { runTagBrowseStress } from "@/lib/diagnostics/tagBrowseStress";
 import { runResourceStress } from "@/lib/diagnostics/resourceStress";
 import { useEffect, useRef } from "react";
 import { writePerfReport } from "@/lib/api";
@@ -150,10 +151,12 @@ export function PerfHarness({
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
       stressRef.current = true;
-      void runResourceStress(scenario.resourceStress!, () => assetsRef.current, controller.signal, scenario.expectedAssets ?? undefined)
-        .catch((error) => {
-          if (!controller.signal.aborted) perfMark("resource:stress-failed", { message: String(error) });
-        });
+      const run = scenario.resourceStress === "tag-browser"
+        ? runTagBrowseStress(session.rootPath, controller.signal)
+        : runResourceStress(scenario.resourceStress!, () => assetsRef.current, controller.signal, scenario.expectedAssets ?? undefined);
+      void run.catch((error) => {
+        if (!controller.signal.aborted) perfMark("resource:stress-failed", { message: String(error) });
+      });
     });
   }, [scenario, session?.id, assetsLoading]);
 

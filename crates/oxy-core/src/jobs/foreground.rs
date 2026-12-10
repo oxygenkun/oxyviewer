@@ -47,16 +47,33 @@ impl ForegroundGate {
     }
 
     pub fn wait_for_background(&self) {
+        self.wait_for_background_operation(None);
+    }
+
+    pub(crate) fn wait_for_background_or_cancel(&self, cancelled: &impl Fn() -> bool) {
+        self.wait_for_background_operation(Some(cancelled));
+    }
+
+    fn wait_for_background_operation(&self, cancelled: Option<&dyn Fn() -> bool>) {
         let mut state = self.state.lock();
         loop {
-            if state.stopped {
+            if state.stopped || cancelled.is_some_and(|cancelled| cancelled()) {
                 return;
             }
             if state.active > 0 {
-                self.changed.wait(&mut state);
+                if cancelled.is_some() {
+                    self.changed.wait_for(&mut state, Duration::from_millis(30));
+                } else {
+                    self.changed.wait(&mut state);
+                }
             } else if let Some(remaining) = state.quiet_after.checked_duration_since(Instant::now())
             {
-                self.changed.wait_for(&mut state, remaining);
+                let interval = if cancelled.is_some() {
+                    remaining.min(Duration::from_millis(30))
+                } else {
+                    remaining
+                };
+                self.changed.wait_for(&mut state, interval);
             } else {
                 return;
             }

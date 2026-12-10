@@ -8,7 +8,9 @@
 //! user chose, a canonical path, and a removal that also drops the index rows
 //! derived from it.
 
-use crate::library::{Library, LibraryError, repo::index::forget_root};
+#[cfg(test)]
+use crate::library::repo::index::forget_root;
+use crate::library::{Library, LibraryError};
 use std::{
     collections::HashSet,
     path::{Path, PathBuf},
@@ -21,6 +23,7 @@ impl Library {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn remove_root(&self, path: &Path) -> Result<(), LibraryError> {
         // Stored roots are canonical, but removal must also work after a folder
         // has been moved or disconnected. In that case the exact persisted path

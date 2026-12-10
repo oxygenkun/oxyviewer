@@ -17,6 +17,7 @@ import {
   Search,
   Settings,
   Trash2,
+  Tags,
   Users,
   X,
 } from "lucide-react";
@@ -34,6 +35,7 @@ import {
   type FolderDropPlacement,
   type FolderSort,
 } from "@/lib/browse/folderOrdering";
+import type { SidebarMode } from "@/store";
 import type { MessageKey } from "@/lib/i18n";
 import type { FolderRestoreState } from "@/lib/browse/folderRestoration";
 import { isSameOrDescendantPath, platformFileManager } from "@/lib/browse/folderPaths";
@@ -50,9 +52,11 @@ interface SidebarProps {
   revealRequest?: { sessionId: string; path: string };
   globalPeoplePanel?: ReactNode;
   globalPeopleCount?: number;
-  peopleMode?: boolean;
+  mode: SidebarMode;
+  tagPanel: ReactNode;
+  tagCount?: number;
   peopleModuleVisible?: boolean;
-  onPeopleModeChange?: (value: boolean) => void;
+  onModeChange: (mode: SidebarMode) => void;
   sessions: FolderSession[];
   total?: number;
   folderRestoreStates?: FolderRestoreState[];
@@ -281,9 +285,11 @@ function HighlightedDirectoryName({ name, search }: { name: string; search: stri
 export function Sidebar({
   globalPeoplePanel,
   globalPeopleCount,
-  peopleMode = false,
+  mode,
+  tagPanel,
+  tagCount,
   peopleModuleVisible = true,
-  onPeopleModeChange,
+  onModeChange,
   sessions,
   total = 0,
   folderRestoreStates = [],
@@ -309,6 +315,8 @@ export function Sidebar({
   onReorderFolders,
   t,
 }: SidebarProps) {
+  const peopleMode = mode === "people";
+  const tagsMode = mode === "tags";
   const queryClient = useQueryClient();
   const metadataSync = useFolderMetadataSync(t);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -379,7 +387,7 @@ export function Sidebar({
     queries: sessions.map((session) => ({
       queryKey: ["directory-search", session.id, normalizedSearch],
       queryFn: () => searchDirectories(session.id, normalizedSearch),
-      enabled: searchOpen && normalizedSearch.length > 0,
+      enabled: !tagsMode && searchOpen && normalizedSearch.length > 0,
       staleTime: Infinity,
     })),
   });
@@ -394,6 +402,7 @@ export function Sidebar({
         ]);
         return acceptDirectoryTreeSnapshot(current, incoming);
       },
+      enabled: !tagsMode,
       placeholderData: directoryTreePlaceholder(session),
       staleTime: Infinity,
     })),
@@ -657,17 +666,23 @@ export function Sidebar({
   return (
     <aside ref={sidebarRef} className={`sidebar ${peopleMode ? "sidebar--people" : ""}`} style={{ "--person-folder-share": `${personFolderShare}%` } as React.CSSProperties}>
       <div className="person-sidebar-tabs" role="tablist" aria-label="Sidebar view">
-        <button role="tab" aria-selected={!peopleMode} onClick={() => onPeopleModeChange?.(false)}>
+        <button role="tab" aria-selected={mode === "browse"} onClick={() => onModeChange("browse")}>
           <Images size={15} />
-          <span>浏览</span>
+          <span>{t("navBrowse")}</span>
           <span className="person-sidebar-tabs__count">{total.toLocaleString()}</span>
         </button>
-        {peopleModuleVisible ? <button role="tab" aria-selected={peopleMode} onClick={() => onPeopleModeChange?.(true)}>
+        <button role="tab" aria-selected={tagsMode} onClick={() => onModeChange("tags")}>
+          <Tags size={15} />
+          <span>{t("navTags")}</span>
+          {tagCount === undefined ? null : <span className="person-sidebar-tabs__count">{tagCount.toLocaleString()}</span>}
+        </button>
+        {peopleModuleVisible ? <button role="tab" aria-selected={peopleMode} onClick={() => onModeChange("people")}>
           <Users size={15} />
-          <span>人物</span>
+          <span>{t("navPeople")}</span>
           <span className="person-sidebar-tabs__count">{(globalPeopleCount ?? 0).toLocaleString()}</span>
         </button> : null}
       </div>
+      <div className="sidebar__tag-panel" hidden={!tagsMode}>{tagPanel}</div>
       {peopleMode ? globalPeoplePanel : null}
 
       {peopleMode && peopleFoldersOpen ? <div
@@ -710,7 +725,7 @@ export function Sidebar({
         }}
       /> : null}
 
-      <div className={`sidebar__section sidebar__folders ${peopleMode && !peopleFoldersOpen ? "person-folders-collapsed" : ""}`}>
+      <div hidden={tagsMode} className={`sidebar__section sidebar__folders ${peopleMode && !peopleFoldersOpen ? "person-folders-collapsed" : ""}`}>
         <div className="sidebar__heading">
           {peopleMode ? <button className="person-folder-toggle" onClick={() => setPeopleFoldersOpen((value) => !value)}>{peopleFoldersOpen ? "▾" : "▸"} {t("folders")} · {currentPath?.split(/[\\/]/).at(-1) ?? "—"}</button> : <span>{t("folders")}</span>}
           <div className="sidebar__heading-actions">
@@ -884,7 +899,7 @@ export function Sidebar({
             document.body,
           ) : null}
 
-          {contextMenu ? createPortal(
+          {!tagsMode && contextMenu ? createPortal(
             <div
               ref={contextMenuRef}
               className="folder-context-menu"

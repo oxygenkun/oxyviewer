@@ -72,6 +72,7 @@ pub struct Store {
     // Plain in-memory databases cannot share WAL; those keep `None`.
     reader: Option<Mutex<Connection>>,
     projection_reader: Option<Mutex<Connection>>,
+    browse_reader: Option<Mutex<Connection>>,
     vector_status: Result<String, String>,
 }
 
@@ -109,12 +110,14 @@ impl Store {
         };
         let reader = open_reader()?;
         let projection_reader = open_reader()?;
+        let browse_reader = open_reader()?;
         let vector_status = vector_registration
             .and_then(|()| vector::probe(&connection, Some(&reader), Some(&projection_reader)));
         Ok(Self {
             connection: Arc::new(Mutex::new(connection)),
             reader: Some(reader),
             projection_reader: Some(projection_reader),
+            browse_reader: Some(browse_reader),
             vector_status,
         })
     }
@@ -135,6 +138,7 @@ impl Store {
             connection: Arc::new(Mutex::new(connection)),
             reader: None,
             projection_reader: None,
+            browse_reader: None,
             vector_status,
         })
     }
@@ -147,6 +151,14 @@ impl Store {
     /// A read connection that never waits for a background index write.
     pub fn read(&self) -> MutexGuard<'_, Connection> {
         self.reader.as_ref().unwrap_or(&self.connection).lock()
+    }
+
+    /// Longer cross-root tag projections have their own read snapshot.
+    pub(crate) fn read_browse(&self) -> MutexGuard<'_, Connection> {
+        self.browse_reader
+            .as_ref()
+            .unwrap_or(&self.connection)
+            .lock()
     }
 
     /// A read connection reserved for resource projections, so a projection

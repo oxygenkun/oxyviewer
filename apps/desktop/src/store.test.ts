@@ -17,7 +17,7 @@ it("keeps burst grouping disabled by default", () => {
 });
 
 it("keeps the experimental people module disabled by default", () => {
-  expect(useWorkspaceStore.getInitialState()).toMatchObject({ peopleModuleVisible: false, peopleMode: false });
+  expect(useWorkspaceStore.getInitialState()).toMatchObject({ peopleModuleVisible: false, sidebarMode: "browse" });
 });
 
 it("remembers and restores thumbnail orientation per folder", () => {

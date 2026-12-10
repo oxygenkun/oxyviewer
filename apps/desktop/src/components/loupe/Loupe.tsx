@@ -59,6 +59,7 @@ import { ResizeHandle } from "@/components/browsing/ResizeHandle";
 interface LoupeProps {
   assets: AssetSummary[];
   heldAsset?: AssetSummary;
+  heldIndex?: number;
   statusTarget?: HTMLElement | null;
   restoringActiveId?: string;
   total: number;
@@ -99,6 +100,7 @@ function elementContentSize(element: HTMLElement): Size {
 export function Loupe({
   assets,
   heldAsset,
+  heldIndex,
   statusTarget,
   restoringActiveId,
   total,
@@ -277,14 +279,39 @@ export function Loupe({
     return () => document.removeEventListener("pointerdown", closeSettingsOutside);
   }, [settingsOpen]);
 
+  const pendingStep = useRef<{ id: string; index: number }>(undefined);
   const stepSelection = useCallback((direction: -1 | 1) => {
-    const next = assets[assets.indexOf(active) + direction];
+    const index = assets.indexOf(active);
+    const nextIndex = index < 0 && heldIndex !== undefined
+      ? Math.min(heldIndex, assets.length) + (direction < 0 ? -1 : 0)
+      : index + direction;
+    const next = assets[nextIndex];
     if (next) {
+      pendingStep.current = undefined;
       select(next.id);
-    } else if (direction > 0 && hasNextPage && !isFetchingNextPage) {
+    } else if (direction > 0 && (hasNextPage || isFetchingNextPage)) {
+      pendingStep.current = { id: active.id, index: nextIndex };
+      if (!isFetchingNextPage) fetchNextPage();
+    }
+  }, [active, assets, fetchNextPage, hasNextPage, heldIndex, isFetchingNextPage, select]);
+
+  useEffect(() => {
+    const pending = pendingStep.current;
+    if (!pending) return;
+    if (pending.id !== active.id) {
+      pendingStep.current = undefined;
+      return;
+    }
+    const next = assets[pending.index];
+    if (next) {
+      pendingStep.current = undefined;
+      select(next.id);
+    } else if (!hasNextPage && !isFetchingNextPage) {
+      pendingStep.current = undefined;
+    } else if (!isFetchingNextPage) {
       fetchNextPage();
     }
-  }, [active, assets, fetchNextPage, hasNextPage, isFetchingNextPage, select]);
+  }, [active.id, assets, fetchNextPage, hasNextPage, isFetchingNextPage, select]);
 
   useMarkingShortcuts(assets, keyboardSuppressed, active);
 
@@ -515,7 +542,7 @@ export function Loupe({
         onDragStart={(event) => { if (dragRef.current) event.preventDefault(); }}
       >
         <div className="loupe__caption">
-          {!listedActive && heldAsset?.id === active.id ? <small>保留当前审阅照片 · 不在当前筛选列表中</small> : null}
+          {!listedActive && heldAsset?.id === active.id ? <small>{heldIndex === undefined ? "保留当前审阅照片 · 不在当前筛选列表中" : t("tagLoupeHeld")}</small> : null}
           {loupeMetadataVisible ? <AssetMetadataBadges asset={active} /> : null}
         </div>
         <div

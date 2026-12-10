@@ -45,6 +45,9 @@ import type {
   ViewMode,
 } from "./types";
 
+export type SidebarMode = "browse" | "tags" | "people";
+type ViewSelection = Pick<WorkspaceState, "activeId" | "selectedIds" | "view">;
+
 interface WorkspaceState {
   view: ViewMode;
   thumbnailOrientation: ThumbnailOrientation;
@@ -56,9 +59,10 @@ interface WorkspaceState {
   leftPanelOpen: boolean;
   settingsOpen: boolean;
   peopleModuleVisible: boolean;
-  peopleMode: boolean;
+  sidebarMode: SidebarMode;
+  inactiveSelection: ViewSelection;
   setPeopleModuleVisible: (visible: boolean) => void;
-  setPeopleMode: (enabled: boolean) => void;
+  setSidebarMode: (mode: SidebarMode) => void;
   settingsSection: SettingsSection;
   openSettings: (section?: SettingsSection) => void;
   locale: Locale;
@@ -141,12 +145,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   leftPanelOpen: true,
   settingsOpen: false,
   peopleModuleVisible: loadPeopleModuleVisible(),
-  peopleMode: false,
+  sidebarMode: "browse",
+  inactiveSelection: { view: "grid", selectedIds: [] },
   setPeopleModuleVisible: (peopleModuleVisible) => {
     savePeopleModuleVisible(peopleModuleVisible);
-    set((state) => ({ peopleModuleVisible, peopleMode: peopleModuleVisible && state.peopleMode }));
+    set((state) => ({ peopleModuleVisible, sidebarMode: !peopleModuleVisible && state.sidebarMode === "people" ? "browse" : state.sidebarMode }));
   },
-  setPeopleMode: (enabled) => set((state) => ({ peopleMode: state.peopleModuleVisible && enabled })),
+  setSidebarMode: (mode) => set((state) => {
+    const sidebarMode = mode === "people" && !state.peopleModuleVisible ? "browse" : mode;
+    if ((sidebarMode === "tags") === (state.sidebarMode === "tags")) return { sidebarMode };
+    return {
+      activeId: undefined,
+      ...state.inactiveSelection,
+      sidebarMode,
+      inactiveSelection: { activeId: state.activeId, selectedIds: state.selectedIds, view: state.view },
+    };
+  }),
   settingsSection: "general",
   openSettings: (settingsSection = "general") => set({ settingsOpen: true, settingsSection }),
   locale: "zh-CN",

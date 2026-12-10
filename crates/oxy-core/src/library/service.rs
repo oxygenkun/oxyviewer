@@ -32,11 +32,7 @@ impl LibraryService {
 
     pub fn remove_root(&self, path: &Path) -> Result<Vec<PathBuf>, String> {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
-        self.snapshots
-            .invalidate_snapshot_root(&path)
-            .map_err(|error| error.to_string())?;
-        self.library
-            .remove_root(&path)
+        crate::app::workflows::remove_library_root::commit(&self.snapshots, &path)
             .map_err(|error| error.to_string())?;
         self.roots()
     }

@@ -1,3 +1,5 @@
+import sharedTagKeywords from "../../../../../tests/shared/tag-keywords.json";
+
 import { describe, expect, it } from "vitest";
 import type { AssetTagAssignment, CustomTag } from "@/types";
 import {
@@ -116,4 +118,13 @@ it("sorts candidates by global usage, recent assignment, and sibling names", () 
   expect(ids("recent")).toEqual([2, 1, 3, 4]);
   expect(ids("mostUsed")).toEqual([1, 2, 3, 4]);
   expect(items.map(({ tag }) => tag.id)).toEqual([1, 2, 3, 4]);
+});
+
+it("matches the shared Rust and inspector effective keyword cases", () => {
+  for (const { assigned, keywords, hierarchical, effective } of sharedTagKeywords) {
+    const managed = assigned.map((path, id) => ({
+      id, path, name: path.split("|").at(-1) ?? path, sortOrder: 0,
+    }));
+    expect([...assigned, ...embeddedOnlyTagPaths(managed, keywords, hierarchical)]).toEqual(effective);
+  }
 });

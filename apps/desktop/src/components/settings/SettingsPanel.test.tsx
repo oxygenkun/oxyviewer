@@ -58,7 +58,7 @@ beforeEach(async () => {
     settingsSection: "general",
     locale: "zh-CN",
     peopleModuleVisible: loadPeopleModuleVisible(),
-    peopleMode: false,
+    sidebarMode: "browse",
     loupeWheelZoom: loadLoupeWheelZoom(),
   });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -139,13 +139,13 @@ it("shows the experimental people option disabled by default", () => {
   const toggle = [...host.querySelectorAll<HTMLButtonElement>("button")]
     .find((button) => button.textContent === "显示人物模块（实验性）")!;
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
-  expect(useWorkspaceStore.getState().peopleMode).toBe(false);
+  expect(useWorkspaceStore.getState().sidebarMode).toBe("browse");
 });
 
 it("hides the active people module, persists the choice, and requires explicit re-entry", async () => {
   await act(async () => {
     useWorkspaceStore.getState().setPeopleModuleVisible(true);
-    useWorkspaceStore.getState().setPeopleMode(true);
+    useWorkspaceStore.getState().setSidebarMode("people");
   });
   const toggle = [...host.querySelectorAll<HTMLButtonElement>("button")]
     .find((button) => button.textContent === "显示人物模块（实验性）")!;
@@ -153,17 +153,17 @@ it("hides the active people module, persists the choice, and requires explicit r
 
   await act(async () => toggle.click());
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
-  expect(useWorkspaceStore.getState()).toMatchObject({ peopleModuleVisible: false, peopleMode: false });
+  expect(useWorkspaceStore.getState()).toMatchObject({ peopleModuleVisible: false, sidebarMode: "browse" });
   expect(loadPeopleModuleVisible()).toBe(false);
   // A delayed navigation must not reopen a module that was hidden meanwhile.
-  await act(async () => useWorkspaceStore.getState().setPeopleMode(true));
-  expect(useWorkspaceStore.getState().peopleMode).toBe(false);
+  await act(async () => useWorkspaceStore.getState().setSidebarMode("people"));
+  expect(useWorkspaceStore.getState().sidebarMode).toBe("browse");
 
   await act(async () => toggle.click());
   expect(loadPeopleModuleVisible()).toBe(true);
-  expect(useWorkspaceStore.getState()).toMatchObject({ peopleModuleVisible: true, peopleMode: false });
-  await act(async () => useWorkspaceStore.getState().setPeopleMode(true));
-  expect(useWorkspaceStore.getState().peopleMode).toBe(true);
+  expect(useWorkspaceStore.getState()).toMatchObject({ peopleModuleVisible: true, sidebarMode: "browse" });
+  await act(async () => useWorkspaceStore.getState().setSidebarMode("people"));
+  expect(useWorkspaceStore.getState().sidebarMode).toBe("people");
 });
 
 it("persists and bounds the full-image predecode limit, including disabling it", async () => {

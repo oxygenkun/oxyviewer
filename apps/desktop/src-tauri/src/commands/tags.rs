@@ -132,3 +132,86 @@ pub(crate) fn get_tag_sync_status(state: State<'_, AppState>) -> Result<TagSyncS
 pub(crate) fn retry_tag_xmp_sync(state: State<'_, AppState>) {
     state.tag_sync.schedule();
 }
+
+#[tauri::command]
+pub(crate) async fn tag_browse_revision(state: State<'_, AppState>) -> Result<String, String> {
+    let browse = Arc::clone(&state.browse);
+    tauri::async_runtime::spawn_blocking(move || browse.tag_revision())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn tag_browse_tree(
+    state: State<'_, AppState>,
+) -> Result<oxy_core::contracts::TagBrowseTree, String> {
+    let browse = Arc::clone(&state.browse);
+    tauri::async_runtime::spawn_blocking(move || browse.tag_tree())
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn tag_browse_page(
+    query: oxy_core::contracts::TagBrowseQuery,
+    offset: usize,
+    state: State<'_, AppState>,
+) -> Result<oxy_core::contracts::TagBrowsePage, String> {
+    let browse = Arc::clone(&state.browse);
+    tauri::async_runtime::spawn_blocking(move || browse.tag_page(query, offset))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn start_tag_scan(
+    root: Option<PathBuf>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let scan = Arc::clone(&state.tag_scan);
+    tauri::async_runtime::spawn_blocking(move || scan.start(root))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn tag_scan_status(state: State<'_, AppState>) -> oxy_core::contracts::TagScanStatus {
+    state.tag_scan.status()
+}
+
+#[tauri::command]
+pub(crate) fn cancel_tag_scan(state: State<'_, AppState>) {
+    state.tag_scan.cancel();
+}
+
+#[tauri::command]
+pub(crate) fn set_tag_scan_paused(paused: bool, state: State<'_, AppState>) {
+    state.tag_scan.set_paused(paused);
+}
+
+#[tauri::command]
+pub(crate) fn warm_tag_directory(
+    root: PathBuf,
+    directory: PathBuf,
+    snapshot_revision: u64,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.tag_scan.warm(root, directory, snapshot_revision)
+}
+
+#[tauri::command]
+pub(crate) fn stop_warming_tags(state: State<'_, AppState>) {
+    state.tag_scan.stop_warming();
+}
+
+#[tauri::command]
+pub(crate) async fn set_tag_display_directory(
+    root: PathBuf,
+    directory: PathBuf,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let browse = Arc::clone(&state.browse);
+    tauri::async_runtime::spawn_blocking(move || browse.set_tag_display_directory(root, directory))
+        .await
+        .map_err(|error| error.to_string())?
+}

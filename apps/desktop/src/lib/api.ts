@@ -1,4 +1,7 @@
 import type { RootRelocationPlan, RootRelocationResult } from "@/types";
+import type { TagBrowseFolder, TagBrowsePage, TagBrowseQuery, TagBrowseTree, TagScanStatus } from "@/types";
+import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
+
 import type { FolderMigrationStatus } from "@/generated/contracts";
 import type { GlobalPerson,PersonTuple,FolderPeopleWorkspace,PersonBox } from "@/types";
 
@@ -80,7 +83,7 @@ export async function importPersonModel(modelId: string): Promise<boolean> {
 export async function cancelPersonOperation(operationId: string): Promise<void> {
   if (isTauri()) await invoke("cancel_person_operation", { operationId });
 }
-import { normalizeCustomTag } from "@/lib/assets/tagTree";
+import { embeddedOnlyTagPaths, normalizeCustomTag } from "@/lib/assets/tagTree";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
 import { invoke } from "@tauri-apps/api/core";
 import { beginAssetDragSession } from "@/lib/assets/assetDragSession";
@@ -594,6 +597,8 @@ export async function startAssetDrag(paths: string[], previewPath = paths[0]): P
 
 export async function getAssetDetails(asset: AssetSummary): Promise<AssetDetails> {
   if (!isTauri()) {
+    demoTagObserved.add(asset.path);
+    const embedded = demoEmbeddedKeywords(asset);
     return {
       asset,
       width: 6_240,
@@ -609,8 +614,8 @@ export async function getAssetDetails(asset: AssetSummary): Promise<AssetDetails
         keywords: ["field-notes", asset.kind],
         hierarchicalKeywords: [],
       },
-      embeddedKeywords: asset.kind === "heif" ? ["embedded-demo"] : [],
-      embeddedHierarchicalKeywords: [],
+      embeddedKeywords: embedded.flat,
+      embeddedHierarchicalKeywords: embedded.hierarchical,
       metadataCapability: {
         provider: asset.kind === "raw" ? "sidecar" : "native",
         readable: true,
@@ -690,9 +695,9 @@ export async function onMetadataProjectionUpdated(
   return listen<MetadataProjection>("metadata-projection-updated", (event) => callback(event.payload));
 }
 
-export async function onAssetTagsUpdated(callback: (path: string) => void): Promise<UnlistenFn> {
+export async function onAssetTagsUpdated(callback: (path: string | null) => void): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
-  return listen<string>("asset-tags-updated", (event) => callback(event.payload));
+  return listen<string | null>("asset-tags-updated", (event) => callback(event.payload));
 }
 
 /** The mirror queue publishes its own snapshots, so the shell need not poll it. */
@@ -1457,4 +1462,199 @@ export async function restoreFolderMigrationSource(id: string): Promise<FolderMi
 
 export async function mapFolderMigrationSelection(id: string, paths: string[]): Promise<(string | null)[]> {
   return isTauri() ? invoke("folder_migration_selection", { id, paths }) : paths.map(() => null);
+}
+
+// The browser fixture follows the same revision and directory rules as native
+// tag browsing. Native queries only use committed data.
+const demoTagObserved = new Set<string>();
+let demoTagScan: TagScanStatus = { running: false, paused: false, cancelled: false, readingEmbedded: false, processed: 0, failed: 0 };
+const demoTagScanListeners = new Set<(status: TagScanStatus) => void>();
+let demoTagScanTimer: ReturnType<typeof setTimeout> | undefined;
+let demoTagScanStep: (() => void) | undefined;
+
+function publishDemoTagScan(): void {
+  for (const listener of demoTagScanListeners) listener({ ...demoTagScan });
+}
+
+function demoEmbeddedKeywords(asset: AssetSummary) {
+  const coast = ["coastline-dawn.CR3", "silver-grain.jpg", "proof-select.jpg"].includes(asset.name);
+  return {
+    flat: asset.kind === "heif" ? ["embedded-demo"] : coast ? ["Coast"] : [],
+    hierarchical: coast ? ["Places|Coast"] : [],
+  };
+}
+
+function demoTagMembers() {
+  const byId = new Map(demoTags.map((tag) => [tag.id, tag]));
+  return demoAssets.flatMap((asset) => {
+    const root = demoRoots.filter((path) => asset.path.startsWith(`${path}/`)).sort((a, b) => b.length - a.length)[0];
+    if (!root) return [];
+    const tags = [...demoEffectiveTagIds(asset.path)].flatMap((id) => byId.get(id) ?? []);
+    const embedded = demoTagObserved.has(asset.path) ? demoEmbeddedKeywords(asset) : undefined;
+    const paths = [...tags.map((tag) => tag.path), ...embeddedOnlyTagPaths(tags, embedded?.flat ?? [], embedded?.hierarchical ?? [])];
+    return paths.length ? [{ asset, root, paths }] : [];
+  });
+}
+
+export async function getTagBrowseRevision(): Promise<string> {
+  if (isTauri()) return invoke("tag_browse_revision");
+  return JSON.stringify([demoRoots, demoTagMembers().map(({ asset, paths }) => [asset.id, paths])]);
+}
+
+export async function getTagBrowseTree(): Promise<TagBrowseTree> {
+  if (isTauri()) {
+    perfMark("tags:tree-requested");
+    const tree = await invoke<TagBrowseTree>("tag_browse_tree");
+    perfMark("tags:tree-returned", { count: tree.count });
+    return tree;
+  }
+  const nodes = new Map<string, TagBrowseTree["nodes"][number]>();
+  const members = demoTagMembers();
+  for (const { paths } of members) {
+    const seen = new Set<string>();
+    for (const fullPath of paths) {
+      const parts = fullPath.split("|");
+      for (let index = 0; index < parts.length; index++) {
+        const parent = parts.slice(0, index).join("|");
+        const path = parts.slice(0, index + 1).join("|");
+        const key = path.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const node = nodes.get(key);
+        if (node) node.count++;
+        else nodes.set(key, { key, parentKey: parent.toLowerCase() || null, name: parts[index], path, count: 1 });
+      }
+    }
+  }
+  return { revision: await getTagBrowseRevision(), count: members.length, nodes: [...nodes.values()], roots: [...demoRoots] };
+}
+
+export async function getTagBrowsePage(query: TagBrowseQuery, offset: number): Promise<TagBrowsePage> {
+  if (isTauri()) {
+    perfMark("tags:page-requested", { offset, home: query.directory === null });
+    const page = await invoke<TagBrowsePage>("tag_browse_page", { query, offset });
+    perfMark("tags:page-returned", { offset, home: query.directory === null, total: page.total });
+    return page;
+  }
+  if (query.revision !== await getTagBrowseRevision()) throw new Error("tag browse revision changed");
+  const treeLayout = query.layout === "tree";
+  const treeHome = treeLayout && query.directory === null;
+  const parentPath = (path: string) => path.slice(0, path.lastIndexOf("/"));
+  const folderCard = (path: string, root: string, count: number): TagBrowseFolder => ({
+    path, root, count, name: path.split("/").at(-1) ?? path, relativePath: path.slice(root.lastIndexOf("/") + 1),
+  });
+  const folders = new Map<string, TagBrowseFolder>();
+  if (treeHome) for (const root of demoRoots) folders.set(root, folderCard(root, root, 0));
+  const photos: AssetSummary[] = [];
+  for (const member of demoTagMembers()) {
+    if (query.tagKey !== null && !member.paths.some((path) => {
+      const key = path.toLowerCase();
+      return key === query.tagKey || key.startsWith(`${query.tagKey}|`);
+    })) continue;
+    const parent = parentPath(member.asset.path);
+    const root = query.root ?? member.root;
+    let folder = treeHome ? member.root : parent;
+    if (query.directory) {
+      if (treeLayout && root !== member.root) continue;
+      if (parent === query.directory) {
+        photos.push(member.asset);
+        continue;
+      }
+      if (!parent.startsWith(`${query.directory}/`)) continue;
+      folder = `${query.directory}/${parent.slice(query.directory.length + 1).split("/")[0]}`;
+    }
+    const existing = folders.get(folder);
+    if (existing) existing.count++;
+    else folders.set(folder, folderCard(folder, root, 1));
+  }
+  const visibleFolders = [...folders.values()];
+  if (!treeHome) visibleFolders.sort((a, b) => a.path.localeCompare(b.path));
+  const items: TagBrowsePage["items"] = [
+    ...visibleFolders.map((folder) => {
+      if (!treeLayout || treeHome) return { type: "folder" as const, folder };
+      let target = folder.path;
+      while (!demoAssets.some((asset) => parentPath(asset.path) === target)) {
+        const children = demoDirectories.filter((entry) => parentPath(entry.path) === target);
+        if (children.length !== 1 || demoRoots.includes(children[0].path)) break;
+        target = children[0].path;
+      }
+      return { type: "folder" as const, folder: {
+        ...folderCard(target, folder.root, folder.count),
+        name: target.slice(parentPath(folder.path).length + 1).split("/").join(" / "),
+      } };
+    }),
+    ...filterAndSortAssets(photos, { sort: query.sort, direction: query.direction, pageSize: 250 }).map((asset) => ({ type: "asset" as const, asset })),
+  ];
+  return { items: items.slice(offset, offset + 250), total: items.length, photoCount: photos.length,
+    nextCursor: offset + 250 < items.length ? offset + 250 : null };
+}
+
+export async function getTagScanStatus(): Promise<TagScanStatus> {
+  return isTauri() ? invoke("tag_scan_status") : { ...demoTagScan };
+}
+
+export async function onTagScanProgress(callback: (status: TagScanStatus) => void): Promise<UnlistenFn> {
+  if (isTauri()) return listen<TagScanStatus>("tag-scan-progress", (event) => callback(event.payload));
+  demoTagScanListeners.add(callback);
+  return () => { demoTagScanListeners.delete(callback); };
+}
+
+export async function startTagScan(root: string | null): Promise<void> {
+  if (isTauri()) return invoke("start_tag_scan", { root });
+  if (demoTagScan.running) return;
+  demoTagScan = { running: true, paused: false, cancelled: false, readingEmbedded: false, processed: 0, failed: 0 };
+  const assets = demoAssets.filter((asset) => (root ? [root] : demoRoots).some((path) => asset.path.startsWith(`${path}/`)));
+  const next = () => {
+    const asset = demoTagScan.cancelled ? undefined : assets[demoTagScan.processed];
+    if (asset) {
+      demoTagScan.processed++;
+      if (demoTagScan.readingEmbedded) demoTagObserved.add(asset.path);
+    } else if (!demoTagScan.cancelled && !demoTagScan.readingEmbedded) {
+      demoTagScan.readingEmbedded = true;
+      demoTagScan.processed = 0;
+    } else {
+      demoTagScan.running = false;
+    }
+    if (demoTagScan.running) demoTagScanTimer = setTimeout(next, demoTagScan.readingEmbedded ? 35 : 15);
+    else demoTagScanStep = undefined;
+    publishDemoTagScan();
+  };
+  demoTagScanStep = next;
+  next();
+}
+
+export async function cancelTagScan(): Promise<void> {
+  if (isTauri()) return invoke("cancel_tag_scan");
+  if (!demoTagScan.running) return;
+  clearTimeout(demoTagScanTimer);
+  demoTagScan.cancelled = true;
+  demoTagScan.paused = false;
+  demoTagScanStep?.();
+}
+
+export async function setTagScanPaused(paused: boolean): Promise<void> {
+  if (isTauri()) return invoke("set_tag_scan_paused", { paused });
+  if (!demoTagScan.running || demoTagScan.paused === paused) return;
+  demoTagScan.paused = paused;
+  if (paused) {
+    clearTimeout(demoTagScanTimer);
+    publishDemoTagScan();
+  } else {
+    demoTagScanStep?.();
+  }
+}
+
+export async function warmTagDirectory(root: string, directory: string, snapshotRevision: number): Promise<void> {
+  if (isTauri()) return invoke("warm_tag_directory", { root, directory, snapshotRevision });
+  for (const asset of demoAssets) {
+    if (asset.path === `${directory}/${asset.name}`) demoTagObserved.add(asset.path);
+  }
+}
+
+export async function stopWarmingTags(): Promise<void> {
+  if (isTauri()) await invoke("stop_warming_tags");
+}
+
+export async function setTagDisplayDirectory(root: string, directory: string): Promise<void> {
+  if (isTauri()) await invoke("set_tag_display_directory", { root, directory });
 }

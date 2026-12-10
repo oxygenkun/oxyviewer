@@ -178,3 +178,76 @@ pub struct BrowsePage {
     pub progress: DirectoryBrowseProgress,
     pub snapshot_revision: Option<u64>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TagBrowseNode {
+    pub key: String,
+    pub parent_key: Option<String>,
+    pub name: String,
+    pub path: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TagBrowseTree {
+    pub revision: String,
+    pub count: usize,
+    pub nodes: Vec<TagBrowseNode>,
+    pub roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TagBrowseQuery {
+    pub revision: String,
+    pub tag_key: Option<String>,
+    pub directory: Option<PathBuf>,
+    pub root: Option<PathBuf>,
+    pub sort: AssetSort,
+    pub direction: SortDirection,
+    #[serde(default)]
+    pub layout: TagFolderLayout,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum TagFolderLayout {
+    #[default]
+    Flat,
+    Tree,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TagBrowseFolder {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub name: String,
+    pub relative_path: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TagBrowseItem {
+    Folder { folder: TagBrowseFolder },
+    Asset { asset: AssetSummary },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TagBrowsePage {
+    pub items: Vec<TagBrowseItem>,
+    pub next_cursor: Option<usize>,
+    pub total: usize,
+    pub photo_count: usize,
+}

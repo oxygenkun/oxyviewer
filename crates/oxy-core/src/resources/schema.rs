@@ -15,6 +15,8 @@ crate::storage::table::tables! {
         result_json TEXT,
         error TEXT,
         PRIMARY KEY(path, projection_kind)";
+    cache create embedded_metadata_cache =
+        "path TEXT PRIMARY KEY, source_revision TEXT NOT NULL, facts TEXT NOT NULL";
 }
 
 pub(crate) fn initialize(connection: &rusqlite::Connection) -> Result<(), rusqlite::Error> {

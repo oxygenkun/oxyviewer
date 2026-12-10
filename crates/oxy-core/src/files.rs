@@ -684,6 +684,39 @@ pub fn scan_index_directories_with_checkpoint(
     Ok(directories)
 }
 
+pub(crate) struct TagDirectoryEntries {
+    pub children: Vec<PathBuf>,
+    pub has_files: bool,
+}
+
+pub(crate) fn scan_tag_children(
+    directory: &Path,
+    cancelled: &impl Fn() -> bool,
+    mut checkpoint: impl FnMut(),
+) -> Result<TagDirectoryEntries, FsError> {
+    let mut children = Vec::new();
+    let mut has_files = false;
+    for entry in fs::read_dir(directory)? {
+        checkpoint();
+        if cancelled() {
+            return Err(FsError::Cancelled);
+        }
+        let entry = entry?;
+        if migration::is_workspace_entry(&entry.file_name()) {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            children.push(entry.path());
+        } else {
+            has_files = true;
+        }
+    }
+    Ok(TagDirectoryEntries {
+        children,
+        has_files,
+    })
+}
+
 /// Discovers only the immediate assets for the second phase of library
 /// indexing, after the complete directory tree has been recorded.
 pub fn scan_index_assets(root: &Path) -> Result<Vec<AssetSummary>, FsError> {

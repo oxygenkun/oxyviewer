@@ -147,6 +147,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::SortDirection>(&mut types, &cfg);
     register::<oxy_media::types::SourceImage>(&mut types, &cfg);
     register::<oxy_core::contracts::TagDeleteImpact>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagBrowseNode>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagBrowseTree>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagBrowseQuery>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagFolderLayout>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagBrowseFolder>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagBrowseItem>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagBrowsePage>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagScanStatus>(&mut types, &cfg);
     register::<oxy_core::contracts::TagMatchMode>(&mut types, &cfg);
     register::<oxy_core::contracts::TagSyncStatus>(&mut types, &cfg);
     register::<oxy_core::contracts::UpdateStatus>(&mut types, &cfg);

@@ -1,7 +1,7 @@
 import type { FolderRestoreState } from "./folderRestoration";
 import type { FolderSort } from "./folderOrdering";
 import { clampLayoutSize, LAYOUT_SIZE_LIMITS, type LayoutRegion } from "@/lib/ui/layoutSizing";
-import type { ThumbnailOrientation } from "@/types";
+import type { TagFolderLayout, ThumbnailOrientation } from "@/types";
 
 const FOLDER_FAILURES_KEY = "oxyviewer.folder-failures.v1";
 const WORKSPACE_KEY = "oxyviewer.workspace.v1";
@@ -12,6 +12,7 @@ const LOUPE_WHEEL_ZOOM_KEY = "oxyviewer.loupe-wheel-zoom.v1";
 const UI_FONT_SCALE_KEY = "oxyviewer.ui-font-scale.v1";
 const PEOPLE_MODULE_VISIBLE_KEY = "oxyviewer.people-module-visible.v1";
 const THUMBNAIL_ORIENTATIONS_KEY = "oxyviewer.thumbnail-orientations.v1";
+const TAG_FOLDER_LAYOUT_KEY = "oxyviewer.tag-folder-layout.v1";
 export const UI_FONT_SCALES = [0.8, 1, 1.25, 1.5, 1.75] as const;
 export type UiFontScale = (typeof UI_FONT_SCALES)[number];
 const LAYOUT_SIZE_KEYS: Record<LayoutRegion, string> = {
@@ -35,6 +36,16 @@ export interface WorkspaceSnapshot {
 interface StorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+}
+
+export function loadTagFolderLayout(): TagFolderLayout {
+  try { return window.localStorage.getItem(TAG_FOLDER_LAYOUT_KEY) === "tree" ? "tree" : "flat"; }
+  catch { return "flat"; }
+}
+
+export function saveTagFolderLayout(layout: TagFolderLayout): void {
+  try { window.localStorage.setItem(TAG_FOLDER_LAYOUT_KEY, layout); }
+  catch { /* The current session can still switch layouts. */ }
 }
 
 /** Only settled failures are durable; an interrupted check retains its old failure. */

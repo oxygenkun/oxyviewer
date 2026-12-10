@@ -7,7 +7,7 @@ export const TAG_MUTATION_SCOPE = { id: "asset-tags" };
 export async function refreshTagQueries(queryClient: QueryClient): Promise<void> {
   await Promise.all([
     "custom-tags", "asset-tag-assignments", "tag-sync-status",
-    "asset-details", "assets", "preload-assets", "progressive-metadata-assets",
+    "tag-browse-revision", "asset-details", "assets", "preload-assets", "progressive-metadata-assets",
   ].map((key) => queryClient.invalidateQueries({ queryKey: [key] })));
 }
 
@@ -16,9 +16,9 @@ export async function refreshImportedTagQueries(queryClient: QueryClient, paths:
   await queryClient.invalidateQueries({
     predicate: ({ queryKey }) => {
       const [kind, targets] = queryKey;
-      if (kind === "custom-tags" || kind === "tag-sync-status") return true;
+      if (kind === "custom-tags" || kind === "tag-sync-status" || kind === "tag-browse-revision") return true;
       if (kind === "asset-tag-assignments") {
-        return Array.isArray(targets) && targets.some((path) => paths.has(path));
+        return Array.isArray(targets) && (paths.has("") || targets.some((path) => paths.has(path)));
       }
       if (kind === "assets") {
         const query = queryKey[3] as { tagIds?: number[] } | undefined;

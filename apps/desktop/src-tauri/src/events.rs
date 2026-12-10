@@ -38,6 +38,12 @@ pub(crate) fn forward(app: AppHandle, events: Receiver<CoreEvent>) {
                     CoreEvent::AssetTagsUpdated(path) => {
                         let _ = app.emit("asset-tags-updated", path);
                     }
+                    CoreEvent::TagAssignmentsScanned => {
+                        let _ = app.emit("asset-tags-updated", ());
+                    }
+                    CoreEvent::TagScanProgress(status) => {
+                        let _ = app.emit("tag-scan-progress", status);
+                    }
                     CoreEvent::TagSyncStatusChanged(status) => {
                         let _ = app.emit("tag-sync-status-changed", status);
                     }

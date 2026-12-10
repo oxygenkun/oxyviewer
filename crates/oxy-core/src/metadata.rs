@@ -184,15 +184,27 @@ impl MetadataFacade {
         _kind: AssetKind,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<MetadataDocument, MetadataError> {
+        Self::with_sidecar(
+            path,
+            NativeMetadataReader
+                .read(path, display_dimensions)
+                .map_err(Into::into),
+        )
+    }
+
+    pub(crate) fn with_sidecar(
+        path: &Path,
+        native: Result<MetadataDocument, MetadataError>,
+    ) -> Result<MetadataDocument, MetadataError> {
         let sidecar = sidecar_path(path);
         let has_sidecar = sidecar.is_file();
-        let mut document = match NativeMetadataReader.read(path, display_dimensions) {
+        let mut document = match native {
             Ok(document) => document,
             Err(error) if has_sidecar => MetadataDocument {
                 diagnostics: vec![format!("failed to read embedded metadata: {error}")],
                 ..MetadataDocument::default()
             },
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         };
         if has_sidecar {
             let xml = fs::read_to_string(sidecar)?;
@@ -261,14 +273,7 @@ impl MetadataFacade {
             observation.asset.kind,
             display_dimensions,
         )?;
-        let projection = self.merge_summary_observation(
-            &observation.asset,
-            observation.source.fingerprint,
-            observation.valid_at,
-            document.editable.rating,
-            document.editable.color_label.clone(),
-            document.editable.pick_label,
-        );
+        let projection = self.project_editable(observation, &document.editable);
         Ok((document, projection))
     }
 
@@ -276,7 +281,7 @@ impl MetadataFacade {
         &self,
         observation: &MetadataObservation,
     ) -> Result<MetadataProjection, MetadataError> {
-        self.read_editable_observation(observation)
+        self.read_editable_observation(observation, || None)
             .map(|(_, projection)| projection)
     }
 
@@ -285,22 +290,34 @@ impl MetadataFacade {
     pub(crate) fn read_editable_observation(
         &self,
         observation: &MetadataObservation,
+        cached_embedded: impl FnOnce() -> Option<EditableMetadata>,
     ) -> Result<(EditableMetadata, MetadataProjection), MetadataError> {
         let asset = &observation.asset;
         let editable = match observation.source.xmp.as_deref() {
             Some(SummaryXmp::Sidecar(bytes)) => parse_summary_sidecar(bytes)?,
             Some(SummaryXmp::Embedded(xml)) => editable_from_embedded_xmp(xml),
-            None => NativeMetadataReader.read(&asset.path, None)?.editable,
+            None => match cached_embedded() {
+                Some(editable) => editable,
+                None => NativeMetadataReader.read(&asset.path, None)?.editable,
+            },
         };
-        let projection = self.merge_summary_observation(
-            asset,
+        let projection = self.project_editable(observation, &editable);
+        Ok((editable, projection))
+    }
+
+    pub(crate) fn project_editable(
+        &self,
+        observation: &MetadataObservation,
+        editable: &EditableMetadata,
+    ) -> MetadataProjection {
+        self.merge_summary_observation(
+            &observation.asset,
             observation.source.fingerprint,
             observation.valid_at,
             editable.rating,
             editable.color_label.clone(),
             editable.pick_label,
-        );
-        Ok((editable, projection))
+        )
     }
 
     pub fn mark_observation_loading(

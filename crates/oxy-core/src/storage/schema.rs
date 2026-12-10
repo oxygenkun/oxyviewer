@@ -109,6 +109,7 @@ pub(crate) fn ensure(connection: &mut Connection) -> Result<(), crate::storage::
     crate::library::schema::initialize(&transaction)?;
     crate::tags::schema::initialize(&transaction)?;
     crate::people::schema::initialize(&transaction)?;
+    crate::browse::schema::initialize(&transaction)?;
     crate::resources::schema::initialize(&transaction)?;
     transaction.pragma_update(None, "application_id", APPLICATION_ID)?;
     transaction.pragma_update(None, "user_version", SCHEMA_VERSION)?;

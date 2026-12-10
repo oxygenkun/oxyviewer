@@ -5,4 +5,6 @@ pub(crate) mod folder_migration;
 pub(crate) mod person_geometry;
 pub(crate) mod person_review;
 pub(crate) mod person_tags;
+pub(crate) mod remove_library_root;
 pub(crate) mod root_relocation;
+pub(crate) mod tag_observation;

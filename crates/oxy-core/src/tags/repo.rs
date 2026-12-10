@@ -245,16 +245,28 @@ pub fn source_kinds(
 /// The whole vocabulary, ordered by parent then position, with each tag's
 /// materialized `parent|parent|name` path filled in.
 pub fn list_tags(connection: &Connection) -> Result<Vec<CustomTag>, StoreError> {
-    let rows = {
-        let mut statement = connection.prepare(
-            "SELECT t.id, t.parent_id, t.name, t.sort_order,
+    list_tags_with_query(
+        connection,
+        "SELECT t.id, t.parent_id, t.name, t.sort_order,
                     COALESCE(u.usage_count, 0) AS usage_count, u.last_used_at
              FROM custom_tags t LEFT JOIN (
                  SELECT tag_id, COUNT(*) AS usage_count, MAX(assigned_at) AS last_used_at
                  FROM asset_tags GROUP BY tag_id
              ) u ON u.tag_id = t.id
              ORDER BY t.parent_id, t.sort_order, t.name COLLATE NOCASE, t.id",
-        )?;
+    )
+}
+
+pub(crate) fn browse_vocabulary(connection: &Connection) -> Result<Vec<CustomTag>, StoreError> {
+    list_tags_with_query(
+        connection,
+        "SELECT id,parent_id,name,sort_order,0 AS usage_count,NULL AS last_used_at FROM custom_tags",
+    )
+}
+
+fn list_tags_with_query(connection: &Connection, sql: &str) -> Result<Vec<CustomTag>, StoreError> {
+    let rows = {
+        let mut statement = connection.prepare(sql)?;
         statement
             .query_map([], |row| {
                 Ok((
@@ -772,4 +784,19 @@ pub fn move_asset(
         params![source, destination],
     )?;
     Ok(())
+}
+
+pub(crate) fn browse_assignments(
+    connection: &Connection,
+) -> Result<HashMap<String, Vec<CustomTagId>>, StoreError> {
+    let mut result = HashMap::<_, Vec<_>>::new();
+    let mut statement = connection.prepare("SELECT asset_path, tag_id FROM asset_tags")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        result
+            .entry(row.get("asset_path")?)
+            .or_default()
+            .push(row.get("tag_id")?);
+    }
+    Ok(result)
 }

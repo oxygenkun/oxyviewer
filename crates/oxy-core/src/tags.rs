@@ -2,7 +2,9 @@
 //! Schema and statements live beside these rules. Cross-feature asset changes
 //! and person contributions use named application workflows in one transaction.
 
+pub(crate) mod observations;
 pub(crate) mod repo;
+pub mod scan;
 pub(crate) mod schema;
 pub mod types;
 pub mod xmp_sync;
@@ -354,82 +356,97 @@ impl Tags {
         subjects: &[String],
         hierarchical: &[String],
     ) -> Result<bool, TagError> {
-        let asset_path = path.to_string_lossy();
-        if crate::tags::repo::has_pending_sync(&self.store.write(), &asset_path)? {
-            return Ok(false);
-        }
-
-        let mut desired_tag_ids = std::collections::HashSet::new();
-        for value in hierarchical {
-            let mut parent_id = None;
-            for segment in value.split('|') {
-                let (name, name_key) = normalize_name(segment)?;
-                let existing =
-                    crate::tags::repo::tag_id_at(&self.store.write(), parent_id, &name_key)?;
-                parent_id = Some(match existing {
-                    Some(id) => id,
-                    None => self.create_custom_tag(parent_id, &name)?.id,
-                });
-            }
-            if let Some(tag_id) = parent_id {
-                desired_tag_ids.insert(tag_id);
-            }
-        }
-        let hierarchical_subjects = hierarchical
-            .iter()
-            .filter_map(|value| value.rsplit('|').next())
-            .map(str::to_lowercase)
-            .collect::<std::collections::HashSet<_>>();
-        for subject in subjects {
-            if hierarchical_subjects.contains(&subject.to_lowercase()) {
-                continue;
-            }
-            let (name, name_key) = normalize_name(subject)?;
-            let existing = crate::tags::repo::tag_id_at(&self.store.write(), None, &name_key)?;
-            let tag_id = match existing {
-                Some(id) => id,
-                None => self.create_custom_tag(None, &name)?.id,
-            };
-            desired_tag_ids.insert(tag_id);
-        }
-
         let mut connection = self.store.write();
         let transaction = connection.transaction().map_err(StoreError::from)?;
-        // An edit may have committed while the vocabulary was being resolved.
-        // Recheck under the write transaction before replacing sidecar sources.
-        if crate::tags::repo::has_pending_sync(&transaction, &asset_path)?
-            || crate::files::repo::retired_migration_path(&transaction, &[path.to_owned()])?
-        {
+        if crate::files::repo::retired_migration_path(&transaction, &[path.to_owned()])? {
             return Ok(false);
         }
-        let previous_tag_ids =
-            crate::tags::repo::source_tag_ids_for_kind(&transaction, &asset_path, "sidecar")?
-                .into_iter()
-                .collect::<std::collections::HashSet<_>>();
-        let changed = previous_tag_ids != desired_tag_ids;
-        for tag_id in previous_tag_ids {
-            if !desired_tag_ids.contains(&tag_id) {
-                crate::tags::repo::delete_source_of_kind(
-                    &transaction,
-                    &asset_path,
-                    tag_id,
-                    "sidecar",
-                )?;
-                crate::tags::repo::reconcile_effective(&transaction, &asset_path, tag_id)?;
-            }
-        }
-        for tag_id in &desired_tag_ids {
-            crate::tags::repo::insert_source(&transaction, &asset_path, *tag_id, "sidecar", "")?;
-            crate::tags::repo::reconcile_effective(&transaction, &asset_path, *tag_id)?;
-        }
-        if crate::tags::repo::effective_tag_ids(&transaction, &asset_path)? != desired_tag_ids {
-            crate::tags::repo::enqueue_sync(&transaction, &[asset_path.into_owned()])?;
-        }
+        let result = reconcile_sidecar(&transaction, path, subjects, hierarchical, true)?;
         transaction.commit().map_err(StoreError::from)?;
-        drop(connection);
-        self.complete_tag_xmp_sync(path, subjects, hierarchical)?;
-        Ok(changed)
+        Ok(result.is_some_and(|result| result.changed))
     }
+}
+
+pub(crate) struct SidecarReconciliation {
+    pub changed: bool,
+    pub mirror_pending: bool,
+}
+
+/// None means a pending human edit has priority and the observation should be retried.
+pub(crate) fn reconcile_sidecar(
+    transaction: &crate::storage::Transaction<'_>,
+    path: &Path,
+    subjects: &[String],
+    hierarchical: &[String],
+    present: bool,
+) -> Result<Option<SidecarReconciliation>, TagError> {
+    use crate::tags::repo;
+    use std::collections::HashSet;
+
+    let asset_path = path.to_string_lossy();
+    if repo::has_pending_sync(transaction, &asset_path)? {
+        return Ok(None);
+    }
+
+    let previous = repo::source_tag_ids_for_kind(transaction, &asset_path, "sidecar")?
+        .into_iter()
+        .collect::<HashSet<_>>();
+    if !present && previous.is_empty() {
+        return Ok(Some(SidecarReconciliation {
+            changed: false,
+            mirror_pending: false,
+        }));
+    }
+
+    let resolve = |parent, value: &str| -> Result<_, TagError> {
+        let (name, key) = normalize_name(value)?;
+        if let Some(id) = repo::tag_id_at(transaction, parent, &key)? {
+            return Ok(id);
+        }
+        let order = repo::next_sort_order(transaction, parent)?;
+        Ok(repo::insert_tag(transaction, parent, &name, &key, order)?)
+    };
+    let mut desired = HashSet::new();
+    for value in hierarchical {
+        let mut parent = None;
+        for segment in value.split('|') {
+            parent = Some(resolve(parent, segment)?);
+        }
+        desired.extend(parent);
+    }
+    let hierarchical_leaves = hierarchical
+        .iter()
+        .filter_map(|path| path.rsplit('|').next())
+        .map(str::to_lowercase)
+        .collect::<HashSet<_>>();
+    for subject in subjects {
+        if !hierarchical_leaves.contains(&subject.to_lowercase()) {
+            desired.insert(resolve(None, subject)?);
+        }
+    }
+
+    for &id in previous.difference(&desired) {
+        repo::delete_source_of_kind(transaction, &asset_path, id, "sidecar")?;
+        repo::reconcile_effective(transaction, &asset_path, id)?;
+    }
+    for &id in desired.difference(&previous) {
+        repo::insert_source(transaction, &asset_path, id, "sidecar", "")?;
+        repo::reconcile_effective(transaction, &asset_path, id)?;
+    }
+    let mirror_pending = repo::effective_tag_ids(transaction, &asset_path)? != desired;
+    if mirror_pending {
+        repo::enqueue_sync(transaction, &[asset_path.to_string()])?;
+    }
+    repo::put_xmp_state(
+        transaction,
+        &asset_path,
+        &serde_json::to_string(subjects)?,
+        &serde_json::to_string(hierarchical)?,
+    )?;
+    Ok(Some(SidecarReconciliation {
+        changed: previous != desired,
+        mirror_pending,
+    }))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

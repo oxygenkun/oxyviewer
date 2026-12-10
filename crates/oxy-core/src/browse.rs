@@ -5,4 +5,6 @@ pub(crate) mod tree_queue;
 pub mod types;
 
 mod service;
+pub(crate) mod tag_browser;
+
 pub use service::BrowseService;

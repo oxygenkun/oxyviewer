@@ -314,7 +314,15 @@ export type SourceImage = { exifOrientation: number, revisionId: string,
  * Identifies the selected container image, never its current cache path.
  */
 candidateId: string, origin: ImageOrigin, encodedDimensions: EncodedDimensions | null, displayDimensions: DisplayDimensions, };
+export type TagBrowseFolder = { path: string, root: string, name: string, relativePath: string, count: number, };
+export type TagBrowseItem = { "type": "folder", folder: TagBrowseFolder, } | { "type": "asset", asset: AssetSummary, };
+export type TagBrowseNode = { key: string, parentKey: string | null, name: string, path: string, count: number, };
+export type TagBrowsePage = { items: Array<TagBrowseItem>, nextCursor: number | null, total: number, photoCount: number, };
+export type TagBrowseQuery = { revision: string, tagKey: string | null, directory: string | null, root: string | null, sort: AssetSort, direction: SortDirection, layout: TagFolderLayout, };
+export type TagBrowseTree = { revision: string, count: number, nodes: Array<TagBrowseNode>, roots: Array<string>, };
 export type TagDeleteImpact = { tagCount: number, assetCount: number, };
+export type TagFolderLayout = "flat" | "tree";
 export type TagMatchMode = "all" | "any";
+export type TagScanStatus = { running: boolean, paused: boolean, cancelled: boolean, readingEmbedded: boolean, processed: number, failed: number, };
 export type TagSyncStatus = { pendingCount: number, failedCount: number, lastError: string | null, };
 export type UpdateStatus = { currentVersion: string, latestVersion: string, updateAvailable: boolean, releaseUrl: string, releaseName?: string | null, publishedAt?: string | null, };
