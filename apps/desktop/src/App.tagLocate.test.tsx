@@ -73,7 +73,8 @@ it("filters tagged photos in the workspace and locates a match on a later Browse
     expect([...workspace.children].slice(0, 3).map((row) => row.className)).toEqual(["toolbar", "filterbar", "tag-pathbar"]);
     expect(workspace.querySelector(".tag-pathbar > nav + select.tag-folder-layout")).not.toBeNull();
     expect(workspace.querySelector(".tag-scan")).toBeNull();
-    expect(host.querySelector(".tag-sidebar .tag-scan")).not.toBeNull();
+    const scanButton = host.querySelector('.tag-sidebar .tag-scan__scope > select[aria-label="Scan scope"] + button');
+    expect(scanButton?.textContent?.trim()).toBe("Scan");
     const cards = () => [...host.querySelectorAll(".tag-folder-card")].map((card) => card.getAttribute("title"));
     const ascending = cards();
     expect(ascending.length).toBeGreaterThan(1);

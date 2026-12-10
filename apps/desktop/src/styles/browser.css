@@ -429,6 +429,7 @@
 
 .tag-scan {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
   margin: 8px 7px 0;
@@ -436,6 +437,13 @@
   border-top: 1px solid var(--line);
 }
 
+.tag-scan__scope {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tag-scan__scope > button { flex-shrink: 0; white-space: nowrap; }
 .tag-scan__actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag-scan [role="alert"] { overflow-wrap: anywhere; }
 
@@ -458,7 +466,7 @@
   color: var(--text);
   text-overflow: ellipsis;
 }
-.tag-scan select { width: 100%; }
+.tag-scan__scope > select { flex: 1; }
 .tag-folder-layout { height: 22px; padding-block: 1px; font-size: var(--font-size-small); }
 
 @container (max-width: 520px) {
