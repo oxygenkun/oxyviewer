@@ -48,10 +48,10 @@ Command 等待系统的 drop/cancel 完成（Windows 为同步返回，macOS/GTK
 | --- | --- |
 | core::app | OxyApp 装配、路径、命名跨功能 workflows |
 | core::runtime / jobs | worker 准入、停止、事件、优先级与 foreground gate |
-| core::browse | BrowseService、分页、条件组合、目录快照、目录树调度 |
+| core::browse | BrowseService、分页、条件组合、目录快照、目录树调度、跨根标签查询 |
 | core::files | 路径/会话安全、文件发现、FileService 与操作恢复 |
 | core::library | LibraryService、用户根目录、索引政策和调度 |
-| core::tags | 词汇、层级、独立赋值来源、持久 XMP 镜像 |
+| core::tags | 词汇、层级、独立赋值来源、内嵌关键词观察、后台扫描、持久 XMP 镜像 |
 | core::people | PersonService、全局身份/tuple/审阅/参考、派生分析与模型环境 |
 | core::metadata | MetadataService、应用元数据解释、sidecar 编辑、提供者任务 |
 | core::resources | ResourceService、预览/metadata 队列、投影、缓存协调与诊断 |
@@ -95,6 +95,10 @@ prepared/filesApplied 与版本证明；资料提交失败保留恢复记录，�
 打开目录返回廉价、非递归、分页的摘要，索引/元数据/预览延后执行。BrowseService
 组合标签、metadata 和当前人物 tuple 条件后分页；多个人物实例不会重复一张照片。
 普通浏览不加载模型、不等待递归索引或解码。
+
+标签浏览从独立 WAL reader 读取已注册根的缓存成员，并按修订投影标签树、文件夹与照片。
+标签扫描、目录首屏后的预热和详情读取汇入同一版本化观察。相邻 XMP 通过现有的来源
+与待写回保护协调，原生关键词保持只读。细节见[跨根标签浏览](architecture/02-folder-browsing.md#13-跨根标签浏览)。
 
 PersonService 使用全局身份；文件夹人物组是 tuple 的投影。机器建议不自动建立人工
 归属。审阅、排除、参考和 revision 独立；几何修改撤回失效参考与人物贡献，保留手工

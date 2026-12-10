@@ -4,9 +4,10 @@ import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
 import type { AssetSummary } from "@/types";
 
 /** Warm markings and tags from discovered sidecars after the first paint. */
-export function useSidecarMetadata(scopeKey: string, assets: readonly AssetSummary[]): void {
+export function useSidecarMetadata(scopeKey: string, assets: readonly AssetSummary[], enabled = true): void {
   const requested = useRef({ scopeKey, paths: new Set<string>() });
   useEffect(() => {
+    if (!enabled) return;
     if (requested.current.scopeKey !== scopeKey) requested.current = { scopeKey, paths: new Set() };
     const seen = requested.current.paths;
     const paths = assets.filter((asset) => asset.hasSidecar && !seen.has(asset.path)).map((asset) => asset.path);
@@ -27,5 +28,5 @@ export function useSidecarMetadata(scopeKey: string, assets: readonly AssetSumma
     };
     if (paths.length) timer = setTimeout(() => { void nextBatch(); }, 200);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [scopeKey, assets]);
+  }, [scopeKey, assets, enabled]);
 }

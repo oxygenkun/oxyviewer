@@ -10,6 +10,8 @@ override them.
   long-term investigation with explicit measurement gates.
 - [Top search and tag filtering](top-search-tag-filter-design.md): basic hierarchical custom-tag search is implemented;
   tracks the remaining interaction refinements and full native qualification.
+- [Tag browser implementation plan](tag-browser-plan.md) covers browsing cached tags
+  across registered roots, navigating matching folders, and sharing scan results with normal browsing.
 - [Folder drag-and-drop import](folder-drop-import-plan.md): implemented in
   0.1.3 (register, index, and status-bar feedback); remaining work is the
   real-device matrix and release-build comparison.

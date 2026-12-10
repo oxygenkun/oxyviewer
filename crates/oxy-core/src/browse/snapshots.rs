@@ -22,6 +22,7 @@ pub(crate) enum BrowseError {
 }
 
 use crate::browse::{repo, types::AssetSummary};
+use crate::files::{FsError, TagDirectoryEntries};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
@@ -547,6 +548,16 @@ impl BrowseSnapshots {
     }
 
     pub(crate) fn invalidate_snapshot_root(&self, root: &Path) -> Result<(), BrowseError> {
+        self.with_invalidated_root(root, |connection| {
+            repo::forget_root(connection, root).map_err(Into::into)
+        })
+    }
+
+    pub(crate) fn with_invalidated_root(
+        &self,
+        root: &Path,
+        operation: impl FnOnce(&mut Connection) -> Result<(), BrowseError>,
+    ) -> Result<(), BrowseError> {
         let slots = self.directory_snapshots.slots.lock();
         let matching = slots
             .iter()
@@ -571,8 +582,7 @@ impl BrowseSnapshots {
             state.validating = false;
             state.error = None;
         }
-        repo::forget_root(&self.store.write(), root)?;
-        Ok(())
+        operation(&mut self.store.write())
     }
 
     fn has_ancestor_snapshot_tombstone(
@@ -640,6 +650,179 @@ impl BrowseSnapshots {
             }
         }
         transaction.commit()?;
+        Ok(())
+    }
+}
+
+impl BrowseSnapshots {
+    pub(crate) fn tag_warm_assets(
+        &self,
+        root: &Path,
+        directory: &Path,
+    ) -> Option<Arc<Vec<AssetSummary>>> {
+        self.directory_slot(root, directory)
+            .ok()?
+            .state
+            .lock()
+            .assets
+            .clone()
+    }
+
+    pub(crate) fn scan_tag_directory(
+        &self,
+        root: &Path,
+        directory: &Path,
+        roots_revision: u64,
+        cancelled: &impl Fn() -> bool,
+        checkpoint: &impl Fn(),
+    ) -> Result<Option<TagDirectoryScan>, BrowseError> {
+        use crate::files::{scan_assets_with_progress_and_cancel, scan_tag_children};
+        let slot = self.directory_slot(root, directory)?;
+        let (epoch, revision) = {
+            let state = slot.state.lock();
+            (state.epoch, state.revision)
+        };
+        checkpoint();
+        if cancelled() {
+            return Ok(None);
+        }
+        let original = directory.canonicalize()?;
+        if original != directory || !original.starts_with(root) {
+            return Err(crate::files::FsError::OutsideSessionRoot(original).into());
+        }
+        let assets = Arc::new(scan_assets_with_progress_and_cancel(
+            directory,
+            |_| checkpoint(),
+            cancelled,
+        )?);
+        let children = scan_tag_children(directory, cancelled, checkpoint);
+        let compact_child = match &children {
+            Ok(entries) if !entries.has_files && assets.is_empty() => {
+                match entries.children.as_slice() {
+                    [child] => Some(child.as_path()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        let json =
+            serde_json::to_string(assets.as_ref()).map_err(crate::storage::StoreError::from)?;
+        let _fence = slot.persistence_fence.lock();
+        {
+            let state = slot.state.lock();
+            if (state.epoch, state.revision) != (epoch, revision) || cancelled() {
+                return Ok(None);
+            }
+        }
+        let mut db = self.store.write();
+        let tx = db.transaction()?;
+        if repo::tag_revisions(&tx)?.1 != roots_revision || cancelled() {
+            return Ok(None);
+        }
+        repo::store_snapshot(&tx, root, directory, &json)?;
+        repo::store_tag_compact_child(&tx, root, directory, compact_child)?;
+        tx.commit()?;
+        let mut state = slot.state.lock();
+        state.previous = state.assets.take().map(|old| (state.revision, old));
+        state.assets = Some(Arc::clone(&assets));
+        state.revision += 1;
+        state.epoch += 1;
+        state.loaded = true;
+        state.validating = false;
+        state.validated = true;
+        state.validated_at = Some(Instant::now());
+        state.error = None;
+        state.persistence_error = None;
+        Ok(Some(TagDirectoryScan { assets, children }))
+    }
+
+    pub(crate) fn tag_scan_roots(&self) -> Result<(Vec<PathBuf>, u64), String> {
+        let mut db = self.store.read();
+        let tx = db.transaction().map_err(|error| error.to_string())?;
+        let roots = crate::library::repo::list_roots(&tx).map_err(|error| error.to_string())?;
+        let (_, revision) = repo::tag_revisions(&tx).map_err(|error| error.to_string())?;
+        Ok((roots.into_iter().map(PathBuf::from).collect(), revision))
+    }
+}
+
+pub(crate) struct TagDirectoryScan {
+    pub assets: Arc<Vec<AssetSummary>>,
+    pub children: Result<TagDirectoryEntries, FsError>,
+}
+
+impl BrowseSnapshots {
+    /// A fully enumerated parent can disprove cached child membership. Skip
+    /// separately registered roots, whose availability is checked independently.
+    pub(crate) fn retire_missing_tag_branches(
+        &self,
+        root: &Path,
+        directory: &Path,
+        children: &[PathBuf],
+        roots: &[PathBuf],
+        roots_revision: u64,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), BrowseError> {
+        use std::collections::HashSet;
+        let child_of = |path: &Path| {
+            let name = path.strip_prefix(directory).ok()?.components().next()?;
+            Some(directory.join(name))
+        };
+        let candidates = {
+            let connection = self.store.read();
+            let mut candidates =
+                crate::library::repo::index::indexed_children(&connection, root, directory)?
+                    .into_iter()
+                    .collect::<HashSet<_>>();
+            candidates.extend(
+                repo::descendant_snapshot_paths(&connection, root, directory)?
+                    .iter()
+                    .filter_map(|path| child_of(path)),
+            );
+            candidates
+        };
+        for branch in candidates {
+            if cancelled() {
+                return Ok(());
+            }
+            if children.contains(&branch)
+                || roots
+                    .iter()
+                    .any(|registered| registered != root && registered.starts_with(&branch))
+                || !std::fs::symlink_metadata(&branch)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            let slots = self.directory_snapshots.slots.lock();
+            let matching = slots
+                .iter()
+                .filter(|((stored_root, path), _)| stored_root == root && path.starts_with(&branch))
+                .map(|(_, slot)| slot)
+                .collect::<Vec<_>>();
+            let _fences = matching
+                .iter()
+                .map(|slot| slot.persistence_fence.lock())
+                .collect::<Vec<_>>();
+            let mut connection = self.store.write();
+            let transaction = connection.transaction()?;
+            if repo::tag_revisions(&transaction)?.1 != roots_revision || cancelled() {
+                return Ok(());
+            }
+            let stored = repo::descendant_snapshot_paths(&transaction, root, &branch)?;
+            for path in std::iter::once(&branch).chain(&stored) {
+                repo::store_snapshot(&transaction, root, path, "")?;
+            }
+            transaction.commit()?;
+            for slot in &matching {
+                let mut state = slot.state.lock();
+                *state = SnapshotState {
+                    epoch: state.epoch + 1,
+                    revision: state.revision + 1,
+                    loaded: true,
+                    ..Default::default()
+                };
+            }
+        }
         Ok(())
     }
 }

@@ -278,3 +278,14 @@ arrival or a displayed full image; full is a higher-quality completion, not a
 missing-preview failure. Warm RAW requires a displayed full image and the
 full-level `cached artifact` backend, rather than accepting a thumbnail hit.
 The 800/150 ms first-preview budgets are unchanged.
+
+### 标签浏览
+
+在外部场景配置中使用 `"resourceStress": "tag-browser"` 和
+`"awaitMarks": ["resource:stress-complete"]`。夹具使用 `directory` 类型，
+根目录需要足够多的直属匹配照片以产生可见滚动，并包含至少一个有命中的子目录。
+为夹具中的照片准备带同一个层级标签的 XMP。测试使用隔离状态。
+它先测普通目录首屏，再扫描标签、打开标签首页和混合 Grid，滚到新照片并等待
+解码就绪，随后开始第二次扫描并测量 Loupe 切图。报告会记录切图开始时扫描
+是否仍在运行。最后切换到树形视图，验证根目录和逐层导航后切回平铺。
+自动采样的 `tags:tree-*` 和 `tags:page-*` 包括 IPC 往返。

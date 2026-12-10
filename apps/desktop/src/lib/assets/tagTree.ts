@@ -124,7 +124,7 @@ export function embeddedOnlyTagPaths(
   keywords: string[],
   hierarchicalKeywords: string[],
 ): string[] {
-  const identity = (value: string) => value.toLocaleLowerCase();
+  const identity = (value: string) => value.toLowerCase();
   const managedPaths = new Set(managedTags.map((tag) => identity(tag.path)));
   const managedLeafNames = new Set(managedTags.map((tag) => identity(tag.name)));
   const hierarchicalLeaves = new Set(

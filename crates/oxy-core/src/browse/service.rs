@@ -21,6 +21,7 @@ use std::{
 };
 
 pub struct BrowseService {
+    pub(crate) tag_browser: super::tag_browser::TagBrowser,
     pub(crate) files: Arc<FsCatalog>,
     pub(crate) library: Arc<Library>,
     pub(crate) snapshots: Arc<super::snapshots::BrowseSnapshots>,
@@ -37,6 +38,22 @@ pub struct BrowseService {
 }
 
 impl BrowseService {
+    pub fn tag_revision(&self) -> Result<String, String> {
+        self.tag_browser.revision()
+    }
+
+    pub fn tag_tree(&self) -> Result<super::types::TagBrowseTree, String> {
+        self.tag_browser.tree()
+    }
+
+    pub fn tag_page(
+        &self,
+        query: super::types::TagBrowseQuery,
+        offset: usize,
+    ) -> Result<super::types::TagBrowsePage, String> {
+        self.tag_browser.page(query, offset)
+    }
+
     pub fn open_folder(&self, path: PathBuf) -> Result<FolderSession, String> {
         if self.runtime.is_stopping() {
             return Err("application is shutting down".into());
@@ -314,12 +331,42 @@ impl BrowseService {
                 Err(error) => Err(error.to_string()),
             }
         }?;
-        self.metadata_queue
-            .clear_pending_outside_directory(&directory);
-        self.preview_queue
-            .clear_pending_outside_directory(&directory);
+        self.set_media_directory(&directory);
         self.directory_tree_queue.set_active(session_id, directory);
         Ok(())
+    }
+
+    /// Tag browse has no live filesystem session. Its real directory can be
+    /// established as a display scope using the registered root alone.
+    pub fn set_tag_display_directory(
+        &self,
+        root: PathBuf,
+        directory: PathBuf,
+    ) -> Result<(), String> {
+        if self.runtime.is_stopping() {
+            return Err("application is shutting down".into());
+        }
+        if !directory.starts_with(&root)
+            || directory
+                .components()
+                .any(|part| part == std::path::Component::ParentDir)
+            || !self
+                .library
+                .roots()
+                .map_err(|error| error.to_string())?
+                .contains(&root)
+        {
+            return Err("tag display directory is outside the registered root".into());
+        }
+        self.set_media_directory(&directory);
+        Ok(())
+    }
+
+    fn set_media_directory(&self, directory: &std::path::Path) {
+        self.metadata_queue
+            .clear_pending_outside_directory(directory);
+        self.preview_queue
+            .clear_pending_outside_directory(directory);
     }
 
     pub fn search_directories(

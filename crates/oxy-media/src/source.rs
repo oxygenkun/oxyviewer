@@ -10,6 +10,7 @@ pub struct FileObservation {
     pub canonical_path: PathBuf,
     pub file_identity: String,
     pub size_bytes: u64,
+    pub modified_at_ms: u64,
     pub modified: String,
 }
 
@@ -49,11 +50,17 @@ pub fn observe_file(path: &Path) -> io::Result<FileObservation> {
     let metadata = file.metadata()?;
     let file_identity = platform_file_identity(&file, &metadata)?;
     let modified = platform_modified(&metadata);
+    let modified_at_ms = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |duration| duration.as_millis() as u64);
 
     Ok(FileObservation {
         canonical_path,
         file_identity,
         size_bytes: metadata.len(),
+        modified_at_ms,
         modified,
     })
 }

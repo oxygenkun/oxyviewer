@@ -376,6 +376,19 @@ function computeMetrics(report, selectName) {
     );
     if (previewResult) metrics.previewResultMs = previewResult.t - select;
   }
+  for (const [metric, start, end] of [
+    ["tagHomeMs", "tags:home-requested", "tags:home-painted"],
+    ["tagMixedMs", "tags:mixed-requested", "tags:mixed-painted"],
+    ["tagScrollReadyMs", "tags:scroll-requested", "tags:scroll-ready"],
+    ["tagLoupeFirstMs", "tags:loupe-requested", "tags:loupe-first-ready"],
+    ["tagLoupeSwitchMs", "tags:loupe-switch", "tags:loupe-ready"],
+    ["tagTreeIpcMs", "tags:tree-requested", "tags:tree-returned"],
+    ["tagPageIpcMs", "tags:page-requested", "tags:page-returned"],
+  ]) {
+    const begin = markTime(report, start);
+    const finish = markTime(report, end);
+    if (begin !== undefined && finish !== undefined) metrics[metric] = finish - begin;
+  }
   const viewportJump = markTime(report, "harness:viewport-jump");
   if (viewportJump !== undefined && selectName) {
     const loaded = report.marks.find((mark) =>

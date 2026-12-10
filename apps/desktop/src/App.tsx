@@ -12,12 +12,14 @@ import type { RootRelocationPlan } from "@/types";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { Aperture, CircleAlert, FolderPlus, Layers2, RectangleHorizontal, RectangleVertical } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { AssetBrowser } from "@/components/browsing/AssetBrowser";
+import { AssetBrowser, type GridPosition } from "@/components/browsing/AssetBrowser";
 import { BackgroundPreviewPreloader } from "@/components/loupe/BackgroundPreviewPreloader";
 import { ImportOverlay } from "@/components/overlay/ImportOverlay";
 import { Inspector } from "@/components/inspector/Inspector";
 import { PerfHarness } from "@/components/common/PerfHarness";
 import { SettingsPanel } from "@/components/settings/SettingsPanel";
+import { TagBrowseBreadcrumbs, TagBrowseSidebar, TagScanControls } from "@/components/browsing/TagBrowseControls";
+import { useTagBrowse } from "@/lib/hooks/useTagBrowse";
 import { Sidebar } from "@/components/browsing/Sidebar";
 import { ResizeHandle } from "@/components/browsing/ResizeHandle";
 import { Toolbar } from "@/components/browsing/Toolbar";
@@ -55,7 +57,10 @@ import {
   restoreFolderMigrationSource,
   reorderLibraryRoots,
   setActiveDirectory,
+  setTagDisplayDirectory,
   startFolderMigration,
+  stopWarmingTags,
+  warmTagDirectory,
   deletePaths,
 } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
@@ -111,6 +116,7 @@ import {
   saveFolderFailures,
   recoverMissingCurrentDirectory,
   saveWorkspace,
+  type WorkspaceSnapshot,
 } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "./store";
 import type { AssetQuery, AssetSummary, DirectoryBrowseProgress, DirectorySummary, DirectoryTreeSnapshot, FolderSession, MetadataProjection, Page, PerfScenario } from "./types";
@@ -131,7 +137,7 @@ const IMPORT_NOTICE_MS = 6000;
 const NEXT_GUIDE_STEP = { folder: "grid", grid: "loupe", loupe: "inspector", inspector: "done" } as const;
 
 export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
-  const [workspace, setWorkspace] = useState(loadWorkspace);
+  const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(() => perfScenario ? { currentDirectories: {} } : loadWorkspace());
   const [browseProgress, setBrowseProgress] = useState<DirectoryBrowseProgress>();
   const retiredRoots = useRef(new Set<string>());
   const [recoveryNotice, setRecoveryNotice] = useState<string>();
@@ -162,14 +168,20 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const migrationRecords = folderMigrations.data;
   const migrationBusy = startingMigration || Boolean(migrationRecords?.some(migrationInProgress));
   const {
-    peopleModuleVisible, peopleMode, setPeopleMode,
+    peopleModuleVisible, sidebarMode, setSidebarMode, setView,
     view, thumbnailOrientation, burstGroupingEnabled, activeId, selectedIds, inspectorOpen, leftPanelOpen, settingsOpen, locale,
     search, tagIds, tagMatch, clearSearch, minimumRating, colorLabels, pickLabels, sort, direction, clearSelection, select, setThumbnailOrientation, restoreThumbnailOrientation, forgetThumbnailOrientation, toggleBurstGrouping, toggleSettings,
     leftPanelWidth, inspectorWidth, setLeftPanelWidth, setInspectorWidth, uiFontScale,
   } = useWorkspaceStore();
+  const peopleMode = sidebarMode === "people";
+  const tagsMode = sidebarMode === "tags";
+  const gridPositions = useRef(new Map<string, GridPosition>());
   const appShellRef = useRef<HTMLDivElement>(null);
   const [appShellWidth, setAppShellWidth] = useState(0);
   const activeDirectoryNoticeRef = useRef<string | undefined>(undefined);
+  const directoryNoticeQueue = useRef(Promise.resolve());
+  const [mediaDirectoryNotice, setMediaDirectoryNotice] = useState<string>();
+  const [tagDisplayError, setTagDisplayError] = useState<string>();
   const filteredFocusRef = useRef<string | undefined>(undefined);
   const t = useCallback((key: Parameters<typeof translate>[1]) => translate(locale, key), [locale]);
 
@@ -243,6 +255,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const currentPath = activeSession
     ? workspace.currentDirectories[activeSession.rootPath] ?? activeSession.rootPath
     : undefined;
+  const waitingForBrowseMedia = !tagsMode && Boolean(
+    mediaDirectoryNotice?.startsWith("tags\0") && activeSession && currentPath,
+  );
   const tupleFilter = peopleMode && currentPath ? tupleSelections[currentPath] : undefined;
   const setTupleFilter = (filter?:PersonTupleFilter) => { if(currentPath)setTupleSelections(old=>({...old,[currentPath]:filter})); };
   const globalPeople = useGlobalPeople(currentPath,peopleMode,tupleFilter,setTupleFilter);
@@ -266,16 +281,28 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [queryClient]);
 
   useEffect(() => {
-    if (activeSession && currentPath) {
+    if (!tagsMode && activeSession && currentPath) {
       setBrowserImageResourceScope(`${activeSession.id}\0${currentPath}`);
     }
-  }, [activeSession, currentPath]);
+  }, [activeSession, currentPath, tagsMode]);
+
+  const queueDirectoryNotice = useCallback((requested: string, operation: () => Promise<void>) => {
+    // An acknowledged older intent must never overwrite the native media
+    // directory after a rapid navigation or switch between modes.
+    const next = directoryNoticeQueue.current.catch(() => undefined).then(async () => {
+      if (activeDirectoryNoticeRef.current !== requested) return;
+      await operation();
+      if (activeDirectoryNoticeRef.current === requested) setMediaDirectoryNotice(requested);
+    });
+    directoryNoticeQueue.current = next;
+    return next;
+  }, []);
 
   const notifyActiveDirectory = useCallback((session: FolderSession, path: string) => {
     const noticeKey = `${session.id}\0${path}`;
     if (activeDirectoryNoticeRef.current === noticeKey) return;
     activeDirectoryNoticeRef.current = noticeKey;
-    void setActiveDirectory(session.id, path).catch((cause) => {
+    void queueDirectoryNotice(noticeKey, () => setActiveDirectory(session.id, path)).catch((cause) => {
       if (activeDirectoryNoticeRef.current === noticeKey) {
         activeDirectoryNoticeRef.current = undefined;
         setWorkspace((current) =>
@@ -284,14 +311,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       }
       if (__OXY_DEBUG__) console.warn("Active directory no longer exists", cause);
     });
-  }, []);
+  }, [queueDirectoryNotice]);
 
-  useEffect(() => saveWorkspace(workspace), [workspace]);
+  useEffect(() => { if (!perfScenario) saveWorkspace(workspace); }, [perfScenario, workspace]);
   useEffect(() => { if (!perfScenario) saveFolderFailures(folderRestoreStates); }, [folderRestoreStates, perfScenario]);
 
   useEffect(() => {
-    if (activeSession && currentPath) notifyActiveDirectory(activeSession, currentPath);
-  }, [activeSession?.id, currentPath, notifyActiveDirectory]);
+    if (!tagsMode && activeSession && currentPath) notifyActiveDirectory(activeSession, currentPath);
+  }, [activeSession?.id, currentPath, notifyActiveDirectory, tagsMode]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -363,7 +390,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     const paths = new Set<string>();
     void onAssetTagsUpdated((path) => {
       if (disposed) return;
-      paths.add(path);
+      paths.add(path ?? "");
       if (timer !== undefined) return;
       timer = setTimeout(() => {
         timer = undefined;
@@ -421,7 +448,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     queryFn: ({ pageParam }) => listAssets(activeSession!.id, currentPath!, query, pageParam.offset, pageParam.snapshotRevision),
     initialPageParam: firstBrowseCursor,
     getNextPageParam: nextBrowseCursor,
-    enabled: Boolean(activeSession && currentPath && !progressivelyFilterMetadata),
+    enabled: Boolean(!tagsMode && activeSession && currentPath && !progressivelyFilterMetadata),
     staleTime: Infinity,
   });
   const preloadAssetsQuery = useInfiniteQuery({
@@ -436,7 +463,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     initialPageParam: firstBrowseCursor,
     getNextPageParam: nextBrowseCursor,
     enabled: Boolean(
-      shouldPreloadFilteredAssets &&
+      !tagsMode && shouldPreloadFilteredAssets &&
       !assetsQuery.isLoading &&
       !progressivelyFilterMetadata &&
       activeSession &&
@@ -460,7 +487,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     },
     initialPageParam: firstBrowseCursor,
     getNextPageParam: nextBrowseCursor,
-    enabled: Boolean(progressivelyFilterMetadata && activeSession && currentPath),
+    enabled: Boolean(!tagsMode && !waitingForBrowseMedia && progressivelyFilterMetadata && activeSession && currentPath),
     staleTime: Infinity,
   });
   const resultScope = JSON.stringify([activeSession?.id, currentPath, query]);
@@ -483,6 +510,41 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     return !projection || projection.status === "loading";
   });
   const deletion = useDeferredDeletion();
+  const tagBrowse = useTagBrowse({ enabled: tagsMode, activeId, inLoupe: view === "loupe", hiddenPaths: deletion.hiddenPaths });
+  const tagRoot = tagBrowse.root;
+  const tagDirectory = tagBrowse.directory;
+  const tagSession = sessions.find((session) => session.rootPath === tagRoot);
+  const tagNotice = tagsMode && tagRoot && tagDirectory ? `tags\0${tagRoot}\0${tagDirectory}` : undefined;
+  const tagMediaReady = !tagNotice || tagNotice === mediaDirectoryNotice;
+  const activateTagMedia = useCallback(() => {
+    if (!tagsMode) return;
+    const notice = tagNotice ?? "tags";
+    activeDirectoryNoticeRef.current = notice;
+    setTagDisplayError(undefined);
+    setBrowserImageResourceScope(notice);
+    if (tagNotice && tagRoot && tagDirectory) {
+      setMediaDirectoryNotice((current) => current === notice ? current : "tags\0pending");
+      void queueDirectoryNotice(notice, () => setTagDisplayDirectory(tagRoot, tagDirectory)).catch((cause) => {
+        if (activeDirectoryNoticeRef.current === notice) setTagDisplayError(String(cause));
+      });
+    }
+  }, [queueDirectoryNotice, tagDirectory, tagNotice, tagRoot, tagsMode]);
+  useEffect(activateTagMedia, [activateTagMedia]);
+  const openTagFolder = useCallback((folder: { path: string; root: string }) => tagBrowse.show(folder), [tagBrowse.show]);
+  const gridScope = tagsMode ? `tags:${tagBrowse.scope}` : `browse:${resultScope}`;
+  const gridPosition = useMemo(() => {
+    const saved = gridPositions.current.get(gridScope) ?? { scrollTop: 0 };
+    gridPositions.current.delete(gridScope);
+    gridPositions.current.set(gridScope, saved);
+    if (gridPositions.current.size > 48) {
+      const oldest = gridPositions.current.keys().next().value;
+      if (oldest !== undefined) gridPositions.current.delete(oldest);
+    }
+    return saved;
+  }, [gridScope]);
+  useEffect(() => {
+    if (view === "loupe" && activeId) gridPosition.focus = activeId;
+  }, [activeId, gridPosition, view]);
   useEffect(() => cancelPendingTagDeletions, []);
   const assets = useMemo(
     () => progressivelyFilterMetadata
@@ -507,7 +569,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const sidecarSnapshotRevision = resultData?.pages[0]?.snapshotRevision
     ?? progressiveMetadataQuery.data?.pages[0]?.snapshotRevision
     ?? preloadAssetsQuery.data?.pages[0]?.snapshotRevision;
-  useSidecarMetadata(JSON.stringify([activeSession?.id, currentPath, sidecarSnapshotRevision]), preloadCandidates);
+  useSidecarMetadata(JSON.stringify([activeSession?.id, currentPath, sidecarSnapshotRevision]), preloadCandidates, !tagsMode && !waitingForBrowseMedia);
+  useEffect(() => {
+    if (tagsMode || !activeRootPath || !currentPath || sidecarSnapshotRevision == null) return;
+    const timer = window.setTimeout(() => {
+      void warmTagDirectory(activeRootPath, currentPath, sidecarSnapshotRevision).catch(() => undefined);
+    }, 250);
+    return () => { window.clearTimeout(timer); void stopWarmingTags().catch(() => undefined); };
+  }, [activeRootPath, currentPath, sidecarSnapshotRevision, tagsMode]);
   const total = progressivelyFilterMetadata
     ? assets.length
     : Math.max(0, (resultData?.pages[0]?.total ?? 0) - cheapAssets.filter(asset => deletion.hiddenPaths.has(asset.path)).length);
@@ -560,7 +629,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [assetsQuery.fetchNextPage, progressivelyFilterMetadata]);
   useBackgroundAssetPagination({
     scopeKey: JSON.stringify([activeSession?.id, currentPath, query]),
-    enabled: Boolean(activeSession && currentPath && !progressivelyFilterMetadata),
+    enabled: Boolean(!tagsMode && activeSession && currentPath && !progressivelyFilterMetadata),
     pageCount: assetsQuery.data?.pages.length ?? 0,
     hasNextPage: assetsQuery.hasNextPage,
     isFetching: assetsQuery.isFetching,
@@ -574,7 +643,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     assetsQuery.isFetchingNextPage,
   );
   useEffect(() => {
-    if (!filteredFocusRestoreId) return;
+    if (tagsMode || !filteredFocusRestoreId) return;
     if (activeId !== filteredFocusRestoreId || filteredFocusAction === "none") {
       filteredFocusRef.current = undefined;
       return;
@@ -585,7 +654,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       filteredFocusRef.current = undefined;
       select(assets[0].id);
     }
-  }, [activeId, assets, fetchNextAssetsPage, filteredFocusAction, filteredFocusRestoreId, select]);
+  }, [activeId, assets, fetchNextAssetsPage, filteredFocusAction, filteredFocusRestoreId, select, tagsMode]);
   const currentBrowseProgress = browseProgress?.sessionId === activeSession?.id && browseProgress?.directory === currentPath
     ? browseProgress : (progressivelyFilterMetadata ? progressiveMetadataQuery : assetsQuery).data?.pages[0]?.progress;
   const readingFilterMetadata = progressivelyFilterMetadata && (
@@ -626,17 +695,17 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     setNoticeExpanded(false);
   }, [notice?.message]);
   useEffect(() => {
-    if (assetsLoading || !activeSession || !currentPath) return;
+    if (tagsMode || assetsLoading || !activeSession || !currentPath) return;
     const requested = performance.now();
     const frame = requestAnimationFrame(() => {
       recordBrowseTiming("first-page-render-frame", { directory: currentPath, afterCommitMs: performance.now() - requested, total });
     });
     return () => cancelAnimationFrame(frame);
-  }, [activeSession?.id, currentPath, assetsLoading]);
+  }, [activeSession?.id, currentPath, assetsLoading, tagsMode]);
 
   useBackgroundAssetPagination({
     scopeKey: JSON.stringify([activeSession?.id, currentPath]),
-    enabled: shouldPreloadFilteredAssets && !progressivelyFilterMetadata,
+    enabled: !tagsMode && shouldPreloadFilteredAssets && !progressivelyFilterMetadata,
     pageCount: preloadAssetsQuery.data?.pages.length ?? 0,
     hasNextPage: preloadAssetsQuery.hasNextPage,
     isFetching: preloadAssetsQuery.isFetching,
@@ -646,7 +715,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
 
   useEffect(() => {
     if (
-      progressivelyFilterMetadata &&
+      !tagsMode && progressivelyFilterMetadata &&
       progressiveMetadataQuery.hasNextPage &&
       !progressiveMetadataQuery.isFetching &&
       !progressiveMetadataQuery.isError
@@ -660,6 +729,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     progressiveMetadataQuery.isFetching,
     progressiveMetadataQuery.isError,
     progressivelyFilterMetadata,
+    tagsMode,
   ]);
 
   useEffect(() => {
@@ -673,7 +743,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const resetOnboarding = () => {
     setOnboarding("reset");
     useWorkspaceStore.setState({ leftPanelOpen: true });
-    setPeopleMode(false);
+    setSidebarMode("browse");
     toggleSettings();
   };
 
@@ -795,7 +865,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     handleNavigate(destination.session, destination.path);
     clearSearch();
     useWorkspaceStore.setState({ view: "grid", leftPanelOpen: true });
-    setPeopleMode(true);
+    setSidebarMode("people");
     globalPeople.setSurface("folder");
     setError(undefined);
     setFolderReveal({ sessionId: destination.session.id, path: destination.path });
@@ -1119,21 +1189,22 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     }
   }, [activeSession, currentPath, isRefreshing, restoringFolders, sessions, folderRestoreStates, workspace.activeRoot, queryClient]);
 
-  const handleTrashAssets = useCallback(async (targets: typeof assets) => {
+  const handleTrashAssets = useCallback(async (targets: AssetSummary[], context?: { session?: FolderSession; directory?: string }) => {
     if (!targets.length) return;
+    const { session, directory } = context ?? { session: activeSession, directory: currentPath };
     setError(undefined);
     try {
       await Promise.all([
-        queryClient.cancelQueries({ queryKey: ["assets", activeSession?.id, currentPath] }),
-        queryClient.cancelQueries({ queryKey: ["preload-assets", activeSession?.id, currentPath] }),
-        queryClient.cancelQueries({ queryKey: ["progressive-metadata-assets", activeSession?.id, currentPath] }),
+        queryClient.cancelQueries({ queryKey: ["assets", session?.id, directory] }),
+        queryClient.cancelQueries({ queryKey: ["preload-assets", session?.id, directory] }),
+        queryClient.cancelQueries({ queryKey: ["progressive-metadata-assets", session?.id, directory] }),
       ]);
       const paths = targets.map((asset) => asset.path);
-      await deletePaths(paths, activeSession?.deletionMode ?? "trash");
+      await deletePaths(paths, session?.deletionMode ?? "trash");
       for (const asset of targets) queryClient.removeQueries({ queryKey: ["asset-render", asset.id] });
       for (const key of ["assets", "preload-assets", "progressive-metadata-assets"] as const) {
         queryClient.setQueriesData<InfiniteData<Page<AssetSummary>, unknown>>(
-          { queryKey: [key, activeSession?.id, currentPath] },
+          { queryKey: [key, session?.id, directory] },
           (data) => paths.reduce(
             (current, path) => removeAssetFromInfiniteData(current, path),
             data,
@@ -1145,23 +1216,28 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         invalidateImageAsset(path);
       }
 
-      if (activeSession && currentPath) {
-        const tree = await refreshDirectory(activeSession.id, currentPath);
+      if (session && directory) {
+        const tree = await refreshDirectory(session.id, directory);
         queryClient.setQueryData<DirectoryTreeSnapshot>(
-          ["directory-tree", activeSession.id],
+          ["directory-tree", session.id],
           (current) => acceptDirectoryTreeSnapshot(current, tree),
         );
+        if (tagsMode) {
+          // This explicit file action invalidates the directory snapshot. A
+          // verified listing allows its remaining tagged photos back into the view.
+          await listAssets(session.id, directory, preloadQuery, 0);
+        }
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["assets", activeSession.id, currentPath] }),
-          queryClient.invalidateQueries({ queryKey: ["preload-assets", activeSession.id, currentPath] }),
-          queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets", activeSession.id, currentPath] }),
-          queryClient.invalidateQueries({ queryKey: ["directory-search", activeSession.id] }),
+          queryClient.invalidateQueries({ queryKey: ["assets", session.id, directory] }),
+          queryClient.invalidateQueries({ queryKey: ["preload-assets", session.id, directory] }),
+          queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets", session.id, directory] }),
+          queryClient.invalidateQueries({ queryKey: ["directory-search", session.id] }),
         ]);
       }
     } catch (cause) {
       setError(String(cause));
     }
-  }, [activeId, activeSession, assets, clearSelection, currentPath, queryClient, select]);
+  }, [activeSession, currentPath, preloadQuery, queryClient, tagsMode]);
 
   const handleTrashFolder = useCallback(async (session: FolderSession, path: string) => {
     setError(undefined);
@@ -1231,7 +1307,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const peopleLibraryOpen = peopleMode && globalPeople.surface === "library";
   const emptyLibrary = sessions.length === 0 && folderRestoreStates.length === 0;
   let guideStep: GuideStep | undefined;
-  if (!perfScenario && !restoringFolders && !settingsOpen && !peopleMode && onboarding !== "done") {
+  if (!perfScenario && !restoringFolders && !settingsOpen && sidebarMode === "browse" && onboarding !== "done") {
     if (onboarding === "reset" || (onboarding === "new" && emptyLibrary) || (onboarding !== "new" && !activeSession)) {
       guideStep = "folder";
     } else if (onboarding !== "new") {
@@ -1262,8 +1338,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       <Sidebar
         peopleModuleVisible={peopleModuleVisible}
         revealRequest={folderReveal}
-        peopleMode={peopleMode}
-        onPeopleModeChange={enabled => { setPeopleMode(enabled); if (enabled) globalPeople.openLibrary(); }}
+        mode={sidebarMode}
+        tagPanel={<TagBrowseSidebar browse={tagBrowse} t={t} />}
+        tagCount={tagBrowse.tree?.count}
+        onModeChange={(mode) => { setSidebarMode(mode); if (mode === "people") globalPeople.openLibrary(); }}
         globalPeoplePanel={<GlobalPeoplePanel key={currentPath} sessionId={activeSession?.id} activeAsset={activeAsset} selectedAssetPaths={view === "grid" ? assets.filter(asset => selectedIds.includes(asset.id)).map(asset => asset.path) : undefined} />}
         globalPeopleCount={globalPeople.people.length}
         sessions={sortedSessions}
@@ -1305,10 +1383,56 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         targetRef={appShellRef}
         value={leftPanelWidth}
       />
-      <section className={`workspace ${peopleLibraryOpen ? "workspace--people-library" : ""}`}>
-        {assetsError && resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) ? <div className="search-query-error" role="status">{String(assetsError)}
+      <section className={`workspace ${tagsMode ? "workspace--tags" : peopleLibraryOpen ? "workspace--people-library" : ""}`}>
+        {!tagsMode && assetsError && resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) ? <div className="search-query-error" role="status">{String(assetsError)}
           <button onClick={retryAssets}>{t("retry")}</button></div> : null}
-        {peopleMode && globalPeople.surface === "library" ? <PeopleLibrary key={globalPeople.libraryVisit} onOpenFolder={openPersonFolder} /> : <><Toolbar total={total} loading={assetsLoading || assetsQuery.isFetching || !activeSession && restoringFolders} t={t} />
+        {tagsMode ? <>
+          <TagBrowseBreadcrumbs browse={tagBrowse} t={t} />
+          <div className="tag-browse-actions">
+            <TagScanControls browse={tagBrowse} t={t} />
+            {view === "loupe" ? <Button onClick={() => setView("grid")}>{t("viewGrid")}</Button> : null}
+          </div>
+          {tagDisplayError ? (
+            <div className="workspace-error" role="alert"><strong>{tagDisplayError}</strong>
+              <Button onClick={activateTagMedia}>{t("retry")}</Button>
+            </div>
+          ) : tagBrowse.error && !tagBrowse.total && !tagBrowse.held ? (
+            <div className="workspace-error" role="alert"><strong>{String(tagBrowse.error)}</strong>
+              <Button onClick={tagBrowse.retry}>{t("retry")}</Button>
+            </div>
+          ) : !tagMediaReady || tagBrowse.loading && !tagBrowse.held ? (
+            <div className="workspace-loading" role="status"><Aperture size={24} />{t("loading")}</div>
+          ) : !tagBrowse.total && !tagBrowse.held ? (
+            <div className="workspace-empty"><strong>{t("tagQueryEmpty")}</strong></div>
+          ) : (
+            <AssetBrowser
+              key={tagBrowse.scope}
+              assets={tagBrowse.assets}
+              folders={tagBrowse.folders}
+              onOpenFolder={openTagFolder}
+              heldAsset={tagBrowse.held?.asset}
+              heldIndex={tagBrowse.held?.index}
+              gridPosition={gridPosition}
+              deletionMode={tagSession?.deletionMode ?? "trash"}
+              loupeStatusTarget={loupeStatusTarget}
+              total={tagBrowse.total}
+              photoCount={tagBrowse.photoCount}
+              view={view === "loupe" && (tagBrowse.active || tagBrowse.held || tagBrowse.assets.length) ? "loupe" : "grid"}
+              hasNextPage={tagBrowse.hasNextPage}
+              isFetchingNextPage={tagBrowse.isFetchingNextPage}
+              fetchNextPage={tagBrowse.fetchNextPage}
+              onTrashAssets={(targets) => {
+                const replacement = replacementAssetIdAfterRemovals(tagBrowse.assets, targets.map((asset) => asset.id), activeId);
+                deletion.enqueue(targets, () => handleTrashAssets(targets, { session: tagSession, directory: tagDirectory }));
+                if (replacement) select(replacement); else { clearSelection(); setView("grid"); }
+              }}
+              onCopyAssetPath={(asset, relative) => void handleCopyPath(tagRoot ?? "", asset.path, relative)}
+              onOpenExternal={handleOpenExternal}
+              onOpenInFileManager={(path) => void handleOpenInFileManager(path)}
+              t={t}
+            />
+          )}
+        </> : peopleMode && globalPeople.surface === "library" ? <PeopleLibrary key={globalPeople.libraryVisit} onOpenFolder={openPersonFolder} /> : <><Toolbar total={total} loading={assetsLoading || assetsQuery.isFetching || !activeSession && restoringFolders} t={t} />
         {!activeSession ? (
           <div className="workspace-empty">
             {restoringFolders ? <>
@@ -1320,7 +1444,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               <Button onClick={handleOpen}>{t("chooseFolder")}</Button>
             </>}
           </div>
-        ) : assetsLoading && !resultData && !retainingReview ? (
+        ) : waitingForBrowseMedia || assetsLoading && !resultData && !retainingReview ? (
           <div className="workspace-loading" role="status"><Aperture size={24} aria-hidden="true" /> {t(readingFilterMetadata ? "readingFilterMetadata" : "scanningFolder")} {currentPath?.split(/[\\/]/).pop() || activeSession.displayName}…
             {currentBrowseProgress && <span>{t("browseDiscovered")} {currentBrowseProgress.discoveredCount.toLocaleString()} {t("photos")}</span>}
           </div>
@@ -1338,6 +1462,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         ) : (
           <AssetBrowser
             assets={displayedAssets}
+            gridPosition={gridPosition}
             heldAsset={heldReviewAsset}
             deletionMode={activeSession.deletionMode}
             loupeStatusTarget={loupeStatusTarget}
@@ -1362,7 +1487,17 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           />
         )}
         </>}
-        {peopleMode && globalPeople.surface === "library" ? <footer className="statusbar"><span>全局人物库 · 跨文件夹的人工确认记录</span>
+        {tagsMode ? <footer className="statusbar">
+          <div className="statusbar__asset">
+            <span className="statusbar__asset-path" title={tagBrowse.active?.path ?? tagBrowse.held?.asset.path ?? tagDirectory}>
+              {tagBrowse.active?.path ?? tagBrowse.held?.asset.path ?? tagDirectory}
+            </span>
+            <span className="statusbar__preview" ref={setLoupeStatusTarget} role="status" />
+          </div>
+          {notice?.kind === "error" ? <span role="alert" title={notice.message}>{notice.message}</span> : null}
+          {tagBrowse.error && tagBrowse.total ? <button onClick={tagBrowse.retry}>{t("retry")}</button> : null}
+          <span>{tagBrowse.activeIndex < 0 ? "–" : (tagBrowse.activeIndex + 1).toLocaleString()} / {tagBrowse.photoCount.toLocaleString()} {t("photos")}</span>
+        </footer> : peopleMode && globalPeople.surface === "library" ? <footer className="statusbar"><span>全局人物库 · 跨文件夹的人工确认记录</span>
           {migrationRecords?.length ? <FolderMigrationStatus records={migrationRecords} onRestore={setRestoreMigration} t={t} /> : null}
           <span>{globalPeople.people.length} 位人物</span></footer> : <footer className="statusbar">
           <div className="statusbar__asset">
@@ -1458,11 +1593,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         value={displayedInspectorWidth}
       />
       <Inspector
-        asset={activeAsset}
-        selectedPaths={assets.filter((asset) => selectedIds.includes(asset.id)).map((asset) => asset.path)}
+        asset={tagsMode ? (tagMediaReady ? tagBrowse.active ?? tagBrowse.held?.asset : undefined) : waitingForBrowseMedia ? undefined : activeAsset}
+        selectedPaths={(tagsMode ? tagBrowse.assets : assets).filter((asset) => selectedIds.includes(asset.id)).map((asset) => asset.path)}
         t={t}
       />
-      {(progressivelyFilterMetadata ? progressiveMetadataQuery.isSuccess : assetsQuery.isSuccess) &&
+      {!tagsMode && !waitingForBrowseMedia && (progressivelyFilterMetadata ? progressiveMetadataQuery.isSuccess : assetsQuery.isSuccess) &&
       activeSession && currentPath ? (
         <BackgroundPreviewPreloader
           key={`${activeSession.id}:${currentPath}`}

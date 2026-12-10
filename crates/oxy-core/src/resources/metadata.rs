@@ -1,4 +1,4 @@
-use super::projections::ResourceProjections;
+use super::{embedded_metadata::EmbeddedMetadata, projections::ResourceProjections};
 use crate::browse::types::AssetSummary;
 use crate::files::FsCatalog;
 use crate::jobs::CoalescingPriorityQueue;
@@ -13,7 +13,11 @@ use crate::resources::types::{
     DebugQueueItem, DebugQueueState, MetadataProjection, MetadataRequestPriority,
     ResourceLoadStatus,
 };
-use crate::tags::Tags;
+use crate::tags::{
+    Tags,
+    observations::{EmbeddedInput, Source, TagCollector},
+    xmp_sync::TagXmpSync,
+};
 use crate::{events::CoreEvent, runtime::CoreRuntime};
 use oxy_media::types::{AssetKind, EditableMetadata};
 use std::{
@@ -67,6 +71,7 @@ pub struct MetadataQueue {
     projections: Arc<ResourceProjections>,
     /// Tags own a sidecar's keyword vocabulary and assignment sources.
     tags: Arc<Tags>,
+    tag_collection: Option<(Arc<TagCollector>, Arc<TagXmpSync>)>,
     work: Arc<(Mutex<WorkState>, Condvar)>,
     details: Arc<RwLock<HashMap<PathBuf, CachedDetails>>>,
     request_generation: Arc<AtomicU64>,
@@ -80,12 +85,14 @@ impl MetadataQueue {
         metadata: MetadataFacade,
         projections: Arc<ResourceProjections>,
         tags: Arc<Tags>,
+        tag_collection: Option<(Arc<TagCollector>, Arc<TagXmpSync>)>,
     ) -> Self {
         let queue = Self {
             files,
             metadata,
             projections,
             tags,
+            tag_collection,
             work: Arc::new((Mutex::new(WorkState::default()), Condvar::new())),
             details: Arc::new(RwLock::new(HashMap::new())),
             request_generation: Arc::new(AtomicU64::new(0)),
@@ -110,6 +117,28 @@ impl MetadataQueue {
         });
         queue.spawn_worker(app);
         queue
+    }
+
+    fn collect_tags(
+        &self,
+        app: &CoreRuntime,
+        asset: &AssetSummary,
+        key: &RequestKey,
+        input: EmbeddedInput<'_>,
+        revision: Option<u64>,
+    ) {
+        if let (Some((collector, sync)), Some(revision)) = (&self.tag_collection, revision)
+            && let Ok(result) = collector.collect(asset, input, revision, || {
+                app.is_stopping() || !self.is_current(key)
+            })
+        {
+            if result.assignments_changed {
+                let _ = app.publish(CoreEvent::AssetTagsUpdated(asset.path.clone()));
+            }
+            if result.mirror_pending {
+                sync.schedule();
+            }
+        }
     }
 
     pub fn request_summaries(
@@ -170,7 +199,7 @@ impl MetadataQueue {
                 .sidecar_editable()
                 .map_err(|error| error.to_string())?
             {
-                self.import_sidecar_tags(app, &asset, &editable);
+                self.import_sidecar_tags(app, &asset, &key, &editable);
             }
             if optimistic.as_ref().map(|value| value.state_revision) != Some(cached.state_revision)
             {
@@ -185,9 +214,20 @@ impl MetadataQueue {
         &self,
         app: &CoreRuntime,
         asset: &AssetSummary,
+        key: &RequestKey,
         editable: &EditableMetadata,
     ) {
         if !asset.has_sidecar || app.is_stopping() {
+            return;
+        }
+        if let Some((collector, _)) = &self.tag_collection {
+            self.collect_tags(
+                app,
+                asset,
+                key,
+                EmbeddedInput::Deferred,
+                collector.roots_revision().ok(),
+            );
             return;
         }
         match self.tags.import_sidecar_tags(
@@ -522,13 +562,18 @@ impl MetadataQueue {
             )
         };
         if !needs_details {
-            let read = self.metadata.read_editable_observation(&observation);
+            let read = self.metadata.read_editable_observation(&observation, || {
+                let (collector, _) = self.tag_collection.as_ref()?;
+                let source = Source::read(&asset.path).ok()?;
+                let facts = collector.cached_metadata(&asset.path, &source)?;
+                (Source::read(&asset.path).ok().as_ref() == Some(&source)).then_some(facts.editable)
+            });
             if !self.is_current(key) {
                 return false;
             }
             let candidate = match read {
                 Ok((editable, projection)) => {
-                    self.import_sidecar_tags(app, &asset, &editable);
+                    self.import_sidecar_tags(app, &asset, key, &editable);
                     projection
                 }
                 Err(error) => self
@@ -569,28 +614,60 @@ impl MetadataQueue {
             }
         }
 
-        let dimensions = oxy_media::dimensions(&asset.path, asset.kind).ok();
-        let display_dimensions = dimensions.map(|value| (value.width, value.height));
-        let document = self
-            .metadata
-            .read_document_observation(&observation, display_dimensions);
+        let tag_source = self.tag_collection.as_ref().and_then(|(collector, _)| {
+            let source = Source::read(&asset.path).ok()?;
+            Some((collector, collector.roots_revision().ok()?, source))
+        });
+        let cached = tag_source.as_ref().and_then(|(collector, _, source)| {
+            let facts = collector.cached_metadata(&asset.path, source)?;
+            (Source::read(&asset.path).ok().as_ref() == Some(source)).then_some(facts)
+        });
+        let cache_hit = cached.is_some();
+        let (dimensions, native) = cached.map_or_else(
+            || EmbeddedMetadata::read(&asset),
+            |facts| (facts.dimensions(), Ok(facts)),
+        );
+        let (document, native) = match native {
+            Ok(facts) => (
+                MetadataFacade::with_sidecar(&asset.path, Ok(facts.document())),
+                Some(facts),
+            ),
+            Err(error) => (
+                MetadataFacade::with_sidecar(&asset.path, Err(error.into())),
+                None,
+            ),
+        };
         if app.is_stopping() {
             return true;
         }
         if !self.is_current(key) {
             return false;
         }
-        if let Ok((document, _)) = &document {
-            self.import_sidecar_tags(app, &asset, &document.editable);
+        if let Some((_, revision, source)) = &tag_source {
+            self.collect_tags(
+                app,
+                &asset,
+                key,
+                if cache_hit {
+                    EmbeddedInput::Deferred
+                } else {
+                    EmbeddedInput::Observed(source, native.as_ref())
+                },
+                Some(*revision),
+            );
         }
-        let (document, candidate) = match document {
-            Ok((document, projection)) => (Ok(document), projection),
-            Err(error) => {
-                let projection = self
-                    .metadata
-                    .fail_observation(&observation, error.to_string());
-                (Err(error), projection)
-            }
+        if self.tag_collection.is_none()
+            && let Ok(document) = &document
+        {
+            self.import_sidecar_tags(app, &asset, key, &document.editable);
+        }
+        let candidate = match &document {
+            Ok(document) => self
+                .metadata
+                .project_editable(&observation, &document.editable),
+            Err(error) => self
+                .metadata
+                .fail_observation(&observation, error.to_string()),
         };
         let projection = match self.projections.accept_metadata_projection(candidate) {
             Ok(projection) => projection,
@@ -699,7 +776,7 @@ fn metadata_debug_item(
 
 fn build_asset_details(
     mut asset: AssetSummary,
-    dimensions: Option<oxy_media::ImageDimensions>,
+    dimensions: Option<(u32, u32)>,
     document: Result<MetadataDocument, crate::metadata::MetadataError>,
 ) -> AssetDetails {
     let sidecar_path = asset
@@ -727,8 +804,8 @@ fn build_asset_details(
     asset.pick_label = metadata.pick_label;
     AssetDetails {
         asset,
-        width: dimensions.map(|value| value.width),
-        height: dimensions.map(|value| value.height),
+        width: dimensions.map(|(width, _)| width),
+        height: dimensions.map(|(_, height)| height),
         metadata,
         embedded_keywords,
         embedded_hierarchical_keywords,
@@ -803,6 +880,7 @@ mod tests {
             metadata.clone(),
             Arc::clone(&projections),
             Arc::new(Tags::new(store)),
+            None,
         );
         let asset = files.get_asset(&path).unwrap();
         let key = RequestKey {
@@ -878,6 +956,7 @@ mod tests {
             MetadataFacade::default(),
             projections,
             tags.clone(),
+            None,
         );
         queue
             .request_summaries(
@@ -962,7 +1041,14 @@ mod tests {
         projections
             .accept_metadata_projection(metadata.read_summary_observation(&observation).unwrap())
             .unwrap();
-        let queue = MetadataQueue::new(runtime.clone(), files, metadata, projections, tags.clone());
+        let queue = MetadataQueue::new(
+            runtime.clone(),
+            files,
+            metadata,
+            projections,
+            tags.clone(),
+            None,
+        );
         let snapshots = queue
             .request_summaries(
                 &runtime,
@@ -1001,6 +1087,7 @@ mod tests {
             MetadataFacade::new(None),
             projections,
             Arc::new(Tags::new(store.clone())),
+            None,
         );
         let writer = store.write();
         let admission_queue = queue.clone();

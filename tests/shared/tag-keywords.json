@@ -1,0 +1,32 @@
+[
+  {
+    "assigned": ["地点|海边"],
+    "keywords": ["海边"],
+    "hierarchical": ["地点|海边"],
+    "effective": ["地点|海边"]
+  },
+  {
+    "assigned": ["地点|海边"],
+    "keywords": ["海边", "日落"],
+    "hierarchical": ["主题|海边"],
+    "effective": ["地点|海边", "主题|海边", "日落"]
+  },
+  {
+    "assigned": ["Place|Coast", "Other|Manual"],
+    "keywords": ["COAST", "MANUAL", "LiGhT", "light", "İSTANBUL"],
+    "hierarchical": ["place|coast", "Trip|Coast", "TRIP|COAST", "City|i̇stanbul"],
+    "effective": ["Place|Coast", "Other|Manual", "Trip|Coast", "City|i̇stanbul", "LiGhT"]
+  },
+  {
+    "assigned": [],
+    "keywords": ["Coast", "Sand", "sand"],
+    "hierarchical": ["Place|Coast", "Subject|Coast"],
+    "effective": ["Place|Coast", "Subject|Coast", "Sand"]
+  },
+  {
+    "assigned": ["人物|家人"],
+    "keywords": [],
+    "hierarchical": [],
+    "effective": ["人物|家人"]
+  }
+]

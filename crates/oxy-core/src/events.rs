@@ -11,6 +11,8 @@ pub enum CoreEvent {
     MetadataProjectionUpdated(MetadataProjection),
     EmbeddedSyncProgress(crate::metadata::types::EmbeddedSyncProgress),
     AssetTagsUpdated(PathBuf),
+    TagAssignmentsScanned,
+    TagScanProgress(crate::tags::types::TagScanStatus),
     /// The mirror queue moved; the desktop shell needs no polling to know.
     TagSyncStatusChanged(TagSyncStatus),
     HeifTilePublished(Box<oxy_media::HeifTilePublication>),

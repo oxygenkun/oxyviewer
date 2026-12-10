@@ -54,3 +54,15 @@ pub struct TagSyncStatus {
     pub failed_count: usize,
     pub last_error: Option<String>,
 }
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct TagScanStatus {
+    pub running: bool,
+    pub paused: bool,
+    pub cancelled: bool,
+    pub reading_embedded: bool,
+    pub processed: usize,
+    pub failed: usize,
+}

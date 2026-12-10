@@ -56,6 +56,7 @@ pub struct OxyApp {
     pub jobs: Arc<JobRegistry>,
     pub library_service: Arc<LibraryService>,
     pub tags: Arc<Tags>,
+    pub tag_scan: Arc<crate::tags::scan::TagScanService>,
     pub tag_sync: Arc<TagXmpSync>,
     pub browse: Arc<BrowseService>,
     pub person_service: Arc<PersonService>,
@@ -114,12 +115,23 @@ impl OxyApp {
         });
         let directory_tree_queue =
             DirectoryTreeQueue::new(runtime.clone(), files.clone(), library.clone());
+        let tag_collector = Arc::new(crate::tags::observations::TagCollector::new(
+            store.clone(),
+            files.clone(),
+        ));
+        let tag_sync = Arc::new(TagXmpSync::new(
+            runtime.clone(),
+            tags.clone(),
+            files.clone(),
+            metadata.clone(),
+        ));
         let metadata_queue = MetadataQueue::new(
             runtime.clone(),
             files.clone(),
             metadata.clone(),
             projections.clone(),
             tags.clone(),
+            Some((tag_collector.clone(), tag_sync.clone())),
         );
         let preview_queue = PreviewQueue::new(
             runtime.clone(),
@@ -161,12 +173,18 @@ impl OxyApp {
             index: library_index_queue.clone(),
             runtime: runtime.clone(),
         });
-        let tag_sync = Arc::new(TagXmpSync::new(
-            runtime.clone(),
-            tags.clone(),
-            files.clone(),
-            metadata.clone(),
-        ));
+        let tag_scan = Arc::new(crate::tags::scan::TagScanService {
+            runtime: runtime.clone(),
+            collector: tag_collector,
+            snapshots: snapshots.clone(),
+            foreground: library.foreground.clone(),
+            tag_sync: tag_sync.clone(),
+            manual: Default::default(),
+            manual_changed: Default::default(),
+            warm: Default::default(),
+        });
+        tag_scan.wake_on_stop();
+        let tag_browser = crate::browse::tag_browser::TagBrowser::new(store.clone());
         let person_service = Arc::new(PersonService {
             people: people.clone(),
             files: files.clone(),
@@ -192,6 +210,7 @@ impl OxyApp {
             data_dir: paths.data_dir,
         });
         let browse = Arc::new(BrowseService {
+            tag_browser,
             snapshots,
             projections,
             files: files.clone(),
@@ -218,6 +237,7 @@ impl OxyApp {
                 library_service,
                 tags,
                 tag_sync,
+                tag_scan,
                 browse,
                 person_service,
                 cache,

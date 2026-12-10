@@ -619,3 +619,77 @@ fn fts_expression(search: &str) -> String {
         .collect::<Vec<_>>()
         .join(" AND ")
 }
+
+pub(crate) fn tag_browse_directory_assets<'a>(
+    connection: &Connection,
+    roots: impl Iterator<Item = &'a PathBuf>,
+    directory: &Path,
+    candidates: &std::collections::HashSet<PathBuf>,
+) -> rusqlite::Result<Vec<AssetSummary>> {
+    let mut summary = connection.prepare_cached(
+        "SELECT a.id,a.path,a.name,a.extension,a.kind,a.size_bytes,a.modified_at_ms,a.has_sidecar
+         FROM json_each(?3) c CROSS JOIN indexed_assets a
+         WHERE a.root_path=?1 AND a.path=c.value AND a.parent_path=?2",
+    )?;
+    let candidates = serde_json::to_string(candidates)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut assets = Vec::new();
+    for root in roots {
+        if !has_completed_index(connection, &root.to_string_lossy())? {
+            continue;
+        }
+        for asset in summary.query_map(
+            params![
+                root.to_string_lossy(),
+                directory.to_string_lossy(),
+                candidates
+            ],
+            asset_from_row,
+        )? {
+            let asset = asset?;
+            if seen.insert(asset.path.clone()) {
+                assets.push(asset);
+            }
+        }
+    }
+    Ok(assets)
+}
+
+pub(crate) fn indexed_children(
+    connection: &Connection,
+    root: &Path,
+    parent: &Path,
+) -> rusqlite::Result<Vec<PathBuf>> {
+    connection
+        .prepare_cached(
+            "SELECT path FROM indexed_directories WHERE root_path=?1 AND parent_path=?2",
+        )?
+        .query_map(
+            params![root.to_string_lossy(), parent.to_string_lossy()],
+            |row| row.get::<_, String>("path").map(PathBuf::from),
+        )?
+        .collect()
+}
+
+/// Summaries within the shared part of two roots, ordered for directory grouping.
+pub(crate) fn root_overlap_assets(
+    connection: &Connection,
+    root: &Path,
+    shared: &Path,
+) -> rusqlite::Result<Vec<(PathBuf, AssetSummary)>> {
+    let (start, end) = crate::storage::descendant_path_bounds(shared);
+    connection
+        .prepare(
+            "SELECT parent_path,id,path,name,extension,kind,size_bytes,modified_at_ms,has_sidecar
+         FROM indexed_assets WHERE root_path=?1 AND path>=?2 AND path<?3
+         ORDER BY parent_path,path",
+        )?
+        .query_map(params![root.to_string_lossy(), start, end], |row| {
+            Ok((
+                PathBuf::from(row.get::<_, String>("parent_path")?),
+                asset_from_row(row)?,
+            ))
+        })?
+        .collect()
+}
