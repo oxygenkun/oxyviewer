@@ -51,7 +51,11 @@ impl BrowseService {
         query: super::types::TagBrowseQuery,
         offset: usize,
     ) -> Result<super::types::TagBrowsePage, String> {
-        self.tag_browser.page(query, offset)
+        if self.runtime.is_stopping() {
+            return Err("application is shutting down".into());
+        }
+        self.tag_browser
+            .page(query, offset, || self.runtime.is_stopping())
     }
 
     pub fn open_folder(&self, path: PathBuf) -> Result<FolderSession, String> {

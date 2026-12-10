@@ -103,6 +103,7 @@
 .segmented button { display: grid; place-items: center; width: 28px; height: 24px; border-radius: var(--radius-control); color: var(--muted); background: transparent; }
 .segmented button:hover { color: var(--text); background: var(--surface-hover); }
 .segmented button.is-active { color: var(--text); background: var(--panel-raised); box-shadow: inset 0 1px 0 rgb(255 255 255 / 6%); }
+.segmented button:disabled { opacity: 0.45; }
 .filterbar {
   min-width: 0;
   overflow-x: auto;
@@ -345,7 +346,7 @@
 .thumbnail__content > img { position: absolute; display: block; max-width: none; }
 
 .workspace.workspace--tags {
-  grid-template-rows: 52px auto minmax(0, 1fr) 28px;
+  grid-template-rows: 52px 44px 28px minmax(0, 1fr) 28px;
 }
 
 .sidebar__folders[hidden],
@@ -361,17 +362,18 @@
 }
 
 .tag-sidebar__search {
-  margin: 2px 7px 9px;
+  margin: 6px 7px 9px;
   padding: 5px 8px;
   min-height: 28px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   background: var(--panel);
   color: var(--text);
-  font: inherit;
+  font: var(--font-size-small) var(--font-sans);
 }
 
 .tag-sidebar__rows {
+  flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding-inline: 3px;
@@ -384,18 +386,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.tag-browse-toolbar,
-.tag-browse-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-width: 0;
-  padding: 5px 11px;
-  border-bottom: 1px solid var(--line);
-  background: var(--panel-raised);
-}
-
 .tag-breadcrumbs,
 .tag-breadcrumbs > span {
   display: flex;
@@ -404,40 +394,50 @@
   min-width: 0;
 }
 
-.tag-breadcrumbs { flex: 1; overflow-x: auto; }
+.tag-pathbar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.tag-breadcrumbs {
+  overflow-x: auto;
+  scrollbar-width: none;
+  font-size: var(--font-size-small);
+}
 .tag-breadcrumbs > span { flex-shrink: 0; }
 .tag-breadcrumbs svg { color: var(--faint); }
 
 .tag-breadcrumbs button {
-  padding: 4px 5px;
+  flex-shrink: 0;
+  max-inline-size: 17em;
+  padding: 2px 4px;
+  overflow: hidden;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--muted);
   font: inherit;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .tag-breadcrumbs button:hover { background: var(--surface-hover); color: var(--text); }
 .tag-breadcrumbs button[aria-current="page"] { color: var(--text); font-weight: 600; }
 
-.tag-browse-options {
-  display: flex;
-  align-items: center;
-  flex: 0 0 auto;
-  gap: 8px;
-  max-width: 75%;
-}
-.tag-browse-options select { min-width: 0; max-width: 180px; }
-.tag-browse-options .tag-folder-layout { flex-shrink: 0; }
-
 .tag-scan {
-  display: flex;
-  flex: 1;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
+  display: grid;
+  gap: 6px;
   min-width: 0;
+  margin: 8px 7px 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
 }
+
+.tag-scan__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag-scan [role="alert"] { overflow-wrap: anywhere; }
 
 .tag-scan__progress {
   display: flex;
@@ -448,7 +448,9 @@
 }
 
 .tag-scan select,
-.tag-browse-options select {
+.tag-folder-layout {
+  min-width: 0;
+  height: 26px;
   padding: 3px 5px;
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
@@ -456,7 +458,19 @@
   color: var(--text);
   text-overflow: ellipsis;
 }
-.tag-scan select { max-width: min(180px, 45%); }
+.tag-scan select { width: 100%; }
+.tag-folder-layout { height: 22px; padding-block: 1px; font-size: var(--font-size-small); }
+
+@container (max-width: 520px) {
+  .workspace--tags .filterbar__controls { gap: 6px; }
+  .workspace--tags .filterbar__metadata-filters { gap: 6px; }
+  .workspace--tags .filterbar__rating .rating__star { width: 18px; }
+  .workspace--tags .filterbar__colors { gap: 5px; }
+  .workspace--tags .filterbar__flags { gap: 0; }
+  .workspace--tags .filterbar__flag { width: 19px; }
+  .workspace--tags .filterbar__sort { padding-left: 7px; }
+  .workspace--tags .filterbar__sort > svg { display: none; }
+}
 
 .tag-folder-card { display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
 

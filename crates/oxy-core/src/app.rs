@@ -184,7 +184,8 @@ impl OxyApp {
             warm: Default::default(),
         });
         tag_scan.wake_on_stop();
-        let tag_browser = crate::browse::tag_browser::TagBrowser::new(store.clone());
+        let tag_browser =
+            crate::browse::tag_browser::TagBrowser::new(store.clone(), metadata.clone());
         let person_service = Arc::new(PersonService {
             people: people.clone(),
             files: files.clone(),

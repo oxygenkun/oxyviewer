@@ -36,6 +36,7 @@ export function useMarkingShortcuts(
         queryClient.invalidateQueries({ queryKey: ["assets"] }),
         queryClient.invalidateQueries({ queryKey: ["preload-assets"] }),
         queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets"] }),
+        queryClient.invalidateQueries({ queryKey: ["tag-browse-page"] }),
       ]);
     },
   });

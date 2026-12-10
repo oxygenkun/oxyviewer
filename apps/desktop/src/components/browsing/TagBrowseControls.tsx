@@ -2,6 +2,9 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Pause, Play, ScanLine, Tag, Tags } from "lucide-react";
 import { useDeferredValue, useMemo, useState, type CSSProperties } from "react";
 import { Button } from "@/components/ui/Button";
+import { MetadataFilterBar } from "./MetadataFilterBar";
+import { AssetSortControls, WorkspaceHeader } from "./Toolbar";
+import { TagSearchField } from "./WorkspaceSearch";
 import { cancelTagScan, setTagScanPaused, startTagScan } from "@/lib/api";
 import { tagBreadcrumbs, type TagBrowseView } from "@/lib/hooks/useTagBrowse";
 import type { MessageKey } from "@/lib/i18n";
@@ -74,52 +77,56 @@ export function TagBrowseSidebar({ browse, t }: { browse: TagBrowseView; t: Tran
         ))}
         {needle && rows.length === 0 ? <div className="folder-search__state" role="status">{t("noMatchingTags")}</div> : null}
       </div>
+      <TagScanControls browse={browse} t={t} />
     </section>
   );
 }
 
-type TagBrowseToolbar = Pick<TagBrowseView,
-  "root" | "directory" | "tag" | "tagKey" | "show" | "layout" | "selectLayout" |
-  "sort" | "direction" | "setSort" | "setDirection">;
+export function TagWorkspaceToolbar({ browse, t }: { browse: TagBrowseView; t: Translate }) {
+  const nodes = browse.tree?.nodes;
+  const options = useMemo(() => nodes?.map(({ key, path }) => ({ id: key, path })), [nodes]);
+  return <>
+    <WorkspaceHeader t={t} loupeDisabled={!browse.assets.length && !browse.held} search={
+      <TagSearchField search={browse.search} selected={browse.searchTags} match={browse.searchTagMatch}
+        options={options} onSearch={browse.changeSearch} onSelect={browse.changeSearchTags}
+        onMatch={browse.changeSearchTagMatch} onClear={browse.clearTagSearch} t={t} />
+    } />
+    <MetadataFilterBar filters={browse.filters} onChange={browse.changeFilters} t={t}>
+      <AssetSortControls sort={browse.sort} direction={browse.direction} onSort={browse.setSort}
+        onToggleDirection={browse.toggleDirection} t={t} />
+    </MetadataFilterBar>
+    <div className="tag-pathbar">
+      <TagBrowseBreadcrumbs browse={browse} t={t} />
+      <select className="tag-folder-layout" aria-label={t("tagFolderLayout")} value={browse.layout}
+        onChange={(event) => browse.selectLayout(event.currentTarget.value === "tree" ? "tree" : "flat")}>
+        <option value="flat">{t("tagFolderFlat")}</option>
+        <option value="tree">{t("tagFolderTree")}</option>
+      </select>
+    </div>
+  </>;
+}
 
-export function TagBrowseBreadcrumbs({ browse, t }: { browse: TagBrowseToolbar; t: Translate }) {
+export function TagBrowseBreadcrumbs({ browse, t }: {
+  browse: Pick<TagBrowseView, "root" | "directory" | "tag" | "tagKey" | "show">;
+  t: Translate;
+}) {
   const path = browse.root && browse.directory ? tagBreadcrumbs(browse.root, browse.directory) : [];
   const label = browse.tag?.path.replaceAll("|", " › ") ?? browse.tagKey?.replaceAll("|", " › ") ?? t("allTags");
   return (
-    <div className="tag-browse-toolbar">
-      <nav className="tag-breadcrumbs" aria-label={t("tagBreadcrumbs")}>
-        <button onClick={() => browse.show()} aria-current={!path.length ? "page" : undefined} title={label}>{label}</button>
-        {path.map((crumb, index) => (
-          <span key={crumb.path}>
-            <ChevronRight size={13} aria-hidden="true" />
-            <button title={crumb.path} onClick={() => browse.show(crumb)}
-              aria-current={index === path.length - 1 ? "page" : undefined}>
-              {crumb.path.split(/[\\/]/).filter(Boolean).at(-1) ?? crumb.path}
-            </button>
-          </span>
-        ))}
-      </nav>
-      <div className="tag-browse-options">
-        {browse.directory ? <select aria-label={t("tagSort")} value={`${browse.sort}:${browse.direction}`} onChange={(event) => {
-          const option = sorts.find((entry) => `${entry.sort}:${entry.direction}` === event.currentTarget.value);
-          if (option) { browse.setSort(option.sort); browse.setDirection(option.direction); }
-        }}>
-          {sorts.map(({ sort, direction, label }) => <option key={`${sort}:${direction}`} value={`${sort}:${direction}`}>{t(label)} {direction === "ascending" ? "↑" : "↓"}</option>)}
-        </select> : null}
-        <select className="tag-folder-layout" aria-label={t("tagFolderLayout")} value={browse.layout} onChange={(event) => {
-          browse.selectLayout(event.currentTarget.value === "tree" ? "tree" : "flat");
-        }}>
-          <option value="flat">{t("tagFolderFlat")}</option>
-          <option value="tree">{t("tagFolderTree")}</option>
-        </select>
-      </div>
-    </div>
+    <nav className="tag-breadcrumbs" aria-label={t("tagBreadcrumbs")}>
+      <button onClick={() => browse.show()} aria-current={!path.length ? "page" : undefined} title={label}>{label}</button>
+      {path.map((crumb, index) => (
+        <span key={crumb.path}>
+          <ChevronRight size={11} aria-hidden="true" />
+          <button title={crumb.path} onClick={() => browse.show(crumb)}
+            aria-current={index === path.length - 1 ? "page" : undefined}>
+            {crumb.path.split(/[\\/]/).filter(Boolean).at(-1) ?? crumb.path}
+          </button>
+        </span>
+      ))}
+    </nav>
   );
 }
-
-const sorts = ([
-  ["name", "sortName"], ["modified", "sortModified"], ["size", "sortSize"], ["kind", "format"],
-] as const).flatMap(([sort, label]) => (["ascending", "descending"] as const).map((direction) => ({ sort, label, direction })));
 
 export function TagScanControls({ browse, t }: { browse: Pick<TagBrowseView, "scan" | "tree">; t: Translate }) {
   const [root, setRoot] = useState("");
@@ -159,17 +166,19 @@ export function TagScanControls({ browse, t }: { browse: Pick<TagBrowseView, "sc
         <option value="">{t("scanAllTagRoots")}</option>
         {roots.map((path) => <option value={path} key={path}>{path}</option>)}
       </select>
-      {status?.running ? <>
-        <Button onClick={() => void run(() => setTagScanPaused(!status.paused))} disabled={busy || status.cancelled}>
-          {status.paused ? <Play size={14} /> : <Pause size={14} />}
-          {t(status.paused ? "resumeTagScan" : "pauseTagScan")}
-        </Button>
-        <Button onClick={() => void run(cancelTagScan)} disabled={busy || status.cancelled}>{t("cancel")}</Button>
-      </> : (
-        <Button onClick={() => void run(() => startTagScan(scope || null))} disabled={busy || !roots.length}>
-          <ScanLine size={14} /> {t("scanTags")}
-        </Button>
-      )}
+      <div className="tag-scan__actions">
+        {status?.running ? <>
+          <Button onClick={() => void run(() => setTagScanPaused(!status.paused))} disabled={busy || status.cancelled}>
+            {status.paused ? <Play size={14} /> : <Pause size={14} />}
+            {t(status.paused ? "resumeTagScan" : "pauseTagScan")}
+          </Button>
+          <Button onClick={() => void run(cancelTagScan)} disabled={busy || status.cancelled}>{t("cancel")}</Button>
+        </> : (
+          <Button onClick={() => void run(() => startTagScan(scope || null))} disabled={busy || !roots.length}>
+            <ScanLine size={14} /> {t("scanTags")}
+          </Button>
+        )}
+      </div>
       {error ? <span role="alert">{error}</span> : null}
     </div>
   );

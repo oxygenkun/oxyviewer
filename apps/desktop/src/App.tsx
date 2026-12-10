@@ -18,7 +18,7 @@ import { ImportOverlay } from "@/components/overlay/ImportOverlay";
 import { Inspector } from "@/components/inspector/Inspector";
 import { PerfHarness } from "@/components/common/PerfHarness";
 import { SettingsPanel } from "@/components/settings/SettingsPanel";
-import { TagBrowseBreadcrumbs, TagBrowseSidebar, TagScanControls } from "@/components/browsing/TagBrowseControls";
+import { TagBrowseSidebar, TagWorkspaceToolbar } from "@/components/browsing/TagBrowseControls";
 import { useTagBrowse } from "@/lib/hooks/useTagBrowse";
 import { Sidebar } from "@/components/browsing/Sidebar";
 import { ResizeHandle } from "@/components/browsing/ResizeHandle";
@@ -1454,11 +1454,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         {!tagsMode && assetsError && resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) ? <div className="search-query-error" role="status">{String(assetsError)}
           <button onClick={retryAssets}>{t("retry")}</button></div> : null}
         {tagsMode ? <>
-          <TagBrowseBreadcrumbs browse={tagBrowse} t={t} />
-          <div className="tag-browse-actions">
-            <TagScanControls browse={tagBrowse} t={t} />
-            {view === "loupe" ? <Button onClick={() => setView("grid")}>{t("viewGrid")}</Button> : null}
-          </div>
+          <TagWorkspaceToolbar browse={tagBrowse} t={t} />
           {tagDisplayError ? (
             <div className="workspace-error" role="alert"><strong>{tagDisplayError}</strong>
               <Button onClick={activateTagMedia}>{t("retry")}</Button>

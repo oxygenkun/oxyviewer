@@ -52,6 +52,7 @@ export function Inspector({ asset, selectedPaths, t }: InspectorProps) {
         queryClient.invalidateQueries({ queryKey: ["assets"] }),
         queryClient.invalidateQueries({ queryKey: ["preload-assets"] }),
         queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets"] }),
+        queryClient.invalidateQueries({ queryKey: ["tag-browse-page"] }),
       ]);
     },
   });
@@ -66,6 +67,7 @@ export function Inspector({ asset, selectedPaths, t }: InspectorProps) {
         queryClient.invalidateQueries({ queryKey: ["asset-details"] }),
         queryClient.invalidateQueries({ queryKey: ["assets"] }),
         queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets"] }),
+        queryClient.invalidateQueries({ queryKey: ["tag-browse-page"] }),
       ]);
     },
   });

@@ -130,9 +130,6 @@ interface WorkspaceState {
   setInspectorWidth: (width: number) => void;
   setFilmstripHeight: (height: number) => void;
   setSearch: (search: string) => void;
-  setMinimumRating: (rating?: number) => void;
-  toggleColorLabel: (label: string) => void;
-  togglePickLabel: (label: string) => void;
   setSort: (sort: AssetSort) => void;
   toggleDirection: () => void;
 }
@@ -319,17 +316,6 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
     set({ filmstripHeight });
   },
   setSearch: (search) => set({ search }),
-  setMinimumRating: (minimumRating) => set({ minimumRating }),
-  toggleColorLabel: (label) => set((state) => ({
-    colorLabels: state.colorLabels.includes(label)
-      ? state.colorLabels.filter((colorLabel) => colorLabel !== label)
-      : [...state.colorLabels, label],
-  })),
-  togglePickLabel: (label) => set((state) => ({
-    pickLabels: state.pickLabels.includes(label)
-      ? state.pickLabels.filter((pickLabel) => pickLabel !== label)
-      : [...state.pickLabels, label],
-  })),
   setSort: (sort) => set({ sort }),
   toggleDirection: () =>
     set((state) => ({

@@ -1,9 +1,10 @@
 import { Select } from "../ui/Select";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import {
   ArrowDownAZ,
-  ArrowDownUp,
-  Check,
+  ArrowDownZA,
+  ArrowDown,
+  ArrowUp,
   Grid3x2,
   PanelLeftClose,
   PanelLeftOpen,
@@ -11,21 +12,13 @@ import {
   PanelRightOpen,
   Search,
   SlidersHorizontal,
-  Star,
 } from "lucide-react";
 import type { MessageKey } from "@/lib/i18n";
 import { useWorkspaceStore } from "@/store";
-import type { PickLabel, ViewMode } from "@/types";
+import type { AssetSort, SortDirection, ViewMode } from "@/types";
 import { WorkspaceSearch } from "./WorkspaceSearch";
-import { PickFlagIcon } from "@/components/common/PickFlagIcon";
+import { MetadataFilterBar } from "./MetadataFilterBar";
 
-const ratings = [1, 2, 3, 4, 5] as const;
-const colorLabels = ["Red", "Yellow", "Green", "Blue", "Purple"] as const;
-const pickLabels: Array<[PickLabel, MessageKey]> = [
-  ["accepted", "flagAccepted"],
-  ["pending", "flagPending"],
-  ["rejected", "flagRejected"],
-];
 const views: Array<[ViewMode, typeof Grid3x2, MessageKey]> = [
   ["grid", Grid3x2, "viewGrid"],
   ["loupe", Search, "viewLoupe"],
@@ -39,10 +32,7 @@ interface ToolbarProps {
 
 export function Toolbar({ total, loading, t }: ToolbarProps) {
   const {
-    view, setView, sort, setSort, direction,
-    toggleDirection, inspectorOpen, toggleInspector, leftPanelOpen, toggleLeftPanel,
-    minimumRating, setMinimumRating, colorLabels: selectedColorLabels, toggleColorLabel,
-    pickLabels: selectedPickLabels, togglePickLabel,
+    sort, setSort, direction, toggleDirection, minimumRating, colorLabels, pickLabels,
   } = useWorkspaceStore();
 
   const [announcedTotal, setAnnouncedTotal] = useState(loading ? undefined : total);
@@ -54,106 +44,83 @@ export function Toolbar({ total, loading, t }: ToolbarProps) {
 
   return (
     <>
-      <header className="toolbar">
-        <button className="icon-button" data-guide-anchor="sidebar" title={t("collapse")} aria-pressed={leftPanelOpen} onClick={toggleLeftPanel}>
-          {leftPanelOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
-        </button>
-        <WorkspaceSearch t={t} />
-        <div className="toolbar__actions">
-          <div className="segmented" aria-label={t("viewMode")}>
-            {views.map(([mode, Icon, label]) => (
-              <button
-                key={mode}
-                data-guide-anchor={mode}
-                className={view === mode ? "is-active" : ""}
-                onClick={() => setView(mode)}
-                title={t(label)}
-                aria-label={t(label)}
-                aria-pressed={view === mode}
-              >
-                <Icon size={15} />
-              </button>
-            ))}
-          </div>
-          <button className="icon-button" data-guide-anchor="inspector-toggle" onClick={toggleInspector} aria-pressed={inspectorOpen} title={t("inspector")}>
-            {inspectorOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
-          </button>
-        </div>
-      </header>
+      <WorkspaceHeader search={<WorkspaceSearch t={t} />} t={t} />
       <span className="search-result-announcement" aria-live="polite" aria-atomic="true">
         {announcedTotal === undefined ? null : `${announcedTotal.toLocaleString()} ${t("photos")}`}
       </span>
-      <div className="filterbar">
-        <div className="filterbar__controls">
-          <div className="filterbar__metadata-filters">
-            <div className="filterbar__rating" role="group" aria-label={t("ratingFilter")}>
-              {ratings.map((rating) => {
-                const active = (minimumRating ?? 0) >= rating;
-                return (
-                  <button
-                    key={rating}
-                    className="rating__star"
-                    onClick={() => setMinimumRating(minimumRating === rating ? undefined : rating)}
-                    aria-label={`${rating}★+`}
-                    aria-pressed={active}
-                    title={`${t("ratingFilter")}: ${rating}★+`}
-                  >
-                    <Star className={active ? "is-filled" : undefined} size={13} />
-                  </button>
-                );
-              })}
-            </div>
-            <div className="filterbar__colors" role="group" aria-label={t("colorFilter")}>
-              {colorLabels.map((label) => {
-                const active = selectedColorLabels.includes(label);
-                return (
-                  <button
-                    key={label}
-                    className={active ? "is-active" : ""}
-                    style={{ "--filter-color": `var(--label-${label.toLowerCase()})` } as React.CSSProperties}
-                    onClick={() => toggleColorLabel(label)}
-                    aria-label={t(label.toLowerCase() as MessageKey)}
-                    aria-pressed={active}
-                    title={t(label.toLowerCase() as MessageKey)}
-                  >
-                    {active ? <Check size={9} strokeWidth={3} /> : null}
-                  </button>
-                );
-              })}
-            </div>
-            <div className="filterbar__flags" role="group" aria-label={t("flagFilter")}>
-              {pickLabels.map(([value, label]) => {
-                const active = selectedPickLabels.includes(value);
-                return (
-                  <button
-                    key={value}
-                    className={`filterbar__flag filterbar__flag--${value}${active ? " is-active" : ""}`}
-                    onClick={() => togglePickLabel(value)}
-                    aria-label={t(label)}
-                    aria-pressed={active}
-                    title={`${t("flagFilter")}: ${t(label)}`}
-                  >
-                    <PickFlagIcon value={value} size={13} />
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="filterbar__sort">
-            <SlidersHorizontal size={14} />
-            <Select label={t("folderSort")} size="small" value={sort} onValueChange={setSort}
-              options={[
-                { value: "name", label: t("sortName") },
-                { value: "modified", label: t("sortModified") },
-                { value: "size", label: t("sortSize") },
-              ]} />
-            <button onClick={toggleDirection} title={direction}>
-              {sort === "name" ? <ArrowDownAZ size={15} /> : <ArrowDownUp size={15} />}
-            </button>
-          </div>
-        </div>
-      </div>
+      <MetadataFilterBar
+        filters={{ minimumRating: minimumRating ?? null, colorLabels, pickLabels }}
+        onChange={(filters) => useWorkspaceStore.setState({
+          ...filters, minimumRating: filters.minimumRating ?? undefined,
+        })}
+        t={t}
+      >
+        <AssetSortControls sort={sort} direction={direction} onSort={setSort} onToggleDirection={toggleDirection} t={t} />
+      </MetadataFilterBar>
     </>
   );
 }
+export function WorkspaceHeader({ search, loupeDisabled, t }: {
+  search: ReactNode;
+  loupeDisabled?: boolean;
+  t: ToolbarProps["t"];
+}) {
+  const { view, setView, inspectorOpen, toggleInspector, leftPanelOpen, toggleLeftPanel } = useWorkspaceStore();
+  return (
+    <header className="toolbar">
+      <button className="icon-button" data-guide-anchor="sidebar" title={t("collapse")} aria-pressed={leftPanelOpen} onClick={toggleLeftPanel}>
+        {leftPanelOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+      </button>
+      {search}
+      <div className="toolbar__actions">
+        <div className="segmented" aria-label={t("viewMode")}>
+          {views.map(([mode, Icon, label]) => (
+            <button
+              key={mode}
+              data-guide-anchor={mode}
+              className={view === mode ? "is-active" : ""}
+              onClick={() => setView(mode)}
+              title={t(label)}
+              aria-label={t(label)}
+              aria-pressed={view === mode}
+              disabled={mode === "loupe" && loupeDisabled}
+            >
+              <Icon size={15} />
+            </button>
+          ))}
+        </div>
+        <button className="icon-button" data-guide-anchor="inspector-toggle" onClick={toggleInspector} aria-pressed={inspectorOpen} title={t("inspector")}>
+          {inspectorOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
+        </button>
+      </div>
+    </header>
+  );
+}
 
+export function AssetSortControls({ sort, direction, onSort, onToggleDirection, t }: {
+  sort: AssetSort;
+  direction: SortDirection;
+  onSort: (sort: AssetSort) => void;
+  onToggleDirection: () => void;
+  t: ToolbarProps["t"];
+}) {
+  const ascending = direction === "ascending";
+  const Icon = sort === "name"
+    ? (ascending ? ArrowDownAZ : ArrowDownZA)
+    : (ascending ? ArrowUp : ArrowDown);
+  const label = t(ascending ? "sortAscending" : "sortDescending");
+  return (
+    <div className="filterbar__sort">
+      <SlidersHorizontal size={14} />
+      <Select label={t("folderSort")} size="small" value={sort} onValueChange={onSort}
+        options={[
+          { value: "name", label: t("sortName") },
+          { value: "modified", label: t("sortModified") },
+          { value: "size", label: t("sortSize") },
+        ]} />
+      <button type="button" onClick={onToggleDirection} title={label} aria-label={label}>
+        <Icon size={15} />
+      </button>
+    </div>
+  );
+}

@@ -61,6 +61,9 @@ Tag browsing builds one committed SQLite projection per revision on an
 independent WAL reader. Selecting a tag or opening a directory reuses that
 projection. Folder results carry no media requests. Directory media retains
 foreground priority while a manual scan or post-paint tag warm reads metadata.
+Explicit rating, color, and flag filters enrich the selected tag and directory
+scope in bounded batches before counting folders and paging photos. Ordinary
+tag browsing uses the committed summaries directly.
 The tree layout starts at registered roots and pages matching branches from the
 same projection. It compacts single-child, file-free paths from directory facts
 committed during scanning. Manual pause parks the existing worker at its next

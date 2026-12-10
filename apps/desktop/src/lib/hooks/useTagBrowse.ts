@@ -1,10 +1,10 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { getTagBrowsePage, getTagBrowseRevision, getTagBrowseTree, getTagScanStatus, onTagScanProgress } from "@/lib/api";
 import { isSameOrDescendantPath, parentFolderPath, relativeFolderPath } from "@/lib/browse/folderPaths";
 import { loadTagFolderLayout, saveTagFolderLayout } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "@/store";
-import type { AssetSort, AssetSummary, SortDirection, TagBrowseQuery, TagFolderLayout } from "@/types";
+import type { AssetMarkingFilters, AssetSort, AssetSummary, SortDirection, TagBrowseQuery, TagFolderLayout, TagMatchMode } from "@/types";
 
 export interface TagDirectory {
   path: string;
@@ -25,6 +25,11 @@ export function useTagBrowse({ enabled, activeId, inLoupe, hiddenPaths }: ViewIn
   const [sort, setSort] = useState<AssetSort>("name");
   const [direction, setDirection] = useState<SortDirection>("ascending");
   const [layout, setLayout] = useState(loadTagFolderLayout);
+  const [search, setSearch] = useState("");
+  const [searchTags, setSearchTags] = useState<string[]>([]);
+  const [searchTagMatch, setSearchTagMatch] = useState<TagMatchMode>("all");
+  const filename = useDeferredValue(search.trim());
+  const [filters, setFilters] = useState<AssetMarkingFilters>({ minimumRating: null, colorLabels: [], pickLabels: [] });
   const revision = useQuery({
     queryKey: ["tag-browse-revision"], queryFn: getTagBrowseRevision, enabled, refetchInterval: 1000,
   });
@@ -42,9 +47,10 @@ export function useTagBrowse({ enabled, activeId, inLoupe, hiddenPaths }: ViewIn
   const directory = root ? location?.path : undefined;
   const request: TagBrowseQuery = {
     revision: tree.data?.revision ?? "", tagKey, directory: directory ?? null,
-    root: root ?? null, sort, direction, layout,
+    root: root ?? null, sort, direction, layout, search: filename || null,
+    tagKeys: searchTags, tagMatch: searchTagMatch, ...filters,
   };
-  const scope = JSON.stringify([tagKey, directory, root, sort, direction, layout]);
+  const scope = JSON.stringify([tagKey, directory, root, sort, direction, layout, filename, searchTags, searchTagMatch, filters]);
   const page = useInfiniteQuery({
     queryKey: ["tag-browse-page", scope, request.revision],
     queryFn: ({ pageParam }) => getTagBrowsePage(request, pageParam),
@@ -99,12 +105,15 @@ export function useTagBrowse({ enabled, activeId, inLoupe, hiddenPaths }: ViewIn
     if (nearest) state.select(nearest.id); else state.clearSelection();
   }, [activeIndex, assets, enabled, inLoupe, page.data, page.hasNextPage, page.isFetching, page.isPlaceholderData, previous]);
 
-  const show = useCallback((directory?: TagDirectory) => {
-    setLocation(directory);
+  const resetSelection = useCallback(() => {
     const state = useWorkspaceStore.getState();
     state.setView("grid");
     state.clearSelection();
   }, []);
+  const show = useCallback((directory?: TagDirectory) => {
+    setLocation(directory);
+    resetSelection();
+  }, [resetSelection]);
   const selectTag = useCallback((key: string | null) => {
     if (key === tagKey) {
       if (location) show();
@@ -118,6 +127,29 @@ export function useTagBrowse({ enabled, activeId, inLoupe, hiddenPaths }: ViewIn
     saveTagFolderLayout(next);
     show();
   };
+  const changeFilters = (next: AssetMarkingFilters) => {
+    setFilters(next);
+    resetSelection();
+  };
+  const changeSearch = (next: string) => {
+    setSearch(next);
+    if (next.trim() !== search.trim()) resetSelection();
+  };
+  const changeSearchTags = (next: string[]) => {
+    setSearchTags(next);
+    resetSelection();
+  };
+  const changeSearchTagMatch = (next: TagMatchMode) => {
+    setSearchTagMatch(next);
+    if (next !== searchTagMatch) resetSelection();
+  };
+  const clearTagSearch = () => {
+    setSearch("");
+    setSearchTags([]);
+    setSearchTagMatch("all");
+    resetSelection();
+  };
+  const toggleDirection = () => setDirection((current) => current === "ascending" ? "descending" : "ascending");
 
   const scan = useQuery({ queryKey: ["tag-scan-status"], queryFn: getTagScanStatus, enabled });
   useEffect(() => {
@@ -127,7 +159,10 @@ export function useTagBrowse({ enabled, activeId, inLoupe, hiddenPaths }: ViewIn
     void onTagScanProgress((status) => {
       if (disposed) return;
       client.setQueryData(["tag-scan-status"], status);
-      if (!status.running) void client.invalidateQueries({ queryKey: ["tag-browse-revision"] });
+      if (!status.running) {
+        void client.invalidateQueries({ queryKey: ["tag-browse-revision"] });
+        void client.invalidateQueries({ queryKey: ["tag-browse-page"] });
+      }
     }).then((stop) => { if (disposed) stop(); else unlisten = stop; });
 
     return () => { disposed = true; unlisten?.(); };
@@ -135,8 +170,9 @@ export function useTagBrowse({ enabled, activeId, inLoupe, hiddenPaths }: ViewIn
 
   return {
     tagKey, tag: tree.data?.nodes.find((node) => node.key === tagKey), selectTag,
-    tree: tree.data, scan: scan.data, directory, root, scope, show, sort, setSort, direction, setDirection,
-    layout, selectLayout,
+    tree: tree.data, scan: scan.data, directory, root, scope, show, sort, setSort, direction, toggleDirection,
+    search, searchTags, searchTagMatch, changeSearch, changeSearchTags, changeSearchTagMatch, clearTagSearch,
+    layout, selectLayout, filters, changeFilters,
     assets, folders, active, held, total, photoCount, activeIndex, fetchNextPage,
     hasNextPage: page.hasNextPage && !page.isPlaceholderData, isFetchingNextPage: page.isFetchingNextPage,
     loading: !page.data && (revision.isPending || tree.isPending || tree.isPlaceholderData || page.isPending),

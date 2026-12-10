@@ -110,6 +110,23 @@ pub struct AssetQuery {
 }
 
 impl AssetQuery {
+    pub(crate) fn matches_markings(&self, asset: &AssetSummary) -> bool {
+        self.minimum_rating
+            .is_none_or(|minimum| asset.rating.unwrap_or_default() >= minimum)
+            && (self.color_labels.is_empty()
+                || asset.color_label.as_deref().is_some_and(|value| {
+                    self.color_labels
+                        .iter()
+                        .any(|label| value.eq_ignore_ascii_case(label))
+                }))
+            && (self.pick_labels.is_empty()
+                || asset.pick_label.is_some_and(|value| {
+                    self.pick_labels
+                        .iter()
+                        .any(|label| value.as_str().eq_ignore_ascii_case(label))
+                }))
+    }
+
     /// True when a filter cannot be answered from a cheap directory scan and
     /// needs sidecar/XMP enrichment first. Keep this the single source of truth:
     /// a caller that skips enrichment silently drops every matching asset.
@@ -200,18 +217,28 @@ pub struct TagBrowseTree {
     pub roots: Vec<PathBuf>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct TagBrowseQuery {
     pub revision: String,
     pub tag_key: Option<String>,
+    pub search: Option<String>,
+    #[serde(default)]
+    pub tag_keys: Vec<String>,
+    #[serde(default)]
+    pub tag_match: TagMatchMode,
     pub directory: Option<PathBuf>,
     pub root: Option<PathBuf>,
     pub sort: AssetSort,
     pub direction: SortDirection,
     #[serde(default)]
     pub layout: TagFolderLayout,
+    pub minimum_rating: Option<u8>,
+    #[serde(default)]
+    pub color_labels: Vec<String>,
+    #[serde(default)]
+    pub pick_labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
