@@ -1,5 +1,6 @@
 import { addLibraryRoot, getTagScanStatus, isTauri, startTagScan } from "@/lib/api";
 import { findMark, perfMark, perfSnapshot } from "@/lib/diagnostics/perfProbe";
+import { translate } from "@/lib/i18n";
 import { useWorkspaceStore } from "@/store";
 
 const grid = () => document.querySelector<HTMLElement>(".workspace--tags .asset-scroll");
@@ -69,16 +70,24 @@ export async function runTagBrowseStress(root: string, signal: AbortSignal) {
   await waitFor(() => tagLoupeImageReady(secondName, switchTime));
   perfMark("tags:loupe-ready", { assetName: secondName, scanRunning });
 
-  const layout = await waitFor(() => document.querySelector<HTMLSelectElement>(".tag-folder-layout"));
-  const selectLayout = (value: string) => {
-    layout.value = value;
-    layout.dispatchEvent(new Event("change", { bubbles: true }));
+  const selectLayout = async (key: "tagFolderTree" | "tagFolderFlat") => {
+    const trigger = await waitFor(() => document.querySelector<HTMLButtonElement>(".tag-folder-layout"));
+    const label = translate(useWorkspaceStore.getState().locale, key);
+    if (trigger.textContent === label) return;
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    const item = await waitFor(() => {
+      const menu = document.getElementById(trigger.getAttribute("aria-controls") ?? "");
+      return Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
+        .find((option) => option.textContent === label);
+    });
+    item.click();
   };
-  selectLayout("tree");
+  await selectLayout("tagFolderTree");
   const treeRoot = await waitFor(() => folderCards().length === 1 && folderCards().find((button) => button.title === root));
   treeRoot.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
   await waitFor(() => folderCards().length > 0 && photoCards().length >= 2);
-  selectLayout("flat");
+  await selectLayout("tagFolderFlat");
   await waitFor(() => folderCards().length > 1 && folderCards().some((button) => button.title === root));
   perfMark("tags:directory-layouts-ready");
   perfMark("resource:stress-complete");

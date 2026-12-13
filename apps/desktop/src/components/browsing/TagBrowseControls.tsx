@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, Pause, Play, ScanLine, Tag, Tags } from "lucide-react";
 import { useDeferredValue, useMemo, useState, type CSSProperties } from "react";
 import { Button } from "@/components/ui/Button";
+import { Select } from "@/components/ui/Select";
 import { MetadataFilterBar } from "./MetadataFilterBar";
 import { AssetSortControls, WorkspaceHeader } from "./Toolbar";
 import { TagSearchField } from "./WorkspaceSearch";
@@ -97,11 +98,11 @@ export function TagWorkspaceToolbar({ browse, t }: { browse: TagBrowseView; t: T
     </MetadataFilterBar>
     <div className="tag-pathbar">
       <TagBrowseBreadcrumbs browse={browse} t={t} />
-      <select className="tag-folder-layout" aria-label={t("tagFolderLayout")} value={browse.layout}
-        onChange={(event) => browse.selectLayout(event.currentTarget.value === "tree" ? "tree" : "flat")}>
-        <option value="flat">{t("tagFolderFlat")}</option>
-        <option value="tree">{t("tagFolderTree")}</option>
-      </select>
+      <Select className="tag-folder-layout" label={t("tagFolderLayout")} size="small"
+        value={browse.layout} onValueChange={browse.selectLayout} options={[
+          { value: "flat", label: t("tagFolderFlat") },
+          { value: "tree", label: t("tagFolderTree") },
+        ]} />
     </div>
   </>;
 }
@@ -162,11 +163,11 @@ export function TagScanControls({ browse, t }: { browse: Pick<TagBrowseView, "sc
         </div>
       ) : null}
       <div className="tag-scan__scope">
-        <select aria-label={t("tagScanRoot")} value={scope} onChange={(event) => setRoot(event.currentTarget.value)}
-          disabled={status?.running || !roots.length}>
-          <option value="">{t("scanAllTagRoots")}</option>
-          {roots.map((path) => <option value={path} key={path}>{path}</option>)}
-        </select>
+        <Select label={t("tagScanRoot")} value={scope} onValueChange={setRoot}
+          disabled={status?.running || !roots.length} options={[
+            { value: "", label: t("scanAllTagRoots") },
+            ...roots.map((path) => ({ value: path, label: path })),
+          ]} />
         {status?.running ? null : (
           <Button onClick={() => void run(() => startTagScan(scope || null))} disabled={busy || !roots.length}>
             <ScanLine size={14} /> {t("scanTags")}
