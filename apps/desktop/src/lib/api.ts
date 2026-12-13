@@ -1539,16 +1539,12 @@ export async function getTagBrowsePage(query: TagBrowseQuery, offset: number): P
   if (query.revision !== await getTagBrowseRevision()) throw new Error("tag browse revision changed");
   const treeLayout = query.layout === "tree";
   const treeHome = treeLayout && query.directory === null;
-  const filterMarkings = query.minimumRating !== null || query.colorLabels.length > 0 || query.pickLabels.length > 0;
   const search = query.search?.trim().toLowerCase();
   const parentPath = (path: string) => path.slice(0, path.lastIndexOf("/"));
   const folderCard = (path: string, root: string, count: number): TagBrowseFolder => ({
     path, root, count, name: path.split("/").at(-1) ?? path, relativePath: path.slice(root.lastIndexOf("/") + 1),
   });
   const folders = new Map<string, { card: TagBrowseFolder; modifiedAtMs: number; sizeBytes: number }>();
-  if (treeHome && !filterMarkings && !search && !query.tagKeys.length) {
-    for (const root of demoRoots) folders.set(root, { card: folderCard(root, root, 0), modifiedAtMs: 0, sizeBytes: 0 });
-  }
   const photos: AssetSummary[] = [];
   for (const member of demoTagMembers()) {
     const hasTag = (tagKey: string) => member.paths.some((path) => {
