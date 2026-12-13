@@ -61,13 +61,28 @@ describe("loupe geometry", () => {
   it("anchors the pixel-zoom scale to the file dimensions, not the displayed raster", () => {
     const thumbnail = { width: 512, height: 341 };
     const metadata = { width: 8_192, height: 5_464 };
-    // Intermediate previews and full pixels alike defer to the file size.
+    // Even a large intermediate camera JPEG can precede full development.
     expect(resolveLoupeSourceSize(
       "raw", thumbnail, undefined, metadata, { width: 3, height: 2 },
     )).toEqual(metadata);
     expect(resolveLoupeSourceSize(
       "raw", { width: 8_192, height: 5_464 }, undefined, { width: 8_256, height: 5_504 }, { width: 3, height: 2 },
     )).toEqual({ width: 8_256, height: 5_504 });
+  });
+
+  it.each([
+    { width: 4_672, height: 7_008 },
+    { width: 7_008, height: 4_672 },
+  ])("uses the finished Sony ARW frame for pixel zoom ($width × $height)", (frame) => {
+    const padded = { width: 7_168, height: 5_120 };
+    const source = resolveLoupeSourceSize("raw", frame, frame, padded, { width: 3, height: 2 });
+    expect(source).toEqual(frame);
+    const fitted = fitSize(stage, frame);
+    for (const percent of [50, 100, 400]) {
+      const zoom = zoomForPixelPercent(fitted, source, percent);
+      expect(fitted.width * zoom).toBeCloseTo(frame.width * percent / 100);
+      expect(fitted.height * zoom).toBeCloseTo(frame.height * percent / 100);
+    }
   });
 
   it("rotates stored metadata to match the on-screen orientation", () => {

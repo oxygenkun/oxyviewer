@@ -171,18 +171,24 @@ export function Loupe({
   const metadataSize = details.data?.width && details.data.height
     ? { width: details.data.width, height: details.data.height }
     : undefined;
-  const sourceSize = resolveLoupeSourceSize(
-    active.kind,
-    naturalSize?.assetId === active.id ? naturalSize.size : undefined,
-    heifFullSize?.assetId === active.id ? heifFullSize.size : undefined,
-    metadataSize,
-    DEFAULT_IMAGE_SIZE,
-    naturalSize?.assetId === active.id ? naturalSize.size.geometry : undefined,
-  );
-  const fittedImageSize = fitSize(stageContentSize, sourceSize);
-  const navigatorImageSize = fitSize(NAVIGATOR_MAX_SIZE, sourceSize);
   const currentNaturalSize = naturalSize?.assetId === active.id ? naturalSize.size : undefined;
   const currentHeifSize = heifFullSize?.assetId === active.id ? heifFullSize.size : undefined;
+  const rawDisplaySize = active.kind === "raw"
+    ? currentNaturalSize?.geometry?.displaySize ?? currentNaturalSize
+    : undefined;
+  const sourceSize = resolveLoupeSourceSize(
+    active.kind,
+    currentNaturalSize,
+    rawPreviewStatus.state === "fullReady" && rawDisplaySize ? rawDisplaySize : currentHeifSize,
+    metadataSize,
+    DEFAULT_IMAGE_SIZE,
+    currentNaturalSize?.geometry,
+  );
+  // Interim RAW pixels already establish the visible aspect, even while
+  // metadata still supplies the full-resolution scale for the zoom label.
+  const displaySize = rawDisplaySize ?? sourceSize;
+  const fittedImageSize = fitSize(stageContentSize, displaySize);
+  const navigatorImageSize = fitSize(NAVIGATOR_MAX_SIZE, displaySize);
   // Focus coordinates describe the camera's frame and the overlay draws in
   // fractions of the content the loupe paints, so the preview has to be the
   // display size with preview padding removed — never the padded raster.

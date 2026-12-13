@@ -82,6 +82,9 @@ export function resolveLoupeSourceSize(
   // jump while the full image loads (a 512 px RAW thumbnail showed ~100%
   // where the settled view is ~6%). Metadata may be stored pre-rotation,
   // so match the on-screen orientation before using it.
+  // A finished RAW can be a cropped camera JPEG or a developed image.
+  // Its oriented pixels define 100% even if LibRaw reported a padded sensor.
+  if (kind === "raw" && fullResolutionSize) return fullResolutionSize;
   if (kind === "heif") {
     // HEIF's <img> is only a 512 px placeholder. The tile canvas reports the
     // real full-resolution pixels, and recognized previews (e.g. Sony HIF)
