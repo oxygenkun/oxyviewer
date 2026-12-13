@@ -184,6 +184,12 @@ existing behavior. Verification must include real Release pixels, not only DOM
 geometry; see [the zoom probe](PERF_E2E.md#loupe-大图缩放回归) and
 [macOS CR3 verification](research/loupe-zoom-webkit-2026-09-13.md).
 
+RAW loupe and navigator frames follow the visible image aspect throughout
+loading. Metadata provides the pixel zoom scale while a thumbnail or interim
+JPEG is visible. Once the final image is displayed, its oriented dimensions
+define 100% zoom. This keeps sensor padding outside the rendered frame on
+cameras such as the Sony ILCE-7M5.
+
 ## Whole-directory browser thumbnails
 
 After the first ordinary browse page commits, the frontend continues fetching
