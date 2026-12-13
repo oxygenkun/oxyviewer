@@ -17,6 +17,8 @@
         "height": 920,
         "minWidth": 1080,
         "minHeight": 680,
+        "visible": false,
+        "backgroundColor": "#1c1c1e",
         "decorations": true,
         "titleBarStyle": "Visible",
         "transparent": false
