@@ -447,13 +447,6 @@ impl View {
             }
         }
 
-        if tree_home && !filter_markings && search.is_none() && search_tags.is_empty() {
-            for root in &self.tree.roots {
-                folders
-                    .entry(root.as_path())
-                    .or_insert_with(|| FolderMatches::new(root));
-            }
-        }
         let photo_count = photos.len();
         let folder_count = folders.len();
         let total = folder_count + photo_count;

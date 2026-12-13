@@ -459,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_folder_tree_uses_browse_roots_and_only_compacts_empty_single_branches() {
+    fn tag_folder_tree_shows_matching_roots_and_only_compacts_empty_single_branches() {
         use crate::browse::types::{
             AssetSort, SortDirection, TagBrowseItem, TagBrowseQuery, TagFolderLayout,
         };
@@ -492,13 +492,13 @@ mod tests {
         wait_until(|| !app.tag_scan.status().running);
         assert_eq!(app.tag_scan.status().failed, 0);
         let tree = app.browse.tag_tree().unwrap();
-        assert_eq!(tree.roots, [root.clone(), empty_root.clone()]);
-        let page = |layout, directory: Option<PathBuf>| {
+        assert_eq!(tree.roots, [root.clone(), empty_root]);
+        let page = |layout, directory: Option<PathBuf>, tag: Option<&str>| {
             app.browse
                 .tag_page(
                     TagBrowseQuery {
                         revision: tree.revision.clone(),
-                        tag_key: Some("embedded".into()),
+                        tag_key: tag.map(str::to_owned),
                         root: directory.as_ref().map(|_| root.clone()),
                         directory,
                         sort: AssetSort::Name,
@@ -511,7 +511,7 @@ mod tests {
                 .unwrap()
         };
         let folders = |layout, directory| {
-            page(layout, directory)
+            page(layout, directory, Some("embedded"))
                 .items
                 .into_iter()
                 .map(|item| match item {
@@ -520,13 +520,16 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
+        let all = page(TagFolderLayout::Tree, None, None);
+        assert_eq!(all.total, 1);
         assert_eq!(
             folders(TagFolderLayout::Tree, None),
-            [
-                ("a-empty".into(), empty_root, 0),
-                ("z-photos".into(), root.clone(), 3),
-            ]
+            [("z-photos".into(), root.clone(), 3)]
         );
+        let missing = page(TagFolderLayout::Tree, None, Some("missing"));
+        assert_eq!(missing.total, 0);
+        assert!(missing.items.is_empty());
+        assert!(missing.next_cursor.is_none());
         assert_eq!(
             folders(TagFolderLayout::Tree, Some(root.clone())),
             [
@@ -540,7 +543,11 @@ mod tests {
             ]
         );
         assert_eq!(folders(TagFolderLayout::Flat, None).len(), 3);
-        let leaf = page(TagFolderLayout::Tree, Some(root.join("chain/middle/leaf")));
+        let leaf = page(
+            TagFolderLayout::Tree,
+            Some(root.join("chain/middle/leaf")),
+            Some("embedded"),
+        );
         assert_eq!(leaf.photo_count, 1);
         assert!(app.shutdown(Duration::from_secs(4)));
     }

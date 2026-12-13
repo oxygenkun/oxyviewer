@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { createCustomTag, deleteCustomTag, listAssets, listCustomTags, setAssetCustomTag, updateCustomTag } from "@/lib/api";
+import {
+  addLibraryRoot, createCustomTag, deleteCustomTag, getTagBrowsePage, getTagBrowseTree, listAssets,
+  listCustomTags, removeLibraryRoot, setAssetCustomTag, updateCustomTag,
+} from "@/lib/api";
 import { useWorkspaceStore } from "@/store";
 
 it("combines filename, subtree AND/OR and paging in the browser demo", async () => {
@@ -27,6 +30,31 @@ it("combines filename, subtree AND/OR and paging in the browser demo", async () 
   expect((await listAssets("demo", directory, { ...query, tagIds: [child.id] })).total).toBe(1);
   await deleteCustomTag(other.id); await deleteCustomTag(parent.id);
   expect((await listAssets("demo", directory, { ...query, tagIds: [child.id] })).total).toBe(0);
+});
+
+it("only lists roots with matching photos on the tag tree home page", async () => {
+  const root = "/demo/Field Notes";
+  const empty = "/demo/Empty";
+  await addLibraryRoot(root);
+  await addLibraryRoot(empty);
+  const tag = await createCustomTag(undefined, "Coast test");
+  try {
+    await setAssetCustomTag([`${root}/Trips/Coast/proof-select.jpg`], tag.id, true);
+    const tree = await getTagBrowseTree();
+    expect(tree.roots).toContain(empty);
+    const page = await getTagBrowsePage({
+      revision: tree.revision, layout: "tree", directory: null, root: null,
+      tagKey: tag.path.toLowerCase(), search: null, tagKeys: [], tagMatch: "all",
+      sort: "name", direction: "ascending", minimumRating: null, colorLabels: [], pickLabels: [],
+    }, 0);
+    expect(page).toMatchObject({
+      items: [{ type: "folder", folder: { path: root, count: 1 } }], total: 1, nextCursor: null,
+    });
+  } finally {
+    await deleteCustomTag(tag.id);
+    await removeLibraryRoot(empty);
+    await removeLibraryRoot(root);
+  }
 });
 
 it("clears only search intent, leaving the second filter row unchanged", () => {

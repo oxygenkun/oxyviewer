@@ -64,8 +64,8 @@ foreground priority while a manual scan or post-paint tag warm reads metadata.
 Explicit rating, color, and flag filters enrich the selected tag and directory
 scope in bounded batches before counting folders and paging photos. Ordinary
 tag browsing uses the committed summaries directly.
-The tree layout starts at registered roots and pages matching branches from the
-same projection. It compacts single-child, file-free paths from directory facts
+The tree layout counts and pages only roots and branches with matching photos
+in the same projection. It compacts single-child, file-free paths from directory facts
 committed during scanning. Manual pause parks the existing worker at its next
 checkpoint and resume keeps its traversal and progress.
 The manual scan commits adjacent XMP throughout the selected scope before
