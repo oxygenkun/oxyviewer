@@ -5,11 +5,12 @@ mod state;
 
 use commands::*;
 use state::AppState;
-use tauri::{Emitter, Manager, http};
+use tauri::{Emitter, Manager, http, webview::PageLoadEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let measure_media_protocol = std::env::var_os("OXY_PERF_SCENARIO").is_some();
+    let show_main = std::sync::Once::new();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol(
             "oxy-media",
@@ -129,7 +130,7 @@ pub fn run() {
                 .level_for("ureq_proto", tauri_plugin_log::log::LevelFilter::Warn)
                 .build(),
         )
-        .on_page_load(|webview, _payload| {
+        .on_page_load(move |webview, payload| {
             let window = webview.window();
             // Dev reloads can occasionally leave the webview underneath the native title bar.
             // Reapplying decorations forces the native client area to be recalculated.
@@ -138,6 +139,16 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             {
                 let _ = window.set_title_bar_style(tauri::TitleBarStyle::Visible);
+            }
+
+            // Keep the initial blank WebView off screen. Reloads must not restore a hidden window.
+            if window.label() == "main" && matches!(payload.event(), PageLoadEvent::Finished) {
+                show_main.call_once(|| {
+                    if let Err(error) = window.show() {
+                        eprintln!("failed to show the main window: {error}");
+                        window.app_handle().exit(1);
+                    }
+                });
             }
         })
         .on_window_event(|window, event| {
@@ -149,13 +160,16 @@ pub fn run() {
                 }
                 return;
             }
-            if window.label() == "main"
-                && matches!(
-                    event,
-                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-                )
-            {
-                window.app_handle().exit(0);
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::CloseRequested { .. } => {
+                        // Hide before the WebView drops its surface and workers start draining.
+                        let _ = window.hide();
+                        window.app_handle().exit(0);
+                    }
+                    tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+                    _ => {}
+                }
             }
         })
         .setup(move |app| {
@@ -288,6 +302,10 @@ pub fn run() {
         .expect("error while building OxyViewer")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+                // Application-level quit can bypass the main window's close request.
+                for window in app.webview_windows().values() {
+                    let _ = window.hide();
+                }
                 let core = app.state::<AppState>();
                 if !core.shutdown(std::time::Duration::from_secs(5)) {
                     eprintln!("native work did not unwind before the shutdown deadline");

@@ -49,6 +49,10 @@ the current rating or filter value.
 
 ## Desktop application adaptations
 
+- Create the main window hidden and show it once on the first completed page
+  load. Keep the native window, WebView and initial HTML background aligned
+  with `--color-deepest` while the application stylesheet loads. Hide the
+  window before tearing down the WebView or waiting for worker shutdown.
 - Preserve the resizable three-column photo workspace and the existing grid,
   loupe, filmstrip, selection, file actions and persisted panel sizes. A fresh
   sidebar defaults to 240px. Do not constrain the desktop canvas to the reference
