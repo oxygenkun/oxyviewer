@@ -27,6 +27,8 @@ Shared controls and menus also retain the original compact sizing.
 
 `foundation.css` provides the palette, fonts, spacing and semantic aliases.
 `controls.css` styles native controls, shared UI components and portalled menus.
+Use the shared `Select` component for single-choice dropdowns so the trigger and
+options use the same application styles as other controls and menus.
 Use opaque deepest grey if backdrop filtering is unavailable or the user asks
 for reduced transparency. Reduced motion disables all transitions and animations.
 Do not blur individual thumbnails or add decorative gradients, glow, animated

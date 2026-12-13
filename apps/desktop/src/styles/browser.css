@@ -443,7 +443,8 @@
   gap: 6px;
 }
 
-.tag-scan__scope > button { flex-shrink: 0; white-space: nowrap; }
+.tag-scan__scope > button[aria-haspopup="menu"] { flex: 1; }
+.tag-scan__scope > button:not([aria-haspopup]) { flex: none; white-space: nowrap; }
 .tag-scan__actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .tag-scan [role="alert"] { overflow-wrap: anywhere; }
 
@@ -454,20 +455,6 @@
   color: var(--muted);
   font-size: var(--font-size-small);
 }
-
-.tag-scan select,
-.tag-folder-layout {
-  min-width: 0;
-  height: 26px;
-  padding: 3px 5px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--panel);
-  color: var(--text);
-  text-overflow: ellipsis;
-}
-.tag-scan__scope > select { flex: 1; }
-.tag-folder-layout { height: 22px; padding-block: 1px; font-size: var(--font-size-small); }
 
 @container (max-width: 520px) {
   .workspace--tags .filterbar__controls { gap: 6px; }

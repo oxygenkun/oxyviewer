@@ -71,9 +71,9 @@ it("filters tagged photos in the workspace and locates a match on a later Browse
     await advance();
     const workspace = host.querySelector(".workspace--tags")!;
     expect([...workspace.children].slice(0, 3).map((row) => row.className)).toEqual(["toolbar", "filterbar", "tag-pathbar"]);
-    expect(workspace.querySelector(".tag-pathbar > nav + select.tag-folder-layout")).not.toBeNull();
+    expect(workspace.querySelector('.tag-pathbar > nav + button.tag-folder-layout[aria-haspopup="menu"]')).not.toBeNull();
     expect(workspace.querySelector(".tag-scan")).toBeNull();
-    const scanButton = host.querySelector('.tag-sidebar .tag-scan__scope > select[aria-label="Scan scope"] + button');
+    const scanButton = host.querySelector('.tag-sidebar .tag-scan__scope > button[aria-label="Scan scope"][aria-haspopup="menu"] + button');
     expect(scanButton?.textContent?.trim()).toBe("Scan");
     const cards = () => [...host.querySelectorAll(".tag-folder-card")].map((card) => card.getAttribute("title"));
     const ascending = cards();
