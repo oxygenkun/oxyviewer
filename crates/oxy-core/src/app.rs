@@ -2,6 +2,7 @@
 
 mod external_apps;
 pub mod types;
+pub mod updates;
 pub(crate) mod workflows;
 pub use external_apps::ExternalAppManager;
 

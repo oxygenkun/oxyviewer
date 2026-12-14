@@ -1,7 +1,7 @@
 //! About panel commands: build metadata, release check, and the fixed
 //! external destinations that panel may open.
 
-use crate::providers::updates;
+use oxy_core::app::updates;
 use oxy_core::contracts::{AboutLink, AppInfo, UpdateStatus};
 #[cfg(unix)]
 use std::process::Command;

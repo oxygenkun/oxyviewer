@@ -23,6 +23,7 @@ parking_lot.workspace = true
 rusqlite.workspace = true
 roxmltree = "=0.21.3"
 serde.workspace = true
+semver.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sqlite-vec.workspace = true

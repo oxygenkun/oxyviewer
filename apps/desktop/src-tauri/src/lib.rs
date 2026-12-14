@@ -1,6 +1,5 @@
 mod commands;
 mod events;
-mod providers;
 mod state;
 
 use commands::*;
