@@ -13,6 +13,11 @@ OxyViewer uses Tauri 2 for its desktop core. It supports modern photo workflows,
 including RAW, JPEG, and HEIF previews, progressive full-detail viewing, color
 management, and metadata filtering.
 
+## Download
+
+Download OxyViewer from [GitHub Releases](https://github.com/oxygenkun/oxyviewer/releases).
+If macOS blocks the first launch, follow the [macOS installation guide](docs/MACOS_INSTALLATION.md#macos-installation).
+
 ## Documentation
 
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build commands,

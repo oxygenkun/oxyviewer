@@ -259,8 +259,9 @@ Simplified Chinese. Published filenames include the target platform; the Windows
 installer is named `OxyViewer_<version>_Windows_x64.exe` without the bundler's
 `-setup` suffix. Re-running a completed release replaces assets with the newly
 verified packages, removes obsolete installer names, and refreshes the release
-description from the matching version section in `CHANGELOG.md`. A missing or
-empty section fails the release instead of publishing incomplete notes.
+description from the matching version section in `CHANGELOG.md`, followed by the
+[macOS installation guide](docs/MACOS_INSTALLATION.md). A missing or empty
+changelog section fails the release instead of publishing incomplete notes.
 
 The `build` tag no longer triggers CI. For a Windows test package, use
 **Actions → CI → Run workflow** and select the ref to build. The `platform`

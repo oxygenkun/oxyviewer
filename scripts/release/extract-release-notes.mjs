@@ -25,4 +25,5 @@ if (!notes) {
   throw new Error(`CHANGELOG.md section for ${version} is empty`);
 }
 
-process.stdout.write(`${notes}\n`);
+const macosInstallation = readFileSync(resolve("docs/MACOS_INSTALLATION.md"), "utf8").trim();
+process.stdout.write(`${notes}\n\n${macosInstallation}\n`);
