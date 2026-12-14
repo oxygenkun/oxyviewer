@@ -20,13 +20,11 @@ tauri-build = { version = "2.8.1", features = [] }
 oxy-core = { path = "../../../crates/oxy-core" }
 tempfile.workspace = true
 oxy-media = { path = "../../../crates/oxy-media" }
-semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "2.13.1", features = [] }
 tauri-plugin-dialog = "2.9"
 tauri-plugin-log = "2.10.2"
-ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(not(windows))'.dependencies]
 # Tauri 2.13 uses GTK 0.19. Switch back to crates.io once drag ships PR #110.

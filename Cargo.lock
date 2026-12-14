@@ -4950,6 +4950,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "roxmltree",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
@@ -5006,7 +5007,6 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "oxy-core",
  "oxy-media",
- "semver",
  "serde",
  "serde_json",
  "tauri",
@@ -5014,7 +5014,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-log",
  "tempfile",
- "ureq",
  "windows 0.62.2",
 ]
 
