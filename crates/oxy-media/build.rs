@@ -8,6 +8,7 @@ fn main() {
     let libraw_dir = manifest_dir.join("../../3rdpart/libraw");
     let wrapper = manifest_dir.join("src/backends/libraw/wrapper.cpp");
 
+    track_native_archives(&manifest_dir);
     build_apple_media(&manifest_dir);
     build_libjpeg(&manifest_dir);
 
@@ -41,6 +42,25 @@ fn main() {
 
     add_cpp_sources(&mut build, &libraw_dir.join("src"));
     build.compile("oxy_libraw");
+}
+
+// pkg-config can fall back to system libraries when the prefix is missing.
+// Cargo must also relink after a native rebuild at the same path.
+fn track_native_archives(manifest_dir: &Path) {
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        return;
+    }
+    let prefix = manifest_dir.join("../../target/native");
+    for input in [
+        "libheif/lib/pkgconfig/libheif.pc",
+        "libheif/lib/libheif.a",
+        "ffmpeg/lib/libavcodec.a",
+        "ffmpeg/lib/libavutil.a",
+    ] {
+        let path = prefix.join(input);
+        assert!(path.is_file(), "Missing {input}. Run pnpm native:prepare");
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
 }
 
 fn build_libjpeg(manifest_dir: &Path) {

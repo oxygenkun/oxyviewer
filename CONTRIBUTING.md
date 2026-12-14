@@ -16,7 +16,7 @@ unrelated formatting changes.
 
 You will need:
 
-- Node.js 22
+- Node.js 26.15.0 LTS (pinned in `.nvmrc` and both package manifests)
 - pnpm 10.34.5 (the version pinned in `package.json`)
 - Rust 1.100.1 with `rustfmt` and `clippy` (edition 2024). Run `rustup show`
   from the repository root to install the toolchain in `rust-toolchain.toml`.
@@ -33,6 +33,7 @@ dependencies:
 ```bash
 git clone --recurse-submodules <repository-url>
 cd oxyviewer
+nvm install  # if using nvm, reads .nvmrc and selects the pinned Node.js
 pnpm install --frozen-lockfile
 ```
 
@@ -42,7 +43,8 @@ From the repository root, run the following in PowerShell.
 ```powershell
 $env:VCPKG_ROOT = Join-Path $PWD "build/vcpkg"
 git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
-git -C $env:VCPKG_ROOT switch --detach b7231dbf6f3963041f39f89a6fe3765528c5e3b3
+$pin = Get-Content -Raw 3rdpart/libheif/vcpkg.json | ConvertFrom-Json
+git -C $env:VCPKG_ROOT switch --detach $pin.revision
 & "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
 & "$env:VCPKG_ROOT/vcpkg.exe" install "libheif[core,libde265]:x64-windows-static-md"
 ```
@@ -76,6 +78,28 @@ The LibRaw and libjpeg-turbo sources under `3rdpart` are pinned submodules.
 Cargo compiles both automatically: LibRaw through `cc`, and libjpeg-turbo
 through its upstream CMake `jpeg-static` target. Do not modify or update pinned
 native dependencies unless the contribution specifically requires it.
+
+### Enforcing dependency versions
+
+After setup or switching branches, run `pnpm deps:check`. The Tauri and GPUI
+build and development commands run the same check. It verifies the Rust tools,
+the locked Cargo graph and the clean submodule commits recorded in HEAD. It
+also prepares and verifies the macOS/Linux native prefixes, or checks the
+Windows vcpkg checkout, installed versions, triplet and decoder feature.
+The first run can download locked crates and rebuild native libraries.
+
+pnpm requires the pinned Node.js and pnpm versions, freezes installs by
+default and rejects stale dependencies before running scripts. Run
+`pnpm install --frozen-lockfile` after a lockfile change. For an intentional
+dependency update, use `pnpm install --no-frozen-lockfile` after editing the
+manifest or `cargo update -p <crate> --precise <version>` for Rust. Review and
+commit the resulting lockfile with the change. Keep Node.js pins in sync
+when adopting a newer LTS patch. Run `pnpm deps:test` to test the guards.
+
+For direct Cargo builds, run `pnpm deps:check` first and use
+`cargo build --locked --release`. Plain Cargo commands bypass the repository
+scripts. The pins cover application dependencies. The OS SDK, C/C++ compiler
+and platform development packages still come from the build host.
 
 ## Running OxyViewer
 
@@ -263,8 +287,8 @@ For Rust-only changes, run (after `pnpm native:prepare` on macOS and Linux):
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
 ```
 
 For Tauri commands, shared contracts, IPC, or other cross-boundary changes, run

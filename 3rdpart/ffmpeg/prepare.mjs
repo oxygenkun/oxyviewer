@@ -10,6 +10,21 @@ const root = resolve(here, "../..");
 const source = JSON.parse(readFileSync(join(here, "source.json"), "utf8"));
 const sha = (data) => createHash("sha256").update(data).digest("hex");
 
+// Include both the files used by the linker and the headers used by CMake.
+// A missing, replaced or extra library invalidates the entire local prefix.
+export function prefixDigest(prefix) {
+  const hash = createHash("sha256");
+  for (const folder of ["include", "lib"]) {
+    const directory = join(prefix, folder);
+    if (!existsSync(directory)) return null;
+    const files = readdirSync(directory, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => join(entry.parentPath, entry.name)).sort();
+    for (const path of files) hash.update(path).update("\0").update(sha(readFileSync(path)));
+  }
+  return hash.digest("hex");
+}
+
 function run(program, args, options = {}) {
   const result = spawnSync(program, args, { encoding: "utf8", ...options });
   if (result.error || result.status !== 0) {
@@ -22,7 +37,7 @@ export function verifyPair(ffmpeg, ffprobe) {
   const execute = (program, args) => run(program, args, { env: { ...process.env, PATH: "" } });
   for (const executable of [ffmpeg, ffprobe]) {
     const version = execute(executable, ["-version"]);
-    if (!version.includes(`version ${source.version}`)) throw new Error(`Unexpected version: ${executable}`);
+    if (version.split(/\s+/)[2] !== source.version) throw new Error(`Unexpected version: ${executable}`);
     if (/--enable-(gpl|nonfree|version3)\b/.test(version)) throw new Error(`Unexpected license configuration: ${executable}`);
   }
   const checks = [
@@ -130,7 +145,7 @@ export function prepare(requestedTarget) {
   try { cached = JSON.parse(readFileSync(receipt, "utf8")); } catch { /* First build. */ }
   const reusable = cached?.recipe === recipe
     && existsSync(join(sourceDir, "COPYING.LGPLv2.1")) && existsSync(join(buildDir, "config.h"))
-    && (!prefix || existsSync(join(prefix, "lib", "pkgconfig", "libavcodec.pc")))
+    && (!prefix || (cached.prefixDigest && cached.prefixDigest === prefixDigest(prefix)))
     && [ffmpeg, ffprobe].every((path) => existsSync(path) && sha(readFileSync(path)) === cached.binaries?.[path]);
   if (!reusable) {
     rmSync(buildDir, { recursive: true, force: true });
@@ -150,6 +165,13 @@ export function prepare(requestedTarget) {
     }
   }
   verifyPair(ffmpeg, ffprobe);
+  if (prefix) {
+    for (const lib of ["libavcodec", "libavutil"]) {
+      for (const name of [`${lib}.a`, `pkgconfig/${lib}.pc`]) {
+        if (!existsSync(join(prefix, "lib", name))) throw new Error(`Missing FFmpeg library input: ${name}`);
+      }
+    }
+  }
   // Rebuild the generated resource directory from scratch so a previous
   // version's archive or build material cannot linger beside the current one.
   rmSync(resources, { recursive: true, force: true });
@@ -159,6 +181,7 @@ export function prepare(requestedTarget) {
   copyFileSync(join(buildDir, "config.h"), join(resources, "config.h"));
   copyFileSync(join(buildDir, "configure-summary.txt"), join(resources, "configure-summary.txt"));
   const result = { ...source, target, recipe, binaries: Object.fromEntries([ffmpeg, ffprobe].map((path) => [path, sha(readFileSync(path))])) };
+  if (prefix) result.prefixDigest = prefixDigest(prefix);
   writeFileSync(receipt, `${JSON.stringify(result, null, 2)}\n`);
   writeFileSync(join(resources, "build-info.json"), `${JSON.stringify({ ...source, target, recipe, configuration: run(ffmpeg, ["-version"]) }, null, 2)}\n`);
   console.log(`Verified bundled FFmpeg ${source.version}: ${target}`);

@@ -1,0 +1,5 @@
+{
+  "revision": "b7231dbf6f3963041f39f89a6fe3765528c5e3b3",
+  "triplet": "x64-windows-static-md",
+  "libde265": "1.1.3"
+}

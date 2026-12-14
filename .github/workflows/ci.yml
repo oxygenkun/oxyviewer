@@ -53,20 +53,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
       - name: Prepare pinned native media libraries
-        run: |
-          node 3rdpart/ffmpeg/prepare.mjs
-          node 3rdpart/libheif/prepare.mjs
+        run: node scripts/dependencies.mjs --prepare
       - name: cargo clippy
         # Incremental artifacts are stripped by Swatinem/rust-cache before it
         # saves, so enabling incremental compilation only slows these steps and
         # inflates the target directory.
-        run: cargo clippy --workspace --all-targets --features oxy-core/contracts -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features oxy-core/contracts -- -D warnings
       - name: Check generated TypeScript contracts
         run: node scripts/contracts.mjs check
       - name: cargo test
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
   frontend:
     name: Format and frontend checks
@@ -81,9 +79,10 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm deps:test
       - name: Verify release version
         run: node scripts/release/check-release-version.mjs "$GITHUB_REF_NAME"
       - run: pnpm check
@@ -143,10 +142,8 @@ jobs:
         id: vcpkg-pin
         if: runner.os == 'Windows'
         shell: pwsh
-        env:
-          # libheif 1.23.7 and libde265 1.1.3. Keep CONTRIBUTING.md in sync.
-          VCPKG_REVISION: b7231dbf6f3963041f39f89a6fe3765528c5e3b3
         run: |
+          $pin = Get-Content -Raw 3rdpart/libheif/vcpkg.json | ConvertFrom-Json
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           if (Test-Path "$vcpkgRoot\.git\shallow") {
             git -C $vcpkgRoot fetch --quiet --unshallow origin master
@@ -154,7 +151,7 @@ jobs:
             git -C $vcpkgRoot fetch --quiet origin master
           }
           if ($LASTEXITCODE -ne 0) { throw 'Cannot fetch the vcpkg repository' }
-          git -C $vcpkgRoot checkout --quiet $env:VCPKG_REVISION
+          git -C $vcpkgRoot checkout --quiet $pin.revision
           if ($LASTEXITCODE -ne 0) { throw 'Cannot check out the pinned vcpkg revision' }
           & "$vcpkgRoot\bootstrap-vcpkg.bat"
           if ($LASTEXITCODE -ne 0) { throw "vcpkg bootstrap failed: $LASTEXITCODE" }
@@ -218,17 +215,15 @@ jobs:
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Prepare pinned native media libraries
-        run: |
-          pnpm ffmpeg:prepare
-          pnpm heif:prepare
+        run: pnpm native:prepare
       - name: Cross-platform HIF detail and media regression tests
         # The lint job already tests the full workspace on this Linux image.
         if: runner.os != 'Linux'
-        run: cargo test -p oxy-media -p oxy-core -p oxyviewer
+        run: cargo test --locked -p oxy-media -p oxy-core -p oxyviewer
       - name: Build Tauri app
         if: runner.os == 'Linux'
         working-directory: apps/desktop
@@ -334,6 +329,9 @@ jobs:
     steps:
       - name: Check out release metadata
         uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
       - name: Build release notes from changelog
         run: node scripts/release/extract-release-notes.mjs "$GITHUB_REF_NAME" > release-notes.md
       - name: Download installers

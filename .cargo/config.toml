@@ -6,4 +6,4 @@ incompatible-rust-versions = "fallback"
 # through pkg-config. Windows takes libheif from the pinned vcpkg revision, so
 # the path below is only meaningful for Unix builds.
 [env]
-PKG_CONFIG_PATH = { value = "target/native/libheif/lib/pkgconfig", relative = true }
+PKG_CONFIG_PATH = { value = "target/native/libheif/lib/pkgconfig", relative = true, force = true }

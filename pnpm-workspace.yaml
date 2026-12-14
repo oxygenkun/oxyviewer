@@ -1,3 +1,7 @@
 packages:
   - apps/*
 
+engineStrict: true
+packageManagerStrictVersion: true
+frozenLockfile: true
+verifyDepsBeforeRun: error

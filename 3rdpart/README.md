@@ -23,8 +23,9 @@ macOS and Linux build both components from the pinned sources through
 and libheif links that prefix with `WITH_FFMPEG_DECODER=ON`, so HEVC decoding does
 not depend on a host codec. Windows keeps the earlier arrangement: libheif comes
 from the vcpkg revision that `.github/workflows/ci.yml` checks out, decodes HEVC
-through libde265, and is not linked against FFmpeg. CONTRIBUTING.md repeats the
-same vcpkg revision for local Windows setup.
+through libde265, and is not linked against FFmpeg. CI and local Windows setup
+read the same revision from `libheif/vcpkg.json`. The build guard checks the
+installed package versions and the selected decoder before invoking Cargo.
 
 Native components must be pinned by version or immutable source revision, built
 for every supported target, and recorded in `THIRD_PARTY_NOTICES.md`. They must
