@@ -319,3 +319,23 @@ fn folder_migration_restores_a_verified_interrupted_source_and_keeps_the_publish
     );
     assert!(fixture.app.shutdown(Duration::from_secs(3)));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn folder_migration_rejects_unknown_attributes_and_keeps_both_streams() {
+    let fixture = Fixture::new();
+    let path = fixture.source.join("notes.txt");
+    xattr::set(&path, "com.oxyviewer.test-extra", b"must be preserved").unwrap();
+    fixture.start();
+    let result = fixture.wait_for(finished);
+    assert_eq!(result.phase, Phase::Failed);
+    assert!(!result.switched);
+    assert!(!result.destination.exists());
+    assert_eq!(fs::read(&path).unwrap(), b"before");
+    assert_eq!(
+        xattr::get(&path, "com.oxyviewer.test-extra")
+            .unwrap()
+            .unwrap(),
+        b"must be preserved"
+    );
+}
