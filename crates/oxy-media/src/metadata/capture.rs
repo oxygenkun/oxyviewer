@@ -91,7 +91,7 @@ fn normalize_focal_length(value: &str) -> String {
 }
 
 fn normalize_exposure_compensation(value: &str) -> String {
-    let number = trim_fraction(value);
+    let number = trim_fraction(value.trim_start_matches('+'));
     format!(
         "{}{} EV",
         if number.starts_with('-') || number == "0" {
@@ -106,6 +106,18 @@ fn normalize_exposure_compensation(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compensation_has_only_one_sign() {
+        for (raw, expected) in [
+            ("+0.3", "+0.3 EV"),
+            ("1/2", "+0.5 EV"),
+            ("-1/2", "-0.5 EV"),
+            ("0", "0 EV"),
+        ] {
+            assert_eq!(normalize_exposure_compensation(raw), expected);
+        }
+    }
 
     #[test]
     fn routes_container_values_by_image_type() {
