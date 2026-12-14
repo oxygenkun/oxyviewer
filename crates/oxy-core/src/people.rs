@@ -239,7 +239,7 @@ fn semantic_stage_fingerprint(
         "calibrationId": stage.calibration_id,
         "artifact": artifact,
     });
-    let fingerprint = format!("{:x}", Sha256::digest(serde_json::to_vec(&semantic)?));
+    let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(&semantic)?));
     memo.insert(stage_id.to_owned(), fingerprint.clone());
     Ok(fingerprint)
 }
@@ -278,10 +278,7 @@ pub fn pipeline_fingerprint(manifest: &PipelineManifest) -> Result<String, Pipel
         "pipelineVersion": manifest.pipeline_version,
         "stages": fingerprints,
     });
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&semantic)?)
-    ))
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&semantic)?)))
 }
 
 /// Stages that must be produced in `next` because their own semantics or an
@@ -542,7 +539,7 @@ mod tests {
         let mut pipeline = manifest();
         let artifact = pipeline.stages[0].artifact.as_mut().unwrap();
         artifact.size_bytes = bytes.len() as u64;
-        artifact.sha256 = format!("{:x}", Sha256::digest(bytes));
+        artifact.sha256 = hex::encode(Sha256::digest(bytes));
         artifact.license_status = PersonModelLicenseStatus::ResearchOnly;
         std::fs::write(&source, b"corrupt model file!").unwrap();
         assert!(matches!(
@@ -573,7 +570,7 @@ mod tests {
         let mut pipeline = manifest();
         let artifact = pipeline.stages[0].artifact.as_mut().unwrap();
         artifact.size_bytes = bytes.len() as u64;
-        artifact.sha256 = format!("{:x}", Sha256::digest(&bytes));
+        artifact.sha256 = hex::encode(Sha256::digest(&bytes));
         let mut observations = Vec::new();
         let outcome = install_artifact_reader(
             &pipeline,

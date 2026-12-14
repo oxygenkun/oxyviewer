@@ -27,7 +27,7 @@ fn cancelled(token: &CancellationToken) -> Result<(), PeopleError> {
 }
 
 fn digest(value: &impl serde::Serialize) -> Result<String, PeopleError> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
 }
 
 fn current_run(

@@ -13,6 +13,8 @@ Use the repository wrapper, from the repository root:
 
 ```sh
 pnpm tauri build
+# Linux release targets (Tauri 2.13 also includes pacman in "all"):
+pnpm tauri build --bundles deb,appimage
 # macOS DMG installer:
 pnpm tauri build --bundles app,dmg
 # Windows multilingual NSIS EXE:

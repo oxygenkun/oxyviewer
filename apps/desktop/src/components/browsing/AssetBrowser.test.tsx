@@ -298,7 +298,7 @@ it("keeps zoomed loupe panning with or without Alt and exports only from the fil
     }));
     await act(async () => { scroll(); });
     expect(stage.classList.contains("is-zoomed")).toBe(false);
-    expect(image.style.transform).toBe("translate3d(0px, 0px, 0)");
+    expect(image.style.transform).toBe("translate3d(0px, 0px, 0px)");
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="zoomIn"]')!.click());
     expect(stage.classList.contains("is-zoomed")).toBe(true);
     await pointer(target, "pointerdown", 10, { buttons: 0 });
@@ -307,10 +307,10 @@ it("keeps zoomed loupe panning with or without Alt and exports only from the fil
     await act(async () => target.dispatchEvent(nativeDrag));
     expect(nativeDrag.defaultPrevented).toBe(true);
     await pointer(stage, "pointermove", 20, { buttons: 0 });
-    expect(image.style.transform).toBe("translate3d(10px, 0px, 0)");
+    expect(image.style.transform).toBe("translate3d(10px, 0px, 0px)");
     await pointer(stage, "lostpointercapture", 20, { buttons: 0 });
     await pointer(stage, "pointermove", 30, { buttons: 0 });
-    expect(image.style.transform).toBe("translate3d(10px, 0px, 0)");
+    expect(image.style.transform).toBe("translate3d(10px, 0px, 0px)");
     expect(stage.classList.contains("is-dragging")).toBe(false);
     expect(api.startAssetDrag).not.toHaveBeenCalled();
     await pointer(target, "pointerdown", 10);
@@ -322,7 +322,7 @@ it("keeps zoomed loupe panning with or without Alt and exports only from the fil
     expect(stage.classList.contains("is-dragging")).toBe(true);
     await pointer(target, "pointerup", 20, { altKey: true });
     await act(async () => { scroll(); scroll(); });
-    expect(image.style.transform).toBe("translate3d(-20px, -60px, 0)");
+    expect(image.style.transform).toBe("translate3d(-20px, -60px, 0px)");
     const filmstrip = dragTarget('[data-filmstrip-asset-id="a2"]');
     await pointer(filmstrip, "pointerdown", 10);
     await pointer(filmstrip, "pointermove", 20);

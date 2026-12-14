@@ -79,7 +79,7 @@ fn file_data_object(paths: &[PathBuf]) -> Result<IDataObject> {
         )?;
         let buffer = GlobalLock(memory);
         if buffer.is_null() {
-            let error = Error::from_win32();
+            let error = Error::from_thread();
             let _ = GlobalFree(Some(memory));
             return Err(error);
         }
@@ -136,7 +136,7 @@ fn set_drag_image(object: &IDataObject, png: &[u8]) -> Result<()> {
             Some(pixels.as_ptr().cast()),
         );
         if bitmap.is_invalid() {
-            return Err(Error::from_win32());
+            return Err(Error::from_thread());
         }
         let result = (|| {
             let helper: IDragSourceHelper =

@@ -354,14 +354,13 @@ impl MetadataFacade {
         let (rating, color_label, pick_label) = cache
             .get(&observation.asset.path)
             .filter(|current| current.fingerprint == observation.source.fingerprint)
-            .map(|current| {
+            .map_or_default(|current| {
                 (
                     current.rating,
                     current.color_label.clone(),
                     current.pick_label,
                 )
-            })
-            .unwrap_or_default();
+            });
         let state_revision = self.next_state_revision.fetch_add(1, Ordering::Relaxed);
         cache.insert(
             observation.asset.path.clone(),
@@ -982,8 +981,7 @@ fn patch_sidecar(
     } else {
         let embedded = NativeMetadataReader
             .read(asset_path, None)
-            .map(|document| document.editable)
-            .unwrap_or_default();
+            .map_or_default(|document| document.editable);
         serialize_xmp(&embedded)
     };
     if let Some(value) = patch.rating {
@@ -1085,8 +1083,7 @@ fn set_prefixed_xmp_attribute(
         let content_start = element_start + element_open.len();
         let element_end = content_start + relative_end + element_close.len();
         let replacement = value
-            .map(|value| format!("{element_open}{}{element_close}", escape_xml(value)))
-            .unwrap_or_default();
+            .map_or_default(|value| format!("{element_open}{}{element_close}", escape_xml(value)));
         return Ok(format!(
             "{}{}{}",
             &xml[..element_start],

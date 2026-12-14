@@ -18,7 +18,8 @@ You will need:
 
 - Node.js 22
 - pnpm 10.34.5 (the version pinned in `package.json`)
-- Rust 1.88 or newer with `rustfmt` and `clippy` (the workspace uses edition 2024)
+- Rust 1.100.1 with `rustfmt` and `clippy` (edition 2024). Run `rustup show`
+  from the repository root to install the toolchain in `rust-toolchain.toml`.
 - The platform prerequisites required by Tauri 2
 - CMake and a C/C++ compiler for the linked native media libraries
 - `pkg-config` on macOS and Linux (`brew install pkg-config` or the

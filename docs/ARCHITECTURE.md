@@ -25,7 +25,7 @@ flowchart LR
 
 跨应用文件拖拽使用桌面 `start_asset_drag(paths, previewPath)`：core::files 在 blocking 线程校验并
 去重原文件路径，桌面在主线程启动系统拖拽，只提供 Copy。macOS/GTK 使用固定版本
-`drag` 2.1.1；Windows 使用 Shell 数据对象中的 Unicode `CF_HDROP` 原文件列表和
+`drag`（固定到兼容 Tauri 2.13 和 GTK 0.19 的上游提交 `27a96eb`）。Windows 使用 Shell 数据对象中的 Unicode `CF_HDROP` 原文件列表和
 `SHDoDragDrop`，避免依赖库 canonicalize 后的 `\\?\UNC\` 路径无法转换成 Shell PIDL。
 core 在 blocking 线程复用外部应用打开的路径证明，只在常规路径与 verbatim 路径
 解析到同一原文件时转换写法；特殊文件名与无法证明等价的路径保持原样。不把映射盘

@@ -1052,7 +1052,7 @@ impl MediaCache for DiskMediaCache {
                     let mut hasher =
                         artifact_hasher(&pending.source_revision, &pending.variant, &facts);
                     hasher.update(&pending.bytes);
-                    format!("{:x}", hasher.finalize())
+                    hex::encode(hasher.finalize())
                 },
                 pending.extension
             ),
@@ -1506,7 +1506,7 @@ fn create_lease_marker(
 fn lease_marker_id(path: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(path.as_os_str().as_encoded_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn ensure_generation(root: &Path) -> Result<(), MediaError> {
@@ -1552,7 +1552,7 @@ fn artifact_hasher(
 fn artifact_id(pending: &PendingArtifact) -> String {
     let mut hasher = artifact_hasher(&pending.source_revision, &pending.variant, &pending.facts);
     hasher.update(&pending.bytes);
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn artifact_id_staged(pending: &PendingStagedArtifact) -> Result<String, MediaError> {
@@ -1567,7 +1567,7 @@ fn artifact_id_staged(pending: &PendingStagedArtifact) -> Result<String, MediaEr
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn validate_source_revision(source: &SourceRevision) -> Result<(), MediaError> {

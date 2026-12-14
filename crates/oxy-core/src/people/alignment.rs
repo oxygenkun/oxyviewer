@@ -118,7 +118,7 @@ pub fn detection_cache_id(
             hasher.update([0]);
         }
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 fn iou(a: [f64; 4], b: [f64; 4]) -> f64 {
