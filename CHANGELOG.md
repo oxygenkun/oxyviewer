@@ -6,9 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Each release lists the English notes first, followed by the Simplified Chinese notes.
+For help with a blocked first launch, see the [macOS installation guide](docs/MACOS_INSTALLATION.md#macos-installation).
 
 本文件记录 OxyViewer 的所有重要变更。格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)，
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。每个版本先列出英文说明，随后是同一版本的简体中文说明。
+如果首次启动被系统拦截，请参阅 [macOS 安装说明](docs/MACOS_INSTALLATION.md#macos-安装)。
 
 ## [Unreleased]
 

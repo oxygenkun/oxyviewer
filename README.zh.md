@@ -10,6 +10,11 @@ OxyViewer 是一款本地优先的桌面应用，致力于流畅浏览、检视�
 
 OxyViewer 采用 Tauri 2 构建桌面核心。它支持现代相片工作流，包括 RAW 、JPG 和 HEIF 预览、渐进式全细节查看、色彩管理、元数据筛选。
 
+## 下载
+
+请从 [GitHub Releases](https://github.com/oxygenkun/oxyviewer/releases) 下载 OxyViewer。
+如果 macOS 拦截首次启动，请参阅 [macOS 安装说明](docs/MACOS_INSTALLATION.md#macos-安装)。
+
 ## 文档
 
 - 请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)，了解开发环境要求、构建命令、验证流程和拉取请求指南。

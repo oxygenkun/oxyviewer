@@ -12,6 +12,7 @@ research reports explain measured results but do not override current contracts.
 | Cross-layer ownership, IPC, or a new subsystem | [Architecture overview](ARCHITECTURE.md) | [Architecture topics](architecture/README.md) and relevant [ADRs](adr/README.md) |
 | Browsing, preview cache, queues, cancellation, or diagnostics | [Performance invariants](PERFORMANCE_INVARIANTS.md) | [Performance budgets](PERFORMANCE.md), [E2E harness](PERF_E2E.md), and [queue observability](DEBUG_QUEUE_OBSERVABILITY.md) |
 | Media format, decoder, metadata, or platform fallback | [Format support](FORMAT_SUPPORT.md) | [Decode check sheet](MEDIA_DECODE_CHECK_SHEET.md), architecture topics, and platform guides |
+| macOS blocks OxyViewer at first launch | [macOS installation](MACOS_INSTALLATION.md) | [Apple Support](https://support.apple.com/en-us/102445) |
 | FFmpeg source, sidecars, or installers | [FFmpeg packaging](FFMPEG_PACKAGING.md) | Relevant reports under [research](research/README.md) |
 | People module screens, review flow, identity states, or selected recognition approach | [People workflow and recognition design](PERSON_WORKFLOW.md) | Dated evidence linked from that document |
 | Local person annotation research datasets | [Research harness and v2 metadata](../model-research/README.md#lightweight-local-annotation-review) | [Image metadata schema](../model-research/datasets/image-meta.schema.json) |
