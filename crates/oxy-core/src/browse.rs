@@ -7,4 +7,4 @@ pub mod types;
 mod service;
 pub(crate) mod tag_browser;
 
-pub use service::BrowseService;
+pub use service::{BrowseService, PreparedMediaDirectory};

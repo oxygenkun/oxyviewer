@@ -20,6 +20,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A validated media location. Dropping an obsolete page leaves both queues alone.
+pub struct PreparedMediaDirectory {
+    directory: PathBuf,
+    metadata: MetadataQueue,
+    previews: PreviewQueue,
+}
+
+impl PreparedMediaDirectory {
+    /// Apply only after the caller accepts the page's navigation generation.
+    pub fn activate(self) {
+        self.metadata
+            .clear_pending_outside_directory(&self.directory);
+        self.previews
+            .clear_pending_outside_directory(&self.directory);
+    }
+}
+
 pub struct BrowseService {
     pub(crate) tag_browser: super::tag_browser::TagBrowser,
     pub(crate) files: Arc<FsCatalog>,
@@ -335,7 +352,7 @@ impl BrowseService {
                 Err(error) => Err(error.to_string()),
             }
         }?;
-        self.set_media_directory(&directory);
+        self.media_directory(directory.clone()).activate();
         self.directory_tree_queue.set_active(session_id, directory);
         Ok(())
     }
@@ -347,6 +364,17 @@ impl BrowseService {
         root: PathBuf,
         directory: PathBuf,
     ) -> Result<(), String> {
+        self.prepare_tag_display_directory(root, directory)?
+            .activate();
+        Ok(())
+    }
+
+    /// Validate registration on a worker without changing the active media directory.
+    pub fn prepare_tag_display_directory(
+        &self,
+        root: PathBuf,
+        directory: PathBuf,
+    ) -> Result<PreparedMediaDirectory, String> {
         if self.runtime.is_stopping() {
             return Err("application is shutting down".into());
         }
@@ -362,15 +390,15 @@ impl BrowseService {
         {
             return Err("tag display directory is outside the registered root".into());
         }
-        self.set_media_directory(&directory);
-        Ok(())
+        Ok(self.media_directory(directory))
     }
 
-    fn set_media_directory(&self, directory: &std::path::Path) {
-        self.metadata_queue
-            .clear_pending_outside_directory(directory);
-        self.preview_queue
-            .clear_pending_outside_directory(directory);
+    fn media_directory(&self, directory: PathBuf) -> PreparedMediaDirectory {
+        PreparedMediaDirectory {
+            directory,
+            metadata: self.metadata_queue.clone(),
+            previews: self.preview_queue.clone(),
+        }
     }
 
     pub fn search_directories(
@@ -451,6 +479,47 @@ mod tests {
 
     fn photo(path: &std::path::Path) {
         image::RgbImage::new(8, 6).save(path).unwrap();
+    }
+
+    #[test]
+    fn preparing_a_tag_directory_does_not_redirect_an_active_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("photos");
+        let child = root.join("coast");
+        std::fs::create_dir_all(&child).unwrap();
+        let path = child.join("shore.jpg");
+        photo(&path);
+        let app = host(dir.path());
+        app.library_service.add_root(&root).unwrap();
+        let session = app.browse.open_folder(root.clone()).unwrap();
+        app.browse
+            .set_active_directory(session.id, root.clone())
+            .unwrap();
+        let prepare = || {
+            app.browse
+                .prepare_tag_display_directory(root.clone(), child.clone())
+                .unwrap()
+        };
+        let stale = prepare();
+        let current = prepare();
+        drop(stale);
+        assert!(
+            app.metadata_service
+                .details(path.clone())
+                .unwrap_err()
+                .contains("active directory")
+        );
+        current.activate();
+        assert_eq!(
+            app.metadata_service
+                .details(path.clone())
+                .unwrap()
+                .details
+                .asset
+                .path,
+            path
+        );
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]
