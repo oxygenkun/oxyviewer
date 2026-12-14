@@ -12,11 +12,19 @@ workspace = true
 [dependencies]
 async-channel = "2.5"
 dirs = "6"
+jiff = "0.2.46"
 serde.workspace = true
+sha2.workspace = true
 serde_json.workspace = true
 gpui = "=0.3.0"
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 gpui_platform = { version = "=0.3.0", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 image.workspace = true
 oxy-core = { path = "../../crates/oxy-core" }
 oxy-media = { path = "../../crates/oxy-media" }
 tempfile.workspace = true
+icu_collator = "2.4.0"
+icu_locale_core = "2.4.0"
+
+[features]
+quality-check = ["gpui_platform/test-support"]

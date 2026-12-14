@@ -3,6 +3,7 @@
 These plans are retained as historical implementation or superseded design records. Use the linked
 current design or research report for present behavior.
 
+- [GPUI Kit migration](gpui-kit.md) covers desktop controls, theme roles and interaction checks.
 - [Four-package core layout refactor](core-layout-refactor.md): completed on
   2026-10-14; [final qualification and build costs](../../research/2026-10-14-core-layout-refactor-validation.md).
 - [Global identity schema retirement](core-schema-retirement.md): approved

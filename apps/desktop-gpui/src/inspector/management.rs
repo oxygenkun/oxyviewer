@@ -1,0 +1,953 @@
+//! Batch edits go through core. Keep the target fixed even if selection moves.
+use crate::{Viewer, workspace::Filters};
+use gpui::{Context, PromptLevel, Window};
+use oxy_core::{
+    OxyApp,
+    contracts::{
+        CustomTag, EditableMetadata, MetadataPatch, MetadataProjection, MetadataRequestPriority,
+        PickLabel,
+    },
+};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Default)]
+struct Changes {
+    trees: HashMap<String, oxy_core::contracts::DirectoryTreeSnapshot>,
+    indexed: bool,
+    completed: HashMap<PathBuf, usize>,
+    tag_status: Option<oxy_core::contracts::TagSyncStatus>,
+    scanned: bool,
+    sync: Option<oxy_core::contracts::EmbeddedSyncProgress>,
+    projections: HashMap<PathBuf, MetadataProjection>,
+    tags: BTreeSet<PathBuf>,
+}
+#[derive(Clone)]
+pub struct Inbox {
+    pending: Arc<Mutex<Changes>>,
+    wake: async_channel::Sender<()>,
+}
+impl Inbox {
+    pub fn new(wake: async_channel::Sender<()>) -> Self {
+        Self {
+            pending: Default::default(),
+            wake,
+        }
+    }
+    pub fn tag_status(&self, value: oxy_core::contracts::TagSyncStatus) {
+        self.pending.lock().unwrap().tag_status = Some(value);
+        self.progress();
+    }
+    pub fn progress(&self) {
+        let _ = self.wake.try_send(());
+    }
+    pub fn tree(&self, tree: oxy_core::contracts::DirectoryTreeSnapshot) {
+        let mut changes = self.pending.lock().unwrap();
+        if changes
+            .trees
+            .get(&tree.session_id)
+            .is_none_or(|old| old.revision < tree.revision)
+        {
+            changes.trees.insert(tree.session_id.clone(), tree);
+        }
+        drop(changes);
+        self.progress();
+    }
+    pub fn indexed(&self, completed: Option<(PathBuf, usize)>) {
+        let mut pending = self.pending.lock().unwrap();
+        pending.indexed = true;
+        if let Some((path, count)) = completed {
+            pending.completed.insert(path, count);
+        }
+        drop(pending);
+        self.progress();
+    }
+    pub fn scanned(&self) {
+        self.pending.lock().unwrap().scanned = true;
+        self.progress();
+    }
+    pub fn sync(&self, value: oxy_core::contracts::EmbeddedSyncProgress) {
+        self.pending.lock().unwrap().sync = Some(value);
+        let _ = self.wake.try_send(());
+    }
+    pub fn changed(&self, path: PathBuf, projection: Option<MetadataProjection>) {
+        let mut changes = self.pending.lock().unwrap();
+        if let Some(value) = projection {
+            if changes
+                .projections
+                .get(&path)
+                .is_none_or(|old| old.state_revision < value.state_revision)
+            {
+                changes.projections.insert(path, value);
+            }
+        } else {
+            changes.tags.insert(path);
+        }
+        drop(changes);
+        let _ = self.wake.try_send(());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TagOrder {
+    #[default]
+    Recent,
+    MostUsed,
+    Tree,
+}
+
+#[derive(Default)]
+pub struct Management {
+    pub sync: Option<oxy_core::contracts::TagSyncStatus>,
+    pub search: crate::browsing::search::Search,
+    pub tags: Vec<CustomTag>,
+    tags_loaded: bool,
+    pub tag_error: Option<String>,
+    pub last_tag: Option<i64>,
+    pub dirty: BTreeSet<usize>,
+    pub failed: BTreeSet<usize>,
+    retry: BTreeSet<usize>,
+    pub draft: Option<(Field, String)>,
+    pub deletion: Option<(CustomTag, oxy_core::contracts::TagDeleteImpact)>,
+    pub saving: bool,
+    pub notice: Option<String>,
+    pub reading: bool,
+    pub cursor: usize,
+}
+impl Management {
+    pub(crate) fn retry_tags(&mut self) {
+        self.tags_loaded = false;
+        if self.notice == self.tag_error {
+            self.notice = None;
+        }
+        self.tag_error = None;
+    }
+
+    pub fn reset(&mut self) {
+        self.cursor = 0;
+        self.deletion = None;
+        self.dirty.clear();
+        self.failed.clear();
+        self.retry.clear();
+        self.draft = None;
+        self.notice = None;
+        self.reading = false;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Field {
+    Title,
+    Description,
+    Creator,
+    Copyright,
+    Tag,
+    Child(i64),
+    Rename(i64, Option<i64>),
+}
+impl Field {
+    pub fn text(self, m: &EditableMetadata) -> &str {
+        match self {
+            Self::Title => &m.title,
+            Self::Description => &m.description,
+            Self::Creator => &m.creator,
+            Self::Copyright => &m.copyright,
+            Self::Tag | Self::Child(_) | Self::Rename(..) => return "",
+        }
+        .as_deref()
+        .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Filter {
+    Minimum(u8),
+    Pick(PickLabel),
+    Color(&'static str),
+    Tag(i64),
+    Extension,
+    Reset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Manage {
+    Order(TagOrder),
+    AssignCandidate(i64),
+    RetryMetadata,
+    Rating(u8),
+    Pick(Option<PickLabel>),
+    Color(Option<&'static str>),
+    Edit(Field),
+    Parent(Option<i64>),
+    Save,
+    Cancel,
+    Tag(i64, bool),
+    Filter(Filter),
+    DeleteImpact(i64),
+    ConfirmDelete,
+    Up(usize),
+    Remove(usize),
+}
+
+pub(crate) enum Write {
+    Metadata(MetadataPatch),
+    NewTag(Option<i64>, String),
+    Rename(i64, Option<i64>, String),
+    Delete(CustomTag, oxy_core::contracts::TagDeleteImpact),
+    Tag(i64, bool),
+    Reorder(Vec<PathBuf>),
+    Remove(PathBuf),
+}
+
+#[derive(Default)]
+struct Applied {
+    roots: Option<Vec<PathBuf>>,
+    tag: Option<i64>,
+}
+
+fn ensure_path(core: &OxyApp, mut parent: Option<i64>, path: &str) -> Result<i64, String> {
+    let parts: Vec<_> = path
+        .split(['|', '/', '\\'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() || parts.iter().any(|s| s.chars().any(char::is_control)) {
+        return Err("Invalid tag path".into());
+    }
+    let tags = core.tags.custom_tags().map_err(|e| e.to_string())?;
+    for part in parts {
+        let key = part.to_lowercase();
+        let id = if let Some(found) = tags
+            .iter()
+            .find(|t| t.parent_id == parent && t.name.to_lowercase() == key)
+        {
+            found.id
+        } else {
+            core.tags
+                .create_custom_tag(parent, part)
+                .map_err(|e| e.to_string())?
+                .id
+        };
+        parent = Some(id);
+    }
+    parent.ok_or_else(|| "Invalid tag path".into())
+}
+impl Write {
+    fn apply(self, core: &OxyApp, paths: Vec<PathBuf>) -> Result<Applied, String> {
+        let mut applied = Applied::default();
+        if paths.is_empty() && matches!(self, Self::Metadata(_) | Self::Tag(..)) {
+            return Err("Select a photo".into());
+        }
+        match self {
+            Self::Metadata(patch) => {
+                core.metadata_service
+                    .patch(paths, patch)?
+                    .recv()
+                    .map_err(|e| e.to_string())??;
+            }
+            Self::Rename(id, parent, name) => {
+                core.tags
+                    .update_custom_tag(id, parent, name.trim())
+                    .map_err(|e| e.to_string())?;
+                core.tag_sync.schedule();
+            }
+            Self::Delete(tag, impact) => {
+                let current = core.tags.custom_tags().map_err(|e| e.to_string())?;
+                if !current.iter().any(|t| t.id == tag.id && t.path == tag.path)
+                    || core
+                        .tags
+                        .custom_tag_delete_impact(tag.id)
+                        .map_err(|e| e.to_string())?
+                        != impact
+                {
+                    return Err("Tag changed. Review its contents again.".into());
+                }
+                core.tags
+                    .delete_custom_tag(tag.id)
+                    .map_err(|e| e.to_string())?;
+                core.tag_sync.schedule();
+            }
+            Self::NewTag(parent, name) => {
+                let id = ensure_path(core, parent, &name)?;
+                if !paths.is_empty() {
+                    return Self::Tag(id, true).apply(core, paths);
+                }
+            }
+            Self::Tag(id, on) => {
+                if !on && paths.len() == 1 {
+                    let kinds = core
+                        .tags
+                        .asset_tag_source_kinds(&paths[0], id)
+                        .map_err(|e| e.to_string())?;
+                    if !kinds.is_empty()
+                        && !kinds
+                            .iter()
+                            .any(|k| matches!(k.as_str(), "manual" | "sidecar" | "legacy"))
+                    {
+                        return Err("This tag comes from a person review.".into());
+                    }
+                }
+                applied.tag = on.then_some(id);
+                core.tags
+                    .set_asset_tag(&paths, id, on)
+                    .map_err(|e| e.to_string())?;
+                core.tag_sync.schedule();
+            }
+            Self::Reorder(roots) => {
+                applied.roots = Some(core.library_service.reorder_roots(&roots)?);
+            }
+            Self::Remove(root) => applied.roots = Some(core.library_service.remove_root(&root)?),
+        }
+        Ok(applied)
+    }
+}
+
+impl Viewer {
+    pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
+        let changes = std::mem::take(&mut *self.services.inbox.pending.lock().unwrap());
+        if let Some(status) = changes.tag_status {
+            self.management.sync = Some(status);
+        }
+        for tree in changes.trees.into_values() {
+            self.receive_tree(tree, cx);
+        }
+        if !changes.completed.is_empty() && self.imports.record(changes.completed) {
+            self.finish_import(cx);
+        }
+        if changes.indexed && !self.folder_search.query.is_empty() {
+            self.search_folders(self.folder_search.query.clone(), cx);
+        }
+        if changes.scanned {
+            self.management.tags_loaded = false;
+            self.catalog.dirty = self.catalog.active;
+            self.management.cursor = 0;
+            if let Some(i) = self.session.selected {
+                self.management.dirty.insert(i);
+            }
+        }
+        if let Some(p) = changes.sync
+            && self.operations.request.as_ref() == Some(&p.request_id)
+        {
+            if self.operations.stopping {
+                self.services.core.jobs.cancel(&p.job_id);
+            }
+            self.operations.notice = Some(format!(
+                "Writing XMP · {} / {} · {} updated · {} skipped",
+                p.completed, p.total, p.updated, p.skipped
+            ));
+            self.operations.progress = Some(p);
+        }
+        for projection in changes.projections.values() {
+            if let Some(i) = self.session.index(&projection.path)
+                && projection.state_revision >= self.session.marks[i].revision
+            {
+                if projection.status == oxy_core::contracts::ResourceLoadStatus::Error {
+                    self.management.failed.insert(i);
+                } else {
+                    self.management.failed.remove(&i);
+                }
+            }
+            self.session.project(projection);
+        }
+        for path in changes.tags {
+            if let Some(i) = self.session.index(&path) {
+                self.management.dirty.insert(i);
+            }
+        }
+        cx.notify();
+    }
+
+    // One small batch at a time. Follow thumbnail warming unless an explicit
+    // filter needs the unseen entries. Never block the initial folder page.
+    pub fn summaries(&mut self, cx: &mut Context<Self>) {
+        let state = &mut self.management;
+        if state.reading || self.smoke {
+            return;
+        }
+        let start = state.cursor;
+        let limit = if self.session.filters != Filters::default() {
+            self.session.len()
+        } else {
+            self.grid.images.len()
+        };
+        let end = (start + 32).min(limit).max(start);
+        let mut requests: BTreeSet<_> = (start..end).collect();
+        while requests.len() < 64
+            && let Some(i) = state.retry.pop_first()
+        {
+            requests.insert(i);
+        }
+        let mut indices = requests.clone();
+
+        while indices.len() < 64
+            && let Some(i) = state.dirty.pop_first()
+        {
+            indices.insert(i);
+        }
+        // The vocabulary can be searched even when the active folder has no photos.
+        if indices.is_empty()
+            && (state.tags_loaded
+                || state.tag_error.is_some()
+                || !(self.finding || self.show_filters || self.catalog.active))
+        {
+            return;
+        }
+        let paths: Vec<_> = indices
+            .iter()
+            .map(|&i| self.session.path(i).to_owned())
+            .collect();
+        let epoch = self.grid.epoch;
+        let app = Arc::clone(&self.services.core);
+        let (tx, rx) = async_channel::bounded(1);
+        state.reading = true;
+        state.cursor = end;
+        let priority = if self.session.filters == Filters::default() {
+            MetadataRequestPriority::Background
+        } else {
+            MetadataRequestPriority::Filter
+        };
+        let batch = indices.clone();
+        let work = move || {
+            let mut failed = BTreeSet::new();
+            let mut failure = None;
+            let mut projections = Vec::new();
+            for (&i, path) in indices.iter().zip(&paths) {
+                if app.runtime.is_stopping() || tx.is_closed() {
+                    return;
+                }
+                if requests.contains(&i) {
+                    match app.metadata_service.request(vec![path.clone()], priority) {
+                        Ok(result) => projections.extend(result),
+                        Err(e) => {
+                            failed.insert(i);
+                            failure = Some(e);
+                        }
+                    }
+                }
+            }
+            let tags = app
+                .tags
+                .asset_tag_assignments_by_path(&paths)
+                .and_then(|rows| app.tags.custom_tags().map(|all| (all, rows)))
+                .map_err(|e| e.to_string());
+            let _ = tx.try_send((tags, failure, failed, projections));
+        };
+        if let Err(e) = self
+            .services
+            .core
+            .runtime
+            .spawn_named("gpui-summaries".into(), work)
+        {
+            state.reading = false;
+            state.failed.extend(batch);
+            state.tag_error = Some(e.to_string());
+            state.notice = Some(e.to_string());
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await;
+            let _ = this.update(cx, |view, cx| {
+                if view.grid.epoch != epoch {
+                    return;
+                }
+                view.management.reading = false;
+                match result {
+                    Ok((Ok((all, rows)), failure, failed, projections)) => {
+                        view.management.failed.extend(failed);
+                        for p in projections {
+                            if p.status == oxy_core::contracts::ResourceLoadStatus::Error
+                                && let Some(i) = view.session.index(&p.path)
+                                && p.state_revision >= view.session.marks[i].revision
+                            {
+                                view.management.failed.insert(i);
+                            } else {
+                                view.session.project(&p);
+                            }
+                        }
+                        let parents = all
+                            .iter()
+                            .filter_map(|t| Some((t.id, t.parent_id?)))
+                            .collect();
+                        if view.session.parents != parents {
+                            view.session.parents = parents;
+                            if !view.session.filters.tags.is_empty() {
+                                view.session.filter(view.session.query.clone());
+                            }
+                        }
+                        view.management.tags_loaded = true;
+                        view.management.tag_error = None;
+                        if !view.session.filters.tags.is_empty() {
+                            let previous = view.session.filters.tags.len();
+                            view.session
+                                .filters
+                                .tags
+                                .retain(|id| all.iter().any(|tag| tag.id == *id));
+                            if view.session.filters.tags.len() != previous {
+                                if view.session.filters.tags.is_empty() {
+                                    view.session.filters.any = false;
+                                }
+                                view.session.filter(view.session.query.clone());
+                                view.catalog.dirty = view.catalog.active;
+                            }
+                        }
+                        view.management.tags = all;
+                        if failure.is_some() {
+                            view.management.notice = failure;
+                        }
+                        for row in rows {
+                            if let Some(i) = view.session.index(&row.path) {
+                                let tags: Vec<_> =
+                                    row.assignments.into_iter().map(|a| a.tag.id).collect();
+                                if tags != view.session.marks[i].tags {
+                                    view.session.marks[i].tags = tags;
+                                    view.session.refresh_match(i);
+                                }
+                            }
+                        }
+                    }
+                    Ok((Err(e), ..)) => {
+                        view.management.failed.extend(batch);
+                        view.management.tag_error = Some(e.clone());
+                        view.management.notice = Some(e);
+                    }
+                    Err(_) => {
+                        view.management.failed.extend(batch);
+                        view.management.tag_error = Some("Metadata reader stopped".into());
+                        view.management.notice = view.management.tag_error.clone();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn change_filter(&mut self, choice: Filter) {
+        fn toggle<T: PartialEq>(list: &mut Vec<T>, value: T) {
+            if let Some(i) = list.iter().position(|v| *v == value) {
+                list.remove(i);
+            } else {
+                list.push(value);
+            }
+        }
+        let f = &mut self.session.filters;
+        match choice {
+            Filter::Minimum(n) => f.minimum = if f.minimum == n { 0 } else { n },
+            Filter::Pick(p) => toggle(&mut f.picks, p),
+            Filter::Color(c) => toggle(&mut f.colors, c),
+            Filter::Tag(id) => {
+                toggle(&mut f.tags, id);
+                if f.tags.is_empty() {
+                    f.any = false;
+                }
+            }
+            Filter::Extension => {
+                let ext = self
+                    .session
+                    .current()
+                    .and_then(|p| p.extension())
+                    .map(|e| e.to_string_lossy().to_lowercase());
+                self.session.filters.extension = if self.session.filters.extension.is_some() {
+                    None
+                } else {
+                    ext
+                };
+            }
+            Filter::Reset => {
+                *f = Filters::default();
+                self.session.query.clear();
+            }
+        }
+        self.filter(self.session.query.clone());
+        self.grid.shown = true;
+        self.grid.reveal(0);
+    }
+
+    pub fn manage(&mut self, op: Manage, window: &mut Window, cx: &mut Context<Self>) {
+        use Manage::*;
+        if self.smoke || self.probe.is_some() {
+            return;
+        }
+        if let Filter(choice) = op {
+            self.change_filter(choice);
+            return;
+        }
+        if self.management.saving {
+            return;
+        }
+        let mut patch = MetadataPatch::default();
+        let write = match op {
+            RetryMetadata => {
+                self.management.retry_tags();
+                self.management.retry.append(&mut self.management.failed);
+                self.management.notice = None;
+                return;
+            }
+            Order(order) => {
+                self.layout.tag_order = order;
+                return;
+            }
+            AssignCandidate(id) => Write::Tag(id, true),
+            Up(i) if !self.library.busy && i > 0 && i < self.library.roots.len() => {
+                let mut roots = self.library.roots.clone();
+                roots.swap(i - 1, i);
+                Write::Reorder(roots)
+            }
+            Remove(i) if !self.library.busy => {
+                let Some(path) = self.library.roots.get(i).cloned() else {
+                    return;
+                };
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Remove folder from library?",
+                    Some(&format!("{}\nFiles on disk will be kept.", path.display())),
+                    &["Cancel", "Remove"],
+                    cx,
+                );
+                cx.spawn(async move |this, cx| {
+                    if let Ok(1) = answer.await {
+                        let _ = this.update(cx, |view, cx| {
+                            if !view.library.busy
+                                && !view.management.saving
+                                && view.library.roots.contains(&path)
+                            {
+                                view.write(Write::Remove(path), false, cx);
+                            }
+                        });
+                    }
+                })
+                .detach();
+                return;
+            }
+            DeleteImpact(id) => {
+                let Some(tag) = self.management.tags.iter().find(|t| t.id == id).cloned() else {
+                    return;
+                };
+                let epoch = self.grid.epoch;
+                self.management.saving = true;
+                self.run_worker(
+                    "gpui-tag-impact",
+                    move |app| {
+                        app.tags
+                            .custom_tag_delete_impact(id)
+                            .map_err(|e| e.to_string())
+                    },
+                    move |view, result, _| {
+                        view.management.saving = false;
+                        if view.grid.epoch == epoch {
+                            match result {
+                                Ok(impact) => view.management.deletion = Some((tag, impact)),
+                                Err(e) => view.management.notice = Some(e),
+                            }
+                        }
+                    },
+                    cx,
+                );
+                return;
+            }
+            Parent(parent) => {
+                if let Some((Field::Rename(_, current), _)) = &mut self.management.draft {
+                    *current = parent;
+                }
+                return;
+            }
+            ConfirmDelete => {
+                let Some((tag, impact)) = self.management.deletion.take() else {
+                    return;
+                };
+                self.defer_removal(
+                    crate::operations::deferred::Removal::Vocabulary(tag, impact),
+                    cx,
+                );
+                return;
+            }
+            Cancel => {
+                self.management.deletion = None;
+                self.management.draft = None;
+                return;
+            }
+            Up(_) | Remove(_) | Filter(_) => return,
+            _ if self.session.current().is_none() || self.session.position().is_none() => return,
+            Rating(n) => {
+                patch.rating = Some((n != 0).then_some(n));
+                Write::Metadata(patch)
+            }
+            Pick(p) => {
+                patch.pick_label = Some(p);
+                Write::Metadata(patch)
+            }
+            Color(c) => {
+                patch.color_label = Some(c.map(str::to_owned));
+                Write::Metadata(patch)
+            }
+            Tag(id, false) if self.grid.target_count(&self.session) == 1 => {
+                if let Some(path) = self.session.current().map(ToOwned::to_owned) {
+                    let target = path.clone();
+                    self.management.saving = true;
+                    self.run_worker(
+                        "gpui-tag-sources",
+                        move |app| {
+                            app.tags
+                                .asset_tag_source_kinds(&target, id)
+                                .map_err(|e| e.to_string())
+                        },
+                        move |view, result, cx| {
+                            view.management.saving = false;
+                            match result {
+                                Ok(sources)
+                                    if sources.iter().any(|s| {
+                                        matches!(s.as_str(), "manual" | "legacy" | "sidecar")
+                                    }) =>
+                                {
+                                    view.defer_removal(
+                                        crate::operations::deferred::Removal::Assignment(id, path),
+                                        cx,
+                                    );
+                                }
+                                Ok(_) => {
+                                    view.management.notice =
+                                        Some(view.layout.text("This tag is read-only here").into());
+                                }
+                                Err(e) => view.management.notice = Some(e),
+                            }
+                        },
+                        cx,
+                    );
+                }
+                return;
+            }
+            Tag(id, on) => Write::Tag(id, on),
+            Edit(field) => {
+                if let Some(Ok(d)) = &self.details {
+                    let text = if let Field::Rename(id, _) = field {
+                        let Some(tag) = self.management.tags.iter().find(|t| t.id == id) else {
+                            return;
+                        };
+                        tag.name.clone()
+                    } else if self.grid.target_count(&self.session) > 1 {
+                        String::new()
+                    } else {
+                        field.text(&d.metadata).to_owned()
+                    };
+                    self.management.draft = Some((field, text));
+                    self.management.notice = None;
+                }
+                return;
+            }
+            Save => {
+                let Some((field, value)) = self.management.draft.clone() else {
+                    return;
+                };
+                match field {
+                    Field::Tag => Write::NewTag(None, value),
+                    Field::Child(id) => Write::NewTag(Some(id), value),
+                    Field::Rename(id, parent) => Write::Rename(id, parent, value),
+                    _ => {
+                        if value.is_empty() && self.grid.target_count(&self.session) > 1 {
+                            self.management.notice = Some(
+                                self.layout
+                                    .text("Enter a value for the selected photos")
+                                    .into(),
+                            );
+                            return;
+                        }
+                        let value = Some((!value.is_empty()).then_some(value));
+                        match field {
+                            Field::Title => patch.title = value,
+                            Field::Description => patch.description = value,
+                            Field::Creator => patch.creator = value,
+                            Field::Copyright => patch.copyright = value,
+                            _ => unreachable!(),
+                        }
+                        Write::Metadata(patch)
+                    }
+                }
+            }
+        };
+        self.write(write, matches!(op, Save | AssignCandidate(_)), cx);
+    }
+
+    pub fn reorder_root(
+        &mut self,
+        source: &std::path::Path,
+        target: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        if self.library.busy
+            || self.management.saving
+            || self.editing()
+            || self.operations.busy
+            || self.smoke
+            || self.probe.is_some()
+        {
+            return;
+        }
+        let mut roots = self.library.roots.clone();
+        if let (Some(from), Some(to)) = (
+            roots.iter().position(|r| r == source),
+            roots.iter().position(|r| r == target),
+        ) && from != to
+        {
+            let root = roots.remove(from);
+            let insert = to + usize::from(self.roots.after) - usize::from(from < to);
+            roots.insert(insert, root);
+            self.write(Write::Reorder(roots), false, cx);
+        }
+    }
+
+    fn write(&mut self, write: Write, from_editor: bool, cx: &mut Context<Self>) {
+        let targets = if matches!(
+            write,
+            Write::Metadata(_) | Write::Tag(..) | Write::NewTag(..)
+        ) {
+            self.grid.targets(&self.session)
+        } else {
+            Vec::new()
+        };
+        self.write_frozen(write, targets, from_editor, cx);
+    }
+    pub(crate) fn write_frozen(
+        &mut self,
+        write: Write,
+        targets: Vec<PathBuf>,
+        from_editor: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = from_editor.then(|| self.management.draft.clone()).flatten();
+        let path = self
+            .session
+            .current()
+            .filter(|p| targets.iter().any(|target| target == p))
+            .map(ToOwned::to_owned);
+        let is_root = matches!(write, Write::Remove(_) | Write::Reorder(_));
+        let removed = if let Write::Remove(root) = &write {
+            Some(root.clone())
+        } else {
+            None
+        };
+        let app = Arc::clone(&self.services.core);
+        let hierarchy = matches!(
+            write,
+            Write::Delete(..) | Write::Rename(..) | Write::NewTag(..)
+        );
+        let count = targets.len();
+        let epoch = self.grid.epoch;
+        let (tx, rx) = async_channel::bounded(1);
+        if let Err(e) = self
+            .services
+            .core
+            .runtime
+            .spawn_named("gpui-edit".into(), move || {
+                let result = write.apply(&app, targets).and_then(|applied| {
+                    let tags = if hierarchy {
+                        Some(app.tags.custom_tags().map_err(|e| e.to_string())?)
+                    } else {
+                        None
+                    };
+                    Ok((applied.roots, tags, applied.tag))
+                });
+                let _ = tx.try_send(result);
+            })
+        {
+            self.management.notice = Some(e.to_string());
+            return;
+        }
+        self.management.saving = true;
+        self.management.notice = None;
+        if is_root {
+            self.library.busy = true;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Edit worker stopped".into()));
+            let _ = this.update(cx, |view, cx| {
+                view.management.saving = false;
+                if is_root {
+                    view.library.busy = false;
+                }
+                if !is_root && epoch != view.grid.epoch {
+                    if let Err(e) = result {
+                        view.management.notice = Some(e);
+                    }
+                    cx.notify();
+                    return;
+                }
+                match result {
+                    Err(e) if is_root => view.library.notice = Some(e),
+                    Err(e) => view.management.notice = Some(e),
+                    Ok((Some(roots), _, _)) => {
+                        view.library.roots = roots;
+                        if let Some(root) = &removed {
+                            view.history.forget(root);
+                            view.roots.forget(root);
+                        }
+                        if removed.is_some() && removed == view.library.root {
+                            view.clear_folder(cx);
+                            view.library = crate::browsing::library::Library {
+                                roots: std::mem::take(&mut view.library.roots),
+                                generation: view.library.generation + 1,
+                                ..Default::default()
+                            };
+                            view.resume_library(cx);
+                        }
+                    }
+                    Ok((None, tags, applied_tag)) => {
+                        view.catalog.dirty = view.catalog.active;
+                        if let Some(tags) = tags {
+                            let ids: BTreeSet<_> = tags.iter().map(|t| t.id).collect();
+                            view.management.tags = tags;
+                            view.management.last_tag =
+                                view.management.last_tag.filter(|id| ids.contains(id));
+                            view.session.filters.tags.retain(|id| ids.contains(id));
+                            view.session.parents = view
+                                .management
+                                .tags
+                                .iter()
+                                .filter_map(|t| Some((t.id, t.parent_id?)))
+                                .collect();
+                            if view.session.filters.tags.is_empty() {
+                                view.session.filters.any = false;
+                            }
+                            for m in &mut view.session.marks {
+                                m.tags.retain(|id| ids.contains(id));
+                            }
+                            view.session.filter(view.session.query.clone());
+                        }
+                        if let Some(id) = applied_tag {
+                            view.management.last_tag = Some(id);
+                        }
+                        if draft.is_some() && draft == view.management.draft {
+                            view.management.draft = None;
+                        }
+                        if count > 1 {
+                            view.management.notice = Some(format!("Updated {count} photos"));
+                        }
+                        if let Some(path) = path {
+                            if let Some(i) = view.session.index(&path) {
+                                view.management.dirty.insert(i);
+                            }
+                            if view.session.current() == Some(path.as_path()) {
+                                view.request_details(
+                                    crate::app::services::Request::new(view.count, path),
+                                    cx,
+                                );
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests;

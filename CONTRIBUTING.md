@@ -147,40 +147,87 @@ when intentionally regenerating application icons.
 
 Use the pinned Rust toolchain and the same native prerequisites as above.
 Run `pnpm native:prepare` on macOS and Linux first. GPUI 0.3.0 uses runtime
-Metal shaders on macOS. The existing Tauri app remains the release target.
+Metal shaders on macOS. The desktop host uses [GPUI Kit](https://github.com/longbridge/gpui-kit)
+1.0.0 with components and bundled Lucide icons. Both native and offscreen
+workspaces initialize Kit and wrap the viewer in its Root. Keep one matching
+GPUI version in the dependency graph. The Tauri app remains the release target.
 
 ```bash
 pnpm gpui:dev
 pnpm gpui:dev --temporary
 pnpm gpui:dev --temporary --folder /absolute/path/to/photos
 pnpm gpui:dev tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
+pnpm gpui:quality
 pnpm gpui:build
 pnpm gpui:smoke tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 pnpm gpui:perf full 3 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 pnpm gpui:perf heif 3 tests/fixtures/DSC00449.HIF
+pnpm gpui:perf loop 15 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 ```
 
 The standalone binary is `target/release/oxyviewer-gpui` (`.exe` on Windows).
 Pass paths in viewing order or choose multiple photos in the native picker.
 **Add library folder** registers a root and schedules core indexing. Click a
 root or tree node to replace the session with that directory. The grid opens
-with up to 128 photos, then appends pages of up to 512. The arrow moves a root
-up. Removing a root requires confirmation and keeps the files on disk.
+with up to 128 photos and no initial selection, then appends pages of up to
+512. Drop several folders to register them in order and open the first
+successful one. Expand the status message to see individual results.
+Enable manual ordering in the folder menu before dragging a root. Sorting by
+name disables dragging. Removing a registration keeps the files on disk.
+The separate directory deletion command affects files on disk.
 Use `--folder` to browse without registering a root.
 
-The left sidebar combines filename, minimum rating, flag, color, selected
-extension and tag filters. Results fill in as background summaries arrive.
-The right inspector edits the **active photo only**, even with a range selected.
-Choose **+ New tag** to create a tag, then click the tag to assign or remove it.
+Cmd/Ctrl+K focuses filename and tag search. The row below it filters by minimum
+rating, color and flag and controls folder sorting. The sidebar filter button
+opens the format and tag filters. Results fill in as background summaries arrive.
+Grid edits apply to the visible selection in display order. Loupe edits apply
+to the current photo. Shift-click extends a range. Cmd/Ctrl-click toggles a
+photo. Use the Tags tab to browse indexed tags across registered roots.
+Type `#` after a space or at the start of a search to add tags. Use Up/Down
+and Enter to choose a match, then select All or Any. In an empty search field
+press Backspace twice to remove the last tag, or Escape after the first
+Backspace to keep it. Parent matches include
+descendants. In the inspector, a dash indicates a partially assigned tag.
+Click to assign it to the whole selection. Clicking a checked tag removes it.
+**+ New tag** accepts paths such as `Travel / Coast` and assigns the leaf to
+the selection on save. Use the pencil to rename or move a tag.
+Restart the first-run folder guide from General settings.
 For text fields, type or paste and press Enter to save or Escape to cancel.
-**Edits can write a real adjacent XMP file even with `--temporary`.** Test on
-copies. A temporary profile isolates the catalog and caches only.
+Right-click a photo for file operations. F2 renames and F5 refreshes the
+current directory. Confirm the displayed deletion mode for the folder.
+Photo deletion, tag subtree deletion and removing a tag from one photo
+allow three seconds to undo before submission. Settings (Cmd/Ctrl+,)
+contains display, language, shortcuts, media, recovery and update controls.
+Fresh profiles start in Simplified Chinese. Use Settings → General → Language
+to switch to English. The status bar switches between landscape and portrait
+thumbnails. The GPUI profile remembers the orientation for each library root.
+Double-click a panel or filmstrip divider to reset it. With the divider
+focused, use arrow keys for 8 px steps or Home and End for the limits.
+In debug builds Ctrl+Shift+D opens the queue dashboard.
+A persistent profile checks for a release once after one minute by default.
+**Temporary profiles isolate the catalog and caches only.** Edits can write
+adjacent XMP, and explicit file operations can change originals. Test on copies.
 
 Loupe starts with a preview up to 4096 px and loads full detail asynchronously.
-Drag or scroll to pan, use a mouse wheel, pinch or +/- to zoom and double-click
-to toggle 100%. Set `OXY_GPUI_HEIF_TILES=1` to request native HEIF tiles on a
-cold cache. `OXY_GPUI_HIF_SHARPEN=1` opts into the core Sony HIF policy.
-See the [P3–P6 measurements and remaining gaps](docs/research/2026-12-14-gpui-p3-p6.md).
+Scroll vertically to zoom at the pointer by default. Horizontal pixel
+scrolling pans the photo. Drag the image or the viewport in the corner
+navigator to pan. Pinch and wheel zoom use the sensitivity in Display.
+Double-click toggles 100%. Space cycles Fit, 20% and 100%, skipping steps
+at or below Fit. Click the percentage for precise zoom up to 400%.
+F toggles camera focus areas and Alt temporarily inverts them.
+Set `OXY_GPUI_HEIF_TILES=1` to request native HEIF tiles on a
+cold cache. Fresh profiles enable Sony HIF display sharpening by default.
+Set `OXY_GPUI_HIF_SHARPEN=0` to disable it for full-image delivery.
+For the GPU readback suite, restore DSC00449.HIF and DSC00529.ARW under
+`tests/fixtures` and run `pnpm gpui:quality` on a Mac with Metal. The command
+uses an isolated profile and the optional `quality-check` feature. Set
+`OXY_GPUI_SNAPSHOTS` to an existing directory to keep test images. Rebuild
+with `pnpm gpui:build` for normal Release measurements. See the
+[quality report and comparison limits](docs/research/2026-12-14-gpui-quality.md).
+
+The loop probe repeats all inputs in one window. On macOS and Linux it
+samples process RSS every 100 ms into `tests/perf/.reports/gpui-loop.json`.
+This is a sampled process measurement. It cannot isolate GPU allocations.
 
 GPUI keeps its own library, panel settings and preview cache under
 `oxyviewer-gpui/core-v2` in the platform's local data and cache directories.
@@ -195,13 +242,13 @@ Use Command on macOS and Control elsewhere for the shortcuts below.
 | --- | --- |
 | Cmd/Ctrl + O | Open photos |
 | Cmd/Ctrl + Shift + O | Add a library folder |
-| Cmd/Ctrl + F | Filter the session by filename. Type or paste, then press Enter to open the first match. Escape clears the filter. |
+| Cmd/Ctrl + K or Cmd/Ctrl + F | Search filenames and tags. Enter accepts a highlighted tag. |
 | G / E or Enter | Grid / Loupe |
 | Arrow keys | Navigate photos. Hold Shift to select a range in the grid. |
 | Cmd/Ctrl + click or A | Toggle one selection or select all matches |
 | 0–5 | Clear or set the active photo rating |
 | P / X / U | Pick, reject or clear the flag |
-| Space, Cmd/Ctrl + 0 or 1 | Toggle zoom, fit or view at 100% |
+| Space, Cmd/Ctrl + 0 or 1 | Cycle zoom, fit or view at 100% |
 | Cmd/Ctrl + B or I | Toggle the sidebar or inspector |
 | F1 / F11 | Toggle the shortcut guide / full screen |
 | Cmd/Ctrl + W | Close the window |

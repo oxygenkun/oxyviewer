@@ -14,6 +14,25 @@ end-to-end regression harness that enforces these budgets is described in
 | Search/filter response over loaded page | Under one animation frame |
 | Main-thread scroll work | No long task above 50 ms |
 
+GPUI has a separate [Release measurement and GPU readback procedure](research/2026-12-14-gpui-quality.md).
+Frame callbacks measure application progress. GPU readback checks the rendered
+pixels at simulated device scales. Neither measures physical display latency.
+
+In GPUI, selecting a photo starts preview and inspector requests independently.
+Loupe uses the selected thumbnail for pan and zoom while the preview loads.
+Zoom steps entered before the first drawable are relative to Fit. A selection
+change resets that intent and rejects late results from both requests.
+The preview timing above still refers to the decoded preview, excluding the
+temporary thumbnail.
+
+The GPUI filmstrip uses Kit's horizontal virtual list. It reuses item sizes
+until the item count, orientation or height (84–300 px) changes and feeds the
+rendered range into the grid thumbnail queue. Scrolling the strip leaves the
+active preview and full-image requests alone. Burst detection starts with
+24 visible entries and continues in batches of up to 64. Discard obsolete
+results after a folder or filter change. See the
+[module comparison run](research/2026-12-15-gpui-parity.md).
+
 Refactoring guardrails and regression checks: [Performance invariants](PERFORMANCE_INVARIANTS.md).
 
 Folder migration runs one CoreRuntime worker and yields between copy/hash
@@ -64,6 +83,13 @@ foreground priority while a manual scan or post-paint tag warm reads metadata.
 Explicit rating, color, and flag filters enrich the selected tag and directory
 scope in bounded batches before counting folders and paging photos. Ordinary
 tag browsing uses the committed summaries directly.
+GPUI and WebView use the same folder-first tag pages. The tag home grid shows
+matching folders. Opening one shows matching subfolders and direct photos.
+GPUI validates the display directory on a worker and switches the preview
+and metadata queues only when the current navigation accepts the page.
+Folder cards occupy grid slots without requesting thumbnails or shifting
+photo indices in the filmstrip. The Browse badge keeps the saved session's
+visible count while Tags is active.
 The tree layout counts and pages only roots and branches with matching photos
 in the same projection. It compacts single-child, file-free paths from directory facts
 committed during scanning. Manual pause parks the existing worker at its next

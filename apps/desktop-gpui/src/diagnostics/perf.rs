@@ -45,7 +45,7 @@ impl Viewer {
                     view.grid.columns
                 );
                 if !probe.scroll {
-                    window.remove_window();
+                    view.close_window(window, cx);
                     return;
                 }
                 view.scroll_probe(window, cx);
@@ -109,7 +109,7 @@ impl Viewer {
                     "filter_p50_us={:.2} filter_p95_us={:.2} filter_max_us={:.2}",
                     samples[49], samples[94], samples[99]
                 );
-                window.remove_window();
+                self.close_window(window, cx);
                 return;
             }
             let rows = self.session.len().div_ceil(self.grid.columns.max(1));

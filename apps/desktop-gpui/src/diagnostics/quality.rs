@@ -1,0 +1,1350 @@
+//! Optional real GPU readback. Runs on the main thread with a virtual display.
+use crate::{
+    app::preview::drawable,
+    app::profile::Profile,
+    app::services::{Request, Services},
+    loupe::Loupe,
+    loupe::full::{Tile, Update},
+};
+use gpui::{HeadlessAppContext, RenderImage, div, prelude::*, px, size};
+use image::{Rgba, RgbaImage};
+use std::{sync::Arc, time::Duration};
+
+struct Chart {
+    image: Arc<RenderImage>,
+    loupe: Loupe,
+    crop: Option<(f32, f32)>,
+}
+
+fn sample(x: u32, y: u32) -> Rgba<u8> {
+    if x.is_multiple_of(37) && y.is_multiple_of(19) {
+        return Rgba([214, 110, 52, 128]);
+    }
+    Rgba([
+        (x * 13) as u8,
+        (y * 7) as u8,
+        if (x + y).is_multiple_of(2) { 240 } else { 11 },
+        255,
+    ])
+}
+
+impl Render for Chart {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl IntoElement {
+        let scale = window.scale_factor();
+        let size = self.loupe.size.unwrap();
+        let viewport = window.viewport_size();
+        let viewport = (f32::from(viewport.width), f32::from(viewport.height));
+        if let Some((x, y)) = self.crop {
+            self.loupe.offset = (
+                (size.0 as f32 / scale - viewport.0) * 0.5 - x / scale,
+                (size.1 as f32 / scale - viewport.1) * 0.5 - y / scale,
+            );
+        }
+        let zoom = self.loupe.factor > 0.;
+        let (layer, _) = self.loupe.layer(&self.image, size, zoom, viewport, scale);
+        div().flex().size_full().child(layer)
+    }
+}
+
+fn chart(source: RgbaImage) -> Chart {
+    let mut tiles = Vec::new();
+    for y in (0..829).step_by(233) {
+        for x in (0..1027).step_by(317) {
+            let w = 317.min(1027 - x);
+            let h = 233.min(829 - y);
+            let image = drawable(image::imageops::crop_imm(&source, x, y, w, h).to_image());
+            tiles.push(Tile { x, y, w, h, image });
+        }
+    }
+    Chart {
+        crop: Some((51., 35.)),
+        image: drawable(source),
+        loupe: Loupe {
+            size: Some((1027, 829)),
+            tiles,
+            factor: 1.,
+            done: true,
+            ..Default::default()
+        },
+    }
+}
+
+fn gpu(source: RgbaImage) -> Result<(), String> {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
+    let win = cx
+        .open_window(size(px(320.), px(256.)), |_, cx| {
+            cx.new(|_| chart(source.clone()))
+        })
+        .map_err(|e| e.to_string())?;
+    for complete in [false, true] {
+        win.update(&mut cx, |chart, _, cx| {
+            chart.loupe.done = complete;
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        for scale in [1., 1.25, 1.5, 2., 3., 1.] {
+            cx.simulate_window_scale_factor_change(win.into(), scale);
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            let image = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            let expected = ((320. * scale) as u32, (256. * scale) as u32);
+            if image.dimensions() != expected {
+                return Err(format!(
+                    "DPI {scale}: {:?} expected {expected:?}",
+                    image.dimensions()
+                ));
+            }
+            let mut mismatches = 0;
+            for (x, y, p) in image.enumerate_pixels() {
+                let reference = *source.get_pixel(x + 51, y + 35);
+                let matches = if reference[3] == 255 {
+                    *p == reference
+                } else {
+                    p.0.iter()
+                        .zip([121, 69, 41, 255])
+                        .all(|(a, b)| a.abs_diff(b) <= 1)
+                };
+                if !matches {
+                    if mismatches == 0 {
+                        eprintln!("first mismatch {x},{y}: {p:?} expected {reference:?}");
+                    }
+                    mismatches += 1;
+                }
+            }
+            println!(
+                "complete={complete} scale={scale} pixels={expected:?} mismatches={mismatches}"
+            );
+            if mismatches != 0 {
+                return Err("GPU pixel mismatch".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// A 7008 px portrait fitted to 480 px projects each 1024 px tile to
+// 70.14 px. An unpainted column or row exposes the canvas or preview.
+fn tile_coverage() -> Result<(), String> {
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        Arc::new(()),
+        gpui_platform::current_headless_renderer,
+    );
+    let win = cx
+        .open_window(size(px(444.), px(480.)), |_, cx| {
+            cx.new(|_| {
+                let image = drawable(RgbaImage::from_pixel(1024, 1024, Rgba([214, 110, 52, 128])));
+                let mut tiles = Vec::new();
+                for y in (0..7008).step_by(1024) {
+                    for x in (0..4672).step_by(1024) {
+                        tiles.push(Tile {
+                            x,
+                            y,
+                            w: 1024.min(4672 - x),
+                            h: 1024.min(7008 - y),
+                            image: Arc::clone(&image),
+                        });
+                    }
+                }
+                Chart {
+                    crop: None,
+                    image: drawable(RgbaImage::from_pixel(8, 12, Rgba([0, 255, 0, 255]))),
+                    loupe: Loupe {
+                        tiles,
+                        size: Some((4672, 7008)),
+                        ..Default::default()
+                    },
+                }
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    for (complete, factor) in [(false, 0.), (true, 0.), (false, 0.43), (true, 0.43)] {
+        win.update(&mut cx, |chart, _, cx| {
+            chart.loupe.done = complete;
+            chart.loupe.factor = factor;
+            if factor > 0. {
+                chart.loupe.offset = (15.25, -20.5);
+            }
+            cx.notify();
+        })
+        .map_err(|e| e.to_string())?;
+        for scale in [1., 1.25, 1.5, 2., 3.] {
+            cx.simulate_window_scale_factor_change(win.into(), scale);
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            let image = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            let left = (62. * scale).round() as u32;
+            let right = left + (320. * scale) as u32;
+            for (x, y, p) in image.enumerate_pixels() {
+                let expected = if factor == 0. && !(left..right).contains(&x) {
+                    [28, 28, 30, 255]
+                } else {
+                    [121, 69, 41, 255]
+                };
+                if p.0.iter().zip(expected).any(|(a, b)| a.abs_diff(b) > 1) {
+                    return Err(format!(
+                        "Tile coverage complete={complete} factor={factor} scale={scale} at {x},{y}: {p:?} expected {expected:?}"
+                    ));
+                }
+            }
+        }
+        println!("Tile coverage complete={complete} factor={factor} scales=5 mismatches=0");
+    }
+    Ok(())
+}
+
+fn hif(native: bool) -> Result<RgbaImage, String> {
+    let profile = Profile::new(true)?;
+    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
+    let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0)?;
+    let result: Result<_, String> = (|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00449.HIF")
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let _preview = services
+            .preview(Request::new(1, path))
+            .recv_blocking()
+            .map_err(|e| e.to_string())??;
+        let rx = services.full_with(native, false);
+        let mut frame = RgbaImage::default();
+        let mut count = 0;
+        loop {
+            match rx.recv_blocking().map_err(|e| e.to_string())? {
+                Update::Begin(w, h) => frame = RgbaImage::new(w, h),
+                Update::Pixels(tile) => {
+                    for (i, bgra) in tile
+                        .image
+                        .as_bytes(0)
+                        .unwrap()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                    {
+                        let p = frame
+                            .get_pixel_mut(tile.x + i as u32 % tile.w, tile.y + i as u32 / tile.w);
+                        if p[3] != 0 || bgra[3] != 255 {
+                            return Err("Overlapping or nonopaque HIF tile".into());
+                        }
+                        *p = Rgba([bgra[2], bgra[1], bgra[0], 255]);
+                    }
+                    count += 1;
+                }
+                Update::Finished(done) => {
+                    done?;
+                    break;
+                }
+            }
+        }
+        if frame.dimensions() != (4672, 7008) || frame.pixels().any(|p| p[3] != 255) {
+            return Err("HIF coverage gap".into());
+        }
+        println!("HIF native={native} tiles={count}");
+        Ok((frame, count))
+    })();
+    if !services.core.shutdown(Duration::from_secs(5)) {
+        return Err("Shutdown timed out".into());
+    }
+    let (frame, count) = result?;
+    if count != if native { 140 } else { 35 } {
+        return Err("Unexpected Sony HIF delivery path".into());
+    }
+    Ok(frame)
+}
+
+pub fn run() -> Result<(), String> {
+    tile_coverage()?;
+    gpu(RgbaImage::from_fn(1027, 829, sample))?;
+    workspace()?;
+    let a = hif(false)?;
+    let b = hif(true)?;
+    for (path, frame) in [("artifact", &a), ("native", &b)] {
+        println!("HIF GPU path={path} crop=1027x829");
+        gpu(image::imageops::crop_imm(frame, 1823, 3089, 1027, 829).to_image())?;
+    }
+    let mut errors = [0u64; 3];
+    let mut worst = [0u8; 3];
+    for (p, q) in a.pixels().zip(b.pixels()) {
+        for c in 0..3 {
+            let delta = p[c].abs_diff(q[c]);
+            errors[c] += u64::from(delta);
+            worst[c] = worst[c].max(delta);
+        }
+    }
+    let mean = errors.map(|e| e as f64 / (a.width() * a.height()) as f64);
+    println!("HIF rgb_mae={mean:?} max={worst:?}");
+    if mean.iter().any(|e| *e > 3.) {
+        return Err("HIF paths diverge".into());
+    }
+    Ok(())
+}
+
+fn workspace() -> Result<(), String> {
+    use crate::settings::Section;
+    let profile = Profile::new(true)?;
+    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
+    let mut cx = HeadlessAppContext::with_platform(
+        gpui_platform::current_platform(true).text_system(),
+        Arc::new(gpui_kit::assets::AllAssets),
+        gpui_platform::current_headless_renderer,
+    );
+    cx.update(crate::ui::theme::init);
+    cx.update(crate::shell::actions::install);
+    let mut model = None;
+    let settings = crate::settings::Settings::snapshot_settings(&app)?;
+    let mut queues = Some(app.queue_diagnostics.collect(std::time::Instant::now())?);
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/DSC00529.ARW")
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let photo = services
+        .preview(Request::new(1, file.clone()))
+        .recv_blocking()
+        .map_err(|e| e.to_string())??;
+    let thumbnail = crate::browsing::grid::thumbnail(
+        &app,
+        file.clone(),
+        "quality-thumbnail".into(),
+        oxy_core::contracts::PreviewPriority::Visible,
+    )?;
+    let mut details = Some(app.metadata_service.details(file.clone())?.details);
+    let mut loaded = Some(photo);
+    let mut loading_inspector = None;
+    let group = app
+        .tags
+        .create_custom_tag(None, "旅行")
+        .map_err(|e| e.to_string())?;
+    let tag = app
+        .tags
+        .create_custom_tag(Some(group.id), "海岸")
+        .map_err(|e| e.to_string())?;
+    let tags = app.tags.custom_tags().map_err(|e| e.to_string())?;
+    let win = cx
+        .open_window(size(px(1040.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let mut viewer = crate::Viewer::new(services, Default::default(), focus, cx);
+                viewer.settings = settings;
+                viewer
+            });
+            model = Some(entity.clone());
+            cx.new(|cx| gpui_kit::base::Root::new(entity, window, cx))
+        })
+        .map_err(|e| e.to_string())?;
+    let model = model.unwrap();
+    let composed = win
+        .update(&mut cx, |_, window, cx| {
+            model.update(cx, |view, cx| {
+                use gpui::EntityInputHandler;
+                view.run(&crate::shell::actions::Command::Find, window, cx);
+                view.input.as_ref().unwrap().update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, "hai", Some(3..3), window, cx);
+                    state.replace_text_in_range(None, "海🌊", window, cx);
+                    state.value() == "海🌊"
+                        && state
+                            .selected_text_range(false, window, cx)
+                            .is_some_and(|s| s.range == (3..3))
+                        && state.marked_text_range(window, cx).is_none()
+                })
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    win.update(&mut cx, |_, window, cx| {
+        model.update(cx, |view, cx| {
+            assert_eq!(view.session.query, "海🌊");
+            view.run(&crate::shell::actions::Command::ClearFind, window, cx);
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+        .map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| {
+            model
+                .read(cx)
+                .management
+                .tags
+                .iter()
+                .any(|t| t.id == tag.id)
+        }) {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("Search did not load tags in an empty workspace".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !composed {
+        return Err("IME composition changed the wrong range".into());
+    }
+    for (stage, width, height, scale) in [
+        ("start", 1040., 640., 1.),
+        ("general", 1200., 720., 1.),
+        ("large-settings", 560., 400., 1.),
+        ("settings", 560., 400., 2.),
+        ("media", 860., 620., 1.),
+        ("library", 860., 620., 1.),
+        ("apps", 860., 620., 1.),
+        ("keys", 840., 560., 1.),
+        ("about", 720., 480., 1.),
+        ("chinese", 920., 632., 1.25),
+        ("queues", 920., 632., 1.),
+        ("actions", 680., 480., 1.5),
+        ("camera-loading", 1200., 720., 1.),
+        ("camera", 1200., 720., 1.),
+        ("narrow", 680., 480., 1.),
+        ("compact", 560., 400., 1.),
+        ("portrait", 900., 540., 1.),
+        ("grid", 1200., 720., 1.),
+        ("folders", 1200., 720., 1.),
+        ("tags", 1200., 720., 1.),
+        ("result", 1200., 720., 1.),
+        ("mixed", 1200., 720., 1.),
+        ("filters", 1200., 720., 1.),
+        ("move-tag", 1120., 720., 1.),
+        ("search", 960., 540., 1.25),
+        ("tokens", 560., 400., 2.),
+        ("guide-grid", 1040., 640., 1.),
+        ("guide-loupe", 1040., 640., 1.),
+        ("guide-inspector", 1040., 640., 1.),
+        ("filmstrip", 1080., 640., 1.),
+        ("tag-filter", 1200., 720., 1.),
+    ] {
+        win.update(&mut cx, |_, window, cx| {
+            model.update(cx, |view, cx| {
+                window.resize(size(px(width), px(height)));
+                view.settings.open = matches!(
+                    stage,
+                    "general"
+                        | "queues"
+                        | "large-settings"
+                        | "settings"
+                        | "keys"
+                        | "about"
+                        | "media"
+                        | "library"
+                        | "apps"
+                );
+                view.settings.page = match stage {
+                    "settings" => Section::Display,
+                    "media" => Section::Media,
+                    "library" => Section::Library,
+                    "apps" => Section::Apps,
+                    "keys" => Section::Shortcuts,
+                    "about" => Section::About,
+                    _ => Section::General,
+                };
+                view.layout.chinese = !matches!(stage, "start" | "compact" | "large-settings");
+                view.layout.font_percent = match stage {
+                    "narrow" | "compact" | "large-settings" => 125,
+                    "portrait" => 90,
+                    _ => 100,
+                };
+                crate::ui::theme::set_font_percent(cx, view.layout.font_percent);
+                view.layout.portrait = stage == "portrait";
+                view.operations.open = stage == "actions";
+                if stage == "queues" {
+                    view.dashboard =
+                        crate::diagnostics::dashboard::Dashboard::snapshot(queues.take().unwrap());
+                }
+                if view.settings.open || view.operations.open {
+                    window.focus(&view.modal_focus, cx);
+                } else if !view.editing() {
+                    window.focus(&view.focus, cx);
+                }
+                if stage == "actions" {
+                    let chart = profile.paths().data_dir.join("chart.png");
+                    let index = view.session.add(vec![chart]).unwrap();
+                    view.session.selected = Some(index);
+                    view.grid.selected.insert(index);
+                    view.grid
+                        .images
+                        .insert(index, Some(drawable(RgbaImage::from_fn(160, 120, sample))));
+                    view.management.cursor = 1;
+                }
+                if stage == "camera-loading" {
+                    // Restore the default changed by the Display switch test.
+                    view.layout.wheel_zoom = true;
+                    let index = view.session.add(vec![file.clone()]).unwrap();
+                    view.grid.images.insert(index, Some(Arc::clone(&thumbnail)));
+                    view.grid.select(&view.session.visible, index, false, false);
+                    view.session.selected = Some(index);
+                    view.details = details.take().map(Ok);
+                    view.management.cursor = 2;
+                }
+                if stage == "camera" {
+                    view.photo = loaded.take();
+                    // Render the preview with real metadata. Full delivery is tested separately.
+                    view.loupe.started = Some(std::time::Instant::now());
+                }
+                view.grid.shown = matches!(
+                    stage,
+                    "start"
+                        | "chinese"
+                        | "folders"
+                        | "tags"
+                        | "tag-filter"
+                        | "result"
+                        | "compact"
+                        | "portrait"
+                        | "grid"
+                        | "mixed"
+                        | "filters"
+                        | "search"
+                        | "tokens"
+                        | "guide-grid"
+                );
+                use crate::{shell::actions::Command, shell::guidance::Guide};
+                match stage {
+                    "tag-filter" => {
+                        view.clear_folder(cx);
+                        view.library = Default::default();
+                        view.layout.sidebar = true;
+                        view.layout.guide = Guide::Done;
+                    }
+                    "filmstrip" => {
+                        view.layout.guide = Guide::Done;
+                        for i in 2..20 {
+                            view.session
+                                .push(format!("DSC{i:05}.ARW").into(), Default::default());
+                            view.grid.images.insert(i, Some(Arc::clone(&thumbnail)));
+                        }
+                        view.management.cursor = view.session.len();
+                    }
+                    "folders" => {
+                        view.library.roots = vec![
+                            "Field Notes".into(),
+                            "Archive".into(),
+                            "A long folder name for testing path truncation".into(),
+                        ];
+                        view.library.directory = Some("Field Notes".into());
+                        view.library.nodes = vec![
+                            (0, "Field Notes".into(), true, true),
+                            (1, "Field Notes/Portraits".into(), false, true),
+                            (1, "Field Notes/Trips".into(), false, true),
+                        ];
+                    }
+                    "tags" => {
+                        view.library = Default::default();
+                        view.catalog.sample_tree();
+                    }
+                    "result" => {
+                        view.catalog = Default::default();
+                        view.operations.notice = Some("2 photos exported".into());
+                    }
+                    "mixed" => {
+                        view.library = Default::default();
+                        view.management.tags = tags.clone();
+                        view.session.marks[1].tags = vec![tag.id];
+                        view.session.marks[1].rating = 4;
+                        view.run(&Command::All, window, cx);
+                        assert!(view.grid.summary(&view.session).partial(tag.id));
+                    }
+                    "filters" => view.show_filters = true,
+                    "move-tag" => {
+                        view.show_filters = false;
+                        use crate::inspector::management::{Field, Manage};
+                        view.run(
+                            &Command::Edit(Manage::Edit(Field::Rename(tag.id, tag.parent_id))),
+                            window,
+                            cx,
+                        );
+                        view.run(&Command::Edit(Manage::Parent(None)), window, cx);
+                        assert_eq!(
+                            view.management.draft,
+                            Some((Field::Rename(tag.id, None), tag.name.clone()))
+                        );
+                    }
+                    "search" => {
+                        view.run(&Command::Find, window, cx);
+                        view.filter("DSC #海".into());
+                        view.focus_editor(window, cx);
+                        assert_eq!(view.suggestions(), [tag.id]);
+                        assert_eq!(view.session.visible, [1]);
+                    }
+                    "tokens" => {
+                        assert_eq!(view.session.query, "DSC");
+                        assert_eq!(view.session.filters.tags, [tag.id]);
+                        view.filter("DSC #".into());
+                        view.focus_editor(window, cx);
+                    }
+                    "guide-grid" => {
+                        view.run(&Command::ClearFind, window, cx);
+                        assert!(view.finding && view.session.filters.tags.is_empty());
+                        view.run(&Command::Escape, window, cx);
+                        view.library.session = Some("snapshot".into());
+                        view.layout.guide = view.layout.guide.imported();
+                        assert_eq!(view.layout.guide, Guide::Grid);
+                    }
+                    "guide-loupe" | "guide-inspector" => {
+                        view.run(&Command::Guide(view.layout.guide.next()), window, cx);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+            });
+        })
+        .map_err(|e| e.to_string())?;
+        cx.simulate_window_scale_factor_change(win.into(), scale);
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .map_err(|e| e.to_string())?;
+        cx.update_window(win.into(), |_, window, cx| {
+            let percent = model.read(cx).layout.font_percent;
+            assert_eq!(
+                window.rem_size(),
+                px(16. * f32::from(percent) / 100.),
+                "{stage} text scale"
+            );
+        })
+        .map_err(|e| e.to_string())?;
+        if stage == "result" {
+            use gpui_kit::component::WindowExt;
+            cx.update_window(win.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                assert!(model.read(cx).operations.notice.is_none());
+                assert_eq!(window.notifications(cx).len(), 1);
+            })
+            .map_err(|e| e.to_string())?;
+            // Capture the steady toast after Kit's 400 ms entry transition.
+            cx.advance_clock(Duration::from_millis(450));
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+        }
+        let image = cx
+            .capture_screenshot(win.into())
+            .map_err(|e| e.to_string())?;
+        println!("workspace={stage} pixels={:?}", image.dimensions());
+        if image.dimensions() != ((width * scale) as u32, (height * scale) as u32)
+            || image.pixels().all(|p| p[0] < 100)
+        {
+            return Err(format!("Invalid {stage} frame"));
+        }
+        if let Some(dir) = std::env::var_os("OXY_GPUI_SNAPSHOTS") {
+            image
+                .save(std::path::PathBuf::from(dir).join(format!("gpui-{stage}.png")))
+                .map_err(|e| e.to_string())?;
+        }
+        if stage == "settings" || stage == "actions" {
+            for key in ["tab", "tab", "shift-tab", "shift-tab", "shift-tab"] {
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                })
+                .map_err(|e| e.to_string())?;
+                cx.update_window(win.into(), |_, window, cx| {
+                    let view = model.read(cx);
+                    assert!(
+                        view.modal_focus.contains_focused(window, cx),
+                        "Focus escaped {stage} on {key}"
+                    );
+                })
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        // Use logical coordinates even on a scaled backing store.
+        let send = |cx: &mut HeadlessAppContext, event| -> Result<(), String> {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .map_err(|e| e.to_string())?;
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())
+        };
+        let pointer = |cx: &mut HeadlessAppContext,
+                       x: f32,
+                       y: f32,
+                       target: Option<f32>,
+                       click_count: usize|
+         -> Result<(), String> {
+            use gpui::{
+                MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point,
+            };
+            let mut send = |event| send(cx, event);
+            let movement = |x, pressed_button| {
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(x), px(y)),
+                    pressed_button,
+                    ..Default::default()
+                })
+            };
+            send(PlatformInput::MouseDown(MouseDownEvent {
+                position: point(px(x), px(y)),
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            }))?;
+            if let Some(end) = target {
+                // The first move starts a GPUI drag once the threshold is crossed.
+                for pos in [(x + end) / 2., end] {
+                    send(movement(pos, Some(MouseButton::Left)))?;
+                }
+            }
+            send(PlatformInput::MouseUp(MouseUpEvent {
+                position: point(px(target.unwrap_or(x)), px(y)),
+                button: MouseButton::Left,
+                click_count,
+                ..Default::default()
+            }))?;
+            if target.is_some() {
+                send(movement(x, None))?;
+            }
+            Ok(())
+        };
+        let click = |cx: &mut HeadlessAppContext, x, y| pointer(cx, x, y, None, 1);
+        let press = |cx: &mut HeadlessAppContext, key: &'static str| -> Result<(), String> {
+            cx.update_window(win.into(), |_, window, cx| {
+                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                    cx,
+                );
+            })
+            .map_err(|e| e.to_string())?;
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())
+        };
+        if stage == "actions" {
+            // HeadlessAppContext uses an isolated clipboard.
+            click(&mut cx, 396., 145.)?;
+            cx.update(|cx| {
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("chart.png")
+                );
+                assert!(!model.read(cx).operations.open);
+            });
+        }
+        if stage == "queues" {
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert!(!model.read(cx).dashboard.open));
+        }
+        if stage == "tag-filter" {
+            use crate::browsing::library::Operation;
+            let root = profile.paths().data_dir.join("tag-photos");
+            std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+            let root = root.canonicalize().map_err(|e| e.to_string())?;
+            let coast = root.join("Coast");
+            std::fs::create_dir(&coast).map_err(|e| e.to_string())?;
+            let camera = coast.join("DSC00449.HIF");
+            std::fs::copy(file.with_file_name("DSC00449.HIF"), &camera)
+                .map_err(|e| e.to_string())?;
+            for name in ["trip.png", "untagged.png", "other.png"] {
+                RgbaImage::from_fn(160, 120, sample)
+                    .save(root.join(name))
+                    .map_err(|e| e.to_string())?;
+            }
+            let roots = app.library_service.add_root(&root)?;
+            // Commit the nested snapshot, then leave the ordinary browser on its parent.
+            // No thumbnail or metadata from the child is allowed to hide an admission bug.
+            crate::browsing::library::page(
+                &app,
+                Operation::Resume(root.clone(), coast.clone()),
+                128,
+                Default::default(),
+            )?;
+            for (path, id) in [(camera.clone(), tag.id), (root.join("trip.png"), group.id)] {
+                app.tags
+                    .set_asset_tag(&[path], id, true)
+                    .map_err(|e| e.to_string())?;
+            }
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.library.roots = roots;
+                    v.browse(Operation::Open(root.clone()), cx);
+                });
+            });
+            let check_grid = |cx: &mut HeadlessAppContext,
+                              active,
+                              folders,
+                              count|
+             -> Result<(), String> {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                loop {
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                        .map_err(|e| e.to_string())?;
+                    let ready = cx.update(|cx| {
+                        let v = model.read(cx);
+                        assert_eq!(v.catalog.active, active);
+                        if active {
+                            assert_eq!(v.browse_count(), 3);
+                        }
+                        v.grid.shown
+                            && v.grid.folders.len() == folders
+                            && v.session.visible.len() == count
+                            && v.grid.images.values().flatten().count() == count
+                    });
+                    if ready {
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!(
+                            "Expected {folders} folders and {count} thumbnails in tag mode {active}"
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Ok(())
+            };
+            let capture = |cx: &mut HeadlessAppContext, name: &str| -> Result<(), String> {
+                if let Some(dir) = std::env::var_os("OXY_GPUI_SNAPSHOTS") {
+                    cx.capture_screenshot(win.into())
+                        .map_err(|e| e.to_string())?
+                        .save(std::path::PathBuf::from(dir).join(format!("gpui-{name}.png")))
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            };
+            check_grid(&mut cx, false, 0, 3)?;
+            click(&mut cx, 75., 56.)?;
+            check_grid(&mut cx, true, 2, 0)?;
+            click(&mut cx, 26., 184.)?;
+            click(&mut cx, 89., 212.)?;
+            check_grid(&mut cx, true, 1, 0)?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert_eq!(view.grid.folders[0].path, coast);
+                assert_eq!(view.catalog.selected_tag_path(), Some("旅行|海岸"));
+                assert_eq!(view.grid.requests, 0);
+            });
+            capture(&mut cx, "tag-folders")?;
+            click(&mut cx, 342., 210.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).grid.focused_folder, Some(0)));
+            press(&mut cx, "enter")?;
+            check_grid(&mut cx, true, 0, 1)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.path(0), camera));
+            capture(&mut cx, "tag-selected")?;
+            click(&mut cx, 342., 210.)?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                if cx.update(|cx| {
+                    let v = model.read(cx);
+                    v.photo.is_some() && matches!(v.details, Some(Ok(_)))
+                }) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("Tag selection did not load its preview and inspector".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            click(&mut cx, 85., 184.)?;
+            check_grid(&mut cx, true, 2, 0)?;
+            click(&mut cx, 905., 112.)?;
+            check_grid(&mut cx, true, 1, 0)?;
+            click(&mut cx, 342., 210.)?;
+            pointer(&mut cx, 342., 210., None, 2)?;
+            check_grid(&mut cx, true, 1, 1)?;
+            capture(&mut cx, "tag-mixed")?;
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert_eq!(model.read(cx).grid.focused_folder, Some(0)));
+            press(&mut cx, "right")?;
+            cx.update(|cx| {
+                assert_eq!(
+                    model.read(cx).session.current(),
+                    Some(root.join("trip.png").as_path())
+                );
+            });
+            click(&mut cx, 261., 112.)?;
+            check_grid(&mut cx, true, 1, 0)?;
+            click(&mut cx, 75., 23.)?;
+            check_grid(&mut cx, false, 0, 3)?;
+            cx.update(|cx| assert_eq!(model.read(cx).library.directory.as_ref(), Some(&root)));
+        }
+        if stage == "tags" {
+            cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 3));
+            click(&mut cx, 26., 190.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 2));
+        }
+        if stage == "result" {
+            use gpui_kit::component::WindowExt;
+            cx.update_window(win.into(), |_, window, cx| window.clear_notifications(cx))
+                .map_err(|e| e.to_string())?;
+            cx.advance_clock(Duration::from_millis(300));
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, window, cx| {
+                assert!(window.notifications(cx).is_empty());
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        if stage == "folders" {
+            use gpui_kit::component::{
+                ActiveTheme, Theme,
+                scroll::{ScrollbarHandle, ScrollbarMode},
+            };
+            // Force a visible track for the click, independent of OS auto-hide.
+            let (mode, folders) = cx.update(|cx| {
+                let mode = cx.theme().scrollbar_mode;
+                Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
+                let folders = model.update(cx, |view, cx| {
+                    view.library
+                        .roots
+                        .extend((0..40).map(|i| format!("Album {i}").into()));
+                    cx.notify();
+                    view.library.outline.as_ref().unwrap().scroll(cx)
+                });
+                (mode, folders)
+            });
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(folders.is_scrolled_to_end(), Some(false));
+            let viewport = folders.viewport_bounds();
+            click(
+                &mut cx,
+                f32::from(viewport.right()) - 8.,
+                f32::from(viewport.bottom()) - 8.,
+            )?;
+            assert_eq!(
+                folders.is_scrolled_to_end(),
+                Some(true),
+                "folder scrollbar track"
+            );
+            cx.update(|cx| Theme::set_scrollbar_mode(mode, cx));
+        }
+        if stage == "filmstrip" {
+            use gpui::{PlatformInput, ScrollDelta, ScrollEvent, point};
+            let zoom = cx.update(|cx| model.read(cx).loupe.factor);
+            let mut scroll = |delta| -> Result<_, String> {
+                send(
+                    &mut cx,
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(527.), px(554.)),
+                        delta,
+                        ..Default::default()
+                    }),
+                )?;
+                Ok(cx.update(|cx| {
+                    let view = model.read(cx);
+                    assert_eq!(view.session.selected, Some(1));
+                    assert_eq!(view.loupe.factor, zoom);
+                    view.grid.visible.clone()
+                }))
+            };
+            let right = scroll(ScrollDelta::Lines(point(0., -20.)))?;
+            assert!(
+                right.start > 0 && right.len() < 10,
+                "wheel over filmstrip: {right:?}"
+            );
+            assert_eq!(scroll(ScrollDelta::Lines(point(0., 20.)))?.start, 0);
+            assert!(scroll(ScrollDelta::Pixels(point(px(0.), px(-300.))))?.start > 0);
+            assert_eq!(
+                scroll(ScrollDelta::Pixels(point(px(300.), px(0.))))?.start,
+                0
+            );
+            let end = scroll(ScrollDelta::Lines(point(0., -300.)))?;
+            assert_eq!(end.end, 20);
+            // The former next-button area now belongs to the last thumbnail.
+            click(&mut cx, 745., 554.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(19)));
+            press(&mut cx, "left")?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(18)));
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(19)));
+        }
+        if stage == "camera-loading" {
+            // A selected thumbnail and EXIF can arrive before the large preview.
+            loading_inspector =
+                Some(image::imageops::crop_imm(&image, 940, 10, 250, 450).to_image());
+            click(&mut cx, 589., 549.)?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(view.photo.is_none() && view.zoom && view.loupe.ratio > view.loupe.fit);
+            });
+            press(&mut cx, "-")?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!((view.loupe.ratio - view.loupe.fit).abs() < 0.0001);
+            });
+            press(&mut cx, "space")?;
+            cx.update(|cx| assert_eq!(model.read(cx).loupe.factor, 0.2));
+            press(&mut cx, "space")?;
+            cx.update(|cx| assert_eq!(model.read(cx).loupe.factor, 1.));
+        }
+        if stage == "camera" {
+            let inspector = image::imageops::crop_imm(&image, 940, 10, 250, 450).to_image();
+            assert!(
+                loading_inspector.take().as_ref() == Some(&inspector),
+                "EXIF panel changed when the preview arrived"
+            );
+            cx.update(|cx| assert!(model.read(cx).zoom, "preview reset pending zoom"));
+            let before = cx.update(|cx| model.read(cx).loupe.offset.0);
+            pointer(&mut cx, 885., 455., Some(895.), 1)?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(
+                    view.loupe.offset.0 < before - 100.,
+                    "Navigator did not pan the magnified photo in the expected direction"
+                );
+                assert_eq!(view.session.selected, Some(1));
+            });
+            press(&mut cx, "space")?;
+        }
+        if stage == "guide-inspector" {
+            let scroll = |cx: &mut HeadlessAppContext, x, y| -> Result<(), String> {
+                send(
+                    cx,
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: gpui::point(px(480.), px(280.)),
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(x), px(y))),
+                        touch_phase: gpui::TouchPhase::Started,
+                        ..Default::default()
+                    }),
+                )
+            };
+            scroll(&mut cx, 1., 600.)?;
+            let enlarged = cx.update(|cx| model.read(cx).loupe.factor);
+            scroll(&mut cx, 0., -100.)?;
+            let offset = cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(
+                    view.zoom && view.loupe.factor > view.loupe.fit,
+                    "pixel wheel zoom in"
+                );
+                assert!(view.loupe.factor < enlarged, "pixel wheel zoom out");
+                view.loupe.offset
+            });
+            pointer(&mut cx, 480., 280., Some(430.), 1)?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(view.loupe.offset.0 < offset.0, "drag pans the zoomed photo");
+                assert_eq!(view.session.selected, Some(1));
+            });
+            // The synthetic chart has no file. Even when preview decoding
+            // fails, the independent details lane must settle for this selection.
+            scroll(&mut cx, 80., 0.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(1)));
+            press(&mut cx, "left")?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert_eq!(view.session.selected, Some(0));
+                assert!(view.photo.is_none() && view.details.is_none());
+            });
+            let start = std::time::Instant::now();
+            loop {
+                cx.run_until_parked();
+                if cx.update(|cx| {
+                    let view = model.read(cx);
+                    view.error.is_some() && matches!(view.details, Some(Err(_))) && !view.can_zoom()
+                }) {
+                    break;
+                }
+                if start.elapsed() > Duration::from_secs(5) {
+                    return Err("Missing photo left the preview or inspector pending".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(1)));
+        }
+        if stage == "general" {
+            click(&mut cx, 1038., 342.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.font_percent, 125));
+            press(&mut cx, "down")?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.font_percent, 100));
+            click(&mut cx, 200., 129.)?;
+            press(&mut cx, "down")?;
+            cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::General));
+            press(&mut cx, "enter")?;
+            cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::Display));
+            click(&mut cx, 35., 30.)?;
+            cx.update_window(win.into(), |_, window, cx| {
+                let view = model.read(cx);
+                assert!(view.settings.open && view.modal_focus.contains_focused(window, cx));
+            })
+            .map_err(|e| e.to_string())?;
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert!(!model.read(cx).settings.open));
+        }
+        if stage == "keys" {
+            click(&mut cx, 580., 221.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).bindings.capture, Some((0, 0))));
+            press(&mut cx, "escape")?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(view.bindings.capture.is_none() && view.settings.open);
+            });
+        }
+        if stage == "large-settings" {
+            click(&mut cx, 145., 310.)?;
+            cx.update(|cx| assert!(model.read(cx).layout.chinese, "language click"));
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert!(!model.read(cx).layout.chinese, "language arrow"));
+        }
+        if stage == "compact" {
+            let initial = cx.update(|cx| std::mem::discriminant(&model.read(cx).layout.direction));
+            click(&mut cx, 539., 74.)?;
+            if let Some(dir) = std::env::var_os("OXY_GPUI_SNAPSHOTS") {
+                cx.capture_screenshot(win.into())
+                    .map_err(|e| e.to_string())?
+                    .save(std::path::PathBuf::from(dir).join("gpui-compact-menu.png"))
+                    .map_err(|e| e.to_string())?;
+            }
+            // Up wraps to the last menu item, the compact reverse-order action.
+            for key in ["up", "enter"] {
+                cx.update_window(win.into(), |_, window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                })
+                .map_err(|e| e.to_string())?;
+            }
+            cx.update(|cx| {
+                assert_ne!(
+                    std::mem::discriminant(&model.read(cx).layout.direction),
+                    initial
+                );
+            });
+        } else if stage == "grid" {
+            click(&mut cx, 870., 26.)?;
+            cx.update(|cx| assert!(!model.read(cx).grid.shown, "Loupe button"));
+            click(&mut cx, 842., 26.)?;
+            cx.update(|cx| assert!(model.read(cx).grid.shown, "Grid button"));
+            // Clicking the third star twice sets then clears the filter.
+            click(&mut cx, 562., 74.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.filters.minimum, 3));
+            click(&mut cx, 562., 74.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.filters.minimum, 0));
+            // Toggling filters must not edit the selected photo.
+            for (x, colors, flags) in [(632., 1, 0), (743., 1, 1), (632., 0, 1), (743., 0, 0)] {
+                click(&mut cx, x, 74.)?;
+                cx.update(|cx| {
+                    let view = model.read(cx);
+                    let filters = &view.session.filters;
+                    assert_eq!((filters.colors.len(), filters.picks.len()), (colors, flags));
+                    assert!(!view.management.saving);
+                });
+            }
+            for (start, end, expected) in [
+                (240., 286., (286., 266.)),
+                (286., 240., (240., 266.)),
+                (934., 888., (240., 312.)),
+                (888., 934., (240., 266.)),
+            ] {
+                pointer(&mut cx, start, 200., Some(end), 1)?;
+                cx.update(|cx| {
+                    let cols = model.read(cx).layout.columns(width);
+                    assert_eq!(
+                        (cols.left, cols.right),
+                        expected,
+                        "divider {start} to {end}"
+                    );
+                });
+            }
+        } else if stage == "settings" {
+            // Shift-Tab reveals the lower controls. A wheel over the page
+            // should restore its heading without moving the compact tabs.
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            let focused = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            let heading =
+                |frame: &RgbaImage| image::imageops::crop_imm(frame, 48, 290, 250, 80).to_image();
+            assert!(
+                heading(&focused) != heading(&image),
+                "Tab did not reveal the focused setting"
+            );
+            send(
+                &mut cx,
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: gpui::point(px(280.), px(250.)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0., 30.)),
+                    ..Default::default()
+                }),
+            )?;
+            let restored = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            assert!(
+                heading(&restored) == heading(&image),
+                "Wheel did not restore the settings heading"
+            );
+            let tabs =
+                |frame: &RgbaImage| image::imageops::crop_imm(frame, 40, 150, 1030, 100).to_image();
+            assert!(
+                tabs(&focused) == tabs(&restored),
+                "Scrolling moved the settings tabs"
+            );
+            click(&mut cx, 505., 321.)?;
+            click(&mut cx, 179., 96.)?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(
+                    !view.layout.wheel_zoom,
+                    "Kit switch did not change zoom preference"
+                );
+                assert_eq!(
+                    view.settings.page,
+                    Section::Media,
+                    "Kit tab did not open Media"
+                );
+            });
+        }
+        if stage == "settings" {
+            cx.update_window(win.into(), |_, window, cx| {
+                assert!(
+                    model.read(cx).modal_focus.contains_focused(window, cx),
+                    "Page change lost modal focus"
+                );
+            })
+            .map_err(|e| e.to_string())?;
+            // Base tabs move focus separately from activating a page.
+            for (key, expected) in [
+                ("left", Section::Media),
+                ("enter", Section::Display),
+                ("end", Section::Display),
+                ("space", Section::About),
+                ("home", Section::About),
+                ("enter", Section::General),
+            ] {
+                press(&mut cx, key)?;
+                cx.update(|cx| {
+                    assert_eq!(model.read(cx).settings.page, expected, "settings tab {key}");
+                });
+            }
+        }
+        if matches!(stage, "settings" | "keys" | "actions") {
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx);
+            })
+            .map_err(|e| e.to_string())?;
+            cx.update_window(win.into(), |_, window, cx| {
+                let view = model.read(cx);
+                assert!(
+                    !view.settings.open && !view.operations.open,
+                    "Escape did not close {stage}"
+                );
+                assert!(
+                    view.focus.is_focused(window),
+                    "Escape should return focus to the workspace"
+                );
+            })
+            .map_err(|e| e.to_string())?;
+        }
+        if stage == "mixed" {
+            use crate::inspector::management::TagOrder;
+            click(&mut cx, 1031., 589.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.tag_order, TagOrder::Tree));
+        }
+        if stage == "filters" {
+            for active in [true, false] {
+                click(&mut cx, 26., 650.)?;
+                cx.update(|cx| {
+                    assert_eq!(
+                        model.read(cx).session.filters.tags.contains(&tag.id),
+                        active
+                    );
+                });
+            }
+        }
+        if stage == "tokens" {
+            win.update(&mut cx, |_, w, cx| {
+                model.update(cx, |v, cx| {
+                    v.filter(String::new());
+                    v.focus_editor(w, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            press(&mut cx, "backspace")?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.management.search.pending_token, Some(tag.id));
+                assert_eq!(v.session.filters.tags, [tag.id]);
+            });
+            press(&mut cx, "backspace")?;
+            cx.update(|cx| assert!(model.read(cx).session.filters.tags.is_empty()));
+        }
+        if stage == "search" || stage == "move-tag" {
+            if stage == "search" {
+                click(&mut cx, 425., 103.)?;
+                cx.update(|cx| assert_eq!(model.read(cx).session.filters.tags, [tag.id]));
+                win.update(&mut cx, |_, window, cx| {
+                    model.update(cx, |v, cx| {
+                        v.search_tag(tag.id);
+                        v.filter("DSC #海".into());
+                        v.focus_editor(window, cx);
+                        cx.notify();
+                    });
+                })
+                .map_err(|e| e.to_string())?;
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .map_err(|e| e.to_string())?;
+                press(&mut cx, "enter")?;
+                cx.update(|cx| assert!(model.read(cx).session.filters.tags.is_empty()));
+                press(&mut cx, "down")?;
+            }
+            let key = if stage == "search" { "enter" } else { "escape" };
+            cx.update_window(win.into(), |_, window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+            })
+            .map_err(|e| e.to_string())?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(
+                    view.management.draft.is_none(),
+                    "Escape did not cancel tag editing"
+                );
+                if stage == "search" {
+                    assert_eq!(
+                        view.session.filters.tags,
+                        [tag.id],
+                        "Enter did not accept the tag"
+                    );
+                }
+            });
+        }
+    }
+    // Only a synthetic, non-existent path in the temporary profile is eligible.
+    win.update(&mut cx, |_, w, cx| {
+        model.update(cx, |v, cx| {
+            let path = profile.paths().data_dir.join("undo-probe.jpg");
+            v.clear_folder(cx);
+            v.session.append(vec![path.clone()]);
+            v.defer_removal(
+                crate::operations::deferred::Removal::Photos(vec![path], false),
+                cx,
+            );
+            assert!(v.session.visible.is_empty());
+            v.file_action(crate::operations::Action::Undo(1), w, cx);
+            assert_eq!(v.session.visible, [0]);
+            assert!(!v.operations.busy && v.session.hidden.is_empty());
+            v.management.tags = tags.clone();
+            let photo = v.session.path(0).to_path_buf();
+            v.defer_removal(
+                crate::operations::deferred::Removal::Assignment(tag.id, photo.clone()),
+                cx,
+            );
+            assert!(v.removing_tag(tag.id, Some(&photo)));
+            assert!(!v.removing_tag(tag.id, None));
+            v.file_action(crate::operations::Action::Undo(2), w, cx);
+            assert!(!v.removing_tag(tag.id, Some(&photo)) && !v.management.saving);
+        });
+    })
+    .map_err(|e| e.to_string())?;
+    drop(model);
+    drop(cx);
+    if !app.shutdown(Duration::from_secs(4)) {
+        return Err("Workspace shutdown timed out".into());
+    }
+    Ok(())
+}

@@ -1,0 +1,584 @@
+//! Browse through core snapshots. A button requests one more page, never a recursive scan.
+use oxy_core::{
+    OxyApp,
+    contracts::{AssetQuery, AssetSummary, DirectoryTreeNode, DirectoryTreeSnapshot},
+};
+use std::path::PathBuf;
+
+#[derive(Clone)]
+pub struct Cursor {
+    session: String,
+    directory: PathBuf,
+    offset: usize,
+    revision: Option<u64>,
+}
+
+pub enum Operation {
+    Resume(PathBuf, PathBuf),
+    Migrated {
+        id: String,
+        root: PathBuf,
+        directory: PathBuf,
+        focus: Option<PathBuf>,
+        selected: Vec<PathBuf>,
+    },
+    Refresh(String, PathBuf),
+    Open(PathBuf),
+    Imported(PathBuf),
+    More(Cursor),
+    Directory(String, PathBuf),
+}
+
+#[derive(Default)]
+pub struct Selection {
+    focus: Option<String>,
+    pending: std::collections::HashSet<String>,
+}
+
+impl Selection {
+    fn from_mapping(mut ids: Vec<Option<String>>) -> Self {
+        let focus = ids.pop().flatten();
+        Self {
+            focus,
+            pending: ids.into_iter().flatten().collect(),
+        }
+    }
+    fn empty(&self) -> bool {
+        self.pending.is_empty() && self.focus.is_none()
+    }
+}
+
+pub struct Page {
+    total: usize,
+    snapshot_revision: Option<u64>,
+    permanent: bool,
+    root: PathBuf,
+    selection: Selection,
+    pub items: Vec<AssetSummary>,
+    pub session: String,
+    pub directory: PathBuf,
+    pub next: Option<Cursor>,
+}
+
+#[derive(Default)]
+pub struct Library {
+    pub total: usize,
+    pub permanent: bool,
+    pub failed: Option<Cursor>,
+    pub root: Option<PathBuf>,
+    pub revealing: bool,
+    pub(crate) outline: Option<super::outline::Outline<(usize, super::folders::FolderRow)>>,
+    pub(crate) outline_stamp: Option<super::folders::Snapshot>,
+    pub(crate) reveal_row: Option<usize>,
+    pub roots: Vec<PathBuf>,
+    pub restore: Option<PathBuf>,
+    pub pending_paths: std::collections::HashSet<PathBuf>,
+    pub returning: bool,
+    pub session: Option<String>,
+    pub directory: Option<PathBuf>,
+    pub nodes: Vec<(usize, PathBuf, bool, bool)>,
+    pub revision: Option<u64>,
+    pub generation: usize,
+    pub paging: bool,
+    pub tree_busy: bool,
+    pub tree_dirty: bool,
+    pub next: Option<Cursor>,
+    pub busy: bool,
+    pub notice: Option<String>,
+}
+
+pub fn page(
+    core: &OxyApp,
+    operation: Operation,
+    size: usize,
+    layout: crate::workspace::Layout,
+) -> Result<Page, String> {
+    let mut selection = Selection::default();
+    let (session, directory, offset, revision) = match operation {
+        Operation::Migrated {
+            id,
+            root,
+            directory,
+            focus,
+            mut selected,
+        } => {
+            selected.extend(focus.iter().cloned());
+            let mut ids = core.folder_migration.map_selection(&id, &selected)?;
+            if focus.is_none() {
+                ids.push(None);
+            }
+            selection = Selection::from_mapping(ids);
+            (core.browse.open_folder(root)?.id, directory, None, None)
+        }
+        Operation::Resume(root, directory) => {
+            let folder = core.browse.open_folder(root)?;
+            (folder.id, directory, None, None)
+        }
+        Operation::More(cursor) => (
+            cursor.session,
+            cursor.directory,
+            Some(cursor.offset),
+            cursor.revision,
+        ),
+        Operation::Refresh(id, path) => {
+            core.browse
+                .refresh_directory(id.clone(), Some(path.clone()))?;
+            (id, path, None, None)
+        }
+        Operation::Directory(id, path) => (id, path, None, None),
+        Operation::Open(root) | Operation::Imported(root) => {
+            let folder = core.browse.open_folder(root)?;
+            (folder.id, folder.root_path, None, None)
+        }
+    };
+    if offset.is_none() {
+        core.browse
+            .set_active_directory(session.clone(), directory.clone())?;
+    }
+    let query = AssetQuery {
+        page_size: Some(size),
+        sort: layout.sort,
+        direction: layout.direction,
+        ..Default::default()
+    };
+    let result = core.browse.list_assets(
+        session.clone(),
+        Some(directory.clone()),
+        query,
+        offset,
+        revision,
+    )?;
+    let root = core
+        .files
+        .session_root(&session)
+        .map_err(|e| e.to_string())?;
+    let permanent = offset.is_none()
+        && oxy_core::files::deletion_mode_for_path(&root)
+            == oxy_core::contracts::FileDeletionMode::Permanent;
+    Ok(Page {
+        total: result.page.total,
+        snapshot_revision: result.snapshot_revision,
+        root,
+        permanent,
+        selection,
+        items: result.page.items,
+        session: session.clone(),
+        directory: directory.clone(),
+        next: result.page.next_cursor.map(|offset| Cursor {
+            session,
+            directory,
+            offset,
+            revision: result.snapshot_revision,
+        }),
+    })
+}
+
+impl crate::Viewer {
+    pub fn resume_library(&mut self, cx: &mut gpui::Context<Self>) {
+        if let Some((root, dir)) = self.history.destination(&self.library.roots) {
+            self.browse(Operation::Resume(root, dir), cx);
+        } else {
+            self.clear_folder(cx);
+        }
+    }
+
+    pub fn browse(&mut self, operation: Operation, cx: &mut gpui::Context<Self>) {
+        let layout = self.layout;
+        let retry = if let Operation::More(cursor) = &operation {
+            Some(cursor.clone())
+        } else {
+            None
+        };
+        let more = retry.is_some();
+        if self.library.busy && (!self.library.paging || more) {
+            return;
+        }
+        let fallback = match &operation {
+            Operation::Resume(root, dir) if root != dir => Some(root.clone()),
+            _ => None,
+        };
+        let opening = match &operation {
+            Operation::Imported(p) | Operation::Open(p) | Operation::Resume(p, _) => {
+                Some(p.clone())
+            }
+            Operation::Refresh(..) => self.library.root.clone(),
+            _ => None,
+        };
+        let operation = match operation {
+            Operation::Open(root) if self.roots.parked.contains_key(&root) => {
+                Operation::Directory(self.roots.parked[&root].id.clone(), root)
+            }
+            Operation::Resume(root, dir) if self.roots.parked.contains_key(&root) => {
+                Operation::Directory(self.roots.parked[&root].id.clone(), dir)
+            }
+            _ => operation,
+        };
+        let imported = matches!(operation, Operation::Imported(_));
+        let migrated = matches!(operation, Operation::Migrated { .. });
+        let refreshing = matches!(operation, Operation::Refresh(..));
+        let returning = std::mem::take(&mut self.library.returning);
+        if refreshing {
+            self.library.pending_paths = self.grid.targets(&self.session).into_iter().collect();
+            self.library.restore = self.session.current().map(ToOwned::to_owned);
+        } else if !more
+            && !returning
+            && !matches!(&operation, Operation::Open(dir) | Operation::Resume(_, dir) if self.library.restore.as_deref().and_then(|p|p.parent())==Some(dir.as_path()))
+        {
+            self.library.restore = None;
+            self.library.pending_paths.clear();
+        }
+        if !more {
+            self.catalog.leave();
+        }
+        self.library.failed = None;
+        self.library.paging = more;
+        self.library.generation += 1;
+        let generation = self.library.generation;
+        let app = std::sync::Arc::clone(&self.services.core);
+        let (tx, rx) = async_channel::bounded(1);
+        self.library.busy = true;
+        self.library.notice = None;
+        if !more {
+            self.library.next = None;
+        }
+
+        cx.notify();
+        if let Err(error) =
+            self.services
+                .core
+                .runtime
+                .spawn_named("gpui-library".into(), move || {
+                    let result = page(&app, operation, if more { 512 } else { 128 }, layout);
+                    let _ = tx.try_send(result);
+                })
+        {
+            self.library.busy = false;
+            self.library.notice = Some(error.to_string());
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Library worker stopped".into()));
+            let _ = this.update(cx, |view, cx| {
+                if view.library.generation != generation {
+                    return;
+                }
+                view.library.busy = false;
+                view.library.paging = false;
+                match result {
+                    Ok(page) => {
+                        if imported {
+                            view.layout.guide = view.layout.guide.imported();
+                        }
+                        if !more {
+                            let filters = std::mem::take(&mut view.session.filters);
+                            let query = std::mem::take(&mut view.session.query);
+                            let shown = view.grid.shown;
+                            view.clear_folder(cx);
+                            view.grid.migrated = page.selection;
+                            if refreshing || migrated || returning {
+                                view.session.filters = filters;
+                                view.session.filter(query);
+                                view.grid.shown = shown;
+                            } else {
+                                view.layout.sidebar = true;
+                            }
+                            view.roots.unavailable.remove(&page.root);
+                            view.roots.retried.remove(&page.root);
+                            if view.library.session.as_ref() != Some(&page.session) {
+                                view.park_tree();
+                                if let Some(tree) = view
+                                    .roots
+                                    .parked
+                                    .remove(&page.root)
+                                    .filter(|t| t.id == page.session)
+                                {
+                                    view.library.nodes = tree.nodes;
+                                    view.library.revision = tree.revision;
+                                } else {
+                                    view.library.nodes.clear();
+                                    view.library.revision = None;
+                                }
+                            }
+                            if view.library.roots.contains(&page.root) {
+                                view.history.visit(&page.root, &page.directory);
+                                if view.probe.is_none()
+                                    && !view.smoke
+                                    && let Some(revision) = page.snapshot_revision
+                                    && let Err(e) = view.services.core.tag_scan.warm(
+                                        page.root.clone(),
+                                        page.directory.clone(),
+                                        revision,
+                                    )
+                                {
+                                    view.library.notice = Some(e);
+                                }
+                                if let Some(&portrait) = view.history.portrait.get(&page.root) {
+                                    view.layout.portrait = portrait;
+                                }
+                            }
+                            view.library.permanent = page.permanent;
+                            view.library.root = Some(page.root);
+                            view.library.session = Some(page.session);
+                            view.library.directory = Some(page.directory.clone());
+                            if view.library.root.as_ref() != Some(&page.directory)
+                                && view.library.nodes.is_empty()
+                            {
+                                view.library.revealing = true;
+                                view.tree(None, cx);
+                            } else {
+                                view.library.revealing = false;
+                                view.tree(Some((page.directory, true)), cx);
+                            }
+                        }
+                        view.library.total = page.total;
+                        view.library.next = page.next;
+                        if page.items.is_empty() && !more {
+                            view.library.notice =
+                                Some(view.layout.text("No photos in this folder").into());
+                        }
+                        let start = view.session.len();
+                        let mut focus = None;
+                        for item in page.items {
+                            let i = view.session.len();
+                            if view.grid.migrated.pending.remove(&item.id) {
+                                view.grid.selected.insert(i);
+                                view.grid.order.push(i);
+                            }
+                            if view.grid.migrated.focus.as_ref() == Some(&item.id) {
+                                view.grid.migrated.focus = None;
+                                view.grid.anchor = Some(i);
+                                focus = Some(i);
+                            }
+                            view.session.push(
+                                item.path,
+                                crate::workspace::Marks {
+                                    rating: item.rating.unwrap_or_default(),
+                                    pick: item.pick_label,
+                                    color: item.color_label,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                        if view.library.next.is_none() {
+                            view.grid.migrated = Selection::default();
+                        }
+                        if let Some(i) = focus {
+                            view.load(i, cx);
+                        }
+                        view.restore_paths(start, view.library.next.is_none(), cx);
+                        if !view.grid.shown
+                            && view.library.restore.is_none()
+                            && view.session.selected.is_none()
+                            && view.grid.migrated.empty()
+                            && view.grid.selected.is_empty()
+                        {
+                            if let Some(&i) = view.session.visible.first() {
+                                view.grid.select(&view.session.visible, i, false, false);
+                                view.load(i, cx);
+                            } else if view.library.next.is_none() {
+                                view.grid.shown = true;
+                            }
+                        }
+                    }
+                    Err(_) if fallback.is_some() => {
+                        if let Some(root) = fallback {
+                            view.browse(Operation::Open(root), cx);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(root) = opening.filter(|p| view.library.roots.contains(p)) {
+                            view.roots.unavailable.insert(root, e.clone());
+                        }
+                        view.library.failed = retry;
+                        view.library.notice = Some(e);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn tree(&mut self, change: Option<(PathBuf, bool)>, cx: &mut gpui::Context<Self>) {
+        let Some(id) = self.library.session.clone() else {
+            return;
+        };
+        if change.is_none() && self.library.tree_busy {
+            self.library.tree_dirty = true;
+            return;
+        }
+        self.library.tree_busy = true;
+        let service = std::sync::Arc::clone(&self.services.core.browse);
+        let (tx, rx) = async_channel::bounded(1);
+        if self
+            .services
+            .core
+            .runtime
+            .spawn_named("gpui-tree".into(), move || {
+                let result = match change {
+                    Some((path, expand)) => service.set_directory_expanded(id, path, expand),
+                    None => service.get_directory_tree(id),
+                };
+                let _ = tx.try_send(result);
+            })
+            .is_err()
+        {
+            self.library.tree_busy = false;
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = rx.recv().await;
+            let _ = this.update(cx, |view, cx| {
+                view.library.tree_busy = false;
+                if let Ok(Ok(tree)) = result {
+                    view.library.apply_tree(tree);
+                    if view.library.revealing {
+                        view.reveal_directory(cx);
+                    }
+                }
+                if std::mem::take(&mut view.library.tree_dirty) {
+                    view.tree(None, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
+impl Library {
+    pub(super) fn apply_tree(&mut self, tree: DirectoryTreeSnapshot) {
+        if self.session.as_ref() != Some(&tree.session_id)
+            || self.revision.is_some_and(|rev| rev > tree.revision)
+        {
+            return;
+        }
+        self.revision = Some(tree.revision);
+        self.nodes.clear();
+        fn visit(library: &mut Library, node: DirectoryTreeNode, depth: usize) {
+            library.nodes.push((
+                depth,
+                node.entry.path,
+                node.expanded,
+                node.entry.has_children,
+            ));
+            if node.expanded
+                && let Some(children) = node.children
+            {
+                for child in children {
+                    visit(library, child, depth + 1);
+                }
+            }
+        }
+        visit(self, tree.root, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::profile::Profile;
+    use std::time::Duration;
+
+    #[test]
+    fn migrated_child_uses_verified_ids_across_pages_and_preserves_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::under(dir.path());
+        let (app, _) = OxyApp::open(profile.paths()).unwrap();
+        let root = dir.path().canonicalize().unwrap().join("card");
+        let source = root.join("shoot");
+        let child = source.join("day1");
+        let dest = root.with_file_name("local");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::create_dir(&dest).unwrap();
+        let photos = [child.join("a.jpg"), child.join("b.jpg")];
+        for photo in &photos {
+            image::RgbImage::new(12, 12).save(photo).unwrap();
+        }
+        app.library_service.add_root(&root).unwrap();
+        let session = app.browse.open_folder(root).unwrap().id;
+        let request = app
+            .folder_migration
+            .start(&session, &source, &dest)
+            .unwrap();
+        let start = std::time::Instant::now();
+        let status = loop {
+            let status = app.folder_migration.statuses().unwrap().remove(0);
+            if status.switched {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(10), "{status:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert!(status.recovery.unwrap().join("day1/b.jpg").exists());
+        let page1 = page(
+            &app,
+            Operation::Migrated {
+                id: request.id,
+                root: status.destination.clone(),
+                directory: status.destination.join("day1"),
+                focus: Some(photos[1].clone()),
+                selected: photos.to_vec(),
+            },
+            1,
+            Default::default(),
+        )
+        .unwrap();
+        let page2 = page(
+            &app,
+            Operation::More(page1.next.unwrap()),
+            1,
+            Default::default(),
+        )
+        .unwrap();
+        let mut selection = page1.selection;
+        for item in page1.items.iter().chain(&page2.items) {
+            assert!(selection.pending.remove(&item.id));
+            assert_eq!(
+                selection.focus.as_ref() == Some(&item.id),
+                item.name == "b.jpg"
+            );
+        }
+        assert!(selection.pending.is_empty());
+        assert!(app.shutdown(Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn root_survives_reopen_and_browsing_is_non_recursive_and_paged() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::under(dir.path());
+        let folder = dir.path().join("photos");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        for name in ["a.jpg", "b.jpg", "nested/c.jpg"] {
+            image::RgbImage::new(16, 12)
+                .save(folder.join(name))
+                .unwrap();
+        }
+        {
+            let (app, _) = OxyApp::open(profile.paths()).unwrap();
+            app.library_service.add_root(&folder).unwrap();
+            assert!(app.shutdown(Duration::from_secs(3)));
+        }
+        let (app, _) = OxyApp::open(profile.paths()).unwrap();
+        assert_eq!(
+            app.library_service.roots().unwrap(),
+            std::slice::from_ref(&folder)
+        );
+        let first = page(&app, Operation::Open(folder.clone()), 1, Default::default()).unwrap();
+        assert_eq!(first.items[0].path, folder.join("a.jpg"));
+        let second = page(
+            &app,
+            Operation::More(first.next.unwrap()),
+            1,
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(second.items[0].path, folder.join("b.jpg"));
+        assert!(second.next.is_none());
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+}

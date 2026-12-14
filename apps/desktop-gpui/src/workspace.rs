@@ -16,26 +16,46 @@ pub struct Marks {
     pub revision: u64,
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Filters {
+    pub any: bool,
     pub minimum: u8,
-    pub pick: Option<PickLabel>,
-    pub color: Option<&'static str>,
-    pub tag: Option<i64>,
+    pub picks: Vec<PickLabel>,
+    pub colors: Vec<&'static str>,
+    pub tags: Vec<i64>,
     pub extension: Option<String>,
 }
 
 impl Filters {
-    fn accepts(&self, marks: &Marks, file: &str) -> bool {
+    fn accepts(&self, marks: &Marks, file: &str, parents: &HashMap<i64, i64>) -> bool {
+        let has = |id: &i64| {
+            marks.tags.iter().any(|tag| {
+                let mut current = tag;
+                for _ in 0..=parents.len() {
+                    if current == id {
+                        return true;
+                    }
+                    let Some(parent) = parents.get(current) else {
+                        break;
+                    };
+                    current = parent;
+                }
+                false
+            })
+        };
         marks.rating >= self.minimum
-            && self.pick.is_none_or(|p| marks.pick == Some(p))
-            && self.color.is_none_or(|c| {
-                marks
+            && (self.picks.is_empty() || marks.pick.is_some_and(|p| self.picks.contains(&p)))
+            && (self.colors.is_empty()
+                || marks
                     .color
                     .as_ref()
-                    .is_some_and(|v| v.eq_ignore_ascii_case(c))
-            })
-            && self.tag.is_none_or(|id| marks.tags.contains(&id))
+                    .is_some_and(|v| self.colors.iter().any(|c| v.eq_ignore_ascii_case(c))))
+            && (self.tags.is_empty()
+                || if self.any {
+                    self.tags.iter().any(has)
+                } else {
+                    self.tags.iter().all(has)
+                })
             && self
                 .extension
                 .as_ref()
@@ -45,11 +65,16 @@ impl Filters {
 
 #[derive(Default)]
 pub struct Session {
+    pub indexed: bool,
+    pub(crate) bursts: crate::browsing::bursts::Bursts,
+    pub revision: usize,
     files: Vec<Arc<Path>>,
     by_path: HashMap<Arc<Path>, usize>,
     names: Vec<String>,
     pub marks: Vec<Marks>,
     pub filters: Filters,
+    pub parents: HashMap<i64, i64>,
+    pub hidden: std::collections::HashSet<PathBuf>,
     needle: String,
     pub visible: Vec<usize>,
     pub selected: Option<usize>,
@@ -98,34 +123,45 @@ impl Session {
         self.marks.push(marks);
         if self.matches(index) {
             self.visible.push(index);
+            self.bursts.append(index);
         }
     }
 
     pub fn filtered(&self) -> bool {
-        !self.query.is_empty() || self.filters != Filters::default()
+        !self.hidden.is_empty() || !self.query.is_empty() || self.filters != Filters::default()
     }
 
     fn matches(&self, i: usize) -> bool {
+        !self.hidden.contains(self.path(i)) && (self.indexed || self.matches_local(i))
+    }
+    fn matches_local(&self, i: usize) -> bool {
         let file = &self.names[i];
         (self.needle.is_empty() || file.contains(&self.needle))
-            && self.filters.accepts(&self.marks[i], file)
+            && self.filters.accepts(&self.marks[i], file, &self.parents)
     }
 
     pub fn filter(&mut self, query: String) {
-        self.needle = query.to_lowercase();
+        self.revision += 1;
+        self.needle = crate::browsing::search::split(&query).0.to_lowercase();
         self.query = query;
+        self.bursts.invalidate();
         self.visible = (0..self.len()).filter(|&i| self.matches(i)).collect();
     }
 
     pub fn refresh_match(&mut self, i: usize) {
+        self.revision += 1;
         if self.filters == Filters::default() {
             return;
         }
         match (self.visible.binary_search(&i), self.matches(i)) {
             (Ok(pos), false) => {
                 self.visible.remove(pos);
+                self.bursts.invalidate();
             }
-            (Err(pos), true) => self.visible.insert(pos, i),
+            (Err(pos), true) => {
+                self.visible.insert(pos, i);
+                self.bursts.invalidate();
+            }
             _ => {}
         }
     }
@@ -175,22 +211,69 @@ pub enum Panel {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Layout {
+    pub tag_order: crate::inspector::management::TagOrder,
+    pub guide: crate::shell::guidance::Guide,
+    pub folder_order: crate::browsing::directory::Order,
+    pub folder_drag: bool,
+    pub tag_tree: bool,
     pub sidebar: bool,
+    pub auto_updates: bool,
+    pub chinese: bool,
+    pub focus_boxes: bool,
+    pub wheel_zoom: bool,
+    pub auto_hide: bool,
+    #[serde(skip)]
+    pub navigator_hidden: bool,
+    #[serde(skip)]
+    pub navigator_corner: crate::loupe::Corner,
+    pub filmstrip_height: f32,
+    pub sensitivity: u16,
+    pub grid_metadata: bool,
+    pub loupe_metadata: bool,
+    pub sharpen: bool,
+    pub native_tiles: bool,
+    pub prefetch: usize,
+    pub thumb_size: usize,
+    pub portrait: bool,
+    pub sort: oxy_core::contracts::AssetSort,
+    pub direction: oxy_core::contracts::SortDirection,
+    pub font_percent: u16,
     pub inspector: bool,
     left: f32,
     right: f32,
-    #[serde(skip)]
-    pub drag: Option<Panel>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
         Self {
+            tag_order: Default::default(),
+            guide: Default::default(),
+            folder_order: Default::default(),
+            folder_drag: false,
+            tag_tree: false,
             sidebar: true,
+            auto_updates: true,
+            chinese: true,
+            focus_boxes: false,
+            wheel_zoom: true,
+            sensitivity: 200,
+            auto_hide: false,
+            navigator_hidden: false,
+            navigator_corner: Default::default(),
+            filmstrip_height: crate::ui::theme::FILMSTRIP,
+            grid_metadata: true,
+            loupe_metadata: true,
+            sharpen: true,
+            native_tiles: false,
+            prefetch: 2,
+            thumb_size: 1,
+            portrait: false,
+            sort: Default::default(),
+            direction: Default::default(),
+            font_percent: 100,
             inspector: true,
             left: 240.,
             right: 266.,
-            drag: None,
         }
     }
 }
@@ -204,6 +287,11 @@ pub struct Columns {
 
 impl Layout {
     pub fn validated(mut self) -> Self {
+        self.sensitivity = ((self.sensitivity.clamp(50, 400) + 12) / 25) * 25;
+        self.filmstrip_height = self.filmstrip_height.clamp(84., 300.);
+        self.prefetch = self.prefetch.min(20);
+        self.thumb_size = self.thumb_size.min(3);
+        self.font_percent = self.font_percent.clamp(80, 175);
         self.left = self.left.clamp(168., 420.);
         self.right = self.right.clamp(220., 480.);
         self
@@ -230,11 +318,29 @@ impl Layout {
         }
     }
 
-    pub fn resize(&mut self, width: f32, x: f32) {
-        match self.drag {
-            Some(Panel::Sidebar) => self.left = x.clamp(168., 420.),
-            Some(Panel::Inspector) => self.right = (width - x).clamp(220., 480.),
-            None => {}
+    pub fn adjust_size(&mut self, panel: Option<Panel>, key: &str) -> bool {
+        let (value, min, max, default, step) = match panel {
+            Some(Panel::Sidebar) => (&mut self.left, 168., 420., 240., 8.),
+            Some(Panel::Inspector) => (&mut self.right, 220., 480., 266., -8.),
+            None => (&mut self.filmstrip_height, 84., 300., 116., -8.),
+        };
+        let next = match key {
+            "reset" => default,
+            "home" => min,
+            "end" => max,
+            "left" if panel.is_some() => *value - step,
+            "right" if panel.is_some() => *value + step,
+            "up" if panel.is_none() => *value - step,
+            "down" if panel.is_none() => *value + step,
+            _ => return false,
+        };
+        *value = next.clamp(min, max);
+        true
+    }
+    pub fn resize(&mut self, panel: Panel, width: f32, x: f32) {
+        match panel {
+            Panel::Sidebar => self.left = x.clamp(168., 420.),
+            Panel::Inspector => self.right = (width - x).clamp(220., 480.),
         }
     }
 }
@@ -243,14 +349,25 @@ impl Layout {
 mod tests {
     use super::*;
     #[test]
+    fn resize_keys_respect_edge_direction_limits_and_reset() {
+        let mut l = Layout::default();
+        l.adjust_size(Some(Panel::Inspector), "left");
+        assert_eq!(l.right, 274.);
+        l.adjust_size(None, "up");
+        assert_eq!(l.filmstrip_height, 124.);
+        l.adjust_size(None, "end");
+        l.adjust_size(None, "up");
+        assert_eq!(l.filmstrip_height, 300.);
+        l.adjust_size(None, "reset");
+        assert_eq!(l.filmstrip_height, 116.);
+    }
+    #[test]
     fn panels_yield_to_canvas_then_recover() {
         let mut layout = Layout::default();
         let initial = layout.columns(1200.);
         assert_eq!((initial.left, initial.right), (240., 266.));
-        layout.drag = Some(Panel::Sidebar);
-        layout.resize(1400., 700.);
-        layout.drag = Some(Panel::Inspector);
-        layout.resize(1400., 10.);
+        layout.resize(Panel::Sidebar, 1400., 700.);
+        layout.resize(Panel::Inspector, 1400., 10.);
         for width in [560., 700., 701., 899., 900., 901., 1000., 1400.] {
             let cols = layout.columns(width);
             assert!(cols.center >= 360.);
@@ -265,6 +382,25 @@ mod tests {
         layout.inspector = false;
         assert_eq!(layout.columns(1200.).center, 1200.);
     }
+    #[test]
+    fn tag_filter_matches_children_and_combines_with_filename() {
+        let mut s = Session::default();
+        s.add(vec!["a.jpg".into(), "aa.jpg".into(), "b.jpg".into()]);
+        s.parents.insert(2, 1);
+        s.parents.insert(3, 2);
+        s.marks[0].tags = vec![3, 4];
+        s.marks[1].tags = vec![2];
+        s.marks[2].tags = vec![4];
+        s.filters.tags = vec![1, 4];
+        s.filter("a #海".into());
+        assert_eq!(s.visible, [0]);
+        s.filters.any = true;
+        s.filter("a".into());
+        assert_eq!(s.visible, [0, 1]);
+        s.filter(String::new());
+        assert_eq!(s.visible, [0, 1, 2]);
+    }
+
     #[test]
     fn filtering_keeps_identity_and_navigation_never_wraps() {
         let mut session = Session::default();

@@ -1,6 +1,6 @@
 //! One CoreEvent consumer per application. Only the selected request receives
 //! image upgrades. Metadata delivery is bounded independently of image loading.
-use crate::preview::{self, Photo};
+use crate::app::preview::{self, Photo};
 use async_channel::{Receiver, Sender};
 use oxy_core::{
     OxyApp,
@@ -43,6 +43,7 @@ struct Active {
     images: Option<mpsc::Sender<Box<ImageProjection>>>,
     revision: Option<u64>,
     full: Option<mpsc::Sender<CoreEvent>>,
+    neighbor: Option<(PathBuf, String)>,
 }
 
 #[derive(Clone, Default)]
@@ -64,8 +65,13 @@ impl Selection {
             images: Some(tx),
             revision: None,
             full: None,
+            neighbor: None,
         });
         if let Some(old) = old {
+            if let Some((path, key)) = old.neighbor {
+                app.resource_service
+                    .cancel_preview(path, RenderLevel::Full, &key);
+            }
             if old.full.is_some() {
                 app.resource_service.cancel_preview(
                     old.request.path.clone(),
@@ -86,8 +92,7 @@ impl Selection {
         &self,
         events: mpsc::Receiver<CoreEvent>,
         updates: Sender<(usize, MetadataProjection)>,
-        trees: Sender<()>,
-        inbox: crate::management::Inbox,
+        inbox: crate::inspector::management::Inbox,
     ) {
         for event in events {
             match event {
@@ -97,9 +102,11 @@ impl Selection {
                         let _ = tx.send(event);
                     }
                 }
-                CoreEvent::DirectoryTreeUpdated(_) => {
-                    let _ = trees.try_send(());
+                CoreEvent::LibraryDirectoriesIndexed(_) => inbox.indexed(None),
+                CoreEvent::LibraryIndexed(update) => {
+                    inbox.indexed(Some((update.root_path, update.asset_count)));
                 }
+                CoreEvent::DirectoryTreeUpdated(tree) => inbox.tree(tree),
                 CoreEvent::ImageProjectionUpdated(value) => {
                     let slot = self.0.lock().unwrap();
                     if let Some(active) = slot.as_ref()
@@ -118,9 +125,15 @@ impl Selection {
                         let _ = images.send(value);
                     }
                 }
+                CoreEvent::EmbeddedSyncProgress(p) => inbox.sync(p),
+                CoreEvent::TagAssignmentsScanned => inbox.scanned(),
+                CoreEvent::TagSyncStatusChanged(status) => inbox.tag_status(status),
+                CoreEvent::TagScanProgress(_) => {
+                    inbox.progress();
+                }
                 CoreEvent::AssetTagsUpdated(path) => inbox.changed(path, None),
                 CoreEvent::MetadataProjectionUpdated(value) => {
-                    if value.status == oxy_core::contracts::ResourceLoadStatus::Ready {
+                    if value.status != oxy_core::contracts::ResourceLoadStatus::Loading {
                         inbox.changed(value.path.clone(), Some(value.clone()));
                     }
                     let mut slot = self.0.lock().unwrap();
@@ -175,14 +188,14 @@ type DetailsJob = (Request, Sender<Result<AssetDetailsResult, String>>);
 
 pub struct Services {
     pub core: Arc<OxyApp>,
-    pub trees: Receiver<()>,
     pub changes: Receiver<()>,
-    pub inbox: crate::management::Inbox,
+    pub inbox: crate::inspector::management::Inbox,
     selected: Selection,
     previews: Sender<Load>,
-    full: Sender<crate::full::Job>,
+    full: Sender<crate::loupe::full::Job>,
     details: Sender<DetailsJob>,
-    pub neighbors: Sender<(usize, Vec<PathBuf>)>,
+    pub warm: crate::loupe::warm::Warm,
+    pub neighbors: Sender<(usize, Vec<PathBuf>, bool, u64)>,
 }
 
 impl Services {
@@ -194,12 +207,11 @@ impl Services {
         let selected = Selection::default();
         let listener = selected.clone();
         let (change_tx, changes) = async_channel::bounded(1);
-        let inbox = crate::management::Inbox::new(change_tx);
+        let inbox = crate::inspector::management::Inbox::new(change_tx);
         let events_inbox = inbox.clone();
-        let (tree_tx, trees) = async_channel::bounded(1);
         core.runtime
             .spawn_named("gpui-events".into(), move || {
-                listener.forward(events, updates, tree_tx, events_inbox);
+                listener.forward(events, updates, events_inbox);
             })
             .map_err(|e| e.to_string())?;
         let preview_selection = selected.clone();
@@ -232,38 +244,120 @@ impl Services {
         )?;
         let full_selection = selected.clone();
         let app = Arc::clone(&core);
-        let full = lane(&core, "gpui-full", move |job: crate::full::Job| {
+        let full = lane(&core, "gpui-full", move |job: crate::loupe::full::Job| {
             job.run(&app, &full_selection);
         })?;
-        // Preload at most the immediate neighbors. Never change foreground full selection.
+        // One background request at a time. Never change foreground full selection.
         let neighbor_selection = selected.clone();
         let app = Arc::clone(&core);
+        let warm = crate::loupe::warm::Warm::default();
+        let cache = warm.clone();
         let neighbors = lane(
             &core,
             "gpui-neighbors",
-            move |(id, paths): (usize, Vec<PathBuf>)| {
+            move |(id, paths, sharpen, generation): (usize, Vec<PathBuf>, bool, u64)| {
                 use oxy_core::{contracts::PreviewPriority, resources::service::PreviewInput};
                 for (rank, path) in paths.into_iter().enumerate() {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    let input = PreviewInput {
-                        request_id: format!("neighbor-{id}-{rank}"),
-                        path,
-                        level: RenderLevel::Preview,
-                        priority: PreviewPriority::Preload,
-                        rank: rank as u32,
-                        cross_folder: false,
+                    use oxy_core::{
+                        contracts::{HeifFullPresentation, MediaSatisfaction},
+                        resources::service::HeifFullInput,
                     };
-                    let result = app
-                        .resource_service
-                        .prepare_preview(input)
-                        .and_then(|p| app.resource_service.resolve_preview(p));
-                    if let Ok(projection) = result
-                        && let Some(resource) = projection.result.and_then(|r| r.resource)
-                    {
-                        app.media_resources.release(&resource.resource_id);
+                    if cache.contains(&path) {
+                        continue;
                     }
+                    let request_id = format!("neighbor-{id}-{rank}");
+                    {
+                        let mut slot = neighbor_selection.0.lock().unwrap();
+                        let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
+                            break;
+                        };
+                        active.neighbor = Some((path.clone(), request_id.clone()));
+                    }
+                    let priority = PreviewPriority::Preload;
+                    let service = &app.resource_service;
+                    let projection = if AssetKind::from_path(&path) == Some(AssetKind::Heif) {
+                        let Ok(input) = service.prepare_heif_full(HeifFullInput {
+                            path,
+                            request_id,
+                            priority,
+                            generation: id as u64,
+                            display_sharpening: sharpen,
+                        }) else {
+                            break;
+                        };
+                        if !neighbor_selection.current(id) {
+                            break;
+                        }
+                        match service.resolve_heif_full(input) {
+                            Ok(HeifFullPresentation::Artifact { projection }) => *projection,
+                            Ok(HeifFullPresentation::Tiles { session }) => {
+                                service.cancel_heif(&session.id);
+                                break;
+                            }
+                            Err(_) => break,
+                        }
+                    } else {
+                        let Ok(input) = service.prepare_preview(PreviewInput {
+                            request_id,
+                            path,
+                            level: RenderLevel::Full,
+                            priority,
+                            rank: rank as u32,
+                            cross_folder: false,
+                        }) else {
+                            break;
+                        };
+                        if !neighbor_selection.current(id) {
+                            break;
+                        }
+                        let Ok(projection) = service.resolve_preview(input) else {
+                            break;
+                        };
+                        projection
+                    };
+                    let Some(result) = projection.result else {
+                        break;
+                    };
+                    let Some(resource) = result.resource else {
+                        break;
+                    };
+                    let registry = &app.media_resources;
+                    let lease = registry.resolve(&resource.resource_id);
+                    registry.release(&resource.resource_id);
+                    if result.satisfaction == Some(MediaSatisfaction::Interim)
+                        || !neighbor_selection.current(id)
+                    {
+                        break;
+                    }
+                    if !cache.fits(generation, result.width, result.height) {
+                        break;
+                    }
+                    if result.width.max(result.height) < 4096
+                        && matches!(
+                            AssetKind::from_path(&projection.path),
+                            Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
+                        )
+                    {
+                        continue;
+                    }
+                    let Some(lease) = lease else { break };
+                    let Ok(bytes) = registry.materialize(&lease) else {
+                        break;
+                    };
+                    drop(lease);
+                    if !neighbor_selection.current(id) || app.runtime.is_stopping() {
+                        break;
+                    }
+                    let Ok(pixels) = oxy_media::full_pixels(&bytes, result.geometry) else {
+                        break;
+                    };
+                    if !neighbor_selection.current(id) || app.runtime.is_stopping() {
+                        break;
+                    }
+                    cache.put(generation, projection.path, &bytes, result.geometry, pixels);
                 }
             },
         )?;
@@ -272,21 +366,36 @@ impl Services {
             inbox,
             core,
             neighbors,
+            warm,
             full,
-            trees,
             selected,
             previews,
             details,
         })
     }
 
-    pub fn full(&self) -> async_channel::Receiver<crate::full::Update> {
+    #[cfg(test)]
+    pub fn full(&self) -> async_channel::Receiver<crate::loupe::full::Update> {
+        self.full_with(
+            std::env::var_os("OXY_GPUI_HEIF_TILES").is_some_and(|v| v == "1"),
+            std::env::var_os("OXY_GPUI_HIF_SHARPEN").is_some_and(|v| v == "1"),
+        )
+    }
+
+    pub fn full_with(
+        &self,
+        native_tiles: bool,
+        sharpen: bool,
+    ) -> async_channel::Receiver<crate::loupe::full::Update> {
         let (output, rx) = async_channel::bounded(6);
         let (tx, events) = mpsc::channel();
         if let Some(active) = self.selected.0.lock().unwrap().as_mut() {
             active.full = Some(tx);
-            let _ = self.full.force_send(crate::full::Job {
+            let _ = self.full.force_send(crate::loupe::full::Job {
+                warm: self.warm.clone(),
                 request: active.request.clone(),
+                native_tiles,
+                sharpen,
                 events,
                 output,
             });
@@ -295,8 +404,14 @@ impl Services {
     }
 
     pub fn cancel(&self) {
+        self.warm.begin(&[]);
         let previous = self.selected.0.lock().unwrap().take();
         if let Some(active) = previous {
+            if let Some((path, key)) = active.neighbor {
+                self.core
+                    .resource_service
+                    .cancel_preview(path, RenderLevel::Full, &key);
+            }
             if active.full.is_some() {
                 self.core.resource_service.cancel_preview(
                     active.request.path.clone(),
@@ -329,6 +444,15 @@ impl Services {
     }
 }
 
+// OxyApp profiles share a process-wide media registry. Keep other tests from
+// publishing previews while a test checks for outstanding leases at shutdown.
+#[cfg(test)]
+pub(crate) fn isolate_preview_registry() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,7 +461,7 @@ mod tests {
 
     #[test]
     fn switch_disconnects_old_waiter_and_filters_late_events() {
-        let profile = crate::profile::Profile::new(true).unwrap();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
         let selected = Selection::default();
         let old = selected.replace(&app, Request::new(1, "old.jpg".into()));
@@ -353,8 +477,7 @@ mod tests {
                 listener.forward(
                     events,
                     tx,
-                    async_channel::bounded(1).0,
-                    crate::management::Inbox::new(async_channel::bounded(1).0),
+                    crate::inspector::management::Inbox::new(async_channel::bounded(1).0),
                 );
             })
             .unwrap();
@@ -383,7 +506,8 @@ mod tests {
 
     #[test]
     fn rapid_navigation_finishes_on_latest_asset_and_releases_workers() {
-        let profile = crate::profile::Profile::new(true).unwrap();
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
         let (tx, updates) = async_channel::bounded(1);
         let services = Services::start(Arc::new(app), events, tx).unwrap();

@@ -1,8 +1,8 @@
 //! Full-resolution delivery stays on the core's selected full queue.
 //! One worker transforms tiles, never the event receiver or GPUI thread.
 use crate::{
-    preview::drawable,
-    services::{Request, Selection},
+    app::preview::drawable,
+    app::services::{Request, Selection},
 };
 use gpui::RenderImage;
 use oxy_core::{
@@ -34,7 +34,10 @@ pub enum Update {
 }
 
 pub struct Job {
+    pub warm: crate::loupe::warm::Warm,
     pub request: Request,
+    pub native_tiles: bool,
+    pub sharpen: bool,
     pub events: mpsc::Receiver<CoreEvent>,
     pub output: async_channel::Sender<Update>,
 }
@@ -91,9 +94,9 @@ impl Job {
             path,
             generation,
             priority,
-            display_sharpening: std::env::var_os("OXY_GPUI_HIF_SHARPEN").is_some_and(|v| v == "1"),
+            display_sharpening: self.sharpen,
         })?;
-        let delivery = if std::env::var_os("OXY_GPUI_HEIF_TILES").is_some_and(|v| v == "1") {
+        let delivery = if self.native_tiles {
             service.resolve_heif_tiles(prepared)
         } else {
             service.resolve_heif_full(prepared)
@@ -234,7 +237,13 @@ impl Job {
         let bytes = registry
             .materialize(&lease.ok_or("Expired full resource")?)
             .map_err(|e| e.to_string())?;
-        let pixels = oxy_media::full_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?;
+        let pixels = if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry)
+        {
+            println!("predecoded=hit");
+            warm
+        } else {
+            oxy_media::full_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?
+        };
         drop(bytes);
         let (width, height) = pixels.dimensions();
         checked(width, height)?;
@@ -257,11 +266,15 @@ mod tests {
     #[test]
     #[ignore = "requires DSC00529.ARW and DSC00449.HIF"]
     fn mixed_camera_delivery_releases_resources() {
-        let profile = crate::profile::Profile::new(true).unwrap();
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
-        let services =
-            crate::services::Services::start(Arc::new(app), events, async_channel::bounded(1).0)
-                .unwrap();
+        let services = crate::app::services::Services::start(
+            Arc::new(app),
+            events,
+            async_channel::bounded(1).0,
+        )
+        .unwrap();
         for (id, file) in ["DSC00529.ARW", "DSC00449.HIF"].into_iter().enumerate() {
             let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../tests/fixtures")
@@ -276,7 +289,7 @@ mod tests {
                 .unwrap();
             let details = services.details(request);
             let updates = services.full();
-            let thumb = crate::grid::thumbnail(
+            let thumb = crate::browsing::grid::thumbnail(
                 &services.core,
                 path.clone(),
                 format!("test-{id}"),
@@ -321,11 +334,15 @@ mod tests {
     #[test]
     #[ignore = "requires DSC00529.ARW and its unrotated JpgFromRaw reference"]
     fn camera_pair_at_actual_pixels() {
-        let profile = crate::profile::Profile::new(true).unwrap();
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
-        let services =
-            crate::services::Services::start(Arc::new(app), events, async_channel::bounded(1).0)
-                .unwrap();
+        let services = crate::app::services::Services::start(
+            Arc::new(app),
+            events,
+            async_channel::bounded(1).0,
+        )
+        .unwrap();
         let raw = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/DSC00529.ARW")
             .canonicalize()

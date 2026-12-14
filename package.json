@@ -20,6 +20,7 @@
     "dev": "pnpm --filter @oxyviewer/desktop dev",
     "gpui:dev": "pnpm deps:check && cargo run --locked -p oxyviewer-gpui --",
     "gpui:build": "pnpm deps:check && cargo build --locked --release -p oxyviewer-gpui",
+    "gpui:quality": "pnpm deps:check && cargo run --locked --release -p oxyviewer-gpui --features quality-check -- --quality",
     "gpui:smoke": "node tests/perf/gpui-smoke.mjs",
     "gpui:perf": "node tests/perf/gpui-perf.mjs",
     "build": "pnpm --filter @oxyviewer/desktop build",

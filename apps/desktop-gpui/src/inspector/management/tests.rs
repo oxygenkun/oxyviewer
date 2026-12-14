@@ -1,0 +1,242 @@
+use super::*;
+use crate::{app::profile::Profile, workspace::Session};
+use oxy_core::contracts::ResourceLoadStatus;
+use std::time::Duration;
+
+#[test]
+fn nested_tag_edits_and_deletion_respect_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let (app, _events) = OxyApp::open(Profile::under(dir.path()).paths()).unwrap();
+    let root = app.tags.create_custom_tag(None, "Root").unwrap();
+    let one = app.tags.custom_tag_delete_impact(root.id).unwrap();
+    Write::NewTag(Some(root.id), "Leaf".into())
+        .apply(&app, vec![])
+        .unwrap();
+    assert!(
+        Write::Delete(root.clone(), one)
+            .apply(&app, vec![])
+            .is_err()
+    );
+    let tags = app.tags.custom_tags().unwrap();
+    let leaf = tags
+        .iter()
+        .find(|tag| tag.parent_id == Some(root.id))
+        .unwrap();
+    Write::Rename(leaf.id, Some(root.id), "海".into())
+        .apply(&app, vec![])
+        .unwrap();
+    assert!(
+        app.tags
+            .custom_tags()
+            .unwrap()
+            .iter()
+            .any(|t| t.name == "海")
+    );
+    assert_eq!(ensure_path(&app, None, "root / 海").unwrap(), leaf.id);
+    assert!(ensure_path(&app, None, "/ |").is_err());
+    assert!(
+        Write::Rename(root.id, Some(leaf.id), "Root".into())
+            .apply(&app, vec![])
+            .is_err()
+    );
+    Write::Rename(leaf.id, None, "海".into())
+        .apply(&app, vec![])
+        .unwrap();
+    assert_eq!(
+        app.tags
+            .custom_tag_delete_impact(root.id)
+            .unwrap()
+            .tag_count,
+        1
+    );
+    Write::Rename(leaf.id, Some(root.id), "海".into())
+        .apply(&app, vec![])
+        .unwrap();
+    let two = app.tags.custom_tag_delete_impact(root.id).unwrap();
+    assert_eq!(two.tag_count, 2);
+    Write::Delete(root, two).apply(&app, vec![]).unwrap();
+    assert!(app.tags.custom_tags().unwrap().is_empty());
+    assert!(app.shutdown(Duration::from_secs(4)));
+}
+#[test]
+fn writes_round_trip_and_removing_a_root_keeps_photos() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = Profile::under(temp.path());
+    let photos = temp.path().join("photos");
+    let other = temp.path().join("other");
+    std::fs::create_dir(&photos).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let photos = photos.canonicalize().unwrap();
+    let other = other.canonicalize().unwrap();
+    let path = photos.join("test.jpg");
+    image::RgbImage::new(16, 12).save(&path).unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let (core, _events) = OxyApp::open(profile.paths()).unwrap();
+    let patch = MetadataPatch {
+        rating: Some(Some(4)),
+        pick_label: Some(Some(PickLabel::Accepted)),
+        color_label: Some(Some("Red".into())),
+        title: Some(Some("海".into())),
+        ..Default::default()
+    };
+    Write::Metadata(patch)
+        .apply(&core, vec![path.clone()])
+        .unwrap();
+    core.library_service.add_root(&photos).unwrap();
+    core.library_service.add_root(&other).unwrap();
+    let roots = vec![other.clone(), photos.clone()];
+    assert_eq!(
+        Write::Reorder(roots.clone())
+            .apply(&core, vec![])
+            .unwrap()
+            .roots,
+        Some(roots)
+    );
+    Write::NewTag(None, "test".into())
+        .apply(&core, vec![])
+        .unwrap();
+    let tag = core
+        .tags
+        .custom_tags()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.name == "test")
+        .unwrap();
+    Write::Tag(tag.id, true)
+        .apply(&core, vec![path.clone()])
+        .unwrap();
+    assert!(core.shutdown(Duration::from_secs(5)));
+    drop(core);
+    let (core, _events) = OxyApp::open(profile.paths()).unwrap();
+    let metadata = core
+        .metadata_service
+        .details(path.clone())
+        .unwrap()
+        .details
+        .metadata;
+    assert_eq!(metadata.rating, Some(4));
+    assert_eq!(metadata.pick_label, Some(PickLabel::Accepted));
+    assert_eq!(metadata.color_label.as_deref(), Some("Red"));
+    assert_eq!(metadata.title.as_deref(), Some("海"));
+    let assigned = || {
+        core.tags
+            .asset_tag_assignments_by_path(std::slice::from_ref(&path))
+            .unwrap()[0]
+            .assignments
+            .iter()
+            .any(|a| a.tag.id == tag.id)
+    };
+    assert!(assigned());
+    Write::Tag(tag.id, false)
+        .apply(&core, vec![path.clone()])
+        .unwrap();
+    assert!(!assigned());
+    assert_eq!(
+        Write::Remove(photos).apply(&core, vec![]).unwrap().roots,
+        Some(vec![other])
+    );
+    assert!(core.shutdown(Duration::from_secs(5)));
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
+fn batch_patch_and_tag_preserve_unselected_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let (core, _events) = OxyApp::open(Profile::under(temp.path()).paths()).unwrap();
+    let paths: Vec<_> = (0..3)
+        .map(|n| {
+            let path = temp.path().join(format!("{n}.jpg"));
+            image::RgbImage::new(16, 12).save(&path).unwrap();
+            path.canonicalize().unwrap()
+        })
+        .collect();
+    let selected = vec![paths[0].clone(), paths[2].clone()];
+    Write::Metadata(MetadataPatch {
+        rating: Some(Some(3)),
+        ..Default::default()
+    })
+    .apply(&core, selected.clone())
+    .unwrap();
+    let tag = core.tags.create_custom_tag(None, "Batch").unwrap();
+    let applied = Write::NewTag(None, "batch / 海岸".into())
+        .apply(&core, selected.clone())
+        .unwrap();
+    let leaf = core
+        .tags
+        .custom_tags()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.parent_id == Some(tag.id))
+        .unwrap();
+    assert_eq!(applied.tag, Some(leaf.id));
+    for path in &paths {
+        let rated = core
+            .metadata_service
+            .details(path.clone())
+            .unwrap()
+            .details
+            .metadata
+            .rating
+            == Some(3);
+        assert_eq!(rated, selected.contains(path));
+        let assigned = !core
+            .tags
+            .asset_tag_assignments_by_path(std::slice::from_ref(path))
+            .unwrap()[0]
+            .assignments
+            .is_empty();
+        assert_eq!(assigned, selected.contains(path));
+    }
+    assert!(core.shutdown(Duration::from_secs(5)));
+}
+
+#[test]
+fn combined_filter_tracks_revisions_without_changing_selection() {
+    let mut s = Session::default();
+    s.selected = s.add(vec!["a.jpg".into(), "b.jpg".into(), "a.png".into()]);
+    s.filters = Filters {
+        any: false,
+        minimum: 3,
+        picks: vec![PickLabel::Accepted, PickLabel::Pending],
+        colors: vec!["Red", "Yellow"],
+        tags: vec![7],
+        extension: Some("jpg".into()),
+    };
+    s.filter("A".into());
+    s.append(vec!["aa.jpg".into()]);
+    for i in 0..s.len() {
+        s.marks[i].tags.push(7);
+        s.project(&MetadataProjection {
+            path: s.path(i).to_owned(),
+            source_revision: "source".into(),
+            state_revision: 3,
+            valid_at: 1,
+            status: ResourceLoadStatus::Ready,
+            rating: Some(5),
+            color_label: Some("red".into()),
+            pick_label: Some(PickLabel::Accepted),
+            error: None,
+        });
+    }
+    assert_eq!(s.visible, [0, 3]);
+    let mut update = MetadataProjection {
+        path: "a.jpg".into(),
+        source_revision: "source".into(),
+        state_revision: 2,
+        valid_at: 1,
+        status: ResourceLoadStatus::Ready,
+        rating: None,
+        color_label: None,
+        pick_label: None,
+        error: None,
+    };
+    s.project(&update);
+    assert_eq!(s.visible, [0, 3]);
+    update.state_revision = 4;
+    s.project(&update);
+    assert_eq!(s.visible, [3]);
+    assert_eq!(s.selected, Some(0));
+    s.marks[3].tags.clear();
+    s.refresh_match(3);
+    assert!(s.visible.is_empty());
+}

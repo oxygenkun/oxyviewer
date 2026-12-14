@@ -1,0 +1,485 @@
+//! Start and stop the native window and route selected-photo updates.
+pub(crate) mod preview;
+pub(crate) mod profile;
+pub(crate) mod services;
+
+use crate::{
+    Viewer,
+    browsing::{
+        grid,
+        library::{self, Library},
+    },
+    diagnostics::perf,
+    shell::actions,
+    ui::theme,
+    workspace::{Layout, Session},
+};
+use gpui::{
+    App, Bounds, Context, FocusHandle, PathPromptOptions, QuitMode, ScrollStrategy,
+    UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
+};
+use oxy_core::{OxyApp, contracts::MetadataProjection};
+
+use profile::Profile;
+use services::{Request, Services};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+impl Viewer {
+    pub(crate) fn new(
+        services: Services,
+        layout: Layout,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            services,
+            #[cfg(any(debug_assertions, feature = "quality-check"))]
+            dashboard: Default::default(),
+            operations: Default::default(),
+            settings: Default::default(),
+            catalog: Default::default(),
+            bindings: Default::default(),
+            history: Default::default(),
+            roots: Default::default(),
+            imports: Default::default(),
+            folder_search: Default::default(),
+            probe: None,
+            grid: grid::Grid {
+                size: layout.thumb_size,
+                ..Default::default()
+            },
+            management: Default::default(),
+            library: Library {
+                roots: Vec::new(),
+                ..Library::default()
+            },
+            metadata: None,
+            details: None,
+            paths: VecDeque::new(),
+            smoke: false,
+            closing: None,
+            full_smoke: false,
+            loupe: Default::default(),
+            count: 0,
+            backward: false,
+            focus,
+            modal_focus: cx.focus_handle(),
+            session: Session::default(),
+            scroll: UniformListScrollHandle::new(),
+            layout,
+            finding: false,
+            input: Default::default(),
+            picking: false,
+            shortcuts: false,
+            show_filters: false,
+            photo: None,
+            error: None,
+            measure: None,
+            zoom: false,
+            previous: std::sync::Weak::new(),
+        }
+    }
+
+    pub(crate) fn open(&mut self, folder: bool, cx: &mut Context<Self>) {
+        self.picking = true;
+        let selection = cx.prompt_for_paths(PathPromptOptions {
+            files: !folder,
+            directories: folder,
+            multiple: !folder,
+            prompt: Some(if folder { "Add to library" } else { "Open" }.into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let choice = selection.await;
+            let _ = this.update(cx, |viewer, cx| {
+                viewer.picking = false;
+                cx.notify();
+                match choice {
+                    Ok(Ok(Some(paths))) if folder => {
+                        viewer.import_paths(paths, cx);
+                    }
+                    Ok(Ok(Some(paths))) => {
+                        viewer.open_photos(paths, cx);
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        viewer.error = Some("Could not open the file picker".into());
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_photos(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.session.len() == 0 {
+            self.grid.shown = paths.len() > 1;
+        }
+        if self.library.directory.is_some() || self.catalog.active {
+            self.catalog.leave();
+            self.library = Library {
+                roots: std::mem::take(&mut self.library.roots),
+                generation: self.library.generation + 1,
+                ..Default::default()
+            };
+            self.clear_folder(cx);
+            self.grid.shown = paths.len() > 1;
+        }
+        self.add(paths, cx);
+    }
+    pub(crate) fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(index) = self.session.add(paths) {
+            self.grid.select(&self.session.visible, index, false, false);
+            self.load(index, cx);
+        }
+    }
+
+    pub(crate) fn load(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.count += 1;
+        let id = self.count;
+        if self.library.restore.is_some() {
+            self.library.restore = None;
+            self.library.pending_paths.clear();
+        }
+        self.management.draft = None;
+        self.management.dirty.insert(index);
+        if let Some(old) = self.session.selected
+            && old != index
+        {
+            self.backward = index < old;
+        }
+        self.grid.focused_folder = None;
+        self.session.selected = Some(index);
+        let path = self.session.path(index).to_owned();
+        if let Some(row) = self.session.position() {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+        self.error = None;
+        self.metadata = None;
+        self.details = None;
+        self.reset_loupe(cx);
+        self.measure = None;
+        if let Some(old) = self.photo.take() {
+            self.previous = Arc::downgrade(&old.image);
+            cx.drop_image(old.image, None);
+        }
+        cx.notify();
+        let started = Instant::now();
+        let request = Request::new(id, path);
+        let rx = self.services.preview(request.clone());
+        // preview() installs the selection shared by both worker lanes.
+        self.request_details(request, cx);
+        cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Preview worker stopped".into()));
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.count != id {
+                    return;
+                }
+                match result {
+                    Ok(photo) => {
+                        viewer.measure = Some(started);
+                        viewer.photo = Some(photo);
+                        cx.notify();
+                    }
+                    Err(error) => viewer.failed(error, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn request_details(&self, request: Request, cx: &mut Context<Self>) {
+        let id = request.id;
+        let rx = self.services.details(request);
+        cx.spawn(async move |this, cx| {
+            let result = rx
+                .recv()
+                .await
+                .unwrap_or_else(|_| Err("Metadata worker stopped".into()));
+            let _ = this.update(cx, |viewer, cx| {
+                if viewer.count != id {
+                    return;
+                }
+                viewer.details = Some(result.map(|result| {
+                    viewer.project(id, result.metadata_projection);
+                    result.details
+                }));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn project(&mut self, id: usize, value: MetadataProjection) -> bool {
+        if id != self.count
+            || self.session.current() != Some(value.path.as_path())
+            || self
+                .metadata
+                .as_ref()
+                .is_some_and(|old| old.state_revision >= value.state_revision)
+        {
+            return false;
+        }
+        self.session.project(&value);
+        self.metadata = Some(value);
+        true
+    }
+
+    pub(crate) fn failed(&mut self, error: String, cx: &mut Context<Self>) {
+        eprintln!("Preview failed: {error}");
+        self.error = Some(error);
+        cx.notify();
+        if self.smoke {
+            cx.quit();
+        }
+    }
+
+    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.closing = Some(false);
+        let app = Arc::clone(&self.services.core);
+        let stopped = cx.background_spawn(async move { app.shutdown(Duration::from_secs(3)) });
+        cx.spawn_in(window, async move |this, cx| {
+            let joined = stopped.await;
+            let _ = this.update_in(cx, |view, window, _| {
+                view.closing = Some(joined);
+                window.remove_window();
+            });
+        })
+        .detach();
+    }
+}
+
+pub fn run() -> Result<(), String> {
+    let mut paths: VecDeque<_> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    #[cfg(feature = "quality-check")]
+    if paths.front().is_some_and(|p| p.as_os_str() == "--quality") {
+        return crate::diagnostics::quality::run();
+    }
+    let full_smoke = paths
+        .front()
+        .is_some_and(|p| p.as_os_str() == "--smoke-full");
+    let smoke = full_smoke
+        || paths
+            .front()
+            .is_some_and(|path| path.as_os_str() == "--smoke");
+    if smoke {
+        paths.pop_front();
+    }
+    let temporary = !smoke
+        && paths
+            .front()
+            .is_some_and(|p| p.as_os_str() == "--temporary");
+    if temporary {
+        paths.pop_front();
+    }
+    if (smoke && paths.is_empty())
+        || paths
+            .iter()
+            .any(|p| p.as_os_str() == "--smoke" || p.as_os_str() == "--temporary")
+    {
+        return Err("Usage: oxyviewer-gpui [--temporary] [--folder directory | photo ...] | --smoke[-full] photo ...".into());
+    }
+    let perf = paths
+        .front()
+        .is_some_and(|p| p.as_os_str() == "--perf-grid" || p.as_os_str() == "--perf-scroll");
+    let scroll_probe = paths
+        .front()
+        .is_some_and(|p| p.as_os_str() == "--perf-scroll");
+    let folder = if !smoke && (perf || paths.front().is_some_and(|p| p.as_os_str() == "--folder")) {
+        paths.pop_front();
+        let root = paths
+            .pop_front()
+            .ok_or("Expected a folder")?
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if !paths.is_empty() || !root.is_dir() {
+            return Err("Expected exactly one folder".into());
+        }
+        Some(root)
+    } else {
+        None
+    };
+    let paths = paths
+        .into_iter()
+        .map(std::path::absolute)
+        .collect::<Result<VecDeque<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    let profile = Profile::new(smoke || temporary || perf)?;
+    let (app, events) = OxyApp::open(profile.paths())?;
+    let app = Arc::new(app);
+    let layout = profile.preferences();
+    let writable = layout.is_ok();
+    let (layout, bindings, history) = layout.unwrap_or_else(|e| {
+        eprintln!("Could not read panel settings, leaving the file untouched: {e}");
+        Default::default()
+    });
+    let roots = app.library_service.roots()?;
+    let (updates, rx) = async_channel::bounded(1);
+    let services = Services::start(Arc::clone(&app), events, updates).inspect_err(|_| {
+        app.shutdown(Duration::from_secs(2));
+    })?;
+    gpui_platform::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(move |cx: &mut App| {
+            // Keep the single window model available even when its last window
+            // has already been removed by the platform's close button.
+            let model = std::rc::Rc::new(std::cell::OnceCell::<gpui::Entity<Viewer>>::new());
+            let closing = std::rc::Rc::clone(&model);
+            let mut shutdown = Some((app, profile));
+            cx.on_app_quit(move |cx| {
+                let state = shutdown.take();
+                let stopped = closing.get().and_then(|entity| entity.read(cx).closing);
+                let final_layout = closing.get().map(|entity| {
+                    let v = entity.read(cx);
+                    (v.layout, v.bindings.clone(), v.history.clone())
+                });
+                cx.background_spawn(async move {
+                    if let Some((app, profile)) = state {
+                        if writable
+                            && let Some((layout, bindings, history)) = final_layout
+                            && let Err(e) = profile.save(layout, bindings, history)
+                        {
+                            eprintln!("Could not save panel settings: {e}");
+                        }
+                        if stopped.unwrap_or_else(|| app.shutdown(Duration::from_millis(150))) {
+                            drop(app);
+                            println!("core stopped");
+                        } else {
+                            eprintln!("Core shutdown timed out");
+                            profile.retain();
+                        }
+                    }
+                })
+            })
+            .detach();
+            if smoke && cx.text_system().all_font_names().is_empty() {
+                eprintln!("GPUI has no platform fonts");
+                cx.quit();
+                return;
+            }
+            theme::init(cx);
+            theme::set_font_percent(cx, layout.font_percent);
+            theme::language(layout.chinese);
+            actions::install(cx);
+            actions::menus(cx, layout);
+            let bounds = Bounds::centered(None, size(px(1200.), px(720.)), cx);
+            let opening = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(560.), px(400.))),
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    window.set_window_title("OxyViewer · GPUI");
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    let entity = cx.new(move |cx: &mut Context<Viewer>| {
+                        let mut view = Viewer::new(services, layout, focus, cx);
+                        view.library.roots = roots;
+                        view.bindings = bindings;
+                        view.history = history;
+                        view.smoke = smoke;
+                        view.full_smoke = full_smoke;
+                        if !smoke && !temporary && !perf {
+                            cx.spawn(async move |this, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_secs(60))
+                                    .await;
+                                let _ = this.update(cx, |view, cx| {
+                                    if view.layout.auto_updates {
+                                        view.check_updates(false, cx);
+                                    }
+                                });
+                            })
+                            .detach();
+                        }
+                        view.paths = paths;
+                        view.probe = perf.then(|| perf::GridProbe::new(scroll_probe));
+                        let initial: Vec<_> = if smoke {
+                            view.paths.pop_front().into_iter().collect()
+                        } else {
+                            view.paths.drain(..).collect()
+                        };
+                        cx.spawn(async move |this, cx| {
+                            while let Ok((id, value)) = rx.recv().await {
+                                if this
+                                    .update(cx, |viewer, cx| {
+                                        if viewer.project(id, value) {
+                                            cx.notify();
+                                        }
+                                    })
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                        if !smoke && !perf {
+                            view.run_worker(
+                                "gpui-tag-status",
+                                |core| core.tags.tag_sync_status().map_err(|e| e.to_string()),
+                                |view, result, _| {
+                                    if view.management.sync.is_none() {
+                                        view.management.sync = result.ok();
+                                    }
+                                },
+                                cx,
+                            );
+                        }
+                        let changes = view.services.changes.clone();
+                        cx.spawn(async move |this, cx| {
+                            while changes.recv().await.is_ok() {
+                                if this.update(cx, Viewer::apply_changes).is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                        if !smoke && !perf {
+                            view.check_roots(cx);
+                        }
+                        if let Some(dir) = folder {
+                            view.browse(library::Operation::Open(dir), cx);
+                        } else if initial.is_empty() {
+                            view.grid.shown = true;
+                            view.resume_library(cx);
+                        } else {
+                            view.grid.shown = false;
+                            view.add(initial, cx);
+                        }
+                        view
+                    });
+                    let viewer = entity.downgrade();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        viewer
+                            .update(cx, |v, cx| v.close_window(window, cx))
+                            .is_err()
+                    });
+                    let _ = model.set(entity.clone());
+                    entity
+                },
+            );
+            cx.spawn(async move |cx| {
+                if let Err(error) = opening.await {
+                    eprintln!("Could not open GPUI window: {error}");
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+    Ok(())
+}

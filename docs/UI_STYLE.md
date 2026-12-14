@@ -7,15 +7,84 @@ At the user's request, OxyViewer uses a bright yellow-green accent within these
 macOS vibrancy materials, with a vivid auxiliary tint instead of muted olive.
 Shared controls and menus also retain the original compact sizing.
 
-The experimental GPUI workspace mirrors these colors and compact dimensions
-in `apps/desktop-gpui/src/theme.rs` and `components.rs` with opaque native
-surfaces. The session list and inspector start at 240 and 266 logical pixels.
+## GPUI workspace
+
+Follow the [GPUI Kit design guide](https://gpui-kit.com/docs/design-guides/)
+and the [toolbar composition guide](https://gpui-kit.com/component/toolbar/).
+The native workspace keeps opaque dark surfaces, system typography and a lime
+accent. Use neutral selection fills in navigation, reserve strong emphasis for
+the primary action, focus and selected photos, and keep camera overlays and
+photo pixels independent of the component theme.
+
+Prefer Kit controls backed by [GPUI Base](https://gpui-kit.com/base/).
+When a control needs different styling or layout, compose Base primitives
+and retain their keyboard, focus and pointer behavior. Only propose a custom
+interaction when neither option meets a concrete OxyViewer requirement.
+Describe the limitation and obtain the user's approval of the design first.
+
+- Use Base Dialog for preferences and Base Sheet for file actions. Both
+  contain focus. A Base Popup hosts a Kit List of search suggestions. Keep
+  the Kit Input focused through IME composition and token editing.
+  Use Base resize handles for panel dividers. OxyViewer owns panel width limits
+  and the search query, filters and selection. Give each divider an accessible
+  name, 8 px arrow steps, Home/End limits and a double-click reset.
+- Use Kit context menus for folders and photos. Keep the clicked path stable
+  across asynchronous changes. Use Kit sliders for zoom sensitivity and
+  prefetch, and a validated input with explicit Apply for the cache limit.
+- Use Kit Settings above 700 logical pixels and horizontal Base Tabs at
+  smaller widths. Keep a single selected page. Up/Down moves focus in the
+  sidebar, Left/Right in the tab bar. Enter opens the focused page.
+  RadioGroup applies language changes immediately. NumberInput accepts
+  whole percentages from 80 to 175 and steps between the product presets.
+- Use SidebarMenu for workspace navigation and Base Tree for folders and
+  tags. Build ordered snapshots from committed data and resolve commands
+  by stable row identities. Keep child actions independent of expansion.
+- Use StatusBar for progress, cancellation, retries and time-limited undo.
+  Show terminal file results once with an in-app Notification. Keep file
+  and tag effects in their existing command handlers.
+- Use Kit `Scrollable` for ordinary panels. Keep settings navigation and each
+  page independently keyed. Bind each Kit scrollbar to its virtual list's
+  scroll handle so dragging and keyboard navigation share one viewport.
+  In Loupe, thumbnails start at the leading edge and use the full width of
+  the filmstrip, with no previous or next buttons. The wheel scrolls the
+  strip horizontally without changing the active photo. Selecting a photo
+  brings its thumbnail back into view.
+  The corner navigator shares the main image's pan limits. Convert drag
+  distance through the displayed thumbnail scale. Keep the navigator in
+  the selected corner and hide it when there is no overflow.
+- Define product roles in `apps/desktop-gpui/src/ui/theme.rs`. Use
+  `Theme::update` so Kit components and Base receive the same changes.
+  Read the active theme in views with context and pass roles into helpers.
+  Derive overlays from PhotoTheme. Keep the photo matte, file labels, ratings
+  and camera focus frames independent of navigation and foreground colors.
+  See the [migration record](archive/plans/gpui-kit.md) for component mappings.
+- Kit Root sets the rem size from the saved text preference (80–175%).
+  Use the named rem sizes for labels, body, captions and headings. Keep
+  layout and hit-test offsets in logical pixels, independent of device DPI.
+- Use Kit buttons, tooltips, Lucide icons, keyboard hints, ratings, inputs,
+  switches, menus and progress bars. Route clicks and shortcuts through
+  the same command. Pair visual selection with the accessibility state.
+- Let the center pane determine whether sort controls fit. At compact widths
+  the sort menu includes reverse order. Keep the stars, colors and flags
+  visible and shorten the path and count in the status bar first.
+- Use the same Kit Root for the desktop and offscreen windows. Run
+  `OXY_GPUI_SNAPSHOTS=$(mktemp -d) pnpm gpui:quality` to check the workspace,
+  including enlarged text, keyboard navigation and menu actions.
+
+The sidebar and inspector start at 240 and 266 logical pixels.
 Dragging their dividers preserves at least 360 pixels for the center. Temporary
 narrowing respects the 900 and 700 pixel breakpoints below and restores
 the preferred panel widths when space returns. A persistent profile also
 restores panel widths and visibility across launches. Grid and Loupe share
-the same selection and inspector. The sidebar filters the visible photos.
-The inspector marks the active photo and shows the XMP write destination.
+the same selection and inspector. The 52px toolbar centers search between
+equal side slots. A separate 44px row holds rating, color, flag and sort
+controls. Both the image viewport and pointer zoom use the combined 96px
+header offset. The 28px status bar shows selection and thumbnail controls.
+Default landscape and portrait rows are 194px and 274px tall. The Loupe
+filmstrip reserves 116px when visible. Inspector edits apply to the visible
+selection in Grid and to one photo in Loupe. File actions use a scrollable
+sheet. Settings groups controls by category and keeps the language selector
+bilingual. Camera focus rectangles follow the displayed crop and zoom.
 A lime outline marks selected thumbnails. At 100% the navigator outlines
 the part of the image visible in the canvas.
 
@@ -71,7 +140,8 @@ the current rating or filter value.
   document's 1280px web-page maximum.
 - Retain the original folder-tree density: 30px rows, the existing per-level
   indentation and row padding, and 6px spacing between availability groups.
-- Start the sidebar with the Browse/People tabs and an 8px top inset; omit the
+- Start the sidebar with Browse and Tags and an 8px top inset. Tauri also
+  shows People when the experimental module is enabled. Omit the
   fixed application-name header and its reserved space.
 - Keep the actual operating-system window controls. Do not add decorative
   traffic lights or pretend that a CSS backdrop filter provides native

@@ -1,4 +1,4 @@
-use crate::services::{Request, Selection};
+use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use oxy_core::{
@@ -129,7 +129,7 @@ pub fn drawable(mut pixels: RgbaImage) -> Arc<RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::services::Services;
+    use crate::app::services::Services;
     use oxy_core::{AppPaths, contracts::RenderLevel};
 
     #[test]
@@ -140,6 +140,7 @@ mod tests {
 
     #[test]
     fn core_preview_round_trip_and_shutdown() {
+        let _registry = crate::app::services::isolate_preview_registry();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.jpg");
         image::RgbImage::from_pixel(800, 600, image::Rgb([202, 100, 25]))
