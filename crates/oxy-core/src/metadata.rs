@@ -28,6 +28,7 @@ use std::{
 use thiserror::Error;
 
 mod burst;
+mod text;
 pub use burst::*;
 
 #[cfg(test)]
@@ -1002,6 +1003,20 @@ fn patch_sidecar(
             "PickLabel",
             value.map(pick_label_xmp_value),
         )?;
+    }
+    for (name, field) in [
+        ("title", &patch.title),
+        ("description", &patch.description),
+        ("creator", &patch.creator),
+        ("rights", &patch.copyright),
+    ] {
+        if let Some(value) = field {
+            text::patch(
+                &mut xml,
+                name,
+                &escape_xml(value.as_deref().unwrap_or_default()),
+            )?;
+        }
     }
     if let Some(values) = &patch.keywords {
         xml = set_xmp_array(

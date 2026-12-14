@@ -43,6 +43,10 @@ only when the user explicitly synchronizes into JPEG/HEIF/HIF. The desktop then
 offers a pinned, checksum-verified managed download or an existing executable
 path. `OXY_EXIFTOOL_PATH` and `PATH` remain deployment/development fallbacks.
 
+The shared metadata service also reads and patches Dublin Core title,
+description, creator and rights in adjacent XMP. Localized edits target
+`x-default` and creator edits target the first author. Other languages and
+additional authors are preserved. These fields do not trigger embedded sync.
 For full RAW development, a backend that fails the native-detail requirement
 yields to the next decoder before cache publication.
 
