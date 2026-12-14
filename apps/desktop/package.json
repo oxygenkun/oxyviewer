@@ -4,6 +4,10 @@
   "private": true,
   "license": "AGPL-3.0-only OR LicenseRef-OxyViewer-Commercial",
   "type": "module",
+  "engines": {
+    "node": "26.15.0",
+    "pnpm": "10.34.5"
+  },
   "scripts": {
     "dev": "vite --port 15142",
     "build": "tsc -b && vite build",

@@ -1,0 +1,90 @@
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { prepare as prepareFfmpeg } from "../3rdpart/ffmpeg/prepare.mjs";
+import { prepare as prepareLibheif } from "../3rdpart/libheif/prepare.mjs";
+
+const root = join(import.meta.dirname, "..");
+const read = (path) => readFileSync(join(root, path), "utf8").trim();
+const manifest = JSON.parse(read("package.json"));
+const vcpkg = JSON.parse(read("3rdpart/libheif/vcpkg.json"));
+const heif = JSON.parse(read("3rdpart/libheif/source.json"));
+const run = (program, args) => execFileSync(program, args, { cwd: root, encoding: "utf8" }).trim();
+
+function expect(label, actual, expected) {
+  if (!expected || actual !== expected) {
+    throw new Error(`${label}: expected ${expected}, got ${actual || "(missing)"}`);
+  }
+}
+
+export function checkSubmodules(cwd = root) {
+  for (const path of ["3rdpart/libjpeg-turbo", "3rdpart/libraw"]) {
+    const expected = run("git", ["-C", cwd, "rev-parse", `HEAD:${path}`]);
+    const git = (...args) => run("git", ["-C", join(cwd, path), ...args]);
+    expect(`${path} (run git submodule update --init --recursive)`, git("rev-parse", "HEAD"), expected);
+    if (git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) {
+      throw new Error(`${path} has local changes. Review them before building.`);
+    }
+  }
+}
+
+export function checkWindowsPackages(status) {
+  const records = status.trim().split(/\r?\n\r?\n/).map((entry) =>
+    Object.fromEntries(entry.split(/\r?\n/).map((line) => line.split(": ", 2))),
+  ).filter((entry) => entry.Architecture === vcpkg.triplet && entry.Status === "install ok installed");
+  for (const [name, version] of [["libheif", heif.version], ["libde265", vcpkg.libde265]]) {
+    const installed = records.find((entry) => entry.Package === name && !entry.Feature);
+    expect(`${name}:${vcpkg.triplet}`, installed?.Version, version);
+  }
+  const features = records.filter((entry) => entry.Package === "libheif" && entry.Feature);
+  expect("libheif features", features.map((entry) => entry.Feature).join(","), "libde265");
+}
+
+function checkWindows() {
+  const directory = process.env.VCPKG_ROOT;
+  if (!directory) throw new Error("Set VCPKG_ROOT to the pinned vcpkg checkout. See CONTRIBUTING.md.");
+  expect("vcpkg revision", run("git", ["-C", directory, "rev-parse", "HEAD"]), vcpkg.revision);
+  expect("VCPKGRS_TRIPLET", process.env.VCPKGRS_TRIPLET ?? vcpkg.triplet, vcpkg.triplet);
+  if ("VCPKGRS_DYNAMIC" in process.env) throw new Error("Unset VCPKGRS_DYNAMIC for static libheif.");
+  checkWindowsPackages(readFileSync(join(directory, "installed/vcpkg/status"), "utf8"));
+}
+
+export function checkDependencies({ target, sidecars = false } = {}) {
+  expect("Node.js", process.versions.node, manifest.engines.node);
+  expect(".nvmrc", read(".nvmrc"), manifest.engines.node);
+  if (process.env.npm_config_user_agent) {
+    expect("package manager", process.env.npm_config_user_agent.split(" ")[0], manifest.packageManager.replace("@", "/"));
+  }
+  const rust = read("rust-toolchain.toml").match(/^channel\s*=\s*"([^"]+)"/m)?.[1];
+  expect("rustc", run("rustc", ["-V"]).split(" ")[1], rust);
+  if (process.env.RUSTC) expect("RUSTC", run(process.env.RUSTC, ["-V"]).split(" ")[1], rust);
+  expect("cargo", run("cargo", ["-V"]).split(" ")[1], rust);
+  checkSubmodules();
+
+  // Tauri can query Cargo metadata before it starts the actual build.
+  // Resolve the full graph with --locked first, including path dependencies.
+  const host = run("rustc", ["--print", "host-tuple"]);
+  execFileSync("cargo", ["metadata", "--locked", "--format-version", "1", "--filter-platform", host], {
+    cwd: root, stdio: ["ignore", "ignore", "inherit"],
+  });
+  if (process.platform === "win32") {
+    checkWindows();
+    if (!sidecars) return;
+    prepareFfmpeg(target);
+  } else {
+    const override = Object.keys(process.env).find((key) =>
+      /^(SYSTEM_DEPS_LIBHEIF_|(?:HOST_|TARGET_)?PKG_CONFIG_PATH_|(?:HOST|TARGET)_PKG_CONFIG_PATH$)/.test(key));
+    if (override) throw new Error(`Unset ${override} to use the pinned libheif prefix.`);
+  }
+  prepareLibheif(target);
+}
+
+if (import.meta.main) {
+  try {
+    checkDependencies({ sidecars: process.argv.includes("--prepare") });
+    console.log("Verified pinned build dependencies.");
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

@@ -62,8 +62,9 @@ AssetKind、尺寸、源事实和 PreviewResult 属于 media；分析输入需�
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features oxy-core/contracts -- -D warnings
-cargo test --workspace --features oxy-core/contracts
+pnpm deps:check
+cargo clippy --locked --workspace --all-targets --features oxy-core/contracts -- -D warnings
+cargo test --locked --workspace --features oxy-core/contracts
 pnpm contracts:check
 pnpm check
 pnpm test

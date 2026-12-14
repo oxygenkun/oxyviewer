@@ -26,7 +26,9 @@ pnpm tauri build --bundles nsis
 prepares these dependencies before `dev`, because Cargo links the pinned
 libheif and FFmpeg static prefixes. Only `build`/`bundle` merges the packaging
 overlay. Do not bypass this wrapper with `pnpm exec tauri` for release builds.
-Plain Cargo commands require `pnpm native:prepare` first on macOS and Linux.
+The wrapper checks the locked Cargo graph before Tauri starts and passes
+`--locked` to the build and dev runners. Run `pnpm deps:check` before direct
+Cargo commands and pass `--locked` yourself.
 
 The packaging overlay sets macOS `signingIdentity` to `-`, so Tauri signs the
 embedded executables and the complete app bundle with an ad-hoc signature before
@@ -39,6 +41,10 @@ Tauri's notarization credentials.
 `pnpm ffmpeg:prepare` explicitly prepares and verifies the sidecars without
 building the application; `pnpm native:prepare` additionally installs the
 static prefix and the pinned libheif that links it on macOS and Linux.
+Both static prefixes have local SHA-256 receipts for headers, libraries and
+link metadata. Changes invalidate the cached build. libheif also records the
+FFmpeg prefix digest in its build recipe and verifies the libavcodec and
+libavutil archive paths selected by CMake.
 
 Prerequisites: Node, Rust, curl, tar with xz support, Bash, GNU Make and a C
 compiler; x86_64 builds also need NASM for SIMD. macOS uses Xcode command-line

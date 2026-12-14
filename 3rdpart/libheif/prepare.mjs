@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, copyFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { prepare as prepareFfmpeg } from "../ffmpeg/prepare.mjs";
+import { prepare as prepareFfmpeg, prefixDigest } from "../ffmpeg/prepare.mjs";
 
 // Builds the pinned libheif for macOS/Linux as a static library with the FFmpeg
 // decoder, linked against the pinned FFmpeg static prefix. Windows links
@@ -34,7 +34,7 @@ function patchPkgConfig(pkgConfigPath) {
   const text = readFileSync(pkgConfigPath, "utf8");
   const privateLibs = /^Libs\.private:(.*)$/m.exec(text)?.[1].trim() ?? "";
   const ffmpegFlags = run("pkg-config", ["--libs", "libavcodec", "libavutil"], {
-    env: { ...process.env, PKG_CONFIG_PATH: join(ffmpegPrefix, "lib", "pkgconfig") },
+    env: { ...process.env, PKG_CONFIG_PATH: "", PKG_CONFIG_LIBDIR: join(ffmpegPrefix, "lib", "pkgconfig") },
   }).trim();
   if (!ffmpegFlags.includes("-lavcodec")) {
     throw new Error("pkg-config did not report libavcodec; the FFmpeg prefix is incomplete");
@@ -54,10 +54,13 @@ function patchPkgConfig(pkgConfigPath) {
 }
 
 function verifyPkgConfig() {
-  const libs = run("pkg-config", ["--libs", "libheif"], {
-    env: { ...process.env, PKG_CONFIG_PATH: join(installPrefix, "lib", "pkgconfig") },
-  });
-  for (const required of ["-lheif", "-lavcodec", "-lavutil"]) {
+  const env = { ...process.env, PKG_CONFIG_PATH: "", PKG_CONFIG_LIBDIR: join(installPrefix, "lib", "pkgconfig") };
+  if (run("pkg-config", ["--modversion", "libheif"], { env }).trim() !== source.version ||
+      run("pkg-config", ["--variable=prefix", "libheif"], { env }).trim() !== installPrefix) {
+    throw new Error(`Expected libheif ${source.version} under ${installPrefix}`);
+  }
+  const libs = run("pkg-config", ["--libs", "libheif"], { env }).replaceAll("\\ ", " ");
+  for (const required of [`-L${installPrefix}/lib`, `-L${ffmpegPrefix}/lib`, "-lheif", "-lavcodec", "-lavutil"]) {
     if (!libs.includes(required)) {
       throw new Error(`libheif.pc is missing ${required}; run pnpm heif:prepare again`);
     }
@@ -94,11 +97,8 @@ export function prepare(requestedTarget) {
     throw new Error(`libheif requires a native build for ${target}; host is ${host}. Cross/universal builds are not configured.`);
   }
   const ffmpegReceiptPath = join(root, "target", "ffmpeg", target, "receipt.json");
-  if (!existsSync(ffmpegReceiptPath) || !existsSync(join(ffmpegPrefix, "lib", "pkgconfig", "libavcodec.pc"))) {
-    console.log("Preparing the pinned FFmpeg static prefix first");
-    prepareFfmpeg(requestedTarget);
-  }
-  const ffmpegRecipe = JSON.parse(readFileSync(ffmpegReceiptPath, "utf8")).recipe;
+  prepareFfmpeg(requestedTarget);
+  const ffmpeg = JSON.parse(readFileSync(ffmpegReceiptPath, "utf8"));
 
   const cache = join(root, "target", "libheif", target);
   const archive = join(cache, `libheif-${source.version}.tar.gz`);
@@ -110,7 +110,7 @@ export function prepare(requestedTarget) {
       readFileSync(join(here, "source.json")),
       readFileSync(join(here, "build.sh")),
       readFileSync(fileURLToPath(import.meta.url)),
-      Buffer.from(`${target}\n${ffmpegRecipe}`),
+      Buffer.from(`${target}\n${ffmpeg.recipe}\n${ffmpeg.prefixDigest}`),
     ]),
   );
   mkdirSync(cache, { recursive: true });
@@ -131,7 +131,7 @@ export function prepare(requestedTarget) {
   }
   const reusable = cached?.recipe === recipe
     && existsSync(join(sourceDir, "CMakeLists.txt"))
-    && existsSync(join(installPrefix, "lib", "libheif.a"));
+    && cached.prefixDigest && cached.prefixDigest === prefixDigest(installPrefix);
   if (!reusable) {
     rmSync(buildDir, { recursive: true, force: true });
     rmSync(sourceDir, { recursive: true, force: true });
@@ -146,13 +146,16 @@ export function prepare(requestedTarget) {
       stdio: "inherit",
     });
     const cacheFile = readFileSync(join(buildDir, "CMakeCache.txt"), "utf8");
-    if (!cacheFile.includes(`FFMPEG_avcodec_LIBRARY:FILEPATH=${ffmpegPrefix}`)) {
-      throw new Error("libheif did not link the pinned FFmpeg prefix; remove a system FFmpeg from the search path");
+    for (const name of ["avcodec", "avutil"]) {
+      if (!cacheFile.split(/\r?\n/).includes(`FFMPEG_${name}_LIBRARY:FILEPATH=${ffmpegPrefix}/lib/lib${name}.a`)) {
+        throw new Error(`libheif did not link the pinned lib${name} archive`);
+      }
     }
     patchPkgConfig(join(installPrefix, "lib", "pkgconfig", "libheif.pc"));
   }
   verifyPkgConfig();
-  writeFileSync(receipt, `${JSON.stringify({ ...source, target, recipe }, null, 2)}\n`);
+  const result = { ...source, target, recipe, prefixDigest: prefixDigest(installPrefix) };
+  writeFileSync(receipt, `${JSON.stringify(result, null, 2)}\n`);
   console.log(`Verified pinned libheif ${source.version} static prefix: ${installPrefix}`);
 }
 

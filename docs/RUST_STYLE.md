@@ -8,8 +8,9 @@ Run these commands from the repository root before submitting Rust changes:
 
 ```bash
 cargo fmt --all --check
-cargo clippy --workspace --all-targets --features oxy-core/contracts -- -D warnings
-cargo test --workspace --features oxy-core/contracts
+pnpm deps:check
+cargo clippy --locked --workspace --all-targets --features oxy-core/contracts -- -D warnings
+cargo test --locked --workspace --features oxy-core/contracts
 ```
 
 CI runs the same checks. `-D warnings` covers compiler warnings in addition to
