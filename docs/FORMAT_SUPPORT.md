@@ -43,6 +43,9 @@ only when the user explicitly synchronizes into JPEG/HEIF/HIF. The desktop then
 offers a pinned, checksum-verified managed download or an existing executable
 path. `OXY_EXIFTOOL_PATH` and `PATH` remain deployment/development fallbacks.
 
+For full RAW development, a backend that fails the native-detail requirement
+yields to the next decoder before cache publication.
+
 Inspector capture fields prefer corresponding adjacent XMP values, then
 embedded XMP, then EXIF/MakerNotes. This includes aperture, exposure time, focal
 length, ISO, exposure compensation, capture time, camera/lens names, and Camera

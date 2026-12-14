@@ -614,7 +614,22 @@ fn resolves_full_detail_raw_fixture() {
         &CancellationToken::default(),
     )
     .unwrap();
-    assert_eq!(warm, full);
+    // The cold decoder and warm cache hit necessarily have different timing
+    // and backend diagnostics. All artifact and image facts must still match.
+    assert_eq!(
+        warm.diagnostics.as_ref().and_then(|d| d.backend.as_deref()),
+        Some("cached artifact")
+    );
+    assert_eq!(
+        PreviewResult {
+            diagnostics: None,
+            ..warm
+        },
+        PreviewResult {
+            diagnostics: None,
+            ..full.clone()
+        }
+    );
     let facts = full.image_facts.as_ref().unwrap();
     assert!(facts.is_consistent());
     assert_eq!(facts.native_detail(), full.kind == PreviewKind::Developed);
