@@ -1,7 +1,7 @@
 # Bundled FFmpeg
 
 OxyViewer ships standalone `oxy-ffmpeg` and `oxy-ffprobe` programs built from
-unmodified FFmpeg 9.0.1. On Windows the application does not link FFmpeg
+unmodified FFmpeg 9.1. On Windows the application does not link FFmpeg
 libraries. On macOS and Linux the pinned libheif FFmpeg decoder links the same
 statically built libraries into the application, so the relink and
 corresponding-source material below covers the application packages as well.
@@ -111,7 +111,7 @@ Every package includes `licenses/ffmpeg` under its Tauri resources directory:
 
 The exact source archive is intentionally excluded from application and portable
 installations because it is not needed at runtime. CI instead attaches one
-checksum-verified `OxyViewer_<version>_FFmpeg_9.0.1_source.tar.xz` asset to the
+checksum-verified `OxyViewer_<version>_FFmpeg_9.1_source.tar.xz` asset to the
 matching GitHub Release. Keep the installed materials and the separate source
 asset available when redistributing releases; together they allow rebuilding
 the standalone FFmpeg programs. Update

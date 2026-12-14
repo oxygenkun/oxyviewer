@@ -25,7 +25,7 @@ function run(program, args, options = {}) {
   return `${result.stdout ?? ""}${result.stderr ?? ""}`;
 }
 
-// Upstream 1.23.4 never adds its FFmpeg dependency to libheif.pc: the
+// Upstream 1.23.7 never adds its FFmpeg dependency to libheif.pc: the
 // CMakeLists.txt check reads FFMPEG_DECODER_FOUND, which no code path sets, so
 // `Requires.private` stays empty while the static archive still needs libavcodec
 // and libavutil. Expand the pinned FFmpeg flags into the installed .pc so
@@ -141,12 +141,6 @@ export function prepare(requestedTarget) {
     if (sha(readFileSync(join(here, "COPYING"))) !== sha(readFileSync(join(sourceDir, "COPYING")))) {
       throw new Error("3rdpart/libheif/COPYING does not match the pinned libheif source");
     }
-    // heifio only serves the example programs, but libheif adds it
-    // unconditionally and it pulls optional host image libraries (PNG, WebP,
-    // TIFF) into the build. Drop it so the static prefix links nothing beyond
-    // the pinned FFmpeg libraries and the C++ runtime.
-    const cmakeLists = join(sourceDir, "CMakeLists.txt");
-    writeFileSync(cmakeLists, readFileSync(cmakeLists, "utf8").replace(/^add_subdirectory\(heifio\)\n/m, ""));
     console.log(`Building libheif ${source.version} for ${target} with the FFmpeg decoder`);
     run("bash", [join(here, "build.sh"), target, sourceDir, buildDir, ffmpegPrefix, installPrefix], {
       stdio: "inherit",

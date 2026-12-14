@@ -757,7 +757,12 @@ fn decodes_full_resolution_heif_fixture() {
         .unwrap()
         .into_decoder()
         .unwrap();
-    assert!(decoder.icc_profile().unwrap().is_some());
+    // Only a verified sRGB transform warrants adding a profile to the decoded JPEG.
+    let facts = full.image_facts.as_ref().unwrap();
+    let converted_to_srgb = facts.processing.iter().any(|step| {
+        matches!(step, crate::types::ImageOperation::ColorConvert { target } if target == "sRGB")
+    });
+    assert_eq!(decoder.icc_profile().unwrap().is_some(), converted_to_srgb);
 }
 
 #[test]

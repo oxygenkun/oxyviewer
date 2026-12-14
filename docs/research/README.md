@@ -4,6 +4,9 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-14: Rust 1.100.1 and Tauri 2.13 dependency review](2026-12-14-dependency-review.md)
+  — Windows command dispatch, SQLite WAL, GTK compatibility, native codecs and HIF measurements.
+
 - [2026-10-16: bounded embedded-metadata write concurrency](2026-10-16-embedded-metadata-concurrency-validation.md)
   — 1/2/4-session component and release core SMB comparisons, directory-read
   contention, two-session default, cancellation/partial successes, and visible

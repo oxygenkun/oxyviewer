@@ -26,7 +26,7 @@ PQ/HLG 源在映射通过验证前提示暂不支持，封面与播放采用相�
 
 ## 先解决两个技术问题
 
-1. **现有 FFmpeg 缺少解码器。** [源清单](../../3rdpart/ffmpeg/source.json)固定 9.0.1。
+1. **现有 FFmpeg 缺少解码器。** [源清单](../../3rdpart/ffmpeg/source.json)固定 9.1。
    [构建脚本](../../3rdpart/ffmpeg/build.sh)和本机待打包的 Windows x64
    `oxy-ffmpeg -decoders` 均只有 HEVC、MJPEG、rawvideo。已有 MOV/MP4 解封装，
    没有 H.264 或音频解码。Windows 使用 MinGW 构建独立程序，Rust 应用使用 MSVC。

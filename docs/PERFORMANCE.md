@@ -1137,7 +1137,7 @@ None when disabled. Cache hits do not apply sharpening again.
 After tile publication, foreground admission is released and completion is emitted.
 A cancellable dwell and independent cache lane admit assembly of the actual display
 tiles; Arc references avoid copying their compressed payloads. Compatible JPEG tiles
-now use statically linked libjpeg-turbo 3.1.3 coefficient stitching with fixed Huffman
+now use statically linked libjpeg-turbo 3.2.1 coefficient stitching with fixed Huffman
 tables. Output plus largest input coefficient arrays and 8 MiB headroom must fit
 256 MiB. Unsupported formats use the background pixel fallback (256 MiB canvas);
 corrupt/incomplete inputs fail without publication. Neither path reopens HIF for a

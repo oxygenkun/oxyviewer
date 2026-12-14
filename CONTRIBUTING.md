@@ -27,20 +27,6 @@ You will need:
 - NASM on `PATH`, or the `NASM` environment variable pointing to it, for the
   libjpeg-turbo SIMD backend on x86/x64
 
-On Windows, install the pinned libheif before building the Rust workspace
-(replace `C:\vcpkg` if `VCPKG_ROOT` points elsewhere):
-
-```powershell
-C:\vcpkg\vcpkg.exe install "libheif[core]:x64-windows-static-md"
-```
-
-libheif resolves from the vcpkg curated registry, so the checkout must be at or
-after vcpkg commit `0635f447edcc25f50645afade4e91a229a35fcdc`, the revision that
-added the 1.23.4 port that satisfies the security baseline. Run
-`git -C C:\vcpkg pull` first if an older version is selected. CI checks out that
-revision explicitly instead of using the one bundled with the runner image. The
-Windows libheif decodes HEVC through libde265; it is not linked against FFmpeg.
-
 Clone the repository with its submodules, then install the frontend
 dependencies:
 
@@ -49,6 +35,23 @@ git clone --recurse-submodules <repository-url>
 cd oxyviewer
 pnpm install --frozen-lockfile
 ```
+
+On Windows, use a dedicated vcpkg checkout at the same revision as CI.
+From the repository root, run the following in PowerShell.
+
+```powershell
+$env:VCPKG_ROOT = Join-Path $PWD "build/vcpkg"
+git clone https://github.com/microsoft/vcpkg.git $env:VCPKG_ROOT
+git -C $env:VCPKG_ROOT switch --detach b7231dbf6f3963041f39f89a6fe3765528c5e3b3
+& "$env:VCPKG_ROOT/bootstrap-vcpkg.bat"
+& "$env:VCPKG_ROOT/vcpkg.exe" install "libheif[core,libde265]:x64-windows-static-md"
+```
+
+Set `VCPKG_ROOT` to that checkout again in new shells. After switching roots,
+run `cargo clean -p libheif-sys` and `cargo clean --release -p libheif-sys`
+to refresh cached native link paths. This port needs an explicit `libde265`
+feature to decode HEVC with libde265 1.1.3 in libheif 1.23.7. The `hevc`
+feature enables the x265 encoder and is not needed.
 
 On macOS and Linux, build the pinned native media libraries before any Cargo
 command. Cargo resolves the resulting static libheif through
@@ -283,7 +286,7 @@ remain attached to the release.
 
 Windows vcpkg and Rust link caches include the MSVC toolset version (falling
 back to the runner image version when the toolset is not exported), the pinned
-vcpkg revision, and the core-only feature selection in their keys. The toolset
+vcpkg revision, and the libde265 feature selection in their keys. The toolset
 version changes only when the compiler does, so an unrelated runner image update
 still reuses the cached binary packages instead of rebuilding them.
 

@@ -14,15 +14,15 @@ runtime lookup and installer verification.
 
 The installed `licenses/ffmpeg` directory includes this recipe, the pinned
 source manifest and the effective configuration. Download the corresponding
-`OxyViewer_<version>_FFmpeg_9.0.1_source.tar.xz` asset from the GitHub Release
+`OxyViewer_<version>_FFmpeg_9.1_source.tar.xz` asset from the GitHub Release
 matching the installed OxyViewer version. Its SHA-256 must match `source.json`.
 Copy it into this directory, then install the native compiler, GNU Make, Bash
 and tar (plus NASM on x86_64). For Windows use MSYS2 UCRT64 with its GCC
 toolchain. Extract the archive and run:
 
 ```sh
-tar -xf ffmpeg-9.0.1.tar.xz
-bash build.sh aarch64-apple-darwin "$PWD/ffmpeg-9.0.1" "$PWD/build"
+tar -xf ffmpeg-9.1.tar.xz
+bash build.sh aarch64-apple-darwin "$PWD/ffmpeg-9.1" "$PWD/build"
 ```
 
 Pass an absolute install prefix as the fourth argument to also build the static

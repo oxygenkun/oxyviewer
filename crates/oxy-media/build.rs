@@ -63,6 +63,13 @@ fn build_libjpeg(manifest_dir: &Path) {
         .define("REQUIRE_SIMD", "ON")
         .define("CMAKE_POSITION_INDEPENDENT_CODE", "ON")
         .build_target("jpeg-static");
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|value| value == "msvc");
+    if msvc {
+        // jpeg-static otherwise forces /MT even when Rust and the C wrappers use /MD.
+        let static_crt = env::var("CARGO_CFG_TARGET_FEATURE")
+            .is_ok_and(|features| features.split(',').any(|feature| feature == "crt-static"));
+        config.define("WITH_CRT_DLL", if static_crt { "OFF" } else { "ON" });
+    }
     if let Some(nasm) = env::var_os("NASM") {
         config.define("CMAKE_ASM_NASM_COMPILER", nasm);
     }
@@ -75,7 +82,6 @@ fn build_libjpeg(manifest_dir: &Path) {
         "cargo:rustc-link-search=native={}",
         built.join("build").display()
     );
-    let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|value| value == "msvc");
     cc::Build::new()
         .include(source.join("src"))
         .include(built.join("build"))

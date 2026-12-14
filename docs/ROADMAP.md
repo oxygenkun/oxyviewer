@@ -133,7 +133,7 @@ now fixture coverage, cancellation, platform packaging, and conflict safety.
 - [x] Scoped `loupe / visible / nearby / preload` scheduling with request
   coalescing, two preview workers, up-tier cache reuse, and a shared decode gate
 - [x] Direct JPEG/PNG/WebP display and semantic TIFF preview routing
-- [x] Pinned LibRaw 0.22.2 source submodule build, dimensions, embedded RAW preview, half-size
+- [x] Pinned LibRaw 0.22.3 source submodule build, dimensions, embedded RAW preview, half-size
   fallback, 512/4096 caches, and full-resolution development
 - [x] Near-full-size RAW embedded-JPEG fast path and measured macOS ImageIO/Core Image RAW JPEG fallbacks
 - [x] HEIF embedded-preview fast path, ICC/HDR-to-SDR conversion, and bounded
