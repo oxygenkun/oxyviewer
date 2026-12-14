@@ -221,7 +221,7 @@ impl FolderMigrationService {
         tree::require_absent(&staging).map_err(message)?;
         let mut manifest = Tree::scan(&source, || self.background_checkpoint()).map_err(message)?;
         manifest
-            .validate_source_attributes(&source, || self.background_checkpoint())
+            .validate_source_attributes(&source, None, || self.background_checkpoint())
             .map_err(message)?;
         let bytes = manifest.bytes();
         if bytes > fs2::available_space(destination_parent).map_err(message)? {
@@ -302,7 +302,9 @@ impl FolderMigrationService {
         let publish = (|| {
             sync_directory(source_parent).map_err(message)?;
             tree::require_directory_identity(&recovery, &source_identity).map_err(message)?;
-            manifest.verify_moved_source(&recovery).map_err(message)?;
+            manifest
+                .verify_moved_source(&recovery, &staging)
+                .map_err(message)?;
             rename_exclusive(&staging, &destination).map_err(message)?;
             status.staging = None;
             sync_directory(destination_parent).map_err(message)?;

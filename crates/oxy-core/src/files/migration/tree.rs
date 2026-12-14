@@ -193,7 +193,7 @@ impl Tree {
             } else {
                 (source.join(relative), staging.join(relative))
             };
-            super::attributes::require_plain_data(&from)?;
+            super::attributes::check_data(&from, Some(&to))?;
             super::attributes::preserve_permissions(&from, &to, &plain_metadata(&from)?)?;
         }
         Ok(())
@@ -202,6 +202,7 @@ impl Tree {
     pub(super) fn validate_source_attributes(
         &self,
         source: &Path,
+        staging: Option<&Path>,
         mut checkpoint: impl FnMut() -> io::Result<()>,
     ) -> io::Result<()> {
         for relative in self.directories.iter().chain(self.files.keys()) {
@@ -211,12 +212,19 @@ impl Tree {
             } else {
                 source.join(relative)
             };
-            super::attributes::require_plain_data(&path)?;
+            let target = staging.map(|root| {
+                if relative.as_os_str().is_empty() {
+                    root.to_owned()
+                } else {
+                    root.join(relative)
+                }
+            });
+            super::attributes::check_data(&path, target.as_deref())?;
         }
         Ok(())
     }
 
-    pub(super) fn verify_moved_source(&self, recovery: &Path) -> io::Result<()> {
+    pub(super) fn verify_moved_source(&self, recovery: &Path, staging: &Path) -> io::Result<()> {
         let observed = Self::scan(recovery, || Ok(()))?;
         if observed.directories != self.directories || observed.files.len() != self.files.len() {
             return Err(changed(recovery));
@@ -226,7 +234,7 @@ impl Tree {
                 return Err(changed(&now.source.canonical_path));
             }
         }
-        observed.validate_source_attributes(recovery, || Ok(()))
+        observed.validate_source_attributes(recovery, Some(staging), || Ok(()))
     }
 
     pub(super) fn verify_staged_contents(
@@ -358,6 +366,8 @@ fn copy_file(
         temporary
             .persist_noclobber(destination)
             .map_err(|error| error.error)?;
+        #[cfg(target_os = "macos")]
+        super::attributes::check_data(source, Some(destination))?;
         super::attributes::preserve_permissions(source, destination, &metadata)?;
         let destination = observe_plain(destination)?;
         return Ok((
