@@ -1,9 +1,25 @@
 //! Translate interface labels only. Command IDs and user data stay unchanged.
 use crate::workspace::Layout;
 impl Layout {
+    pub fn sync_summary(&self, status: &oxy_core::contracts::TagSyncStatus) -> String {
+        let (pending, failed) = (status.pending_count, status.failed_count);
+        if self.chinese {
+            format!("XMP · {pending} 待写 · {failed} 失败")
+        } else {
+            format!("XMP · {pending} pending · {failed} failed")
+        }
+    }
+    pub fn scan_summary(&self, processed: usize, failed: usize) -> String {
+        if self.chinese {
+            format!("已处理 {processed} · 失败 {failed}")
+        } else {
+            format!("{processed} processed · {failed} failed")
+        }
+    }
+
     pub fn selected(&self, count: usize) -> String {
         if self.chinese {
-            format!("已选 {count} 张")
+            format!("{count} 已选")
         } else {
             format!("{count} selected")
         }
@@ -40,9 +56,19 @@ impl Layout {
             "Resize sidebar" => "调整侧栏宽度",
             "Resize inspector" => "调整检查器宽度",
             "Resize filmstrip" => "调整胶片栏高度",
+            "Tag folder view" => "标签文件夹视图",
+            "Scan" => "扫描",
+            "All roots" => "全部根目录",
+            "Scan scope" => "扫描范围",
+            "Scan cancelled" => "扫描已取消",
+            "Scan complete" => "扫描完成",
+            "Scan paused" => "扫描已暂停",
+            "Reading embedded tags" => "正在读取内嵌标签",
+            "Reading sidecars" => "正在读取侧车文件",
+            "No matching photos here" => "这里没有匹配的照片",
             "Scan all folders" => "扫描全部文件夹",
             "All tags" => "全部标签",
-            "Search tags…" => "搜索标签…",
+            "Search tags…" => "搜索标签或路径",
             "Registering…" => "正在登记…",
             "Choose destination parent" => "选择目标父目录",
             "Delete folder…" => "删除文件夹…",
@@ -174,25 +200,32 @@ impl Layout {
             "File size" => "文件大小",
             "Full image" => "完整图像",
             "Preview" => "预览",
-            "Pixels" => "像素",
+            "Pixels" => "像素尺寸",
             "View" => "视图",
             "Display scale" => "显示缩放",
             "Metadata" => "元数据",
             "Reading metadata…" => "读取元数据…",
             "Original" => "原图",
-            "Camera" => "相机",
-            "Lens" => "镜头",
+            "Camera" => "相机型号",
+            "Lens" => "镜头型号",
             "Captured" => "拍摄时间",
             "Focal length" => "焦距",
             "Aperture" => "光圈",
-            "Exposure" => "曝光时间",
+            "Exposure" => "快门",
+            "Exposure value" => "曝光",
+            "Edit tags" => "编辑标签",
+            "Edit metadata" => "编辑元数据",
+            "No applications yet. Add one to open originals from the photo menu." => {
+                "尚未添加应用。添加后可从照片右键菜单打开原件。"
+            }
+            "Clear color label" => "清除颜色标签",
             "Compensation" => "曝光补偿",
             "Chroma" => "色度采样",
             "Temperature" => "色温",
             "Tint" => "色调",
             "Dynamic range" => "动态范围",
             "Drive mode" => "拍摄模式",
-            "Rating" => "评分",
+            "Rating" => "星标",
             "Color" => "颜色",
             "Pick" => "旗标",
             "Unrated" => "未评分",
@@ -227,7 +260,7 @@ impl Layout {
             "Decrease" => "减小",
             "Increase" => "增大",
             "Zoom sensitivity" => "缩放灵敏度",
-            "Full images ahead" => "预加载完整图数量",
+            "Full images ahead" => "最大预解码张数",
             "Zoom with mouse wheel" => "滚轮缩放",
             "Camera focus areas" => "相机对焦区域",
             "Show grid metadata" => "显示网格元数据",
@@ -366,7 +399,7 @@ impl Layout {
             "General" => "常规",
             "Display" => "显示",
             "Manage how OxyViewer works" => "按模块管理 OxyViewer 的工作方式",
-            "Media" => "媒体",
+            "Media" => "媒体与缓存",
             "Library" => "图库",
             "Apps" => "外部应用",
             "Repository" => "代码仓库",

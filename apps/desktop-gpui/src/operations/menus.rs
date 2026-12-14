@@ -27,8 +27,8 @@ fn path_items(
 ) -> PopupMenu {
     let mut menu = menu;
     for (key, value) in [
-        ("Copy absolute path", path.to_string_lossy().into_owned()),
         ("Copy relative path", relative(root, path)),
+        ("Copy absolute path", path.to_string_lossy().into_owned()),
     ] {
         menu = menu.item(
             PopupMenuItem::new(layout.text(key)).on_click(move |_, _, cx| {
@@ -68,8 +68,9 @@ impl Viewer {
                 .filter(|r| path.starts_with(r))
                 .max_by_key(|r| r.components().count())
                 .or(state.library.root.as_ref())
-                .map_or_else(|| path.parent().unwrap_or(&path), PathBuf::as_path);
-            let mut menu = path_items(menu.action_context(state.focus.clone()), l, root, &path);
+                .map_or_else(|| path.parent().unwrap_or(&path), PathBuf::as_path)
+                .to_owned();
+            let mut menu = menu.action_context(state.focus.clone());
             let settings = state.services.core.external_apps.get().unwrap_or_default();
             let permanent = state.library.permanent;
             let external = {
@@ -85,7 +86,6 @@ impl Viewer {
                     })
                 }
             };
-            menu = menu.separator();
             if let Some(app) = settings
                 .apps
                 .iter()
@@ -113,6 +113,7 @@ impl Viewer {
                     ),
                 )
             });
+            menu = path_items(menu.separator(), l, &root, &path);
             let mut entries = vec![("Photo actions", Command::File(Action::Menu))];
             if view.read(cx).catalog.active {
                 entries.push((

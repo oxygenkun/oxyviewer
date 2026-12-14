@@ -1,6 +1,7 @@
 use crate::{
     Viewer,
     browsing::catalog::Browse,
+    browsing::directory::Folder,
     operations::Action,
     settings::Setting,
     shell::actions::{Command, MOD},
@@ -23,6 +24,11 @@ impl Viewer {
     ) -> Div {
         let l = &self.layout;
         let tags = self.catalog.active;
+        let failed_root = self.library.failed_root.as_ref().and_then(|root| {
+            self.roots
+                .failure(root)
+                .map(|error| format!("{} · {error}", name(root)))
+        });
         let count = self.browse_count();
         let add = self.can_load() && !self.library.busy;
         let highlight = matches!(l.guide, crate::shell::guidance::Guide::Folder)
@@ -37,7 +43,7 @@ impl Viewer {
                         "browse",
                         "Browse",
                         IconName::Images,
-                        count,
+                        Some(count),
                         !tags,
                         Command::Grid,
                     ),
@@ -45,7 +51,7 @@ impl Viewer {
                         "browse-tags",
                         "Tags",
                         IconName::Tags,
-                        self.management.tags.len(),
+                        self.catalog.photo_count(),
                         tags,
                         Command::Catalog(Browse::Reload),
                     ),
@@ -65,7 +71,7 @@ impl Viewer {
                             div()
                                 .text_size(CAPTION)
                                 .text_color(cx.theme().muted_foreground)
-                                .when(n > 0 || id == "browse", |d| d.child(n.to_string()))
+                                .when_some(n, |d, n| d.child(n.to_string()))
                         })
                         .on_click(move |_, window, cx| window.dispatch_action(Box::new(cmd), cx))
                 }),
@@ -104,7 +110,46 @@ impl Viewer {
                                 .text_color(cx.theme().muted_foreground)
                                 .child(l.text("Folders")),
                         )
-                        .child(self.folder_menu())
+                        .when(width >= 210., |r| {
+                            r.children(
+                                [
+                                    ("folder-search", "Search folders…", Folder::Search, FIND),
+                                    (
+                                        "folder-reveal",
+                                        "Reveal current folder",
+                                        Folder::Reveal,
+                                        IconName::LocateFixed,
+                                    ),
+                                    (
+                                        "folder-collapse",
+                                        "Collapse all folders",
+                                        Folder::Collapse,
+                                        IconName::ListChevronsDownUp,
+                                    ),
+                                ]
+                                .map(|(id, key, action, glyph)| {
+                                    let available = if action == Folder::Search {
+                                        !self.library.roots.is_empty()
+                                            || self.folder_search.input.is_some()
+                                    } else {
+                                        self.library.session.is_some()
+                                    };
+                                    button(
+                                        id,
+                                        l.text(key),
+                                        Command::Folder(action),
+                                        add && available,
+                                    )
+                                    .min_w(px(19.))
+                                    .size(px(20.))
+                                    .toggled(
+                                        action == Folder::Search
+                                            && self.folder_search.input.is_some(),
+                                    )
+                                    .child(icon(glyph, 13.).text_color(cx.theme().muted_foreground))
+                                }),
+                            )
+                        })
                         .child(
                             button(
                                 "refresh",
@@ -136,17 +181,7 @@ impl Viewer {
                                 cx.theme().muted_foreground
                             })),
                         )
-                        .child(
-                            button(
-                                "open",
-                                l.text("Open photos"),
-                                Command::Open,
-                                self.can_load(),
-                            )
-                            .min_w(px(20.))
-                            .size(px(22.))
-                            .child(icon(FOLDER, 14.).text_color(cx.theme().muted_foreground)),
-                        ),
+                        .child(self.folder_menu(width < 210.)),
                 )
                 .when(
                     self.library.roots.is_empty()
@@ -195,18 +230,21 @@ impl Viewer {
                             .child(self.layout.text("Reading folder…")),
                     )
                 })
-                .when_some(self.library.notice.as_ref(), |d, message| {
-                    d.child(
-                        div()
-                            .overflow_y_scrollbar()
-                            .id("folder-notice")
-                            .h_auto()
-                            .max_h(px(48.))
-                            .px_2()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(message.clone()),
-                    )
-                });
+                .when_some(
+                    self.library.notice.as_ref().or(failed_root.as_ref()),
+                    |d, message| {
+                        d.child(
+                            div()
+                                .overflow_y_scrollbar()
+                                .id("folder-notice")
+                                .h_auto()
+                                .max_h(px(48.))
+                                .px_2()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(message.clone()),
+                        )
+                    },
+                );
             if count > 0 && self.library.directory.is_none() {
                 panel = panel.child(
                     scrollable_list(

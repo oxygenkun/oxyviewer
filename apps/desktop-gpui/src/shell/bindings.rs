@@ -362,10 +362,23 @@ impl Viewer {
                             true,
                         )
                         .w(px(105.))
-                        .bg(theme.popover)
-                        .when(active, |b| b.text_color(theme.primary))
+                        .border_1()
+                        .border_color(if active {
+                            theme.primary
+                        } else {
+                            theme.transparent
+                        })
+                        .bg(if active {
+                            theme.selection_fill()
+                        } else {
+                            theme.popover
+                        })
                         .map(|b| match (active, k) {
-                            (true, _) => b.child(self.layout.text("Press key…")),
+                            (true, _) => b.child(
+                                div()
+                                    .text_color(theme.primary)
+                                    .child(self.layout.text("Press key…")),
+                            ),
                             (false, Some(key)) => b.child(
                                 crate::ui::components::keycap(key.label()).appearance(false),
                             ),

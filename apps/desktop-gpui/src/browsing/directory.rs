@@ -54,7 +54,7 @@ impl Search {
 }
 
 impl Viewer {
-    pub fn folder_menu(&self) -> impl IntoElement + use<> {
+    pub fn folder_menu(&self, compact: bool) -> impl IntoElement + use<> {
         let layout = self.layout;
         let focus = self.focus.clone();
         let label = layout.text("Folder actions");
@@ -69,20 +69,22 @@ impl Viewer {
             .disabled(!self.can_load())
             .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
                 let cmd = |op| Box::new(Command::Folder(op));
-                let mut menu = menu
-                    .action_context(focus.clone())
-                    .menu(layout.text("Search folders…"), cmd(Folder::Search))
-                    .menu_with_disabled(
-                        layout.text("Reveal current folder"),
-                        cmd(Folder::Reveal),
-                        !session,
-                    )
-                    .menu_with_disabled(
-                        layout.text("Collapse all folders"),
-                        cmd(Folder::Collapse),
-                        !session,
-                    )
-                    .separator();
+                let mut menu = menu.action_context(focus.clone());
+                if compact {
+                    menu = menu
+                        .menu(layout.text("Search folders…"), cmd(Folder::Search))
+                        .menu_with_disabled(
+                            layout.text("Reveal current folder"),
+                            cmd(Folder::Reveal),
+                            !session,
+                        )
+                        .menu_with_disabled(
+                            layout.text("Collapse all folders"),
+                            cmd(Folder::Collapse),
+                            !session,
+                        )
+                        .separator();
+                }
                 for (order, key) in [
                     (Order::Import, "Import order"),
                     (Order::Ascending, "Name (ascending)"),
@@ -94,11 +96,14 @@ impl Viewer {
                         cmd(Folder::Order(order)),
                     );
                 }
-                menu.separator().menu_with_check(
-                    layout.text("Drag to reorder folders"),
-                    layout.folder_drag,
-                    cmd(Folder::Drag),
-                )
+                menu.separator()
+                    .menu_with_check(
+                        layout.text("Drag to reorder folders"),
+                        layout.folder_drag,
+                        cmd(Folder::Drag),
+                    )
+                    .separator()
+                    .menu(layout.text("Open photos"), Box::new(Command::Open))
             })
     }
 

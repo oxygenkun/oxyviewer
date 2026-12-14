@@ -11,7 +11,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::ToggleGroup;
 use gpui_kit::component::{
     Disableable, Selectable, Sizable, Theme,
-    button::ButtonGroup,
+    button::{ButtonGroup, ButtonVariant, ButtonVariants},
     checkbox::Checkbox,
     radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
@@ -34,27 +34,12 @@ impl Viewer {
                 && self.management.draft.is_none());
         let action =
             |edit, choice| Command::Edit(if filter { Manage::Filter(choice) } else { edit });
-        let ratings = row().gap_0().w(px(100.)).child(
-            gpui_kit::component::rating::Rating::new((
-                if filter { "minimum-stars" } else { "stars" },
-                usize::from(rating),
-            ))
-            .value(usize::from(rating))
-            .color(rgb(RATING))
-            .with_size(px(13.))
-            .disabled(!enabled)
-            .flex_1()
-            .justify_between()
-            .on_click(move |&value, window, cx| {
-                let n = clicked_rating(rating, value as u8);
-                let op = if filter {
-                    Manage::Filter(Filter::Minimum(n))
-                } else {
-                    Manage::Rating(n)
-                };
-                window.dispatch_action(Box::new(Command::Edit(op)), cx);
-            }),
-        );
+        let ratings = Stars {
+            filter,
+            rating,
+            enabled,
+            chinese: self.layout.chinese,
+        };
         let group = |id, label| {
             ToggleGroup::new((id, usize::from(filter)))
                 .aria_label(self.layout.text(label))
@@ -95,6 +80,7 @@ impl Viewer {
                         .border_1()
                         .text_size(BADGE)
                         .line_height(px(10.))
+                        .when(on, |d| d.bg(gpui::Hsla::from(rgb(color)).opacity(0.35)))
                         .text_color(if on {
                             rgb(color).into()
                         } else {
@@ -125,6 +111,7 @@ impl Viewer {
                 )
                 .min_w(px(20.))
                 .size(px(20.))
+                .with_variant(ButtonVariant::Text)
                 .toggled(on)
                 .child(
                     row()
@@ -132,7 +119,14 @@ impl Viewer {
                         .rounded_full()
                         .size(px(15.))
                         .border_1()
-                        .border_color(if on { theme.foreground } else { theme.border })
+                        .border_color(if on {
+                            theme.foreground
+                        } else {
+                            theme.transparent
+                        })
+                        .when(!on && enabled, |d| {
+                            d.hover(|s| s.border_color(theme.muted_foreground))
+                        })
                         .child(div().size(px(11.)).rounded_full().bg(rgb(swatch))),
                 )
             }));
@@ -165,33 +159,102 @@ impl Viewer {
                 )
             })
             .child(line("Rating", ratings.into_any_element()))
-            .child(line("Color", colors.into_any_element()))
+            .child(line(
+                "Color",
+                colors
+                    .when(
+                        COLORS.iter().any(|(name, _)| marks.colored(name)),
+                        |group| {
+                            group.child(
+                                button(
+                                    "clear-color",
+                                    self.layout.text("Clear color label"),
+                                    Command::Edit(Manage::Color(None)),
+                                    enabled,
+                                )
+                                .min_w(px(18.))
+                                .size(px(18.))
+                                .child(icon(IconName::X, 11.)),
+                            )
+                        },
+                    )
+                    .into_any_element(),
+            ))
             .child(line("Flag", flags.into_any_element()))
-            .child(
-                ButtonGroup::new("tag-order").compact().children(
-                    [
-                        (TagOrder::Recent, "Recent"),
-                        (TagOrder::MostUsed, "Most used"),
-                        (TagOrder::Tree, "Tree"),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (order, key))| {
-                        let label = self.layout.text(key);
-                        button(
-                            ("tag-order", i),
-                            label,
-                            Command::Edit(Manage::Order(order)),
-                            true,
+            .child({
+                let open = self.management.tags_open;
+                let assigned = self
+                    .management
+                    .tags
+                    .iter()
+                    .filter(|tag| {
+                        marks.assigned(tag.id) && !self.removing_tag(tag.id, self.session.current())
+                    })
+                    .map(|tag| tag.path.replace('|', " › "))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let label = self.layout.text("Edit tags");
+                let trigger = button(
+                    "edit-tags",
+                    label,
+                    Command::Edit(Manage::ToggleTags),
+                    enabled,
+                )
+                .w_full()
+                .justify_start()
+                .toggled(open)
+                .child(
+                    div()
+                        .w(gpui::rems(3.5))
+                        .text_color(theme.muted_foreground)
+                        .text_size(CAPTION)
+                        .child(self.layout.text("Tags")),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(assigned))
+                .child(icon(
+                    if open {
+                        IconName::ChevronUp
+                    } else {
+                        IconName::Plus
+                    },
+                    13.,
+                ));
+                gpui_kit::component::collapsible::Collapsible::new()
+                    .open(open)
+                    .child(trigger)
+                    .when(open, |section| {
+                        section.content(
+                            div()
+                                .child(
+                                    ButtonGroup::new("tag-order").compact().children(
+                                        [
+                                            (TagOrder::Recent, "Recent"),
+                                            (TagOrder::MostUsed, "Most used"),
+                                            (TagOrder::Tree, "Tree"),
+                                        ]
+                                        .into_iter()
+                                        .enumerate()
+                                        .map(
+                                            |(i, (order, key))| {
+                                                let label = self.layout.text(key);
+                                                button(
+                                                    ("tag-order", i),
+                                                    label,
+                                                    Command::Edit(Manage::Order(order)),
+                                                    true,
+                                                )
+                                                .px_1()
+                                                .selected(self.layout.tag_order == order)
+                                                .toggled(self.layout.tag_order == order)
+                                                .child(label)
+                                            },
+                                        ),
+                                    ),
+                                )
+                                .child(self.tag_list(false, enabled)),
                         )
-                        .px_1()
-                        .selected(self.layout.tag_order == order)
-                        .toggled(self.layout.tag_order == order)
-                        .child(label)
-                    }),
-                ),
-            )
-            .child(self.tag_list(false, enabled))
+                    })
+            })
     }
 
     fn tag_list(&self, filter: bool, enabled: bool) -> impl IntoElement + use<> {
@@ -542,6 +605,27 @@ impl Viewer {
                 }
             }
             let enabled = !state.saving && self.session.position().is_some();
+            if selected == 1
+                && details.asset.has_sidecar
+                && matches!(
+                    details.asset.kind,
+                    oxy_core::contracts::AssetKind::Jpeg | oxy_core::contracts::AssetKind::Heif
+                )
+            {
+                let label = self.layout.text("Write metadata into originals…");
+                panel = panel.child(
+                    button(
+                        "sync-embedded",
+                        label,
+                        Command::File(crate::operations::Action::Sync),
+                        enabled && !self.operations.busy,
+                    )
+                    .w_full()
+                    .child(label),
+                );
+            }
+            let label = self.layout.text("Edit metadata");
+            let mut fields = div();
             for (i, (field, label)) in [
                 (Field::Tag, self.layout.text("+ New tag")),
                 (Field::Title, self.layout.text("Title")),
@@ -552,45 +636,156 @@ impl Viewer {
             .into_iter()
             .enumerate()
             {
+                if field == Field::Tag && !state.tags_open {
+                    continue;
+                }
                 let text = if selected > 1 && field != Field::Tag {
                     self.layout.text("Edit selected photos")
                 } else {
                     field.text(&details.metadata)
                 };
-                panel = panel.child(
-                    button(
-                        ("field", i),
-                        label,
-                        Command::Edit(Manage::Edit(field)),
-                        enabled,
-                    )
-                    .w_full()
-                    .justify_start()
-                    .px_1()
-                    .child(div().text_color(theme.muted_foreground).child(label))
-                    .child(div().flex_1().min_w_0().truncate().child(text.to_string()))
-                    .when(field != Field::Tag, |b| {
-                        b.child(
-                            icon(IconName::ChevronRight, 13.).text_color(theme.muted_foreground),
-                        )
-                    }),
-                );
+                let action = button(
+                    ("field", i),
+                    label,
+                    Command::Edit(Manage::Edit(field)),
+                    enabled,
+                )
+                .w_full()
+                .justify_start()
+                .px_1()
+                .child(div().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(text.to_string()))
+                .when(field != Field::Tag, |b| {
+                    b.child(icon(IconName::ChevronRight, 13.).text_color(theme.muted_foreground))
+                });
+                if field == Field::Tag {
+                    panel = panel.child(action);
+                } else {
+                    fields = fields.child(action);
+                }
             }
+            panel = panel.child(
+                gpui_kit::component::collapsible::Collapsible::new()
+                    .open(state.fields_open)
+                    .child(
+                        button(
+                            "edit-metadata",
+                            label,
+                            Command::Edit(Manage::ToggleFields),
+                            enabled,
+                        )
+                        .justify_start()
+                        .w_full()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(CAPTION)
+                                .text_color(theme.muted_foreground)
+                                .child(label),
+                        )
+                        .child(icon(
+                            if state.fields_open {
+                                IconName::ChevronUp
+                            } else {
+                                IconName::ChevronDown
+                            },
+                            13.,
+                        )),
+                    )
+                    .content(fields),
+            );
         }
         panel
     }
 }
 
-// Kit emits one less than the clicked index for a filled star. Desktop
-// toggles the current value off and otherwise uses the clicked index.
-fn clicked_rating(current: u8, kit_value: u8) -> u8 {
-    if kit_value >= current {
-        kit_value
-    } else if kit_value + 1 == current {
-        0
-    } else {
-        kit_value + 1
+// Kit Rating keeps filled stars above the hovered value. Use Kit toggle buttons
+// so a lower preview can temporarily replace the committed value as on desktop.
+#[derive(IntoElement)]
+struct Stars {
+    filter: bool,
+    rating: u8,
+    enabled: bool,
+    chinese: bool,
+}
+
+impl gpui::RenderOnce for Stars {
+    fn render(self, window: &mut gpui::Window, cx: &mut gpui::App) -> impl IntoElement {
+        let id = if self.filter {
+            "minimum-stars"
+        } else {
+            "stars"
+        };
+        let hover = window.use_keyed_state(id, cx, |_, _| None::<u8>);
+        let preview = hover
+            .read(cx)
+            .filter(|_| self.enabled)
+            .unwrap_or(self.rating);
+        ToggleGroup::new(id)
+            .aria_label(match (self.chinese, self.filter) {
+                (true, true) => "按评分筛选",
+                (true, false) => "星级",
+                (false, true) => "Filter by rating",
+                (false, false) => "Rating",
+            })
+            .flex()
+            .w(px(100.))
+            .gap_0()
+            .children((1..=5u8).map(|star| {
+                let hover = hover.clone();
+                let next = clicked_rating(self.rating, star);
+                let action = if self.filter {
+                    Manage::Filter(Filter::Minimum(next))
+                } else {
+                    Manage::Rating(next)
+                };
+                let title = if self.filter {
+                    format!("{star}★+")
+                } else {
+                    format!("{star}★")
+                };
+                // Kit's managed tooltip owns the button's hover listener.
+                // Observe the same bounds on its parent for the temporary fill.
+                div()
+                    .id((
+                        if self.filter {
+                            "filter-preview"
+                        } else {
+                            "rating-preview"
+                        },
+                        usize::from(star),
+                    ))
+                    .on_hover(move |inside, _, cx| {
+                        hover.update(cx, |value, cx| {
+                            if self.enabled && (*inside || *value == Some(star)) {
+                                *value = inside.then_some(star);
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .child(
+                        button(
+                            (id, usize::from(star)),
+                            title,
+                            Command::Edit(action),
+                            self.enabled,
+                        )
+                        .with_variant(ButtonVariant::Text)
+                        .min_w(px(20.))
+                        .size(px(20.))
+                        .toggled(star <= self.rating)
+                        .child(if star <= preview {
+                            icon(IconName::StarFill, 13.).text_color(rgb(RATING))
+                        } else {
+                            icon(IconName::Star, 13.)
+                        }),
+                    )
+            }))
     }
+}
+
+fn clicked_rating(current: u8, star: u8) -> u8 {
+    if star == current { 0 } else { star }
 }
 
 #[cfg(test)]
@@ -600,9 +795,8 @@ mod tests {
     fn stars_set_the_clicked_value_or_clear_the_current_one() {
         for current in 0..=5 {
             for star in 1..=5 {
-                let emitted = if star <= current { star - 1 } else { star };
                 assert_eq!(
-                    clicked_rating(current, emitted),
+                    clicked_rating(current, star),
                     if star == current { 0 } else { star }
                 );
             }

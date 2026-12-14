@@ -5,6 +5,7 @@ the architecture, format, and performance documents; a task plan cannot
 override them.
 
 - [Tauri and GPUI behavior comparison](gpui-parity.md) tracks module-level differences, acceptance cases and verification evidence.
+  See the [40-case UI audit](../research/2026-12-15-gpui-ui-audit.md) for per-case results and outstanding checks.
 - [HIF foreground and background acceleration](hif-performance-plan.md): active
   follow-up work for persistent decoding and broader qualification.
 - [Native image presentation](native-image-presentation-plan.md): deferred

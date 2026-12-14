@@ -3,12 +3,15 @@ use super::saved::Saved;
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, heading, icon, row},
+    ui::components::{button, icon, row},
     workspace::{Marks, name},
 };
 use gpui::{Context, Div, div, prelude::*, px};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::{
+    ActiveTheme,
+    button::{ButtonVariant, ButtonVariants},
+};
 use gpui_kit::component::{
     Disableable, Sizable,
     breadcrumb::{Breadcrumb, BreadcrumbItem},
@@ -31,8 +34,13 @@ pub enum Browse {
     Folder(usize),
     Parent,
     More,
-    Layout,
+    Layout(TagFolderLayout),
+    Scope(Option<usize>),
+    Scan,
+    Pause,
+    Cancel,
     Locate,
+    LocateFolder(usize),
     Reset,
 }
 
@@ -49,9 +57,12 @@ pub struct Catalog {
     tree: Option<TagBrowseTree>,
     query: TagBrowseQuery,
     busy: bool,
-    folder_count: usize,
+    scan_scope: Option<PathBuf>,
+    scan_pending: bool,
+    scan_error: Option<String>,
     serial: u64,
     next: Option<usize>,
+    near_end: bool,
     notice: Option<String>,
     history: Vec<(Option<PathBuf>, Option<PathBuf>)>,
 }
@@ -81,12 +92,29 @@ impl Catalog {
         self.outline.as_ref().unwrap().rows.len()
     }
 
+    pub(super) fn request_next_page(&mut self) -> bool {
+        if self.active && !self.busy && self.next.is_some() && !self.near_end {
+            self.near_end = true;
+            true
+        } else {
+            false
+        }
+    }
+
     pub(super) fn loading(&self) -> bool {
         self.active && self.busy
     }
 
-    pub(crate) fn folder_count(&self) -> usize {
-        self.folder_count
+    pub(crate) fn photo_count(&self) -> Option<usize> {
+        self.tree.as_ref().map(|tree| tree.count)
+    }
+
+    pub(crate) fn directory(&self) -> Option<&std::path::Path> {
+        self.query.directory.as_deref()
+    }
+
+    pub(crate) fn error(&self) -> Option<&str> {
+        self.active.then_some(self.notice.as_deref()).flatten()
     }
 
     pub(crate) fn selected_tag_path(&self) -> Option<&str> {
@@ -150,31 +178,46 @@ impl Viewer {
                 saved.install(self);
             }
         }
-        if action == Locate {
-            self.catalog.saved = Some(Saved::capture(self));
-        }
-        let state = &mut self.catalog;
-        if action == Locate {
-            if let Some(dir) = self.session.current().and_then(|p| p.parent()) {
-                self.library.restore = self.session.current().map(ToOwned::to_owned);
-                let dir = dir.to_owned();
-                state.leave();
-                if let Some(saved) = state.regular.take() {
-                    saved.restore_sort(&mut self.layout);
+        if matches!(action, Locate | LocateFolder(_)) {
+            let (dir, focus) = match action {
+                LocateFolder(i) => {
+                    let Some(folder) = self.grid.folders.get(i) else {
+                        return;
+                    };
+                    (folder.path.clone(), None)
                 }
-                let root = self
-                    .library
-                    .roots
-                    .iter()
-                    .filter(|p| dir.starts_with(p))
-                    .max_by_key(|p| p.components().count())
-                    .cloned()
-                    .unwrap_or_else(|| dir.clone());
-                self.browse(crate::browsing::library::Operation::Resume(root, dir), cx);
+                _ => {
+                    let Some(path) = self.session.current() else {
+                        return;
+                    };
+                    let Some(dir) = path.parent() else { return };
+                    (dir.to_owned(), Some(path.to_owned()))
+                }
+            };
+            let Some(root) = self
+                .library
+                .roots
+                .iter()
+                .filter(|p| dir.starts_with(p))
+                .max_by_key(|p| p.components().count())
+                .cloned()
+            else {
+                return;
+            };
+            self.catalog.saved = Some(Saved::capture(self));
+            self.catalog.leave();
+            if let Some(saved) = self.catalog.regular.take() {
+                saved.restore_sort(&mut self.layout);
             }
+            self.library.restore = focus;
+            self.library.returning = true;
+            self.clear_folder(cx);
+            self.grid.shown = true;
+            self.browse(crate::browsing::library::Operation::Resume(root, dir), cx);
             return;
         }
-        if state.busy && action != Reload {
+        let state = &mut self.catalog;
+        if state.busy && !matches!(action, Reload | Scan | Pause | Cancel | Scope(_)) {
             return;
         }
         state.active = true;
@@ -256,9 +299,7 @@ impl Viewer {
                 let Some(folder) = self.grid.folders.get(i) else {
                     return;
                 };
-                state
-                    .history
-                    .push((state.query.root.clone(), state.query.directory.clone()));
+                state.history = ancestors(&folder.root, &folder.path);
                 state.query.directory = Some(folder.path.clone());
                 state.query.root = Some(folder.root.clone());
             }
@@ -269,12 +310,37 @@ impl Viewer {
                 state.query.directory = dir;
                 state.query.root = root;
             }
-            Layout => {
-                state.query.layout = if state.query.layout == TagFolderLayout::Flat {
-                    TagFolderLayout::Tree
-                } else {
-                    TagFolderLayout::Flat
-                };
+            Scope(index) => {
+                state.scan_scope = index.and_then(|i| self.library.roots.get(i).cloned());
+                return;
+            }
+            Scan | Pause | Cancel => {
+                if state.scan_pending {
+                    return;
+                }
+                let scope = state.scan_scope.clone();
+                state.scan_pending = true;
+                state.scan_error = None;
+                self.run_worker(
+                    "gpui-tag-scan",
+                    move |core| {
+                        match action {
+                            Scan => core.tag_scan.start(scope)?,
+                            Pause => core.tag_scan.set_paused(!core.tag_scan.status().paused),
+                            _ => core.tag_scan.cancel(),
+                        }
+                        Ok(())
+                    },
+                    |view, result, _| {
+                        view.catalog.scan_pending = false;
+                        view.catalog.scan_error = result.err();
+                    },
+                    cx,
+                );
+                return;
+            }
+            Layout(layout) => {
+                state.query.layout = layout;
                 self.layout.tag_tree = state.query.layout == TagFolderLayout::Tree;
                 state.query.directory = None;
                 state.query.root = None;
@@ -286,18 +352,19 @@ impl Viewer {
                 };
                 offset = next;
             }
-            Locate => return,
+            Locate | LocateFolder(_) => return,
         }
         state.query.sort = self.layout.sort;
         state.query.direction = self.layout.direction;
         state.busy = true;
+        state.near_end = false;
         state.serial += 1;
         let serial = state.serial;
         state.notice = None;
         let mut query = state.query.clone();
         if offset == 0 {
             state.next = None;
-            state.folder_count = 0;
+
             let keep = matches!(action, Reload | Toggle);
             let focus = if action == Reload {
                 self.session.current().map(ToOwned::to_owned)
@@ -379,7 +446,7 @@ impl Viewer {
                     }
                     view.catalog.query = query;
                 }
-                view.catalog.folder_count = page.total.saturating_sub(page.photo_count);
+
                 view.library.total = page.photo_count;
                 view.catalog.next = page.next_cursor;
                 let start = view.session.len();
@@ -415,7 +482,7 @@ impl Viewer {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder(label));
             cx.subscribe(&input, |v, editor, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) && !editor.read(cx).is_composing() {
-                    v.catalog.needle = editor.read(cx).value().trim().to_lowercase();
+                    v.catalog.needle = tag_needle(&editor.read(cx).value());
                     if let Some(tree) = &mut v.catalog.outline {
                         tree.dirty = true;
                         tree.scroll(cx).scroll_to_item(0, gpui::ScrollStrategy::Top);
@@ -426,11 +493,19 @@ impl Viewer {
             .detach();
             self.catalog.input = Some(input);
         }
+        if self
+            .catalog
+            .scan_scope
+            .as_ref()
+            .is_some_and(|root| !self.library.roots.contains(root))
+        {
+            self.catalog.scan_scope = None;
+        }
         self.prepare_tag_tree(window, cx);
         if !self.catalog.dirty
             && !self.catalog.busy
             && self.catalog.next.is_some()
-            && self.library.restore.is_some()
+            && (self.library.restore.is_some() || self.catalog.near_end)
             && self.can_load()
         {
             self.catalog_action(Browse::More, cx);
@@ -501,7 +576,7 @@ impl Viewer {
         };
         let on = state.query.tag_key.as_ref() == Some(&tag.key);
         let expanded = state.expanded.contains(&tag.key) || !state.needle.is_empty();
-        row()
+        crate::ui::components::tree_row(on, cx.theme())
             .pl(px(12. * tag.key.matches('|').count().min(6) as f32))
             .child(
                 button(
@@ -533,7 +608,8 @@ impl Viewer {
                 .justify_start()
                 .h(px(28.))
                 .toggled(on)
-                .when(on, |b| b.text_color(cx.theme().primary))
+                .with_variant(ButtonVariant::Text)
+                .child(icon(IconName::Tag, 13.))
                 .child(div().flex_1().min_w_0().truncate().child(tag.name.clone()))
                 .child(tag.count.to_string()),
             )
@@ -564,19 +640,21 @@ impl Viewer {
             });
         row()
             .flex_none()
-            .h(px(34.))
+            .h(px(28.))
             .px_2()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(
-                button(
-                    "up-tag",
-                    self.layout.text("Parent folder"),
-                    Command::Catalog(Parent),
-                    !state.busy && !state.history.is_empty(),
+            .when(!state.history.is_empty(), |r| {
+                r.child(
+                    button(
+                        "up-tag",
+                        self.layout.text("Parent folder"),
+                        Command::Catalog(Parent),
+                        !state.busy && !state.history.is_empty(),
+                    )
+                    .child(icon(IconName::ArrowUp, 13.)),
                 )
-                .child(icon(IconName::ArrowUp, 13.)),
-            )
+            })
             .child({
                 let mut crumbs = Breadcrumb::new()
                     .id("catalog-path")
@@ -604,7 +682,7 @@ impl Viewer {
                         .truncate(),
                 )
             })
-            .when(!state.history.is_empty(), |r| {
+            .when(state.history.len() > 3, |r| {
                 // The 1.0 breadcrumb items are pointer-only. Keep the entire trail
                 // keyboard reachable and usable when the path bar clips long names.
                 let focus = self.focus.clone();
@@ -624,11 +702,34 @@ impl Viewer {
                         }),
                 )
             })
-            .child(
-                button("tag-layout", layout, Command::Catalog(Layout), !state.busy)
-                    .px_2()
-                    .child(layout),
-            )
+            .child({
+                let focus = self.focus.clone();
+                let current = state.query.layout;
+                let l = self.layout;
+                gpui_kit::component::button::Button::new("tag-layout")
+                    .xsmall()
+                    .accessibility_label(l.text("Tag folder view"))
+                    .disabled(state.busy)
+                    .child(layout)
+                    .child(icon(IconName::ChevronDown, 13.))
+                    .dropdown_menu(move |menu, _, _| {
+                        [
+                            (TagFolderLayout::Flat, "Flat"),
+                            (TagFolderLayout::Tree, "Tree"),
+                        ]
+                        .into_iter()
+                        .fold(
+                            menu.action_context(focus.clone()),
+                            |menu, (mode, key)| {
+                                menu.menu_with_check(
+                                    l.text(key),
+                                    mode == current,
+                                    Box::new(Command::Catalog(Layout(mode))),
+                                )
+                            },
+                        )
+                    })
+            })
     }
 
     pub fn tag_sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -643,50 +744,158 @@ impl Viewer {
             .outline
             .as_ref()
             .expect("catalog prepared before layout");
+        let l = self.layout;
         let mut panel = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
+            .gap_2()
+            .px_1()
+            .pt_1()
+            .when_some(state.input.as_ref(), |d, input| {
+                d.child(Input::new(input).small().aria_label(l.text("Search tags…")))
+            })
             .child(
-                row()
+                crate::ui::components::tree_row(state.query.tag_key.is_none(), cx.theme()).child(
+                    button(
+                        "tag-reset",
+                        l.text("All tags"),
+                        Command::Catalog(Reset),
+                        !state.busy,
+                    )
+                    .w_full()
                     .h(px(30.))
-                    .child(heading(self.layout.text("Tags")))
-                    .child(div().flex_1())
-                    .child(item("reload-tags", "↻", Reload)),
-            )
-            .child(
-                row().child(
-                    item("tag-reset", self.layout.text("All tags"), Reset)
-                        .toggled(state.query.tag_key.is_none()),
+                    .px_2()
+                    .with_variant(ButtonVariant::Text)
+                    .toggled(state.query.tag_key.is_none())
+                    .child(icon(IconName::Tags, 15.))
+                    .child(div().flex_1().child(l.text("All tags")))
+                    .child(state.photo_count().unwrap_or_default().to_string()),
                 ),
             )
-            .when_some(state.input.as_ref(), |d, input| {
-                d.child(
-                    Input::new(input)
-                        .small()
-                        .aria_label(self.layout.text("Search tags…")),
-                )
+            .when(!state.needle.is_empty() && tree.rows.is_empty(), |d| {
+                d.child(l.text("No matching tags"))
             })
             .child(tree.element(cx, |view, id, _, cx| view.tag_row(id, cx)));
         if state.busy {
             panel = panel.child(self.layout.text("Reading index…"));
         }
-        if let Some(e) = &state.notice {
-            panel = panel.child(e.clone());
+        if state.notice.is_some() && (!self.grid.folders.is_empty() || self.session.len() > 0) {
+            panel = panel.child(item("retry-tag-page", l.text("Retry"), Reload));
         }
-        if state.next.is_some() {
-            panel = panel.child(item("tag-next", self.layout.text("Load more"), More));
-        }
-        if self.session.current().is_some() {
-            panel = panel.child(item(
-                "tag-locate",
-                self.layout.text("Show in folder"),
-                Locate,
-            ));
-        }
-        panel
+        panel.child(self.scan_controls(cx))
     }
+
+    fn scan_controls(&self, cx: &gpui::App) -> Div {
+        use Browse::*;
+        let l = self.layout;
+        let state = &self.catalog;
+        let status = self.services.core.tag_scan.status();
+        let ready = !state.scan_pending && self.can_load();
+        let mut panel = div()
+            .flex_none()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .pt_2()
+            .pb_1();
+        if let Some(error) = &state.scan_error {
+            panel = panel.child(div().text_color(cx.theme().danger).child(error.clone()));
+        }
+        if status.running || status.cancelled || status.processed + status.failed > 0 {
+            let stage = l.text(if status.cancelled {
+                "Scan cancelled"
+            } else if !status.running {
+                "Scan complete"
+            } else if status.paused {
+                "Scan paused"
+            } else if status.reading_embedded {
+                "Reading embedded tags"
+            } else {
+                "Reading sidecars"
+            });
+            let progress = l.scan_summary(status.processed, status.failed);
+            panel = panel.child(stage).child(div().mb_1().child(progress));
+        }
+        let action = |id, key, op, enabled| {
+            button(id, l.text(key), Command::Catalog(op), enabled)
+                .px_1()
+                .child(l.text(key))
+        };
+        if status.running {
+            let enabled = ready && !status.cancelled;
+            return panel.child(
+                row()
+                    .child(action(
+                        "pause-scan",
+                        if status.paused { "Resume" } else { "Pause" },
+                        Pause,
+                        enabled,
+                    ))
+                    .child(action("cancel-scan", "Cancel", Cancel, enabled)),
+            );
+        }
+        let scope = state.scan_scope.clone();
+        let all = l.text("All roots");
+        let label = scope.as_deref().map_or_else(|| all.to_owned(), name);
+        let focus = self.focus.clone();
+        let roots = self.library.roots.clone();
+        let enabled = ready && !roots.is_empty();
+        panel.child(
+            row()
+                .child(
+                    gpui_kit::component::button::Button::new("scan-scope")
+                        .small()
+                        .accessibility_label(l.text("Scan scope"))
+                        .disabled(!enabled)
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().flex_1().child(label))
+                        .child(icon(IconName::ChevronDown, 13.))
+                        .dropdown_menu(move |menu, _, _| {
+                            let mut menu = menu.action_context(focus.clone()).menu_with_check(
+                                all,
+                                scope.is_none(),
+                                Box::new(Command::Catalog(Scope(None))),
+                            );
+                            for (i, root) in roots.iter().enumerate() {
+                                menu = menu.menu_with_check(
+                                    root.display().to_string(),
+                                    scope.as_ref() == Some(root),
+                                    Box::new(Command::Catalog(Scope(Some(i)))),
+                                );
+                            }
+                            menu
+                        }),
+                )
+                .child(action("start-scan", "Scan", Scan, enabled)),
+        )
+    }
+}
+
+// Flat results can jump directly to a descendant without visiting its parents.
+fn ancestors(
+    root: &std::path::Path,
+    dir: &std::path::Path,
+) -> Vec<(Option<PathBuf>, Option<PathBuf>)> {
+    let mut entries = dir
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(root))
+        .map(|p| (Some(root.to_owned()), Some(p.to_owned())))
+        .collect::<Vec<_>>();
+    entries.push((None, None));
+    entries.reverse();
+    entries
+}
+
+fn tag_needle(value: &str) -> String {
+    value
+        .split(['›', '|'])
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join("|")
+        .to_lowercase()
 }
 
 fn visible_tags(
@@ -739,6 +948,22 @@ fn visible_tags(
 mod tests {
     use super::*;
     #[test]
+    fn flat_folder_jump_includes_the_root_and_intermediate_directories() {
+        use std::path::Path;
+        let root = Path::new("photos");
+        let history = super::ancestors(root, Path::new("photos/trip/coast"));
+        assert_eq!(
+            history,
+            vec![
+                (None, None),
+                (Some(root.into()), Some(root.into())),
+                (Some(root.into()), Some(root.join("trip")))
+            ]
+        );
+        assert_eq!(super::ancestors(root, root), vec![(None, None)]);
+    }
+
+    #[test]
     fn collapsed_tree_search_preserves_ancestors() {
         let nodes =
             ["a", "ab", "a|b", "a|b|c", "z"].map(|key| oxy_core::contracts::TagBrowseNode {
@@ -754,5 +979,11 @@ mod tests {
             [0, 2, 1, 4]
         );
         assert_eq!(visible_tags(&nodes, "c", &HashSet::new()), [0, 2, 3]);
+        for query in ["A › b › C", "a|b|c", " A | b › c "] {
+            assert_eq!(
+                visible_tags(&nodes, &tag_needle(query), &HashSet::new()),
+                [0, 2, 3]
+            );
+        }
     }
 }

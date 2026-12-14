@@ -89,7 +89,9 @@ GPUI validates the display directory on a worker and switches the preview
 and metadata queues only when the current navigation accepts the page.
 Folder cards occupy grid slots without requesting thumbnails or shifting
 photo indices in the filmstrip. The Browse badge keeps the saved session's
-visible count while Tags is active.
+visible count while Tags is active. The Tags count comes from the committed
+tree's photo count, independent of the number of editable tags. Near the end
+of the rendered grid, request the next page using the current query cursor.
 The tree layout counts and pages only roots and branches with matching photos
 in the same projection. It compacts single-child, file-free paths from directory facts
 committed during scanning. Manual pause parks the existing worker at its next
