@@ -4,6 +4,15 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-14: GPUI P3–P6 comparison](2026-12-14-gpui-p3-p6.md)
+  — grid, Loupe, HEIF delivery, camera pixels, XMP and library management.
+
+- [2026-12-14: GPUI core integration](2026-12-14-gpui-p2.md)
+  — persistent roots, selection changes, metadata and Release window checks.
+
+- [2026-12-14: GPUI single-photo prototype](2026-12-14-gpui-p0.md)
+  — macOS Release preview, resource lifetime and Tauri reference measurements.
+
 - [2026-12-14: Rust 1.100.1 and Tauri 2.13 dependency review](2026-12-14-dependency-review.md)
   — Windows command dispatch, SQLite WAL, GTK compatibility, native codecs and HIF measurements.
 

@@ -7,6 +7,18 @@ At the user's request, OxyViewer uses a bright yellow-green accent within these
 macOS vibrancy materials, with a vivid auxiliary tint instead of muted olive.
 Shared controls and menus also retain the original compact sizing.
 
+The experimental GPUI workspace mirrors these colors and compact dimensions
+in `apps/desktop-gpui/src/theme.rs` and `components.rs` with opaque native
+surfaces. The session list and inspector start at 240 and 266 logical pixels.
+Dragging their dividers preserves at least 360 pixels for the center. Temporary
+narrowing respects the 900 and 700 pixel breakpoints below and restores
+the preferred panel widths when space returns. A persistent profile also
+restores panel widths and visibility across launches. Grid and Loupe share
+the same selection and inspector. The sidebar filters the visible photos.
+The inspector marks the active photo and shows the XMP write destination.
+A lime outline marks selected thumbnails. At 100% the navigator outlines
+the part of the image visible in the canvas.
+
 ## Materials and controls
 
 | Role | Value / owner |

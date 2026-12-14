@@ -1,0 +1,381 @@
+//! Full-resolution delivery stays on the core's selected full queue.
+//! One worker transforms tiles, never the event receiver or GPUI thread.
+use crate::{
+    preview::drawable,
+    services::{Request, Selection},
+};
+use gpui::RenderImage;
+use oxy_core::{
+    OxyApp,
+    contracts::{
+        AssetKind, HeifDecodeStatus, HeifFullPresentation, ImageProjection, PreviewPriority,
+        RenderLevel,
+    },
+    events::CoreEvent,
+    resources::service::{HeifFullInput, PreviewInput},
+};
+use std::{
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
+
+pub struct Tile {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub image: Arc<RenderImage>,
+}
+
+pub enum Update {
+    Begin(u32, u32),
+    Pixels(Tile),
+    Finished(Result<(), String>),
+}
+
+pub struct Job {
+    pub request: Request,
+    pub events: mpsc::Receiver<CoreEvent>,
+    pub output: async_channel::Sender<Update>,
+}
+
+fn checked(w: u32, h: u32) -> Result<(), String> {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 64 * 1024 * 1024 {
+        return Err("Full image exceeds the 256 MiB pixel budget".into());
+    }
+    Ok(())
+}
+
+impl Job {
+    fn send(&self, app: &OxyApp, selected: &Selection, mut value: Update) -> Result<(), String> {
+        while !app.runtime.is_stopping() && selected.current(self.request.id) {
+            match self.output.try_send(value) {
+                Ok(()) => return Ok(()),
+                Err(async_channel::TrySendError::Closed(_)) => break,
+                Err(async_channel::TrySendError::Full(v)) => {
+                    value = v;
+                    app.runtime.wait_for_stop(Duration::from_millis(2));
+                }
+            }
+        }
+        Err("Cancelled".into())
+    }
+
+    pub fn run(self, app: &OxyApp, selected: &Selection) {
+        if !selected.current(self.request.id) {
+            return;
+        }
+        let result = self.load(app, selected);
+        let _ = self.send(app, selected, Update::Finished(result));
+    }
+
+    fn load(&self, app: &OxyApp, selected: &Selection) -> Result<(), String> {
+        let service = &app.resource_service;
+        let request_id = format!("full-{}", self.request.id);
+        let path = self.request.path.clone();
+        let priority = PreviewPriority::Loupe;
+        if AssetKind::from_path(&path) != Some(AssetKind::Heif) {
+            let prepared = service.prepare_preview(PreviewInput {
+                request_id,
+                path,
+                level: RenderLevel::Full,
+                priority,
+                rank: 0,
+                cross_folder: false,
+            })?;
+            return self.artifact(app, selected, service.resolve_preview(prepared)?);
+        }
+        let generation = self.request.id as u64;
+        let prepared = service.prepare_heif_full(HeifFullInput {
+            request_id,
+            path,
+            generation,
+            priority,
+            display_sharpening: std::env::var_os("OXY_GPUI_HIF_SHARPEN").is_some_and(|v| v == "1"),
+        })?;
+        let delivery = if std::env::var_os("OXY_GPUI_HEIF_TILES").is_some_and(|v| v == "1") {
+            service.resolve_heif_tiles(prepared)
+        } else {
+            service.resolve_heif_full(prepared)
+        }?;
+        let session = match delivery {
+            HeifFullPresentation::Artifact { projection } => {
+                return self.artifact(app, selected, *projection);
+            }
+            HeifFullPresentation::Tiles { session } => session,
+        };
+        println!("delivery=tiles backend={:?}", session.backend);
+        let result = self.tiles(app, selected, &session);
+        if result.is_err() {
+            service.cancel_heif(&session.id);
+        }
+        result
+    }
+
+    fn tiles(
+        &self,
+        app: &OxyApp,
+        selected: &Selection,
+        session: &oxy_core::contracts::HeifDecodeSession,
+    ) -> Result<(), String> {
+        checked(session.width, session.height)?;
+        self.send(app, selected, Update::Begin(session.width, session.height))?;
+        let mut count = 0;
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let event = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .map_err(|e| e.to_string())?;
+            match event {
+                CoreEvent::HeifTilePublished(t)
+                    if t.session_id == session.id && t.generation == session.generation =>
+                {
+                    let tile = app
+                        .heif
+                        .take_tile(&session.id, t.generation, t.x, t.y)
+                        .ok_or("Expired HEIF tile")?;
+                    let pixels = oxy_media::tile_pixels(tile).map_err(|e| e.to_string())?;
+                    if pixels.dimensions() != (t.width, t.height)
+                        || t.x.saturating_add(t.width) > session.width
+                        || t.y.saturating_add(t.height) > session.height
+                    {
+                        return Err("Invalid HEIF tile bounds".into());
+                    }
+                    self.send(
+                        app,
+                        selected,
+                        Update::Pixels(Tile {
+                            x: t.x,
+                            y: t.y,
+                            w: t.width,
+                            h: t.height,
+                            image: drawable(pixels),
+                        }),
+                    )?;
+                    count += 1;
+                }
+                CoreEvent::HeifStatusUpdated(s)
+                    if s.session_id == session.id && s.generation == session.generation =>
+                {
+                    if s.status == HeifDecodeStatus::Complete && count == session.expected_tiles {
+                        return Ok(());
+                    }
+                    return Err(s.message.unwrap_or_else(|| {
+                        format!(
+                            "HEIF {:?}: {count}/{} tiles",
+                            s.status, session.expected_tiles
+                        )
+                    }));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn artifact(
+        &self,
+        app: &OxyApp,
+        selected: &Selection,
+        projection: ImageProjection,
+    ) -> Result<(), String> {
+        let mut result = projection.result.ok_or("No full artifact")?;
+        use oxy_core::contracts::MediaSatisfaction;
+        if result.satisfaction == Some(MediaSatisfaction::Interim) {
+            if let Some(key) = result.resource.take() {
+                app.media_resources.release(&key.resource_id);
+            }
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                let event = self
+                    .events
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .map_err(|e| e.to_string())?;
+                let CoreEvent::ImageProjectionUpdated(update) = event else {
+                    continue;
+                };
+                if update.path != projection.path
+                    || update.level != RenderLevel::Full
+                    || update.valid_at != projection.valid_at
+                    || update.source_revision != projection.source_revision
+                    || update.state_revision <= projection.state_revision
+                {
+                    continue;
+                }
+                if let Some(error) = update.error {
+                    return Err(error);
+                }
+                if let Some(terminal) = update.result
+                    && terminal.satisfaction == Some(MediaSatisfaction::Satisfied)
+                {
+                    result = terminal;
+                    break;
+                }
+            }
+        }
+        println!(
+            "delivery=artifact kind={:?} origin={:?}",
+            result.kind,
+            result.image_facts.as_ref().map(|f| f.source.origin)
+        );
+        if let Some(diagnostics) = &result.diagnostics {
+            println!(
+                "full_backend={:?} fallback={:?}",
+                diagnostics.backend, diagnostics.fallback_reason
+            );
+        }
+        let key = result.resource.ok_or("Missing full resource")?.resource_id;
+        let registry = &app.media_resources;
+        let lease = registry.resolve(&key);
+        registry.release(&key);
+        if !selected.current(self.request.id) {
+            return Err("Cancelled".into());
+        }
+        let bytes = registry
+            .materialize(&lease.ok_or("Expired full resource")?)
+            .map_err(|e| e.to_string())?;
+        let pixels = oxy_media::full_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?;
+        drop(bytes);
+        let (width, height) = pixels.dimensions();
+        checked(width, height)?;
+        self.send(app, selected, Update::Begin(width, height))?;
+        for y in (0..height).step_by(1024) {
+            for x in (0..width).step_by(1024) {
+                let w = 1024.min(width - x);
+                let h = 1024.min(height - y);
+                let image = drawable(image::imageops::crop_imm(&pixels, x, y, w, h).to_image());
+                self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires DSC00529.ARW and DSC00449.HIF"]
+    fn mixed_camera_delivery_releases_resources() {
+        let profile = crate::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services =
+            crate::services::Services::start(Arc::new(app), events, async_channel::bounded(1).0)
+                .unwrap();
+        for (id, file) in ["DSC00529.ARW", "DSC00449.HIF"].into_iter().enumerate() {
+            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures")
+                .join(file)
+                .canonicalize()
+                .unwrap();
+            let request = Request::new(id + 1, path.clone());
+            let photo = services
+                .preview(request.clone())
+                .recv_blocking()
+                .unwrap()
+                .unwrap();
+            let details = services.details(request);
+            let updates = services.full();
+            let thumb = crate::grid::thumbnail(
+                &services.core,
+                path.clone(),
+                format!("test-{id}"),
+                PreviewPriority::Visible,
+            )
+            .unwrap();
+            assert_eq!(
+                details.recv_blocking().unwrap().unwrap().details.asset.path,
+                path
+            );
+            let mut expected = 0u64;
+            let mut received = 0u64;
+            loop {
+                match updates.recv_blocking().unwrap() {
+                    Update::Begin(w, h) => expected = u64::from(w) * u64::from(h),
+                    Update::Pixels(tile) => received += u64::from(tile.w) * u64::from(tile.h),
+                    Update::Finished(result) => {
+                        result.unwrap();
+                        break;
+                    }
+                }
+            }
+            assert!(expected > 0);
+            assert_eq!(expected, received);
+            drop((photo, thumb));
+        }
+        let registry = &services.core.media_resources;
+        let stats = registry.stats();
+        println!(
+            "immediate leases={} reads={}",
+            stats.ui_leased, stats.read_leased
+        );
+        if stats.ui_leased > 0 || stats.read_leased > 0 {
+            std::thread::sleep(registry.limits().publish_grace + Duration::from_millis(250));
+        }
+        let stats = registry.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+        assert_eq!(services.core.runtime.active_workers(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires DSC00529.ARW and its unrotated JpgFromRaw reference"]
+    fn camera_pair_at_actual_pixels() {
+        let profile = crate::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services =
+            crate::services::Services::start(Arc::new(app), events, async_channel::bounded(1).0)
+                .unwrap();
+        let raw = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00529.ARW")
+            .canonicalize()
+            .unwrap();
+        let reference = image::open(std::env::var_os("OXY_CAMERA_JPEG").unwrap())
+            .unwrap()
+            .rotate90()
+            .into_rgb8();
+        let _preview = services
+            .preview(Request::new(1, raw))
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        let updates = services.full();
+        let mut errors = [0u64; 3];
+        let mut pixels = 0u64;
+        loop {
+            match updates.recv_blocking().unwrap() {
+                Update::Begin(w, h) => assert_eq!((w, h), reference.dimensions()),
+                Update::Pixels(tile) => {
+                    for (i, pixel) in tile
+                        .image
+                        .as_bytes(0)
+                        .unwrap()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                    {
+                        let rgb = reference
+                            .get_pixel(tile.x + i as u32 % tile.w, tile.y + i as u32 / tile.w);
+                        for c in 0..3 {
+                            errors[c] += u64::from(rgb[c].abs_diff(pixel[2 - c]));
+                        }
+                        pixels += 1;
+                    }
+                }
+                Update::Finished(result) => {
+                    result.unwrap();
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            pixels,
+            u64::from(reference.width()) * u64::from(reference.height())
+        );
+        let mean = errors.map(|value| value as f64 / pixels as f64);
+        println!("paired pixels={pixels} mean_rgb_error={mean:?}");
+        assert!(mean.iter().all(|v| *v <= 3.));
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
+}

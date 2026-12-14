@@ -13,6 +13,7 @@ license and copyright notice in binary distributions.
 
 | Component | Purpose | Intended integration |
 | --- | --- | --- |
+| GPUI and gpui_platform 0.3.0 | Experimental GPUI viewer only | [Apache-2.0](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE). Include the license and any applicable notices when distributing this binary. No example fonts or example artwork are imported. |
 | drag 2.1.1 + GTK 0.19 support (CrabNebula) | Native file drag from Grid/Loupe via AppKit on macOS and GTK on Linux | [Upstream commit 27a96eb](https://github.com/crabnebula-dev/drag-rs/commit/27a96ebe53cc60e1717c0e5f1e4c8f73133f30c9) pinned in Cargo.lock and distributed under its MIT option. Upstream copyright and license retained in `3rdpart/drag/LICENSE_MIT` and bundled under `licenses/drag` |
 | FFmpeg 9.1 | HEIF probing, HEVC decoding and JPEG/BMP tile output; on macOS/Linux also the HEVC decoder inside libheif | Unmodified pinned source, LGPL-2.1-or-later build with GPL/nonfree/version3 disabled; standalone `oxy-ffmpeg` / `oxy-ffprobe` programs plus a static library prefix that the application links into itself on macOS and Linux. License and build recipe bundled under `licenses/ffmpeg`, corresponding source attached to each GitHub Release |
 | LibRaw 0.22.3 | RAW preview extraction and decoding | Pinned upstream Git submodule, statically linked under the CDDL-1.0 option; release legal review pending |

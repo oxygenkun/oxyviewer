@@ -1,6 +1,6 @@
 # OxyViewer 架构
 
-OxyViewer 按一个应用核心和少数独立技术库组织。当前 Rust workspace 有四个 package；
+OxyViewer 按一个应用核心和少数独立技术库组织。当前 Rust workspace 有五个 package；
 应用功能在 `oxy-core` 内按状态、规则和用例归属划分模块。媒体和解析器保留独立构建边界。
 最后核对：2026-10-14。重构实现与验收见[完成报告](research/2026-10-14-core-layout-refactor-validation.md)。
 
@@ -11,6 +11,8 @@ flowchart LR
     UI[React WebView] --> Desktop[Tauri 适配]
     Desktop --> Core[oxy-core 应用核心]
     Desktop --> Media[oxy-media 二进制协议与媒体类型]
+    GPUI[GPUI 实验性工作区] --> Core
+    GPUI --> Media
     Core --> Media
     Media --> Parser[oxy-metadata-parser]
 ```
@@ -22,6 +24,33 @@ flowchart LR
 前端通过 command 交换小型结构化数据，通过 event 镜像已提交状态，通过自定义协议
 读取媒体内容。图片字节不经 JSON IPC。资源状态继续遵循
 [ADR 0008](adr/0008-rust-owned-resource-projections.md)：Rust 是带版本投影的权威拥有方。
+
+实验性宿主 `apps/desktop-gpui` 每个进程创建一个 `OxyApp`，使用独立于 Tauri 的
+`oxyviewer-gpui/core-v2` 数据和缓存目录。`--temporary` 和冒烟测试使用独立临时目录。
+CoreRuntime 管理阻塞工作，ResourceService 为
+JPEG、PNG、WebP 提供 Full 原图资源，其余格式请求 Preview。临时结果通过
+CoreEvent 等待同路径、同级别、同源版本和 validAt 的后续正式投影。取得读取租约后释放
+UI 租约，复制编码数据后释放读取租约。Media 负责方向、内容裁剪、RGB ICC 到 sRGB
+转换和尺寸限制。宿主将 RGBA 转成 GPUI 的 BGRA，替换时释放旧纹理。
+宿主的 `services` 通过一个 CoreEvent 接收器分发预览升级与元数据投影。预览与详情
+分别只保留一个执行中的请求和一个最新待处理请求。切图取消前一预览并断开旧的升级等待，
+回调按选择序号过滤，元数据投影另按路径和 stateRevision 校验。检查器从 MetadataService
+读取详情，和画布共用同一张预览纹理。退出时由 OxyApp 停止并等待工作线程。
+
+LibraryService 持久化用户添加的根目录并调度索引。BrowseService 提供目录树、
+首批 128 项和后续每页最多 512 项的非递归快照。分页沿用游标和快照版本，
+每页之间让出渲染机会。虚拟网格只构建可见行，同时最多请求四张缩略图，优先当前视口。
+筛选保留同目录的缩略图，切目录时取消未完成请求、释放旧图并使旧回调失效。
+会话列表、选择和筛选不跨进程恢复。正常退出时原子替换
+`workspace-v1.json` 中的栏宽与开关，不写入拖动状态。
+
+大图视图保留预览，按核心 Full 策略等待正式产物或消费带会话和代次的 HEIF 分块。
+单张完整图的 RGBA 上限为 256 MiB，上传前拆成小块。仅绘制与视口相交的块。
+原生 HEIF 消费者可以一次性取走已发布的分块。WebView 保持原有读取语义。
+网格通过按路径合并的元数据投影更新筛选。右栏针对当前单图调用 MetadataService
+和 Tags，标签提交后唤醒 XMP 同步。临时状态也不隔离用户主动编辑的同名 XMP 文件。
+[实测报告](research/2026-12-14-gpui-p3-p6.md)记录两种 HIF 交付方式和剩余验证范围。
+运行和验证见 [CONTRIBUTING](../CONTRIBUTING.md#experimental-gpui-viewer)。
 
 跨应用文件拖拽使用桌面 `start_asset_drag(paths, previewPath)`：core::files 在 blocking 线程校验并
 去重原文件路径，桌面在主线程启动系统拖拽，只提供 Copy。macOS/GTK 使用固定版本

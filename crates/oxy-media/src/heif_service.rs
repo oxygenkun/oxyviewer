@@ -524,6 +524,15 @@ impl HeifDecodeService {
         true
     }
 
+    /// Transfer a tile to a single native consumer after publication.
+    pub fn take_tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<HeifTile> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .tiles
+            .remove(&(session.to_owned(), generation, x, y))
+    }
+
     pub fn tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<HeifTile> {
         self.state
             .lock()

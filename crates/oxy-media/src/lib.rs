@@ -23,6 +23,8 @@ mod media_source;
 mod pipeline;
 mod policy;
 mod presentation;
+mod preview_pixels;
+pub use preview_pixels::{full_pixels, preview_pixels, tile_pixels};
 mod publication;
 mod raw_support;
 

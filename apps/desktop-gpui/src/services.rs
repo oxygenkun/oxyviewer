@@ -1,0 +1,416 @@
+//! One CoreEvent consumer per application. Only the selected request receives
+//! image upgrades. Metadata delivery is bounded independently of image loading.
+use crate::preview::{self, Photo};
+use async_channel::{Receiver, Sender};
+use oxy_core::{
+    OxyApp,
+    contracts::{AssetDetailsResult, AssetKind, ImageProjection, MetadataProjection, RenderLevel},
+    events::CoreEvent,
+};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, mpsc},
+};
+
+#[derive(Clone)]
+pub struct Request {
+    pub id: usize,
+    pub path: PathBuf,
+    pub level: RenderLevel,
+}
+
+impl Request {
+    pub fn new(id: usize, path: PathBuf) -> Self {
+        let level = match AssetKind::from_path(&path) {
+            Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp) => RenderLevel::Full,
+            _ => RenderLevel::Preview,
+        };
+        Self { id, path, level }
+    }
+
+    pub fn key(&self) -> String {
+        format!("gpui-{}", self.id)
+    }
+
+    fn cancel(&self, app: &OxyApp) {
+        app.resource_service
+            .cancel_preview(self.path.clone(), self.level, &self.key());
+    }
+}
+
+struct Active {
+    request: Request,
+    images: Option<mpsc::Sender<Box<ImageProjection>>>,
+    revision: Option<u64>,
+    full: Option<mpsc::Sender<CoreEvent>>,
+}
+
+#[derive(Clone, Default)]
+pub struct Selection(Arc<Mutex<Option<Active>>>);
+
+impl Selection {
+    pub fn current(&self, id: usize) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|a| a.request.id == id)
+    }
+
+    fn replace(&self, app: &OxyApp, request: Request) -> mpsc::Receiver<Box<ImageProjection>> {
+        let (tx, rx) = mpsc::channel();
+        let old = self.0.lock().unwrap().replace(Active {
+            request,
+            images: Some(tx),
+            revision: None,
+            full: None,
+        });
+        if let Some(old) = old {
+            if old.full.is_some() {
+                app.resource_service.cancel_preview(
+                    old.request.path.clone(),
+                    RenderLevel::Full,
+                    &format!("full-{}", old.request.id),
+                );
+            }
+            if old.images.is_none() {
+                return rx;
+            }
+            // Dropping the old sender also wakes a pending interim-upgrade wait.
+            old.request.cancel(app);
+        }
+        rx
+    }
+
+    fn forward(
+        &self,
+        events: mpsc::Receiver<CoreEvent>,
+        updates: Sender<(usize, MetadataProjection)>,
+        trees: Sender<()>,
+        inbox: crate::management::Inbox,
+    ) {
+        for event in events {
+            match event {
+                CoreEvent::Shutdown => break,
+                CoreEvent::HeifTilePublished(_) | CoreEvent::HeifStatusUpdated(_) => {
+                    if let Some(tx) = self.0.lock().unwrap().as_ref().and_then(|v| v.full.clone()) {
+                        let _ = tx.send(event);
+                    }
+                }
+                CoreEvent::DirectoryTreeUpdated(_) => {
+                    let _ = trees.try_send(());
+                }
+                CoreEvent::ImageProjectionUpdated(value) => {
+                    let slot = self.0.lock().unwrap();
+                    if let Some(active) = slot.as_ref()
+                        && value.path == active.request.path
+                        && value.level == RenderLevel::Full
+                        && let Some(full) = &active.full
+                    {
+                        let _ = full.send(CoreEvent::ImageProjectionUpdated(value));
+                        continue;
+                    }
+                    if let Some(active) = slot.as_ref()
+                        && value.path == active.request.path
+                        && value.level == active.request.level
+                        && let Some(images) = &active.images
+                    {
+                        let _ = images.send(value);
+                    }
+                }
+                CoreEvent::AssetTagsUpdated(path) => inbox.changed(path, None),
+                CoreEvent::MetadataProjectionUpdated(value) => {
+                    if value.status == oxy_core::contracts::ResourceLoadStatus::Ready {
+                        inbox.changed(value.path.clone(), Some(value.clone()));
+                    }
+                    let mut slot = self.0.lock().unwrap();
+                    if let Some(active) = slot.as_mut()
+                        && value.path == active.request.path
+                        && active.revision.is_none_or(|rev| value.state_revision > rev)
+                    {
+                        active.revision = Some(value.state_revision);
+                        let _ = updates.force_send((active.request.id, value));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.0.lock().unwrap().take();
+    }
+}
+
+struct Load {
+    request: Request,
+    images: mpsc::Receiver<Box<ImageProjection>>,
+    result: Sender<Result<Photo, String>>,
+}
+
+// One consumer and one replaceable pending item per lane. Navigation cannot
+// create an unbounded backlog of native reads or retain discarded textures.
+fn lane<T: Send + 'static>(
+    app: &OxyApp,
+    name: &str,
+    work: impl Fn(T) + Send + 'static,
+) -> Result<Sender<T>, String> {
+    let (tx, rx) = async_channel::bounded(1);
+    let stop = rx.clone();
+    app.runtime.on_stop(move || {
+        stop.close();
+    });
+    let runtime = app.runtime.clone();
+    app.runtime
+        .spawn_named(name.into(), move || {
+            while let Ok(item) = rx.recv_blocking() {
+                if runtime.is_stopping() {
+                    break;
+                }
+                work(item);
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(tx)
+}
+
+type DetailsJob = (Request, Sender<Result<AssetDetailsResult, String>>);
+
+pub struct Services {
+    pub core: Arc<OxyApp>,
+    pub trees: Receiver<()>,
+    pub changes: Receiver<()>,
+    pub inbox: crate::management::Inbox,
+    selected: Selection,
+    previews: Sender<Load>,
+    full: Sender<crate::full::Job>,
+    details: Sender<DetailsJob>,
+    pub neighbors: Sender<(usize, Vec<PathBuf>)>,
+}
+
+impl Services {
+    pub fn start(
+        core: Arc<OxyApp>,
+        events: mpsc::Receiver<CoreEvent>,
+        updates: Sender<(usize, MetadataProjection)>,
+    ) -> Result<Self, String> {
+        let selected = Selection::default();
+        let listener = selected.clone();
+        let (change_tx, changes) = async_channel::bounded(1);
+        let inbox = crate::management::Inbox::new(change_tx);
+        let events_inbox = inbox.clone();
+        let (tree_tx, trees) = async_channel::bounded(1);
+        core.runtime
+            .spawn_named("gpui-events".into(), move || {
+                listener.forward(events, updates, tree_tx, events_inbox);
+            })
+            .map_err(|e| e.to_string())?;
+        let preview_selection = selected.clone();
+        let app = Arc::clone(&core);
+        let previews = lane(&core, "gpui-preview", move |load: Load| {
+            let id = load.request.id;
+            let result = preview::load(&app, &load.images, &load.request, &preview_selection);
+            let mut slot = preview_selection.0.lock().unwrap();
+            if let Some(active) = slot.as_mut()
+                && active.request.id == id
+            {
+                active.images = None;
+                drop(slot);
+                let _ = load.result.try_send(result);
+            }
+        })?;
+        let metadata = Arc::clone(&core.metadata_service);
+        let metadata_selection = selected.clone();
+        let details = lane(
+            &core,
+            "gpui-details",
+            move |(request, result): DetailsJob| {
+                if metadata_selection.current(request.id) {
+                    let value = metadata.details(request.path);
+                    if metadata_selection.current(request.id) {
+                        let _ = result.try_send(value);
+                    }
+                }
+            },
+        )?;
+        let full_selection = selected.clone();
+        let app = Arc::clone(&core);
+        let full = lane(&core, "gpui-full", move |job: crate::full::Job| {
+            job.run(&app, &full_selection);
+        })?;
+        // Preload at most the immediate neighbors. Never change foreground full selection.
+        let neighbor_selection = selected.clone();
+        let app = Arc::clone(&core);
+        let neighbors = lane(
+            &core,
+            "gpui-neighbors",
+            move |(id, paths): (usize, Vec<PathBuf>)| {
+                use oxy_core::{contracts::PreviewPriority, resources::service::PreviewInput};
+                for (rank, path) in paths.into_iter().enumerate() {
+                    if !neighbor_selection.current(id) || app.runtime.is_stopping() {
+                        break;
+                    }
+                    let input = PreviewInput {
+                        request_id: format!("neighbor-{id}-{rank}"),
+                        path,
+                        level: RenderLevel::Preview,
+                        priority: PreviewPriority::Preload,
+                        rank: rank as u32,
+                        cross_folder: false,
+                    };
+                    let result = app
+                        .resource_service
+                        .prepare_preview(input)
+                        .and_then(|p| app.resource_service.resolve_preview(p));
+                    if let Ok(projection) = result
+                        && let Some(resource) = projection.result.and_then(|r| r.resource)
+                    {
+                        app.media_resources.release(&resource.resource_id);
+                    }
+                }
+            },
+        )?;
+        Ok(Self {
+            changes,
+            inbox,
+            core,
+            neighbors,
+            full,
+            trees,
+            selected,
+            previews,
+            details,
+        })
+    }
+
+    pub fn full(&self) -> async_channel::Receiver<crate::full::Update> {
+        let (output, rx) = async_channel::bounded(6);
+        let (tx, events) = mpsc::channel();
+        if let Some(active) = self.selected.0.lock().unwrap().as_mut() {
+            active.full = Some(tx);
+            let _ = self.full.force_send(crate::full::Job {
+                request: active.request.clone(),
+                events,
+                output,
+            });
+        }
+        rx
+    }
+
+    pub fn cancel(&self) {
+        let previous = self.selected.0.lock().unwrap().take();
+        if let Some(active) = previous {
+            if active.full.is_some() {
+                self.core.resource_service.cancel_preview(
+                    active.request.path.clone(),
+                    RenderLevel::Full,
+                    &format!("full-{}", active.request.id),
+                );
+            }
+            if active.images.is_none() {
+                return;
+            }
+            active.request.cancel(&self.core);
+        }
+    }
+
+    pub fn preview(&self, request: Request) -> Receiver<Result<Photo, String>> {
+        let images = self.selected.replace(&self.core, request.clone());
+        let (result, rx) = async_channel::bounded(1);
+        let _ = self.previews.force_send(Load {
+            request,
+            images,
+            result,
+        });
+        rx
+    }
+
+    pub fn details(&self, request: Request) -> Receiver<Result<AssetDetailsResult, String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        let _ = self.details.force_send((request, tx));
+        rx
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxy_core::contracts::ResourceLoadStatus;
+    use std::time::Duration;
+
+    #[test]
+    fn switch_disconnects_old_waiter_and_filters_late_events() {
+        let profile = crate::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let selected = Selection::default();
+        let old = selected.replace(&app, Request::new(1, "old.jpg".into()));
+        let current = selected.replace(&app, Request::new(2, "current.jpg".into()));
+        assert!(matches!(
+            old.try_recv(),
+            Err(mpsc::TryRecvError::Disconnected)
+        ));
+        let (tx, rx) = async_channel::bounded(1);
+        let listener = selected.clone();
+        app.runtime
+            .spawn_named("test-events".into(), move || {
+                listener.forward(
+                    events,
+                    tx,
+                    async_channel::bounded(1).0,
+                    crate::management::Inbox::new(async_channel::bounded(1).0),
+                );
+            })
+            .unwrap();
+        for (path, rev) in [("current.jpg", 2), ("old.jpg", 8), ("current.jpg", 1)] {
+            app.runtime
+                .publish(CoreEvent::MetadataProjectionUpdated(MetadataProjection {
+                    path: path.into(),
+                    source_revision: "source".into(),
+                    state_revision: rev,
+                    valid_at: 7,
+                    status: ResourceLoadStatus::Ready,
+                    rating: None,
+                    color_label: None,
+                    pick_label: None,
+                    error: None,
+                }))
+                .unwrap();
+        }
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert!(current.recv().is_err());
+        assert!(!selected.current(2));
+        let (id, update) = rx.recv_blocking().unwrap();
+        assert_eq!((id, update.state_revision), (2, 2));
+        assert!(rx.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn rapid_navigation_finishes_on_latest_asset_and_releases_workers() {
+        let profile = crate::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let (tx, updates) = async_channel::bounded(1);
+        let services = Services::start(Arc::new(app), events, tx).unwrap();
+        let first = profile.paths().data_dir.join("first.jpg");
+        let last = first.with_file_name("last.jpg");
+        image::RgbImage::new(320, 200).save(&first).unwrap();
+        image::RgbImage::new(80, 60).save(&last).unwrap();
+        for id in 1..40 {
+            drop(services.preview(Request::new(id, first.clone())));
+        }
+        let request = Request::new(40, last.clone());
+        let photo = services
+            .preview(request.clone())
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        assert_eq!(photo.size, (80, 60));
+        let details = services.details(request).recv_blocking().unwrap().unwrap();
+        assert_eq!(details.details.asset.path, last);
+        assert_eq!(details.metadata_projection.path, last);
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+        assert_eq!(services.core.runtime.active_workers(), 0);
+        let stats = services.core.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        let (id, value) = updates.recv_blocking().unwrap();
+        assert_eq!(id, 40);
+        assert_eq!(value.path, last);
+        assert_eq!(value.status, ResourceLoadStatus::Ready);
+    }
+}
