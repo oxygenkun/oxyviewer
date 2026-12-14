@@ -586,6 +586,20 @@ fn render_developed(
                     facts
                 };
 
+                // A platform decoder can succeed with a smaller active area
+                // than the requested native canvas. Try the next backend before
+                // publication. Never weaken the cache's native-detail contract.
+                if level == RenderLevel::Full
+                    && !request
+                        .detail
+                        .accepts(facts.detail.sampled_dimensions, facts.native_detail())
+                {
+                    errors.push(format!(
+                        "{backend:?}: insufficient detail {:?} for {:?}",
+                        facts.detail.sampled_dimensions, request.detail
+                    ));
+                    continue;
+                }
                 let target = if level == RenderLevel::Full {
                     let ArtifactRequirement::ExactVariant { target, .. } = &request.artifact else {
                         return Err(MediaError::CacheArtifact(
