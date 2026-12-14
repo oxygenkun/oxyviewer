@@ -1,5 +1,5 @@
 // One fresh GPUI profile per run. Alternate A/B order to reduce ordering bias.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -7,14 +7,18 @@ import { once } from "node:events";
 
 const [mode, count, ...files] = process.argv.slice(2);
 const runs = Number(count);
-const flags = { preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", scroll: "--perf-scroll" };
+const looping = mode === "loop";
+const flags = { loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", scroll: "--perf-scroll" };
 if (!Object.hasOwn(flags, mode) || !Number.isSafeInteger(runs) || runs < 1 || !files.length ||
+    (looping && (files.length < 2 || files.length * runs > 1000)) ||
     (["grid","scroll","heif"].includes(mode) && files.length !== 1)) {
-  throw new Error("pnpm gpui:perf <preview|full|heif|grid|scroll> <runs> <files... or directory>");
+  throw new Error("pnpm gpui:perf <preview|full|loop|heif|grid|scroll> <runs> <files... or directory>");
 }
 const binary = fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
   (process.platform === "win32" ? ".exe" : ""), import.meta.url));
-const timed = process.platform === "darwin";
+const timed = process.platform === "darwin" && !looping;
+// Loop mode reuses the same viewer and profile across every pass.
+const sequence = looping ? Array.from({length: runs}, () => files).flat() : files;
 const reports = fileURLToPath(new URL("./.reports", import.meta.url));
 mkdirSync(reports, { recursive: true });
 const samples = [];
@@ -44,32 +48,48 @@ async function measure(args, variant) {
       if (error.code !== "ESRCH") throw error;
     }
   }
-  const timer = setTimeout(stop, 60000 + 20000 * files.length);
+  const resident = [];
+  const start = performance.now();
+  let sampling = false;
+  const sampler = looping && process.platform !== "win32" && child.pid ? setInterval(() => {
+    if (sampling || child.exitCode !== null) return;
+    sampling = true;
+    const elapsedMs = Math.round(performance.now() - start);
+    const delivered = stdout.match(/^full=/gm)?.length ?? 0;
+    execFile("ps", ["-o", "rss=", "-p", String(child.pid)], { timeout: 1000 }, (err, rss) => {
+      sampling = false;
+      if (!err && Number(rss) > 0 && child.exitCode === null) {
+        resident.push({ elapsedMs, delivered, bytes: Number(rss) * 1024 });
+      }
+    });
+  }, 100) : undefined;
+  const timer = setTimeout(stop, 60000 + 20000 * sequence.length);
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
     const [status, signal] = await once(child, "close");
     if (signal) throw new Error(`GPUI interrupted (${signal}). Verify the display is unlocked.\n${stdout}`);
-    return { status, stdout, stderr };
+    return { status, stdout, stderr, resident };
   } finally {
+    clearInterval(sampler);
     clearTimeout(timer);
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
   }
 }
 
-for (let run = 0; run < runs; run++) {
+for (let run = 0; run < (looping ? 1 : runs); run++) {
   for (const variant of mode === "heif" ? (run % 2 ? ["B","A"] : ["A","B"]) : ["A"]) {
-    const args = [flags[mode], ...files];
+    const args = [flags[mode], ...sequence];
     const result = await measure(args, variant);
     const lines = result.stdout.trim().split(/\r?\n/);
     const measurements = lines.map(line => Object.fromEntries([...line.matchAll(/(\w+)=([^ ]+)/g)]
       .map(([,k,v]) => [k,Number.isFinite(+v) ? +v : v]))).filter(row => Object.keys(row).length);
     const ok = mode === "grid" ? measurements.some(m => m.grid_first_ms && m.rows > 0)
       : mode === "scroll" ? measurements.some(m => m.scroll_p95_ms && m.errors === 0 && m.repeat_requests === 0)
-      : lines.includes("smoke complete: " + files.length + " previews") &&
-        measurements.filter(m => m.metadata).length === files.length &&
-        (mode === "preview" || measurements.filter(m => m.full).length === files.length);
+      : lines.includes("smoke complete: " + sequence.length + " previews") &&
+        measurements.filter(m => m.metadata).length === sequence.length &&
+        (mode === "preview" || measurements.filter(m => m.full).length === sequence.length);
     const delivery = mode !== "heif" || measurements.some(m =>
       m.delivery === (variant === "B" ? "tiles" : "artifact"));
     const released = mode === "grid" || mode === "scroll" ||
@@ -78,9 +98,16 @@ for (let run = 0; run < runs; run++) {
       throw new Error(result.stdout + "\n" + result.stderr);
     }
     const rss = result.stderr.match(/(\d+)\s+maximum resident set size/);
-    samples.push({ run, variant, peakRss: rss ? Number(rss[1]) : null, measurements });
+    const sample = { run, variant, peakRss: rss ? Number(rss[1]) : null, measurements };
+    if (looping) {
+      sample.cycles = runs;
+      sample.resident = result.resident;
+      sample.sampledPeakRss = result.resident.reduce((max, p) => Math.max(max, p.bytes), 0) || null;
+    }
+    samples.push(sample);
     writeFileSync(report, JSON.stringify({ mode, files, samples }, null, 2));
-    console.log(mode, run + 1, variant, lines.filter(l => /_ms=/.test(l)).join(" "));
+    if (looping) console.log("full deliveries", sequence.length, "RSS samples", sample.resident.length, "sampled peak bytes", sample.sampledPeakRss);
+    else console.log(mode, run + 1, variant, lines.filter(l => /_ms=/.test(l)).join(" "));
   }
 }
 console.log(report);

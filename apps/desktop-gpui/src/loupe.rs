@@ -1,12 +1,44 @@
+//! Single-photo viewport, progressive delivery and overlays.
+mod controls;
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::{base::InteractiveElementExt as _, component::menu::ContextMenuExt};
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomRight,
+}
+
+struct FilmstripResize;
+
+fn focus_frame(estimated: bool) -> Div {
+    div()
+        .absolute()
+        .border_1()
+        .border_color(rgb(FOCUS_FRAME))
+        .when(estimated, gpui::Styled::border_dashed)
+}
+
+fn next_zoom(fit: f32, current: f32) -> Option<f32> {
+    [0.2, 1.0]
+        .into_iter()
+        .find(|&target| target > current.max(fit) + fit * 0.001)
+}
+pub(crate) mod focus;
+pub(crate) mod full;
+pub(crate) mod scroll;
+pub(crate) mod warm;
+
 use crate::{
     Viewer,
-    actions::Command,
-    components::*,
-    full::{Tile, Update},
-    theme::*,
-    workspace::name,
+    loupe::full::{Tile, Update},
+    shell::actions::Command,
+    ui::components::*,
+    ui::theme::*,
 };
-use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, rgb, rgba};
+use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, rgb};
 use oxy_core::contracts::AssetKind;
 use std::{sync::Arc, time::Instant};
 
@@ -19,13 +51,28 @@ pub struct Loupe {
     pub presented: bool,
     pub error: Option<String>,
     pub factor: f32,
+    // Steps from Fit can precede both the first frame and the source dimensions.
+    pub(super) pending_scale: Option<f32>,
     pub offset: (f32, f32),
     pub drag: Option<Point<Pixels>>,
+    pub(crate) navigator_drag: Option<Point<Pixels>>,
     pub viewport: (f32, f32),
     pub fit: f32,
+    pub ratio: f32,
+    pub origin: (f32, f32),
 }
 
 impl Loupe {
+    fn intersects(&self, tile: &Tile, zoom: bool) -> bool {
+        if !zoom || self.ratio <= 0. {
+            return true;
+        }
+        let (x, y) = self.origin;
+        x + (tile.x as f32) * self.ratio < self.viewport.0
+            && y + (tile.y as f32) * self.ratio < self.viewport.1
+            && x + ((tile.x + tile.w) as f32) * self.ratio > 0.
+            && y + ((tile.y + tile.h) as f32) * self.ratio > 0.
+    }
     fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
         let axis = |offset: f32, delta: f32, edge: f32, view: f32| {
             let max = ((edge - view) / 2.).max(0.);
@@ -37,11 +84,112 @@ impl Loupe {
         );
     }
 
+    pub fn layer(
+        &mut self,
+        preview: &Arc<gpui::RenderImage>,
+        (w, h): (u32, u32),
+        zoom: bool,
+        (width, area_h): (f32, f32),
+        scale: f32,
+    ) -> (Div, (f32, f32)) {
+        let (w, h) = (w as f32, h as f32);
+        self.fit = (width / w).min(area_h / h) * scale;
+        if let Some(multiplier) = self.pending_scale {
+            self.factor = self.fit * multiplier.max(1.);
+        }
+        let ratio = if zoom { self.factor } else { self.fit } / scale;
+        let dims = (w * ratio, h * ratio);
+        self.viewport = (width, area_h);
+        self.pan(0., 0., dims);
+        let x = (((width - dims.0) * 0.5 + self.offset.0) * scale).round() / scale;
+        let y = (((area_h - dims.1) * 0.5 + self.offset.1) * scale).round() / scale;
+        self.ratio = ratio;
+        self.origin = (x, y);
+        let layer = image_layer(self, preview, dims, scale);
+        (layer, dims)
+    }
+
     pub fn reset(&mut self) {
         self.factor = 1.;
+        self.pending_scale = None;
         self.offset = (0., 0.);
         self.drag = None;
+        self.navigator_drag = None;
     }
+
+    fn step(&mut self, ratio: f32, zoom: bool, loading: bool) {
+        let old = if zoom { self.factor } else { self.fit };
+        if self.fit == 0. && (!zoom || self.pending_scale.is_some()) {
+            self.pending_scale = Some(self.pending_scale.unwrap_or(1.) * ratio);
+            self.factor = 0.;
+            return;
+        }
+        self.factor = if loading {
+            (old * ratio).max(self.fit)
+        } else {
+            (old * ratio).clamp(self.fit, self.fit.max(4.))
+        };
+        if self.pending_scale.is_some() || (!zoom && loading) {
+            self.pending_scale = Some(self.factor / self.fit);
+        }
+    }
+}
+
+// The preview fills unfinished regions only. Painting it below transparent full
+// pixels would composite their alpha twice.
+fn image_layer(
+    loupe: &Loupe,
+    preview: &Arc<gpui::RenderImage>,
+    dims: (f32, f32),
+    scale: f32,
+) -> Div {
+    use gpui::{ObjectFit, StyledImage};
+    let mut layer = div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .overflow_hidden()
+        .bg(photo_matte());
+    let (x, y) = loupe.origin;
+    let snap = |v: f32| (v * scale).round() / scale;
+    if !loupe.done || loupe.tiles.is_empty() {
+        layer = layer.child(
+            img(Arc::clone(preview))
+                .object_fit(ObjectFit::Fill)
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(snap(dims.0)))
+                .h(px(snap(dims.1))),
+        );
+    }
+    // Snap shared source edges before layout. Rounding the position and
+    // width independently can leave gaps or double-blend a transparent seam.
+    let edge = |p: u32| snap(p as f32 * loupe.ratio);
+    layer.children(loupe.tiles.iter().filter_map(|tile| {
+        let (tx, ty) = (x + edge(tile.x), y + edge(tile.y));
+        let (r, b) = (x + edge(tile.x + tile.w), y + edge(tile.y + tile.h));
+        if r <= tx
+            || b <= ty
+            || r <= 0.
+            || b <= 0.
+            || tx >= loupe.viewport.0
+            || ty >= loupe.viewport.1
+        {
+            return None;
+        }
+        Some(
+            img(Arc::clone(&tile.image))
+                .object_fit(ObjectFit::Fill)
+                .when(!loupe.done, |d| d.bg(photo_matte()))
+                .absolute()
+                .left(px(tx))
+                .top(px(ty))
+                .w(px(r - tx))
+                .h(px(b - ty)),
+        )
+    }))
 }
 
 impl Viewer {
@@ -56,20 +204,34 @@ impl Viewer {
         self.zoom = false;
     }
 
+    fn predecode(&self) {
+        if self.smoke
+            || self.grid.shown
+            || self.layout.prefetch == 0
+            || self.session.position().is_none()
+        {
+            return;
+        }
+        let direction = if self.backward { -1 } else { 1 };
+        let paths: Vec<_> = (1..=self.layout.prefetch)
+            .map_while(|n| self.session.neighbor(n as isize * direction))
+            .map(|i| self.session.path(i).to_owned())
+            .collect();
+        let generation = self.services.warm.begin(&paths);
+        let _ = self.services.neighbors.force_send((
+            self.count,
+            paths,
+            self.layout.sharpen,
+            generation,
+        ));
+    }
+
     fn begin_full(&mut self, cx: &mut Context<Self>) {
         if self.loupe.started.is_some() || self.photo.is_none() || (self.smoke && !self.full_smoke)
         {
             return;
         }
         let id = self.count;
-        if !self.smoke {
-            let paths = [1, -1]
-                .into_iter()
-                .filter_map(|delta| self.session.neighbor(delta))
-                .map(|index| self.session.path(index).to_owned())
-                .collect();
-            let _ = self.services.neighbors.force_send((id, paths));
-        }
         let photo = self.photo.as_ref().unwrap();
         let started = Instant::now();
         self.loupe.started = Some(started);
@@ -80,31 +242,54 @@ impl Viewer {
         {
             self.loupe.done = true;
             self.loupe.size = Some(photo.size);
+            self.predecode();
             return;
         }
-        let updates = self.services.full();
+        let updates = self.services.full_with(
+            std::env::var_os("OXY_GPUI_HEIF_TILES").map_or(self.layout.native_tiles, |v| v == "1"),
+            std::env::var_os("OXY_GPUI_HIF_SHARPEN").map_or(self.layout.sharpen, |v| v == "1"),
+        );
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 let live = this.update(cx, |view, cx| {
                     if id != view.count {
                         return false;
                     }
-                    match update {
-                        Update::Begin(w, h) => view.loupe.size = Some((w, h)),
-                        Update::Pixels(tile) => view.loupe.tiles.push(tile),
-                        Update::Finished(result) => {
-                            view.loupe.done = true;
-                            if let Err(e) = result {
-                                eprintln!("Full image unavailable: {e}");
-                                for tile in view.loupe.tiles.drain(..) {
-                                    cx.drop_image(tile.image, None);
+                    let mut repaint = false;
+                    // Coalesce a bounded burst without draining a producer indefinitely.
+                    for update in std::iter::once(update)
+                        .chain(std::iter::from_fn(|| updates.try_recv().ok()))
+                        .take(6)
+                    {
+                        match update {
+                            Update::Begin(w, h) => {
+                                view.loupe.size = Some((w, h));
+                                repaint = true;
+                            }
+                            Update::Pixels(tile) => {
+                                repaint |= view.loupe.intersects(&tile, view.zoom);
+                                view.loupe.tiles.push(tile);
+                            }
+                            Update::Finished(result) => {
+                                view.loupe.done = true;
+                                repaint = true;
+                                if result.is_ok() {
+                                    view.predecode();
                                 }
-                                view.loupe.size = None;
-                                view.loupe.error = Some(e);
+                                if let Err(e) = result {
+                                    eprintln!("Full image unavailable: {e}");
+                                    for tile in view.loupe.tiles.drain(..) {
+                                        cx.drop_image(tile.image, None);
+                                    }
+                                    view.loupe.size = None;
+                                    view.loupe.error = Some(e);
+                                }
                             }
                         }
                     }
-                    cx.notify();
+                    if repaint && !view.grid.shown {
+                        cx.notify();
+                    }
                     !view.loupe.done
                 });
                 if !matches!(live, Ok(true)) {
@@ -115,83 +300,162 @@ impl Viewer {
         .detach();
     }
 
-    pub fn zoom_by(&mut self, ratio: f32) {
-        if self.photo.is_none() {
-            return;
-        }
+    fn zoom_at(&mut self, ratio: f32, point: Point<Pixels>, window: &gpui::Window) {
         let old = if self.zoom {
             self.loupe.factor
         } else {
             self.loupe.fit
         };
-        self.loupe.factor = (old * ratio).clamp(0.02, 16.);
+        if old <= 0. {
+            return;
+        }
+        self.zoom_by(ratio);
+        let scale = self.loupe.factor / old;
+        let left = self
+            .layout
+            .columns(window.viewport_size().width.into())
+            .left;
+        let x = f32::from(point.x) - left - self.loupe.viewport.0 * 0.5;
+        let y = f32::from(point.y) - HEADER - self.loupe.viewport.1 * 0.5;
+        self.loupe.offset = (
+            x - (x - self.loupe.offset.0) * scale,
+            y - (y - self.loupe.offset.1) * scale,
+        );
+    }
+
+    pub fn can_zoom(&self) -> bool {
+        self.photo.is_some() || (self.session.selected.is_some() && self.error.is_none())
+    }
+
+    pub fn zoom_by(&mut self, ratio: f32) {
+        if !self.can_zoom() {
+            return;
+        }
+        self.loupe.step(ratio, self.zoom, self.photo.is_none());
         self.zoom = true;
     }
 
-    pub fn zoom_label(&self) -> String {
-        if self.zoom {
-            format!("{:.0}%", 100. * self.loupe.factor)
-        } else {
-            "Fit".into()
+    pub fn cycle_zoom(&mut self, scale: f32) {
+        let fit = self.loupe.fit;
+        let target = next_zoom(fit, if self.zoom { self.loupe.factor } else { fit });
+        self.loupe.reset();
+        self.zoom = target.is_some();
+        let Some(target) = target else {
+            return;
+        };
+        self.loupe.factor = target;
+        if let Some(image) = self.loupe_image()
+            && let Some(Ok(details)) = &self.details
+            && let Some(info) = &details.focus_info
+        {
+            let size = self.loupe_dimensions(&image);
+            if let Some(r) = focus::regions(info, size, details.width.zip(details.height)).first() {
+                let dims = (
+                    size.0 as f32 * target / scale,
+                    size.1 as f32 * target / scale,
+                );
+                self.loupe.pan(
+                    (0.5 - r.x - r.w / 2.) * dims.0,
+                    (0.5 - r.y - r.h / 2.) * dims.1,
+                    dims,
+                );
+            }
         }
+    }
+
+    pub fn zoom_label(&self) -> String {
+        let factor = if self.zoom {
+            self.loupe.factor
+        } else {
+            self.loupe.fit
+        };
+        if factor > 0. {
+            format!("{:.0}%", factor * 100.)
+        } else {
+            self.layout.text("Fit").into()
+        }
+    }
+
+    fn loupe_image(&self) -> Option<Arc<gpui::RenderImage>> {
+        if let Some(photo) = &self.photo {
+            return Some(Arc::clone(&photo.image));
+        }
+        if self.error.is_some() {
+            return None;
+        }
+        self.grid.images.get(&self.session.selected?)?.clone()
+    }
+
+    fn loupe_dimensions(&self, image: &gpui::RenderImage) -> (u32, u32) {
+        if let Some(size) = self.loupe.size {
+            return size;
+        }
+        let size = image.size(0);
+        let (w, h) = (u32::from(size.width), u32::from(size.height));
+        // Estimate the source extent for zoom without stretching a cropped
+        // preview or applying the sensor orientation a second time.
+        if let Some(Ok(details)) = &self.details
+            && let Some((width, height)) = details.width.zip(details.height)
+            && width > 0
+            && height > 0
+        {
+            let scale = width.max(height) as f32 / w.max(h) as f32;
+            if scale > 1. {
+                return (
+                    (w as f32 * scale).round() as u32,
+                    (h as f32 * scale).round() as u32,
+                );
+            }
+        }
+        (w, h)
     }
 
     pub fn loupe_view(
         &mut self,
         width: f32,
         height: f32,
-        scale: f32,
+        window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
         self.begin_full(cx);
+        let scale = window.scale_factor();
+        let invert_focus = window.modifiers().alt;
         let show_strip = self.session.visible.len() > 1 && (!self.smoke || self.full_smoke);
-        let area_h = (height - if show_strip { 78. } else { 0. }).max(1.);
-        let canvas = if let Some(photo) = &self.photo {
-            let (w, h) = self.loupe.size.unwrap_or(photo.size);
-            let (w, h) = (w as f32, h as f32);
-            self.loupe.fit = (width / w).min(area_h / h) * scale;
-            let ratio = if self.zoom {
-                self.loupe.factor
-            } else {
-                self.loupe.fit
-            } / scale;
-            let dims = (w * ratio, h * ratio);
-            self.loupe.viewport = (width, area_h);
-            self.loupe.pan(0., 0., dims);
-            let x = (width - dims.0) * 0.5 + self.loupe.offset.0;
-            let y = (area_h - dims.1) * 0.5 + self.loupe.offset.1;
-            let base = img(Arc::clone(&photo.image))
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(dims.0))
-                .h(px(dims.1));
-            let tiles = self.loupe.tiles.iter().filter_map(|tile| {
-                let (tx, ty) = (x + tile.x as f32 * ratio, y + tile.y as f32 * ratio);
-                let (r, b) = (
-                    x + (tile.x + tile.w) as f32 * ratio,
-                    y + (tile.y + tile.h) as f32 * ratio,
-                );
-                if r <= 0. || b <= 0. || tx >= width || ty >= area_h {
-                    return None;
-                }
-                Some(
-                    img(Arc::clone(&tile.image))
-                        .absolute()
-                        .left(px(tx))
-                        .top(px(ty))
-                        .w(px(r - tx))
-                        .h(px(b - ty)),
-                )
-            });
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_hidden()
-                .child(base)
-                .children(tiles)
+        let strip_height = self.layout.filmstrip_height.min((height - 96.).max(84.));
+        let area_h = (height - if show_strip { strip_height } else { 0. }).max(1.);
+        let mut dimensions = None;
+        let canvas = if let Some(image) = self.loupe_image() {
+            let (w, h) = self.loupe_dimensions(&image);
+            if self.photo.is_some()
+                && let Some(value) = &mut self.loupe.pending_scale
+            {
+                let fit = (width / w as f32).min(area_h / h as f32) * scale;
+                *value = value.min(4. / fit);
+            }
+            let (layer, dims) = self
+                .loupe
+                .layer(&image, (w, h), self.zoom, (width, area_h), scale);
+            dimensions = Some(dims);
+            if self.photo.is_some() {
+                self.loupe.pending_scale = None;
+            }
+            let mut layer = layer;
+            if self.layout.focus_boxes != invert_focus
+                && let Some(Ok(details)) = &self.details
+                && let Some(focus) = &details.focus_info
+            {
+                let regions =
+                    crate::loupe::focus::regions(focus, (w, h), details.width.zip(details.height));
+                let (x, y) = self.loupe.origin;
+                layer = layer.children(regions.into_iter().map(|r| {
+                    focus_frame(r.synthetic)
+                        .left(px(x + r.x * dims.0))
+                        .top(px(y + r.y * dims.1))
+                        .w(px(r.w * dims.0))
+                        .h(px(r.h * dims.1))
+                }));
+            }
+            layer
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
@@ -218,112 +482,152 @@ impl Viewer {
                         }
                     }),
                 )
-                .on_scroll(cx.listener(move |view, e: &gpui::ScrollEvent, _, cx| {
-                    let delta = e.delta.pixel_delta(px(20.));
-                    if e.modifiers.control
-                        || e.modifiers.platform
-                        || matches!(e.delta, gpui::ScrollDelta::Lines(_))
-                    {
-                        view.zoom_by((f32::from(delta.y) * 0.005).exp());
-                    } else {
-                        view.loupe.pan(delta.x.into(), delta.y.into(), dims);
+                .on_pinch(cx.listener(|view, e: &gpui::PinchEvent, window, cx| {
+                    let factor = (1. + e.delta).powf(f32::from(view.layout.sensitivity) / 100.);
+                    if factor.is_finite() && factor > 0. {
+                        view.zoom_at(factor, e.position, window);
                     }
                     cx.notify();
                 }))
-                .on_pinch(cx.listener(|view, e: &gpui::PinchEvent, _, cx| {
-                    view.zoom_by(1. + e.delta);
-                    cx.notify();
-                }))
-        } else if let Some(Some(thumbnail)) = self
-            .session
-            .selected
-            .and_then(|index| self.grid.images.get(&index))
-            && self.error.is_none()
-        {
-            use gpui::StyledImage;
-            div().flex_1().min_h_0().child(
-                img(Arc::clone(thumbnail))
-                    .size_full()
-                    .object_fit(gpui::ObjectFit::Contain),
-            )
         } else {
-            self.empty_canvas()
+            self.empty_canvas(cx.theme())
+        };
+        let canvas = self.loupe_scroll_events(canvas, dimensions, cx);
+        let canvas = if let Some(i) = self.session.selected {
+            canvas
+                .context_menu(self.photo_menu(i, cx))
+                .into_any_element()
+        } else {
+            canvas.into_any_element()
         };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(canvas)
-            .when(show_strip, |d| d.child(self.filmstrip(width, cx)))
-    }
-
-    fn filmstrip(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
-        let count = ((width - 76.) / 84.).floor().max(1.) as usize;
-        let len = self.session.visible.len();
-        let start = self
-            .session
-            .position()
-            .unwrap_or_default()
-            .saturating_sub(count / 2)
-            .min(len.saturating_sub(count));
-        let end = (start + count).min(len);
-        self.grid.visible = start..end;
-        self.pump(cx);
-        row()
-            .w_full()
-            .justify_center()
-            .h(px(78.))
-            .flex_none()
-            .bg(rgb(PANEL))
             .child(
-                button(
-                    "film-prev",
-                    "Previous",
-                    Command::Previous,
-                    self.session.neighbor(-1).is_some(),
-                )
-                .child(icon(LEFT, 15.)),
-            )
-            .children(self.session.visible[start..end].iter().map(|&i| {
-                let path = self.session.path(i);
-                let selected = self.session.selected == Some(i);
-                button(("strip", i), name(path), Command::Select(i), true)
-                    .w(px(78.))
-                    .h(px(62.))
-                    .p_1()
-                    .bg(rgb(CANVAS))
-                    .when(selected, |d| d.border_color(rgb(ACCENT)))
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(canvas)
+                    .when(self.can_zoom(), |d| {
+                        d.child(self.zoom_controls(cx))
+                            .when_some(self.navigator(scale, cx), ParentElement::child)
+                    })
                     .when_some(
-                        self.grid.images.get(&i).and_then(Option::as_ref),
-                        |d, image| {
-                            use gpui::StyledImage;
-                            d.child(
-                                img(Arc::clone(image))
-                                    .size_full()
-                                    .object_fit(gpui::ObjectFit::Contain),
+                        self.session.selected.filter(|_| self.layout.loupe_metadata),
+                        |d, i| {
+                            let marks = &self.session.marks[i];
+                            d.when(
+                                marks.rating > 0 || marks.pick.is_some() || marks.color.is_some(),
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(12.))
+                                            .left(px(14.))
+                                            .rounded(cx.theme().radius)
+                                            .px_2()
+                                            .py_1()
+                                            .bg(cx.theme().over_photo())
+                                            .border_1()
+                                            .border_color(cx.theme().border)
+                                            .child(badges(marks)),
+                                    )
+                                },
                             )
                         },
-                    )
-                    .when(!self.grid.images.contains_key(&i), |d| {
-                        d.child(icon(PHOTO, 16.).text_color(rgba(0xffffff77)))
-                    })
-            }))
-            .child(
-                button(
-                    "film-next",
-                    "Next",
-                    Command::Next,
-                    self.session.neighbor(1).is_some(),
-                )
-                .child(icon(RIGHT, 15.)),
+                    ),
             )
+            .when(show_strip, |d| {
+                d.relative()
+                    .child(self.filmstrip(width, strip_height, window, cx))
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom(px(strip_height))
+                            .w_full()
+                            .h_0()
+                            .child(
+                                gpui_kit::base::resize_handle(
+                                    "resize-filmstrip",
+                                    gpui::Axis::Vertical,
+                                )
+                                .on_drag(FilmstripResize, |_, _, _, cx| cx.new(|_| gpui::Empty))
+                                .tab_stop(true)
+                                .tab_index(0)
+                                .aria_label(self.layout.text("Resize filmstrip"))
+                                .on_double_click(cx.listener(|v, _, _, cx| {
+                                    v.layout.adjust_size(None, "reset");
+                                    cx.notify();
+                                }))
+                                .on_key_down(cx.listener(
+                                    |v, e: &gpui::KeyDownEvent, _, cx| {
+                                        if v.layout.adjust_size(None, &e.keystroke.key) {
+                                            cx.stop_propagation();
+                                            cx.notify();
+                                        }
+                                    },
+                                )),
+                            ),
+                    )
+                    .on_drag_move(cx.listener(
+                        |view, event: &gpui::DragMoveEvent<FilmstripResize>, _, cx| {
+                            let next = f32::from(event.bounds.bottom() - event.event.position.y);
+                            view.layout.filmstrip_height = next.round().clamp(84., 300.);
+                            cx.notify();
+                        },
+                    ))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn focus_frames_are_green_and_only_estimates_are_dashed() {
+        use gpui::BorderStyle::{Dashed, Solid};
+
+        for (estimated, expected) in [(false, Solid), (true, Dashed)] {
+            let mut frame = focus_frame(estimated);
+            let style = frame.style();
+            assert_eq!(style.border_color, Some(rgb(0x30d158).into()));
+            assert_eq!(style.border_style.unwrap_or_default(), expected);
+        }
+    }
+
+    #[test]
+    fn cycle_skips_unreachable_targets_and_never_shrinks_below_fit() {
+        assert_eq!(next_zoom(0.07, 0.07), Some(0.2));
+        assert_eq!(next_zoom(0.2, 0.2), Some(1.));
+        assert_eq!(next_zoom(0.4, 0.5), Some(1.));
+        assert_eq!(next_zoom(1., 1.), None);
+        assert_eq!(next_zoom(0.2, 1.2), None);
+    }
+
+    #[test]
+    fn steps_before_first_frame_follow_fit_until_preview_arrives() {
+        let mut state = Loupe::default();
+        state.step(1.25, false, true);
+        state.step(1.25, true, true);
+        let image = crate::app::preview::drawable(image::RgbaImage::new(80, 60));
+        let viewport = (800., 600.);
+        let (_, thumbnail) = state.layer(&image, (80, 60), true, viewport, 1.);
+        assert_eq!(thumbnail, (1250., 937.5));
+        state.step(0.8, true, true);
+        let (_, preview) = state.layer(&image, (4000, 3000), true, viewport, 1.);
+        assert_eq!(preview, (1000., 750.));
+        state.reset();
+        assert_eq!(state.pending_scale, None);
+        assert_eq!(state.factor, 1.);
+    }
+
     #[test]
     fn drag_is_clamped_to_displayed_pixels() {
         let mut state = Loupe {

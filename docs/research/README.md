@@ -4,6 +4,12 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-15: GPUI module comparison](2026-12-15-gpui-parity.md)
+  — desktop behavior tests, GPU readback and Release browsing measurements.
+
+- [2026-12-14: GPUI quality and parity](2026-12-14-gpui-quality.md)
+  — simulated HiDPI GPU readback, camera pixels and P7/P9/P10 progress.
+
 - [2026-12-14: GPUI P3–P6 comparison](2026-12-14-gpui-p3-p6.md)
   — grid, Loupe, HEIF delivery, camera pixels, XMP and library management.
 

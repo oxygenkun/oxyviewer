@@ -14,6 +14,11 @@ license and copyright notice in binary distributions.
 | Component | Purpose | Intended integration |
 | --- | --- | --- |
 | GPUI and gpui_platform 0.3.0 | Experimental GPUI viewer only | [Apache-2.0](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE). Include the license and any applicable notices when distributing this binary. No example fonts or example artwork are imported. |
+| [GPUI Kit](https://github.com/longbridge/gpui-kit), GPUI Base, GPUI Component and GPUI Kit Assets 1.0.0 | Controls, text editing, themes and assets for the experimental GPUI viewer | Apache-2.0. Include the license and applicable notices with the GPUI binary. |
+| Lucide 1.43.0 | SVG glyphs embedded by GPUI Kit Assets | ISC and MIT. Retain the [upstream icon notices](apps/desktop-gpui/LICENSE-LUCIDE) with the GPUI binary. |
+| [ICU4X](https://github.com/unicode-org/icu4x) icu_collator 2.4.1, icu_collator_data and icu_locale_core 2.4.0 | Locale-aware GPUI folder ordering | Unicode-3.0. Include the Unicode license and notices for code and data. |
+| [utf16_iter](https://github.com/hsivonen/utf16_iter) 1.1.0 and [write16](https://github.com/hsivonen/write16) 1.0.0 | ICU4X string support | Apache-2.0 OR MIT |
+| [Jiff](https://github.com/BurntSushi/jiff) 0.2.46 | Local timestamps in the GPUI inspector | Unlicense OR MIT |
 | drag 2.1.1 + GTK 0.19 support (CrabNebula) | Native file drag from Grid/Loupe via AppKit on macOS and GTK on Linux | [Upstream commit 27a96eb](https://github.com/crabnebula-dev/drag-rs/commit/27a96ebe53cc60e1717c0e5f1e4c8f73133f30c9) pinned in Cargo.lock and distributed under its MIT option. Upstream copyright and license retained in `3rdpart/drag/LICENSE_MIT` and bundled under `licenses/drag` |
 | FFmpeg 9.1 | HEIF probing, HEVC decoding and JPEG/BMP tile output; on macOS/Linux also the HEVC decoder inside libheif | Unmodified pinned source, LGPL-2.1-or-later build with GPL/nonfree/version3 disabled; standalone `oxy-ffmpeg` / `oxy-ffprobe` programs plus a static library prefix that the application links into itself on macOS and Linux. License and build recipe bundled under `licenses/ffmpeg`, corresponding source attached to each GitHub Release |
 | LibRaw 0.22.3 | RAW preview extraction and decoding | Pinned upstream Git submodule, statically linked under the CDDL-1.0 option; release legal review pending |

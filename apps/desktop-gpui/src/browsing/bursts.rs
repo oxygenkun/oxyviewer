@@ -1,0 +1,181 @@
+//! The grid may collapse a run. Loupe, the filmstrip and the source list always
+//! keep the full filtered order.
+use crate::{Viewer, workspace::Session};
+use gpui::{Context, Window};
+use oxy_core::contracts::BurstGroup;
+use std::collections::{HashMap, HashSet};
+
+#[derive(Default)]
+pub(crate) struct Bursts {
+    pub enabled: bool,
+    busy: bool,
+    scanned: usize,
+    generation: usize,
+    members: HashMap<usize, (usize, usize)>,
+    expanded: HashSet<usize>,
+    tiles: Vec<usize>,
+    pub opened_on_click: Option<usize>,
+}
+
+impl Bursts {
+    pub fn invalidate(&mut self) {
+        *self = Self {
+            enabled: self.enabled,
+            busy: self.busy,
+            generation: self.generation + 1,
+            ..Self::default()
+        };
+    }
+
+    pub fn group(&self, index: usize) -> Option<(usize, usize, bool)> {
+        let &(first, count) = self.members.get(&index)?;
+        Some((first, count, self.expanded.contains(&first)))
+    }
+
+    fn rebuild(&mut self, visible: &[usize]) {
+        self.tiles.clear();
+        if !self.members.is_empty() {
+            self.tiles.extend(visible.iter().copied().filter(|i| {
+                self.members
+                    .get(i)
+                    .is_none_or(|(first, _)| first == i || self.expanded.contains(first))
+            }));
+        }
+    }
+
+    pub fn append(&mut self, index: usize) {
+        if !self.members.is_empty() {
+            self.tiles.push(index);
+        }
+    }
+
+    pub fn toggle(&mut self, first: usize, visible: &[usize]) -> bool {
+        let collapsing = self.expanded.remove(&first);
+        if !collapsing {
+            self.expanded.insert(first);
+        }
+        self.rebuild(visible);
+        collapsing
+    }
+}
+
+impl Session {
+    pub fn tiles(&self) -> &[usize] {
+        if self.bursts.members.is_empty() {
+            &self.visible
+        } else {
+            &self.bursts.tiles
+        }
+    }
+
+    pub fn tile_position(&self) -> Option<usize> {
+        let i = self.selected?;
+        let tile = match self.bursts.group(i) {
+            Some((first, _, false)) => first,
+            _ => i,
+        };
+        self.tiles().binary_search(&tile).ok()
+    }
+
+    fn accept_groups(&mut self, generation: usize, end: usize, groups: Vec<BurstGroup>) {
+        if self.bursts.generation != generation || !self.bursts.enabled {
+            return;
+        }
+        self.bursts.scanned = end;
+        self.bursts.members.clear();
+        for group in groups {
+            let Some(first) = self.index(&group.representative) else {
+                continue;
+            };
+            let count = group.members.len();
+            for path in group.members {
+                if let Some(index) = self.index(&path) {
+                    self.bursts.members.insert(index, (first, count));
+                }
+            }
+        }
+        self.bursts.rebuild(&self.visible);
+    }
+}
+
+impl Viewer {
+    pub fn schedule_bursts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = &mut self.session.bursts;
+        if !state.enabled
+            || state.busy
+            || self.catalog.active
+            || state.scanned >= self.session.visible.len()
+        {
+            return;
+        }
+        state.busy = true;
+        cx.on_next_frame(window, |view, _, cx| {
+            let state = &mut view.session.bursts;
+            if !state.enabled || view.catalog.active || view.closing.is_some() {
+                state.busy = false;
+                return;
+            }
+            let generation = state.generation;
+            let epoch = view.grid.epoch;
+            let end = (state.scanned + if state.scanned == 0 { 24 } else { 64 })
+                .min(view.session.visible.len());
+            // Core caches parsed frames but needs the prefix for runs spanning pages.
+            let paths: Vec<_> = view.session.visible[..end]
+                .iter()
+                .map(|&i| view.session.path(i).to_owned())
+                .collect();
+            view.run_worker(
+                "gpui-bursts",
+                move |app| Ok(app.burst_scan.scan(&paths)),
+                move |view, result, _| {
+                    if view.grid.epoch != epoch {
+                        return;
+                    }
+                    view.session.bursts.busy = false;
+                    if view.session.bursts.generation != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(groups) => view.session.accept_groups(generation, end, groups),
+                        Err(e) => {
+                            view.session.bursts.enabled = false;
+                            view.session.bursts.invalidate();
+                            view.library.notice = Some(e);
+                        }
+                    }
+                },
+                cx,
+            );
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsed_tiles_do_not_change_loupe_or_accept_stale_scans() {
+        let mut s = Session::default();
+        s.add(vec!["a.jpg".into(), "b.jpg".into(), "c.jpg".into()]);
+        s.bursts.enabled = true;
+        let group = || BurstGroup {
+            representative: "a.jpg".into(),
+            members: vec!["a.jpg".into(), "b.jpg".into()],
+            release_mode: None,
+        };
+        s.accept_groups(0, 3, vec![group()]);
+        s.selected = Some(0);
+        assert_eq!(s.tiles(), [0, 2]);
+        assert_eq!(s.neighbor(1), Some(1));
+        s.append(vec!["d.jpg".into()]);
+        assert_eq!(s.tiles(), [0, 2, 3]);
+        assert!(!s.bursts.toggle(0, &s.visible));
+        assert_eq!(s.tiles(), [0, 1, 2, 3]);
+        assert!(s.bursts.toggle(0, &s.visible));
+        s.filter("b".into());
+        s.accept_groups(0, 3, vec![group()]);
+        assert_eq!(s.tiles(), [1]);
+        assert!(s.bursts.group(1).is_none());
+    }
+}

@@ -18,6 +18,19 @@ management. The [P3–P6 report](research/2026-12-14-gpui-p3-p6.md) separates
 working features from open performance and platform checks. Tauri remains
 the default frontend and packaging target.
 
+- [~] P7 adds batch edits with partial tag states, hierarchical tag search,
+  file operations, XMP sync, migration progress and paged selection recovery.
+  Cross-volume recovery and OS-specific dialogs still need qualification.
+- [~] P9 adds directional full-image warming, viewport-aware tile updates and
+  a repeatable navigation probe. Cold-start tails, GPU memory and
+  cross-platform budgets remain open.
+- [~] P10 uses GPUI Kit controls, native text editing, keyboard and mouse
+  bindings, file drags, focus areas, Chinese labels and a first-run guide.
+  The [module comparison](tasks/gpui-parity.md) tracks search, burst groups,
+  the Loupe navigator, tag browsing and deletion undo. Physical mixed-DPI,
+  external drag and OS dialog checks remain open. See the
+  [latest verification record](research/2026-12-15-gpui-parity.md).
+
 OxyViewer already has a functional local-first browser, persistent library,
 progressive RAW/HEIF display, native metadata engine, sidecar editing, and
 rebuildable caches. The project is still pre-release because its large-directory

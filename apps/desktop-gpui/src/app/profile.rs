@@ -1,5 +1,15 @@
 //! The GPUI frontend has its own database and cache. Smoke runs never open them.
-use crate::workspace::Layout;
+use crate::browsing::history::History;
+use crate::{shell::bindings::Bindings, workspace::Layout};
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Preferences {
+    #[serde(flatten)]
+    layout: Layout,
+    #[serde(default)]
+    bindings: Bindings,
+    #[serde(default)]
+    history: History,
+}
 use oxy_core::AppPaths;
 use std::{
     io,
@@ -58,20 +68,30 @@ impl Profile {
         self.paths().data_dir.join("workspace-v1.json")
     }
 
-    pub fn layout(&self) -> io::Result<Layout> {
+    pub fn preferences(&self) -> io::Result<(Layout, Bindings, History)> {
         match std::fs::File::open(self.file()) {
-            Ok(file) => Ok(serde_json::from_reader::<_, Layout>(file)?.validated()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Layout::default()),
+            Ok(file) => {
+                let p: Preferences = serde_json::from_reader(file)?;
+                Ok((p.layout.validated(), p.bindings, p.history))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
             Err(e) => Err(e),
         }
     }
 
-    pub fn save(&self, layout: Layout) -> io::Result<()> {
+    pub fn save(&self, layout: Layout, bindings: Bindings, history: History) -> io::Result<()> {
         if self.temporary.is_some() {
             return Ok(());
         }
         let mut temp = NamedTempFile::new_in(self.paths().data_dir)?;
-        serde_json::to_writer(&mut temp, &layout)?;
+        serde_json::to_writer(
+            &mut temp,
+            &Preferences {
+                layout,
+                bindings,
+                history,
+            },
+        )?;
         temp.persist(self.file())?;
         Ok(())
     }
@@ -93,17 +113,38 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let profile = Profile::under(dir.path());
         std::fs::create_dir_all(profile.paths().data_dir).unwrap();
-        let mut layout = profile.layout().unwrap();
-        layout.drag = Some(Panel::Sidebar);
-        layout.resize(1200., 310.);
+        std::fs::write(
+            profile.file(),
+            br#"{"sidebar":false,"prefetch":1000,"fontPercent":4}"#,
+        )
+        .unwrap();
+        let mut layout = profile.preferences().unwrap().0;
+        assert!(!layout.sidebar);
+        assert_eq!(layout.prefetch, 20);
+        assert_eq!(layout.font_percent, 80);
+        assert!(layout.chinese);
+        layout.chinese = false;
+        layout.portrait = true;
+        layout.sidebar = true;
+        layout.resize(Panel::Sidebar, 1200., 310.);
         layout.inspector = false;
-        profile.save(layout).unwrap();
-        let saved = Profile::under(dir.path()).layout().unwrap();
-        assert_eq!(saved.drag, None);
+        layout.guide = crate::shell::guidance::Guide::Done;
+        profile
+            .save(layout, Default::default(), Default::default())
+            .unwrap();
+        let saved = Profile::under(dir.path()).preferences().unwrap().0;
+        assert!(
+            !std::fs::read_to_string(profile.file())
+                .unwrap()
+                .contains("\"drag\"")
+        );
         assert!(!saved.inspector);
+        assert!(!saved.chinese);
+        assert!(saved.portrait);
+        assert_eq!(saved.guide, crate::shell::guidance::Guide::Done);
         assert_eq!(saved.columns(1200.).left, 310.);
         std::fs::write(profile.file(), b"invalid").unwrap();
-        assert!(profile.layout().is_err());
+        assert!(profile.preferences().is_err());
         assert_eq!(std::fs::read(profile.file()).unwrap(), b"invalid");
     }
 }
