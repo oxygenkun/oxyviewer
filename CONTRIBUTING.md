@@ -119,10 +119,81 @@ bundle verification, signing, and redistribution requirements.
 Run all commands in this guide from the repository root. Use `pnpm icons` only
 when intentionally regenerating application icons.
 
+### Experimental GPUI viewer
+
+Use the pinned Rust toolchain and the same native prerequisites as above.
+Run `pnpm native:prepare` on macOS and Linux first. GPUI 0.3.0 uses runtime
+Metal shaders on macOS. The existing Tauri app remains the release target.
+
+```bash
+pnpm gpui:dev
+pnpm gpui:dev --temporary
+pnpm gpui:dev --temporary --folder /absolute/path/to/photos
+pnpm gpui:dev tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
+pnpm gpui:build
+pnpm gpui:smoke tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
+pnpm gpui:perf full 3 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
+pnpm gpui:perf heif 3 tests/fixtures/DSC00449.HIF
+```
+
+The standalone binary is `target/release/oxyviewer-gpui` (`.exe` on Windows).
+Pass paths in viewing order or choose multiple photos in the native picker.
+**Add library folder** registers a root and schedules core indexing. Click a
+root or tree node to replace the session with that directory. The grid opens
+with up to 128 photos, then appends pages of up to 512. The arrow moves a root
+up. Removing a root requires confirmation and keeps the files on disk.
+Use `--folder` to browse without registering a root.
+
+The left sidebar combines filename, minimum rating, flag, color, selected
+extension and tag filters. Results fill in as background summaries arrive.
+The right inspector edits the **active photo only**, even with a range selected.
+Choose **+ New tag** to create a tag, then click the tag to assign or remove it.
+For text fields, type or paste and press Enter to save or Escape to cancel.
+**Edits can write a real adjacent XMP file even with `--temporary`.** Test on
+copies. A temporary profile isolates the catalog and caches only.
+
+Loupe starts with a preview up to 4096 px and loads full detail asynchronously.
+Drag or scroll to pan, use a mouse wheel, pinch or +/- to zoom and double-click
+to toggle 100%. Set `OXY_GPUI_HEIF_TILES=1` to request native HEIF tiles on a
+cold cache. `OXY_GPUI_HIF_SHARPEN=1` opts into the core Sony HIF policy.
+See the [P3–P6 measurements and remaining gaps](docs/research/2026-12-14-gpui-p3-p6.md).
+
+GPUI keeps its own library, panel settings and preview cache under
+`oxyviewer-gpui/core-v2` in the platform's local data and cache directories.
+The Tauri profile stays separate. For a repeatable test across restarts,
+set `OXY_GPUI_HOME` to a fresh absolute path. Its `data` and `cache` directories
+become the two roots. The `--temporary` option and smoke runs always use a
+fresh temporary profile, even when this variable is set.
+
+Use Command on macOS and Control elsewhere for the shortcuts below.
+
+| Shortcut | Action |
+| --- | --- |
+| Cmd/Ctrl + O | Open photos |
+| Cmd/Ctrl + Shift + O | Add a library folder |
+| Cmd/Ctrl + F | Filter the session by filename. Type or paste, then press Enter to open the first match. Escape clears the filter. |
+| G / E or Enter | Grid / Loupe |
+| Arrow keys | Navigate photos. Hold Shift to select a range in the grid. |
+| Cmd/Ctrl + click or A | Toggle one selection or select all matches |
+| 0–5 | Clear or set the active photo rating |
+| P / X / U | Pick, reject or clear the flag |
+| Space, Cmd/Ctrl + 0 or 1 | Toggle zoom, fit or view at 100% |
+| Cmd/Ctrl + B or I | Toggle the sidebar or inspector |
+| F1 / F11 | Toggle the shortcut guide / full screen |
+| Cmd/Ctrl + W | Close the window |
+
+The smoke runner accepts one or more local photos, including repeated paths.
+Restore the camera fixtures first or supply your own. It opens a real window,
+dispatches the 100% command, alternates between 680 and 1040 logical pixels
+with successive photos, checks the panel layout, focus, previous drawable
+release and selected metadata, and verifies completion and shutdown. The reported frame callback
+is a timing proxy. Actual GPU presentation and memory require separate checks.
+
 ## Project Structure
 
 - `apps/desktop/src`: React frontend and browser demo behavior
 - `apps/desktop/src-tauri`: thin Tauri command, state, and protocol layer
+- `apps/desktop-gpui`: experimental native Rust photo workspace
 - `crates/oxy-core`: application services, feature types/repositories/schema,
   filesystem safety, metadata editing, resource queues and worker lifetime
 - `crates/oxy-media`: media types, native metadata reads, decode, pixels,

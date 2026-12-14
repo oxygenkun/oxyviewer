@@ -42,6 +42,24 @@ impl ResourceService {
         &self,
         prepared: PreparedHeifFull,
     ) -> Result<HeifFullPresentation, String> {
+        self.resolve_heif_presentation(prepared, false)
+    }
+
+    /// Native clients can consume published tiles directly, including on hosts
+    /// that normally encode a full JPEG for their WebView. Keep source policy,
+    /// selection, cancellation and the full queue identical.
+    pub fn resolve_heif_tiles(
+        &self,
+        prepared: PreparedHeifFull,
+    ) -> Result<HeifFullPresentation, String> {
+        self.resolve_heif_presentation(prepared, true)
+    }
+
+    fn resolve_heif_presentation(
+        &self,
+        prepared: PreparedHeifFull,
+        prefer_tiles: bool,
+    ) -> Result<HeifFullPresentation, String> {
         let PreparedHeifFull { input, selection } = prepared;
         let HeifFullInput {
             request_id,
@@ -58,7 +76,7 @@ impl ResourceService {
         let cached =
             self.queue
                 .cached_heif_full_projection(&path, &preview_dir, display_sharpening)?;
-        let use_artifact = if cached.is_some() || display_sharpening {
+        let use_artifact = if cached.is_some() || display_sharpening || prefer_tiles {
             false
         } else {
             oxy_media::full_uses_artifact(&path, &preview_dir, false).map_err(|e| e.to_string())?

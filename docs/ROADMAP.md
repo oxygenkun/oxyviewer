@@ -7,6 +7,17 @@ features originally landed. Last reviewed: 2026-09-17.
 
 ## Current Status
 
+The experimental [GPUI viewer](../CONTRIBUTING.md#experimental-gpui-viewer)
+uses the [P0 preview path](research/2026-12-14-gpui-p0.md) and the P1
+resizable workspace. P2 connects the core library, paged folder reads,
+selected metadata and preview updates. GPUI keeps an independent persistent
+profile. P3 adds a virtual grid and directory tree. P4 adds zoom, filmstrip
+navigation and progressive full-resolution delivery. P5 compares artifact and
+native HEIF paths. P6 adds single-photo XMP edits, filters, tags and root
+management. The [P3–P6 report](research/2026-12-14-gpui-p3-p6.md) separates
+working features from open performance and platform checks. Tauri remains
+the default frontend and packaging target.
+
 OxyViewer already has a functional local-first browser, persistent library,
 progressive RAW/HEIF display, native metadata engine, sidecar editing, and
 rebuildable caches. The project is still pre-release because its large-directory
