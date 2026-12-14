@@ -1,1 +1,3 @@
 3rdpart/ffmpeg/*.sh text eol=lf
+3rdpart/libheif/*.sh text eol=lf
+3rdpart/libheif/COPYING text eol=lf

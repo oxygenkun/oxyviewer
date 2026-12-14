@@ -289,7 +289,7 @@ session 的 RGBA backend 仍可能同时持有完整图和所有瓦片。缓存�
 
 后台保留不可变 tile Arc 快照，dwell 后组装，不重新解码 HIF。DCT 适配层从内存读取 JPEG，
 逐 tile 熵解码和复制量化系数，再使用固定 Huffman 表写入 ArtifactCache 临时文件。
-libjpeg-turbo 3.1.3 静态链接；C 层捕获错误与 longjmp，回调返回后才跳转，禁止跨 Rust 栈跳转。
+libjpeg-turbo 3.2.1 静态链接；C 层捕获错误与 longjmp，回调返回后才跳转，禁止跨 Rust 栈跳转。
 读、拷贝、写各阶段检查取消；完整覆盖、无重叠、内存预算、源版本及缓存 generation 均校验。
 当前接收 8-bit sequential YCbCr 4:4:4 JPEG（允许各分量均为 1×2 的实际采样配置）；
 带色度子采样的 JPEG 会在新拼接边界产生跨 tile 插值，故回退像素路径。

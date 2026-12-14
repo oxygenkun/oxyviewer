@@ -14,13 +14,13 @@ See [the native component inventory](../README.md) and
 
 The installed `licenses/libheif` directory includes this recipe, the pinned
 source manifest and the upstream license text. Download the corresponding
-`libheif-1.23.4.tar.gz` source from the URL in `source.json`; its SHA-256 must
+`libheif-1.23.7.tar.gz` source from the URL in `source.json`; its SHA-256 must
 match `source.json`. Build the pinned FFmpeg static prefix first
 (`pnpm ffmpeg:prepare`), then run:
 
 ```sh
-tar -xf libheif-1.23.4.tar.gz
-bash build.sh aarch64-apple-darwin "$PWD/libheif-1.23.4" "$PWD/build" \
+tar -xf libheif-1.23.7.tar.gz
+bash build.sh aarch64-apple-darwin "$PWD/libheif-1.23.7" "$PWD/build" \
   "$PWD/../native/ffmpeg" "$PWD/../native/libheif"
 ```
 
@@ -31,7 +31,7 @@ in the application's `.cargo/config.toml` (`target/native/libheif`).
 
 Only the FFmpeg decoder is enabled; every other codec backend is disabled so the
 static prefix has no undeclared codec or license dependencies. The build also
-patches the generated `libheif.pc`, because upstream 1.23.4 never records the
+patches the generated `libheif.pc`, because upstream 1.23.7 never records the
 FFmpeg dependency in it.
 
 libheif is distributed under the GNU Lesser General Public License version 3.

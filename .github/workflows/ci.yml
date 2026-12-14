@@ -144,11 +144,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         env:
-          # vcpkg revision whose curated registry carries the libheif 1.23.4
-          # port. The runner image ships an older revision that still resolves
-          # libheif 1.23.2, so the workflow checks this one out instead. Keep
-          # the Windows prerequisite in CONTRIBUTING.md in sync with it.
-          VCPKG_REVISION: 0635f447edcc25f50645afade4e91a229a35fcdc
+          # libheif 1.23.7 and libde265 1.1.3. Keep CONTRIBUTING.md in sync.
+          VCPKG_REVISION: b7231dbf6f3963041f39f89a6fe3765528c5e3b3
         run: |
           $vcpkgRoot = $env:VCPKG_INSTALLATION_ROOT
           if (Test-Path "$vcpkgRoot\.git\shallow") {
@@ -190,7 +187,7 @@ jobs:
           # toolset does. Keeping the whole runner image out of it means an
           # unrelated image update reuses the cached binary packages instead of
           # paying for a cold `vcpkg install`.
-          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-toolchain.outputs.toolset }}-${{ steps.native-toolchain.outputs.revision }}-core-static-md
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-toolchain.outputs.toolset }}-${{ steps.native-toolchain.outputs.revision }}-libde265-static-md
       - name: Windows system dependencies
         if: runner.os == 'Windows'
         shell: pwsh
@@ -198,7 +195,7 @@ jobs:
           VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-binary-cache
         run: |
           New-Item -ItemType Directory -Force "$env:VCPKG_DEFAULT_BINARY_CACHE" | Out-Null
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[core]:x64-windows-static-md"
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "libheif[core,libde265]:x64-windows-static-md"
           if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed: $LASTEXITCODE" }
           "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" >> $env:GITHUB_ENV
       - name: Save Windows dependency cache
@@ -213,7 +210,7 @@ jobs:
         with:
           # Isolate Windows link metadata by the same native inputs as vcpkg,
           # avoiding both stale link flags and unconditional cargo clean.
-          key: ${{ runner.os == 'Windows' && format('native-{0}-{1}-core-static-md', steps.native-toolchain.outputs.toolset, steps.native-toolchain.outputs.revision) || '' }}
+          key: ${{ runner.os == 'Windows' && format('native-{0}-{1}-libde265-static-md', steps.native-toolchain.outputs.toolset, steps.native-toolchain.outputs.revision) || '' }}
           cache-on-failure: true
           # Tag runs restore this cache but must not write a tag-scoped copy
           # that no other ref can read; only the default branch may write.

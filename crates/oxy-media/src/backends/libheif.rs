@@ -231,13 +231,23 @@ fn unpack_rgb_8_raw(
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "windows")]
     #[test]
     fn linked_libheif_meets_security_baseline() {
         let version = LibHeif::new().version();
         assert!(
-            version >= [1, 23, 4],
-            "linked libheif {version:?} is older than the required 1.23.4"
+            version >= [1, 23, 7],
+            "linked libheif {version:?} is older than the required 1.23.7"
+        );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_libheif_has_hevc_decoder() {
+        let libheif = LibHeif::new();
+        let decoders = libheif.decoder_descriptors(16, None);
+        assert!(
+            decoders.iter().any(|decoder| decoder.id() == "libde265"),
+            "enable the libde265 feature in vcpkg, found {decoders:?}"
         );
     }
 

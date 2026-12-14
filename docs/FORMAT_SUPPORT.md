@@ -4,11 +4,11 @@
 | --- | --- | --- | --- | --- |
 | JPEG/JPG | Implemented | Original file in WebView; generated paths are not required | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; sidecar-first editable metadata | XMP sidecar by default; optional embedded sync through ExifTool |
 | HEIF/HEIC/HIF | Implemented | Embedded preview followed by a direct ImageIO full JPEG on macOS or progressive full-resolution tiles on Windows/Linux; tile sessions also write a source-derived JPEG for subsequent warm loupe loads | Unified native reader; `libheif-rs` item-table XMP extraction; Sony shooting focus location/frame | XMP sidecar by default; optional embedded sync through ExifTool |
-| ARW/CR2/CR3/NEF/DNG/RAF/RW2/ORF | Implemented | Bundled LibRaw 0.22.2 embedded preview; macOS then prefers ImageIO at 512 px and Core Image RAW at 4096/full before the alternate Apple backend and LibRaw development; Windows full development tries qualified WIC then LibRaw (optional system extension); Linux uses LibRaw | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; embedded XMP with adjacent sidecar override | Embedded XMP rating/color/flag read; adjacent XMP sidecar write and override |
+| ARW/CR2/CR3/NEF/DNG/RAF/RW2/ORF | Implemented | Bundled LibRaw 0.22.3 embedded preview; macOS then prefers ImageIO at 512 px and Core Image RAW at 4096/full before the alternate Apple backend and LibRaw development; Windows full development tries qualified WIC then LibRaw (optional system extension); Linux uses LibRaw | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; embedded XMP with adjacent sidecar override | Embedded XMP rating/color/flag read; adjacent XMP sidecar write and override |
 | PNG/WebP | Implemented as secondary formats | Original file in WebView | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
 | TIFF | Implemented as a secondary format | Shared pixel preparation, then PNG at 512 px for thumbnail/preview or source dimensions for full within budget; macOS prefers ImageIO, with portable raster fallback on all platforms | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
 
-RAW support follows bundled LibRaw 0.22.2. The code builds LibRaw from the
+RAW support follows bundled LibRaw 0.22.3. The code builds LibRaw from the
 pinned source submodule and does not depend on a developer machine's system package.
 The full RAW fixture matrix and Windows/Linux packaging validation remain part
 of milestone RAW-1. “Implemented” here describes the code path; it does not mean
@@ -134,11 +134,11 @@ and relinking obligations, plus HEVC patent/licensing requirements, must be
 checked per release platform. LittleCMS performs ICC conversion and is linked
 statically under its MIT license.
 
-Every platform pins libheif 1.23.4, the minimum accepted version because it
-contains the September 2026 security fixes, including three high-severity issues;
-the Rust test suite rejects an older linked library. macOS and Linux build the
+Every platform pins [libheif 1.23.7](https://github.com/strukturag/libheif/releases/tag/v1.23.7).
+The Rust test suite checks the linked version and verifies that the Windows
+build has the libde265 decoder. macOS and Linux build the
 pinned libheif source with `WITH_FFMPEG_DECODER=ON` and link it statically
 against the pinned FFmpeg libraries through `pnpm native:prepare`, so HEVC
 decoding does not depend on a host codec. Windows takes the same libheif version
 from a checked-out vcpkg revision of the curated registry, where HEVC decoding
-comes from libde265 instead; it is not linked against FFmpeg.
+comes from libde265 1.1.3 instead; it is not linked against FFmpeg.
