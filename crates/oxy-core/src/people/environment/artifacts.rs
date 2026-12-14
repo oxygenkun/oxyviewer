@@ -75,7 +75,7 @@ pub(crate) fn verify_content(
             writer.write_all(&buffer[..size])?;
         }
     }
-    if count != size_bytes || format!("{:x}", digest.finalize()) != sha256.to_ascii_lowercase() {
+    if count != size_bytes || hex::encode(digest.finalize()) != sha256.to_ascii_lowercase() {
         return Err(ArtifactInstallError::InvalidContent);
     }
     if !progress(count, size_bytes) {

@@ -897,8 +897,7 @@ fn decode_maker_tags_impl<'a>(
             .iter()
             .find(|e| e.tag == 0x0006)
             .and_then(|e| std::str::from_utf8(e.data).ok())
-            .map(|s| s.trim_end_matches('\0').to_string())
-            .unwrap_or_default()
+            .map_or_default(|s| s.trim_end_matches('\0').to_string())
     } else {
         String::new()
     };
@@ -1969,10 +1968,7 @@ fn format_nikon_value(entry: &IfdEntry<'_>, name: &str, be: bool) -> String {
                 if let Some((prefix, suffix)) = s.split_once(',') {
                     let prefix = {
                         let mut c = prefix.chars();
-                        let first = c
-                            .next()
-                            .map(|ch| ch.to_uppercase().to_string())
-                            .unwrap_or_default();
+                        let first = c.next().map_or_default(|ch| ch.to_uppercase().to_string());
                         let rest: String =
                             c.map(|ch| ch.to_lowercase().next().unwrap_or(ch)).collect();
                         format!("{first}{rest}")
@@ -1992,10 +1988,7 @@ fn format_nikon_value(entry: &IfdEntry<'_>, name: &str, be: bool) -> String {
                     let (before, after) = s.split_at(dot_pos);
                     let before = {
                         let mut c = before.chars();
-                        let first = c
-                            .next()
-                            .map(|ch| ch.to_uppercase().to_string())
-                            .unwrap_or_default();
+                        let first = c.next().map_or_default(|ch| ch.to_uppercase().to_string());
                         let rest: String =
                             c.map(|ch| ch.to_lowercase().next().unwrap_or(ch)).collect();
                         format!("{first}{rest}")
@@ -2403,10 +2396,7 @@ fn format_nikon_value(entry: &IfdEntry<'_>, name: &str, be: bool) -> String {
                 if let Some((prefix, suffix)) = s.split_once('-') {
                     let suffix_tc = {
                         let mut c = suffix.chars();
-                        let first = c
-                            .next()
-                            .map(|ch| ch.to_uppercase().to_string())
-                            .unwrap_or_default();
+                        let first = c.next().map_or_default(|ch| ch.to_uppercase().to_string());
                         let rest: String =
                             c.map(|ch| ch.to_lowercase().next().unwrap_or(ch)).collect();
                         format!("{first}{rest}")

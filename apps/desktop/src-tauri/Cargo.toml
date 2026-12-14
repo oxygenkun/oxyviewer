@@ -14,7 +14,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 serde_json.workspace = true
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8.1", features = [] }
 
 [dependencies]
 oxy-core = { path = "../../../crates/oxy-core" }
@@ -23,13 +23,14 @@ oxy-media = { path = "../../../crates/oxy-media" }
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "2", features = [] }
-tauri-plugin-dialog = "2"
-tauri-plugin-log = "2"
-ureq = { version = "3.4", default-features = false, features = ["native-tls"] }
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2.9"
+tauri-plugin-log = "2.10.2"
+ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 
 [target.'cfg(not(windows))'.dependencies]
-drag = "=2.1.1"
+# Tauri 2.13 uses GTK 0.19. Switch back to crates.io once drag ships PR #110.
+drag = { git = "https://github.com/crabnebula-dev/drag-rs", rev = "27a96ebe53cc60e1717c0e5f1e4c8f73133f30c9" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSEvent"] }

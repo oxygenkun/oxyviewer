@@ -1186,7 +1186,7 @@ fn summary_from_metadata(
     summary_from_attributes(
         path,
         metadata.len(),
-        metadata.modified().map(epoch_ms).unwrap_or_default(),
+        metadata.modified().map_or_default(epoch_ms),
         has_sidecar,
     )
 }

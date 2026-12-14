@@ -405,11 +405,10 @@ fn split_list(value: &str) -> Vec<String> {
 fn xmp_list(tags: &[Tag], name: &str) -> Vec<String> {
     tags.iter()
         .find(|tag| tag.group == "XMP" && tag.name == name)
-        .map(|tag| match &tag.typed_value {
+        .map_or_default(|tag| match &tag.typed_value {
             Some(TagValue::StringArray(values)) => values.clone(),
             _ => split_list(&tag.value),
         })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

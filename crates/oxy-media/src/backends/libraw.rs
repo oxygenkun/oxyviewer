@@ -85,7 +85,10 @@ pub fn embedded(
             return Err("largest embedded preview is not a JPEG".into());
         }
         use sha2::{Digest, Sha256};
-        let candidate_id = format!("libraw-bitmap:{:x}", Sha256::digest(image.data()));
+        let candidate_id = format!(
+            "libraw-bitmap:{}",
+            hex::encode(Sha256::digest(image.data()))
+        );
         let image = image.decode()?;
         let source = crate::types::DisplayDimensions((image.width(), image.height()).into());
         let mut facts = crate::media_source::source_facts(

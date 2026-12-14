@@ -20,7 +20,7 @@ pub(crate) mod review;
 mod tests;
 
 fn hash(value: &impl Serialize) -> Result<String, PeopleError> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
 }
 fn failure(message: &str) -> PeopleError {
     PeopleError::Cluster(message.into())
@@ -115,10 +115,7 @@ fn workspace(c: &Connection, folder: &Path) -> Result<FolderPeopleWorkspace, Peo
     let revision = hash(&(&stored, &manual, &reviews, &catalog))?;
     let mut projected: BTreeMap<String, PersonTupleGroup> = BTreeMap::new();
     let mut included = HashSet::new();
-    let mut source_groups = stored
-        .as_ref()
-        .map(|s| s.groups.clone())
-        .unwrap_or_default();
+    let mut source_groups = stored.as_ref().map_or_default(|s| s.groups.clone());
     let mut by_asset: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
     for t in source_groups.iter().flat_map(|g| &g.members) {
         by_asset

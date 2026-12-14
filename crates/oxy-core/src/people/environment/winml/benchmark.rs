@@ -170,7 +170,7 @@ fn compare_installed_backends() {
             original
         };
         inputs.push(json!({"file":path.file_name().unwrap().to_string_lossy(),
-            "sha256":format!("{:x}", Sha256::digest(&bytes)), "source_size":[width,height],
+            "sha256":hex::encode(Sha256::digest(&bytes)), "source_size":[width,height],
             "input_size":[image.width(),image.height()], "decode_ms":decoded_ms,"resize_ms":milliseconds(started)}));
         images.push(image);
     }

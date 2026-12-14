@@ -111,16 +111,12 @@ impl LibraryIndexQueue {
                 .iter()
                 .map(|root| library_index_debug_item(root, None))
                 .collect(),
-            active: work
-                .active
-                .as_ref()
-                .map(|progress| {
-                    vec![library_index_debug_item(
-                        &progress.root_path,
-                        Some(progress),
-                    )]
-                })
-                .unwrap_or_default(),
+            active: work.active.as_ref().map_or_default(|progress| {
+                vec![library_index_debug_item(
+                    &progress.root_path,
+                    Some(progress),
+                )]
+            }),
         })
     }
 

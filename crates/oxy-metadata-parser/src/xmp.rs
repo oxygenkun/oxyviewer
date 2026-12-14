@@ -119,8 +119,7 @@ impl XmpData {
     }
     pub fn dc_subject(&self) -> Vec<&str> {
         self.get(ns::DC, "subject")
-            .map(|p| p.value.all_strings())
-            .unwrap_or_default()
+            .map_or_default(|p| p.value.all_strings())
     }
 
     /// X6: EXIF namespace.

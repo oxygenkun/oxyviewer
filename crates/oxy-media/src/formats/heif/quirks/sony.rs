@@ -189,7 +189,7 @@ fn inspect_bytes(bytes: &[u8], display_size: Option<ImageDimensions>) -> Inspect
         })
     };
     use sha2::{Digest, Sha256};
-    let candidate_id = format!("sony-jpeg:{:x}", Sha256::digest(&jpeg));
+    let candidate_id = format!("sony-jpeg:{}", hex::encode(Sha256::digest(&jpeg)));
     let encoded_dimensions = crate::types::EncodedDimensions((width, height).into());
     let output_orientation = if needs_orientation {
         if orientation != 1 { orientation } else { 6 }

@@ -13,7 +13,7 @@ pub(super) fn read_shif(path: &Path) -> Option<String> {
     let mut file = File::open(path).ok()?;
     let mut reader = BufReader::new(&mut file);
     let ftyp = read_box(&mut reader, b"ftyp", 4096)?;
-    if !ftyp.get(..4).is_some_and(|brand| brand == b"SHIF")
+    if !ftyp.starts_with(b"SHIF")
         && !ftyp
             .get(8..)?
             .as_chunks::<4>()

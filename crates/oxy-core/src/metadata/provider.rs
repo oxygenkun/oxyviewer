@@ -184,7 +184,7 @@ fn download(url: &str, expected_sha256: &str) -> Result<Vec<u8>, String> {
 }
 
 fn verify_checksum(bytes: &[u8], expected_sha256: &str) -> Result<(), String> {
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual = hex::encode(Sha256::digest(bytes));
     if actual != expected_sha256 {
         return Err(format!(
             "ExifTool checksum mismatch: expected {expected_sha256}, received {actual}"

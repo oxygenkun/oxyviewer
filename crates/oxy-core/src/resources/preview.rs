@@ -62,8 +62,8 @@ impl ProjectionSourceRevision {
         update_revision_component(&mut hasher, preview_dir.to_string_lossy().as_bytes());
         update_revision_component(&mut hasher, policy_revision.as_bytes());
         let token = format!(
-            "{PROJECTION_SOURCE_REVISION_VERSION}:{:x}",
-            hasher.finalize()
+            "{PROJECTION_SOURCE_REVISION_VERSION}:{}",
+            hex::encode(hasher.finalize())
         );
         Ok(Self {
             path: path.to_owned(),

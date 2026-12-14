@@ -42,6 +42,7 @@ required-features = ["bench-tools"]
 ts-rs = { version = "=12.0.1", optional = true }
 fast_image_resize = { version = "=5.2.2", default-features = false }
 fs2.workspace = true
+hex.workspace = true
 image = { workspace = true, features = ["tiff"] }
 lcms2.workspace = true
 libc.workspace = true

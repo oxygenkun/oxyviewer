@@ -178,7 +178,7 @@ fn digest_matches(path: &Path, expected: &str) -> Result<bool, OnnxFaceError> {
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(format!("{:x}", hasher.finalize()) == expected.to_ascii_lowercase())
+    Ok(hex::encode(hasher.finalize()) == expected.to_ascii_lowercase())
 }
 
 pub(crate) fn initialize_runtime(path: &Path) -> Result<(), OnnxFaceError> {
@@ -731,7 +731,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let runtime = directory.path().join("onnxruntime.dll");
         std::fs::write(&runtime, b"runtime fixture").unwrap();
-        let correct = format!("{:x}", Sha256::digest(b"runtime fixture"));
+        let correct = hex::encode(Sha256::digest(b"runtime fixture"));
         assert!(digest_matches(&runtime, &correct).unwrap());
         assert!(!digest_matches(&runtime, &"0".repeat(64)).unwrap());
         let values = vec![1.0; EMBEDDING_DIM];

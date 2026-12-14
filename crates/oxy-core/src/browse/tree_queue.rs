@@ -189,16 +189,12 @@ impl DirectoryTreeQueue {
             .entries()
             .map(|(key, _, score)| directory_debug_item(key, score))
             .collect::<Vec<_>>();
-        let mut active = work
-            .loading
-            .as_ref()
-            .map(|key| {
-                vec![directory_debug_item(
-                    key,
-                    priority_score(work.active.as_ref(), key, 0),
-                )]
-            })
-            .unwrap_or_default();
+        let mut active = work.loading.as_ref().map_or_default(|key| {
+            vec![directory_debug_item(
+                key,
+                priority_score(work.active.as_ref(), key, 0),
+            )]
+        });
         active.extend(
             work.foreground
                 .iter()

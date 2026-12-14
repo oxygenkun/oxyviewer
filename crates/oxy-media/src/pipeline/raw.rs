@@ -334,7 +334,7 @@ fn produce_embedded_with_request(
         libraw::Preview::EmbeddedJpeg(data) => {
             if level == RenderLevel::Thumbnail {
                 use sha2::{Digest, Sha256};
-                let candidate_id = format!("libraw-jpeg:{:x}", Sha256::digest(&data));
+                let candidate_id = format!("libraw-jpeg:{}", hex::encode(Sha256::digest(&data)));
                 let super::jpeg_transform::EncodedJpegThumbnail {
                     bytes, mut facts, ..
                 } = super::jpeg_transform::encode_jpeg_thumbnail(data, priority, cancellation)?;
@@ -427,7 +427,7 @@ fn camera_jpeg_facts(
     let orientation = decoder.orientation()?.to_exif();
     Ok(crate::media_source::source_facts(
         ImageOrigin::EmbeddedPreview,
-        format!("libraw-jpeg:{:x}", Sha256::digest(bytes)),
+        format!("libraw-jpeg:{}", hex::encode(Sha256::digest(bytes))),
         encoded,
         orientation,
         reference,

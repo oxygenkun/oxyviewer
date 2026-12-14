@@ -17,9 +17,8 @@ winml-backup = []
 ts-rs = { version = "=12.0.1", optional = true }
 oxy-media = { path = "../oxy-media" }
 image.workspace = true
-flate2 = "1.1"
 fs2.workspace = true
-tar = "0.4"
+hex.workspace = true
 parking_lot.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
@@ -29,17 +28,21 @@ sqlite-vec.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 trash.workspace = true
-ureq = { version = "3.4", default-features = false, features = ["native-tls", "win-system-proxy"] }
+ureq = { version = "3.6", default-features = false, features = ["native-tls", "win-system-proxy"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+flate2 = "1.1"
+tar = "0.4"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "coreml", "api-27"] }
 
 [target.'cfg(windows)'.dependencies]
-libloading = "0.8"
-zip = { version = "2.4", default-features = false, features = ["deflate"] }
+libloading = "0.9"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 ort = { version = "=2.0.0-rc.13", default-features = false, features = ["std", "load-dynamic", "directml", "api-24"] }
 windows = { workspace = true, features = [
   "Win32_Foundation",

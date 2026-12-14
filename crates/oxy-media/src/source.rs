@@ -24,7 +24,7 @@ impl FileObservation {
         hasher.update([0]);
         hasher.update(self.size_bytes.to_le_bytes());
         hasher.update(self.modified.as_bytes());
-        format!("{:x}", hasher.finalize())
+        hex::encode(hasher.finalize())
     }
 }
 
@@ -109,6 +109,24 @@ fn platform_modified(metadata: &fs::Metadata) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn revision_id_preserves_v2_cache_keys() {
+        let observation = FileObservation {
+            canonical_path: PathBuf::from("photo.hif"),
+            file_identity: "file-123".into(),
+            size_bytes: 1024,
+            modified_at_ms: 123456,
+            modified: "123.456".into(),
+        };
+        // Windows hashes UTF-16LE path units, Unix hashes raw path bytes.
+        let expected = if cfg!(windows) {
+            "512c4db86d5c7e7d21705e674de75bfb4c67edd6d5a6eb395f00582ce9f71c52"
+        } else {
+            "dfed6fcaebfeea9619ab119e78dccbf5203917cb08ed10000e998a73821a717c"
+        };
+        assert_eq!(observation.revision_id(), expected);
+    }
 
     #[test]
     fn hard_links_share_file_identity() {

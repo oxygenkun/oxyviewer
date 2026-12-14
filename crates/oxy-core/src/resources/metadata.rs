@@ -783,17 +783,14 @@ fn build_asset_details(
         .has_sidecar
         .then(|| crate::files::sidecar_path(&asset.path));
     let (capture_metadata, focus_info, embedded_keywords, embedded_hierarchical_keywords) =
-        document
-            .as_ref()
-            .map(|document| {
-                (
-                    document.capture.clone(),
-                    document.focus.clone(),
-                    document.embedded_editable.keywords.clone(),
-                    document.embedded_editable.hierarchical_keywords.clone(),
-                )
-            })
-            .unwrap_or_default();
+        document.as_ref().map_or_default(|document| {
+            (
+                document.capture.clone(),
+                document.focus.clone(),
+                document.embedded_editable.keywords.clone(),
+                document.embedded_editable.hierarchical_keywords.clone(),
+            )
+        });
     let (metadata, metadata_capability) = metadata_for_details(
         asset.kind,
         asset.has_sidecar,
