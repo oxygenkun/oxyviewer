@@ -12,14 +12,55 @@ pub fn editable_from_sidecar_xml(xml: &str) -> EditableMetadata {
                 .filter(|value| is_rejected_xmp_rating(value))
                 .map(|_| PickLabel::Rejected)
         });
+    let document = roxmltree::Document::parse(xml).ok();
+    let field = |name| {
+        document
+            .as_ref()
+            .and_then(|doc| sidecar_text(doc, name))
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+    };
     EditableMetadata {
+        title: field("title"),
+        description: field("description"),
+        copyright: field("rights"),
+        creator: field("creator"),
         rating: rating_value.as_deref().and_then(parse_xmp_rating),
         color_label: xmp_value(xml, "Label").and_then(normalize_color_label),
         pick_label,
         keywords: xmp_array_values(xml, "dc", "subject"),
         hierarchical_keywords: xmp_array_values(xml, "lr", "hierarchicalSubject"),
-        ..EditableMetadata::default()
     }
+}
+
+pub const DC: &str = "http://purl.org/dc/elements/1.1/";
+pub const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+pub const XML_LANG: (&str, &str) = ("http://www.w3.org/XML/1998/namespace", "lang");
+
+fn sidecar_text<'a>(doc: &'a roxmltree::Document<'_>, name: &str) -> Option<&'a str> {
+    for description in doc
+        .descendants()
+        .filter(|n| n.has_tag_name((RDF, "Description")))
+    {
+        if let Some(value) = description.attribute((DC, name)) {
+            return Some(value);
+        }
+        if let Some(node) = description.children().find(|n| n.has_tag_name((DC, name))) {
+            let mut items = node.descendants().filter(|n| n.has_tag_name((RDF, "li")));
+            let item = items
+                .clone()
+                .find(|n| n.attribute(XML_LANG) == Some("x-default"))
+                .or_else(|| items.next());
+            return Some(item.unwrap_or(node).text().unwrap_or_default());
+        }
+    }
+    // Older OxyViewer sidecars serialized a single creator as Photoshop Credit.
+    if name == "creator" {
+        return doc
+            .descendants()
+            .find_map(|n| n.attribute(("http://ns.adobe.com/photoshop/1.0/", "Credit")));
+    }
+    None
 }
 
 pub fn xmp_value(xml: &str, name: &str) -> Option<String> {
