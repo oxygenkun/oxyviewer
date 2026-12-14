@@ -146,6 +146,10 @@ impl Viewer {
             self.library.pending_paths.clear();
         }
         self.management.draft = None;
+        if self.session.selected != Some(index) {
+            self.management.tags_open = false;
+            self.management.fields_open = false;
+        }
         self.management.dirty.insert(index);
         if let Some(old) = self.session.selected
             && old != index

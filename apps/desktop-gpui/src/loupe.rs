@@ -21,6 +21,14 @@ fn focus_frame(estimated: bool) -> Div {
         .when(estimated, gpui::Styled::border_dashed)
 }
 
+// The desktop stage reserves space around the fitted image. Panning and
+// the navigator still use the entire stage once the photo is magnified.
+fn fitted_scale(viewport: (f32, f32), image: (u32, u32), scale: f32) -> f32 {
+    let width = (viewport.0 - 88.).max(1.);
+    let height = (viewport.1 - 56.).max(1.);
+    (width / image.0 as f32).min(height / image.1 as f32) * scale
+}
+
 fn next_zoom(fit: f32, current: f32) -> Option<f32> {
     [0.2, 1.0]
         .into_iter()
@@ -91,9 +99,10 @@ impl Loupe {
         zoom: bool,
         (width, area_h): (f32, f32),
         scale: f32,
+        fit: f32,
     ) -> (Div, (f32, f32)) {
         let (w, h) = (w as f32, h as f32);
-        self.fit = (width / w).min(area_h / h) * scale;
+        self.fit = fit;
         if let Some(multiplier) = self.pending_scale {
             self.factor = self.fit * multiplier.max(1.);
         }
@@ -364,6 +373,15 @@ impl Viewer {
     }
 
     pub fn zoom_label(&self) -> String {
+        // A temporary thumbnail is smaller than the source. Its display scale
+        // is not the photo's fit percentage.
+        if !self.zoom
+            && self.photo.is_none()
+            && self.loupe.size.is_none()
+            && !matches!(&self.details,Some(Ok(details)) if details.width.is_some_and(|w| w>0) && details.height.is_some_and(|h| h>0))
+        {
+            return self.layout.text("Fit").into();
+        }
         let factor = if self.zoom {
             self.loupe.factor
         } else {
@@ -426,20 +444,34 @@ impl Viewer {
         let mut dimensions = None;
         let canvas = if let Some(image) = self.loupe_image() {
             let (w, h) = self.loupe_dimensions(&image);
+            let fit = fitted_scale((width, area_h), (w, h), scale);
             if self.photo.is_some()
                 && let Some(value) = &mut self.loupe.pending_scale
             {
-                let fit = (width / w as f32).min(area_h / h as f32) * scale;
                 *value = value.min(4. / fit);
             }
-            let (layer, dims) = self
-                .loupe
-                .layer(&image, (w, h), self.zoom, (width, area_h), scale);
+            let (layer, dims) =
+                self.loupe
+                    .layer(&image, (w, h), self.zoom, (width, area_h), scale, fit);
             dimensions = Some(dims);
             if self.photo.is_some() {
                 self.loupe.pending_scale = None;
             }
             let mut layer = layer;
+            if self.session.current().and_then(AssetKind::from_path) == Some(AssetKind::Raw) {
+                let (x, y) = self.loupe.origin;
+                layer = layer.child(
+                    div()
+                        .absolute()
+                        .left(px(x + 6.))
+                        .top(px(y + 6.))
+                        .bg(cx.theme().over_photo())
+                        .rounded(cx.theme().radius_tokens().sm)
+                        .text_size(BADGE)
+                        .px_1()
+                        .child("RAW"),
+                );
+            }
             if self.layout.focus_boxes != invert_focus
                 && let Some(Ok(details)) = &self.details
                 && let Some(focus) = &details.focus_info
@@ -618,14 +650,24 @@ mod tests {
         state.step(1.25, true, true);
         let image = crate::app::preview::drawable(image::RgbaImage::new(80, 60));
         let viewport = (800., 600.);
-        let (_, thumbnail) = state.layer(&image, (80, 60), true, viewport, 1.);
+        let (_, thumbnail) = state.layer(&image, (80, 60), true, viewport, 1., 10.);
         assert_eq!(thumbnail, (1250., 937.5));
         state.step(0.8, true, true);
-        let (_, preview) = state.layer(&image, (4000, 3000), true, viewport, 1.);
+        let (_, preview) = state.layer(&image, (4000, 3000), true, viewport, 1., 0.2);
         assert_eq!(preview, (1000., 750.));
         state.reset();
         assert_eq!(state.pending_scale, None);
         assert_eq!(state.factor, 1.);
+    }
+
+    #[test]
+    fn fit_reserves_desktop_stage_padding_on_both_axes() {
+        assert_eq!(
+            super::fitted_scale((574., 648.), (4672, 7008), 1.),
+            592. / 7008.
+        );
+        assert_eq!(super::fitted_scale((888., 800.), (1600, 960), 2.), 1.);
+        assert!(super::fitted_scale((70., 50.), (100, 100), 1.) > 0.);
     }
 
     #[test]

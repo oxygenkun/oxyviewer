@@ -41,7 +41,7 @@ fn detail(label: &'static str, value: String) -> DescriptionItem {
             .text_size(CAPTION)
             .font_family(MONO)
             .text_right()
-            .truncate()
+            .min_w_0()
             .child(value)
             .into_any_element(),
     )
@@ -56,7 +56,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-fn capture(theme: &Theme, label: &'static str, value: Option<&str>) -> Div {
+fn capture(theme: &Theme, label: &str, value: Option<&str>) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -75,7 +75,8 @@ fn capture(theme: &Theme, label: &'static str, value: Option<&str>) -> Div {
             div()
                 .text_size(CAPTION)
                 .text_color(theme.muted_foreground)
-                .child(label),
+                .truncate()
+                .child(label.to_owned()),
         )
 }
 
@@ -104,17 +105,7 @@ impl Viewer {
                     .as_ref()
                     .filter(|s| s.failed_count + s.pending_count > 0),
                 |panel, status| {
-                    let label = if l.chinese {
-                        format!(
-                            "XMP · {} 待写 · {} 失败",
-                            status.pending_count, status.failed_count
-                        )
-                    } else {
-                        format!(
-                            "XMP · {} pending · {} failed",
-                            status.pending_count, status.failed_count
-                        )
-                    };
+                    let label = l.sync_summary(status);
                     panel.child(row().child(div().flex_1().child(label)).when(
                         status.failed_count > 0,
                         |r| {
@@ -149,6 +140,24 @@ impl Viewer {
                         .child(icon(PHOTO, 25.).text_color(theme.muted_foreground))
                         .child(l.text("Select a photo to view details")),
                 );
+        };
+        let details = self
+            .details
+            .as_ref()
+            .and_then(|result| result.as_ref().ok());
+        let sidecar = details.is_some_and(|d| d.asset.has_sidecar);
+        let source = if sidecar {
+            l.text("Sidecar overrides embedded metadata")
+        } else if details.is_some_and(|d| {
+            matches!(
+                d.metadata_capability.provider,
+                oxy_core::contracts::MetadataProvider::Native
+                    | oxy_core::contracts::MetadataProvider::Exiftool
+            )
+        }) {
+            l.text("Embedded metadata")
+        } else {
+            "—"
         };
         let bytes = self.photo.as_ref().map(|photo| photo.bytes).or_else(|| {
             self.details
@@ -207,6 +216,11 @@ impl Viewer {
                     .when_some(bytes, |d, bytes| {
                         d.child(detail(l.text("File size"), format_bytes(bytes)))
                     })
+                    .child(detail(
+                        l.text("Sidecar"),
+                        if sidecar { "XMP".into() } else { "—".into() },
+                    ))
+                    .child(detail(l.text("Metadata source"), source.to_owned()))
                     .when_some(self.photo.as_ref(), |d, photo| {
                         let (w, h) = self.loupe.size.unwrap_or(photo.size);
                         d.child(detail(
@@ -246,6 +260,12 @@ impl Viewer {
             .width
             .zip(details.height)
             .map(|(w, h)| format!("{w} × {h}"));
+        let captured = c.captured_at.as_deref().map(capture_date);
+        let exposure = format!(
+            "{}    {}",
+            l.text("Exposure value"),
+            c.exposure_compensation.as_deref().unwrap_or("—")
+        );
         let strip = div()
             .mb_2()
             .rounded(theme.radius)
@@ -272,7 +292,7 @@ impl Viewer {
                         l.text("Focal length"),
                         c.focal_length.as_deref(),
                     ))
-                    .child(capture(theme, "ISO", iso.as_deref())),
+                    .child(capture(theme, &exposure, iso.as_deref())),
             );
         let modified = i64::try_from(details.asset.modified_at_ms)
             .ok()
@@ -282,46 +302,57 @@ impl Viewer {
                     .strftime("%Y-%m-%d %H:%M:%S")
                     .to_string()
             });
-        let sidecar = details.asset.has_sidecar;
-        let source = if sidecar {
-            l.text("Sidecar overrides embedded metadata")
-        } else if matches!(
-            details.metadata_capability.provider,
-            oxy_core::contracts::MetadataProvider::Native
-                | oxy_core::contracts::MetadataProvider::Exiftool
-        ) {
-            l.text("Embedded metadata")
-        } else {
-            "—"
-        };
         div().child(strip).text_size(CAPTION).child(
-            attributes()
-                .child(detail(
-                    l.text("Sidecar"),
-                    if sidecar { "XMP".into() } else { "—".into() },
-                ))
-                .child(detail(l.text("Metadata source"), source.to_owned()))
-                .children(
-                    [
-                        ("Pixels", &dimensions),
-                        ("Chroma", &c.chroma_subsampling),
-                        ("Temperature", &c.color_temperature),
-                        ("Tint", &c.tint),
-                        ("Dynamic range", &c.dynamic_range_optimizer),
-                        ("Captured", &c.captured_at),
-                        ("Modified", &modified),
-                        ("Compensation", &c.exposure_compensation),
-                        ("Camera make", &c.camera_make),
-                        ("Camera", &c.camera_model),
-                        ("Lens make", &c.lens_make),
-                        ("Lens", &c.lens_model),
-                        ("Drive mode", &c.release_mode),
-                    ]
-                    .into_iter()
-                    .map(|(key, value)| {
-                        detail(l.text(key), value.clone().unwrap_or_else(|| "—".into()))
-                    }),
-                ),
+            attributes().children(
+                [
+                    ("Pixels", &dimensions),
+                    ("Chroma", &c.chroma_subsampling),
+                    ("Temperature", &c.color_temperature),
+                    ("Tint", &c.tint),
+                    ("Dynamic range", &c.dynamic_range_optimizer),
+                    ("Captured", &captured),
+                    ("Modified", &modified),
+                    ("Camera make", &c.camera_make),
+                    ("Camera", &c.camera_model),
+                    ("Lens make", &c.lens_make),
+                    ("Lens", &c.lens_model),
+                ]
+                .into_iter()
+                .map(|(key, value)| {
+                    detail(l.text(key), value.clone().unwrap_or_else(|| "—".into()))
+                }),
+            ),
         )
+    }
+}
+
+fn capture_date(value: &str) -> String {
+    if value.get(..10).is_some_and(|date| {
+        date.bytes().enumerate().all(|(index, b)| {
+            if matches!(index, 4 | 7) {
+                b == b':'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    }) {
+        value.replacen(':', "-", 2)
+    } else {
+        value.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_reformat_the_exif_date_prefix() {
+        for (input, expected) in [
+            ("2026:12:15 08:09:10", "2026-12-15 08:09:10"),
+            ("2026-12-15 08:09:10", "2026-12-15 08:09:10"),
+            ("08:09:10", "08:09:10"),
+            ("未提供", "未提供"),
+        ] {
+            assert_eq!(super::capture_date(input), expected);
+        }
     }
 }

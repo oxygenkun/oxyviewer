@@ -154,7 +154,7 @@ struct Data {
     raw: oxy_core::contracts::RawDecoderStatus,
     provider_ready: bool,
     codecs: String,
-    sync: String,
+    sync: oxy_core::contracts::TagSyncStatus,
 }
 impl Data {
     fn read(core: &OxyApp, path: Option<PathBuf>) -> Result<Self, String> {
@@ -187,10 +187,6 @@ impl Data {
             );
         codecs.push_str(&format!("\nExifTool · {status}"));
         let tags = core.tags.tag_sync_status().map_err(|e| e.to_string())?;
-        let sync = format!(
-            "XMP · {} pending · {} failed",
-            tags.pending_count, tags.failed_count
-        );
         Ok(Self {
             cache: core.cache.settings()?,
             migrations: core.folder_migration.statuses()?,
@@ -199,16 +195,11 @@ impl Data {
             raw,
             provider_ready,
             codecs,
-            sync,
+            sync: tags,
         })
     }
 }
-pub(crate) const SORTS: [AssetSort; 4] = [
-    AssetSort::Name,
-    AssetSort::Modified,
-    AssetSort::Size,
-    AssetSort::Kind,
-];
+pub(crate) const SORTS: [AssetSort; 3] = [AssetSort::Name, AssetSort::Modified, AssetSort::Size];
 
 impl Viewer {
     pub fn check_updates(&mut self, manual: bool, cx: &mut Context<Self>) {
@@ -609,9 +600,11 @@ impl Viewer {
             ResetGuide => {
                 self.settings.open = false;
                 self.settings.plan = None;
-                self.catalog.leave();
                 layout.guide = crate::shell::guidance::Guide::Folder;
                 layout.sidebar = true;
+                if self.catalog.active {
+                    self.catalog_action(crate::browsing::catalog::Browse::Toggle, cx);
+                }
             }
             Language(chinese) => {
                 layout.chinese = chinese;
@@ -1042,7 +1035,9 @@ impl Viewer {
             .detach();
             self.settings.cache_input = Some(state);
         }
-        if self.settings.page == Section::Display && self.settings.slider.is_none() {
+        if matches!(self.settings.page, Section::Display | Section::Media)
+            && self.settings.slider.is_none()
+        {
             let sliders = [
                 (50., 400., 25., f32::from(self.layout.sensitivity)),
                 (0., 20., 1., self.layout.prefetch as f32),

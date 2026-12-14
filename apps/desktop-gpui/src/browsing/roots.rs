@@ -42,6 +42,15 @@ fn flatten(node: DirectoryTreeNode, depth: usize, rows: &mut Vec<Node>) {
 }
 
 impl Roots {
+    pub(crate) fn failure(&self, path: &std::path::Path) -> Option<&str> {
+        self.unavailable.get(path).map(String::as_str)
+    }
+
+    #[cfg(feature = "quality-check")]
+    pub(crate) fn offline_counts(&self) -> (usize, usize) {
+        (self.unavailable.len(), self.retried.len())
+    }
+
     pub fn forget(&mut self, path: &std::path::Path) {
         self.parked.remove(path);
         self.unavailable.remove(path);

@@ -45,7 +45,11 @@ impl Render for Chart {
             );
         }
         let zoom = self.loupe.factor > 0.;
-        let (layer, _) = self.loupe.layer(&self.image, size, zoom, viewport, scale);
+        // The calibration chart fills the test surface without desktop stage margins.
+        let fit = (viewport.0 / size.0 as f32).min(viewport.1 / size.1 as f32) * scale;
+        let (layer, _) = self
+            .loupe
+            .layer(&self.image, size, zoom, viewport, scale, fit);
         div().flex().size_full().child(layer)
     }
 }
@@ -427,6 +431,7 @@ fn workspace() -> Result<(), String> {
         ("guide-inspector", 1040., 640., 1.),
         ("filmstrip", 1080., 640., 1.),
         ("tag-filter", 1200., 720., 1.),
+        ("import", 1080., 888., 1.),
     ] {
         win.update(&mut cx, |_, window, cx| {
             model.update(cx, |view, cx| {
@@ -502,6 +507,7 @@ fn workspace() -> Result<(), String> {
                         | "folders"
                         | "tags"
                         | "tag-filter"
+                        | "import"
                         | "result"
                         | "compact"
                         | "portrait"
@@ -511,6 +517,7 @@ fn workspace() -> Result<(), String> {
                         | "search"
                         | "tokens"
                         | "guide-grid"
+                        | "guide-loupe"
                 );
                 use crate::{shell::actions::Command, shell::guidance::Guide};
                 match stage {
@@ -595,7 +602,21 @@ fn workspace() -> Result<(), String> {
                         assert_eq!(view.layout.guide, Guide::Grid);
                     }
                     "guide-loupe" | "guide-inspector" => {
+                        let before = (
+                            view.grid.shown,
+                            view.session.selected,
+                            view.layout.inspector,
+                        );
                         view.run(&Command::Guide(view.layout.guide.next()), window, cx);
+                        assert_eq!(
+                            before,
+                            (
+                                view.grid.shown,
+                                view.session.selected,
+                                view.layout.inspector
+                            ),
+                            "Advancing a hint must leave the current photo and panels alone"
+                        );
                     }
                     _ => {}
                 }
@@ -722,6 +743,79 @@ fn workspace() -> Result<(), String> {
             cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                 .map_err(|e| e.to_string())
         };
+        let capture = |cx: &mut HeadlessAppContext, name: &str| -> Result<(), String> {
+            if let Some(dir) = std::env::var_os("OXY_GPUI_SNAPSHOTS") {
+                cx.capture_screenshot(win.into())
+                    .map_err(|e| e.to_string())?
+                    .save(std::path::PathBuf::from(dir).join(format!("gpui-{name}.png")))
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        };
+        // Record real pointer transitions separately. A synthesized click alone
+        // misses both hover-only paint and a stale highlight after leaving.
+        let move_to = |cx: &mut HeadlessAppContext, x, y| {
+            send(
+                cx,
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: gpui::point(px(x), px(y)),
+                    ..Default::default()
+                }),
+            )
+        };
+        let probe = |cx: &mut HeadlessAppContext, name: &str, x, y| -> Result<(), String> {
+            let position = gpui::point(px(x), px(y));
+            let before = cx.update(|cx| {
+                let v = model.read(cx);
+                (
+                    v.catalog.active,
+                    v.grid.focused_folder,
+                    v.session.selected,
+                    v.session.filters.minimum,
+                    v.session.filters.colors.len(),
+                    v.catalog.selected_tag_path().map(str::to_owned),
+                )
+            });
+            move_to(cx, x, y)?;
+            capture(cx, &format!("{name}-hover"))?;
+            send(
+                cx,
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            capture(cx, &format!("{name}-down"))?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(
+                    before,
+                    (
+                        v.catalog.active,
+                        v.grid.focused_folder,
+                        v.session.selected,
+                        v.session.filters.minimum,
+                        v.session.filters.colors.len(),
+                        v.catalog.selected_tag_path().map(str::to_owned)
+                    ),
+                    "{name} committed before release"
+                );
+            });
+            send(
+                cx,
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position,
+                    button: gpui::MouseButton::Left,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            capture(cx, &format!("{name}-click"))?;
+            move_to(cx, 250., 502.)?;
+            capture(cx, &format!("{name}-leave"))
+        };
         if stage == "actions" {
             // HeadlessAppContext uses an isolated clipboard.
             click(&mut cx, 396., 145.)?;
@@ -738,6 +832,225 @@ fn workspace() -> Result<(), String> {
         if stage == "queues" {
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(!model.read(cx).dashboard.open));
+        }
+        if stage == "import" {
+            let root = profile.paths().data_dir.join("photos");
+            std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+            let root = root.canonicalize().map_err(|e| e.to_string())?;
+            for asset in ["DSC00449.HIF", "DSC00529.ARW"] {
+                std::fs::copy(file.with_file_name(asset), root.join(asset))
+                    .map_err(|e| e.to_string())?;
+            }
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.layout.sort = oxy_core::contracts::AssetSort::Name;
+                    v.layout.direction = oxy_core::contracts::SortDirection::Ascending;
+                    v.import_paths(vec![root.clone()], cx);
+                });
+            });
+            let wait = |cx: &mut HeadlessAppContext,
+                        label: &str,
+                        ready: fn(&crate::Viewer) -> bool|
+             -> Result<(), String> {
+                let deadline = std::time::Instant::now() + Duration::from_secs(12);
+                loop {
+                    cx.run_until_parked();
+                    cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                        .map_err(|e| e.to_string())?;
+                    if cx.update(|cx| ready(model.read(cx))) {
+                        return Ok(());
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(format!("Import check timeout during {label}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            };
+            wait(&mut cx, "registration", |v| {
+                !v.picking
+                    && !v.library.busy
+                    && v.session.len() == 2
+                    && v.grid.images.values().flatten().count() == 2
+            })?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.library.directory.as_ref(), Some(&root));
+                assert!(v.session.selected.is_none());
+                assert_eq!(v.session.path(1), root.join("DSC00529.ARW"));
+            });
+            capture(&mut cx, "imported")?;
+            click(&mut cx, 108., 94.)?;
+            cx.update(|cx| assert!(model.read(cx).folder_search.input.is_some()));
+            capture(&mut cx, "folder-search")?;
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert!(model.read(cx).folder_search.input.is_none()));
+            cx.update_window(win.into(), |_, window, cx| {
+                model.update(cx, |v, cx| {
+                    v.run(&crate::shell::actions::Command::DismissImports, window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            probe(&mut cx, "card", 532., 174.)?;
+            wait(&mut cx, "RAW preview", |v| {
+                v.session.selected == Some(1)
+                    && v.photo.is_some()
+                    && matches!(v.details, Some(Ok(_)))
+            })?;
+            capture(&mut cx, "native-grid")?;
+            pointer(&mut cx, 532., 174., None, 2)?;
+            wait(&mut cx, "RAW full", |v| !v.grid.shown && v.loupe.done)?;
+            cx.update(|cx| assert!(model.read(cx).loupe.error.is_none()));
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.loupe.size, Some((4672, 7008)));
+                assert_eq!(v.zoom_label(), "8%");
+                assert_eq!(v.loupe.origin.1, 28.);
+            });
+            capture(&mut cx, "native-loupe")?;
+            probe(&mut cx, "strip", 310., 790.)?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.session.selected, Some(0));
+                if v.photo.is_none() && v.details.is_none() {
+                    assert_eq!(v.zoom_label(), v.layout.text("Fit"));
+                }
+            });
+            press(&mut cx, "right")?;
+            press(&mut cx, "left")?;
+            wait(&mut cx, "HIF preview", |v| {
+                v.session.selected == Some(0)
+                    && v.photo.is_some()
+                    && matches!(v.details, Some(Ok(_)))
+            })?;
+            cx.update(|cx| assert_eq!(model.read(cx).zoom_label(), "8%"));
+            capture(&mut cx, "native-hif")?;
+            press(&mut cx, "g")?;
+            cx.update(|cx| assert!(model.read(cx).grid.shown));
+            // Only the imported copies may receive writes.
+            cx.update(|cx| {
+                assert_eq!(
+                    model.read(cx).session.current(),
+                    Some(root.join("DSC00449.HIF").as_path())
+                );
+            });
+            probe(&mut cx, "mark", 975., 443.)?;
+            wait(&mut cx, "rating", |v| {
+                !v.management.saving && v.session.marks[0].rating == 5
+            })?;
+            capture(&mut cx, "native-rated")?;
+            probe(&mut cx, "stars", 482., 74.)?;
+            wait(&mut cx, "rating filter", |v| {
+                v.session.filters.minimum == 5 && v.session.visible == [0]
+            })?;
+            capture(&mut cx, "native-filtered")?;
+            let filled = |cx: &mut HeadlessAppContext| -> Result<Vec<bool>, String> {
+                let image = cx
+                    .capture_screenshot(win.into())
+                    .map_err(|e| e.to_string())?;
+                Ok((0..5)
+                    .map(|star| {
+                        let x = 402 + star * 20;
+                        (x - 6..=x + 6).any(|px| {
+                            (68..80).any(|py| {
+                                let [r, g, b, _] = image.get_pixel(px, py).0;
+                                r > 220 && (100..200).contains(&g) && b < 65
+                            })
+                        })
+                    })
+                    .collect())
+            };
+            assert_eq!(filled(&mut cx)?, [true; 5]);
+            move_to(&mut cx, 422., 74.)?;
+            capture(&mut cx, "stars-lower")?;
+            assert_eq!(filled(&mut cx)?, [true, true, false, false, false]);
+            move_to(&mut cx, 250., 502.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.filters.minimum, 5));
+            capture(&mut cx, "stars-restored")?;
+            assert_eq!(filled(&mut cx)?, [true; 5]);
+            click(&mut cx, 482., 74.)?;
+            wait(&mut cx, "clear filter", |v| {
+                v.session.filters.minimum == 0 && v.session.visible.len() == 2
+            })?;
+            // A context menu must not change the underlying photo on dismissal.
+            let context_menu = |cx: &mut HeadlessAppContext, x, y| -> Result<(), String> {
+                let position = gpui::point(px(x), px(y));
+                send(
+                    cx,
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        position,
+                        button: gpui::MouseButton::Right,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                )?;
+                send(
+                    cx,
+                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                        position,
+                        button: gpui::MouseButton::Right,
+                        click_count: 1,
+                        ..Default::default()
+                    }),
+                )?;
+                cx.advance_clock(Duration::from_millis(250));
+                cx.run_until_parked();
+                Ok(())
+            };
+            context_menu(&mut cx, 532., 174.)?;
+            capture(&mut cx, "photo-menu")?;
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(0)));
+            context_menu(&mut cx, 91., 182.)?;
+            capture(&mut cx, "folder-menu")?;
+            press(&mut cx, "escape")?;
+            cx.advance_clock(Duration::from_millis(400));
+            cx.run_until_parked();
+            cx.update_window(win.into(), |_, w, cx| {
+                w.draw(cx).clear(cx);
+                assert!(
+                    model.read(cx).focus.contains_focused(w, cx),
+                    "Folder menu should restore workspace focus"
+                );
+            })
+            .map_err(|e| e.to_string())?;
+            // Remove only the test volume's mount point, keeping its registration.
+            let drive = root.with_file_name("detached");
+            let parked = root.with_file_name("parked");
+            std::fs::create_dir(&drive).map_err(|e| e.to_string())?;
+            let roots = app.library_service.add_root(&drive)?;
+            let removed = roots.iter().position(|r| r == &drive).unwrap();
+            std::fs::rename(&drive, &parked).map_err(|e| e.to_string())?;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.library.roots = roots;
+                    v.check_roots(cx);
+                });
+            });
+            wait(&mut cx, "offline root", |v| {
+                v.roots.offline_counts() == (1, 0)
+            })?;
+            capture(&mut cx, "offline")?;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| v.retry_root(removed, cx));
+            });
+            wait(&mut cx, "retry offline", |v| {
+                !v.library.busy && v.roots.offline_counts() == (1, 1)
+            })?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.library.directory.as_ref(), Some(&root));
+                assert_eq!(v.session.selected, Some(0));
+            });
+            capture(&mut cx, "offline-retry")?;
+            std::fs::rename(parked, drive).map_err(|e| e.to_string())?;
+            cx.update(|cx| {
+                model.update(cx, crate::Viewer::check_roots);
+            });
+            wait(&mut cx, "root reconnected", |v| {
+                v.roots.offline_counts() == (0, 0)
+            })?;
+            cx.update(|cx| assert!(model.read(cx).library.notice.is_none()));
+            capture(&mut cx, "reconnected")?;
         }
         if stage == "tag-filter" {
             use crate::browsing::library::Operation;
@@ -807,20 +1120,14 @@ fn workspace() -> Result<(), String> {
                 }
                 Ok(())
             };
-            let capture = |cx: &mut HeadlessAppContext, name: &str| -> Result<(), String> {
-                if let Some(dir) = std::env::var_os("OXY_GPUI_SNAPSHOTS") {
-                    cx.capture_screenshot(win.into())
-                        .map_err(|e| e.to_string())?
-                        .save(std::path::PathBuf::from(dir).join(format!("gpui-{name}.png")))
-                        .map_err(|e| e.to_string())?;
-                }
-                Ok(())
-            };
             check_grid(&mut cx, false, 0, 3)?;
-            click(&mut cx, 75., 56.)?;
+            capture(&mut cx, "browse-root")?;
+            probe(&mut cx, "tab", 75., 56.)?;
             check_grid(&mut cx, true, 2, 0)?;
-            click(&mut cx, 26., 184.)?;
-            click(&mut cx, 89., 212.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).catalog.photo_count(), Some(2)));
+            capture(&mut cx, "tag-home")?;
+            click(&mut cx, 29., 168.)?;
+            probe(&mut cx, "tree", 89., 196.)?;
             check_grid(&mut cx, true, 1, 0)?;
             cx.update(|cx| {
                 let view = model.read(cx);
@@ -829,7 +1136,7 @@ fn workspace() -> Result<(), String> {
                 assert_eq!(view.grid.requests, 0);
             });
             capture(&mut cx, "tag-folders")?;
-            click(&mut cx, 342., 210.)?;
+            probe(&mut cx, "folder", 342., 210.)?;
             cx.update(|cx| assert_eq!(model.read(cx).grid.focused_folder, Some(0)));
             press(&mut cx, "enter")?;
             check_grid(&mut cx, true, 0, 1)?;
@@ -850,9 +1157,38 @@ fn workspace() -> Result<(), String> {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            click(&mut cx, 85., 184.)?;
+            capture(&mut cx, "tag-detail")?;
+            // Locate must recover the clicked photo even when its root was parked.
+            cx.update_window(win.into(), |_, window, cx| {
+                model.update(cx, |view, cx| {
+                    view.run(
+                        &crate::shell::actions::Command::Catalog(
+                            crate::browsing::catalog::Browse::Locate,
+                        ),
+                        window,
+                        cx,
+                    );
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            check_grid(&mut cx, false, 0, 1)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.current(), Some(camera.as_path())));
+            capture(&mut cx, "located")?;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.browse(Operation::Open(root.clone()), cx);
+                });
+            });
+            check_grid(&mut cx, false, 0, 3)?;
+            click(&mut cx, 75., 56.)?;
+            check_grid(&mut cx, true, 0, 1)?;
+            click(&mut cx, 85., 168.)?;
             check_grid(&mut cx, true, 2, 0)?;
-            click(&mut cx, 905., 112.)?;
+            click(&mut cx, 899., 110.)?;
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            capture(&mut cx, "tag-layout")?;
+            click(&mut cx, 893., 170.)?;
             check_grid(&mut cx, true, 1, 0)?;
             click(&mut cx, 342., 210.)?;
             pointer(&mut cx, 342., 210., None, 2)?;
@@ -872,10 +1208,36 @@ fn workspace() -> Result<(), String> {
             click(&mut cx, 75., 23.)?;
             check_grid(&mut cx, false, 0, 3)?;
             cx.update(|cx| assert_eq!(model.read(cx).library.directory.as_ref(), Some(&root)));
+            click(&mut cx, 75., 56.)?;
+            check_grid(&mut cx, true, 1, 0)?;
+            click(&mut cx, 148., 656.)?;
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                cx.run_until_parked();
+                let status = app.tag_scan.status();
+                if status.processed > 0 && !status.running {
+                    assert_eq!(status.failed, 0);
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("Scan did not finish: {status:?}"));
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            capture(&mut cx, "tag-scan")?;
+            click(&mut cx, 75., 23.)?;
+            check_grid(&mut cx, false, 0, 3)?;
+            cx.update(|cx| assert_eq!(model.read(cx).library.directory.as_ref(), Some(&root)));
         }
         if stage == "tags" {
-            cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 3));
-            click(&mut cx, 26., 190.)?;
+            cx.update(|cx| {
+                let catalog = &model.read(cx).catalog;
+                assert_eq!(catalog.visible_nodes(), 3);
+                assert_eq!(catalog.photo_count(), Some(2));
+            });
+            click(&mut cx, 29., 168.)?;
             cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 2));
         }
         if stage == "result" {
@@ -1059,6 +1421,10 @@ fn workspace() -> Result<(), String> {
             cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(1)));
         }
         if stage == "general" {
+            probe(&mut cx, "pref", 200., 156.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::Display));
+            click(&mut cx, 200., 129.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::General));
             click(&mut cx, 1038., 342.)?;
             cx.update(|cx| assert_eq!(model.read(cx).layout.font_percent, 125));
             press(&mut cx, "down")?;
@@ -1078,7 +1444,7 @@ fn workspace() -> Result<(), String> {
             cx.update(|cx| assert!(!model.read(cx).settings.open));
         }
         if stage == "keys" {
-            click(&mut cx, 580., 221.)?;
+            probe(&mut cx, "key", 580., 221.)?;
             cx.update(|cx| assert_eq!(model.read(cx).bindings.capture, Some((0, 0))));
             press(&mut cx, "escape")?;
             cx.update(|cx| {
@@ -1115,7 +1481,7 @@ fn workspace() -> Result<(), String> {
                 );
             });
         } else if stage == "grid" {
-            click(&mut cx, 870., 26.)?;
+            probe(&mut cx, "mode", 870., 26.)?;
             cx.update(|cx| assert!(!model.read(cx).grid.shown, "Loupe button"));
             click(&mut cx, 842., 26.)?;
             cx.update(|cx| assert!(model.read(cx).grid.shown, "Grid button"));
@@ -1125,8 +1491,14 @@ fn workspace() -> Result<(), String> {
             click(&mut cx, 562., 74.)?;
             cx.update(|cx| assert_eq!(model.read(cx).session.filters.minimum, 0));
             // Toggling filters must not edit the selected photo.
-            for (x, colors, flags) in [(632., 1, 0), (743., 1, 1), (632., 0, 1), (743., 0, 0)] {
-                click(&mut cx, x, 74.)?;
+            for (x, colors, flags) in [(632., 1, 0), (789., 1, 1), (632., 0, 1), (789., 0, 0)] {
+                if colors == 1 && flags == 0 {
+                    probe(&mut cx, "color", x, 74.)?;
+                } else if colors == 1 && flags == 1 {
+                    probe(&mut cx, "flag", x, 74.)?;
+                } else {
+                    click(&mut cx, x, 74.)?;
+                }
                 cx.update(|cx| {
                     let view = model.read(cx);
                     let filters = &view.session.filters;
@@ -1185,7 +1557,7 @@ fn workspace() -> Result<(), String> {
                 tabs(&focused) == tabs(&restored),
                 "Scrolling moved the settings tabs"
             );
-            click(&mut cx, 505., 321.)?;
+            click(&mut cx, 505., 270.)?;
             click(&mut cx, 179., 96.)?;
             cx.update(|cx| {
                 let view = model.read(cx);
@@ -1243,7 +1615,10 @@ fn workspace() -> Result<(), String> {
         }
         if stage == "mixed" {
             use crate::inspector::management::TagOrder;
-            click(&mut cx, 1031., 589.)?;
+            click(&mut cx, 1031., 535.)?;
+            cx.update(|cx| assert!(model.read(cx).management.tags_open));
+            capture(&mut cx, "tag-editor")?;
+            click(&mut cx, 1031., 561.)?;
             cx.update(|cx| assert_eq!(model.read(cx).layout.tag_order, TagOrder::Tree));
         }
         if stage == "filters" {

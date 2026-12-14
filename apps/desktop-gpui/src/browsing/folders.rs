@@ -1,6 +1,7 @@
 //! Insert the current tree in place of its root. Only visible rows build controls.
 use super::{directory::Order, library::Library};
 use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::button::ButtonVariants;
 use icu_collator::{
     Collator, CollatorPreferences,
     options::{CollatorOptions, Strength},
@@ -391,14 +392,13 @@ impl Viewer {
         let enabled = self.can_load() && (!self.library.busy || self.library.paging);
         let toggle = row_id.command(true);
         let (control, label) = folder_button(("folder", i), path, open, enabled, window, cx);
-        let entry = row()
+        let entry = crate::ui::components::tree_row(selected, cx.theme())
             .id(("folder-row", i))
             .w_full()
             .h(px(FIELD))
             .rounded(cx.theme().radius)
             .gap_0()
             .pl(px((depth as f32 * 16.).min(72.)))
-            .when(selected, |d| d.bg(cx.theme().list_hover))
             .child(
                 button(
                     ("expand", i),
@@ -421,6 +421,7 @@ impl Viewer {
             )
             .child(
                 control
+                    .with_variant(gpui_kit::component::button::ButtonVariant::Text)
                     .aria_selected(selected)
                     .min_w_0()
                     .flex_1()

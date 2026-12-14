@@ -105,6 +105,8 @@ pub struct Management {
     pub sync: Option<oxy_core::contracts::TagSyncStatus>,
     pub search: crate::browsing::search::Search,
     pub tags: Vec<CustomTag>,
+    pub tags_open: bool,
+    pub fields_open: bool,
     tags_loaded: bool,
     pub tag_error: Option<String>,
     pub last_tag: Option<i64>,
@@ -129,6 +131,8 @@ impl Management {
 
     pub fn reset(&mut self) {
         self.cursor = 0;
+        self.tags_open = false;
+        self.fields_open = false;
         self.deletion = None;
         self.dirty.clear();
         self.failed.clear();
@@ -175,6 +179,8 @@ pub enum Filter {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Manage {
+    ToggleTags,
+    ToggleFields,
     Order(TagOrder),
     AssignCandidate(i64),
     RetryMetadata,
@@ -585,6 +591,14 @@ impl Viewer {
                 self.management.retry_tags();
                 self.management.retry.append(&mut self.management.failed);
                 self.management.notice = None;
+                return;
+            }
+            ToggleTags => {
+                self.management.tags_open = !self.management.tags_open;
+                return;
+            }
+            ToggleFields => {
+                self.management.fields_open = !self.management.fields_open;
                 return;
             }
             Order(order) => {

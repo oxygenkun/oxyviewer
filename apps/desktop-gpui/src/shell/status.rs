@@ -71,54 +71,6 @@ impl Viewer {
                     },
                 );
         }
-        if self.imports.visible {
-            let label = self.imports.message(self.layout.chinese);
-            return bar
-                .child(
-                    button(
-                        "import-summary",
-                        label.clone(),
-                        Command::ImportDetails,
-                        true,
-                    )
-                    .px_2()
-                    .flex_1()
-                    .min_w_0()
-                    .child(icon(
-                        if self.imports.expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronUp
-                        },
-                        13.,
-                    ))
-                    .child(div().truncate().child(label)),
-                )
-                .when(
-                    !self.imports.failed.is_empty() && !self.imports.pending(),
-                    |r| {
-                        r.child(
-                            button(
-                                "retry-imports",
-                                self.layout.text("Retry"),
-                                Command::RetryImports,
-                                self.can_load() && !self.library.busy,
-                            )
-                            .px_2()
-                            .child(self.layout.text("Retry")),
-                        )
-                    },
-                )
-                .child(
-                    button(
-                        "dismiss-imports",
-                        self.layout.text("Dismiss"),
-                        Command::DismissImports,
-                        true,
-                    )
-                    .child(icon(IconName::X, 13.)),
-                );
-        }
         let count =
             if self.catalog.active || (!self.session.filtered() && self.library.next.is_some()) {
                 self.library
@@ -132,16 +84,13 @@ impl Viewer {
             .session
             .position()
             .map_or_else(|| "—".to_string(), |i| (i + 1).to_string());
-        let path = self
-            .session
-            .current()
-            .or_else(|| {
-                self.grid
-                    .focused_folder
-                    .and_then(|i| self.grid.folders.get(i))
-                    .map(|folder| folder.path.as_path())
-            })
-            .or(self.library.directory.as_deref());
+        let path = self.session.current().or_else(|| {
+            if self.catalog.active {
+                self.catalog.directory()
+            } else {
+                self.library.directory.as_deref()
+            }
+        });
         let message = self
             .error
             .clone()
@@ -165,10 +114,7 @@ impl Viewer {
                     .child(div().flex_none().max_w_full().truncate().child(
                         filename.unwrap_or_else(|| {
                             if self.catalog.active {
-                                self.catalog.selected_tag_path().map_or_else(
-                                    || self.layout.text("All tags").to_owned(),
-                                    |path| path.replace('|', " › "),
-                                )
+                                String::new()
                             } else {
                                 self.layout.text("No folder open").to_owned()
                             }
@@ -209,28 +155,27 @@ impl Viewer {
             ("Loading full quality", theme.muted_foreground)
         };
         let selected = self.grid.target_count(&self.session);
-        let folders = self.catalog.folder_count();
-        let photos = if self.catalog.active && folders > 0 && count == 0 {
-            match (self.layout.chinese, folders) {
-                (true, _) => format!("{folders} 个文件夹"),
-                (false, 1) => "1 folder".to_owned(),
-                _ => format!("{folders} folders"),
-            }
-        } else if compact {
+        let photos = if compact {
             format!("{pos}/{count}")
         } else if self.layout.chinese {
             format!("{pos} / {count} 张照片")
         } else {
             format!("{pos} / {count} photos")
         };
-        bar.child(
-            div()
-                .size(px(6.))
-                .flex_none()
-                .rounded_full()
-                .bg(theme.primary),
-        )
-        .child(asset)
+        bar.when(!self.catalog.active, |r| {
+            r.child(
+                div()
+                    .size(px(6.))
+                    .flex_none()
+                    .rounded_full()
+                    .bg(theme.primary),
+            )
+        })
+        .when(!self.imports.visible || !compact && self.grid.shown, |d| {
+            d.child(asset.when(self.imports.visible, |a| {
+                a.min_w_0().flex_1().overflow_hidden()
+            }))
+        })
         .when(
             !self.grid.shown
                 && self.error.is_none()
@@ -252,11 +197,65 @@ impl Viewer {
                 )
             },
         )
-        .child(div().flex_1())
+        .when(self.imports.visible, |d| d.child(self.import_notice()))
+        .when(!self.imports.visible, |d| d.child(div().flex_1()))
         .child(div().flex_none().font_family(MONO).child(photos))
-        .child(self.grid_controls(theme))
-        .when(!compact || selected > 1, |r| {
+        .when(
+            !self.catalog.active && !(compact && self.imports.visible),
+            |r| r.child(self.grid_controls(theme)),
+        )
+        .when(!self.catalog.active && (!compact || selected > 1), |r| {
             r.child(div().flex_none().child(self.layout.selected(selected)))
         })
+    }
+    fn import_notice(&self) -> gpui::Div {
+        let label = self.imports.message(self.layout.chinese);
+        row()
+            .min_w(px(90.))
+            .flex_1()
+            .child(
+                button(
+                    "import-summary",
+                    label.clone(),
+                    Command::ImportDetails,
+                    true,
+                )
+                .px_2()
+                .flex_1()
+                .min_w_0()
+                .child(icon(
+                    if self.imports.expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronUp
+                    },
+                    13.,
+                ))
+                .child(div().truncate().child(label)),
+            )
+            .when(
+                !self.imports.failed.is_empty() && !self.imports.pending(),
+                |r| {
+                    r.child(
+                        button(
+                            "retry-imports",
+                            self.layout.text("Retry"),
+                            Command::RetryImports,
+                            self.can_load() && !self.library.busy,
+                        )
+                        .px_2()
+                        .child(self.layout.text("Retry")),
+                    )
+                },
+            )
+            .child(
+                button(
+                    "dismiss-imports",
+                    self.layout.text("Dismiss"),
+                    Command::DismissImports,
+                    true,
+                )
+                .child(icon(IconName::X, 13.)),
+            )
     }
 }

@@ -85,6 +85,7 @@ pub struct Library {
     pub next: Option<Cursor>,
     pub busy: bool,
     pub notice: Option<String>,
+    pub failed_root: Option<PathBuf>,
 }
 
 pub fn page(
@@ -238,6 +239,7 @@ impl crate::Viewer {
         let (tx, rx) = async_channel::bounded(1);
         self.library.busy = true;
         self.library.notice = None;
+        self.library.failed_root = None;
         if !more {
             self.library.next = None;
         }
@@ -390,10 +392,12 @@ impl crate::Viewer {
                     }
                     Err(e) => {
                         if let Some(root) = opening.filter(|p| view.library.roots.contains(p)) {
-                            view.roots.unavailable.insert(root, e.clone());
+                            view.library.failed_root = Some(root.clone());
+                            view.roots.unavailable.insert(root, e);
+                        } else {
+                            view.library.notice = Some(e);
                         }
                         view.library.failed = retry;
-                        view.library.notice = Some(e);
                     }
                 }
                 cx.notify();

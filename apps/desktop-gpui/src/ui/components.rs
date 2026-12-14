@@ -77,6 +77,26 @@ pub(crate) fn command_button(
         .on_click(move |_, window, cx| window.dispatch_action(Box::new(command), cx))
 }
 
+/// Directory and tag rows share one hover surface across the disclosure and title.
+pub fn tree_row(selected: bool, theme: &Theme) -> Div {
+    row()
+        .relative()
+        .rounded(theme.radius)
+        .gap_0()
+        .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
+        .when(selected, |d| {
+            d.bg(theme.sidebar_accent).child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(8.))
+                    .w(px(1.))
+                    .h(px(13.))
+                    .bg(theme.primary),
+            )
+        })
+}
+
 pub fn segments(theme: &Theme) -> Div {
     row()
         .gap_0()

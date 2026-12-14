@@ -232,6 +232,8 @@ impl Viewer {
         let path = self.session.path(i);
         let selected = self.session.selected == Some(i);
         let visual = row()
+            .bg(cx.theme().popover)
+            .rounded(cx.theme().radius)
             .w_full()
             .h(px((height - 58.).max(20.)))
             .justify_center()
@@ -266,8 +268,13 @@ impl Viewer {
                     .w(px(width))
                     .h(px(height - 18.))
                     .p_1()
-                    .aria_selected(selected)
-                    .when(selected, |d| d.border_1().border_color(cx.theme().primary))
+                    .aria_selected(self.grid.selected.contains(&i) || selected)
+                    .border_1()
+                    .border_color(cx.theme().transparent)
+                    .when(!selected && self.grid.selected.contains(&i), |d| {
+                        d.border_dashed().border_color(cx.theme().selection)
+                    })
+                    .when(selected, |d| d.border_color(cx.theme().primary))
                     .child(
                         div()
                             .w_full()

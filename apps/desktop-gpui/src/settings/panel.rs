@@ -70,82 +70,85 @@ impl Viewer {
             return panel.child(self.general_settings(ready, theme));
         }
 
+        if matches!(state.page, Section::Display | Section::Media)
+            && let Some(sliders) = &state.slider
+        {
+            let (slider, label, value) = if state.page == Section::Display {
+                (
+                    &sliders[0],
+                    layout.text("Zoom sensitivity"),
+                    format!("{}%", layout.sensitivity),
+                )
+            } else {
+                (
+                    &sliders[1],
+                    layout.text("Full images ahead"),
+                    layout.prefetch.to_string(),
+                )
+            };
+            panel = panel.child(
+                row()
+                    .min_h(px(SETTING_ROW))
+                    .child(div().flex_1().child(label))
+                    .child(
+                        div()
+                            .w(px(146.))
+                            .child(Slider::new(slider).accessibility_label(label)),
+                    )
+                    .child(div().w(px(52.)).child(value)),
+            );
+        }
         if state.page == Section::Display {
-            return panel
-                .when_some(state.slider.as_ref(), |panel, sliders| {
-                    let mut panel = panel;
-                    for (i, (label, value)) in [
-                        ("Zoom sensitivity", format!("{}%", layout.sensitivity)),
-                        ("Full images ahead", layout.prefetch.to_string()),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let label = layout.text(label);
-                        panel = panel.child(
-                            row()
-                                .min_h(px(SETTING_ROW))
-                                .child(div().flex_1().child(label))
-                                .child(
-                                    div()
-                                        .w(px(146.))
-                                        .child(Slider::new(&sliders[i]).accessibility_label(label)),
-                                )
-                                .child(div().w(px(52.)).child(value)),
-                        );
-                    }
-                    panel
-                })
-                .children(
-                    [
-                        (
-                            self.layout.text("Zoom with mouse wheel"),
-                            layout.wheel_zoom,
-                            Wheel,
-                        ),
-                        (
-                            self.layout.text("Camera focus areas"),
-                            layout.focus_boxes,
-                            Focus,
-                        ),
-                        (
-                            self.layout.text("Show grid metadata"),
-                            layout.grid_metadata,
-                            Grid,
-                        ),
-                        (
-                            self.layout.text("Show loupe metadata"),
-                            layout.loupe_metadata,
-                            Loupe,
-                        ),
-                        (
-                            self.layout.text("Sony HIF sharpening"),
-                            layout.sharpen,
-                            Sharpen,
-                        ),
-                        (
-                            self.layout.text("Native HEIF tiles on cold cache"),
-                            layout.native_tiles,
-                            Native,
-                        ),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (label, on, op))| {
-                        row()
-                            .min_h(px(SETTING_ROW))
-                            .child(div().flex_1().child(label))
-                            .child(
-                                Switch::new(("preference", i))
-                                    .small()
-                                    .checked(on)
-                                    .accessibility_label(label)
-                                    .on_change(move |_, window, cx| {
-                                        window.dispatch_action(Box::new(Command::Settings(op)), cx);
-                                    }),
-                            )
-                    }),
-                );
+            return panel.children(
+                [
+                    (
+                        self.layout.text("Zoom with mouse wheel"),
+                        layout.wheel_zoom,
+                        Wheel,
+                    ),
+                    (
+                        self.layout.text("Camera focus areas"),
+                        layout.focus_boxes,
+                        Focus,
+                    ),
+                    (
+                        self.layout.text("Show grid metadata"),
+                        layout.grid_metadata,
+                        Grid,
+                    ),
+                    (
+                        self.layout.text("Show loupe metadata"),
+                        layout.loupe_metadata,
+                        Loupe,
+                    ),
+                    (
+                        self.layout.text("Sony HIF sharpening"),
+                        layout.sharpen,
+                        Sharpen,
+                    ),
+                    (
+                        self.layout.text("Native HEIF tiles on cold cache"),
+                        layout.native_tiles,
+                        Native,
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (label, on, op))| {
+                    row()
+                        .min_h(px(SETTING_ROW))
+                        .child(div().flex_1().child(label))
+                        .child(
+                            Switch::new(("preference", i))
+                                .small()
+                                .checked(on)
+                                .accessibility_label(label)
+                                .on_change(move |_, window, cx| {
+                                    window.dispatch_action(Box::new(Command::Settings(op)), cx);
+                                }),
+                        )
+                }),
+            );
         }
         if state.page == Section::Shortcuts {
             return panel.child(self.binding_panel(theme));
@@ -239,6 +242,15 @@ impl Viewer {
                                 cache.used_size_bytes as f64 / GIB as f64,
                                 cache.max_size_bytes / GIB
                             )),
+                    )
+                    .child(
+                        Progress::new("cache-usage")
+                            .accessibility_label(layout.text("Preview cache"))
+                            .value(
+                                (100. * cache.used_size_bytes as f32
+                                    / cache.max_size_bytes.max(1) as f32)
+                                    .min(100.),
+                            ),
                     )
                     .when_some(state.cache_input.as_ref(), |panel, editor| {
                         let label = self.layout.text("Cache limit (1–500 GiB)");
@@ -375,13 +387,10 @@ impl Viewer {
                         && !self.services.core.tag_scan.status().running
                         && !self.library.roots.is_empty(),
                 ))
-                .child(data.sync.clone());
+                .child(layout.sync_summary(self.management.sync.as_ref().unwrap_or(&data.sync)));
             let status = self.services.core.tag_scan.status();
             panel = panel
-                .child(format!(
-                    "{} processed · {} failed",
-                    status.processed, status.failed
-                ))
+                .child(layout.scan_summary(status.processed, status.failed))
                 .child(
                     row()
                         .child(item(
@@ -604,6 +613,13 @@ impl Viewer {
                                 ready,
                             )),
                     );
+                }
+                if apps.apps.is_empty() {
+                    panel = panel.child(div().text_color(theme.muted_foreground).mb_2().child(
+                        layout.text(
+                            "No applications yet. Add one to open originals from the photo menu.",
+                        ),
+                    ));
                 }
                 panel = panel.child(item(30, self.layout.text("Add executable…"), AddApp, ready));
             }

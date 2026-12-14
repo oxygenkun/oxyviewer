@@ -7,7 +7,10 @@ use gpui::{
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{
-    ActiveTheme, Selectable, Theme, button::ButtonGroup, empty::Empty, spinner::Spinner,
+    ActiveTheme, Selectable, Theme,
+    button::{ButtonCustomVariant, ButtonGroup, ButtonVariants},
+    empty::Empty,
+    spinner::Spinner,
 };
 use oxy_core::{
     OxyApp,
@@ -320,6 +323,19 @@ impl Viewer {
             return self.empty_canvas(cx.theme());
         }
         if rows == 0 {
+            if let Some(error) = self.catalog.error() {
+                return area.flex().child(
+                    Empty::new().child(error.to_owned()).child(
+                        button(
+                            "retry-tag-query",
+                            self.layout.text("Retry"),
+                            Command::Catalog(super::catalog::Browse::Reload),
+                            true,
+                        )
+                        .child(self.layout.text("Retry")),
+                    ),
+                );
+            }
             let loading = self.library.busy || self.catalog.loading();
             let message = self.layout.text(if self.catalog.loading() {
                 "Reading index…"
@@ -327,6 +343,8 @@ impl Viewer {
                 "Reading folder…"
             } else if self.session.len() == 0 && !self.catalog.active {
                 "No photos in this folder"
+            } else if self.catalog.active {
+                "No matching photos here"
             } else {
                 "No matching photos"
             });
@@ -341,6 +359,9 @@ impl Viewer {
                 "photo-grid",
                 rows,
                 cx.processor(move |view, range: Range<usize>, _, cx| {
+                    if range.end + 1 >= rows && view.catalog.request_next_page() {
+                        cx.notify();
+                    }
                     let folders = view.grid.folders.len();
                     let photos = view.session.tiles();
                     let slots = folders + photos.len();
@@ -370,81 +391,131 @@ impl Viewer {
         area.vertical_scrollbar(&self.grid.scroll)
     }
 
-    fn folder_tile(&self, index: usize, w: f32, h: f32, cx: &gpui::App) -> Div {
+    fn folder_tile(
+        &self,
+        index: usize,
+        w: f32,
+        h: f32,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         use super::catalog::Browse;
         let folder = &self.grid.folders[index];
         let selected = self.grid.focused_folder == Some(index);
+        let path = folder.path.clone();
+        let viewer = cx.weak_entity();
+        let locate = self.layout.text("Locate in folder");
         let count = match (self.layout.chinese, folder.count) {
-            (true, n) => format!("{n} 张照片"),
-            (false, 1) => "1 photo".into(),
-            (_, n) => format!("{n} photos"),
+            (true, n) => format!("{n} 张匹配照片"),
+            (false, 1) => "1 matching photo".into(),
+            (_, n) => format!("{n} matching photos"),
         };
         let label = format!("{} · {count}", folder.path.display());
         let theme = cx.theme();
-        div().w(px(w)).h(px(h + 60.)).px_1().pt(px(10.)).child(
-            button(
-                gpui::SharedString::from(format!("tag-folder:{}", folder.path.display())),
-                label,
-                Command::Catalog(Browse::Folder(index)),
-                !self.catalog.loading(),
-            )
-            .w_full()
-            .h_full()
-            .overflow_hidden()
-            .aria_selected(selected)
-            .toggled(selected)
-            .on_click(move |event, window, cx| {
-                let action = if event.is_keyboard() || event.click_count() >= 2 {
-                    Browse::Folder(index)
-                } else {
-                    Browse::FocusFolder(index)
-                };
-                window.dispatch_action(Box::new(Command::Catalog(action)), cx);
-            })
+        div()
+            .w(px(w))
+            .h(px(h + 60.))
+            .px_1()
+            .pt(px(10.))
             .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .p_1()
-                    .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(px(h - 20.))
-                            .child(
-                                icon(gpui_kit::assets::IconName::Folder, 36.)
-                                    .text_color(theme.muted_foreground),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_size(BODY)
-                            .child(folder.name.clone()),
-                    )
-                    .when(folder.relative_path != folder.name, |d| {
-                        d.child(
+                button(
+                    gpui::SharedString::from(format!("tag-folder:{}", folder.path.display())),
+                    label,
+                    Command::Catalog(Browse::Folder(index)),
+                    !self.catalog.loading(),
+                )
+                .w_full()
+                .h_full()
+                .overflow_hidden()
+                .aria_selected(selected)
+                .toggled(selected)
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .hover(if selected {
+                            theme.selection_fill()
+                        } else {
+                            theme.group_box
+                        })
+                        .active(if selected {
+                            theme.selection_fill()
+                        } else {
+                            theme.group_box
+                        }),
+                )
+                .border_1()
+                .border_color(if selected {
+                    theme.primary
+                } else {
+                    theme.transparent
+                })
+                .when(selected, |b| b.bg(theme.selection_fill()))
+                .on_click(move |event, window, cx| {
+                    let action = if event.is_keyboard() || event.click_count() >= 2 {
+                        Browse::Folder(index)
+                    } else {
+                        Browse::FocusFolder(index)
+                    };
+                    window.dispatch_action(Box::new(Command::Catalog(action)), cx);
+                })
+                .child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .p_1()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .h(px(h - 30.))
+                                .rounded(theme.radius)
+                                .bg(theme.secondary)
+                                .child(
+                                    icon(gpui_kit::assets::IconName::Folder, 36.)
+                                        .text_color(theme.muted_foreground),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_size(BODY)
+                                .child(folder.name.clone()),
+                        )
+                        .child(
                             div()
                                 .truncate()
                                 .text_size(CAPTION)
                                 .text_color(theme.muted_foreground)
                                 .child(folder.relative_path.clone()),
                         )
-                    })
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(CAPTION)
-                            .text_color(theme.muted_foreground)
-                            .child(count),
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(CAPTION)
+                                .text_color(theme.muted_foreground)
+                                .child(count),
+                        ),
+                ),
+            )
+            .context_menu(move |menu, _, _| {
+                let path = path.clone();
+                let viewer = viewer.clone();
+                menu.item(
+                    gpui_kit::component::menu::PopupMenuItem::new(locate).on_click(
+                        move |_, window, cx| {
+                            let _ = viewer.update(cx, |v, cx| {
+                                if let Some(i) = v.grid.folders.iter().position(|f| f.path == path)
+                                {
+                                    v.run(&Command::Catalog(Browse::LocateFolder(i)), window, cx);
+                                }
+                            });
+                        },
                     ),
-            ),
-        )
+                )
+            })
     }
 
     fn tile(
@@ -523,12 +594,15 @@ impl Viewer {
             } else {
                 cx.theme().selection
             })
+            .when(selected && self.session.selected != Some(index), |d| {
+                d.border_dashed()
+            })
             .bg(if selected {
                 cx.theme().selection_fill()
             } else {
                 cx.theme().popover
             })
-            .when(!selected, |d| d.hover(|s| s.bg(cx.theme().list_hover)));
+            .when(!selected, |d| d.hover(|s| s.bg(cx.theme().group_box)));
         let picture = row()
             .relative()
             .justify_center()
@@ -583,19 +657,23 @@ impl Viewer {
 
         tile.child(
             content
-                .child(picture.when(self.layout.grid_metadata, |picture| {
-                    picture.child(
-                        div()
-                            .absolute()
-                            .top_1()
-                            .left_1()
-                            .bg(cx.theme().over_photo())
-                            .px_1()
-                            .text_size(BADGE)
-                            .rounded(cx.theme().radius_tokens().sm)
-                            .child(kind.clone()),
-                    )
-                }))
+                .child(picture.when(
+                    oxy_core::contracts::AssetKind::from_path(path)
+                        == Some(oxy_core::contracts::AssetKind::Raw),
+                    |picture| {
+                        picture.child(
+                            div()
+                                .absolute()
+                                .top_1()
+                                .left_1()
+                                .bg(cx.theme().over_photo())
+                                .px_1()
+                                .text_size(BADGE)
+                                .rounded(cx.theme().radius_tokens().sm)
+                                .child("RAW"),
+                        )
+                    },
+                ))
                 .child(
                     div()
                         .mt(px(3.))
@@ -648,7 +726,7 @@ impl Viewer {
                         Command::GroupBursts,
                         true,
                     )
-                    .child(icon(IconName::Images, 14.)),
+                    .child(icon(IconName::Layers, 14.)),
                     self.session.bursts.enabled,
                 ))
             })

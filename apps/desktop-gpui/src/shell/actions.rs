@@ -114,7 +114,8 @@ pub fn install(cx: &mut App) {
         KeyBinding::new(key("cmd-w", "ctrl-w"), Close, None),
         KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
         KeyBinding::new("f11", FullScreen, None),
-        KeyBinding::new("escape", Escape, None),
+        // Let Kit dismiss the active menu without changing selection or view.
+        KeyBinding::new("escape", Escape, Some("!PopupMenu")),
         KeyBinding::new("=", Step(1), Some("Viewer")),
         KeyBinding::new("-", Step(-1), Some("Viewer")),
         KeyBinding::new(
@@ -288,17 +289,7 @@ impl Viewer {
                 }
             }
             Escape if self.folder_search.input.is_some() => self.folder_search.close(),
-            Guide(step) => {
-                use crate::shell::guidance::Guide as Stage;
-                self.layout.guide = step;
-                match step {
-                    Stage::New | Stage::Folder => self.layout.sidebar = true,
-                    Stage::Grid => self.grid.shown = true,
-                    Stage::Loupe => self.open_loupe(cx),
-                    Stage::Inspector => self.layout.inspector = true,
-                    Stage::Done => {}
-                }
-            }
+            Guide(step) => self.layout.guide = step,
             Escape if self.management.deletion.is_some() => self.management.deletion = None,
             Escape if self.management.draft.is_some() => self.management.draft = None,
             Edit(op) if !self.operations.busy && !self.picking => self.manage(op, window, cx),

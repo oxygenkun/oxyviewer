@@ -22,6 +22,15 @@ and retain their keyboard, focus and pointer behavior. Only propose a custom
 interaction when neither option meets a concrete OxyViewer requirement.
 Describe the limitation and obtain the user's approval of the design first.
 
+- In folder and tag trees, keep the current row marked when the pointer
+  leaves. A single click focuses a folder card. Double-click or Enter opens
+  it. Photos and folders use a 6% white hover fill and a 16% accent selection
+  fill. The active photo has a solid border, additional selections dashed.
+  Star hover previews the whole value without changing the saved rating.
+- Keep tag folders in the main grid. The inspector shows a tag summary before
+  the expandable editor. In the loupe, reserve 44 logical pixels on each
+  side and 28 above and below for fit calculations, retaining the full
+  viewport for panning. Guide steps advance without changing the user's view.
 - Use Base Dialog for preferences and Base Sheet for file actions. Both
   contain focus. A Base Popup hosts a Kit List of search suggestions. Keep
   the Kit Input focused through IME composition and token editing.
