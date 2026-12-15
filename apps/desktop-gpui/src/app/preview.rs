@@ -3,8 +3,8 @@ use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use oxy_core::{
     OxyApp,
-    contracts::{ImageProjection, MediaSatisfaction, PreviewPriority},
-    resources::service::PreviewInput,
+    contracts::{ImageProjection, MediaSatisfaction},
+    resources::service::PreparedPreview,
 };
 use std::{
     sync::{Arc, mpsc::Receiver},
@@ -24,6 +24,7 @@ pub fn load(
     events: &Receiver<Box<ImageProjection>>,
     request: &Request,
     selection: &Selection,
+    prepared: PreparedPreview,
 ) -> Result<Photo, String> {
     let check = || {
         if selection.current(request.id) && !app.runtime.is_stopping() {
@@ -39,16 +40,6 @@ pub fn load(
         .map_err(|e| e.to_string())?;
     check()?;
     let started = Instant::now();
-    let level = request.level;
-    let request_id = request.key();
-    let prepared = app.resource_service.prepare_preview(PreviewInput {
-        request_id: request_id.clone(),
-        path: asset.path,
-        level,
-        priority: PreviewPriority::Loupe,
-        rank: 0,
-        cross_folder: false,
-    })?;
     let projection = app.resource_service.resolve_preview(prepared)?;
     let mut result = projection.result.as_ref().ok_or("Missing preview")?;
     let upgrade;
@@ -57,8 +48,7 @@ pub fn load(
             app.media_resources.release(&resource.resource_id);
         }
         upgrade = await_upgrade(events, &projection).inspect_err(|_| {
-            app.resource_service
-                .cancel_preview(projection.path.clone(), level, &request_id);
+            request.cancel(&app.resource_service);
         })?;
         result = upgrade.result.as_ref().ok_or("Missing upgraded preview")?;
     }
@@ -78,7 +68,10 @@ pub fn load(
     drop(lease);
     check()?;
     let began = Instant::now();
-    let pixels = oxy_media::preview_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?;
+    let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, || {
+        !selection.current(request.id) || app.runtime.is_stopping()
+    })
+    .map_err(|e| e.to_string())?;
     check()?;
     Ok(Photo {
         size: pixels.dimensions(),

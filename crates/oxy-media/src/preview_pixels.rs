@@ -10,7 +10,16 @@ pub fn preview_pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, 4096)
+    preview_pixels_cancellable(bytes, geometry, || false)
+}
+
+/// Stop superseded preview work between native decode, orientation, resizing and color conversion.
+pub fn preview_pixels_cancellable(
+    bytes: &[u8],
+    geometry: Option<PreviewGeometry>,
+    cancelled: impl Fn() -> bool,
+) -> Result<RgbaImage, MediaError> {
+    pixels(bytes, geometry, 4096, cancelled)
 }
 
 /// Native loupe: retain source pixels within the decoder allocation budget.
@@ -19,13 +28,23 @@ pub fn full_pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, 16_384)
+    full_pixels_cancellable(bytes, geometry, || false)
+}
+
+/// Stop superseded full work between native decode, orientation, resizing and color conversion.
+pub fn full_pixels_cancellable(
+    bytes: &[u8],
+    geometry: Option<PreviewGeometry>,
+    cancelled: impl Fn() -> bool,
+) -> Result<RgbaImage, MediaError> {
+    pixels(bytes, geometry, 16_384, cancelled)
 }
 
 fn pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
     edge: u32,
+    cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let mut limits = image::Limits::default();
@@ -39,9 +58,21 @@ fn pixels(
     }
     let orientation = decoder.orientation()?;
     let profile = decoder.icc_profile()?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let mut image = DynamicImage::from_decoder(decoder)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     image.apply_orientation(orientation);
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let mut pixels = fit(image, geometry, edge)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     if let Some(bytes) = profile {
         let profile = Profile::new_icc(&bytes).map_err(|e| MediaError::Color(e.to_string()))?;
         if profile.color_space() != lcms2::ColorSpaceSignature::RgbData {
@@ -153,6 +184,21 @@ pub fn tile_pixels(tile: crate::HeifTile) -> Result<RgbaImage, MediaError> {
 mod tests {
     use super::*;
     use crate::types::{PreviewContentRect, PreviewDisplaySize};
+
+    #[test]
+    fn superseded_pixels_skip_resize_and_color_conversion() {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode(&[0, 0, 0], 1, 1, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let polls = std::cell::Cell::new(0);
+        let result = preview_pixels_cancellable(&bytes, None, || {
+            polls.set(polls.get() + 1);
+            polls.get() == 2
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(polls.get(), 2);
+    }
 
     #[test]
     fn rgb_preview_matches_triangle_reference() {

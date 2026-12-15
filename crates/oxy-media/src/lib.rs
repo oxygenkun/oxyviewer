@@ -24,7 +24,9 @@ mod pipeline;
 mod policy;
 mod presentation;
 mod preview_pixels;
-pub use preview_pixels::{full_pixels, preview_pixels, tile_pixels};
+pub use preview_pixels::{
+    full_pixels, full_pixels_cancellable, preview_pixels, preview_pixels_cancellable, tile_pixels,
+};
 mod publication;
 mod raw_support;
 

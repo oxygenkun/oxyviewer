@@ -78,23 +78,27 @@ impl Job {
         let path = self.request.path.clone();
         let priority = PreviewPriority::Loupe;
         if AssetKind::from_path(&path) != Some(AssetKind::Heif) {
-            let prepared = service.prepare_preview(PreviewInput {
-                request_id,
-                path,
-                level: RenderLevel::Full,
-                priority,
-                rank: 0,
-                cross_folder: false,
+            let prepared = selected.prepare_current(self.request.id, || {
+                service.prepare_preview(PreviewInput {
+                    request_id,
+                    path,
+                    level: RenderLevel::Full,
+                    priority,
+                    rank: 0,
+                    cross_folder: false,
+                })
             })?;
             return self.artifact(app, selected, service.resolve_preview(prepared)?);
         }
         let generation = self.request.id as u64;
-        let prepared = service.prepare_heif_full(HeifFullInput {
-            request_id,
-            path,
-            generation,
-            priority,
-            display_sharpening: self.sharpen,
+        let prepared = selected.prepare_current(self.request.id, || {
+            service.prepare_heif_full(HeifFullInput {
+                request_id,
+                path,
+                generation,
+                priority,
+                display_sharpening: self.sharpen,
+            })
         })?;
         let delivery = if self.native_tiles {
             service.resolve_heif_tiles(prepared)
@@ -237,12 +241,18 @@ impl Job {
         let bytes = registry
             .materialize(&lease.ok_or("Expired full resource")?)
             .map_err(|e| e.to_string())?;
+        if !selected.current(self.request.id) || app.runtime.is_stopping() {
+            return Err("Cancelled".into());
+        }
         let pixels = if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry)
         {
             println!("predecoded=hit");
             warm
         } else {
-            oxy_media::full_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?
+            oxy_media::full_pixels_cancellable(&bytes, result.geometry, || {
+                !selected.current(self.request.id) || app.runtime.is_stopping()
+            })
+            .map_err(|e| e.to_string())?
         };
         drop(bytes);
         let (width, height) = pixels.dimensions();

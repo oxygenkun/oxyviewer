@@ -6,37 +6,14 @@ use oxy_core::{
     OxyApp,
     contracts::{AssetDetailsResult, AssetKind, ImageProjection, MetadataProjection, RenderLevel},
     events::CoreEvent,
+    resources::service::LoupePreviews,
 };
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex, mpsc},
 };
 
-#[derive(Clone)]
-pub struct Request {
-    pub id: usize,
-    pub path: PathBuf,
-    pub level: RenderLevel,
-}
-
-impl Request {
-    pub fn new(id: usize, path: PathBuf) -> Self {
-        let level = match AssetKind::from_path(&path) {
-            Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp) => RenderLevel::Full,
-            _ => RenderLevel::Preview,
-        };
-        Self { id, path, level }
-    }
-
-    pub fn key(&self) -> String {
-        format!("gpui-{}", self.id)
-    }
-
-    fn cancel(&self, app: &OxyApp) {
-        app.resource_service
-            .cancel_preview(self.path.clone(), self.level, &self.key());
-    }
-}
+pub use oxy_core::resources::service::LoupeRequest as Request;
 
 struct Active {
     request: Request,
@@ -56,6 +33,19 @@ impl Selection {
             .unwrap()
             .as_ref()
             .is_some_and(|a| a.request.id == id)
+    }
+
+    // Only wrap non-blocking selection capture. Never resolve under this lock.
+    pub fn prepare_current<T>(
+        &self,
+        id: usize,
+        prepare: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let slot = self.0.lock().unwrap();
+        if slot.as_ref().is_none_or(|active| active.request.id != id) {
+            return Err("Selection superseded".into());
+        }
+        prepare()
     }
 
     fn replace(
@@ -85,7 +75,7 @@ impl Selection {
             }
             // Dropping the old sender also wakes a pending interim-upgrade wait.
             if old.images.is_some() {
-                old.request.cancel(app);
+                old.request.cancel(&app.resource_service);
             }
         }
     }
@@ -154,12 +144,6 @@ impl Selection {
     }
 }
 
-struct Load {
-    request: Request,
-    images: mpsc::Receiver<Box<ImageProjection>>,
-    result: Sender<Result<Photo, String>>,
-}
-
 // One consumer and one replaceable pending item per lane. Navigation cannot
 // create an unbounded backlog of native reads or retain discarded textures.
 fn lane<T: Send + 'static>(
@@ -209,7 +193,7 @@ pub struct Services {
     pub inbox: crate::inspector::management::Inbox,
     pub pages: Sender<crate::browsing::library::PageJob>,
     selected: Selection,
-    previews: Sender<Load>,
+    previews: Arc<LoupePreviews>,
     full: Sender<crate::loupe::full::Job>,
     details: Sender<DetailsJob>,
     pub detail_preloads: Sender<(usize, Vec<PathBuf>)>,
@@ -240,20 +224,7 @@ impl Services {
                 listener.forward(events, updates, events_inbox);
             })
             .map_err(|e| e.to_string())?;
-        let preview_selection = selected.clone();
-        let app = Arc::clone(&core);
-        let previews = lane(&core, "gpui-preview", move |load: Load| {
-            let id = load.request.id;
-            let result = preview::load(&app, &load.images, &load.request, &preview_selection);
-            let mut slot = preview_selection.0.lock().unwrap();
-            if let Some(active) = slot.as_mut()
-                && active.request.id == id
-            {
-                active.images = None;
-                drop(slot);
-                let _ = load.result.try_send(result);
-            }
-        })?;
+        let previews = LoupePreviews::start(Arc::clone(&core.resource_service))?;
         let metadata = Arc::clone(&core.metadata_service);
         let metadata_selection = selected.clone();
         let details = workers(
@@ -393,7 +364,11 @@ impl Services {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    let Ok(pixels) = oxy_media::full_pixels(&bytes, result.geometry) else {
+                    let Ok(pixels) =
+                        oxy_media::full_pixels_cancellable(&bytes, result.geometry, || {
+                            !neighbor_selection.current(id) || app.runtime.is_stopping()
+                        })
+                    else {
                         break;
                     };
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
@@ -466,7 +441,7 @@ impl Services {
             if active.images.is_none() {
                 return;
             }
-            active.request.cancel(&self.core);
+            active.request.cancel(&self.core.resource_service);
         }
     }
 
@@ -478,10 +453,20 @@ impl Services {
         let (tx, images) = mpsc::channel();
         self.selected.replace(&self.core, request.clone(), Some(tx));
         let (result, rx) = async_channel::bounded(1);
-        let _ = self.previews.force_send(Load {
-            request,
-            images,
-            result,
+        let selection = self.selected.clone();
+        let app = Arc::clone(&self.core);
+        self.previews.submit(request, move |request, prepared| {
+            let id = request.id;
+            let photo = prepared
+                .and_then(|input| preview::load(&app, &images, &request, &selection, input));
+            let mut slot = selection.0.lock().unwrap();
+            if let Some(active) = slot.as_mut()
+                && active.request.id == id
+            {
+                active.images = None;
+                drop(slot);
+                let _ = result.try_send(photo);
+            }
         });
         rx
     }

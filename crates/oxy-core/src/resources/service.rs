@@ -15,7 +15,9 @@ use std::{path::PathBuf, sync::Arc};
 
 mod drag;
 mod heif;
+mod loupe;
 pub use heif::{HeifFullInput, PreparedHeifFull};
+pub use loupe::{LoupePreviews, LoupeRequest};
 
 pub struct ResourceService {
     pub(crate) runtime: CoreRuntime,
