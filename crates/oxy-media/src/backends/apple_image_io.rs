@@ -29,6 +29,14 @@ unsafe extern "C" {
         height: u32,
         source: *const std::ffi::c_char,
     ) -> bool;
+    fn oxy_apple_cached_jpeg(
+        bytes: *const u8,
+        length: usize,
+        output: *mut u8,
+        capacity: usize,
+        width: u32,
+        height: u32,
+    ) -> bool;
     fn oxy_apple_image_io_can_decode(path: *const u8, path_len: usize) -> i32;
     fn oxy_apple_image_io_decode_rgba8(
         path: *const u8,
@@ -71,6 +79,31 @@ unsafe extern "C" {
         height: u32,
     ) -> i32;
     fn oxy_apple_image_io_free(pixels: *mut u8);
+}
+
+pub(crate) fn cached_jpeg(bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
+    if width == 0
+        || height == 0
+        || width.max(height) > 16_384
+        || u64::from(width) * u64::from(height) > 64 * 1024 * 1024
+    {
+        return None;
+    }
+    let mut pixels = RgbaImage::new(width, height);
+    let output = pixels.as_mut();
+    // SAFETY: both buffers outlive the synchronous draw. C checks dimensions
+    // against capacity and releases the bitmap context before returning.
+    let ok = unsafe {
+        oxy_apple_cached_jpeg(
+            bytes.as_ptr(),
+            bytes.len(),
+            output.as_mut_ptr(),
+            output.len(),
+            width,
+            height,
+        )
+    };
+    ok.then_some(pixels)
 }
 
 pub fn capability() -> Result<(), MediaError> {

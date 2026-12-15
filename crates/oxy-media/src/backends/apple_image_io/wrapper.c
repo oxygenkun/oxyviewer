@@ -30,6 +30,46 @@ int32_t oxy_apple_image_io_can_decode(const uint8_t *path, size_t path_len) {
   return result;
 }
 
+// The caller has a leased JPEG with applied orientation and sRGB output.
+// Draw directly into the caller's bounded buffer without reopening its path.
+bool oxy_apple_cached_jpeg(const uint8_t *bytes, size_t length,
+                           uint8_t *output, size_t capacity,
+                           uint32_t width, uint32_t height) {
+  if (!length || length > LONG_MAX || !width || !height ||
+      width > 16384 || height > 16384 ||
+      (uint64_t)width * height * 4 != capacity) {
+    return false;
+  }
+  CFDataRef data = CFDataCreate(NULL, bytes, (CFIndex)length);
+  if (!data) return false;
+  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
+  CFRelease(data);
+  if (!source) return false;
+  CFStringRef type = CGImageSourceGetType(source);
+  CGImageRef image = type && CFEqual(type, CFSTR("public.jpeg"))
+      ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+  CFRelease(source);
+  if (!image) return false;
+  bool ok = false;
+  if (CGImageGetWidth(image) == width && CGImageGetHeight(image) == height) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (space) {
+      CGContextRef context = CGBitmapContextCreate(
+          output, width, height, 8, (size_t)width * 4, space,
+          kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+      CGColorSpaceRelease(space);
+      if (context) {
+        CGContextSetBlendMode(context, kCGBlendModeCopy);
+        CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+        CGContextRelease(context);
+        ok = true;
+      }
+    }
+  }
+  CGImageRelease(image);
+  return ok;
+}
+
 int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *path, size_t path_len,
                                         uint32_t max_size, uint8_t **pixels,
                                         size_t *pixels_len, uint32_t *width,

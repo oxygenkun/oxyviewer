@@ -31,7 +31,7 @@ CoreRuntime 管理阻塞工作，ResourceService 为
 JPEG、PNG、WebP 提供 Full 原图资源，其余格式请求 Preview。临时结果通过
 CoreEvent 等待同路径、同级别、同源版本和 validAt 的后续正式投影。取得读取租约后释放
 UI 租约，复制编码数据后释放读取租约。Media 负责方向、内容裁剪、RGB ICC 到 sRGB
-转换和尺寸限制。宿主将 RGBA 转成 GPUI 的 BGRA，替换时释放旧纹理。
+转换、尺寸限制、分块行复制及上传前的 BGRA 转换。宿主包装 GPUI 图像，替换时释放旧纹理。
 宿主的 `services` 通过一个 CoreEvent 接收器分发预览升级与元数据投影。
 Core 的 `LoupePreviews` 在提交时确定预览级别和 Full 选择代次，再交给两个
 CoreRuntime 工作线程。预览与详情各自最多执行两个请求，只保留一个最新待处理请求。
