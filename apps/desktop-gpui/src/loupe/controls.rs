@@ -15,19 +15,31 @@ use gpui_kit::component::{
 use std::{rc::Rc, sync::Arc};
 
 use super::Corner;
-use crate::settings::Setting;
+use crate::settings::{Setting, switch_row};
 use gpui_kit::component::{
-    Sizable,
-    button::{Button, ButtonVariants},
-    menu::{ContextMenuExt, DropdownMenu},
+    Selectable, Sizable,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
+    menu::ContextMenuExt,
+    popover::Popover,
 };
+
+// The filmstrip has a one-pixel top border and six pixels of padding per side.
+const STRIP_INSET: f32 = 6.;
+const STRIP_CHROME: f32 = 1. + STRIP_INSET * 2.;
 
 fn thumb_width(height: f32, portrait: bool) -> f32 {
     let (ratio, min) = if portrait { (0.68, 48.) } else { (1.25, 90.) };
-    ((height - 13.) * ratio).round().max(min)
+    ((height - STRIP_CHROME) * ratio).round().max(min)
 }
 
 struct NavigatorDrag(usize);
+
+fn navigator_axis(edge: f32, view: f32, offset: f32, unit: f32) -> (f32, f32) {
+    // Keep even the minimum-size frame inside the thumbnail at either pan limit.
+    let extent = (view * unit).max(8.).min(edge);
+    let start = (edge - extent) / 2. - offset * unit;
+    (start.clamp(0., edge - extent), extent)
+}
 
 struct Filmstrip {
     scroll: VirtualListScrollHandle,
@@ -35,193 +47,377 @@ struct Filmstrip {
     anchor: Option<(usize, usize, Pixels)>,
 }
 
+const TOOLBAR_BOTTOM: f32 = 11.;
+const SETTINGS_WIDTH: f32 = 206.;
+
+struct Toolbar {
+    focus: gpui::FocusHandle,
+    open: bool,
+}
+
+fn tool(button: Button, active: bool, cx: &gpui::App) -> Button {
+    let theme = cx.theme();
+    button
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(if active {
+                    theme.primary
+                } else {
+                    theme.muted_foreground
+                })
+                .hover(theme.selection_fill())
+                .hover_foreground(theme.primary)
+                .active(theme.selection_fill()),
+        )
+        .min_w(px(25.))
+        .h(px(24.))
+        .px(px(6.))
+        .rounded(theme.radius_tokens().sm)
+}
+
 impl Viewer {
-    fn loupe_menu(&self) -> impl IntoElement + use<> {
-        let layout = self.layout;
-        let focus = self.focus.clone();
-        let label = layout.text("Loupe settings");
-        Button::new("loupe-settings")
-            .ghost()
-            .xsmall()
-            .compact()
-            .icon(SETTINGS)
-            .tooltip(label)
-            .accessibility_label(label)
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, window, _| {
-                let cmd = |setting| Box::new(Command::Settings(setting));
-                let mut menu = option_menu(menu, window)
-                    .action_context(focus.clone())
-                    .menu_with_check(
-                        layout.text("Camera focus areas"),
-                        layout.focus_boxes,
-                        cmd(Setting::Focus),
-                    )
-                    .menu_with_check(
-                        layout.text("Auto-hide toolbar"),
-                        layout.auto_hide,
-                        cmd(Setting::AutoHide),
-                    )
-                    .menu_with_check(
-                        layout.text("Show navigator"),
-                        !layout.navigator_hidden,
-                        cmd(Setting::Navigator),
-                    )
-                    .separator();
-                for (corner, label) in [
-                    (Corner::TopLeft, "Top left"),
-                    (Corner::TopRight, "Top right"),
-                    (Corner::BottomLeft, "Bottom left"),
-                    (Corner::BottomRight, "Bottom right"),
-                ] {
-                    menu = menu.menu_with_check(
-                        layout.text(label),
-                        layout.navigator_corner == corner,
-                        cmd(Setting::Corner(corner)),
-                    );
-                }
-                menu
-            })
+    fn corner_button(&self, corner: Corner, label: &'static str, cx: &Context<Self>) -> Button {
+        let selected = self.layout.navigator_corner == corner;
+        let theme = cx.theme();
+        let marker = div()
+            .absolute()
+            .w(px(9.))
+            .h(px(6.))
+            .border_1()
+            .border_color(theme.muted_foreground)
+            .bg(theme.popover);
+        let marker = match corner {
+            Corner::TopLeft => marker.top(px(5.)).left(px(5.)),
+            Corner::TopRight => marker.top(px(5.)).right(px(5.)),
+            Corner::BottomLeft => marker.bottom(px(5.)).left(px(5.)),
+            Corner::BottomRight => marker.bottom(px(5.)).right(px(5.)),
+        };
+        button(
+            label,
+            self.layout.text(label),
+            Command::Settings(Setting::Corner(corner)),
+            true,
+        )
+        .relative()
+        .flex_1()
+        .h(px(34.))
+        .rounded(theme.radius_tokens().sm)
+        .border_1()
+        .border_color(theme.input)
+        .bg(theme.group_box)
+        .selected(selected)
+        .when(selected, |b| {
+            b.border_color(theme.selection).bg(theme.selection_fill())
+        })
+        .child(marker)
+        .when(selected, |b| {
+            b.child(
+                icon(IconName::Check, 10.)
+                    .absolute()
+                    .right(px(2.))
+                    .map(|icon| {
+                        if corner == Corner::BottomRight {
+                            icon.top(px(2.))
+                        } else {
+                            icon.bottom(px(2.))
+                        }
+                    })
+                    .text_color(theme.primary),
+            )
+        })
     }
 
-    pub(super) fn zoom_controls(&self, cx: &Context<Self>) -> Div {
-        let l = &self.layout;
-        row()
-            .absolute()
-            .bottom(px(11.))
-            .w_full()
-            .justify_center()
-            .child(
-                row()
-                    .id("loupe-tools")
-                    .when(l.auto_hide, |d| {
-                        d.opacity(0.)
-                            .hover(|s| s.opacity(1.))
-                            .in_focus(|s| s.opacity(1.))
-                    })
-                    .occlude()
-                    .gap(px(2.))
-                    .h(px(32.))
-                    .px_1()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().over_photo())
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        button("zoom-out", l.text("Zoom out"), Command::Step(-1), true)
-                            .child(icon(IconName::Minus, 13.)),
-                    )
-                    .child(
-                        button(
-                            "zoom-input",
-                            l.text("Zoom percentage"),
-                            Command::File(Action::EditZoom),
-                            true,
+    fn loupe_menu(
+        &self,
+        toolbar: gpui::Entity<Toolbar>,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Popover {
+        let layout = self.layout;
+        let label = layout.text("Loupe settings");
+        let open = toolbar.read(cx).open;
+        let theme = cx.theme();
+        let trigger = Button::new("loupe-settings")
+            .xsmall()
+            .compact()
+            .tab_stop(true)
+            .tooltip(label)
+            .accessibility_label(label)
+            .aria_expanded(open)
+            .child(icon(IconName::Settings2, 14.));
+        let cols = layout.columns(window.viewport_size().width.into());
+        let (width, height) = self.loupe.viewport;
+        // Align the panel with the bottom of the toolbar when there is room
+        // beside it. In a narrow pane, keep the trigger clear below the panel.
+        let beside = width / 2. >= 112. + SETTINGS_WIDTH + 13.;
+        let mut popover = Popover::new("loupe-options")
+            .anchor(if beside {
+                gpui::Anchor::LeftCenter
+            } else {
+                gpui::Anchor::BottomCenter
+            })
+            .offset(px(if beside { 32. } else { 10. }))
+            .when(beside, |p| {
+                p.boundary(gpui::Bounds::new(
+                    gpui::point(px(cols.left), px(0.)),
+                    size(px(width), px(HEADER + height - TOOLBAR_BOTTOM)),
+                ))
+            })
+            .open(open)
+            .on_open_change(move |&open, _, cx| {
+                toolbar.update(cx, |bar, cx| {
+                    bar.open = open;
+                    cx.notify();
+                });
+            })
+            .trigger(tool(trigger, open, cx))
+            .w(px(SETTINGS_WIDTH))
+            .p(px(9.))
+            .bg(theme.popover)
+            .text_size(CAPTION)
+            .text_color(theme.muted_foreground);
+        if open {
+            let hint = if layout.wheel_zoom {
+                "Scroll or pinch to zoom · drag to pan"
+            } else {
+                "Pinch to zoom · two-finger scroll to pan"
+            };
+            popover = popover
+                .child(
+                    div()
+                        .px(px(2.))
+                        .pb(px(9.))
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(theme.foreground)
+                                .child(label),
                         )
-                        .min_w(gpui::rems(2.875))
-                        .px_1()
-                        .child(self.zoom_label()),
+                        .child(div().mt(px(3.)).font_family(MONO).child(layout.text(hint))),
+                )
+                .child(
+                    switch_row(
+                        "loupe-auto-hide",
+                        layout.text("Auto-hide toolbar"),
+                        layout.auto_hide,
+                        Setting::AutoHide,
                     )
-                    .child(
-                        button("zoom-in", l.text("Zoom in"), Command::Step(1), true)
-                            .child(icon(IconName::Plus, 13.)),
+                    .compact(),
+                )
+                .child(
+                    switch_row(
+                        "loupe-navigator",
+                        layout.text("Show navigator"),
+                        !layout.navigator_hidden,
+                        Setting::Navigator,
                     )
-                    .child(
-                        button("fit", l.text("Fit to window"), Command::Fit, true)
-                            .child(icon(gpui_kit::assets::IconName::Focus, 15.)),
-                    )
-                    .child(
-                        button("actual", l.text("Actual pixels"), Command::Actual, true)
-                            .px_1()
-                            .child("100%"),
-                    )
-                    .child(self.loupe_menu()),
-            )
+                    .compact(),
+                )
+                .child(
+                    div()
+                        .px(px(2.))
+                        .mt(px(3.))
+                        .mb(px(6.))
+                        .child(layout.text("Position")),
+                )
+                .child(
+                    row().gap(px(4.)).children(
+                        [
+                            (Corner::TopLeft, "Top left"),
+                            (Corner::TopRight, "Top right"),
+                            (Corner::BottomLeft, "Bottom left"),
+                            (Corner::BottomRight, "Bottom right"),
+                        ]
+                        .map(|(corner, label)| self.corner_button(corner, label, cx)),
+                    ),
+                );
+        }
+        popover
     }
-    pub(super) fn navigator(&self, scale: f32, cx: &Context<Self>) -> Option<Div> {
+
+    pub(super) fn zoom_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let l = &self.layout;
+        // Scope both the popup and its focus group to the mounted toolbar.
+        let toolbar = window.use_keyed_state("loupe-toolbar", cx, |_, cx| Toolbar {
+            focus: cx.focus_handle(),
+            open: false,
+        });
+        let state = toolbar.read(cx);
+        let keyboard = window.last_input_was_keyboard() && state.focus.contains_focused(window, cx);
+        let hide = l.auto_hide && !state.open && !keyboard;
+        let focus = l.focus_boxes != window.modifiers().alt;
+        let command = |id, label, action| button(id, l.text(label), action, true);
+        let tools = row()
+            .gap(px(2.))
+            .h(px(32.))
+            .px(px(3.))
+            .rounded(cx.theme().radius_tokens().sm)
+            .bg(cx.theme().over_photo())
+            .border_1()
+            .border_color(cx.theme().input)
+            .shadow_md()
+            .child(
+                tool(
+                    command("zoom-out", "Zoom out", Command::Step(-1)),
+                    false,
+                    cx,
+                )
+                .child(icon(IconName::Minus, 14.)),
+            )
+            .child(
+                tool(
+                    command(
+                        "zoom-input",
+                        "Zoom percentage",
+                        Command::File(Action::EditZoom),
+                    ),
+                    false,
+                    cx,
+                )
+                .min_w(px(43.))
+                .child(
+                    div()
+                        .font_family(MONO)
+                        .text_size(CAPTION)
+                        .text_color(cx.theme().foreground)
+                        .child(self.zoom_label()),
+                ),
+            )
+            .child(
+                tool(command("zoom-in", "Zoom in", Command::Step(1)), false, cx)
+                    .child(icon(IconName::Plus, 14.)),
+            )
+            .child(div().mx(px(2.)).w(px(1.)).h(px(15.)).bg(cx.theme().border))
+            .child(
+                tool(
+                    command(
+                        "loupe-focus",
+                        "Camera focus areas",
+                        Command::Settings(Setting::Focus),
+                    ),
+                    focus,
+                    cx,
+                )
+                .selected(focus)
+                .child(icon(IconName::Focus, 14.)),
+            )
+            .child(self.loupe_menu(toolbar.clone(), window, cx));
+        row().absolute().bottom_0().w_full().justify_center().child(
+            div()
+                .id("loupe-tools")
+                .occlude()
+                .track_focus(&state.focus)
+                .tab_stop(false)
+                .pb(px(TOOLBAR_BOTTOM))
+                .when(l.auto_hide, |d| d.pt(px(24.)).px(px(32.)))
+                .when(hide, |d| d.opacity(0.).hover(|s| s.opacity(1.)))
+                .child(tools),
+        )
+    }
+
+    pub(super) fn navigator(&self, dims: (f32, f32), cx: &Context<Self>) -> Option<Div> {
+        if !self.zoom || self.layout.navigator_hidden {
+            return None;
+        }
         let image = self.loupe_image()?;
         let (vw, vh) = self.loupe.viewport;
-        let (w, h) = self.loupe_dimensions(&image);
-        if !self.zoom || self.layout.navigator_hidden || vw < 400. || vh < 240. {
+        if (dims.0 <= vw && dims.1 <= vh) || vh < 200. {
             return None;
         }
-        let factor = (150. / w as f32).min(110. / h as f32);
-        let (nw, nh) = (w as f32 * factor, h as f32 * factor);
-        let unit = scale * factor / self.loupe.factor.max(f32::EPSILON);
-        let (cw, ch) = ((vw * unit).min(nw), (vh * unit).min(nh));
-        if cw >= nw && ch >= nh {
-            return None;
-        }
+        // Use the actual layer dimensions in logical pixels for both the
+        // viewport and pointer deltas, including during progressive loading.
+        let unit = (156. / dims.0).min(98. / dims.1);
+        let (nw, nh) = (dims.0 * unit, dims.1 * unit);
+        let (x, cw) = navigator_axis(nw, vw, self.loupe.offset.0, unit);
+        let (y, ch) = navigator_axis(nh, vh, self.loupe.offset.1, unit);
+        let theme = cx.theme();
+        let thumbnail = div()
+            .relative()
+            .w(px(nw))
+            .h(px(nh))
+            .overflow_hidden()
+            .child(img(image).size_full().rounded(px(2.)))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(x))
+                    .top(px(y))
+                    .w(px(cw))
+                    .h(px(ch))
+                    .border_1()
+                    .border_color(theme.primary)
+                    .bg(theme.navigator_fill()),
+            )
+            .child(
+                div()
+                    .id("navigator-pan")
+                    .absolute()
+                    .inset_0()
+                    .cursor_crosshair()
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|view, e: &gpui::MouseDownEvent, _, _| {
+                            view.loupe.navigator_drag = Some(e.position);
+                            view.loupe.drag = None;
+                        }),
+                    )
+                    .on_drag(NavigatorDrag(self.count), |_, _, _, cx| {
+                        cx.new(|_| gpui::Empty)
+                    })
+                    .on_drag_move(cx.listener(
+                        move |view, e: &gpui::DragMoveEvent<NavigatorDrag>, _, cx| {
+                            if e.drag(cx).0 != view.count {
+                                return;
+                            }
+                            if let Some(old) = view.loupe.navigator_drag.replace(e.event.position) {
+                                let delta = old - e.event.position;
+                                view.loupe.pan(
+                                    f32::from(delta.x) / unit,
+                                    f32::from(delta.y) / unit,
+                                    dims,
+                                );
+                                cx.notify();
+                            }
+                        },
+                    )),
+            );
         Some(
             div()
                 .absolute()
                 .occlude()
                 .map(|d| match self.layout.navigator_corner {
-                    Corner::TopLeft => d.top_3().left_3(),
-                    Corner::TopRight => d.top_3().right_3(),
-                    Corner::BottomLeft => d.bottom_12().left_3(),
-                    Corner::BottomRight => d.bottom_12().right_3(),
+                    Corner::TopLeft => d.top(px(56.)).left(px(13.)),
+                    Corner::TopRight => d.top(px(12.)).right(px(13.)),
+                    Corner::BottomLeft => d.bottom(px(12.)).left(px(13.)),
+                    Corner::BottomRight => d.bottom(px(12.)).right(px(13.)),
                 })
-                .w(px(nw))
-                .h(px(nh))
-                .child(img(image).size_full())
+                .flex()
+                .flex_col()
+                .items_center()
+                .w(px(168.))
+                .p(px(5.))
+                .gap(px(5.))
+                .rounded(theme.radius_tokens().sm)
+                .border_1()
+                .border_color(theme.input)
+                .bg(theme.over_photo())
+                .shadow_lg()
+                .child(thumbnail)
                 .child(
-                    div()
-                        .absolute()
-                        .bottom_0()
-                        .right_0()
-                        .px_1()
-                        .bg(cx.theme().over_photo())
+                    row()
+                        .w_full()
+                        .gap(px(4.))
+                        .font_family(MONO)
                         .text_size(CAPTION)
+                        .text_color(theme.muted_foreground)
+                        .child(icon(IconName::LocateFixed, 11.).text_color(theme.primary))
                         .child(self.zoom_label()),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px((nw - cw) / 2. - self.loupe.offset.0 * unit))
-                        .top(px((nh - ch) / 2. - self.loupe.offset.1 * unit))
-                        .w(px(cw))
-                        .h(px(ch))
-                        .border_1()
-                        .border_color(cx.theme().primary)
-                        .bg(cx.theme().navigator_fill()),
-                )
-                .child(
-                    div()
-                        .id("navigator-pan")
-                        .absolute()
-                        .inset_0()
-                        .cursor_move()
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|view, e: &gpui::MouseDownEvent, _, _| {
-                                view.loupe.navigator_drag = Some(e.position);
-                                view.loupe.drag = None;
-                            }),
-                        )
-                        .on_drag(NavigatorDrag(self.count), |_, _, _, cx| {
-                            cx.new(|_| gpui::Empty)
-                        })
-                        .on_drag_move(cx.listener(
-                            move |view, e: &gpui::DragMoveEvent<NavigatorDrag>, _, cx| {
-                                if e.drag(cx).0 != view.count {
-                                    return;
-                                }
-                                if let Some(old) =
-                                    view.loupe.navigator_drag.replace(e.event.position)
-                                {
-                                    let delta = old - e.event.position;
-                                    view.loupe.pan(
-                                        f32::from(delta.x) / unit,
-                                        f32::from(delta.y) / unit,
-                                        (nw / unit, nh / unit),
-                                    );
-                                    cx.notify();
-                                }
-                            },
-                        )),
                 ),
         )
     }
+
     fn film_thumbnail(
         &self,
         i: usize,
@@ -235,7 +431,8 @@ impl Viewer {
             .bg(cx.theme().popover)
             .rounded(cx.theme().radius)
             .w_full()
-            .h(px((height - 58.).max(20.)))
+            .flex_1()
+            .min_h_0()
             .justify_center()
             .child(match self.grid.images.get(&i) {
                 Some(Some(image)) => {
@@ -266,8 +463,13 @@ impl Viewer {
             .child(
                 button(("strip", i), name(path), Command::Select(i), true)
                     .w(px(width))
-                    .h(px(height - 18.))
-                    .p_1()
+                    .h(px(height - STRIP_CHROME))
+                    .p(px(2.))
+                    .text_color(if selected {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
                     .aria_selected(self.grid.selected.contains(&i) || selected)
                     .border_1()
                     .border_color(cx.theme().transparent)
@@ -277,13 +479,17 @@ impl Viewer {
                     .when(selected, |d| d.border_color(cx.theme().primary))
                     .child(
                         div()
-                            .w_full()
+                            .size_full()
                             .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
                             .child(visual)
                             .when(self.layout.grid_metadata, |d| {
                                 d.child(
                                     row()
                                         .h(gpui::rems(0.875))
+                                        .flex_none()
                                         .justify_center()
                                         .child(badges(&self.session.marks[i])),
                                 )
@@ -291,6 +497,8 @@ impl Viewer {
                             .child(
                                 div()
                                     .truncate()
+                                    .flex_none()
+                                    .line_height(BODY)
                                     .text_center()
                                     .text_size(CAPTION)
                                     .child(name(path)),
@@ -309,7 +517,7 @@ impl Viewer {
     ) -> Div {
         let len = self.session.visible.len();
         let edge = thumb_width(height, self.layout.portrait);
-        let item = size(px(edge), px(height - 18.));
+        let item = size(px(edge), px(height - STRIP_CHROME));
         let position = self.session.position().unwrap_or_default();
         let state = window.use_keyed_state(("filmstrip", self.grid.epoch), cx, |_, _| Filmstrip {
             scroll: VirtualListScrollHandle::new(),
@@ -352,7 +560,7 @@ impl Viewer {
         .track_scroll(&scroll)
         .gap(px(5.))
         .px(px(9.))
-        .py(px(8.))
+        .py(px(STRIP_INSET))
         .overflow_y_hidden();
         // GPUI maps precise vertical deltas to X on a single-axis viewport.
         list.style().restrict_scroll_to_axis = Some(false);
@@ -372,7 +580,17 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::thumb_width;
+    use super::{navigator_axis, thumb_width};
+
+    #[test]
+    fn navigator_frame_tracks_pan_and_stays_inside_the_thumbnail() {
+        assert_eq!(navigator_axis(100., 400., 0., 0.05), (40., 20.));
+        assert_eq!(navigator_axis(100., 400., -800., 0.05), (80., 20.));
+        assert_eq!(navigator_axis(100., 400., 800., 0.05), (0., 20.));
+        assert_eq!(navigator_axis(100., 400., -4800., 0.01), (92., 8.));
+        assert_eq!(navigator_axis(50., 800., 0., 0.1), (0., 50.));
+    }
+
     #[test]
     fn filmstrip_width_matches_the_desktop_orientation_and_height() {
         assert_eq!(thumb_width(116., false), 129.);

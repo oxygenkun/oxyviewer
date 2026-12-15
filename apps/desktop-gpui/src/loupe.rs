@@ -605,8 +605,11 @@ impl Viewer {
                     .overflow_hidden()
                     .child(canvas)
                     .when(self.can_zoom(), |d| {
-                        d.child(self.zoom_controls(cx))
-                            .when_some(self.navigator(scale, cx), ParentElement::child)
+                        d.when_some(
+                            dimensions.and_then(|dims| self.navigator(dims, cx)),
+                            ParentElement::child,
+                        )
+                        .child(self.zoom_controls(window, cx))
                     })
                     .when_some(
                         self.session.selected.filter(|_| self.layout.loupe_metadata),

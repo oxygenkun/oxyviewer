@@ -39,6 +39,11 @@ Describe the limitation and obtain the user's approval of the design first.
 - In the loupe, reserve 44 logical pixels on each
   side and 28 above and below for fit calculations, retaining the full
   viewport for panning. Guide steps advance without changing the user's view.
+  Keep the 32 px zoom toolbar centered 11 px above the bottom edge. When
+  auto-hide is enabled, reveal it on proximity or keyboard focus and keep it
+  visible while the Kit settings popover is open. Escape dismisses the
+  popover without resetting zoom. Use Base switches for auto-hide and
+  navigator visibility, and four corner buttons for placement.
 - Use Base Dialog for preferences and Base Sheet for file actions. Both
   contain focus. A Base Popup hosts a Kit List of search suggestions. Keep
   the Kit Input focused through IME composition and token editing.
@@ -82,9 +87,10 @@ Describe the limitation and obtain the user's approval of the design first.
   the filmstrip, with no previous or next buttons. The wheel scrolls the
   strip horizontally without changing the active photo. Selecting a photo
   brings its thumbnail back into view.
-  The corner navigator shares the main image's pan limits. Convert drag
-  distance through the displayed thumbnail scale. Keep the navigator in
-  the selected corner and hide it when there is no overflow.
+  Center the navigator thumbnail within 156 × 98 px in a 168 px panel.
+  Place the zoom readout below it. Convert drag distance through the
+  displayed thumbnail scale and share the main image's pan limits. Keep
+  the navigator in the selected corner and hide it when there is no overflow.
 - Define product roles in `apps/desktop-gpui/src/ui/theme.rs`. Use
   `Theme::update` so Kit components and Base receive the same changes.
   Read the active theme in views with context and pass roles into helpers.

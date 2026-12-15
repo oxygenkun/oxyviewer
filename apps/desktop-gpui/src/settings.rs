@@ -1,6 +1,7 @@
 //! Workspace preferences live with the window layout. Core owns shared service
 //! settings, persistent recovery records and all filesystem access.
 mod controls;
+pub(crate) use controls::switch_row;
 mod general;
 mod navigation;
 mod panel;
