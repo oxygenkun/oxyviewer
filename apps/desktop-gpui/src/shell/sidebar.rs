@@ -341,25 +341,27 @@ impl Viewer {
                                 (self.layout.text("Add folder"), format!("{MOD}⇧O")),
                                 (self.layout.text("Find"), format!("{MOD}F")),
                                 (self.layout.text("Grid / Loupe"), "G / E".into()),
-                                (self.layout.text("Rate selection"), "0 – 5".into()),
                                 (
                                     self.layout.text("Pick / Reject / Clear"),
                                     "P / X / U".into(),
                                 ),
-                                (self.layout.text("Previous / next"), "←  →".into()),
-                                (self.layout.text("Fit / 20% / 100%"), "Space".into()),
                                 (self.layout.text("Sidebar"), format!("{MOD}B")),
                                 (self.layout.text("Inspector"), format!("{MOD}I")),
                                 (self.layout.text("Full screen"), "F11".into()),
                             ]
                             .into_iter()
+                            .chain(
+                                self.bindings
+                                    .guide(self.grid.shown)
+                                    .map(|(action, keys)| (l.text(action), keys)),
+                            )
                             .map(|(label, key)| {
                                 row()
                                     .px_2()
                                     .h(px(26.))
                                     .justify_between()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(label)
+                                    .child(div().min_w_0().truncate().child(label))
                                     .child(keycap(key))
                             }),
                         ),

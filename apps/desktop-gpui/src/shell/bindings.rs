@@ -6,6 +6,7 @@ use crate::{
     shell::actions::Command,
     ui::components::{button, control_focus, form_button, icon, row},
     ui::theme::*,
+    workspace::Layout,
 };
 use gpui::Focusable;
 use gpui::{Context, Div, KeyDownEvent, Modifiers, Window, div, prelude::*, px};
@@ -78,7 +79,14 @@ impl Key {
                 text.push_str(label);
             }
         }
-        text.push_str(&self.key.to_uppercase());
+        match self.key.as_str() {
+            "left" => text.push('←'),
+            "right" => text.push('→'),
+            "up" => text.push('↑'),
+            "down" => text.push('↓'),
+            "space" => text.push_str("Space"),
+            _ => text.push_str(&self.key.to_uppercase()),
+        }
         text
     }
     fn from_event(event: &KeyDownEvent) -> Self {
@@ -104,6 +112,29 @@ fn defaults(b: &Binding) -> Pair {
     [Some(key), (b.3 == "0").then(|| plain("`"))]
 }
 
+#[derive(Clone, Debug)]
+enum Conflict {
+    Reserved(String),
+    Duplicate,
+    Assigned(String, &'static str),
+}
+
+impl Conflict {
+    fn message(&self, layout: &Layout) -> String {
+        match self {
+            Self::Reserved(key) if layout.chinese => format!("{key} 是工作区保留快捷键"),
+            Self::Reserved(key) => format!("{key} is a workspace shortcut"),
+            Self::Duplicate => layout
+                .text("The two keys cannot be the same shortcut")
+                .into(),
+            Self::Assigned(key, action) if layout.chinese => {
+                format!("{key} 与“{}”按键冲突", layout.text(action))
+            }
+            Self::Assigned(key, action) => format!("{key} is used by {action}"),
+        }
+    }
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Bindings {
     #[serde(default)]
@@ -111,13 +142,49 @@ pub struct Bindings {
     #[serde(skip)]
     pub capture: Option<(usize, usize)>,
     #[serde(skip)]
-    pub notice: Option<String>,
+    notice: Option<(usize, Conflict)>,
 }
 impl Bindings {
     fn pair(&self, b: &Binding) -> Pair {
         self.custom.get(b.0).cloned().unwrap_or_else(|| defaults(b))
     }
-    fn assign(&mut self, i: usize, slot: usize, key: Option<Key>) -> Result<(), String> {
+    pub fn toggle_capture(&mut self, action: usize, slot: usize) {
+        let target = (action, slot);
+        self.capture = (self.capture != Some(target)).then_some(target);
+        self.notice = None;
+    }
+
+    pub fn leave_panel(&mut self) {
+        self.capture = None;
+        self.notice = None;
+    }
+
+    fn customized(&self, binding: &Binding) -> bool {
+        self.custom
+            .get(binding.0)
+            .is_some_and(|pair| pair != &defaults(binding))
+    }
+
+    pub(super) fn guide(&self, grid: bool) -> impl Iterator<Item = (&'static str, String)> + '_ {
+        let scope = if grid { Grid } else { Loupe };
+        ACTIONS
+            .iter()
+            .filter(move |b| b.1 == scope || b.1 == Both)
+            .map(|b| {
+                let keys = self.pair(b);
+                let labels = keys.iter().flatten().map(Key::label).collect::<Vec<_>>();
+                (
+                    b.0,
+                    if labels.is_empty() {
+                        "—".into()
+                    } else {
+                        labels.join(" / ")
+                    },
+                )
+            })
+    }
+
+    fn assign(&mut self, i: usize, slot: usize, key: Option<Key>) -> Result<(), Conflict> {
         let b = &ACTIONS[i];
         if let Some(key) = &key {
             let m = key.modifiers;
@@ -151,7 +218,7 @@ impl Bindings {
                     ))
                 || (m.shift && matches!(k, "left" | "right" | "down" | "up" | "tab"))
             {
-                return Err(format!("{} is a workspace shortcut", key.label()));
+                return Err(Conflict::Reserved(key.label()));
             }
             for (j, other) in ACTIONS.iter().enumerate() {
                 if b.1 != Both && other.1 != Both && b.1 != other.1 {
@@ -163,7 +230,11 @@ impl Bindings {
                     .enumerate()
                     .any(|(k, s)| (i != j || k != slot) && s.as_ref() == Some(key))
                 {
-                    return Err(format!("{} is used by {}", key.label(), other.0));
+                    return Err(if i == j {
+                        Conflict::Duplicate
+                    } else {
+                        Conflict::Assigned(key.label(), other.0)
+                    });
                 }
             }
         }
@@ -187,7 +258,18 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dispatch_binding(Key::from_event(event), event.is_held, window, cx);
+    }
+
+    fn dispatch_binding(
+        &mut self,
+        key: Key,
+        held: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editing()
+            || self.management.picker.is_some()
             || self
                 .catalog
                 .input
@@ -199,15 +281,13 @@ impl Viewer {
         {
             return;
         }
-        let key = Key::from_event(event);
         // Deletion advances the selection. Ignore auto-repeat so one press only
         // queues the original selection, even when the next photo loads quickly.
         if !self.settings.open
-            && self.management.picker.is_none()
             && ((key.key == "delete" && key.modifiers == Modifiers::none())
                 || (key.key == "backspace" && key.modifiers == Modifiers::command()))
         {
-            if !event.is_held {
+            if !held {
                 self.run(
                     &Command::File(crate::operations::Action::Delete),
                     window,
@@ -217,7 +297,7 @@ impl Viewer {
             cx.stop_propagation();
             return;
         }
-        if event.is_held
+        if held
             && (self.bindings.capture.is_some()
                 || matches!(
                     self.bindings.resolve(&key, self.grid.shown),
@@ -232,25 +312,9 @@ impl Viewer {
         {
             return;
         }
-        self.dispatch_binding(key, window, cx);
-    }
-
-    fn dispatch_binding(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing()
-            || self
-                .catalog
-                .input
-                .as_ref()
-                .is_some_and(|i| i.focus_handle(cx).is_focused(window))
-            || self.folder_input_focused(window, cx)
-            || self.operations.open
-            || self.picking
-        {
-            return;
-        }
         if let Some((i, k)) = self.bindings.capture.take() {
             let new = (!matches!(key.key.as_str(), "backspace" | "delete")).then_some(key);
-            self.bindings.notice = self.bindings.assign(i, k, new).err();
+            self.bindings.notice = self.bindings.assign(i, k, new).err().map(|e| (i, e));
             cx.stop_propagation();
             cx.notify();
         } else if !self.settings.open
@@ -300,6 +364,7 @@ impl Viewer {
                                 key: key.into(),
                                 modifiers: event.modifiers,
                             },
+                            false,
                             window,
                             cx,
                         );
@@ -322,6 +387,7 @@ impl Viewer {
                                 key: key.into(),
                                 modifiers: event.modifiers,
                             },
+                            false,
                             window,
                             cx,
                         );
@@ -354,24 +420,42 @@ impl Viewer {
                             "reset-keys",
                             self.layout.text("Reset all keys"),
                             Command::Settings(Setting::ResetKeys),
-                            true,
+                            ACTIONS.iter().any(|b| keys.customized(b)),
                         )
                         .map(form_button)
                         .child(self.layout.text("Reset all")),
                     ),
             )
-            .when_some(keys.notice.clone(), |d, e| {
-                d.child(gpui_kit::component::alert::Alert::error("binding-error", e))
-            })
             .children(ACTIONS.iter().enumerate().map(|(i, b)| {
-                row()
+                let scope = self.layout.text(match b.1 {
+                    Grid => "Grid view",
+                    Loupe => "Loupe view",
+                    Both => "Both views",
+                });
+                let action = self.layout.text(b.0);
+                let controls = row()
                     .min_h(px(FIELD))
-                    .child(div().flex_1().min_w_0().child(self.layout.text(b.0)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(CAPTION)
+                                    .text_color(theme.muted_foreground)
+                                    .child(scope),
+                            )
+                            .child(action),
+                    )
                     .children(keys.pair(b).into_iter().enumerate().map(|(slot, k)| {
                         let active = keys.capture == Some((i, slot));
                         button(
                             ("binding", i * 2 + slot),
-                            b.0,
+                            format!(
+                                "{scope} · {action} · {} {}",
+                                self.layout.text("Slot"),
+                                slot + 1
+                            ),
                             Command::Settings(Setting::Capture(i, slot)),
                             true,
                         )
@@ -395,27 +479,36 @@ impl Viewer {
                     .child(
                         button(
                             ("reset-key", i),
-                            self.layout.text("Reset shortcut"),
+                            format!("{} · {action}", self.layout.text("Reset shortcut")),
                             Command::Settings(Setting::ResetKey(i)),
-                            true,
+                            keys.customized(b),
                         )
                         .child(icon(IconName::RotateCcw, 13.)),
-                    )
+                    );
+                div().child(controls).when_some(
+                    keys.notice.as_ref().filter(|(index, _)| *index == i),
+                    |d, (_, err)| {
+                        d.child(gpui_kit::component::alert::Alert::error(
+                            "binding-error",
+                            err.message(&self.layout),
+                        ))
+                    },
+                )
             }))
     }
 }
 pub fn reset(bindings: &mut Bindings, index: usize) {
+    bindings.leave_panel();
     let mut copy = bindings.clone();
     let pair = defaults(&ACTIONS[index]);
     copy.custom.insert(ACTIONS[index].0.into(), [None, None]);
     for (slot, key) in pair.into_iter().enumerate() {
         if let Err(e) = copy.assign(index, slot, key) {
-            bindings.notice = Some(e);
+            bindings.notice = Some((index, e));
             return;
         }
     }
     bindings.custom.remove(ACTIONS[index].0);
-    bindings.notice = None;
 }
 
 #[cfg(test)]
@@ -437,6 +530,74 @@ mod tests {
         bindings.assign(open, 1, Some(button.clone())).unwrap();
         assert_eq!(bindings.resolve(&button, true), Some(Command::OpenGridItem));
         assert_eq!(bindings.resolve(&button, false), None);
+    }
+
+    #[test]
+    fn capture_cancel_and_conflicts_preserve_the_original_pair() {
+        let mut b = Bindings::default();
+        b.toggle_capture(0, 0);
+        assert_eq!(b.capture, Some((0, 0)));
+        b.toggle_capture(0, 0);
+        assert_eq!(b.capture, None);
+        let left = defaults(&ACTIONS[0])[0].clone().unwrap();
+        let duplicate = b.assign(0, 1, Some(left.clone())).unwrap_err();
+        assert_eq!(
+            duplicate.message(&Layout::default()),
+            "两个键位不能使用同一个键"
+        );
+        let used = b.assign(1, 0, Some(left.clone())).unwrap_err();
+        assert!(used.message(&Layout::default()).contains("上一张"));
+        let reserved = Key {
+            key: "g".into(),
+            ..left
+        };
+        assert!(matches!(
+            b.assign(0, 0, Some(reserved)),
+            Err(Conflict::Reserved(_))
+        ));
+        assert!(!b.customized(&ACTIONS[0]));
+        b.assign(0, 0, None).unwrap();
+        b.assign(1, 1, Some(left)).unwrap();
+        b.toggle_capture(0, 0);
+        reset(&mut b, 0);
+        assert!(b.capture.is_none());
+        assert!(matches!(b.notice, Some((0, Conflict::Assigned(..)))));
+        assert_eq!(b.pair(&ACTIONS[0]), [None, None]);
+        reset(&mut b, 1);
+        reset(&mut b, 0);
+        assert!(!b.customized(&ACTIONS[0]));
+        assert!(b.notice.is_none());
+    }
+
+    #[test]
+    fn profile_restores_mouse_shortcuts_and_guide_without_transient_state() {
+        use crate::app::profile::Profile;
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::under(dir.path());
+        std::fs::create_dir_all(profile.paths().data_dir).unwrap();
+        let mut b = Bindings::default();
+        let wheel = Key {
+            key: "wheel_down".into(),
+            modifiers: Modifiers::none(),
+        };
+        b.assign(0, 1, Some(wheel.clone())).unwrap();
+        b.assign(1, 0, None).unwrap();
+        b.toggle_capture(0, 0);
+        b.notice = Some((1, Conflict::Duplicate));
+        profile
+            .save(Layout::default(), b, Default::default())
+            .unwrap();
+        let (_, saved, _) = Profile::under(dir.path()).preferences().unwrap();
+        assert!(saved.capture.is_none() && saved.notice.is_none());
+        assert_eq!(saved.resolve(&wheel, false), Some(Command::Previous));
+        assert_eq!(saved.resolve(&wheel, true), None);
+        let guide = saved.guide(false).collect::<BTreeMap<_, _>>();
+        assert_eq!(guide["Previous photo"], "← / WHEEL_DOWN");
+        assert_eq!(guide["Next photo"], "—");
+        assert!(!guide.contains_key("Open loupe"));
+        let grid = saved.guide(true).collect::<BTreeMap<_, _>>();
+        assert_eq!(grid["Open loupe"], "Space");
+        assert!(!grid.contains_key("Previous photo"));
     }
 
     #[test]
