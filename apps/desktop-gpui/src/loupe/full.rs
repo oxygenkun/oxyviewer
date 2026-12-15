@@ -202,7 +202,11 @@ impl Job {
                 diagnostics.backend, diagnostics.fallback_reason
             );
         }
-        let key = result.resource.ok_or("Missing full resource")?.resource_id;
+        let key = result
+            .resource
+            .take()
+            .ok_or("Missing full resource")?
+            .resource_id;
         let registry = &app.media_resources;
         let lease = registry.resolve(&key);
         registry.release(&key);
@@ -220,7 +224,7 @@ impl Job {
             println!("predecoded=hit");
             warm
         } else {
-            oxy_media::full_pixels_cancellable(&bytes, result.geometry, || {
+            oxy_media::full_artifact_pixels(&bytes, &result, || {
                 !selected.current(self.request.id) || app.runtime.is_stopping()
             })
             .map_err(|e| e.to_string())?
@@ -233,7 +237,9 @@ impl Job {
             for x in (0..width).step_by(1024) {
                 let w = 1024.min(width - x);
                 let h = 1024.min(height - y);
-                let image = drawable(image::imageops::crop_imm(&pixels, x, y, w, h).to_image());
+                let image = drawable(
+                    oxy_media::copy_rgba_tile(&pixels, x, y, w, h).map_err(|e| e.to_string())?,
+                );
                 self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
             }
         }

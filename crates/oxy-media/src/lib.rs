@@ -25,7 +25,8 @@ mod policy;
 mod presentation;
 mod preview_pixels;
 pub use preview_pixels::{
-    full_pixels, full_pixels_cancellable, preview_pixels, preview_pixels_cancellable, tile_pixels,
+    copy_rgba_tile, full_artifact_pixels, full_pixels, full_pixels_cancellable, into_bgra_frame,
+    preview_pixels, preview_pixels_cancellable, tile_pixels,
 };
 mod publication;
 mod raw_support;

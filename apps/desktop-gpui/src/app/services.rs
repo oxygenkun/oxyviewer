@@ -313,10 +313,10 @@ impl Services {
                         };
                         projection
                     };
-                    let Some(result) = projection.result else {
+                    let Some(mut result) = projection.result else {
                         break;
                     };
-                    let Some(resource) = result.resource else {
+                    let Some(resource) = result.resource.take() else {
                         break;
                     };
                     let registry = &app.media_resources;
@@ -346,11 +346,9 @@ impl Services {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    let Ok(pixels) =
-                        oxy_media::full_pixels_cancellable(&bytes, result.geometry, || {
-                            !neighbor_selection.current(id) || app.runtime.is_stopping()
-                        })
-                    else {
+                    let Ok(pixels) = oxy_media::full_artifact_pixels(&bytes, &result, || {
+                        !neighbor_selection.current(id) || app.runtime.is_stopping()
+                    }) else {
                         break;
                     };
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {

@@ -40,6 +40,47 @@ pub fn full_pixels_cancellable(
     pixels(bytes, geometry, 16_384, cancelled)
 }
 
+/// Decode a leased Full result. Only an explicitly converted, reencoded
+/// sRGB JPEG can bypass the portable orientation and ICC pipeline.
+pub fn full_artifact_pixels(
+    bytes: &[u8],
+    result: &crate::types::PreviewResult,
+    cancelled: impl Fn() -> bool,
+) -> Result<RgbaImage, MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(facts) = &result.image_facts
+        && native_jpeg(facts)
+        && bytes.starts_with(&[0xff, 0xd8])
+        && bytes.ends_with(&[0xff, 0xd9])
+        && let Some(image) = crate::backends::apple_image_io::cached_jpeg(
+            bytes,
+            facts.encoded_dimensions.0.width,
+            facts.encoded_dimensions.0.height,
+        )
+    {
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        return fit(DynamicImage::ImageRgba8(image), result.geometry, 16_384);
+    }
+    full_pixels_cancellable(bytes, result.geometry, cancelled)
+}
+
+#[cfg(target_os = "macos")]
+fn native_jpeg(facts: &crate::types::ArtifactFacts) -> bool {
+    use crate::types::{ByteIntegrity, ImageOperation};
+    facts.byte_integrity == ByteIntegrity::Reencoded
+        && facts.exif_orientation == 1
+        && facts
+            .processing
+            .iter()
+            .any(|op| matches!(op, ImageOperation::ColorConvert { target } if target == "sRGB"))
+        && matches!(facts.processing.last(), Some(ImageOperation::Encode { format }) if format == "jpeg")
+}
+
 fn pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
@@ -158,6 +199,57 @@ fn fit(
     Ok(image.into_rgba8())
 }
 
+/// Native window upload order. Keep channel conversion in the optimized
+/// media crate even when the desktop shell is built in debug mode.
+pub fn into_bgra_frame(mut pixels: RgbaImage) -> image::Frame {
+    for pixel in pixels.as_mut().as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::Frame::new(pixels)
+}
+
+/// Copy only the visible rows of an upload tile from an admitted RGBA frame.
+pub fn copy_rgba_tile(
+    pixels: &RgbaImage,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, MediaError> {
+    if width == 0
+        || height == 0
+        || x.checked_add(width)
+            .is_none_or(|right| right > pixels.width())
+        || y.checked_add(height)
+            .is_none_or(|bottom| bottom > pixels.height())
+    {
+        return Err(MediaError::InvalidMediaRequest);
+    }
+    let stride = pixels.width() as usize * 4;
+    let start = y as usize * stride + x as usize * 4;
+    copy_rows(&pixels.as_raw()[start..], stride, width, height)
+}
+
+fn copy_rows(
+    bytes: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, MediaError> {
+    let row = width as usize * 4;
+    let length = row * height as usize;
+    let raw = if stride == row {
+        bytes[..length].to_vec()
+    } else {
+        let mut raw = Vec::with_capacity(length);
+        for line in bytes.chunks(stride).take(height as usize) {
+            raw.extend_from_slice(&line[..row]);
+        }
+        raw
+    };
+    RgbaImage::from_raw(width, height, raw).ok_or(MediaError::InvalidMediaRequest)
+}
+
 /// Convert a display-ready HEIF tile once, respecting row padding.
 pub fn tile_pixels(tile: crate::HeifTile) -> Result<RgbaImage, MediaError> {
     match tile.payload {
@@ -171,11 +263,7 @@ pub fn tile_pixels(tile: crate::HeifTile) -> Result<RgbaImage, MediaError> {
             {
                 return Err(MediaError::InvalidMediaRequest);
             }
-            let raw = bytes
-                .chunks_exact(stride)
-                .flat_map(|chunk| chunk[..row].iter().copied())
-                .collect();
-            RgbaImage::from_raw(tile.width, tile.height, raw).ok_or(MediaError::InvalidMediaRequest)
+            copy_rows(&bytes, stride, tile.width, tile.height)
         }
     }
 }
@@ -184,6 +272,73 @@ pub fn tile_pixels(tile: crate::HeifTile) -> Result<RgbaImage, MediaError> {
 mod tests {
     use super::*;
     use crate::types::{PreviewContentRect, PreviewDisplaySize};
+
+    #[test]
+    fn upload_rows_preserve_edges_and_drop_padding() {
+        let source = RgbaImage::from_fn(5, 3, |x, y| image::Rgba([x as u8, 9, y as u8, 77]));
+        let crop = copy_rgba_tile(&source, 3, 1, 2, 2).unwrap();
+        assert_eq!(
+            crop,
+            image::imageops::crop_imm(&source, 3, 1, 2, 2).to_image()
+        );
+        assert_eq!(copy_rgba_tile(&source, 0, 0, 5, 3).unwrap(), source);
+        assert!(copy_rgba_tile(&source, u32::MAX, 1, 2, 2).is_err());
+        assert!(copy_rgba_tile(&source, 0, 2, 1, 2).is_err());
+        let tile = tile_pixels(crate::HeifTile {
+            width: 1,
+            height: 2,
+            payload: crate::HeifTileData::Rgba {
+                stride: 6,
+                bytes: [1, 2, 3, 4, 90, 91, 5, 6, 7, 8, 92, 93].into(),
+            },
+        })
+        .unwrap();
+        assert_eq!(
+            into_bgra_frame(tile).buffer().as_raw(),
+            &[3, 2, 1, 4, 7, 6, 5, 8]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cached_jpeg_requires_applied_srgb_and_matching_dimensions() {
+        use crate::backends::apple_image_io::cached_jpeg;
+        use crate::types::{ByteIntegrity, ImageOperation, ImageOrigin};
+        let mut facts =
+            crate::media_source::test_facts(ImageOrigin::PrimaryImage, (8, 4).into(), true);
+        facts.byte_integrity = ByteIntegrity::Reencoded;
+        facts.processing.push(ImageOperation::Encode {
+            format: "jpeg".into(),
+        });
+        assert!(!native_jpeg(&facts));
+        facts.processing.insert(
+            0,
+            ImageOperation::ColorConvert {
+                target: "sRGB".into(),
+            },
+        );
+        assert!(native_jpeg(&facts));
+        facts.exif_orientation = 6;
+        assert!(!native_jpeg(&facts));
+
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode(
+                &[192, 64, 16].repeat(32),
+                8,
+                4,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        let output = cached_jpeg(&bytes, 8, 4).unwrap();
+        assert!(
+            output
+                .pixels()
+                .all(|p| p[0] > p[1] && p[1] > p[2] && p[3] == 255)
+        );
+        assert!(cached_jpeg(&bytes, 4, 8).is_none());
+        assert!(cached_jpeg(&bytes, 16384, 16384).is_none());
+    }
 
     #[test]
     fn superseded_pixels_skip_resize_and_color_conversion() {

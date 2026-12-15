@@ -1,6 +1,6 @@
 use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
-use image::{Frame, RgbaImage};
+use image::RgbaImage;
 use oxy_core::{OxyApp, contracts::ImageProjection, resources::service::PreparedPreview};
 use std::{
     sync::{Arc, mpsc::Receiver},
@@ -70,11 +70,8 @@ pub fn load(
     })
 }
 
-pub fn drawable(mut pixels: RgbaImage) -> Arc<RenderImage> {
-    for pixel in pixels.pixels_mut() {
-        pixel.0.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([Frame::new(pixels)]))
+pub fn drawable(pixels: RgbaImage) -> Arc<RenderImage> {
+    Arc::new(RenderImage::new([oxy_media::into_bgra_frame(pixels)]))
 }
 
 #[cfg(test)]
