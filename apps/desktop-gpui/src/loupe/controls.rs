@@ -5,14 +5,11 @@ use crate::{
     ui::{components::*, theme::*},
     workspace::name,
 };
-use gpui::{Context, Div, Pixels, ScrollStrategy, Size, Window, div, img, prelude::*, px, size};
+use gpui::{Context, Div, ScrollHandle, Window, div, img, point, prelude::*, px, size};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::{
-    VirtualListScrollHandle, h_virtual_list,
-    scroll::{ScrollableElement, ScrollableMask},
-};
-use std::{rc::Rc, sync::Arc};
+use gpui_kit::component::scroll::{ScrollableElement, ScrollableMask};
+use std::{ops::Range, sync::Arc};
 
 use super::Corner;
 use crate::settings::{Setting, switch_row};
@@ -41,10 +38,58 @@ fn navigator_axis(edge: f32, view: f32, offset: f32, unit: f32) -> (f32, f32) {
     (start.clamp(0., edge - extent), extent)
 }
 
+// Every thumbnail has the same width. Derive origins directly so a page append
+// or deletion never needs a per-photo size table or a prefix-sum pass.
+#[derive(Clone, Copy, PartialEq)]
+struct StripGeometry {
+    viewport: f32,
+    edge: f32,
+    gap: f32,
+    inset: f32,
+}
+
+impl StripGeometry {
+    fn left(self, index: usize) -> f32 {
+        self.inset + index as f32 * (self.edge + self.gap)
+    }
+
+    fn content_width(self, len: usize) -> f32 {
+        self.left(len.saturating_sub(1)) + self.edge + self.inset
+    }
+
+    fn range(self, offset: f32, len: usize) -> Range<usize> {
+        let stride = self.edge + self.gap;
+        let start = ((offset - self.inset).max(0.) / stride).floor() as usize;
+        // Keep one extra thumbnail at the trailing edge, as in Kit's list.
+        let end = ((offset + self.viewport - self.inset) / stride).ceil() as usize;
+        start.min(len)..(end + 1).min(len)
+    }
+}
+
+#[derive(Default)]
 struct Filmstrip {
-    scroll: VirtualListScrollHandle,
-    sizes: Rc<Vec<Size<Pixels>>>,
-    anchor: Option<(usize, usize, Pixels)>,
+    scroll: ScrollHandle,
+    anchor: Option<(usize, StripGeometry)>,
+}
+
+impl Filmstrip {
+    fn layout(&mut self, geometry: StripGeometry, position: usize, len: usize) -> Range<usize> {
+        let anchor = (position, geometry);
+        let current = -f32::from(self.scroll.offset().x);
+        let offset = if self.anchor == Some(anchor) {
+            current
+        } else {
+            self.anchor = Some(anchor);
+            geometry.left(position) + (geometry.edge - geometry.viewport) * 0.5
+        };
+        // Clamp before choosing cells, including the frame that removes the last item.
+        let max = (geometry.content_width(len) - geometry.viewport).max(0.);
+        let offset = offset.clamp(0., max);
+        if offset != current {
+            self.scroll.set_offset(point(px(-offset), px(0.)));
+        }
+        geometry.range(offset, len)
+    }
 }
 
 const TOOLBAR_BOTTOM: f32 = 11.;
@@ -545,59 +590,51 @@ impl Viewer {
     }
 
     pub(super) fn filmstrip(
-        &self,
+        &mut self,
         width: f32,
         height: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let len = self.session.visible.len();
-        let edge = thumb_width(height, self.layout.portrait);
-        let item = size(px(edge), px(height - STRIP_CHROME));
+        let snap = |value| f32::from(window.pixel_snap(px(value)));
+        let geometry = StripGeometry {
+            viewport: snap(width),
+            edge: snap(thumb_width(height, self.layout.portrait)),
+            gap: snap(5.),
+            inset: snap(9.),
+        };
         let position = self.session.position().unwrap_or_default();
-        let state = window.use_keyed_state(("filmstrip", self.grid.epoch), cx, |_, _| Filmstrip {
-            scroll: VirtualListScrollHandle::new(),
-            sizes: Rc::default(),
-            anchor: None,
+        let state = window.use_keyed_state(("filmstrip", self.grid.epoch), cx, |_, _| {
+            Filmstrip::default()
         });
-        let (scroll, sizes) = state.update(cx, |strip, _| {
-            if strip.sizes.len() != len || strip.sizes.first() != Some(&item) {
-                strip.anchor = None;
-                strip.sizes = Rc::new(vec![item; len]);
-            }
-            // Keep manual scrolling through image delivery and background page appends.
-            let anchor = (self.session.visible[position], position, px(width));
-            if strip.anchor != Some(anchor) {
-                strip
-                    .scroll
-                    .scroll_to_item(position, ScrollStrategy::Center);
-                strip.anchor = Some(anchor);
-            }
-            (strip.scroll.clone(), Rc::clone(&strip.sizes))
+        let (scroll, range) = state.update(cx, |strip, _| {
+            let range = strip.layout(geometry, position, len);
+            (strip.scroll.clone(), range)
         });
-        let mut list = h_virtual_list(
-            cx.entity(),
-            "film-photos",
-            sizes,
-            move |view, range, _, cx| {
-                // Kit measures a single item before rendering the visible range.
-                // The strip always fits at least two thumbnails.
-                if range.len() > 1 {
-                    view.grid.visible = range.clone();
-                    view.pump(cx);
-                    view.summaries(cx);
-                }
-                view.session.visible[range]
-                    .iter()
-                    .map(|&i| view.film_thumbnail(i, edge, height, cx))
-                    .collect()
-            },
-        )
-        .track_scroll(&scroll)
-        .gap(px(5.))
-        .px(px(9.))
-        .py(px(STRIP_INSET))
-        .overflow_y_hidden();
+        self.grid.visible = range.clone();
+        self.pump(cx);
+        self.summaries(cx);
+        let track = div()
+            .relative()
+            .w(px(geometry.content_width(len)))
+            .h_full()
+            .children(range.map(|index| {
+                let i = self.session.visible[index];
+                div()
+                    .absolute()
+                    .left(px(geometry.left(index)))
+                    .top(px(STRIP_INSET))
+                    .w(px(geometry.edge))
+                    .child(self.film_thumbnail(i, geometry.edge, height, cx))
+            }));
+        let mut list = div()
+            .id("film-photos")
+            .size_full()
+            .overflow_x_scroll()
+            .overflow_y_hidden()
+            .track_scroll(&scroll)
+            .child(track);
         // GPUI maps precise vertical deltas to X on a single-axis viewport.
         list.style().restrict_scroll_to_axis = Some(false);
         div()
@@ -616,7 +653,49 @@ impl Viewer {
 
 #[cfg(test)]
 mod tests {
-    use super::{navigator_axis, thumb_width};
+    use super::{Filmstrip, StripGeometry, navigator_axis, thumb_width};
+    use gpui::{point, px};
+
+    const STRIP: StripGeometry = StripGeometry {
+        viewport: 600.,
+        edge: 129.,
+        gap: 5.,
+        inset: 9.,
+    };
+
+    #[test]
+    fn filmstrip_keeps_manual_scroll_through_append_and_delete() {
+        let mut strip = Filmstrip::default();
+        assert_eq!(strip.layout(STRIP, 0, 20), 0..6);
+        strip.scroll.set_offset(point(px(-1349.), px(0.)));
+        for len in [20, 100_000, 99_999, 20] {
+            assert_eq!(strip.layout(STRIP, 0, len), 10..16);
+            assert_eq!(strip.scroll.offset().x, px(-1349.));
+        }
+        assert_eq!(strip.layout(STRIP, 0, 10), 5..10);
+        assert_eq!(strip.scroll.offset().x, px(-753.));
+        assert_eq!(strip.layout(STRIP, 0, 2), 0..2);
+        assert_eq!(strip.scroll.offset().x, px(0.));
+    }
+
+    #[test]
+    fn filmstrip_centers_selection_and_clamps_both_ends_of_large_folders() {
+        let mut strip = Filmstrip::default();
+        let len = 100_000;
+        assert_eq!(strip.layout(STRIP, len - 1, len), len - 5..len);
+        let range = strip.layout(STRIP, 100, len);
+        assert!(range.contains(&100) && range.len() <= 7);
+        let center = STRIP.left(100) + STRIP.edge / 2.;
+        assert_eq!(center + f32::from(strip.scroll.offset().x), 300.);
+        let resized = StripGeometry {
+            viewport: 420.,
+            ..STRIP
+        };
+        strip.layout(resized, 100, len);
+        assert_eq!(center + f32::from(strip.scroll.offset().x), 210.);
+        assert_eq!(strip.layout(resized, 0, len).start, 0);
+        assert_eq!(strip.scroll.offset().x, px(0.));
+    }
 
     #[test]
     fn navigator_frame_tracks_pan_and_stays_inside_the_thumbnail() {

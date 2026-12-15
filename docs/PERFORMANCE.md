@@ -51,6 +51,11 @@ cursor or indexed tag query can still require a fresh listing. When burst
 grouping is off, single-photo removal and undo use binary search in the
 visible order. Moving the remaining indices still costs a vector tail copy.
 
+GPUI virtualizes the horizontal filmstrip using a fixed thumbnail width and
+gap snapped to device pixels. The scroll offset and viewport determine the
+visible range directly, with one extra item at the trailing edge. Appending a
+page or removing a photo does not rebuild per-photo sizes or offsets.
+
 Core reserves one metadata worker for selected requests. A second worker takes
 the highest priority available, so at most one background read can be active.
 Both share the same priority queue, promotion, per-path gates and invalidation.
