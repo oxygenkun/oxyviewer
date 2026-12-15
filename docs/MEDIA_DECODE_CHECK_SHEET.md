@@ -10,8 +10,9 @@
 
 > `WebView 原文件`表示不经过 OxyViewer 的生成式解码流水线。缓存命中会直接返回已有产物，不列入解码回退顺序。
 
-GPUI 的 HEIF 底图与原图独立调度。macOS 冷缓存以缩略图占位并发布原生分块，FFmpeg 瓦片路径并行请求
-预览和原图。各清晰等级的回退顺序见下表，启动条件见 [HEIF 会话](architecture/04-heif-tile-session.md)。
+macOS 上 GPUI 和 Tauri 在原图解码的同时用 ImageIO 读取 Sony HIF 内嵌中图（长边上限 1664）。
+能复用网格缩略图时直接显示，首次直开另取缩略图占位。中图不改变下表的缓存等级。
+GPUI 的 FFmpeg 瓦片路径并行请求预览和原图。各清晰等级的回退顺序见下表，启动条件见 [HEIF 会话](architecture/04-heif-tile-session.md)。
 
 | 格式与清晰等级 | Windows | macOS | Linux |
 | --- | --- | --- | --- |

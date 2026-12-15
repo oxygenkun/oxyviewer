@@ -51,12 +51,14 @@ impl LoupeRequest {
 /// receivers before submitting the selection. No source probing on the UI thread.
 #[derive(Clone, Copy)]
 pub struct LoupeOptions {
+    pub has_thumbnail: bool,
     pub display_sharpening: bool,
 }
 
 impl Default for LoupeOptions {
     fn default() -> Self {
         Self {
+            has_thumbnail: false,
             display_sharpening: true,
         }
     }
@@ -65,14 +67,6 @@ impl Default for LoupeOptions {
 impl LoupeRequest {
     pub fn parallel_full(&self) -> bool {
         AssetKind::from_path(&self.path) == Some(AssetKind::Heif)
-    }
-
-    fn base_level(&self, macos: bool) -> RenderLevel {
-        if macos && self.parallel_full() {
-            RenderLevel::Thumbnail
-        } else {
-            self.level
-        }
     }
 
     pub fn cancel_full(&self, service: &ResourceService) {
@@ -89,13 +83,17 @@ type Load = Box<dyn FnOnce() + Send>;
 /// Each lane admits one replaceable pending job. A slow preview must never
 /// occupy the worker that starts a tile session (or vice versa).
 #[derive(Default)]
-struct Lane {
+pub(super) struct Lane {
     pending: Mutex<Option<Load>>,
     ready: Condvar,
 }
 
 impl Lane {
-    fn start(service: &ResourceService, name: &str, workers: usize) -> Result<Arc<Self>, String> {
+    pub(super) fn start(
+        service: &ResourceService,
+        name: &str,
+        workers: usize,
+    ) -> Result<Arc<Self>, String> {
         let queue = Arc::new(Self::default());
         let runtime = &service.runtime;
         let stop = Arc::downgrade(&queue);
@@ -129,9 +127,18 @@ impl Lane {
         Ok(queue)
     }
 
-    fn submit(&self, service: &ResourceService, load: Load) {
+    pub(super) fn submit(&self, service: &ResourceService, load: Load) {
+        self.submit_if(service, || true, load);
+    }
+
+    pub(super) fn submit_if(
+        &self,
+        service: &ResourceService,
+        current: impl FnOnce() -> bool,
+        load: Load,
+    ) {
         let mut pending = self.pending.lock();
-        if service.runtime.is_stopping() {
+        if service.runtime.is_stopping() || !current() {
             return;
         }
         let previous = pending.replace(load);
@@ -173,7 +180,7 @@ impl LoupePreviews {
         options: LoupeOptions,
         present: impl FnOnce(Result<HeifFullPresentation, String>) + Send + 'static,
     ) {
-        self.start_full(request, options, None, present);
+        self.start_full(request, options, None, None, present);
     }
 
     fn start_full(
@@ -181,6 +188,7 @@ impl LoupePreviews {
         request: LoupeRequest,
         options: LoupeOptions,
         upgrade: Option<std::sync::mpsc::Sender<bool>>,
+        embedded: Option<super::heif_base::Receive>,
         present: impl FnOnce(Result<HeifFullPresentation, String>) + Send + 'static,
     ) {
         let service = Arc::clone(&self.service);
@@ -194,6 +202,9 @@ impl LoupePreviews {
                 priority,
                 display_sharpening: options.display_sharpening,
             });
+            if let (Ok(input), Some(receive)) = (&prepared, embedded) {
+                service.start_heif_bases(input, options.has_thumbnail, receive);
+            }
             Box::new(move || {
                 present(prepared.and_then(|mut input| {
                     input.upgrade = upgrade;
@@ -222,24 +233,22 @@ impl LoupePreviews {
         self.full.submit(&self.service, load);
     }
 
-    /// Start both lanes in the same admission. On macOS the thumbnail is
-    /// sufficient while ImageIO produces native tiles. Upgrade it for a
-    /// compatibility backend or a failed full image, without restarting Full.
+    /// Full never waits for a base frame. macOS may upgrade to a regular
+    /// Preview if the decoder falls back or the full consumer fails.
     pub fn open(
         &self,
         request: LoupeRequest,
         options: LoupeOptions,
-        mut base: impl FnMut(LoupeRequest, Result<PreparedPreview, String>) + Send + 'static,
+        base: impl FnOnce(LoupeRequest, Result<PreparedPreview, String>) + Send + 'static,
+        embedded: impl Fn(super::HeifBase) + Send + Sync + 'static,
         present: impl FnOnce(Result<HeifFullPresentation, String>) -> bool + Send + 'static,
     ) {
         if !request.parallel_full() {
             self.submit(request, base);
             return;
         }
-        let mut initial = request.clone();
-        initial.level = request.base_level(cfg!(target_os = "macos"));
-        if initial.level != RenderLevel::Thumbnail {
-            self.submit(initial, base);
+        if !cfg!(target_os = "macos") {
+            self.submit(request.clone(), base);
             self.submit_full(request, options, move |result| {
                 present(result);
             });
@@ -248,26 +257,32 @@ impl LoupePreviews {
         let (upgrade, decision) = std::sync::mpsc::channel();
         let service = Arc::clone(&self.service);
         let fallback = request.clone();
-        self.submit(initial, move |req, input| {
-            base(req, input);
-            // Only the quick base waits for a possible upgrade. Neither the
-            // decoder nor the full consumer waits for preview delivery.
-            while !service.runtime.is_stopping() {
-                match decision.recv_timeout(Duration::from_millis(50)) {
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    Ok(true) => {
-                        let prepared = fallback.prepare(&service);
-                        base(fallback, prepared);
+        self.previews.submit(
+            &self.service,
+            Box::new(move || {
+                while !service.runtime.is_stopping() {
+                    match decision.recv_timeout(Duration::from_millis(50)) {
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                        Ok(true) => {
+                            let prepared = fallback.prepare(&service);
+                            base(fallback, prepared);
+                        }
+                        _ => {}
                     }
-                    _ => {}
+                    break;
                 }
-                break;
-            }
-        });
-        self.start_full(request, options, Some(upgrade.clone()), move |delivery| {
-            let usable = present(delivery);
-            let _ = upgrade.send(!usable);
-        });
+            }),
+        );
+        self.start_full(
+            request,
+            options,
+            Some(upgrade.clone()),
+            Some(Arc::new(embedded)),
+            move |delivery| {
+                let usable = present(delivery);
+                let _ = upgrade.send(!usable);
+            },
+        );
     }
 }
 
@@ -417,17 +432,7 @@ mod tests {
         assert_eq!(await_upgrade(&rx, &first).unwrap_err(), "current error");
     }
 
-    #[test]
-    fn only_native_mac_heif_uses_a_quick_base() {
-        let heif = LoupeRequest::new(1, "camera.HIF".into());
-        assert!(heif.parallel_full());
-        assert_eq!(heif.base_level(true), RenderLevel::Thumbnail);
-        assert_eq!(heif.base_level(false), RenderLevel::Preview);
-        let raw = LoupeRequest::new(2, "camera.ARW".into());
-        assert!(!raw.parallel_full());
-        assert_eq!(raw.base_level(true), RenderLevel::Preview);
-    }
-
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn preview_and_full_can_each_start_before_the_other_returns() {
         let dir = tempfile::tempdir().unwrap();
@@ -443,24 +448,25 @@ mod tests {
         let (release, hold) = mpsc::channel();
         let (release_full, hold_full) = mpsc::channel();
         let request = LoupeRequest::new(1, dir.path().join("missing.HIF"));
-        let initial = request.base_level(cfg!(target_os = "macos"));
+
         queue.open(
             request,
             LoupeOptions {
                 display_sharpening: false,
+                ..Default::default()
             },
             move |req, input| {
-                assert_eq!(req.level, initial);
+                assert_eq!(req.level, RenderLevel::Preview);
                 assert!(input.is_ok());
                 tx.send("preview").unwrap();
                 let _ = hold.recv_timeout(timeout);
             },
+            |_| {},
             move |delivery| {
                 assert!(delivery.is_err());
                 full.send("full").unwrap();
                 let _ = hold_full.recv_timeout(timeout);
-                // Suppress the failure upgrade, tested separately.
-                true
+                false
             },
         );
         let a = rx.recv_timeout(timeout).unwrap();
@@ -473,7 +479,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn failed_native_full_upgrades_the_thumbnail_once() {
+    fn failed_native_full_requests_one_preview() {
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = OxyApp::open(AppPaths::from_roots(
             dir.path().join("data"),
@@ -486,10 +492,10 @@ mod tests {
             LoupeRequest::new(1, dir.path().join("missing.HIF")),
             LoupeOptions::default(),
             move |req, _| tx.send(req.level).unwrap(),
+            |_| {},
             |delivery| delivery.is_ok(),
         );
         let timeout = Duration::from_secs(5);
-        assert_eq!(rx.recv_timeout(timeout).unwrap(), RenderLevel::Thumbnail);
         assert_eq!(rx.recv_timeout(timeout).unwrap(), RenderLevel::Preview);
         assert_eq!(
             rx.recv_timeout(timeout),

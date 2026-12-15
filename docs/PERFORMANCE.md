@@ -54,8 +54,11 @@ Loupe uses the selected thumbnail for pan and zoom while the preview loads.
 Zoom steps entered before the first drawable are relative to Fit. A selection
 change resets that intent and rejects late results from both requests.
 The preview-only probe still measures the stable decoded preview. In a full
-HEIF run, Core admits both requests together. On macOS a thumbnail accompanies
-native tiles on a cold cache with either sharpening setting. Neighbor reads
+HEIF run, Core admits both requests together. On macOS, GPUI and Tauri reuse a
+grid thumbnail and request the embedded Sony HIF image (up to 1664 px) alongside
+Full. On a direct open, Core also requests a thumbnail until the first successful
+embedded decode. After that it requests a missing thumbnail only if the embedded
+read fails. The temporary base never satisfies a 4096 px Preview. Neighbor reads
 only predecode matching HEIF cache entries. The HEIF probe records cold and
 warm selections separately in each run.
 Measure from selection through full delivery and keep those timings separate

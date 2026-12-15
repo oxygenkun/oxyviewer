@@ -50,9 +50,9 @@ LibraryService 持久化用户添加的根目录并调度索引。BrowseService 
 会话列表、选择和筛选不跨进程恢复。正常退出时原子替换
 `workspace-v1.json` 中的栏宽、显示与预取选项、语言、快捷键和更新偏好，不写入拖动状态。
 
-GPUI 进入 HEIF 大图时向 Core 提交一次选图请求。Core 的 `LoupePreviews` 分别调度底图
-和原图，按缓存、平台及解码后端决定是否需要升级底图。GPUI 接收并绘制先到的结果，
-按选择代次淘汰旧结果。详见 [HEIF 交付与回退](architecture/04-heif-tile-session.md)。
+GPUI 的 `LoupePreviews` 和 Tauri 的 `start_heif_full` 共用 Core 的 macOS 底图调度。
+Core 在提交原图时并行请求 Sony HIF 内嵌中图，根据已有缩略图和首次解码状态决定是否
+补小图。GPUI 直接接收像素，WebView 通过通道接收资源描述并按协议读取像素。详见 [HEIF 交付与回退](architecture/04-heif-tile-session.md)。
 单张完整图的 RGBA 上限为 256 MiB，上传前拆成小块。仅绘制与视口相交的块。
 原生 HEIF 消费者可以一次性取走已发布的分块。WebView 保持原有读取语义。
 GPUI 按设备像素定位视口原点，完整块覆盖预览时单独处理透明度。前台完整图完成后，

@@ -21,8 +21,8 @@ pub struct HeifFullInput {
 }
 
 pub struct PreparedHeifFull {
-    input: HeifFullInput,
-    selection: u64,
+    pub(super) input: HeifFullInput,
+    pub(super) selection: u64,
     pub(super) upgrade: Option<std::sync::mpsc::Sender<bool>>,
 }
 

@@ -204,6 +204,17 @@ impl Viewer {
                     }
                     match result {
                         Ok(photo) => {
+                            // Full tiles stay on top. An earlier base can finish
+                            // conversion late, after a larger one was delivered.
+                            if parallel
+                                && viewer.photo.as_ref().is_some_and(|current| {
+                                    current.size.0.max(current.size.1)
+                                        >= photo.size.0.max(photo.size.1)
+                                        || (viewer.loupe.done && viewer.loupe.error.is_none())
+                                })
+                            {
+                                return true;
+                            }
                             if let Some(old) = viewer.photo.replace(photo) {
                                 cx.drop_image(old.image, None);
                             } else {
