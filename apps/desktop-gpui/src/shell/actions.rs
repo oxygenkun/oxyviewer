@@ -198,6 +198,9 @@ impl Viewer {
         }
         if self.session.selected.is_some() {
             self.grid.shown = false;
+            if let Some(request) = self.grid.deferred_preview.take() {
+                self.request_preview(request, cx);
+            }
         }
     }
 

@@ -173,11 +173,21 @@ impl Viewer {
             cx.drop_image(old.image, None);
         }
         cx.notify();
-        let started = Instant::now();
         let request = Request::new(id, path);
-        let rx = self.services.preview(request.clone());
-        // preview() installs the selection shared by both worker lanes.
+        self.grid.deferred_preview = None;
+        if self.grid.shown && !self.smoke {
+            self.services.select_grid(request.clone());
+            self.grid.deferred_preview = Some(request.clone());
+        } else {
+            self.request_preview(request.clone(), cx);
+        }
         self.request_details(request, cx);
+    }
+
+    pub(crate) fn request_preview(&self, request: Request, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let id = request.id;
+        let rx = self.services.preview(request);
         cx.spawn(async move |this, cx| {
             let result = rx
                 .recv()
@@ -200,26 +210,57 @@ impl Viewer {
         .detach();
     }
 
-    pub(crate) fn request_details(&self, request: Request, cx: &mut Context<Self>) {
+    pub(crate) fn request_details(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = request.id;
         let rx = self.services.details(request);
-        cx.spawn(async move |this, cx| {
-            let result = rx
-                .recv()
+        self.management.slow_details = false;
+        self.management.details_task = Some(cx.spawn(async move |this, cx| {
+            use gpui::FutureExt;
+            // Start the read immediately. Only delay the indicator, keeping
+            // the same receiver alive across the timer.
+            let mut reply = std::pin::pin!(rx.recv());
+            let result = match reply
+                .as_mut()
+                .with_timeout(Duration::from_millis(120), cx.background_executor())
                 .await
-                .unwrap_or_else(|_| Err("Metadata worker stopped".into()));
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    let _ = this.update(cx, |viewer, cx| {
+                        if viewer.count == id && viewer.details.is_none() {
+                            viewer.management.slow_details = true;
+                            cx.notify();
+                        }
+                    });
+                    reply.await
+                }
+            }
+            .unwrap_or_else(|_| Err("Metadata worker stopped".into()));
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.count != id {
                     return;
                 }
+                viewer.management.slow_details = false;
                 viewer.details = Some(result.map(|result| {
                     viewer.project(id, result.metadata_projection);
+                    if let Some(index) = viewer.session.selected {
+                        viewer.session.marks[index].file = Some((&result.details.asset).into());
+                    }
+                    if !viewer.smoke && viewer.layout.prefetch > 0 {
+                        let paths = viewer.session.detail_neighbors(
+                            viewer.grid.shown,
+                            viewer.backward,
+                            viewer.layout.prefetch,
+                        );
+                        if !paths.is_empty() {
+                            let _ = viewer.services.detail_preloads.force_send((id, paths));
+                        }
+                    }
                     result.details
                 }));
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     pub(crate) fn project(&mut self, id: usize, value: MetadataProjection) -> bool {

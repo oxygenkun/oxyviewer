@@ -110,8 +110,23 @@ impl MetadataService {
     }
 
     pub fn details(&self, path: PathBuf) -> Result<AssetDetailsResult, String> {
+        self.read_details(path, MetadataRequestPriority::Selected)
+    }
+
+    /// Warm the same source-validated entry used by details(). Call from a
+    /// bounded background worker that checks selection between photos.
+    pub fn preload_details(&self, path: PathBuf) -> Result<(), String> {
+        self.read_details(path, MetadataRequestPriority::Background)
+            .map(drop)
+    }
+
+    fn read_details(
+        &self,
+        path: PathBuf,
+        priority: MetadataRequestPriority,
+    ) -> Result<AssetDetailsResult, String> {
         self.queue
-            .request_details(&self.runtime, path)?
+            .request_details(&self.runtime, path, priority)?
             .recv()
             .map_err(|error| format!("metadata queue stopped: {error}"))
     }
@@ -338,6 +353,45 @@ mod tests {
         assert!(result.cancelled);
         assert_eq!(result.completed, 0);
         assert_eq!(std::fs::read(photo).unwrap(), before);
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn preloaded_details_are_reused_until_the_source_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let photo = directory.path().join("next.jpg");
+        image::RgbImage::new(8, 8).save(&photo).unwrap();
+        let (app, events) = OxyApp::open(AppPaths::from_roots(
+            directory.path().join("state"),
+            directory.path().join("cache"),
+        ))
+        .unwrap();
+        app.metadata_service.preload_details(photo.clone()).unwrap();
+        let ready = events
+            .try_iter()
+            .find_map(|event| match event {
+                CoreEvent::MetadataProjectionUpdated(p)
+                    if p.path == photo
+                        && p.status == crate::contracts::ResourceLoadStatus::Ready =>
+                {
+                    Some(p)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let hit = app.metadata_service.details(photo.clone()).unwrap();
+        assert_eq!(hit.metadata_projection, ready);
+        std::fs::write(
+            photo.with_extension("xmp"),
+            r#"<rdf:Description xmp:Rating="5"/>"#,
+        )
+        .unwrap();
+        let changed = app.metadata_service.details(photo).unwrap();
+        assert_eq!(changed.details.metadata.rating, Some(5));
+        assert_ne!(
+            changed.metadata_projection.source_revision,
+            ready.source_revision
+        );
         assert!(app.shutdown(Duration::from_secs(3)));
     }
 

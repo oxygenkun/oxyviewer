@@ -399,15 +399,7 @@ impl crate::Viewer {
                                 view.grid.anchor = Some(i);
                                 focus = Some(i);
                             }
-                            view.session.push(
-                                item.path,
-                                crate::workspace::Marks {
-                                    rating: item.rating.unwrap_or_default(),
-                                    pick: item.pick_label,
-                                    color: item.color_label,
-                                    ..Default::default()
-                                },
-                            );
+                            view.session.push_asset(item);
                         }
                         if view.library.next.is_none() {
                             view.grid.migrated = Selection::default();
@@ -628,7 +620,7 @@ mod tests {
         winner.activation.unwrap().activate();
         let stale = page(
             &app,
-            Operation::Directory(session, folder.clone()),
+            Operation::Directory(session, folder),
             1,
             Default::default(),
         )

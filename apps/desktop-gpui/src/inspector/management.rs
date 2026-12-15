@@ -120,8 +120,48 @@ pub struct Management {
     pub notice: Option<String>,
     pub reading: bool,
     pub cursor: usize,
+    // Visible indices already admitted ahead of the sequential warm pass.
+    ahead: BTreeSet<usize>,
+    summary_task: Option<gpui::Task<()>>,
+    pub(crate) slow_details: bool,
+    pub(crate) details_task: Option<gpui::Task<()>>,
 }
 impl Management {
+    fn summary_batch(
+        &mut self,
+        visible: &[usize],
+        limit: usize,
+        filtering: bool,
+    ) -> (BTreeSet<usize>, MetadataRequestPriority) {
+        let mut requests = BTreeSet::new();
+        for &i in visible {
+            if i >= self.cursor && self.ahead.insert(i) {
+                requests.insert(i);
+                if requests.len() == 32 {
+                    break;
+                }
+            }
+        }
+        let priority = if !requests.is_empty() {
+            MetadataRequestPriority::Visible
+        } else if filtering {
+            MetadataRequestPriority::Filter
+        } else {
+            MetadataRequestPriority::Background
+        };
+        // Keep visible work in its own batch. Limit gap traversal even if the
+        // viewport has jumped far ahead and visited many disjoint ranges.
+        if requests.is_empty() {
+            for i in self.cursor..(self.cursor + 32).min(limit) {
+                if !self.ahead.remove(&i) {
+                    requests.insert(i);
+                }
+                self.cursor += 1;
+            }
+        }
+        (requests, priority)
+    }
+
     pub(crate) fn retry_tags(&mut self) {
         self.tags_loaded = false;
         if self.notice == self.tag_error {
@@ -132,6 +172,9 @@ impl Management {
 
     pub fn reset(&mut self) {
         self.cursor = 0;
+        self.ahead.clear();
+        self.summary_task = None;
+        self.details_task = None;
         self.picker = None;
         self.tag_query.clear();
         self.tag_hint = None;
@@ -333,6 +376,7 @@ impl Viewer {
             self.management.tags_loaded = false;
             self.catalog.dirty = self.catalog.active;
             self.management.cursor = 0;
+            self.management.ahead.clear();
             if let Some(i) = self.session.selected {
                 self.management.dirty.insert(i);
             }
@@ -369,21 +413,26 @@ impl Viewer {
         cx.notify();
     }
 
-    // One small batch at a time. Follow thumbnail warming unless an explicit
-    // filter needs the unseen entries. Never block the initial folder page.
+    // One small batch at a time. Visible photos do not wait for their thumbnails.
     pub fn summaries(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.management;
         if state.reading || self.smoke {
             return;
         }
-        let start = state.cursor;
-        let limit = if self.session.filters != Filters::default() {
+        let order = if self.grid.shown {
+            self.session.tiles()
+        } else {
+            &self.session.visible
+        };
+        let range = self.grid.visible.clone();
+        let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
+        let filtering = self.session.filters != Filters::default();
+        let limit = if filtering {
             self.session.len()
         } else {
             self.grid.images.len()
         };
-        let end = (start + 32).min(limit).max(start);
-        let mut requests: BTreeSet<_> = (start..end).collect();
+        let (mut requests, priority) = state.summary_batch(visible, limit, filtering);
         while requests.len() < 64
             && let Some(i) = state.retry.pop_first()
         {
@@ -405,6 +454,9 @@ impl Viewer {
                     || self.catalog.active
                     || state.picker.is_some()))
         {
+            if state.cursor < limit {
+                cx.notify();
+            }
             return;
         }
         let paths: Vec<_> = indices
@@ -415,12 +467,6 @@ impl Viewer {
         let app = Arc::clone(&self.services.core);
         let (tx, rx) = async_channel::bounded(1);
         state.reading = true;
-        state.cursor = end;
-        let priority = if self.session.filters == Filters::default() {
-            MetadataRequestPriority::Background
-        } else {
-            MetadataRequestPriority::Filter
-        };
         let batch = indices.clone();
         let work = move || {
             let mut failed = BTreeSet::new();
@@ -459,7 +505,7 @@ impl Viewer {
             state.notice = Some(e.to_string());
             return;
         }
-        cx.spawn(async move |this, cx| {
+        state.summary_task = Some(cx.spawn(async move |this, cx| {
             let result = rx.recv().await;
             let _ = this.update(cx, |view, cx| {
                 if view.grid.epoch != epoch {
@@ -536,8 +582,7 @@ impl Viewer {
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn change_filter(&mut self, choice: Filter) {

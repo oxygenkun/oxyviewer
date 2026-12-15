@@ -4,6 +4,8 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-15 GPUI navigation and inspector preloading](2026-12-15-gpui-navigation.md)
+  compares folder and selection latency with local camera fixtures.
 - [2026-12-15 GPUI desktop UI audit](2026-12-15-gpui-ui-audit.md)
   separates rendered results, pointer states and remaining system checks for
   each of the 40 non-people scenarios.

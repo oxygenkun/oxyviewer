@@ -5,10 +5,28 @@ use std::{
     sync::Arc,
 };
 
-use oxy_core::contracts::{MetadataProjection, PickLabel, ResourceLoadStatus};
+use oxy_core::contracts::{AssetSummary, MetadataProjection, PickLabel, ResourceLoadStatus};
+
+#[derive(Clone, Copy)]
+pub struct FileInfo {
+    pub bytes: u64,
+    pub modified: u64,
+    pub sidecar: bool,
+}
+
+impl From<&AssetSummary> for FileInfo {
+    fn from(asset: &AssetSummary) -> Self {
+        Self {
+            bytes: asset.size_bytes,
+            modified: asset.modified_at_ms,
+            sidecar: asset.has_sidecar,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Marks {
+    pub file: Option<FileInfo>,
     pub rating: u8,
     pub pick: Option<PickLabel>,
     pub color: Option<String>,
@@ -111,6 +129,20 @@ impl Session {
         }
     }
 
+    pub fn push_asset(&mut self, asset: AssetSummary) {
+        let file = Some(FileInfo::from(&asset));
+        self.push(
+            asset.path,
+            Marks {
+                file,
+                rating: asset.rating.unwrap_or_default(),
+                pick: asset.pick_label,
+                color: asset.color_label,
+                ..Default::default()
+            },
+        );
+    }
+
     pub fn push(&mut self, path: PathBuf, marks: Marks) {
         if self.by_path.contains_key(path.as_path()) {
             return;
@@ -192,6 +224,21 @@ impl Session {
     pub fn position(&self) -> Option<usize> {
         self.selected
             .and_then(|i| self.visible.binary_search(&i).ok())
+    }
+
+    // Keep speculative metadata small even when many full images are requested.
+    pub fn detail_neighbors(&self, grid: bool, backward: bool, count: usize) -> Vec<PathBuf> {
+        let (order, pos) = if grid {
+            (self.tiles(), self.tile_position())
+        } else {
+            (self.visible.as_slice(), self.position())
+        };
+        let Some(pos) = pos else { return Vec::new() };
+        let direction = if backward { -1 } else { 1 };
+        (1..=count.min(2))
+            .map_while(|step| order.get(pos.checked_add_signed(direction * step as isize)?))
+            .map(|&i| self.path(i).to_owned())
+            .collect()
     }
 
     pub fn neighbor(&self, delta: isize) -> Option<usize> {
@@ -350,6 +397,26 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detail_preload_respects_filtered_order_direction_and_limit() {
+        let mut session = Session::default();
+        session.add(["a", "hidden", "b", "c", "d"].map(PathBuf::from).to_vec());
+        session.hidden.insert("hidden".into());
+        session.filter(String::new());
+        session.selected = Some(0);
+        assert_eq!(
+            session.detail_neighbors(true, false, 20),
+            [PathBuf::from("b"), PathBuf::from("c")]
+        );
+        assert!(session.detail_neighbors(true, true, 2).is_empty());
+        assert!(session.detail_neighbors(false, false, 0).is_empty());
+        session.selected = Some(2);
+        assert_eq!(
+            session.detail_neighbors(false, true, 2),
+            [PathBuf::from("a")]
+        );
+    }
+
     #[test]
     fn resize_keys_respect_edge_direction_limits_and_reset() {
         let mut l = Layout::default();

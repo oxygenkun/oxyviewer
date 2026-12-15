@@ -346,6 +346,7 @@ impl MetadataQueue {
         &self,
         app: &CoreRuntime,
         path: PathBuf,
+        priority: MetadataRequestPriority,
     ) -> Result<Receiver<AssetDetailsResult>, String> {
         if app.is_stopping() {
             return Err("application is shutting down".into());
@@ -373,13 +374,7 @@ impl MetadataQueue {
             let _ = sender.send(cached);
             return Ok(receiver);
         }
-        self.enqueue(
-            app,
-            asset,
-            source,
-            MetadataRequestPriority::Selected,
-            Some(sender),
-        )?;
+        self.enqueue(app, asset, source, priority, Some(sender))?;
         Ok(receiver)
     }
 
@@ -514,14 +509,15 @@ impl MetadataQueue {
     }
 
     fn requeue_waiters(&self, app: &CoreRuntime, key: &RequestKey, request: &Arc<Mutex<Request>>) {
-        let waiters = {
+        let (waiters, priority) = {
             let mut work = self.work.0.lock().expect("metadata queue lock poisoned");
             work.active.remove(key);
-            std::mem::take(
-                &mut request
-                    .lock()
-                    .expect("active metadata request lock poisoned")
-                    .detail_waiters,
+            let mut request = request
+                .lock()
+                .expect("active metadata request lock poisoned");
+            (
+                std::mem::take(&mut request.detail_waiters),
+                request.priority,
             )
         };
         if waiters.is_empty() || app.is_stopping() {
@@ -532,13 +528,7 @@ impl MetadataQueue {
         };
         let source = summary_metadata_source(&asset);
         for waiter in waiters {
-            let _ = self.enqueue(
-                app,
-                asset.clone(),
-                source.clone(),
-                MetadataRequestPriority::Selected,
-                Some(waiter),
-            );
+            let _ = self.enqueue(app, asset.clone(), source.clone(), priority, Some(waiter));
         }
     }
 
@@ -1009,7 +999,7 @@ mod tests {
         // Selecting the same file must retain its sidecar markings even when
         // the embedded capture metadata cannot be read.
         let details = queue
-            .request_details(&runtime, path.clone())
+            .request_details(&runtime, path.clone(), MetadataRequestPriority::Selected)
             .unwrap()
             .recv_timeout(std::time::Duration::from_secs(3))
             .unwrap();

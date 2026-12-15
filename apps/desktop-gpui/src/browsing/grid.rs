@@ -28,6 +28,7 @@ use std::{
 pub struct Grid {
     pub drag: crate::shell::drag::Prepared,
     pub shown: bool,
+    pub deferred_preview: Option<crate::app::services::Request>,
     pub columns: usize,
     // Folder cards occupy grid slots only. Photo indices stay valid in the filmstrip,
     // inspector, thumbnail queue and selection even when the first row is mixed.
@@ -151,6 +152,19 @@ impl Grid {
         {
             return Some((index, PreviewPriority::Visible));
         }
+        // Warm one row on either side before continuing through the folder.
+        let start = self.visible.start.min(visible.len());
+        let end = self.visible.end.min(visible.len());
+        let margin = if self.shown { self.columns.max(1) } else { 2 };
+        if start < end
+            && let Some(index) = visible[end..(end + margin).min(visible.len())]
+                .iter()
+                .chain(visible[start.saturating_sub(margin)..start].iter().rev())
+                .copied()
+                .find(missing)
+        {
+            return Some((index, PreviewPriority::Nearby));
+        }
         while self.warm < len {
             let i = self.warm;
             self.warm += 1;
@@ -228,6 +242,9 @@ impl Viewer {
         self.management.picker = None;
         self.management.tag_hint = None;
         self.session.selected = None;
+        self.backward = false;
+        self.grid.deferred_preview = None;
+        self.management.details_task = None;
         self.grid.focused_folder = None;
         self.grid.selected.clear();
         self.grid.order.clear();
@@ -374,6 +391,7 @@ impl Viewer {
                     view.grid.visible = view.grid.visible_photos(range.clone(), photos.len());
                     view.grid.max_rows = view.grid.max_rows.max(range.len());
                     view.pump(cx);
+                    view.summaries(cx);
                     range
                         .map(|r| {
                             let start = r * cols;
@@ -582,7 +600,15 @@ impl Viewer {
                     view.finding = false;
                     window.focus(&view.focus, cx);
                     if let Some(next) = view.grid.anchor {
-                        view.load(next, cx);
+                        if !view.grid.shown
+                            && view.session.selected == Some(next)
+                            && let Some(request) = view.grid.deferred_preview.take()
+                        {
+                            view.request_preview(request, cx);
+                            cx.notify();
+                        } else {
+                            view.load(next, cx);
+                        }
                     } else {
                         view.clear_selection(cx);
                     }
@@ -855,6 +881,26 @@ mod tests {
             grid.next(&[0, 1, 3, 4], 5),
             Some((3, PreviewPriority::Visible))
         );
+    }
+
+    #[test]
+    fn viewport_and_neighbors_precede_folder_warming_in_filtered_order() {
+        let mut grid = Grid {
+            shown: true,
+            columns: 1,
+            visible: 2..3,
+            ..Default::default()
+        };
+        let order = [0, 4, 7, 9];
+        for (i, priority) in [
+            (7, PreviewPriority::Visible),
+            (9, PreviewPriority::Nearby),
+            (4, PreviewPriority::Nearby),
+            (0, PreviewPriority::Preload),
+        ] {
+            assert_eq!(grid.next(&order, 10), Some((i, priority)));
+            grid.pending.insert(i, String::new());
+        }
     }
 
     #[test]

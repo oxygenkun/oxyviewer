@@ -8,7 +8,7 @@ use crate::{
         tree_row,
     },
     ui::theme::{BODY, CAPTION, TAG_COUNT},
-    workspace::{Marks, name},
+    workspace::name,
 };
 use gpui::{Context, Div, div, prelude::*, px};
 use gpui_kit::assets::IconName;
@@ -459,15 +459,7 @@ impl Viewer {
                 for item in page.items {
                     match item {
                         TagBrowseItem::Folder { folder } => view.grid.folders.push(folder),
-                        TagBrowseItem::Asset { asset } => view.session.push(
-                            asset.path,
-                            Marks {
-                                rating: asset.rating.unwrap_or_default(),
-                                pick: asset.pick_label,
-                                color: asset.color_label,
-                                ..Default::default()
-                            },
-                        ),
+                        TagBrowseItem::Asset { asset } => view.session.push_asset(asset),
                     }
                 }
                 view.restore_paths(start, view.catalog.next.is_none(), cx);
