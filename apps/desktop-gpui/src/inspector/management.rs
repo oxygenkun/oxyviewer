@@ -244,6 +244,12 @@ pub enum Manage {
     Remove(usize),
 }
 
+pub(crate) enum WriteOrigin {
+    Direct,
+    Editor,
+    Removal(usize),
+}
+
 pub(crate) enum Write {
     Metadata(MetadataPatch),
     NewTag(Option<i64>, String),
@@ -877,16 +883,38 @@ impl Viewer {
         } else {
             Vec::new()
         };
-        self.write_frozen(write, targets, from_editor, cx);
+        let origin = if from_editor {
+            WriteOrigin::Editor
+        } else {
+            WriteOrigin::Direct
+        };
+        self.write_frozen(write, targets, origin, cx);
     }
     pub(crate) fn write_frozen(
         &mut self,
         write: Write,
         targets: Vec<PathBuf>,
-        from_editor: bool,
+        origin: WriteOrigin,
         cx: &mut Context<Self>,
     ) {
-        let draft = from_editor.then(|| self.management.draft.clone()).flatten();
+        let draft = matches!(origin, WriteOrigin::Editor)
+            .then(|| self.management.draft.clone())
+            .flatten();
+        let deleting = matches!(write, Write::Delete(..));
+        let report_error = move |view: &mut Self, error: String| {
+            if let WriteOrigin::Removal(id) = origin {
+                let label = view.layout.text(if deleting {
+                    "Tag deletion failed"
+                } else {
+                    "Tag removal failed"
+                });
+                let reason = view.layout.text(&error);
+                let separator = if view.layout.chinese { "：" } else { ": " };
+                view.removal_failed(id, format!("{label}{separator}{reason}"));
+            } else {
+                view.management.notice = Some(error);
+            }
+        };
         let path = self
             .session
             .current()
@@ -934,7 +962,7 @@ impl Viewer {
                 let _ = tx.try_send(result);
             })
         {
-            self.management.notice = Some(e.to_string());
+            report_error(self, e.to_string());
             return;
         }
         self.management.saving = true;
@@ -955,7 +983,7 @@ impl Viewer {
                 }
                 if !is_root && epoch != view.grid.epoch {
                     if let Err(e) = result {
-                        view.management.notice = Some(e);
+                        report_error(view, e);
                     }
                     cx.notify();
                     return;
@@ -963,7 +991,7 @@ impl Viewer {
                 match result {
                     Err(e) if is_root => view.library.notice = Some(e),
                     Err(e) => {
-                        view.management.notice = Some(e);
+                        report_error(view, e);
                         view.refresh_picker();
                     }
                     Ok((Some(roots), _, _)) => {

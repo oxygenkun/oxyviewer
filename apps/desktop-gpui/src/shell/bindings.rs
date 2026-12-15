@@ -200,6 +200,23 @@ impl Viewer {
             return;
         }
         let key = Key::from_event(event);
+        // Deletion advances the selection. Ignore auto-repeat so one press only
+        // queues the original selection, even when the next photo loads quickly.
+        if !self.settings.open
+            && self.management.picker.is_none()
+            && ((key.key == "delete" && key.modifiers == Modifiers::none())
+                || (key.key == "backspace" && key.modifiers == Modifiers::command()))
+        {
+            if !event.is_held {
+                self.run(
+                    &Command::File(crate::operations::Action::Delete),
+                    window,
+                    cx,
+                );
+            }
+            cx.stop_propagation();
+            return;
+        }
         if event.is_held
             && (self.bindings.capture.is_some()
                 || matches!(
