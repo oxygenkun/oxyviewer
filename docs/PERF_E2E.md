@@ -85,6 +85,8 @@ runner 汇总 N 次运行 → median/p95 → 绝对预算 + 基线回归判定 �
 | `preview:queued` / `preview:result` | api.generatedPreview | 预览请求入队 / 后端返回（含 `diagnostics`） |
 | `image:loaded` | Thumbnail.onLoad | 某一语义等级上屏（detail 含 `stage` / `renderLevel`） |
 | `image:loaded@full` | Thumbnail | HEIF/RAW 完整 JPEG 上屏 |
+| `heif:base-painted` | HeifTileCanvas | 临时底图写入画布，记录像素宽高与画布的 CSS 像素边界 `bounds` |
+| `heif:first-tile-painted` / `heif:all-tiles-painted` | HeifTileCanvas | 首批和全部分块帧回调，视口不变时比较各层 `bounds`，检查位置与大小是否稳定 |
 | `image:source-committed` | Thumbnail | 新资源 URL 已提交给待显示的 img |
 | `image:load-event` | Thumbnail | img load；包含 Resource Timing 和原生 dispatch/materialize Server-Timing |
 | `image:decode-complete` | Thumbnail | img.decode 完成；decodeAfterLoadMs 为 load 之后的解码等待 |

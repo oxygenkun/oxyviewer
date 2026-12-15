@@ -27,14 +27,26 @@ import type {
 
 let nextGeneration = 0;
 
+type DisplaySize = HeifBaseReady["displaySize"];
+
+function fitsCanvas(size: DisplaySize, reference?: DisplaySize) {
+  return !reference || (size.width === reference.width && size.height === reference.height);
+}
+
+function measuredBounds(canvas: HTMLCanvasElement | null) {
+  if (!isPerfActive() || !canvas) return undefined;
+  const { x, y, width, height } = canvas.getBoundingClientRect();
+  return { x, y, width, height };
+}
+
 interface HeifTileCanvasProps {
   asset: AssetSummary;
   displaySharpening: boolean;
   onArtifactDisplayed?: () => void;
   onPresentationReady?: () => void;
   priority?: PreviewPriority;
-  onImageSize: (size: { width: number; height: number }) => void;
-  previewDisplaySize?: { width: number; height: number };
+  onImageSize: (size: DisplaySize) => void;
+  previewDisplaySize?: DisplaySize;
   onStatus: (status: HeifDecodeStatus, diagnostics?: HeifDiagnostics) => void;
 }
 
@@ -143,6 +155,8 @@ export function HeifTileCanvas({
     const baseRequests = new AbortController();
     const host = baseHost.current;
     let baseEdge = 0;
+    let baseSize: DisplaySize | undefined;
+    let sessionSize: DisplaySize | undefined;
     const clearBase = () => {
       baseRequests.abort();
       host?.replaceChildren();
@@ -150,7 +164,9 @@ export function HeifTileCanvas({
     endBase.current = clearBase;
     const receiveBase = async ({ resource, width, height, displaySize }: HeifBaseReady) => {
       const edge = Math.max(width, height);
-      const stale = () => disposed || baseRequests.signal.aborted || edge <= baseEdge;
+      const stale = () => disposed || baseRequests.signal.aborted || edge <= baseEdge
+        || !fitsCanvas(displaySize, baseSize ?? previewSizeRef.current)
+        || !fitsCanvas(displaySize, sessionSize);
       try {
         if (!host || stale()) return;
         const response = await fetch(heifTileUrl(resource.url), { signal: baseRequests.signal });
@@ -164,10 +180,18 @@ export function HeifTileCanvas({
         const context = canvas.getContext("2d");
         if (!context) return;
         context.putImageData(new ImageData(new Uint8ClampedArray(buffer), width, height), 0, 0);
+        // The first visible pixels and their logical extent must enter the
+        // same paint. Later resolutions only replace pixels in that rectangle.
+        if (!baseSize) {
+          baseSize = displaySize;
+          flushSync(() => onImageSize(displaySize));
+          if (stale()) return;
+        }
         host.replaceChildren(canvas);
         baseEdge = edge;
-        onImageSize(displaySize);
-        perfMark("heif:base-painted", { assetName: asset.name, width, height });
+        if (isPerfActive()) perfMark("heif:base-painted", {
+          assetName: asset.name, width, height, bounds: measuredBounds(canvas),
+        });
       } catch {
         // The existing grid image and independent full delivery stay usable.
       } finally {
@@ -200,6 +224,7 @@ export function HeifTileCanvas({
           frontendFetchWorkMs: Number(frontendFetchWorkMs.toFixed(1)),
           frontendDrawWorkMs: Number(frontendDrawWorkMs.toFixed(1)),
           slowestTileMs: Number(slowestTileMs.toFixed(1)),
+          bounds: measuredBounds(canvasRef.current),
           canvasVisibility: canvasRef.current ? getComputedStyle(canvasRef.current).visibility : undefined,
           backendDiagnostics,
         })
@@ -227,8 +252,10 @@ export function HeifTileCanvas({
           if (canvas) {
             // A conflicting geometry cannot be progressively composited over
             // the old preview. Commit that complete canvas and its size together.
-            setCanvasVisible(true);
-            onImageSize({ width: canvas.width, height: canvas.height });
+            flushSync(() => {
+              setCanvasVisible(true);
+              onImageSize({ width: canvas.width, height: canvas.height });
+            });
             markBrowserImageReady(memoryKey, { width: canvas.width, height: canvas.height }, canvas);
           }
           clearBase();
@@ -290,8 +317,7 @@ export function HeifTileCanvas({
         const settled = progress?.settle(tile, true);
         if (settled?.firstDrawn) {
           const canvas = canvasRef.current;
-          const preview = previewSizeRef.current;
-          if (canvas && (!preview || (preview.width === canvas.width && preview.height === canvas.height))) {
+          if (canvas && fitsCanvas(canvas, baseSize ?? previewSizeRef.current)) {
             // Canvas pixels are written outside React. Commit their visibility
             // and geometry before the next paint, even while other tiles decode.
             flushSync(() => {
@@ -442,6 +468,7 @@ export function HeifTileCanvas({
         return;
       }
       sessionId = session.id;
+      sessionSize = session;
       progress = new HeifTileProgressTracker(
         session.expectedTiles
           ?? expectedHeifTiles(session.width, session.height, session.tileSize),

@@ -240,7 +240,7 @@ impl Viewer {
             .child(match self.grid.images.get(&i) {
                 Some(Some(image)) => {
                     use gpui::StyledImage;
-                    img(Arc::clone(image))
+                    img(Arc::clone(&image.image))
                         .size_full()
                         .object_fit(gpui::ObjectFit::Contain)
                         .into_any_element()

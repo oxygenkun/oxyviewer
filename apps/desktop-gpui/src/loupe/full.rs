@@ -269,7 +269,7 @@ mod tests {
         )
         .unwrap();
         let start = Instant::now();
-        let display = services.open(Request::new(1, path), Some(LoupeOptions::default()));
+        let display = services.open(Request::new(1, path.clone()), Some(LoupeOptions::default()));
         let updates = display.full.unwrap();
         let mut tiles = Vec::new();
         let mut first = None;
@@ -290,9 +290,21 @@ mod tests {
         assert_eq!(tiles.iter().map(|t| t.w * t.h).sum::<u32>(), 4672 * 7008);
         let photo = display.base.recv_blocking().unwrap().unwrap();
         if cfg!(target_os = "macos") {
+            let logical = Some((4672, 7008).into());
+            let grid = crate::browsing::grid::thumbnail(
+                &services.core,
+                path,
+                "grid-size".into(),
+                PreviewPriority::Visible,
+            )
+            .unwrap();
+            assert_eq!(grid.display_size, logical);
+            assert_eq!(photo.display_size, logical);
             let mut sizes = vec![photo.size];
             while let Ok(base) = display.base.recv_blocking() {
-                sizes.push(base.unwrap().size);
+                let base = base.unwrap();
+                assert_eq!(base.display_size, logical);
+                sizes.push(base.size);
             }
             assert_eq!(sizes.last(), Some(&(1080, 1616)), "{sizes:?}");
             println!("base sizes={sizes:?}");

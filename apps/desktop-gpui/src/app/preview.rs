@@ -10,6 +10,7 @@ use std::{
 pub struct Photo {
     pub image: Arc<RenderImage>,
     pub size: (u32, u32),
+    pub display_size: Option<oxy_media::ImageDimensions>,
     pub bytes: u64,
     pub ready: Duration,
     pub pixels: Duration,
@@ -63,6 +64,7 @@ pub fn load(
     check()?;
     Ok(Photo {
         size: pixels.dimensions(),
+        display_size: oxy_core::resources::service::HeifBase::preview_display_size(result),
         bytes: asset.size_bytes,
         image: drawable(pixels),
         ready,

@@ -466,6 +466,7 @@ impl Services {
                     let started = std::time::Instant::now();
                     let _ = frames.try_send(Ok(Photo {
                         size: frame.pixels.dimensions(),
+                        display_size: Some(frame.display_size),
                         image: preview::drawable(frame.pixels),
                         bytes: frame.source_bytes,
                         ready: frame.elapsed,
