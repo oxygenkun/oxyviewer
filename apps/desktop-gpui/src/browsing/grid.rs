@@ -56,6 +56,25 @@ pub struct Grid {
 }
 
 impl Grid {
+    // A filter retains selection identity for when it is cleared. Do not present
+    // that hidden selection as the active grid photo or open it from the grid.
+    pub fn active_photo<'a>(
+        &self,
+        session: &'a crate::workspace::Session,
+    ) -> Option<&'a std::path::Path> {
+        if self.shown && session.position().is_none() {
+            return None;
+        }
+        session.current()
+    }
+
+    pub fn loupe_target(&self, session: &crate::workspace::Session) -> Option<usize> {
+        session
+            .selected
+            .filter(|_| session.position().is_some())
+            .or_else(|| session.tiles().first().copied())
+    }
+
     pub fn target_count(&self, session: &crate::workspace::Session) -> usize {
         if !self.shown {
             return usize::from(session.current().is_some());
@@ -923,6 +942,28 @@ mod tests {
             assert_eq!(grid.next(&order, 10), Some((i, priority)));
             grid.thumbnails.started(i, PathBuf::new(), String::new());
         }
+    }
+
+    #[test]
+    fn grid_open_and_inspector_follow_filter_without_forgetting_selection() {
+        let grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        let mut session = crate::workspace::Session::default();
+        session.add(vec!["a.jpg".into(), "b.png".into()]);
+        assert_eq!(grid.loupe_target(&session), Some(0));
+        session.selected = Some(1);
+        assert_eq!(grid.loupe_target(&session), Some(1));
+        session.filter("missing".into());
+        assert_eq!(grid.active_photo(&session), None);
+        assert_eq!(grid.loupe_target(&session), None);
+        session.filter("jpg".into());
+        assert_eq!(grid.active_photo(&session), None);
+        assert_eq!(grid.loupe_target(&session), Some(0));
+        session.filter(String::new());
+        assert_eq!(grid.active_photo(&session), Some(session.path(1)));
+        assert_eq!(grid.loupe_target(&session), Some(1));
     }
 
     #[test]

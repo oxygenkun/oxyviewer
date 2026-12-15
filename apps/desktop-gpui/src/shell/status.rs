@@ -84,7 +84,7 @@ impl Viewer {
             .session
             .position()
             .map_or_else(|| "—".to_string(), |i| (i + 1).to_string());
-        let path = self.session.current().or_else(|| {
+        let path = self.grid.active_photo(&self.session).or_else(|| {
             if self.catalog.active {
                 self.catalog.directory()
             } else {

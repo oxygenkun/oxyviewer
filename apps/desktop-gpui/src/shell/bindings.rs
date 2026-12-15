@@ -30,7 +30,7 @@ const ACTIONS: &[Binding] = &[
     Binding("Move right", Grid, Command::Move(1, false, false), "right"),
     Binding("Move up", Grid, Command::Move(-1, true, false), "up"),
     Binding("Move down", Grid, Command::Move(1, true, false), "down"),
-    Binding("Open loupe", Grid, Command::Loupe, "space"),
+    Binding("Open loupe", Grid, Command::OpenGridItem, "space"),
     Binding("1 star", Both, Command::Edit(Manage::Rating(1)), "1"),
     Binding("2 stars", Both, Command::Edit(Manage::Rating(2)), "2"),
     Binding("3 stars", Both, Command::Edit(Manage::Rating(3)), "3"),
@@ -223,6 +223,7 @@ impl Viewer {
                     self.bindings.resolve(&key, self.grid.shown),
                     Some(
                         Command::Edit(_)
+                            | Command::OpenGridItem
                             | Command::RepeatTag
                             | Command::CycleZoom
                             | Command::Settings(Setting::Focus)
@@ -424,6 +425,24 @@ pub fn reset(bindings: &mut Bindings, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn grid_activation_uses_the_same_folder_aware_command_as_enter() {
+        let mut bindings = Bindings::default();
+        let open = ACTIONS
+            .iter()
+            .position(|b| b.2 == Command::OpenGridItem)
+            .unwrap();
+        let space = defaults(&ACTIONS[open])[0].clone().unwrap();
+        assert_eq!(space.key, "space");
+        assert_eq!(bindings.resolve(&space, true), Some(Command::OpenGridItem));
+        assert_eq!(bindings.resolve(&space, false), Some(Command::CycleZoom));
+        let mut button = space;
+        button.key = "middle".into();
+        bindings.assign(open, 1, Some(button.clone())).unwrap();
+        assert_eq!(bindings.resolve(&button, true), Some(Command::OpenGridItem));
+        assert_eq!(bindings.resolve(&button, false), None);
+    }
+
     #[test]
     fn scopes_conflict_only_when_active_together() {
         let mut b = Bindings::default();
