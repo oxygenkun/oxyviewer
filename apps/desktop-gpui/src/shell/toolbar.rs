@@ -58,62 +58,113 @@ impl Viewer {
         let tags = self.session.filters.tags.len();
         let search = row()
             .w(px(cols.search_width()))
-            .gap_0()
+            .gap(px(7.))
+            .pl(px(10.))
+            .pr(px(7.))
+            .h(px(FIELD))
             .flex_none()
+            .rounded(theme.radius)
+            .bg(theme.background)
+            .border_1()
+            .border_color(if self.finding {
+                theme.ring
+            } else {
+                theme.border
+            })
+            .child(icon(FIND, 15.).text_color(theme.muted_foreground))
+            .when_some(self.session.filters.tags.first(), |d, &id| {
+                let path = self.search_tag_path(id);
+                let pending = self.management.search.pending_token;
+                let limit = if !wide {
+                    65.
+                } else if cols.center <= 600. {
+                    70.
+                } else {
+                    130.
+                };
+                let width =
+                    (cols.search_width() - if tags > 1 { 145. } else { 115. }).clamp(24., limit);
+                d.child(
+                    button(
+                        ("search-token", id as usize),
+                        path.clone(),
+                        Command::SearchTag(id),
+                        true,
+                    )
+                    .min_w_0()
+                    .max_w(px(width))
+                    .h(px(24.))
+                    .px(px(2.))
+                    .bg(theme.sidebar)
+                    .border_1()
+                    .border_color(if pending == Some(id) {
+                        theme.primary
+                    } else {
+                        theme.border
+                    })
+                    .accessibility_label(format!("{} {path}", l.text("Remove search tag")))
+                    .child(
+                        row()
+                            .gap(px(4.))
+                            .max_w(px(width - 6.))
+                            .text_size(CAPTION)
+                            .child(div().min_w_0().truncate().child(path))
+                            .child(icon(CLEAR, 12.)),
+                    ),
+                )
+                .when(tags > 1, |d| {
+                    d.child(
+                        button(
+                            "more-search-tags",
+                            l.text("Selected tags"),
+                            Command::Find,
+                            true,
+                        )
+                        .aria_expanded(self.finding)
+                        .h(px(24.))
+                        .when(pending.is_some_and(|other| other != id), |b| {
+                            b.border_1().border_color(theme.primary)
+                        })
+                        .child(format!("+{}", tags - 1)),
+                    )
+                })
+            })
             .when(self.finding, |d| {
                 d.child(
-                    search_input(self.field(), FIELD)
-                        .prefix(icon(FIND, 15.))
-                        .pl(px(10.))
-                        .pr(px(7.))
-                        .gap(px(7.)),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(search_input(self.field().appearance(false), FIELD).px_0()),
                 )
             })
             .when(!self.finding, |d| {
                 d.child(
-                    button(
-                        "find",
-                        self.layout.text("Filename or #tag"),
-                        Command::Find,
-                        true,
-                    )
-                    .flex_1()
-                    .min_w_0()
-                    .pl(px(10.))
-                    .pr(px(7.))
-                    .h(px(FIELD))
-                    .bg(theme.background)
-                    .border_color(theme.border)
-                    .child(
-                        row()
-                            .w_full()
-                            .gap(px(7.))
-                            .child(icon(FIND, 15.).text_color(theme.muted_foreground))
-                            .when(tags > 0, |d| {
-                                d.child(div().text_color(theme.primary).child(format!("#{tags}")))
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(CAPTION)
-                                    .flex_1()
-                                    .text_color(if query.is_empty() {
-                                        theme.muted_foreground
-                                    } else {
-                                        theme.foreground
-                                    })
-                                    .child(if query.is_empty() {
-                                        self.layout.text("Filename or #tag").to_owned()
-                                    } else {
-                                        query.clone()
-                                    }),
-                            )
-                            .when(
-                                wide && cols.center > 600. && query.is_empty() && tags == 0,
-                                |d| d.child(keycap(format!("{MOD} K"))),
-                            ),
-                    ),
+                    button("find", l.text("Filename or #tag"), Command::Find, true)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(FIELD))
+                        .justify_start()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(CAPTION)
+                                .flex_1()
+                                .text_color(if query.is_empty() {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(if query.is_empty() {
+                                    l.text("Filename or #tag").to_owned()
+                                } else {
+                                    query.clone()
+                                }),
+                        )
+                        .when(
+                            wide && cols.center > 600. && query.is_empty() && tags == 0,
+                            |b| b.child(keycap(format!("{MOD} K"))),
+                        ),
                 )
             })
             .when(!query.is_empty() || tags > 0, |d| {

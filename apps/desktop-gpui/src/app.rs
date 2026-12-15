@@ -147,7 +147,8 @@ impl Viewer {
         }
         self.management.draft = None;
         if self.session.selected != Some(index) {
-            self.management.tags_open = false;
+            self.management.picker = None;
+            self.management.tag_hint = None;
             self.management.fields_open = false;
         }
         self.management.dirty.insert(index);

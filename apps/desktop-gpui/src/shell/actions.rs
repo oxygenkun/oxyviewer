@@ -186,7 +186,6 @@ impl Viewer {
             && !self.picking
             && !self.operations.open
             && !self.settings.open
-            && self.management.deletion.is_none()
             && self.management.draft.is_none()
     }
 
@@ -251,26 +250,26 @@ impl Viewer {
                 return;
             }
         }
-        if self.management.deletion.is_some()
-            && !matches!(
-                cmd,
-                Escape | Edit(Manage::Cancel | Manage::ConfirmDelete) | Quit | Close
-            )
-        {
-            return;
+        if self.management.picker.is_some() {
+            match *cmd {
+                Escape => {
+                    self.management.picker = None;
+                    cx.notify();
+                    return;
+                }
+                Edit(op) if !self.operations.busy && !self.picking => {
+                    self.manage(op, window, cx);
+                    cx.notify();
+                    return;
+                }
+                Close | Quit => {}
+                _ => return,
+            }
         }
         if self.management.draft.is_some()
             && !matches!(
                 *cmd,
-                Escape
-                    | Edit(
-                        Manage::Cancel
-                            | Manage::Save
-                            | Manage::Parent(_)
-                            | Manage::AssignCandidate(_)
-                    )
-                    | Quit
-                    | Close
+                Escape | Edit(Manage::Cancel | Manage::Save) | Quit | Close
             )
         {
             return;
@@ -290,7 +289,6 @@ impl Viewer {
             }
             Escape if self.folder_search.input.is_some() => self.folder_search.close(),
             Guide(step) => self.layout.guide = step,
-            Escape if self.management.deletion.is_some() => self.management.deletion = None,
             Escape if self.management.draft.is_some() => self.management.draft = None,
             Edit(op) if !self.operations.busy && !self.picking => self.manage(op, window, cx),
             Catalog(op) => {
@@ -461,6 +459,13 @@ impl Viewer {
             }
             RetrySearchTags if self.finding => {
                 self.management.retry_tags();
+                self.focus_editor(window, cx);
+                cx.notify();
+                return;
+            }
+            SearchTag(id) if !self.finding && self.session.filters.tags.contains(&id) => {
+                self.search_tag(id);
+                self.finding = true;
                 self.focus_editor(window, cx);
                 cx.notify();
                 return;

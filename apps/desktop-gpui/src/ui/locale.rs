@@ -29,7 +29,24 @@ impl Layout {
             return label;
         }
         match label {
-            "This tag is read-only here" => "此标签在这里为只读",
+            "Add tag" => "添加标签",
+            "Search/Create tags" => "搜索/添加标签",
+            "Create and add" => "新建并添加",
+            "Recently used" => "最近使用",
+            "Most annotated" => "标注最多",
+            "Tree + name" => "树 + 文字",
+            "Show person tags" => "显示人物标签",
+            "Remove tag from this photo" => "从当前图片移除标签",
+            "Embedded image tag (read-only)" => "图片内嵌标签（只读）",
+            "Loading…" => "正在加载…",
+            "Manage tag" => "管理标签",
+            "Tag name" => "标签名称",
+            "Move to…" => "移动到…",
+            "Delete tag" => "删除标签",
+            "Use / to create hierarchical tags" => "使用“/”分割可以创建层级标签",
+            "Person sync is active. Stop syncing this person on this photo in person management." => {
+                "人物同步仍生效。如要从此图去除，请在人物管理中选择“停止此人物在此图同步”。"
+            }
             "Retry metadata" => "重试读取元数据",
             "No photos in this folder" => "此文件夹没有照片",
             "Full RAW failed · showing preview" => "完整解析失败 · 显示预览",
@@ -50,9 +67,6 @@ impl Layout {
             "This RAW file is unsupported" => "当前 RAW 文件不受支持",
             "ExifTool is required to write originals" => "写回原件需要 ExifTool",
 
-            "Recent" => "最近",
-            "Most used" => "常用",
-            "Embedded keywords" => "内嵌关键词",
             "Resize sidebar" => "调整侧栏宽度",
             "Resize inspector" => "调整检查器宽度",
             "Resize filmstrip" => "调整胶片栏高度",
@@ -138,11 +152,10 @@ impl Layout {
             "No matching tags" => "没有匹配的标签",
             "Matching tags" => "匹配的标签",
             "Recent tags" => "最近使用",
+            "Remove search tag" => "移除搜索标签",
             "Selected tags" => "已选标签",
             "Type # to search tags" => "输入 # 搜索标签",
-            "Use / for levels. Save assigns the tag." => "用 / 分隔层级，保存后将为选片添加标签。",
             "Top level" => "顶层",
-            "Move under" => "移至以下标签下",
             "Theme" => "主题",
             "Appearance" => "外观",
             "Language" => "语言",
@@ -213,7 +226,6 @@ impl Layout {
             "Aperture" => "光圈",
             "Exposure" => "快门",
             "Exposure value" => "曝光",
-            "Edit tags" => "编辑标签",
             "Edit metadata" => "编辑元数据",
             "No applications yet. Add one to open originals from the photo menu." => {
                 "尚未添加应用。添加后可从照片右键菜单打开原件。"
@@ -322,9 +334,7 @@ impl Layout {
             "Move up" => "上移",
             "Remove folder from library" => "从图库移除文件夹",
             "Clear rating" => "清除评分",
-            "New child tag" => "新建子标签",
             "Rename tag" => "重命名标签",
-            "Review tag deletion" => "查看删除影响",
             "Filtering…" => "筛选中…",
             "Filters" => "筛选",
             "Match selected format" => "匹配当前格式",
@@ -334,8 +344,6 @@ impl Layout {
             "Writes XMP" => "写入 XMP",
             "New tag" => "新建标签",
             "Edit field" => "编辑字段",
-            "Delete tags" => "删除标签",
-            "+ New tag" => "+ 新建标签",
             "Title" => "标题",
             "Description" => "描述",
             "Creator" => "作者",

@@ -515,7 +515,12 @@ impl Viewer {
         {
             self.catalog_action(Browse::More, cx);
         }
-        if self.catalog.dirty && !self.catalog.busy && self.grid.shown && self.can_load() {
+        if self.catalog.dirty
+            && self.management.picker.is_none()
+            && !self.catalog.busy
+            && self.grid.shown
+            && self.can_load()
+        {
             self.catalog_action(Browse::Reload, cx);
         }
     }
@@ -541,26 +546,32 @@ impl Viewer {
             return;
         }
         let nodes = state.tree.as_ref().map_or(&[][..], |t| t.nodes.as_slice());
-        let parents: HashSet<_> = nodes
-            .iter()
-            .filter_map(|n| n.parent_key.as_deref())
-            .collect();
+        let visible = visible_tags(nodes, &state.needle, &state.expanded, self.layout.chinese);
         let searching = !state.needle.is_empty();
+        let parents: HashSet<_> = if searching {
+            visible
+                .iter()
+                .filter_map(|&i| nodes[i].parent_key.as_deref())
+                .collect()
+        } else {
+            nodes
+                .iter()
+                .filter_map(|n| n.parent_key.as_deref())
+                .collect()
+        };
         tree.replace(
-            visible_tags(nodes, &state.needle, &state.expanded)
-                .into_iter()
-                .map(|i| {
-                    let tag = &nodes[i];
-                    let parent = parents.contains(tag.key.as_str());
-                    let expanded = searching || state.expanded.contains(&tag.key);
-                    (
-                        tag.key.matches('|').count(),
-                        TreeItem::new(tag.key.clone(), tag.path.clone())
-                            .folder(parent)
-                            .expanded(expanded),
-                        (i, parent),
-                    )
-                }),
+            visible.into_iter().map(|i| {
+                let tag = &nodes[i];
+                let parent = parents.contains(tag.key.as_str());
+                let expanded = searching || state.expanded.contains(&tag.key);
+                (
+                    tag.key.matches('|').count(),
+                    TreeItem::new(tag.key.clone(), tag.path.clone())
+                        .folder(parent)
+                        .expanded(expanded),
+                    (i, parent),
+                )
+            }),
             cx,
         );
     }
@@ -583,15 +594,15 @@ impl Viewer {
         let expanded = state.expanded.contains(&tag.key) || !state.needle.is_empty();
         let disclosure = parent.then(|| {
             button(
-                ("expand-tag", i),
-                tag.path.clone(),
+                gpui::SharedString::from(format!("expand-tag-{}", tag.key)),
+                tag.path.replace('|', " › "),
                 Command::Catalog(Expand(i)),
                 state.needle.is_empty() && !state.busy,
             )
         });
         let control = button(
-            ("tag-node", i),
-            tag.path.clone(),
+            gpui::SharedString::from(format!("tag-node-{}", tag.key)),
+            tag.path.replace('|', " › "),
             Command::Catalog(Select(i)),
             !state.busy,
         )
@@ -931,6 +942,7 @@ fn visible_tags(
     nodes: &[oxy_core::contracts::TagBrowseNode],
     needle: &str,
     expanded: &HashSet<String>,
+    chinese: bool,
 ) -> Vec<usize> {
     let mut matches = HashSet::new();
     if !needle.is_empty() {
@@ -956,6 +968,11 @@ fn visible_tags(
             .entry(node.parent_key.as_deref())
             .or_default()
             .push(index);
+    }
+    // The stack pops the last sibling first. Keep Core's node indices for actions.
+    let names = super::name_collator(chinese);
+    for siblings in children.values_mut() {
+        siblings.sort_by(|&a, &b| names.compare(&nodes[b].name, &nodes[a].name));
     }
     let mut stack = children.remove(&None).unwrap_or_default();
     let mut visible = Vec::new();
@@ -993,6 +1010,25 @@ mod tests {
     }
 
     #[test]
+    fn tag_tree_sorts_siblings_numerically_without_changing_action_indices() {
+        let nodes = ["Trip 10", "Trip 2", "Trip 2|Day 10", "Trip 2|Day 2"].map(|key| {
+            oxy_core::contracts::TagBrowseNode {
+                key: key.into(),
+                name: key.rsplit('|').next().unwrap().into(),
+                path: key.into(),
+                parent_key: key.rsplit_once('|').map(|(p, _)| p.into()),
+                count: 1,
+            }
+        });
+        let expanded = HashSet::from(["Trip 2".into()]);
+        assert_eq!(visible_tags(&nodes, "", &expanded, false), [1, 3, 2, 0]);
+        assert_eq!(
+            visible_tags(&nodes, "day", &HashSet::new(), true),
+            [1, 3, 2]
+        );
+    }
+
+    #[test]
     fn collapsed_tree_search_preserves_ancestors() {
         let nodes =
             ["a", "ab", "a|b", "a|b|c", "z"].map(|key| oxy_core::contracts::TagBrowseNode {
@@ -1002,15 +1038,15 @@ mod tests {
                 parent_key: key.rsplit_once('|').map(|(p, _)| p.into()),
                 count: 1,
             });
-        assert_eq!(visible_tags(&nodes, "", &HashSet::new()), [0, 1, 4]);
+        assert_eq!(visible_tags(&nodes, "", &HashSet::new(), false), [0, 1, 4]);
         assert_eq!(
-            visible_tags(&nodes, "", &HashSet::from(["a".to_string()])),
+            visible_tags(&nodes, "", &HashSet::from(["a".to_string()]), false),
             [0, 2, 1, 4]
         );
-        assert_eq!(visible_tags(&nodes, "c", &HashSet::new()), [0, 2, 3]);
+        assert_eq!(visible_tags(&nodes, "c", &HashSet::new(), false), [0, 2, 3]);
         for query in ["A › b › C", "a|b|c", " A | b › c "] {
             assert_eq!(
-                visible_tags(&nodes, &tag_needle(query), &HashSet::new()),
+                visible_tags(&nodes, &tag_needle(query), &HashSet::new(), false),
                 [0, 2, 3]
             );
         }

@@ -85,14 +85,14 @@ impl Viewer {
                         .filter(|t| t.path.starts_with(&prefix))
                         .map(|t| t.id),
                 );
-                tag.path.clone()
+                tag.path.replace('|', " › ")
             }
             Removal::Assignment(id, _) => {
                 tags.insert(*id);
                 let Some(tag) = self.management.tags.iter().find(|t| t.id == *id) else {
                     return;
                 };
-                tag.path.clone()
+                tag.path.replace('|', " › ")
             }
         };
         let queue = &mut self.operations.pending;
@@ -112,6 +112,7 @@ impl Viewer {
             self.session.hidden.extend(paths.iter().cloned());
         }
         queue.items.push(request);
+        self.refresh_picker();
         if !self.session.hidden.is_empty() {
             let position = self.session.position().unwrap_or_default();
             self.session.filter(self.session.query.clone());
@@ -201,6 +202,7 @@ impl Viewer {
             }
             self.session.filter(self.session.query.clone());
         }
+        self.refresh_picker();
     }
 
     pub(crate) fn undo_controls(&self) -> Div {

@@ -94,9 +94,9 @@ impl Inbox {
 #[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TagOrder {
-    #[default]
     Recent,
     MostUsed,
+    #[default]
     Tree,
 }
 
@@ -105,16 +105,17 @@ pub struct Management {
     pub sync: Option<oxy_core::contracts::TagSyncStatus>,
     pub search: crate::browsing::search::Search,
     pub tags: Vec<CustomTag>,
-    pub tags_open: bool,
+    pub(crate) picker: Option<super::tags::Picker>,
+    pub(super) tag_query: String,
+    pub(crate) tag_hint: Option<(String, gpui::Task<()>)>,
     pub fields_open: bool,
-    tags_loaded: bool,
+    pub(super) tags_loaded: bool,
     pub tag_error: Option<String>,
     pub last_tag: Option<i64>,
     pub dirty: BTreeSet<usize>,
     pub failed: BTreeSet<usize>,
     retry: BTreeSet<usize>,
     pub draft: Option<(Field, String)>,
-    pub deletion: Option<(CustomTag, oxy_core::contracts::TagDeleteImpact)>,
     pub saving: bool,
     pub notice: Option<String>,
     pub reading: bool,
@@ -131,9 +132,10 @@ impl Management {
 
     pub fn reset(&mut self) {
         self.cursor = 0;
-        self.tags_open = false;
+        self.picker = None;
+        self.tag_query.clear();
+        self.tag_hint = None;
         self.fields_open = false;
-        self.deletion = None;
         self.dirty.clear();
         self.failed.clear();
         self.retry.clear();
@@ -149,9 +151,6 @@ pub enum Field {
     Description,
     Creator,
     Copyright,
-    Tag,
-    Child(i64),
-    Rename(i64, Option<i64>),
 }
 impl Field {
     pub fn text(self, m: &EditableMetadata) -> &str {
@@ -160,7 +159,6 @@ impl Field {
             Self::Description => &m.description,
             Self::Creator => &m.creator,
             Self::Copyright => &m.copyright,
-            Self::Tag | Self::Child(_) | Self::Rename(..) => return "",
         }
         .as_deref()
         .unwrap_or_default()
@@ -179,22 +177,26 @@ pub enum Filter {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Manage {
-    ToggleTags,
+    ClosePicker,
+    ShowPeople,
+    CreateTag,
+    RenameTag(i64),
+    MoveTag(i64),
+    SaveTag,
+    CancelTag,
+    RemoveCurrent(i64),
     ToggleFields,
     Order(TagOrder),
-    AssignCandidate(i64),
     RetryMetadata,
     Rating(u8),
     Pick(Option<PickLabel>),
     Color(Option<&'static str>),
     Edit(Field),
-    Parent(Option<i64>),
     Save,
     Cancel,
     Tag(i64, bool),
     Filter(Filter),
     DeleteImpact(i64),
-    ConfirmDelete,
     Up(usize),
     Remove(usize),
 }
@@ -297,7 +299,7 @@ impl Write {
                         return Err("This tag comes from a person review.".into());
                     }
                 }
-                applied.tag = on.then_some(id);
+                applied.tag = Some(id);
                 core.tags
                     .set_asset_tag(&paths, id, on)
                     .map_err(|e| e.to_string())?;
@@ -398,7 +400,10 @@ impl Viewer {
         if indices.is_empty()
             && (state.tags_loaded
                 || state.tag_error.is_some()
-                || !(self.finding || self.show_filters || self.catalog.active))
+                || !(self.finding
+                    || self.show_filters
+                    || self.catalog.active
+                    || state.picker.is_some()))
         {
             return;
         }
@@ -500,7 +505,10 @@ impl Viewer {
                                 view.catalog.dirty = view.catalog.active;
                             }
                         }
-                        view.management.tags = all;
+                        if view.management.tags != all {
+                            view.management.tags = all;
+                            view.refresh_picker();
+                        }
                         if failure.is_some() {
                             view.management.notice = failure;
                         }
@@ -582,7 +590,7 @@ impl Viewer {
             self.change_filter(choice);
             return;
         }
-        if self.management.saving {
+        if self.management.saving && !matches!(op, ClosePicker | Order(_) | ShowPeople) {
             return;
         }
         let mut patch = MetadataPatch::default();
@@ -593,9 +601,34 @@ impl Viewer {
                 self.management.notice = None;
                 return;
             }
-            ToggleTags => {
-                self.management.tags_open = !self.management.tags_open;
+            ClosePicker => {
+                self.management.picker = None;
                 return;
+            }
+            ShowPeople => {
+                self.layout.show_person_tags = !self.layout.show_person_tags;
+                self.refresh_picker();
+                return;
+            }
+            RenameTag(id) | MoveTag(id) => {
+                self.edit_tag(id, matches!(op, MoveTag(_)), window, cx);
+                return;
+            }
+            CancelTag => {
+                self.cancel_tag_form(window, cx);
+                return;
+            }
+            SaveTag => {
+                let Some(write) = self.tag_form_write(cx) else {
+                    return;
+                };
+                write
+            }
+            CreateTag => {
+                if !self.can_create_tag() {
+                    return;
+                }
+                Write::NewTag(None, self.management.tag_query.clone())
             }
             ToggleFields => {
                 self.management.fields_open = !self.management.fields_open;
@@ -603,9 +636,9 @@ impl Viewer {
             }
             Order(order) => {
                 self.layout.tag_order = order;
+                self.refresh_picker();
                 return;
             }
-            AssignCandidate(id) => Write::Tag(id, true),
             Up(i) if !self.library.busy && i > 0 && i < self.library.roots.len() => {
                 let mut roots = self.library.roots.clone();
                 roots.swap(i - 1, i);
@@ -638,6 +671,7 @@ impl Viewer {
                 return;
             }
             DeleteImpact(id) => {
+                self.management.tag_hint = None;
                 let Some(tag) = self.management.tags.iter().find(|t| t.id == id).cloned() else {
                     return;
                 };
@@ -650,11 +684,14 @@ impl Viewer {
                             .custom_tag_delete_impact(id)
                             .map_err(|e| e.to_string())
                     },
-                    move |view, result, _| {
+                    move |view, result, cx| {
                         view.management.saving = false;
                         if view.grid.epoch == epoch {
                             match result {
-                                Ok(impact) => view.management.deletion = Some((tag, impact)),
+                                Ok(impact) => view.defer_removal(
+                                    crate::operations::deferred::Removal::Vocabulary(tag, impact),
+                                    cx,
+                                ),
                                 Err(e) => view.management.notice = Some(e),
                             }
                         }
@@ -663,24 +700,7 @@ impl Viewer {
                 );
                 return;
             }
-            Parent(parent) => {
-                if let Some((Field::Rename(_, current), _)) = &mut self.management.draft {
-                    *current = parent;
-                }
-                return;
-            }
-            ConfirmDelete => {
-                let Some((tag, impact)) = self.management.deletion.take() else {
-                    return;
-                };
-                self.defer_removal(
-                    crate::operations::deferred::Removal::Vocabulary(tag, impact),
-                    cx,
-                );
-                return;
-            }
             Cancel => {
-                self.management.deletion = None;
                 self.management.draft = None;
                 return;
             }
@@ -698,7 +718,9 @@ impl Viewer {
                 patch.color_label = Some(c.map(str::to_owned));
                 Write::Metadata(patch)
             }
-            Tag(id, false) if self.grid.target_count(&self.session) == 1 => {
+            RemoveCurrent(id) => {
+                self.management.tag_hint = None;
+                self.management.picker = None;
                 if let Some(path) = self.session.current().map(ToOwned::to_owned) {
                     let target = path.clone();
                     self.management.saving = true;
@@ -722,11 +744,12 @@ impl Viewer {
                                         cx,
                                     );
                                 }
-                                Ok(_) => {
-                                    view.management.notice =
-                                        Some(view.layout.text("This tag is read-only here").into());
-                                }
-                                Err(e) => view.management.notice = Some(e),
+                                _ if view.session.current() != Some(path.as_path()) => {}
+                                Ok(_) => view.show_tag_hint(
+                                    view.layout.text("Person sync is active. Stop syncing this person on this photo in person management.").into(),
+                                    cx,
+                                ),
+                                Err(e) => view.show_tag_hint(e, cx),
                             }
                         },
                         cx,
@@ -737,12 +760,7 @@ impl Viewer {
             Tag(id, on) => Write::Tag(id, on),
             Edit(field) => {
                 if let Some(Ok(d)) = &self.details {
-                    let text = if let Field::Rename(id, _) = field {
-                        let Some(tag) = self.management.tags.iter().find(|t| t.id == id) else {
-                            return;
-                        };
-                        tag.name.clone()
-                    } else if self.grid.target_count(&self.session) > 1 {
+                    let text = if self.grid.target_count(&self.session) > 1 {
                         String::new()
                     } else {
                         field.text(&d.metadata).to_owned()
@@ -756,33 +774,25 @@ impl Viewer {
                 let Some((field, value)) = self.management.draft.clone() else {
                     return;
                 };
-                match field {
-                    Field::Tag => Write::NewTag(None, value),
-                    Field::Child(id) => Write::NewTag(Some(id), value),
-                    Field::Rename(id, parent) => Write::Rename(id, parent, value),
-                    _ => {
-                        if value.is_empty() && self.grid.target_count(&self.session) > 1 {
-                            self.management.notice = Some(
-                                self.layout
-                                    .text("Enter a value for the selected photos")
-                                    .into(),
-                            );
-                            return;
-                        }
-                        let value = Some((!value.is_empty()).then_some(value));
-                        match field {
-                            Field::Title => patch.title = value,
-                            Field::Description => patch.description = value,
-                            Field::Creator => patch.creator = value,
-                            Field::Copyright => patch.copyright = value,
-                            _ => unreachable!(),
-                        }
-                        Write::Metadata(patch)
-                    }
+                if value.is_empty() && self.grid.target_count(&self.session) > 1 {
+                    self.management.notice = Some(
+                        self.layout
+                            .text("Enter a value for the selected photos")
+                            .into(),
+                    );
+                    return;
                 }
+                let value = Some((!value.is_empty()).then_some(value));
+                match field {
+                    Field::Title => patch.title = value,
+                    Field::Description => patch.description = value,
+                    Field::Creator => patch.creator = value,
+                    Field::Copyright => patch.copyright = value,
+                }
+                Write::Metadata(patch)
             }
         };
-        self.write(write, matches!(op, Save | AssignCandidate(_)), cx);
+        self.write(write, matches!(op, Save), cx);
     }
 
     pub fn reorder_root(
@@ -844,10 +854,22 @@ impl Viewer {
             None
         };
         let app = Arc::clone(&self.services.core);
+        let creation = matches!(write, Write::NewTag(..));
+        let form = matches!(write, Write::Rename(..));
+        let picker = self.management.picker.as_ref().map(|p| p.search.clone());
         let hierarchy = matches!(
             write,
             Write::Delete(..) | Write::Rename(..) | Write::NewTag(..)
         );
+        // Refresh every affected photo, including a deferred removal after selection changed.
+        let edited: Vec<_> = if creation || matches!(write, Write::Tag(..)) {
+            targets
+                .iter()
+                .filter_map(|p| self.session.index(p))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let count = targets.len();
         let epoch = self.grid.epoch;
         let (tx, rx) = async_channel::bounded(1);
@@ -895,7 +917,10 @@ impl Viewer {
                 }
                 match result {
                     Err(e) if is_root => view.library.notice = Some(e),
-                    Err(e) => view.management.notice = Some(e),
+                    Err(e) => {
+                        view.management.notice = Some(e);
+                        view.refresh_picker();
+                    }
                     Ok((Some(roots), _, _)) => {
                         view.library.roots = roots;
                         if let Some(root) = &removed {
@@ -917,6 +942,7 @@ impl Viewer {
                         if let Some(tags) = tags {
                             let ids: BTreeSet<_> = tags.iter().map(|t| t.id).collect();
                             view.management.tags = tags;
+                            view.refresh_picker();
                             view.management.last_tag =
                                 view.management.last_tag.filter(|id| ids.contains(id));
                             view.session.filters.tags.retain(|id| ids.contains(id));
@@ -934,13 +960,19 @@ impl Viewer {
                             }
                             view.session.filter(view.session.query.clone());
                         }
+                        if let Some(picker) = picker
+                            && (creation || form)
+                        {
+                            view.finish_tag_edit(&picker, creation, cx);
+                        }
                         if let Some(id) = applied_tag {
                             view.management.last_tag = Some(id);
+                            view.management.dirty.extend(edited);
                         }
                         if draft.is_some() && draft == view.management.draft {
                             view.management.draft = None;
                         }
-                        if count > 1 {
+                        if count > 1 && applied_tag.is_none() {
                             view.management.notice = Some(format!("Updated {count} photos"));
                         }
                         if let Some(path) = path {
