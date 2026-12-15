@@ -25,8 +25,12 @@ flowchart LR
 读取媒体内容。图片字节不经 JSON IPC。资源状态继续遵循
 [ADR 0008](adr/0008-rust-owned-resource-projections.md)：Rust 是带版本投影的权威拥有方。
 
-实验性宿主 `apps/desktop-gpui` 每个进程创建一个 `OxyApp`，使用独立于 Tauri 的
-`oxyviewer-gpui/core-v2` 数据和缓存目录。`--temporary` 和冒烟测试使用独立临时目录。
+实验性宿主 `apps/desktop-gpui` 每个进程创建一个 `OxyApp`。默认与 Tauri 共用
+系统数据和缓存目录下的 `app.oxyviewer.desktop/core-v2`，共享资料库、标签、
+Core 配置和预览缓存（含自定义位置）。GPUI 的布局、快捷键和浏览历史仍保存在
+本地数据目录的 `oxyviewer-gpui/core-v2/workspace-v1.json`，旧 GPUI 资料库和缓存
+不自动合并。`OXY_GPUI_HOME` 可指定独立配置，`--temporary`、冒烟测试和网格性能
+测试始终使用独立临时目录。
 CoreRuntime 管理阻塞工作，ResourceService 为
 JPEG、PNG、WebP 提供 Full 原图资源，其余格式请求 Preview。临时结果通过
 CoreEvent 等待同路径、同级别、同源版本和 validAt 的后续正式投影。取得读取租约后释放

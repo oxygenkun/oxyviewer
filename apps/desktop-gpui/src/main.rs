@@ -1,4 +1,4 @@
-//! Native photo workspace backed by one isolated OxyApp.
+//! Native photo workspace backed by one OxyApp per process.
 mod app;
 mod browsing;
 mod diagnostics;

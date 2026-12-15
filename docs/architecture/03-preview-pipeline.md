@@ -393,9 +393,10 @@ up-tier 只查询 decoded 产物；RAW full 的相机 JPEG 替代由表示契约
 
 ### 10.2 容量策略与自定义位置
 
-Tauri `CacheManager` 为每个 preview 请求提供当前目录快照。默认目录来自平台
-`app_cache_dir()/previews`；自定义父目录会追加应用专属的 `OxyViewer Cache/previews`。位置和
-1–500 GB 容量上限写入 app data 配置，切换位置不迁移旧 artifact。
+Core 的 `CacheManager` 为每个 preview 请求提供当前目录快照。Tauri 和 GPUI 默认共用
+平台缓存目录下的 `app.oxyviewer.desktop/core-v2/previews`。选择自定义父目录后会追加
+`OxyViewer Cache/core-v2/previews`。位置和 1–500 GiB 容量上限保存在应用数据目录的
+`core-v2/cache-settings.json`，各进程启动时读取。切换位置不迁移旧 artifact。
 
 应用启动时会删除 app-owned preview 目录第一层的 pre-v2 平铺文件，不再读取、统计或裁剪旧布局。
 v3 artifact 文件是不可变内容，不能 touch，否则会使 resource 记录的 file revision 失效；
