@@ -71,7 +71,7 @@ bool oxy_apple_cached_jpeg(const uint8_t *bytes, size_t length,
 }
 
 int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *path, size_t path_len,
-                                        uint32_t max_size, uint8_t **pixels,
+                                        uint32_t max_size, bool embedded_only, uint8_t **pixels,
                                         size_t *pixels_len, uint32_t *width,
                                         uint32_t *height) {
   CGImageSourceRef source = oxy_image_source(path, path_len);
@@ -87,7 +87,9 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *path, size_t path_len,
       kCGImageSourceThumbnailMaxPixelSize,
       kCGImageSourceShouldCacheImmediately,
   };
-  const void *values[] = {kCFBooleanTrue, kCFBooleanTrue, size, kCFBooleanTrue};
+  // With both creation flags off ImageIO may only return an existing thumbnail.
+  const void *values[] = {embedded_only ? kCFBooleanFalse : kCFBooleanTrue,
+                          kCFBooleanTrue, size, kCFBooleanTrue};
   CFDictionaryRef options = CFDictionaryCreate(
       kCFAllocatorDefault, keys, values, 4, &kCFTypeDictionaryKeyCallBacks,
       &kCFTypeDictionaryValueCallBacks);
@@ -101,7 +103,9 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *path, size_t path_len,
 
   size_t image_width = CGImageGetWidth(image);
   size_t image_height = CGImageGetHeight(image);
-  if (image_width > UINT32_MAX || image_height > UINT32_MAX ||
+  if (!image_width || !image_height ||
+      (embedded_only && (image_width > max_size || image_height > max_size)) ||
+      image_width > UINT32_MAX || image_height > UINT32_MAX ||
       image_width > SIZE_MAX / 4 ||
       image_height > SIZE_MAX / (image_width * 4)) {
     CGImageRelease(image);

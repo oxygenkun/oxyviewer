@@ -143,6 +143,7 @@ export type GlobalPersonFolder = { folderPath: string, coverAssetPath: string, p
 export type GlobalPersonFolders = { folders: Array<GlobalPersonFolder>, total: number, };
 export type GlobalPersonGallery = { tuples: Array<PersonTuple>, total: number, folderCount: number, };
 export type HeifBackendKind = "cachedArtifact" | "windowsWic" | "appleImageIo" | "linuxVaapi" | "ffmpegSoftware" | "libheifSoftware";
+export type HeifBaseReady = { resource: MediaResourceDescriptor, width: number, height: number, displaySize: PixelDimensions, };
 export type HeifCapabilities = { backend: HeifBackendKind, acceleration: AccelerationKind, available: boolean, detail: string | null, };
 export type HeifDecodeSession = { id: string, generation: number, width: number, height: number, tileSize: number, expectedTiles: number, backend: HeifBackendKind, acceleration: AccelerationKind, status: HeifDecodeStatus, };
 export type HeifDecodeStatus = "decoding" | "complete" | "failed" | "cancelled";

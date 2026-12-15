@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_media::types::HeifDecodeSession>(&mut types, &cfg);
     register::<oxy_media::types::HeifDecodeStatus>(&mut types, &cfg);
     register::<oxy_media::types::HeifDiagnostics>(&mut types, &cfg);
+    register::<oxy_core::contracts::HeifBaseReady>(&mut types, &cfg);
     register::<oxy_core::contracts::HeifFullPresentation>(&mut types, &cfg);
     register::<oxy_core::contracts::HeifStatusEvent>(&mut types, &cfg);
     register::<oxy_media::types::HeifTilePayload>(&mut types, &cfg);

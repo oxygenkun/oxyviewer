@@ -4,7 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
-- [2026-12-15 GPUI HEIF delivery](2026-12-15-gpui-heif.md) measures concurrent base and full delivery, Metal display sharpening, and cold and warm window latency.
+- [2026-12-15 GPUI and Tauri HEIF delivery](2026-12-15-gpui-heif.md) measures concurrent base and full delivery, Metal display sharpening, and cold and warm window latency.
 - [2026-12-15 GPUI navigation and inspector preloading](2026-12-15-gpui-navigation.md)
   compares folder and selection latency with local camera fixtures.
 - [2026-12-15 GPUI desktop UI audit](2026-12-15-gpui-ui-audit.md)

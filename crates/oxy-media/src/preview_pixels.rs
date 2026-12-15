@@ -4,6 +4,40 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, imageops::Filter
 use lcms2::{Flags, Intent, PixelFormat, Profile, Transform};
 use std::io::Cursor;
 
+/// Transient, orientation-applied Loupe base. Never satisfies a 4096 Preview
+/// request and never causes a second primary-image decode.
+#[cfg(target_os = "macos")]
+pub fn embedded_heif_base(
+    path: &std::path::Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<(RgbaImage, crate::ImageDimensions)>, MediaError> {
+    use crate::backends::{apple_image_io, libheif};
+    use crate::decode_control::{DecodePriority, acquire_decode};
+    use crate::types::RenderLevel;
+    if cancelled() || !crate::formats::heif::quirks::sony::is_shif(path) {
+        return Ok(None);
+    }
+    let _permit = acquire_decode(RenderLevel::Preview, DecodePriority::Foreground, &cancelled)?;
+    let size = libheif::dimensions(path)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let image = apple_image_io::embedded_thumbnail(path, 1664)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    Ok(matches_embedded(image.dimensions(), size).then_some((image, size)))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn matches_embedded((w, h): (u32, u32), size: crate::ImageDimensions) -> bool {
+    // Sony stores a slightly different aspect (1616x1080 versus 7008x4672).
+    // Reject small sidebar JPEGs, rotated and differently cropped frames.
+    let a = u64::from(w) * u64::from(size.height);
+    let b = u64::from(h) * u64::from(size.width);
+    w.max(h) > 512 && w.max(h) <= 1664 && a.min(b) > 0 && a.abs_diff(b) <= a.max(b) / 100
+}
+
 /// Decode one leased preview off the UI thread. Keep a single texture below
 /// 64 MiB even when the preview is a passthrough camera original.
 pub fn preview_pixels(
@@ -272,6 +306,15 @@ pub fn tile_pixels(tile: crate::HeifTile) -> Result<RgbaImage, MediaError> {
 mod tests {
     use super::*;
     use crate::types::{PreviewContentRect, PreviewDisplaySize};
+
+    #[test]
+    fn medium_base_requires_matching_display_geometry() {
+        let size = (4672, 7008).into();
+        assert!(matches_embedded((1080, 1616), size));
+        for wrong in [(1616, 1080), (107, 160), (1080, 1440), (0, 0), (2000, 3000)] {
+            assert!(!matches_embedded(wrong, size));
+        }
+    }
 
     #[test]
     fn upload_rows_preserve_edges_and_drop_padding() {

@@ -15,6 +15,8 @@ use std::{path::PathBuf, sync::Arc};
 
 mod drag;
 mod heif;
+mod heif_base;
+pub use heif_base::HeifBase;
 mod loupe;
 pub use heif::{HeifFullInput, PreparedHeifFull};
 pub use loupe::{LoupeOptions, LoupePreviews, LoupeRequest};
@@ -25,6 +27,7 @@ pub struct ResourceService {
     pub(crate) cache: Arc<CacheManager>,
     pub(crate) files: Arc<FsCatalog>,
     pub(crate) heif: Arc<oxy_media::HeifDecodeService>,
+    pub(crate) heif_bases: heif_base::HeifBases,
 }
 
 pub struct PreviewInput {
@@ -93,6 +96,9 @@ impl ResourceService {
     }
 
     pub fn cancel_preview(&self, path: PathBuf, level: RenderLevel, request_id: &str) -> bool {
+        if level == RenderLevel::Full {
+            self.heif_bases.cancel(request_id);
+        }
         self.queue
             .cancel_request(PreviewIdentity { path, level }, request_id)
     }

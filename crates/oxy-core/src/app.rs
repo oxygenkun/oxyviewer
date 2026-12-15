@@ -143,6 +143,7 @@ impl OxyApp {
         let jobs = Arc::new(JobRegistry::default());
         let heif = Arc::new(oxy_media::HeifDecodeService::default());
         let resource_service = Arc::new(ResourceService {
+            heif_bases: Default::default(),
             runtime: runtime.clone(),
             queue: preview_queue.clone(),
             cache: cache.clone(),

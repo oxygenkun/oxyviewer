@@ -1,5 +1,19 @@
 # 04：HEIF 渐进瓦片与完整 JPEG 缓存
 
+## 两个客户端共用的 macOS 底图
+
+GPUI 和 Tauri 在提交前台 HEIF 原图时，都向 Core 的 `start_heif_bases` 提供当前缩略图
+是否可用及接收回调。Core 让原图与底图并行，按选图代次、取消状态、缓存失效和文件版本
+丢弃旧结果。预取不走这条路径。网格和胶片栏继续使用 Thumbnail。
+
+- 已有缩略图就直接复用。没有缩略图且本次运行还未成功读过内嵌中图时，同时请求
+  Thumbnail、内嵌中图和 Full。Sony 样片的缩略图来自 160 像素 JPEG。
+- Media 验证 Sony SHIF 标识，读取主图显示尺寸，用 ImageIO 只取已有内嵌图。
+  中图的长边须大于 512 且不超过 1664 像素，方向校正后宽高比误差最多 1%。
+  样片实际为 1080 × 1616。中图只用于显示，不写入 4096 Preview 缓存。
+- 首次成功后，无现成底图时只并行请求中图与 Full。中图缺失或不合格才补缩略图。
+  两个客户端都拒绝用迟到的小图覆盖更清晰的图。
+
 ## 原生大图调度
 
 GPUI 进入大图时先注册两个接收通道，再向 Core 的 `LoupePreviews::open` 提交选图。
@@ -7,9 +21,8 @@ Core 在选图时捕获原图请求的代次，使用独立工作线程提交底
 最新的一个等待任务。底图和原图沿用各自的解码配额，任何一方均可先出图。仅浏览网格
 时不启动大图。普通预览测试仍只请求预览。
 
-- macOS 上，Core 始终以 Thumbnail 为底图，完整图缓存未命中时使用原生分块。
-  旧配置的 `nativeTiles` 和环境变量 `OXY_GPUI_HEIF_TILES`已停用。锐化只影响像素处理与缓存匹配。
-  已验证的 Sony 内嵌 JPEG 可以直接显示，无须再生成 4096 像素预览。
+- macOS 上，完整图缓存未命中时使用原生分块。
+  旧配置的 `nativeTiles` 和环境变量 `OXY_GPUI_HEIF_TILES` 已停用。锐化只影响像素处理与缓存匹配。
   ImageIO 仍先解完整图，再按中心优先发布 512 像素分块。
 - Windows 和 Linux 同时启动 Preview 和 Full。macOS 进入 FFmpeg 或 libheif
   兼容解码时，Media 在解码前通知 Core 升级底图。原图失败也会触发一次升级。
@@ -31,7 +44,9 @@ Display projection 仅返回当前显示请求，不写入通用 `(path, level)`
 显示锐化仅针对已验证的 Sony HIF：原生入口检查有界 ftyp 中的 SHIF brand，其他来源
 强制使用 None。缓存查询与瓦片生成使用同一有效开关，不因文件扩展名或通用设置而
 对未验证的 HEIF 应用后处理。
-tile metadata 走 event，RGBA/JPEG bytes 走 `oxy-media://`，不进入 JSON。
+分块描述通过事件发送。临时底图描述 `HeifBaseReady` 通过本次请求的 Tauri Channel 发送。
+WebView 用主图显示尺寸布局，将底图画在原图画布下方，原图就绪或切图时清除底图。
+RGBA/JPEG 字节都走 `oxy-media://`，不进入 JSON。底图读取结束或被丢弃时释放租约。
 
 架构决策见 [ADR 0004](../adr/0004-heif-full-resolution-sessions.md)。
 
@@ -43,7 +58,7 @@ command JSON，又会发生 base64/数组序列化和多次复制。
 
 完整图方案把问题拆开：
 
-- preview JPEG：统一 preview pipeline 提供，快速、可缓存、作为临时底图；
+- 底图可使用已有缩略图或由 Core 交付的临时 RGBA 图层；
 - full display tiles：一次有身份的后台 session 解码，按后端保存 RGBA 或 JPEG tile；
 - tile metadata：通过 Tauri event 发送；
 - tile bytes：通过 `oxy-media://` 自定义协议按 URL 读取；
@@ -57,7 +72,7 @@ command JSON，又会发生 base64/数组序列化和多次复制。
 flowchart LR
     subgraph frontend["React"]
         loupe["Loupe"]
-        basePreview["embedded JPEG temporary Thumbnail"]
+        basePreview["retained Thumbnail"]
         tileCanvas["HeifTileCanvas"]
         eventListener["Tauri event listeners"]
     end
@@ -81,7 +96,9 @@ flowchart LR
     loupe --> tileCanvas
     tileCanvas --> startCommand
     tileCanvas --> cancelCommand
-    startCommand --> service
+    startCommand --> core["oxy-core ResourceService"]
+    core --> service
+    core -->|HeifBaseReady channel| tileCanvas
     cancelCommand --> service
     service --> backendProbe
     backendProbe --> backend

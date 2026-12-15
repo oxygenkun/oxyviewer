@@ -425,7 +425,8 @@ impl Services {
 
     pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
         self.selected.replace(&self.core, request.clone(), None);
-        let (result, base) = async_channel::bounded(2);
+        let (result, base) = async_channel::bounded(3);
+        let frames = result.clone();
         let selection = self.selected.clone();
         let app = Arc::clone(&self.core);
         let load = move |request: Request, prepared: Result<_, String>| {
@@ -452,9 +453,27 @@ impl Services {
             let (job, full) = self.full_receiver();
             let app = Arc::clone(&self.core);
             let selected = self.selected.clone();
-            self.previews.open(request, options, load, move |delivery| {
-                job.is_some_and(|job| job.present(&app, &selected, delivery))
-            });
+            let current = selected.clone();
+            let id = request.id;
+            self.previews.open(
+                request,
+                options,
+                load,
+                move |frame| {
+                    if !current.current(id) || frames.is_closed() {
+                        return;
+                    }
+                    let started = std::time::Instant::now();
+                    let _ = frames.try_send(Ok(Photo {
+                        size: frame.pixels.dimensions(),
+                        image: preview::drawable(frame.pixels),
+                        bytes: frame.source_bytes,
+                        ready: frame.elapsed,
+                        pixels: started.elapsed(),
+                    }));
+                },
+                move |delivery| job.is_some_and(|job| job.present(&app, &selected, delivery)),
+            );
             Display {
                 base,
                 full: Some(full),

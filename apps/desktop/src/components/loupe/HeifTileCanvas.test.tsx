@@ -76,6 +76,50 @@ async function render(selected = asset, displaySharpening = true, previewDisplay
 }
 
 describe("HEIF full presentation lifecycle", () => {
+  it("upgrades a base once and releases slower, stale and superseded WebView frames", async () => {
+    const putImageData = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class {});
+    let finish!: (buffer: ArrayBuffer) => void;
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: () => new Promise<ArrayBuffer>((resolve) => { finish = resolve; }) })
+      .mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new ArrayBuffer(4 * 8 * 4) }));
+    await render();
+    const { receive, hasThumbnail } = mocks.start.mock.calls[0][5];
+    expect(hasThumbnail).toBe(false);
+    const frame = (key: string, width: number) => ({
+      resource: { resourceId: key, url: key }, width, height: 4, displaySize: { width: 6000, height: 4000 },
+    });
+    const slow = receive(frame("small", 2));
+    await Promise.resolve();
+    await act(async () => receive(frame("medium", 8)));
+    finish(new ArrayBuffer(4 * 2 * 4));
+    await slow;
+    expect(putImageData).toHaveBeenCalledTimes(1);
+    expect(container.querySelector("canvas")?.width).toBe(8);
+    expect(imageSize).toHaveBeenCalledWith({ width: 6000, height: 4000 });
+    await render({ ...asset, id: "next", path: "/photos/b.hif" });
+    await receive(frame("late", 16));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(putImageData).toHaveBeenCalledTimes(1);
+    for (const key of ["small", "medium", "late"]) expect(mocks.release).toHaveBeenCalledWith(key);
+  });
+
+  it("keeps full detail when a base arrives after the cached JPEG loads", async () => {
+    mocks.start.mockResolvedValue(artifact);
+    const fetchBase = vi.fn();
+    vi.stubGlobal("fetch", fetchBase);
+    await render();
+    await act(async () => { container.querySelector("img")!.dispatchEvent(new Event("load")); });
+    await mocks.start.mock.calls[0][5].receive({
+      resource: { resourceId: "late", url: "late" }, width: 1, height: 1,
+    });
+    expect(fetchBase).not.toHaveBeenCalled();
+    expect(mocks.release).toHaveBeenCalledWith("late");
+    expect(container.querySelector("img")?.src).toContain("/full");
+  });
+
   it("commits the first tile visibility before scheduling its paint frame", async () => {
     mocks.start.mockResolvedValue({ delivery: "tiles", session: {
       id: "session", width: 1024, height: 512, tileSize: 512,

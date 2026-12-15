@@ -240,6 +240,10 @@ impl Viewer {
 
     pub(crate) fn loupe_options(&self) -> oxy_core::resources::service::LoupeOptions {
         oxy_core::resources::service::LoupeOptions {
+            has_thumbnail: self
+                .session
+                .selected
+                .is_some_and(|i| matches!(self.grid.images.get(&i), Some(Some(_)))),
             display_sharpening: std::env::var_os("OXY_GPUI_HIF_SHARPEN")
                 .map_or(self.layout.sharpen, |v| v == "1"),
         }

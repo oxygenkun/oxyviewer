@@ -164,6 +164,17 @@ pub struct CacheSettings {
     pub used_size_bytes: u64,
 }
 
+/// One transient upright RGBA base layer, delivered on the requesting window's channel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct HeifBaseReady {
+    pub resource: oxy_media::types::MediaResourceDescriptor,
+    pub width: u32,
+    pub height: u32,
+    pub display_size: oxy_media::types::PixelDimensions,
+}
+
 /// Mutable cache preferences. `custom_parent = None` restores the platform
 /// default; custom parents always receive an app-owned child directory.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

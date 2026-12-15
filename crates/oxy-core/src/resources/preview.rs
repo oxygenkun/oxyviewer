@@ -456,6 +456,22 @@ impl PreviewQueue {
             .ok_or_else(|| "background full request requires an active selection".into())
     }
 
+    pub(crate) fn loupe_generation(&self) -> u64 {
+        self.loupe.request_generation.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn full_selection_current(&self, epoch: u64, generation: u64) -> bool {
+        self.loupe_generation() == generation
+            && self
+                .loupe
+                .work
+                .0
+                .lock()
+                .expect("preview queue lock poisoned")
+                .check_selection(Some(epoch))
+                .is_ok()
+    }
+
     pub fn check_full_selection(&self, epoch: u64, request_id: &str) -> Result<(), String> {
         let mut work = self
             .loupe

@@ -85,7 +85,8 @@ export async function cancelPersonOperation(operationId: string): Promise<void> 
 }
 import { embeddedOnlyTagPaths, normalizeCustomTag } from "@/lib/assets/tagTree";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { HeifBaseReady } from "@/types";
 import { beginAssetDragSession } from "@/lib/assets/assetDragSession";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -1287,6 +1288,7 @@ export async function startHeifFull(
   displaySharpening: boolean,
   signal?: AbortSignal,
   priority: PreviewPriority = "loupe",
+  base?: { hasThumbnail: boolean; receive: (frame: HeifBaseReady) => void },
 ): Promise<
   | { delivery: "artifact"; projection: ImageProjection; result: PreviewResult }
   | Extract<HeifFullPresentation, { delivery: "tiles" }>
@@ -1301,6 +1303,9 @@ export async function startHeifFull(
   try {
     const presentation = await invoke<HeifFullPresentation>("start_heif_full", {
       requestId, path, generation, displaySharpening, priority,
+      ...(base && priority === "loupe" ? {
+        base: [base.hasThumbnail, new Channel<HeifBaseReady>(base.receive)],
+      } : {}),
     });
     if (signal?.aborted) {
       if (presentation.delivery === "artifact") {

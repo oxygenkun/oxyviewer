@@ -17,9 +17,10 @@ const MAX_EDGE: u32 = 512;
 /// Display sharpening has only been compared against Sony's HIF decoder.
 /// Require the SHIF file-type brand, not an extension or a payload string match.
 pub(crate) fn display_sharpening(path: &Path, requested: bool) -> bool {
-    if !requested {
-        return false;
-    }
+    requested && is_shif(path)
+}
+
+pub(crate) fn is_shif(path: &Path) -> bool {
     let read_brand = || -> std::io::Result<bool> {
         let mut file = File::open(path)?;
         let mut header = [0; 8];

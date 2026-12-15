@@ -146,8 +146,11 @@ pub(crate) async fn start_heif_full(
     generation: u64,
     display_sharpening: bool,
     priority: Option<PreviewPriority>,
-    state: State<'_, AppState>,
+    base: Option<(bool, tauri::ipc::JavaScriptChannelId)>,
+    webview: tauri::Webview,
 ) -> Result<HeifFullPresentation, String> {
+    use tauri::Manager;
+    let state = webview.state::<AppState>();
     let service = state.resource_service.clone();
     let prepared = service.prepare_heif_full(oxy_core::resources::service::HeifFullInput {
         request_id,
@@ -156,6 +159,17 @@ pub(crate) async fn start_heif_full(
         display_sharpening,
         priority: priority.unwrap_or(PreviewPriority::Loupe),
     })?;
+    if let Some((has_thumbnail, channel)) = base {
+        let registry = state.media_resources.clone();
+        let channel = channel.channel_on(webview.clone());
+        service.start_heif_bases(
+            &prepared,
+            has_thumbnail,
+            std::sync::Arc::new(move |frame| {
+                frame.publish_webview(&registry, |ready| channel.send(ready).is_ok());
+            }),
+        );
+    }
     tauri::async_runtime::spawn_blocking(move || service.resolve_heif_full(prepared))
         .await
         .map_err(|error| error.to_string())?

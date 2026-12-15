@@ -10,11 +10,13 @@ import {
 } from "@/lib/api";
 import { getBrowserImageDrawable, getBrowserImageResourceId, markBrowserImageReady } from "@/lib/cache/browserImageCache";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
+import { getFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { expectedHeifTiles, HeifTileProgressTracker } from "@/lib/preview/heifTileProgress";
 import { perfMark, isPerfActive } from "@/lib/diagnostics/perfProbe";
 import { beginPreviewDebug } from "@/lib/diagnostics/previewDebug";
 import type {
   AssetSummary,
+  HeifBaseReady,
   HeifDecodeStatus,
   HeifDiagnostics,
   HeifStatusEvent,
@@ -47,9 +49,11 @@ export function HeifTileCanvas({
   onStatus,
 }: HeifTileCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const baseHost = useRef<HTMLDivElement>(null);
   const previewSizeRef = useRef(previewDisplaySize);
   useLayoutEffect(() => { previewSizeRef.current = previewDisplaySize; }, [previewDisplaySize]);
   const [canvasVisible, setCanvasVisible] = useState(false);
+  const endBase = useRef<(() => void) | undefined>(undefined);
   const memoryHostRef = useRef<HTMLDivElement>(null);
   const cacheIdentity = `${asset.id}:${asset.modifiedAtMs}:${displaySharpening}`;
   const memoryKey = `heif-display:${cacheIdentity}`;
@@ -136,6 +140,40 @@ export function HeifTileCanvas({
     let sessionId: string | undefined;
     let disposed = false;
     const tileRequests = new AbortController();
+    const baseRequests = new AbortController();
+    const host = baseHost.current;
+    let baseEdge = 0;
+    const clearBase = () => {
+      baseRequests.abort();
+      host?.replaceChildren();
+    };
+    endBase.current = clearBase;
+    const receiveBase = async ({ resource, width, height, displaySize }: HeifBaseReady) => {
+      const edge = Math.max(width, height);
+      const stale = () => disposed || baseRequests.signal.aborted || edge <= baseEdge;
+      try {
+        if (!host || stale()) return;
+        const response = await fetch(heifTileUrl(resource.url), { signal: baseRequests.signal });
+        if (!response.ok || stale()) return;
+        const buffer = await response.arrayBuffer();
+        if (stale() || buffer.byteLength !== width * height * 4) return;
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        canvas.className = "loupe__heif-canvas";
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        context.putImageData(new ImageData(new Uint8ClampedArray(buffer), width, height), 0, 0);
+        host.replaceChildren(canvas);
+        baseEdge = edge;
+        onImageSize(displaySize);
+        perfMark("heif:base-painted", { assetName: asset.name, width, height });
+      } catch {
+        // The existing grid image and independent full delivery stay usable.
+      } finally {
+        releaseUnretainedMediaResource(resource.resourceId);
+      }
+    };
     const unlisten: Array<() => void> = [];
     const stopListeners = () => {
       for (const stop of unlisten.splice(0)) stop();
@@ -193,6 +231,7 @@ export function HeifTileCanvas({
             onImageSize({ width: canvas.width, height: canvas.height });
             markBrowserImageReady(memoryKey, { width: canvas.width, height: canvas.height }, canvas);
           }
+          clearBase();
           setDisplayedCachedImage(undefined);
           setCachedImage(undefined);
           debug?.complete(completed);
@@ -376,6 +415,10 @@ export function HeifTileCanvas({
         displaySharpening,
         tileRequests.signal,
         priority,
+        priority === "loupe" ? {
+          hasThumbnail: Boolean(getFolderThumbnail(asset)),
+          receive: receiveBase,
+        } : undefined,
       );
       if (presentation.delivery === "artifact") {
         const result = presentation.result;
@@ -446,6 +489,8 @@ export function HeifTileCanvas({
 
     return () => {
       disposed = true;
+      endBase.current = undefined;
+      clearBase();
       tileRequests.abort();
       tileQueue.length = 0;
       if (firstPaintFrame !== undefined) cancelAnimationFrame(firstPaintFrame);
@@ -469,6 +514,7 @@ export function HeifTileCanvas({
   ]);
 
   return <>
+    <div ref={baseHost} style={{ display: "contents" }} />
     <canvas key={memoryKey} className="loupe__heif-canvas" ref={canvasRef}
       style={{ visibility: canvasVisible ? "visible" : "hidden" }} />
     <div ref={memoryHostRef} style={{ display: "contents" }} />
@@ -491,6 +537,7 @@ export function HeifTileCanvas({
         markBrowserImageReady(memoryKey, {
           width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight,
         }, event.currentTarget, pendingCachedImage.resource?.resourceId);
+        endBase.current?.();
         setDisplayedCachedImage({ identity: cacheIdentity, result: pendingCachedImage });
         onImageSize({ width: pendingCachedImage.width, height: pendingCachedImage.height });
         onStatus("complete");

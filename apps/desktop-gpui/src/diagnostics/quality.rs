@@ -214,6 +214,7 @@ fn hif(services: &Services, path: &std::path::Path, native: bool) -> Result<Rgba
         Request::new(if native { 1 } else { 2 }, path.to_owned()),
         Some(oxy_core::resources::service::LoupeOptions {
             display_sharpening: false,
+            ..Default::default()
         }),
     );
     let rx = display.full.ok_or("Missing HIF delivery")?;

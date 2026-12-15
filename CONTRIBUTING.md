@@ -218,8 +218,10 @@ A persistent profile checks for a release once after one minute by default.
 adjacent XMP, and explicit file operations can change originals. Test on copies.
 
 Loupe normally starts with a preview up to 4096 px. For HEIF, Core starts
-the base image and full detail together. Native macOS sessions use a
-thumbnail while ImageIO decodes full detail. FFmpeg gets a concurrent preview.
+the base image and full detail together. On macOS, GPUI and Tauri reuse the
+grid thumbnail while ImageIO reads the embedded Sony HIF base (up to 1664 px).
+A cold direct open starts a thumbnail as well. GPUI requests a concurrent
+preview for FFmpeg tiles.
 Scroll vertically to zoom at the pointer by default. Horizontal pixel
 scrolling pans the photo. Drag the image or the viewport in the corner
 navigator to pan. Pinch and wheel zoom use the sensitivity in Display.

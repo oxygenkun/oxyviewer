@@ -42,6 +42,7 @@ unsafe extern "C" {
         path: *const u8,
         path_len: usize,
         max_size: u32,
+        embedded_only: bool,
         pixels: *mut *mut u8,
         pixels_len: *mut usize,
         width: *mut u32,
@@ -142,6 +143,14 @@ pub fn can_decode(path: &Path) -> Result<(), MediaError> {
 }
 
 pub fn decode_rgba8(path: &Path, max_size: u32) -> Result<DynamicImage, MediaError> {
+    read_rgba8(path, max_size, false)
+}
+
+pub(crate) fn embedded_thumbnail(path: &Path, max_size: u32) -> Result<RgbaImage, MediaError> {
+    read_rgba8(path, max_size, true).map(DynamicImage::into_rgba8)
+}
+
+fn read_rgba8(path: &Path, max_size: u32, embedded_only: bool) -> Result<DynamicImage, MediaError> {
     let path_bytes = path.as_os_str().as_bytes();
     let mut pixels = ptr::null_mut();
     let mut pixels_len = 0;
@@ -152,6 +161,7 @@ pub fn decode_rgba8(path: &Path, max_size: u32) -> Result<DynamicImage, MediaErr
             path_bytes.as_ptr(),
             path_bytes.len(),
             max_size.max(1),
+            embedded_only,
             &mut pixels,
             &mut pixels_len,
             &mut width,

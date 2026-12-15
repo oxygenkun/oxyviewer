@@ -290,8 +290,28 @@ mod tests {
         assert_eq!(tiles.iter().map(|t| t.w * t.h).sum::<u32>(), 4672 * 7008);
         let photo = display.base.recv_blocking().unwrap().unwrap();
         if cfg!(target_os = "macos") {
-            assert!(photo.size.0.max(photo.size.1) <= 512);
-            assert!(display.base.recv_blocking().is_err());
+            let mut sizes = vec![photo.size];
+            while let Ok(base) = display.base.recv_blocking() {
+                sizes.push(base.unwrap().size);
+            }
+            assert_eq!(sizes.last(), Some(&(1080, 1616)), "{sizes:?}");
+            println!("base sizes={sizes:?}");
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/DSC00511.HIF")
+                .canonicalize()
+                .unwrap();
+            let next = services.open(Request::new(2, path), Some(LoupeOptions::default()));
+            assert_eq!(
+                next.base.recv_blocking().unwrap().unwrap().size,
+                (1080, 1616)
+            );
+            while let Ok(update) = next.full.as_ref().unwrap().recv_blocking() {
+                if let Update::Finished(result) = update {
+                    result.unwrap();
+                    break;
+                }
+            }
+            assert!(next.base.recv_blocking().is_err());
         }
         println!(
             "base={:?} base_core={:?} first={:?} all={all:?} tiles={}",
