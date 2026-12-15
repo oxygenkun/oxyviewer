@@ -187,6 +187,10 @@ sequenceDiagram
 macOS 当前平台 adapter 是 ImageIO，Windows 有 WIC 探测。能力“存在”不代表一定使用，更不代表确认了 GPU。无法从公开 API 验证时，
 acceleration 必须报告 `Unknown`，不能为了 UI 好看标成 `Hardware`。
 
+已验证 Sony 的显示锐化在 macOS 优先使用 Metal。整数亮度、边缘延拓、截断和透明度
+与 CPU 一致。两个临时共享缓冲区各限制在 256 MiB，计算成功后才替换输入。
+Metal 不可用时继续使用逐块 CPU 处理。该步骤不改变解码器加速类型。
+
 ```mermaid
 flowchart TD
     begin["begin HEIF session"] --> platformProbe{首选平台 adapter 可解此文件?}
