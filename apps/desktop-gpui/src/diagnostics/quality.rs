@@ -1943,15 +1943,16 @@ fn workspace() -> Result<(), String> {
             cx.update(|cx| assert!(model.read(cx).settings.cache_limit_valid()));
         }
         if stage == "keys" {
-            probe(&mut cx, "key", 580., 221.)?;
+            let first_slot = (580., 239.);
+            probe(&mut cx, "key", first_slot.0, first_slot.1)?;
             cx.update(|cx| assert_eq!(model.read(cx).bindings.capture, Some((0, 0))));
-            click(&mut cx, 580., 221.)?;
+            click(&mut cx, first_slot.0, first_slot.1)?;
             cx.update(|cx| assert!(model.read(cx).bindings.capture.is_none()));
-            click(&mut cx, 580., 221.)?;
+            click(&mut cx, first_slot.0, first_slot.1)?;
             press(&mut cx, "right")?;
             cx.update(|cx| assert!(model.read(cx).bindings.capture.is_none()));
             capture(&mut cx, "shortcut-conflict")?;
-            click(&mut cx, 580., 221.)?;
+            click(&mut cx, first_slot.0, first_slot.1)?;
             cx.update(|cx| assert_eq!(model.read(cx).bindings.capture, Some((0, 0))));
             press(&mut cx, "escape")?;
             cx.update(|cx| {

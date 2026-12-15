@@ -441,18 +441,7 @@ impl Viewer {
                 let action = self.layout.text(b.0);
                 let controls = row()
                     .min_h(px(FIELD))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(CAPTION)
-                                    .text_color(theme.muted_foreground)
-                                    .child(scope),
-                            )
-                            .child(action),
-                    )
+                    .child(div().flex_1().min_w_0().child(action))
                     .children(keys.pair(b).into_iter().enumerate().map(|(slot, k)| {
                         let active = keys.capture == Some((i, slot));
                         button(
@@ -491,15 +480,25 @@ impl Viewer {
                         )
                         .child(icon(IconName::RotateCcw, 13.)),
                     );
-                div().child(controls).when_some(
-                    keys.notice.as_ref().filter(|(index, _)| *index == i),
-                    |d, (_, err)| {
-                        d.child(gpui_kit::component::alert::Alert::error(
-                            "binding-error",
-                            err.message(&self.layout),
-                        ))
-                    },
-                )
+                div()
+                    .when(i == 0 || ACTIONS[i - 1].1 != b.1, |d| {
+                        d.child(
+                            row()
+                                .min_h(px(CONTROL))
+                                .text_color(theme.muted_foreground)
+                                .child(crate::ui::components::heading(scope)),
+                        )
+                    })
+                    .child(controls)
+                    .when_some(
+                        keys.notice.as_ref().filter(|(index, _)| *index == i),
+                        |d, (_, err)| {
+                            d.child(gpui_kit::component::alert::Alert::error(
+                                "binding-error",
+                                err.message(&self.layout),
+                            ))
+                        },
+                    )
             }))
     }
 }
