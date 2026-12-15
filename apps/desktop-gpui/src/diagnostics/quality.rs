@@ -418,6 +418,7 @@ fn workspace() -> Result<(), String> {
         ("compact", 560., 400., 1.),
         ("portrait", 900., 540., 1.),
         ("grid", 1200., 720., 1.),
+        ("folders-compact", 560., 400., 1.5),
         ("folders", 1200., 720., 1.),
         ("tags", 1200., 720., 1.),
         ("result", 1200., 720., 1.),
@@ -459,6 +460,7 @@ fn workspace() -> Result<(), String> {
                 };
                 view.layout.chinese = !matches!(stage, "start" | "compact" | "large-settings");
                 view.layout.font_percent = match stage {
+                    "folders-compact" => 175,
                     "narrow" | "compact" | "large-settings" => 125,
                     "portrait" => 90,
                     _ => 100,
@@ -504,6 +506,7 @@ fn workspace() -> Result<(), String> {
                     stage,
                     "start"
                         | "chinese"
+                        | "folders-compact"
                         | "folders"
                         | "tags"
                         | "tag-filter"
@@ -536,7 +539,7 @@ fn workspace() -> Result<(), String> {
                         }
                         view.management.cursor = view.session.len();
                     }
-                    "folders" => {
+                    "folders" | "folders-compact" => {
                         view.library.roots = vec![
                             "Field Notes".into(),
                             "Archive".into(),
@@ -545,7 +548,8 @@ fn workspace() -> Result<(), String> {
                         view.library.directory = Some("Field Notes".into());
                         view.library.nodes = vec![
                             (0, "Field Notes".into(), true, true),
-                            (1, "Field Notes/Portraits".into(), false, true),
+                            (1, "Field Notes/Portraits".into(), true, true),
+                            (2, "Field Notes/Portraits/Studio".into(), false, false),
                             (1, "Field Notes/Trips".into(), false, true),
                         ];
                     }
@@ -1256,18 +1260,49 @@ fn workspace() -> Result<(), String> {
                 ActiveTheme, Theme,
                 scroll::{ScrollbarHandle, ScrollbarMode},
             };
+            let folders =
+                cx.update(|cx| model.read(cx).library.outline.as_ref().unwrap().scroll(cx));
+            let viewport = folders.viewport_bounds();
+            let x = f32::from(viewport.origin.x) as u32;
+            let y = f32::from(viewport.origin.y) as u32;
+            // Sample the blank leading inset, away from glyphs and antialiased edges.
+            let height = crate::ui::theme::TREE_ROW_MIN as u32;
+            let center = y + height / 2;
+            let selected = image.get_pixel(x + 4, center);
+            let rest = image.get_pixel(x + 4, center + height);
+            assert_eq!(image.get_pixel(x, y), rest, "rounded selection corner");
+            move_to(&mut cx, (x + 80) as f32, (center + height) as f32)?;
+            let hover = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            let fill = hover.get_pixel(x + 4, center + height);
+            // Hover should be halfway between the sidebar and selection, allowing
+            // for rounding when the GPU composites into an 8-bit surface.
+            let midpoint = u16::from(rest[0]) + u16::from(selected[0]);
+            assert!(
+                rest[0] < fill[0] && (2 * u16::from(fill[0])).abs_diff(midpoint) <= 2,
+                "distinct row fills"
+            );
+            assert_eq!(hover.get_pixel(x + 4, center), selected);
+            capture(&mut cx, "folders-hover")?;
+            move_to(&mut cx, 300., 400.)?;
+            let leave = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            assert_eq!(leave.get_pixel(x + 4, center + height), rest);
+            assert_eq!(leave.get_pixel(x + 4, center), selected);
+
             // Force a visible track for the click, independent of OS auto-hide.
-            let (mode, folders) = cx.update(|cx| {
+            let mode = cx.update(|cx| {
                 let mode = cx.theme().scrollbar_mode;
                 Theme::set_scrollbar_mode(ScrollbarMode::Always, cx);
-                let folders = model.update(cx, |view, cx| {
+                model.update(cx, |view, cx| {
                     view.library
                         .roots
                         .extend((0..40).map(|i| format!("Album {i}").into()));
                     cx.notify();
-                    view.library.outline.as_ref().unwrap().scroll(cx)
                 });
-                (mode, folders)
+                mode
             });
             cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                 .map_err(|e| e.to_string())?;

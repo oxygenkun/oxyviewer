@@ -3,9 +3,10 @@ use crate::{
     ui::theme::*,
 };
 use gpui::{Div, ElementId, FontWeight, div, prelude::*, px, rgb};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, Selectable, Sizable, Theme,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonVariant, ButtonVariants},
     scroll::ScrollableElement,
 };
 
@@ -77,24 +78,94 @@ pub(crate) fn command_button(
         .on_click(move |_, window, cx| window.dispatch_action(Box::new(command), cx))
 }
 
-/// Directory and tag rows share one hover surface across the disclosure and title.
-pub fn tree_row(selected: bool, theme: &Theme) -> Div {
+/// Keep the whole row painted, including the indent and trailing actions.
+/// Cap indentation in narrow panels so deep paths still have a text column.
+pub fn tree_row(depth: usize, selected: bool, enabled: bool, theme: &Theme) -> Div {
     row()
-        .relative()
+        .w_full()
+        .h_8()
+        .min_h(px(TREE_ROW_MIN))
+        .flex_none()
         .rounded(theme.radius)
         .gap_0()
-        .when(!selected, |d| d.hover(|s| s.bg(theme.sidebar_accent)))
-        .when(selected, |d| {
-            d.bg(theme.sidebar_accent).child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top(px(8.))
-                    .w(px(1.))
-                    .h(px(13.))
-                    .bg(theme.primary),
-            )
+        .pl_1()
+        .pr_2()
+        .when(enabled && !selected, |d| {
+            d.hover(|s| s.bg(theme.list_hover))
         })
+        .when(selected, |d| d.bg(theme.sidebar_accent))
+        .child(
+            div()
+                .flex_none()
+                .w(px(TREE_INDENT * depth as f32))
+                .max_w(gpui::relative(0.35)),
+        )
+}
+
+/// Reserve the disclosure lane for leaves without creating an empty button.
+pub fn tree_disclosure(toggle: Option<Button>, expanded: bool, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .w(px(TREE_ACTION))
+        .children(toggle.map(|button| {
+            button
+                .min_w_0()
+                .w_full()
+                .aria_expanded(expanded)
+                .with_variant(ButtonVariant::Text)
+                .child(
+                    icon(
+                        if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        },
+                        12.,
+                    )
+                    .text_color(theme.muted_foreground),
+                )
+        }))
+}
+
+pub fn nav_count(count: impl ToString, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .text_size(BODY)
+        .font_weight(FontWeight::NORMAL)
+        .text_color(theme.muted_foreground)
+        .child(count.to_string())
+}
+
+pub fn tree_button(
+    control: Button,
+    selected: bool,
+    glyph: IconName,
+    label: Div,
+    theme: &Theme,
+) -> Button {
+    control
+        .with_variant(ButtonVariant::Text)
+        .aria_selected(selected)
+        .min_w_0()
+        .flex_1()
+        .h_full()
+        .child(
+            row()
+                .w_full()
+                .gap_2()
+                .text_size(NAV_LABEL)
+                .font_weight(if selected {
+                    FontWeight::MEDIUM
+                } else {
+                    FontWeight::NORMAL
+                })
+                .child(icon(glyph, 16.).text_color(if selected {
+                    theme.sidebar_accent_foreground
+                } else {
+                    theme.muted_foreground
+                }))
+                .child(label.flex_1().min_w_0()),
+        )
 }
 
 pub fn segments(theme: &Theme) -> Div {

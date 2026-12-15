@@ -6,6 +6,7 @@ const BASE: f32 = 16.;
 pub const CAPTION: Rems = rems(11. / BASE);
 pub const BODY: Rems = rems(12. / BASE);
 pub const HEADING: Rems = rems(13. / BASE);
+pub const NAV_LABEL: Rems = rems(14. / BASE);
 pub const TITLE: Rems = rems(16. / BASE);
 pub const PAGE_TITLE: Rems = rems(20. / BASE);
 pub const BADGE: Rems = rems(10. / BASE);
@@ -13,8 +14,12 @@ pub const BADGE: Rems = rems(10. / BASE);
 pub const CONTROL: f32 = 26.;
 pub const FIELD: f32 = 30.;
 pub const SETTING_ROW: f32 = 44.;
-const RADIUS: f32 = 6.;
+const RADIUS: f32 = 8.;
 const RADIUS_GROUP: f32 = 10.;
+
+pub const TREE_ROW_MIN: f32 = 32.;
+pub const TREE_INDENT: f32 = 16.;
+pub const TREE_ACTION: f32 = 20.;
 
 const GROUP_FILL: u32 = 0xffffff0f;
 const SELECTION_BORDER: u32 = (ACCENT << 8) | 0x61;
@@ -22,17 +27,19 @@ pub const FOCUS_FRAME: u32 = 0x30d158;
 const DANGER: u32 = 0xff908c;
 
 pub fn photo_matte() -> gpui::Hsla {
-    rgb(CANVAS).into()
+    rgb(0x1c1c1e).into()
 }
-const CANVAS: u32 = 0x1c1c1e;
-const PANEL: u32 = 0x2c2c2e;
-const RAISED: u32 = 0x3a3a3c;
-const SELECTED: u32 = 0x49494e;
-const TEXT: u32 = 0xf2f2f7;
-const MUTED: u32 = 0xaaaab0;
+
+// Nova neutral dark surfaces. Keep the lime action color and the photo matte
+// independent of the navigation, fields and popup palette.
+const CANVAS: u32 = 0x0a0a0a;
+const PANEL: u32 = 0x171717;
+const RAISED: u32 = 0x262626;
+const PRESSED: u32 = 0x333333;
+const TEXT: u32 = 0xfafafa;
+const MUTED: u32 = 0xa1a1a1;
 const ACCENT: u32 = 0xd6ff58;
 const LINE: u32 = 0xffffff1a;
-const HOVER: u32 = 0xffffff14;
 pub const TOOLBAR: f32 = 52.;
 pub const FILTERBAR: f32 = 44.;
 pub const HEADER: f32 = TOOLBAR + FILTERBAR;
@@ -59,7 +66,7 @@ pub fn init(cx: &mut App) {
         c.foreground = rgb(TEXT).into();
         c.muted_foreground = rgb(MUTED).into();
         c.border = rgba(LINE).into();
-        c.input = c.border;
+        c.input = rgba(0xffffff26).into();
         c.overlay = rgba(0x00000088).into();
         c.primary = rgb(ACCENT).into();
         c.primary_hover = rgb(0xc6f26b).into();
@@ -75,10 +82,10 @@ pub fn init(cx: &mut App) {
         c.popover_foreground = c.foreground;
         c.group_box = rgba(GROUP_FILL).into();
         c.group_box_foreground = c.foreground;
-        c.sidebar = c.background;
+        c.sidebar = c.popover;
         c.sidebar_foreground = c.foreground;
         c.sidebar_border = c.border;
-        c.sidebar_accent = rgba(HOVER).into();
+        c.sidebar_accent = rgb(RAISED).into();
         c.sidebar_accent_foreground = c.foreground;
         c.title_bar = c.popover;
         c.title_bar_border = c.border;
@@ -86,10 +93,11 @@ pub fn init(cx: &mut App) {
         c.status_bar_border = c.border;
 
         // Kit resolves ghost, filled and primary buttons from separate tokens.
-        c.secondary = rgb(RAISED).into();
+        c.secondary = c.sidebar_accent;
+        c.muted = c.secondary;
         c.secondary_foreground = c.foreground;
-        c.secondary_hover = c.sidebar_accent;
-        c.secondary_active = rgb(SELECTED).into();
+        c.secondary_hover = c.group_box;
+        c.secondary_active = rgb(PRESSED).into();
         c.button = c.secondary;
         c.button_foreground = c.foreground;
         c.button_hover = c.secondary_active;
@@ -101,8 +109,8 @@ pub fn init(cx: &mut App) {
         c.accent = c.sidebar_accent;
         c.accent_foreground = c.foreground;
         c.list = c.popover;
-        c.list_hover = c.sidebar_accent;
-        c.list_active = c.secondary_active;
+        c.list_hover = c.sidebar_accent.opacity(0.5);
+        c.list_active = c.sidebar_accent;
         c.list_active_border = c.ring;
         c.list_highlight_foreground = c.primary;
         c.description_list_label_foreground = c.muted_foreground;

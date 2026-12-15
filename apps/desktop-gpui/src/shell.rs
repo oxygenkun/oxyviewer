@@ -32,7 +32,7 @@ impl Viewer {
             && self.library.directory.is_none()
         {
             let l = &self.layout;
-            return canvas.bg(theme.popover).child(
+            return canvas.bg(theme.background).child(
                 EmptyState::new()
                     .when(self.library.busy, |d| d.child(Spinner::new()))
                     .gap_2()

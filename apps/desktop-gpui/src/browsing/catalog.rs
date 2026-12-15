@@ -3,15 +3,12 @@ use super::saved::Saved;
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, icon, row},
+    ui::components::{button, icon, nav_count, row, tree_button, tree_disclosure, tree_row},
     workspace::{Marks, name},
 };
 use gpui::{Context, Div, div, prelude::*, px};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{
-    ActiveTheme,
-    button::{ButtonVariant, ButtonVariants},
-};
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::{
     Disableable, Sizable,
     breadcrumb::{Breadcrumb, BreadcrumbItem},
@@ -576,42 +573,32 @@ impl Viewer {
         };
         let on = state.query.tag_key.as_ref() == Some(&tag.key);
         let expanded = state.expanded.contains(&tag.key) || !state.needle.is_empty();
-        crate::ui::components::tree_row(on, cx.theme())
-            .pl(px(12. * tag.key.matches('|').count().min(6) as f32))
-            .child(
-                button(
-                    ("expand-tag", i),
-                    tag.path.clone(),
-                    Command::Catalog(Expand(i)),
-                    parent && state.needle.is_empty() && !state.busy,
-                )
-                .when(parent, |b| {
-                    b.child(icon(
-                        if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        13.,
-                    ))
-                }),
+        let disclosure = parent.then(|| {
+            button(
+                ("expand-tag", i),
+                tag.path.clone(),
+                Command::Catalog(Expand(i)),
+                state.needle.is_empty() && !state.busy,
             )
+        });
+        let control = button(
+            ("tag-node", i),
+            tag.path.clone(),
+            Command::Catalog(Select(i)),
+            !state.busy,
+        )
+        .toggled(on);
+        tree_row(tag.key.matches('|').count(), on, !state.busy, cx.theme())
+            .child(tree_disclosure(disclosure, expanded, cx.theme()))
             .child(
-                button(
-                    ("tag-node", i),
-                    tag.path.clone(),
-                    Command::Catalog(Select(i)),
-                    !state.busy,
+                tree_button(
+                    control,
+                    on,
+                    IconName::Tag,
+                    div().truncate().child(tag.name.clone()),
+                    cx.theme(),
                 )
-                .flex_1()
-                .min_w_0()
-                .justify_start()
-                .h(px(28.))
-                .toggled(on)
-                .with_variant(ButtonVariant::Text)
-                .child(icon(IconName::Tag, 13.))
-                .child(div().flex_1().min_w_0().truncate().child(tag.name.clone()))
-                .child(tag.count.to_string()),
+                .child(nav_count(tag.count, cx.theme())),
             )
             .into_any_element()
     }
@@ -745,33 +732,37 @@ impl Viewer {
             .as_ref()
             .expect("catalog prepared before layout");
         let l = self.layout;
+        let all = state.query.tag_key.is_none();
+        let reset = button(
+            "tag-reset",
+            l.text("All tags"),
+            Command::Catalog(Reset),
+            !state.busy,
+        )
+        .toggled(all);
         let mut panel = div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .gap_2()
-            .px_1()
             .pt_1()
             .when_some(state.input.as_ref(), |d, input| {
                 d.child(Input::new(input).small().aria_label(l.text("Search tags…")))
             })
             .child(
-                crate::ui::components::tree_row(state.query.tag_key.is_none(), cx.theme()).child(
-                    button(
-                        "tag-reset",
-                        l.text("All tags"),
-                        Command::Catalog(Reset),
-                        !state.busy,
+                tree_row(0, all, !state.busy, cx.theme()).pl_2().child(
+                    tree_button(
+                        reset,
+                        all,
+                        IconName::Tags,
+                        div().truncate().child(l.text("All tags")),
+                        cx.theme(),
                     )
-                    .w_full()
-                    .h(px(30.))
-                    .px_2()
-                    .with_variant(ButtonVariant::Text)
-                    .toggled(state.query.tag_key.is_none())
-                    .child(icon(IconName::Tags, 15.))
-                    .child(div().flex_1().child(l.text("All tags")))
-                    .child(state.photo_count().unwrap_or_default().to_string()),
+                    .child(nav_count(
+                        state.photo_count().unwrap_or_default(),
+                        cx.theme(),
+                    )),
                 ),
             )
             .when(!state.needle.is_empty() && tree.rows.is_empty(), |d| {

@@ -1,7 +1,7 @@
 //! Present a committed, depth-first snapshot to Kit. Rows are resolved by id
 //! because collapsing a subtree changes the visible indices before Core replies.
 use crate::Viewer;
-use gpui::{Context, Entity, SharedString, Window, div, prelude::*};
+use gpui::{Context, Entity, Focusable, SharedString, Window, div, prelude::*};
 use gpui_kit::{
     base::{Tree, TreeEvent, TreeItem, TreeState},
     component::{ActiveTheme, scroll::ScrollableElement},
@@ -99,6 +99,7 @@ impl<T: 'static> Outline<T> {
         + 'static,
     ) -> gpui::Div {
         let viewer = cx.weak_entity();
+        let focus = self.state.read(cx).focus_handle(cx);
         let tree = Tree::new(&self.state)
             .size_full()
             .list_style(gpui::StyleRefinement::default().size_full())
@@ -109,9 +110,20 @@ impl<T: 'static> Outline<T> {
                 // Keep their click from also toggling the parent tree row.
                 div()
                     .id(id)
-                    .when(status.is_selected(), |d| d.bg(cx.theme().list_active))
+                    .relative()
                     .on_click(|_, _, cx| cx.stop_propagation())
                     .children(content)
+                    // Keyboard navigation can move ahead of the open folder or tag.
+                    .when(status.is_selected() && focus.is_focused(window), |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(cx.theme().radius)
+                                .border_1()
+                                .border_color(cx.theme().ring),
+                        )
+                    })
                     .into_any_element()
             });
         div()
