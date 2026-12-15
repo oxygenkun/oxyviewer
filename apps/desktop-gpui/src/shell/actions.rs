@@ -524,7 +524,13 @@ impl Viewer {
                 if !self.modal_focus.contains_focused(window, cx) {
                     window.focus(&self.modal_focus, cx);
                 }
-            } else {
+            } else if !matches!(
+                cmd,
+                Tree(_, true)
+                    | Parked(_, _, true)
+                    | Catalog(crate::browsing::catalog::Browse::Expand(_))
+            ) {
+                // A disclosure leaves focus with Kit so the next arrow still navigates the tree.
                 window.focus(&self.focus, cx);
             }
         }

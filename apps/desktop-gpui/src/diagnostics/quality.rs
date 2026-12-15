@@ -1243,6 +1243,15 @@ fn workspace() -> Result<(), String> {
             });
             click(&mut cx, 29., 168.)?;
             cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 2));
+            // Focus the tree in its leading inset, outside both Kit buttons.
+            // A disclosure must not send the next arrow key to the photo grid.
+            click(&mut cx, 10., 176.)?;
+            press(&mut cx, "down")?;
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 3));
+            capture(&mut cx, "tag-tree-focus")?;
+            press(&mut cx, "left")?;
+            cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 2));
         }
         if stage == "result" {
             use gpui_kit::component::WindowExt;
