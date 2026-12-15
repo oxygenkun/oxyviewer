@@ -25,6 +25,19 @@ pub struct HeifBase {
 }
 
 impl HeifBase {
+    /// Use the upright logical extent even when the decoded content has
+    /// rounded edges or the thumbnail carries padding.
+    pub fn preview_display_size(
+        result: &oxy_media::types::PreviewResult,
+    ) -> Option<ImageDimensions> {
+        let size = if let Some(geometry) = result.geometry {
+            (geometry.display_size.width, geometry.display_size.height).into()
+        } else {
+            result.image_facts.as_ref()?.detail.reference_dimensions.0
+        };
+        (size.width > 0 && size.height > 0).then_some(size)
+    }
+
     /// Register only transient RGBA bytes. A slow WebView cannot block the
     /// decoder or retain a resource indefinitely if it disappears.
     pub fn publish_webview(
@@ -251,6 +264,7 @@ impl Selection {
             })
             .ok()?;
         let result = self.service.resolve_preview(input).ok()?.result?;
+        let size = HeifBase::preview_display_size(&result);
         let key = result.resource?.resource_id;
         let registry = oxy_media::shared_resource_registry();
         let lease = registry.resolve(&key);
@@ -261,8 +275,7 @@ impl Selection {
         }
         let bytes = registry.materialize(&lease?).ok()?;
         let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, stale).ok()?;
-        let size = result.image_facts?.detail.reference_dimensions.0;
-        self.publish(source, pixels, size, started, false);
+        self.publish(source, pixels, size?, started, false);
         Some(())
     }
 }

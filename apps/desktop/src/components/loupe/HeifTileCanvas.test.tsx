@@ -76,6 +76,41 @@ async function render(selected = asset, displaySharpening = true, previewDisplay
 }
 
 describe("HEIF full presentation lifecycle", () => {
+  it("keeps the upright extent when the two HIF rasters have different rounded aspects", async () => {
+    const displaySize = { width: 4672, height: 7008 };
+    mocks.start.mockResolvedValue({ delivery: "tiles", session: {
+      id: "session", ...displaySize, tileSize: 512, expectedTiles: 140, status: "decoding",
+    } });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class {});
+    const fetchFrame = vi.fn();
+    vi.stubGlobal("fetch", fetchFrame);
+    await render(asset, true, displaySize);
+    const { receive } = mocks.start.mock.calls[0][5];
+    for (const [width, height] of [[107, 160], [1080, 1616]]) {
+      fetchFrame.mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new ArrayBuffer(width * height * 4) });
+      await act(async () => receive({ resource: { resourceId: String(width), url: "base" }, width, height, displaySize }));
+      expect(container.querySelector("canvas")?.width).toBe(width);
+    }
+    expect(imageSize).toHaveBeenCalledExactlyOnceWith(displaySize);
+    await act(async () => receive({
+      resource: { resourceId: "wrong", url: "wrong" }, width: 1120, height: 1664,
+      displaySize: { width: 7008, height: 4672 },
+    }));
+    expect(fetchFrame).toHaveBeenCalledTimes(2);
+    expect(mocks.release).toHaveBeenCalledWith("wrong");
+    expect(container.querySelector("canvas")?.width).toBe(1080);
+    fetchFrame.mockResolvedValueOnce({ ok: true, arrayBuffer: async () => new ArrayBuffer(512 * 512 * 4) });
+    const tileListener = mocks.listen.mock.calls.find(([name]) => name === "heif-tile-ready")![1];
+    await act(async () => tileListener({ payload: {
+      sessionId: "session", generation: mocks.start.mock.lastCall![1],
+      url: "tile-0", payload: "rgba", x: 0, y: 0, width: 512, height: 512,
+    } }));
+    expect(container.querySelectorAll("canvas")[1].style.visibility).toBe("visible");
+    expect(imageSize.mock.calls).toEqual([[displaySize], [displaySize]]);
+  });
+
   it("upgrades a base once and releases slower, stale and superseded WebView frames", async () => {
     const putImageData = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext")

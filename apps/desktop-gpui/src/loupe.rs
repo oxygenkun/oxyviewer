@@ -423,11 +423,38 @@ impl Viewer {
         if self.error.is_some() {
             return None;
         }
-        self.grid.images.get(&self.session.selected?)?.clone()
+        Some(Arc::clone(
+            &self
+                .grid
+                .images
+                .get(&self.session.selected?)?
+                .as_ref()?
+                .image,
+        ))
+    }
+
+    fn heif_base_size(&self) -> Option<(u32, u32)> {
+        if self.session.current().and_then(AssetKind::from_path) != Some(AssetKind::Heif) {
+            return None;
+        }
+        let size = self
+            .photo
+            .as_ref()
+            .and_then(|photo| photo.display_size)
+            .or_else(|| {
+                self.grid
+                    .images
+                    .get(&self.session.selected?)?
+                    .as_ref()?
+                    .display_size
+            })?;
+        Some((size.width, size.height))
     }
 
     fn loupe_dimensions(&self, image: &gpui::RenderImage) -> (u32, u32) {
-        if let Some(size) = self.loupe.size {
+        // Thumbnail, embedded image and tiles share a single coordinate space.
+        // Never derive Fit or 100% zoom from the rounded HEIF raster.
+        if let Some(size) = self.loupe.size.or_else(|| self.heif_base_size()) {
             return size;
         }
         let size = image.size(0);

@@ -507,16 +507,20 @@ fn workspace() -> Result<(), String> {
                     let index = view.session.add(vec![chart]).unwrap();
                     view.session.selected = Some(index);
                     view.grid.selected.insert(index);
-                    view.grid
-                        .images
-                        .insert(index, Some(drawable(RgbaImage::from_fn(160, 120, sample))));
+                    view.grid.images.insert(
+                        index,
+                        Some(crate::browsing::grid::Thumbnail {
+                            image: drawable(RgbaImage::from_fn(160, 120, sample)),
+                            display_size: None,
+                        }),
+                    );
                     view.management.cursor = 1;
                 }
                 if stage == "camera-loading" {
                     // Restore the default changed by the Display switch test.
                     view.layout.wheel_zoom = true;
                     let index = view.session.add(vec![file.clone()]).unwrap();
-                    view.grid.images.insert(index, Some(Arc::clone(&thumbnail)));
+                    view.grid.images.insert(index, Some(thumbnail.clone()));
                     view.grid.select(&view.session.visible, index, false, false);
                     view.session.selected = Some(index);
                     view.details = details.take().map(Ok);
@@ -560,7 +564,7 @@ fn workspace() -> Result<(), String> {
                         for i in 2..20 {
                             view.session
                                 .push(format!("DSC{i:05}.ARW").into(), Default::default());
-                            view.grid.images.insert(i, Some(Arc::clone(&thumbnail)));
+                            view.grid.images.insert(i, Some(thumbnail.clone()));
                         }
                         view.management.cursor = view.session.len();
                     }
@@ -964,12 +968,13 @@ fn workspace() -> Result<(), String> {
             });
             capture(&mut cx, "native-loupe")?;
             probe(&mut cx, "strip", 310., 790.)?;
-            cx.update(|cx| {
+            let hif_layout = cx.update(|cx| {
                 let v = model.read(cx);
                 assert_eq!(v.session.selected, Some(0));
                 if v.photo.is_none() && v.details.is_none() {
                     assert_eq!(v.zoom_label(), v.layout.text("Fit"));
                 }
+                (v.loupe.origin, v.loupe.ratio)
             });
             press(&mut cx, "right")?;
             press(&mut cx, "left")?;
@@ -978,7 +983,17 @@ fn workspace() -> Result<(), String> {
                     && v.photo.is_some()
                     && matches!(v.details, Some(Ok(_)))
             })?;
-            cx.update(|cx| assert_eq!(model.read(cx).zoom_label(), "8%"));
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.zoom_label(), "8%");
+                assert_eq!((v.loupe.origin, v.loupe.ratio), hif_layout);
+            });
+            wait(&mut cx, "HIF full", |v| v.loupe.done)?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.loupe.size, Some((4672, 7008)));
+                assert_eq!((v.loupe.origin, v.loupe.ratio), hif_layout);
+            });
             capture(&mut cx, "native-hif")?;
             press(&mut cx, "g")?;
             cx.update(|cx| assert!(model.read(cx).grid.shown));

@@ -24,6 +24,12 @@ use std::{
     sync::Arc,
 };
 
+#[derive(Clone)]
+pub struct Thumbnail {
+    pub image: Arc<RenderImage>,
+    pub display_size: Option<oxy_media::ImageDimensions>,
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub drag: crate::shell::drag::Prepared,
@@ -42,7 +48,7 @@ pub struct Grid {
     pub migrated: crate::browsing::library::Selection,
     pub anchor: Option<usize>,
     pub epoch: usize,
-    pub images: HashMap<usize, Option<Arc<RenderImage>>>,
+    pub images: HashMap<usize, Option<Thumbnail>>,
     pub thumbnails: ThumbnailSchedule,
     pub visible: Range<usize>,
     pub requests: usize,
@@ -166,7 +172,7 @@ pub fn thumbnail(
     path: PathBuf,
     request_id: String,
     priority: PreviewPriority,
-) -> Result<Arc<RenderImage>, String> {
+) -> Result<Thumbnail, String> {
     let input = app.resource_service.prepare_preview(PreviewInput {
         path,
         request_id,
@@ -180,6 +186,7 @@ pub fn thumbnail(
         .resolve_preview(input)?
         .result
         .ok_or("No thumbnail")?;
+    let display_size = oxy_core::resources::service::HeifBase::preview_display_size(&result);
     let key = result
         .resource
         .ok_or("Missing thumbnail resource")?
@@ -191,7 +198,10 @@ pub fn thumbnail(
         .materialize(&lease.ok_or("Expired thumbnail")?)
         .map_err(|e| e.to_string())?;
     let pixels = oxy_media::preview_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?;
-    Ok(crate::app::preview::drawable(pixels))
+    Ok(Thumbnail {
+        image: crate::app::preview::drawable(pixels),
+        display_size,
+    })
 }
 
 impl Viewer {
@@ -201,7 +211,7 @@ impl Viewer {
             .thumbnails
             .clear(&self.services.core.resource_service);
         for image in self.grid.images.drain().filter_map(|(_, image)| image) {
-            cx.drop_image(image, None);
+            cx.drop_image(image.image, None);
         }
         self.grid = Grid {
             shown: true,
@@ -659,7 +669,7 @@ impl Viewer {
             .rounded(cx.theme().radius);
         let picture = match self.grid.images.get(&index) {
             Some(Some(image)) => picture.child(
-                img(Arc::clone(image))
+                img(Arc::clone(&image.image))
                     .size_full()
                     .object_fit(ObjectFit::Contain),
             ),
