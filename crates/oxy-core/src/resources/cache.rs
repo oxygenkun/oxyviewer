@@ -1,6 +1,6 @@
 use crate::resources::types::{CacheSettings, CacheSettingsUpdate};
 use crate::runtime::CoreRuntime;
-use oxy_media::MediaCache;
+use oxy_media::{MediaCache, MediaError};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -170,8 +170,9 @@ impl CacheManager {
                         cache.prune_state.store(PRUNE_IDLE, Ordering::Release);
                         return;
                     }
-                    if let Err(error) = cache.prune_after_write(protected_path.as_deref()) {
-                        eprintln!("preview cache pruning failed: {error}");
+                    match cache.prune_after_write(protected_path.as_deref()) {
+                        Ok(()) | Err(MediaError::Cancelled) => {}
+                        Err(error) => eprintln!("preview cache pruning failed: {error}"),
                     }
                     if !cache.finish_prune() {
                         break;
@@ -259,18 +260,18 @@ impl CacheManager {
         }
     }
 
-    fn prune_after_write(&self, protected_path: Option<&Path>) -> Result<(), String> {
+    fn prune_after_write(&self, protected_path: Option<&Path>) -> Result<(), MediaError> {
         let cache_dir = self.preview_dir();
         // An in-flight decode may have completed in the previous location.
         // Leave that old artifact alone; the selected location is authoritative
         // for all subsequent requests.
-        let cache =
-            oxy_media::DiskMediaCache::new(&cache_dir, 256).map_err(|error| error.to_string())?;
+        let cache = oxy_media::DiskMediaCache::new(&cache_dir, 256)?;
         let protected_path = protected_path.filter(|path| path.starts_with(cache.root()));
         cache
-            .prune_with_protected(self.max_size_bytes(), protected_path)
+            .prune_cancellable(self.max_size_bytes(), protected_path, &|| {
+                self.runtime.is_stopping()
+            })
             .map(|_| ())
-            .map_err(|error| error.to_string())
     }
 
     fn persist(&self, config: &PersistedCacheConfig) -> Result<(), String> {
@@ -335,6 +336,23 @@ mod tests {
                 .join("previews")
         );
         assert!(settings.is_custom_location);
+    }
+
+    #[test]
+    fn background_prune_observes_runtime_stop() {
+        let parent = tempfile::tempdir().unwrap();
+        let runtime = CoreRuntime::default();
+        let manager = CacheManager::load(
+            runtime.clone(),
+            parent.path().join("previews"),
+            parent.path().join("settings.json"),
+        )
+        .unwrap();
+        runtime.stop();
+        assert!(matches!(
+            manager.prune_after_write(None),
+            Err(MediaError::Cancelled)
+        ));
     }
 
     #[test]
