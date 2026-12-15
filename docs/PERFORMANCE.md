@@ -44,7 +44,13 @@ more photos in browsing order, respecting filters, collapsed grid bursts and the
 predecode setting (zero disables it). Selection changes replace queued work.
 Core revalidates source and sidecar identity before serving a warmed entry.
 Loupe starts preview and inspector reads independently on selection changes.
-It uses the selected thumbnail for pan and zoom while the preview loads.
+Core captures the selected preview request before filesystem access. Two
+preview workers share one replaceable pending request so the latest photo can
+start while one stale native call finishes. If both are busy, only the newest
+selection waits. Media checks for cancellation between decode, orientation,
+resize and color conversion. Full-resolution tile delivery still has one
+consumer. See the [Loupe switch measurements](research/2026-12-15-gpui-navigation.md#单图模式快速切换).
+Loupe uses the selected thumbnail for pan and zoom while the preview loads.
 Zoom steps entered before the first drawable are relative to Fit. A selection
 change resets that intent and rejects late results from both requests.
 The preview timing above still refers to the decoded preview, excluding the
