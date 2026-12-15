@@ -40,7 +40,7 @@ impl Viewer {
             .py_0()
             .text_size(CAPTION);
         let compact = width < 480. * f32::from(self.layout.font_percent) / 100.;
-        if self.operations.busy {
+        if self.operations.busy && !self.operations.deleting {
             return bar
                 .child(Spinner::new().xsmall())
                 .child(

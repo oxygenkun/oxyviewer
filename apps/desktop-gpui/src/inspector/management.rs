@@ -515,6 +515,7 @@ impl Viewer {
         {
             indices.insert(i);
         }
+        indices.retain(|&i| !self.session.retired(i));
         // The vocabulary can be searched even when the active folder has no photos.
         if indices.is_empty()
             && (state.tags_loaded

@@ -35,6 +35,7 @@ impl Saved {
                 .collect(),
             loose: if !v.catalog.active && v.library.directory.is_none() {
                 (0..v.session.len())
+                    .filter(|&i| !v.session.retired(i))
                     .map(|i| v.session.path(i).to_owned())
                     .collect()
             } else {

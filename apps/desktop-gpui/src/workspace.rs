@@ -93,6 +93,8 @@ pub struct Session {
     pub filters: Filters,
     pub parents: HashMap<i64, i64>,
     pub hidden: std::collections::HashSet<PathBuf>,
+    // Keep the indices of surviving photos stable until the next directory snapshot.
+    retired: std::collections::HashSet<usize>,
     needle: String,
     pub visible: Vec<usize>,
     pub selected: Option<usize>,
@@ -112,6 +114,57 @@ impl Session {
     }
     pub fn index(&self, path: &Path) -> Option<usize> {
         self.by_path.get(path).copied()
+    }
+    pub fn retired(&self, i: usize) -> bool {
+        self.retired.contains(&i)
+    }
+    pub fn retire_hidden(&mut self, path: &Path) -> Option<usize> {
+        if !self.hidden.remove(path) {
+            return None;
+        }
+        let i = self.by_path.remove(path)?;
+        self.retired.insert(i);
+        Some(i)
+    }
+    pub fn all_retired(&self) -> bool {
+        self.by_path.is_empty() && !self.retired.is_empty()
+    }
+    pub fn hide_pending(&mut self, paths: &[PathBuf]) {
+        self.hidden.extend(paths.iter().cloned());
+        self.revision += 1;
+        if let [path] = paths
+            && !self.bursts.enabled
+        {
+            if let Some(i) = self.index(path)
+                && let Ok(pos) = self.visible.binary_search(&i)
+            {
+                self.visible.remove(pos);
+            }
+            return;
+        }
+        let hidden: std::collections::HashSet<_> =
+            paths.iter().filter_map(|path| self.index(path)).collect();
+        self.visible.retain(|i| !hidden.contains(i));
+        self.bursts.hide_pending(&hidden, &self.visible);
+    }
+    pub fn restore_pending(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            self.hidden.remove(path);
+        }
+        if let [path] = paths
+            && !self.bursts.enabled
+        {
+            // The query, selection or folder may have changed during the undo window.
+            if let Some(i) = self.index(path)
+                && self.matches(i)
+                && let Err(pos) = self.visible.binary_search(&i)
+            {
+                self.visible.insert(pos, i);
+                self.revision += 1;
+            }
+        } else {
+            self.filter(self.query.clone());
+        }
     }
     pub fn add(&mut self, paths: Vec<PathBuf>) -> Option<usize> {
         let first = paths.first()?.clone();
@@ -164,7 +217,9 @@ impl Session {
     }
 
     fn matches(&self, i: usize) -> bool {
-        !self.hidden.contains(self.path(i)) && (self.indexed || self.matches_local(i))
+        !self.retired(i)
+            && !self.hidden.contains(self.path(i))
+            && (self.indexed || self.matches_local(i))
     }
     fn matches_local(&self, i: usize) -> bool {
         let file = &self.names[i];
@@ -406,6 +461,55 @@ mod tests {
                 .get("nativeTiles")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn committed_deletion_preserves_grid_and_loupe_indices_across_filters() {
+        let mut s = Session::default();
+        s.add(
+            ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]
+                .map(PathBuf::from)
+                .to_vec(),
+        );
+        s.hide_pending(&["a.jpg".into(), "c.jpg".into()]);
+        s.selected = Some(1);
+        let revision = s.revision;
+        assert_eq!(s.retire_hidden(Path::new("a.jpg")), Some(0));
+        assert_eq!(s.retire_hidden(Path::new("b.jpg")), None);
+        assert_eq!(s.revision, revision);
+        assert_eq!(s.position(), Some(0));
+        assert_eq!(s.tiles(), [1, 3]);
+        assert_eq!(s.neighbor(1), Some(3));
+        assert_eq!(s.index(Path::new("a.jpg")), None);
+        s.hidden.remove(Path::new("c.jpg"));
+        s.filter("jpg".into());
+        assert_eq!(s.visible, [1, 2, 3]);
+        assert_eq!(s.current(), Some(Path::new("b.jpg")));
+        s.append(vec!["a.jpg".into()]);
+        assert_eq!(s.visible, [1, 2, 3, 4]);
+        assert_eq!(s.index(Path::new("a.jpg")), Some(4));
+    }
+
+    #[test]
+    fn undo_one_photo_respects_other_deletions_and_the_current_filter() {
+        let mut s = Session::default();
+        s.add(
+            ["a.jpg", "b.png", "c.jpg", "d.jpg"]
+                .map(PathBuf::from)
+                .to_vec(),
+        );
+        let b = ["b.png".into()];
+        let c = ["c.jpg".into()];
+        s.hide_pending(&b);
+        s.hide_pending(&c);
+        assert_eq!(s.visible, [0, 3]);
+        s.restore_pending(&c);
+        assert_eq!(s.visible, [0, 2, 3]);
+        s.filter("jpg".into());
+        s.restore_pending(&b);
+        assert_eq!(s.visible, [0, 2, 3]);
+        s.filter(String::new());
+        assert_eq!(s.visible, [0, 1, 2, 3]);
     }
 
     #[test]
