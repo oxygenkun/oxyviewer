@@ -39,6 +39,10 @@ thumbnails remain eligible for warming. Other requests cover the visible
 range, then one grid row or two filmstrip neighbors on each side, then
 the rest of the folder. See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
 
+Core reserves one metadata worker for selected requests. A second worker takes
+the highest priority available, so at most one background read can be active.
+Both share the same priority queue, promotion, per-path gates and invalidation.
+
 After selected details arrive, a single background reader preloads up to two
 more photos in browsing order, respecting filters, collapsed grid bursts and the
 predecode setting (zero disables it). Selection changes replace queued work.
