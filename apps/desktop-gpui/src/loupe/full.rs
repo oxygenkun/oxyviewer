@@ -7,12 +7,8 @@ use crate::{
 use gpui::RenderImage;
 use oxy_core::{
     OxyApp,
-    contracts::{
-        AssetKind, HeifDecodeStatus, HeifFullPresentation, ImageProjection, PreviewPriority,
-        RenderLevel,
-    },
+    contracts::{HeifDecodeStatus, HeifFullPresentation, ImageProjection, RenderLevel},
     events::CoreEvent,
-    resources::service::{HeifFullInput, PreviewInput},
 };
 use std::{
     sync::{Arc, mpsc},
@@ -36,8 +32,6 @@ pub enum Update {
 pub struct Job {
     pub warm: crate::loupe::warm::Warm,
     pub request: Request,
-    pub native_tiles: bool,
-    pub sharpen: bool,
     pub events: mpsc::Receiver<CoreEvent>,
     pub output: async_channel::Sender<Update>,
 }
@@ -64,47 +58,24 @@ impl Job {
         Err("Cancelled".into())
     }
 
-    pub fn run(self, app: &OxyApp, selected: &Selection) {
-        if !selected.current(self.request.id) {
-            return;
-        }
-        let result = self.load(app, selected);
+    pub fn present(
+        self,
+        app: &OxyApp,
+        selected: &Selection,
+        delivery: Result<HeifFullPresentation, String>,
+    ) -> bool {
+        let result = delivery.and_then(|value| self.load(app, selected, value));
+        let usable = result.is_ok();
         let _ = self.send(app, selected, Update::Finished(result));
+        usable
     }
 
-    fn load(&self, app: &OxyApp, selected: &Selection) -> Result<(), String> {
-        let service = &app.resource_service;
-        let request_id = format!("full-{}", self.request.id);
-        let path = self.request.path.clone();
-        let priority = PreviewPriority::Loupe;
-        if AssetKind::from_path(&path) != Some(AssetKind::Heif) {
-            let prepared = selected.prepare_current(self.request.id, || {
-                service.prepare_preview(PreviewInput {
-                    request_id,
-                    path,
-                    level: RenderLevel::Full,
-                    priority,
-                    rank: 0,
-                    cross_folder: false,
-                })
-            })?;
-            return self.artifact(app, selected, service.resolve_preview(prepared)?);
-        }
-        let generation = self.request.id as u64;
-        let prepared = selected.prepare_current(self.request.id, || {
-            service.prepare_heif_full(HeifFullInput {
-                request_id,
-                path,
-                generation,
-                priority,
-                display_sharpening: self.sharpen,
-            })
-        })?;
-        let delivery = if self.native_tiles {
-            service.resolve_heif_tiles(prepared)
-        } else {
-            service.resolve_heif_full(prepared)
-        }?;
+    fn load(
+        &self,
+        app: &OxyApp,
+        selected: &Selection,
+        delivery: HeifFullPresentation,
+    ) -> Result<(), String> {
         let session = match delivery {
             HeifFullPresentation::Artifact { projection } => {
                 return self.artifact(app, selected, *projection);
@@ -114,7 +85,7 @@ impl Job {
         println!("delivery=tiles backend={:?}", session.backend);
         let result = self.tiles(app, selected, &session);
         if result.is_err() {
-            service.cancel_heif(&session.id);
+            app.resource_service.cancel_heif(&session.id);
         }
         result
     }
@@ -273,6 +244,61 @@ impl Job {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxy_core::contracts::PreviewPriority;
+    #[test]
+    #[ignore = "requires DSC00449.HIF and a native HEIF decoder"]
+    fn native_loupe_delivers_base_and_full_independently() {
+        use oxy_core::resources::service::LoupeOptions;
+        let _registry = crate::app::services::isolate_preview_registry();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00449.HIF")
+            .canonicalize()
+            .unwrap();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = crate::app::services::Services::start(
+            Arc::new(app),
+            events,
+            async_channel::bounded(1).0,
+        )
+        .unwrap();
+        let start = Instant::now();
+        let display = services.open(Request::new(1, path), Some(LoupeOptions::default()));
+        let updates = display.full.unwrap();
+        let mut tiles = Vec::new();
+        let mut first = None;
+        loop {
+            match updates.recv_blocking().unwrap() {
+                Update::Begin(w, h) => assert_eq!((w, h), (4672, 7008)),
+                Update::Pixels(tile) => {
+                    first.get_or_insert_with(|| start.elapsed());
+                    tiles.push(tile);
+                }
+                Update::Finished(result) => {
+                    result.unwrap();
+                    break;
+                }
+            }
+        }
+        let all = start.elapsed();
+        assert_eq!(tiles.iter().map(|t| t.w * t.h).sum::<u32>(), 4672 * 7008);
+        let photo = display.base.recv_blocking().unwrap().unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(photo.size.0.max(photo.size.1) <= 512);
+            assert!(display.base.recv_blocking().is_err());
+        }
+        println!(
+            "base={:?} base_core={:?} first={:?} all={all:?} tiles={}",
+            photo.size,
+            photo.ready,
+            first.unwrap(),
+            tiles.len()
+        );
+        services.cancel();
+        assert!(services.core.shutdown(Duration::from_secs(5)));
+        assert_eq!(services.core.runtime.active_workers(), 0);
+    }
+
     #[test]
     #[ignore = "requires DSC00529.ARW and DSC00449.HIF"]
     fn mixed_camera_delivery_releases_resources() {

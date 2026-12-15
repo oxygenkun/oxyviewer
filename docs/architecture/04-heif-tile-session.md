@@ -1,6 +1,24 @@
 # 04：HEIF 渐进瓦片与完整 JPEG 缓存
 
-loupe 先显示语义 preview。`start_heif_full` 是完整图交付的唯一入口，由 Rust 决定返回
+## 原生大图调度
+
+GPUI 进入大图时先注册两个接收通道，再向 Core 的 `LoupePreviews::open` 提交选图。
+Core 在选图时捕获原图请求的代次，使用独立工作线程提交底图和原图。每条队列只保留
+最新的一个等待任务。底图和原图沿用各自的解码配额，任何一方均可先出图。仅浏览网格
+时不启动大图。普通预览测试仍只请求预览。
+
+- macOS 新配置默认使用原生分块。启用原生分块或显示锐化时，Core 先请求 Thumbnail
+  作为底图。已验证的 Sony 内嵌 JPEG 可以直接显示，无须再生成 4096 像素预览。
+  ImageIO 仍先解完整图，再按中心优先发布 512 像素分块。
+- Windows 和 Linux 同时启动 Preview 和 Full。macOS 进入 FFmpeg 或 libheif
+  兼容解码时，Media 在解码前通知 Core 升级底图。原图失败也会触发一次升级。
+  如果底图先失败，后来的完整分块仍可独立显示。原图失败时丢弃部分分块，保留可用底图。
+- 完整图缓存仍按有效锐化状态精确匹配。命中时复用 JPEG，未命中时先发布显示结果，
+  再按已有稳定期与取消规则后台写缓存。
+
+## WebView 大图交付
+
+`start_heif_full` 是 WebView 完整图交付入口，由 Rust 决定返回
 artifact projection 或 full-resolution tile session。按显示锐化状态精确查询现有缓存：开启时要求
 `SharpeningState::Display`，关闭时要求 `None`；命中后直接展示完整 JPEG，不再次锐化。
 Display projection 仅返回当前显示请求，不写入通用 `(path, level)` 未锐化 projection。

@@ -6,7 +6,7 @@ use oxy_core::{
     OxyApp,
     contracts::{AssetDetailsResult, AssetKind, ImageProjection, MetadataProjection, RenderLevel},
     events::CoreEvent,
-    resources::service::LoupePreviews,
+    resources::service::{LoupeOptions, LoupePreviews},
 };
 use std::{
     path::PathBuf,
@@ -35,19 +35,6 @@ impl Selection {
             .is_some_and(|a| a.request.id == id)
     }
 
-    // Only wrap non-blocking selection capture. Never resolve under this lock.
-    pub fn prepare_current<T>(
-        &self,
-        id: usize,
-        prepare: impl FnOnce() -> Result<T, String>,
-    ) -> Result<T, String> {
-        let slot = self.0.lock().unwrap();
-        if slot.as_ref().is_none_or(|active| active.request.id != id) {
-            return Err("Selection superseded".into());
-        }
-        prepare()
-    }
-
     fn replace(
         &self,
         app: &OxyApp,
@@ -67,11 +54,7 @@ impl Selection {
                     .cancel_preview(path, RenderLevel::Full, &key);
             }
             if old.full.is_some() {
-                app.resource_service.cancel_preview(
-                    old.request.path.clone(),
-                    RenderLevel::Full,
-                    &format!("full-{}", old.request.id),
-                );
+                old.request.cancel_full(&app.resource_service);
             }
             // Dropping the old sender also wakes a pending interim-upgrade wait.
             if old.images.is_some() {
@@ -187,6 +170,11 @@ fn workers<T: Send + 'static>(
 
 type DetailsJob = (Request, Sender<Result<AssetDetailsResult, String>>);
 
+pub struct Display {
+    pub base: Receiver<Result<Photo, String>>,
+    pub full: Option<Receiver<crate::loupe::full::Update>>,
+}
+
 pub struct Services {
     pub core: Arc<OxyApp>,
     pub changes: Receiver<()>,
@@ -194,7 +182,6 @@ pub struct Services {
     pub pages: Sender<crate::browsing::library::PageJob>,
     selected: Selection,
     previews: Arc<LoupePreviews>,
-    full: Sender<crate::loupe::full::Job>,
     details: Sender<DetailsJob>,
     pub detail_preloads: Sender<(usize, Vec<PathBuf>)>,
     pub warm: crate::loupe::warm::Warm,
@@ -255,11 +242,6 @@ impl Services {
                 }
             },
         )?;
-        let full_selection = selected.clone();
-        let app = Arc::clone(&core);
-        let full = lane(&core, "gpui-full", move |job: crate::loupe::full::Job| {
-            job.run(&app, &full_selection);
-        })?;
         // One background request at a time. Never change foreground full selection.
         let neighbor_selection = selected.clone();
         let app = Arc::clone(&core);
@@ -385,7 +367,6 @@ impl Services {
             core,
             neighbors,
             warm,
-            full,
             selected,
             previews,
             details,
@@ -406,20 +387,40 @@ impl Services {
         native_tiles: bool,
         sharpen: bool,
     ) -> async_channel::Receiver<crate::loupe::full::Update> {
-        let (output, rx) = async_channel::bounded(6);
-        let (tx, events) = mpsc::channel();
-        if let Some(active) = self.selected.0.lock().unwrap().as_mut() {
-            active.full = Some(tx);
-            let _ = self.full.force_send(crate::loupe::full::Job {
-                warm: self.warm.clone(),
-                request: active.request.clone(),
+        let (job, rx) = self.full_receiver();
+        if let Some(job) = job {
+            let app = Arc::clone(&self.core);
+            let selected = self.selected.clone();
+            let options = LoupeOptions {
                 native_tiles,
-                sharpen,
-                events,
-                output,
-            });
+                display_sharpening: sharpen,
+            };
+            self.previews
+                .submit_full(job.request.clone(), options, move |delivery| {
+                    job.present(&app, &selected, delivery);
+                });
         }
         rx
+    }
+
+    fn full_receiver(
+        &self,
+    ) -> (
+        Option<crate::loupe::full::Job>,
+        Receiver<crate::loupe::full::Update>,
+    ) {
+        let (output, rx) = async_channel::bounded(6);
+        let (tx, events) = mpsc::channel();
+        let job = self.selected.0.lock().unwrap().as_mut().map(|active| {
+            active.full = Some(tx);
+            crate::loupe::full::Job {
+                warm: self.warm.clone(),
+                request: active.request.clone(),
+                events,
+                output,
+            }
+        });
+        (job, rx)
     }
 
     pub fn cancel(&self) {
@@ -432,11 +433,7 @@ impl Services {
                     .cancel_preview(path, RenderLevel::Full, &key);
             }
             if active.full.is_some() {
-                self.core.resource_service.cancel_preview(
-                    active.request.path.clone(),
-                    RenderLevel::Full,
-                    &format!("full-{}", active.request.id),
-                );
+                active.request.cancel_full(&self.core.resource_service);
             }
             if active.images.is_none() {
                 return;
@@ -449,26 +446,51 @@ impl Services {
         self.selected.replace(&self.core, request, None);
     }
 
+    #[cfg(any(test, feature = "quality-check"))]
     pub fn preview(&self, request: Request) -> Receiver<Result<Photo, String>> {
-        let (tx, images) = mpsc::channel();
-        self.selected.replace(&self.core, request.clone(), Some(tx));
-        let (result, rx) = async_channel::bounded(1);
+        self.open(request, None).base
+    }
+
+    pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
+        self.selected.replace(&self.core, request.clone(), None);
+        let (result, base) = async_channel::bounded(2);
         let selection = self.selected.clone();
         let app = Arc::clone(&self.core);
-        self.previews.submit(request, move |request, prepared| {
+        let load = move |request: Request, prepared: Result<_, String>| {
             let id = request.id;
+            let (tx, images) = mpsc::channel();
+            {
+                let mut slot = selection.0.lock().unwrap();
+                let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
+                    return;
+                };
+                active.request.level = request.level;
+                active.images = Some(tx);
+            }
             let photo = prepared
                 .and_then(|input| preview::load(&app, &images, &request, &selection, input));
             let mut slot = selection.0.lock().unwrap();
-            if let Some(active) = slot.as_mut()
-                && active.request.id == id
-            {
+            if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
                 active.images = None;
                 drop(slot);
                 let _ = result.try_send(photo);
             }
-        });
-        rx
+        };
+        if let Some(options) = options.filter(|_| request.parallel_full()) {
+            let (job, full) = self.full_receiver();
+            let app = Arc::clone(&self.core);
+            let selected = self.selected.clone();
+            self.previews.open(request, options, load, move |delivery| {
+                job.is_some_and(|job| job.present(&app, &selected, delivery))
+            });
+            Display {
+                base,
+                full: Some(full),
+            }
+        } else {
+            self.previews.submit(request, load);
+            Display { base, full: None }
+        }
     }
 
     pub fn details(&self, request: Request) -> Receiver<Result<AssetDetailsResult, String>> {

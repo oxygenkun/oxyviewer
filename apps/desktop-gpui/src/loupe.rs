@@ -58,6 +58,7 @@ pub struct Loupe {
     pub done: bool,
     pub presented: bool,
     pub error: Option<String>,
+    pub base_error: Option<String>,
     pub factor: f32,
     // Steps from Fit can precede both the first frame and the source dimensions.
     pub(super) pending_scale: Option<f32>,
@@ -94,7 +95,7 @@ impl Loupe {
 
     pub fn layer(
         &mut self,
-        preview: &Arc<gpui::RenderImage>,
+        preview: Option<&Arc<gpui::RenderImage>>,
         (w, h): (u32, u32),
         zoom: bool,
         (width, area_h): (f32, f32),
@@ -148,7 +149,7 @@ impl Loupe {
 // pixels would composite their alpha twice.
 fn image_layer(
     loupe: &Loupe,
-    preview: &Arc<gpui::RenderImage>,
+    preview: Option<&Arc<gpui::RenderImage>>,
     dims: (f32, f32),
     scale: f32,
 ) -> Div {
@@ -162,7 +163,9 @@ fn image_layer(
         .bg(photo_matte());
     let (x, y) = loupe.origin;
     let snap = |v: f32| (v * scale).round() / scale;
-    if !loupe.done || loupe.tiles.is_empty() {
+    if (!loupe.done || loupe.tiles.is_empty())
+        && let Some(preview) = preview
+    {
         layer = layer.child(
             img(Arc::clone(preview))
                 .object_fit(ObjectFit::Fill)
@@ -235,29 +238,48 @@ impl Viewer {
         ));
     }
 
+    pub(crate) fn loupe_options(&self) -> oxy_core::resources::service::LoupeOptions {
+        oxy_core::resources::service::LoupeOptions {
+            native_tiles: std::env::var_os("OXY_GPUI_HEIF_TILES")
+                .map_or(self.layout.native_tiles, |v| v == "1"),
+            display_sharpening: std::env::var_os("OXY_GPUI_HIF_SHARPEN")
+                .map_or(self.layout.sharpen, |v| v == "1"),
+        }
+    }
+
     fn begin_full(&mut self, cx: &mut Context<Self>) {
         if self.loupe.started.is_some() || self.photo.is_none() || (self.smoke && !self.full_smoke)
         {
             return;
         }
-        let id = self.count;
         let photo = self.photo.as_ref().unwrap();
         let started = Instant::now();
-        self.loupe.started = Some(started);
         if matches!(
             self.session.current().and_then(AssetKind::from_path),
             Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
         ) && photo.size.0.max(photo.size.1) < 4096
         {
+            self.loupe.started = Some(started);
             self.loupe.done = true;
             self.loupe.size = Some(photo.size);
             self.predecode();
             return;
         }
-        let updates = self.services.full_with(
-            std::env::var_os("OXY_GPUI_HEIF_TILES").map_or(self.layout.native_tiles, |v| v == "1"),
-            std::env::var_os("OXY_GPUI_HIF_SHARPEN").map_or(self.layout.sharpen, |v| v == "1"),
-        );
+        let options = self.loupe_options();
+        let updates = self
+            .services
+            .full_with(options.native_tiles, options.display_sharpening);
+        self.receive_full(started, updates, cx);
+    }
+
+    pub(crate) fn receive_full(
+        &mut self,
+        started: Instant,
+        updates: async_channel::Receiver<Update>,
+        cx: &mut Context<Self>,
+    ) {
+        self.loupe.started = Some(started);
+        let id = self.count;
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 let live = this.update(cx, |view, cx| {
@@ -292,6 +314,7 @@ impl Viewer {
                                     }
                                     view.loupe.size = None;
                                     view.loupe.error = Some(e);
+                                    view.error = view.loupe.base_error.take();
                                 }
                             }
                         }
@@ -442,17 +465,26 @@ impl Viewer {
         let strip_height = self.layout.filmstrip_height.min((height - 96.).max(84.));
         let area_h = (height - if show_strip { strip_height } else { 0. }).max(1.);
         let mut dimensions = None;
-        let canvas = if let Some(image) = self.loupe_image() {
-            let (w, h) = self.loupe_dimensions(&image);
+        let image = self.loupe_image();
+        let size = self
+            .loupe
+            .size
+            .or_else(|| image.as_ref().map(|img| self.loupe_dimensions(img)));
+        let canvas = if let Some((w, h)) = size {
             let fit = fitted_scale((width, area_h), (w, h), scale);
             if self.photo.is_some()
                 && let Some(value) = &mut self.loupe.pending_scale
             {
                 *value = value.min(4. / fit);
             }
-            let (layer, dims) =
-                self.loupe
-                    .layer(&image, (w, h), self.zoom, (width, area_h), scale, fit);
+            let (layer, dims) = self.loupe.layer(
+                image.as_ref(),
+                (w, h),
+                self.zoom,
+                (width, area_h),
+                scale,
+                fit,
+            );
             dimensions = Some(dims);
             if self.photo.is_some() {
                 self.loupe.pending_scale = None;
@@ -650,10 +682,10 @@ mod tests {
         state.step(1.25, true, true);
         let image = crate::app::preview::drawable(image::RgbaImage::new(80, 60));
         let viewport = (800., 600.);
-        let (_, thumbnail) = state.layer(&image, (80, 60), true, viewport, 1., 10.);
+        let (_, thumbnail) = state.layer(Some(&image), (80, 60), true, viewport, 1., 10.);
         assert_eq!(thumbnail, (1250., 937.5));
         state.step(0.8, true, true);
-        let (_, preview) = state.layer(&image, (4000, 3000), true, viewport, 1., 0.2);
+        let (_, preview) = state.layer(Some(&image), (4000, 3000), true, viewport, 1., 0.2);
         assert_eq!(preview, (1000., 750.));
         state.reset();
         assert_eq!(state.pending_scale, None);

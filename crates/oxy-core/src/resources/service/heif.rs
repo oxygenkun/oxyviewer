@@ -23,6 +23,7 @@ pub struct HeifFullInput {
 pub struct PreparedHeifFull {
     input: HeifFullInput,
     selection: u64,
+    pub(super) upgrade: Option<std::sync::mpsc::Sender<bool>>,
 }
 
 impl ResourceService {
@@ -34,7 +35,11 @@ impl ResourceService {
         let selection = self
             .queue
             .full_request_selection(&input.path, input.priority)?;
-        Ok(PreparedHeifFull { input, selection })
+        Ok(PreparedHeifFull {
+            input,
+            selection,
+            upgrade: None,
+        })
     }
 
     /// Run on a blocking executor. Native decode runs in the owned full queue.
@@ -60,7 +65,11 @@ impl ResourceService {
         prepared: PreparedHeifFull,
         prefer_tiles: bool,
     ) -> Result<HeifFullPresentation, String> {
-        let PreparedHeifFull { input, selection } = prepared;
+        let PreparedHeifFull {
+            input,
+            selection,
+            mut upgrade,
+        } = prepared;
         let HeifFullInput {
             request_id,
             path,
@@ -131,9 +140,19 @@ impl ResourceService {
                     service.cancel(&session.id);
                     return;
                 }
-                let result = service.decode(
+                let result = service.decode_with_backend(
                     &session,
                     &preview_dir,
+                    |backend| {
+                        use oxy_media::types::HeifBackendKind;
+                        if !matches!(
+                            backend,
+                            HeifBackendKind::AppleImageIo | HeifBackendKind::CachedArtifact
+                        ) && let Some(sender) = upgrade.take()
+                        {
+                            let _ = sender.send(true);
+                        }
+                    },
                     |tile| {
                         let _ = runtime.publish(CoreEvent::HeifTilePublished(Box::new(tile)));
                     },

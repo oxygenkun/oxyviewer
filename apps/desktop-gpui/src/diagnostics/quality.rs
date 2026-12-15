@@ -49,7 +49,7 @@ impl Render for Chart {
         let fit = (viewport.0 / size.0 as f32).min(viewport.1 / size.1 as f32) * scale;
         let (layer, _) = self
             .loupe
-            .layer(&self.image, size, zoom, viewport, scale, fit);
+            .layer(Some(&self.image), size, zoom, viewport, scale, fit);
         div().flex().size_full().child(layer)
     }
 }

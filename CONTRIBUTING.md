@@ -217,15 +217,18 @@ A persistent profile checks for a release once after one minute by default.
 **Temporary profiles isolate the catalog and caches only.** Edits can write
 adjacent XMP, and explicit file operations can change originals. Test on copies.
 
-Loupe starts with a preview up to 4096 px and loads full detail asynchronously.
+Loupe normally starts with a preview up to 4096 px. For HEIF, Core starts
+the base image and full detail together. Native macOS sessions use a
+thumbnail while ImageIO decodes full detail. FFmpeg gets a concurrent preview.
 Scroll vertically to zoom at the pointer by default. Horizontal pixel
 scrolling pans the photo. Drag the image or the viewport in the corner
 navigator to pan. Pinch and wheel zoom use the sensitivity in Display.
 Double-click toggles 100%. Space cycles Fit, 20% and 100%, skipping steps
 at or below Fit. Click the percentage for precise zoom up to 400%.
 F toggles camera focus areas and Alt temporarily inverts them.
-Set `OXY_GPUI_HEIF_TILES=1` to request native HEIF tiles on a
-cold cache. Fresh profiles enable Sony HIF display sharpening by default.
+Fresh macOS profiles request native HEIF tiles on a cold cache. The Display
+preference or `OXY_GPUI_HEIF_TILES=0` selects the full JPEG path when
+sharpening is off. Fresh profiles enable Sony HIF display sharpening by default.
 Set `OXY_GPUI_HIF_SHARPEN=0` to disable it for full-image delivery.
 For the GPU readback suite, restore DSC00449.HIF and DSC00529.ARW under
 `tests/fixtures` and run `pnpm gpui:quality` on a Mac with Metal. The command

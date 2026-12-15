@@ -203,13 +203,26 @@ impl HeifDecodeService {
         &self,
         session: &HeifDecodeSession,
         cache_dir: &Path,
-        mut publish: F,
-        mut complete: G,
+        publish: F,
+        complete: G,
     ) -> Result<HeifDiagnostics, MediaError>
     where
         F: FnMut(HeifTilePublication),
         G: FnMut(&HeifDiagnostics),
     {
+        self.decode_with_backend(session, cache_dir, |_| {}, publish, complete)
+    }
+
+    /// Report each actual attempt, including a fallback after a successful
+    /// platform probe, before entering its blocking native decode.
+    pub fn decode_with_backend(
+        &self,
+        session: &HeifDecodeSession,
+        cache_dir: &Path,
+        mut attempting: impl FnMut(HeifBackendKind),
+        mut publish: impl FnMut(HeifTilePublication),
+        mut complete: impl FnMut(&HeifDiagnostics),
+    ) -> Result<HeifDiagnostics, MediaError> {
         let started = Instant::now();
         let (path, decode_path, source_revision, cancelled, display_sharpening, backend_plan) = {
             let state = self
@@ -252,6 +265,7 @@ impl HeifDecodeService {
             || cancelled.load(Ordering::Acquire),
             || !published_tiles.get(),
             |backend| {
+                attempting(backend.kind());
                 decode_session_backend(
                     backend,
                     session,

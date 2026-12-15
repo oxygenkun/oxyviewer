@@ -187,28 +187,50 @@ impl Viewer {
         }
     }
 
-    pub(crate) fn request_preview(&self, request: Request, cx: &mut Context<Self>) {
+    pub(crate) fn request_preview(&mut self, request: Request, cx: &mut Context<Self>) {
         let started = Instant::now();
         let id = request.id;
-        let rx = self.services.preview(request);
+        let options = (!self.smoke || self.full_smoke).then(|| self.loupe_options());
+        let display = self.services.open(request, options);
+        let parallel = display.full.is_some();
+        if let Some(updates) = display.full {
+            self.receive_full(started, updates, cx);
+        }
         cx.spawn(async move |this, cx| {
-            let result = rx
-                .recv()
-                .await
-                .unwrap_or_else(|_| Err("Preview worker stopped".into()));
-            let _ = this.update(cx, |viewer, cx| {
-                if viewer.count != id {
-                    return;
-                }
-                match result {
-                    Ok(photo) => {
-                        viewer.measure = Some(started);
-                        viewer.photo = Some(photo);
-                        cx.notify();
+            while let Ok(result) = display.base.recv().await {
+                let live = this.update(cx, |viewer, cx| {
+                    if viewer.count != id {
+                        return false;
                     }
-                    Err(error) => viewer.failed(error, cx),
+                    match result {
+                        Ok(photo) => {
+                            if let Some(old) = viewer.photo.replace(photo) {
+                                cx.drop_image(old.image, None);
+                            } else {
+                                viewer.measure = Some(started);
+                            }
+                            viewer.error = None;
+                            viewer.loupe.base_error = None;
+                            cx.notify();
+                        }
+                        Err(error) if parallel && !viewer.smoke => {
+                            // A failed base must not hide independent full tiles.
+                            if viewer.photo.is_none() {
+                                viewer.loupe.base_error = Some(error);
+                                if viewer.loupe.error.is_some() {
+                                    viewer.error = viewer.loupe.base_error.take();
+                                }
+                            }
+                            cx.notify();
+                        }
+                        Err(error) => viewer.failed(error, cx),
+                    }
+                    true
+                });
+                if !matches!(live, Ok(true)) {
+                    break;
                 }
-            });
+            }
         })
         .detach();
     }
