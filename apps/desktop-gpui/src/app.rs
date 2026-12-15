@@ -248,6 +248,7 @@ impl Viewer {
 
     pub(crate) fn request_details(&mut self, request: Request, cx: &mut Context<Self>) {
         let id = request.id;
+        let started = self.smoke.then(Instant::now);
         let rx = self.services.details(request);
         self.management.slow_details = false;
         self.management.details_task = Some(cx.spawn(async move |this, cx| {
@@ -275,6 +276,12 @@ impl Viewer {
             let _ = this.update(cx, |viewer, cx| {
                 if viewer.count != id {
                     return;
+                }
+                if let Some(started) = started {
+                    println!(
+                        "selection={id} details_ms={:.2}",
+                        started.elapsed().as_secs_f64() * 1000.
+                    );
                 }
                 viewer.management.slow_details = false;
                 viewer.details = Some(result.map(|result| {

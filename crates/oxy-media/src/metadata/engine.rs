@@ -53,6 +53,10 @@ impl MetadataReader for NativeMetadataReader {
         path: &Path,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<MetadataDocument, MetadataReadError> {
+        if crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw) {
+            let input = crate::raw_input::RawInput::open(path)?;
+            return Ok(document_from_tags(input.tags()?, path, display_dimensions));
+        }
         let tags = oxy_metadata_parser::tags(path)
             .map_err(|error| MetadataReadError::Read(error.to_string()))?;
         let mut document = document_from_tags(&tags, path, display_dimensions);
@@ -79,6 +83,34 @@ impl MetadataReader for NativeMetadataReader {
         document.embedded_editable = document.editable.clone();
         Ok(document)
     }
+}
+
+/// The dimensions and the document are independent results. In particular a
+/// camera unsupported by LibRaw can still provide EXIF and focus information.
+pub fn read_with_dimensions(
+    path: &Path,
+    kind: crate::types::AssetKind,
+) -> (
+    Option<(u32, u32)>,
+    Result<MetadataDocument, MetadataReadError>,
+) {
+    if kind == crate::types::AssetKind::Raw {
+        let input = match crate::raw_input::RawInput::open(path) {
+            Ok(input) => input,
+            Err(error) => return (None, Err(error.into())),
+        };
+        let dimensions = crate::backends::libraw::buffer_dimensions(input.bytes())
+            .ok()
+            .map(|d| (d.width, d.height));
+        let document = input
+            .tags()
+            .map(|tags| document_from_tags(tags, path, dimensions));
+        return (dimensions, document);
+    }
+    let dimensions = crate::dimensions(path, kind)
+        .ok()
+        .map(|d| (d.width, d.height));
+    (dimensions, NativeMetadataReader.read(path, dimensions))
 }
 
 fn document_from_tags(

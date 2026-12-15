@@ -5,7 +5,7 @@ use crate::{
     resources::embedded_metadata::{self, EmbeddedMetadata},
     storage::Store,
 };
-use oxy_media::{source::observe_file, types::EditableMetadata};
+use oxy_media::{source::observe_media_file, types::EditableMetadata};
 use parking_lot::Mutex;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -24,13 +24,16 @@ pub(crate) struct Source {
 
 impl Source {
     pub(crate) fn read(path: &Path) -> std::io::Result<Self> {
-        let observed = observe_file(path)?;
-        Ok(Self {
+        observe_media_file(path).map(|observed| Self::from_observation(&observed))
+    }
+
+    pub(crate) fn from_observation(observed: &oxy_media::source::FileObservation) -> Self {
+        Self {
             revision: observed.revision_id(),
-            canonical_path: observed.canonical_path,
+            canonical_path: observed.canonical_path.clone(),
             size_bytes: observed.size_bytes,
             modified_at_ms: observed.modified_at_ms,
-        })
+        }
     }
 
     pub(crate) fn revision(&self) -> &str {
@@ -90,6 +93,7 @@ impl TagCollector {
         &self,
         asset: &AssetSummary,
         embedded_input: EmbeddedInput<'_>,
+        snapshot: Option<&crate::metadata::SidecarSnapshot>,
         roots_revision: u64,
         cancelled: impl Fn() -> bool,
     ) -> Result<ObservationOutcome, String> {
@@ -118,6 +122,11 @@ impl TagCollector {
                 crate::library::repo::list_roots(&connection).map_err(|error| error.to_string())?,
             )
         };
+        // Outside a registered root there is no authorized tag work. Avoid
+        // probing the photo and sidecar again for a direct file open.
+        if !roots.iter().any(|root| path.starts_with(root)) {
+            return Ok(ObservationOutcome::default());
+        }
         let allows_source = |observed: &Source| {
             roots
                 .iter()
@@ -180,7 +189,7 @@ impl TagCollector {
         };
         let xmp = if read_sidecar {
             match sidecar.as_ref().and_then(Option::as_ref) {
-                Some(_) => match read_xmp(&sidecar_path) {
+                Some(current) => match read_xmp(&sidecar_path, current, snapshot) {
                     Ok(values) => Some((true, values)),
                     Err(_) => {
                         outcome.failed = true;
@@ -262,9 +271,22 @@ fn sidecar_source(path: &Path) -> std::io::Result<Option<Source>> {
     }
 }
 
-fn read_xmp(path: &Path) -> Result<EditableMetadata, crate::metadata::MetadataError> {
+fn read_xmp(
+    path: &Path,
+    source: &Source,
+    snapshot: Option<&crate::metadata::SidecarSnapshot>,
+) -> Result<EditableMetadata, crate::metadata::MetadataError> {
     let mut document = MetadataDocument::default();
-    document.apply_sidecar(&std::fs::read_to_string(path)?)?;
+    if let Some(snapshot) = snapshot {
+        if snapshot.revision != source.revision() {
+            return Err(crate::metadata::MetadataError::Read(
+                "sidecar changed during metadata read".into(),
+            ));
+        }
+        document.apply_sidecar(snapshot.text()?)?;
+    } else {
+        document.apply_sidecar(&std::fs::read_to_string(path)?)?;
+    }
     Ok(document.editable)
 }
 

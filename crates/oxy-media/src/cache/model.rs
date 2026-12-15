@@ -1,5 +1,5 @@
 use crate::MediaError;
-use crate::source::observe_file;
+use crate::source::observe_media_file;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -17,7 +17,7 @@ pub struct SourceRevision {
 
 impl SourceRevision {
     pub fn observe(path: &std::path::Path) -> Result<Self, MediaError> {
-        let observed = observe_file(path)?;
+        let observed = observe_media_file(path)?;
         let revision_id = observed.revision_id();
         Ok(Self {
             canonical_path: observed.canonical_path,

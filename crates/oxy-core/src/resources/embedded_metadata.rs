@@ -1,7 +1,7 @@
 //! Restart-safe metadata facts from a native read, before applying any sidecar.
 use crate::{
     browse::types::AssetSummary,
-    metadata::{MetadataDocument, MetadataReader, NativeMetadataReader},
+    metadata::MetadataDocument,
     storage::{Connection, StoreError},
 };
 use oxy_media::{
@@ -24,17 +24,14 @@ impl EmbeddedMetadata {
     pub(crate) fn read(
         asset: &AssetSummary,
     ) -> (Option<(u32, u32)>, Result<Self, MetadataReadError>) {
-        let dimensions = oxy_media::dimensions(&asset.path, asset.kind)
-            .ok()
-            .map(|value| (value.width, value.height));
-        let facts = NativeMetadataReader
-            .read(&asset.path, dimensions)
-            .map(|document| Self {
-                editable: document.embedded_editable,
-                capture: document.capture,
-                focus: document.focus,
-                dimensions,
-            });
+        let (dimensions, native) =
+            oxy_media::metadata::read_with_dimensions(&asset.path, asset.kind);
+        let facts = native.map(|document| Self {
+            editable: document.embedded_editable,
+            capture: document.capture,
+            focus: document.focus,
+            dimensions,
+        });
         (dimensions, facts)
     }
 

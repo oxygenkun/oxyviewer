@@ -10,7 +10,11 @@
 
 RAW support follows bundled LibRaw 0.22.3. The code builds LibRaw from the
 pinned source submodule and does not depend on a developer machine's system package.
-The full RAW fixture matrix and Windows/Linux packaging validation remain part
+The RAW inspector passes one mapped input to both LibRaw for oriented canvas
+dimensions and the native tag parser for camera, focus and editable fields.
+The embedded preview path also uses this buffer, including CR3 and RW2 JPEG
+range checks. Native development fallbacks retain their platform-specific input
+paths. The full RAW fixture matrix and Windows/Linux packaging validation remain part
 of milestone RAW-1. “Implemented” here describes the code path; it does not mean
 that every camera/codec combination has passed the release matrix.
 

@@ -3,7 +3,7 @@ use std::{fs, io, path::Path, path::PathBuf};
 
 /// A point-in-time observation of one filesystem object.
 ///
-/// The identity and metadata are read from the same open file handle. The
+/// The identity and metadata come from the same filesystem observation. The
 /// identity is platform-specific and opaque to callers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileObservation {
@@ -45,30 +45,67 @@ fn update_path(hasher: &mut Sha256, path: &Path) {
 }
 
 pub fn observe_file(path: &Path) -> io::Result<FileObservation> {
+    open_observed(path).map(|(_, observation)| observation)
+}
+
+/// Read-only media validation. A single Unix stat supplies the same device,
+/// inode, size and nanosecond mtime as fstat without opening the RAW again.
+/// Mutation and recovery callers continue using observe_file.
+pub fn observe_media_file(path: &Path) -> io::Result<FileObservation> {
+    #[cfg(unix)]
+    if crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"))
+    {
+        let canonical_path = path.canonicalize()?;
+        let metadata = fs::metadata(&canonical_path)?;
+        return Ok(observation(
+            canonical_path,
+            &metadata,
+            platform_file_identity(&metadata),
+        ));
+    }
+    observe_file(path)
+}
+
+/// Bind a single content read to the identity of the opened handle.
+pub fn open_observed(path: &Path) -> io::Result<(fs::File, FileObservation)> {
     let canonical_path = path.canonicalize()?;
     let file = fs::File::open(&canonical_path)?;
     let metadata = file.metadata()?;
+    #[cfg(unix)]
+    let file_identity = platform_file_identity(&metadata);
+    #[cfg(windows)]
     let file_identity = platform_file_identity(&file, &metadata)?;
-    let modified = platform_modified(&metadata);
+    Ok((file, observation(canonical_path, &metadata, file_identity)))
+}
+
+fn observation(
+    canonical_path: PathBuf,
+    metadata: &fs::Metadata,
+    file_identity: String,
+) -> FileObservation {
+    let modified = platform_modified(metadata);
     let modified_at_ms = metadata
         .modified()
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |duration| duration.as_millis() as u64);
 
-    Ok(FileObservation {
+    FileObservation {
         canonical_path,
         file_identity,
         size_bytes: metadata.len(),
         modified_at_ms,
         modified,
-    })
+    }
 }
 
 #[cfg(unix)]
-fn platform_file_identity(_file: &fs::File, metadata: &fs::Metadata) -> io::Result<String> {
+fn platform_file_identity(metadata: &fs::Metadata) -> String {
     use std::os::unix::fs::MetadataExt;
-    Ok(format!("{}:{}", metadata.dev(), metadata.ino()))
+    format!("{}:{}", metadata.dev(), metadata.ino())
 }
 
 #[cfg(windows)]

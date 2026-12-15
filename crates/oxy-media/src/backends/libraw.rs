@@ -40,6 +40,7 @@ struct LibRawProcessedImage {
 unsafe extern "C" {
     fn libraw_init(flags: c_uint) -> *mut LibRawData;
     fn libraw_close(raw: *mut LibRawData);
+    fn libraw_open_buffer(raw: *mut LibRawData, bytes: *const c_void, len: usize) -> c_int;
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn libraw_open_file(raw: *mut LibRawData, path: *const c_char) -> c_int;
     #[cfg(target_os = "windows")]
@@ -70,7 +71,12 @@ unsafe extern "C" {
 }
 
 pub fn dimensions(path: &Path) -> Result<crate::ImageDimensions, String> {
-    Processor::open(path)?.dimensions()
+    let input = crate::raw_input::RawInput::open(path).map_err(|e| e.to_string())?;
+    buffer_dimensions(input.bytes())
+}
+
+pub(crate) fn buffer_dimensions(bytes: &[u8]) -> Result<crate::ImageDimensions, String> {
+    Processor::open_buffer(bytes)?.dimensions()
 }
 
 pub fn embedded(
@@ -163,9 +169,10 @@ fn embedded_preview(
     path: &Path,
     max_size: u32,
 ) -> Result<(ProcessedImage, crate::types::DisplayDimensions), String> {
-    let raw = Processor::open(path)?;
+    let input = crate::raw_input::RawInput::open(path).map_err(|e| e.to_string())?;
+    let raw = Processor::open_buffer(input.bytes())?;
     let reference = crate::types::DisplayDimensions(raw.dimensions()?);
-    embedded::resolve_unknown_dimensions(path, &raw)?;
+    embedded::resolve_unknown_dimensions(path, &raw, input.bytes());
     check(unsafe { oxy_libraw_unpack_sized_thumb(raw.inner, max_size) })?;
     Ok((ProcessedImage::thumbnail(&raw)?, reference))
 }
@@ -221,7 +228,7 @@ fn fit(image: DynamicImage, max_size: u32) -> DynamicImage {
 
 struct Processor<'c> {
     inner: *mut LibRawData,
-    _cancellation: std::marker::PhantomData<&'c crate::control::CancellationToken>,
+    _borrow: std::marker::PhantomData<&'c ()>,
 }
 
 impl<'c> Processor<'c> {
@@ -238,28 +245,36 @@ impl<'c> Processor<'c> {
         })
     }
 
-    fn open(path: &Path) -> Result<Self, String> {
-        Self::open_cancellable(path, None)
+    fn new() -> Result<Self, String> {
+        let inner = unsafe { libraw_init(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK) };
+        if inner.is_null() {
+            return Err("initialization failed".into());
+        }
+        Ok(Self {
+            inner,
+            _borrow: std::marker::PhantomData,
+        })
+    }
+
+    fn open_buffer(bytes: &'c [u8]) -> Result<Self, String> {
+        let processor = Self::new()?;
+        // SAFETY: LibRaw borrows the const buffer until libraw_close. The
+        // processor lifetime keeps the read-only mapping alive through Drop.
+        check(unsafe { libraw_open_buffer(processor.inner, bytes.as_ptr().cast(), bytes.len()) })?;
+        Ok(processor)
     }
 
     fn open_cancellable(
         path: &Path,
         cancellation: Option<&'c crate::control::CancellationToken>,
     ) -> Result<Self, String> {
-        let inner = unsafe { libraw_init(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK) };
-        if inner.is_null() {
-            return Err("initialization failed".into());
-        }
-        let processor = Self {
-            inner,
-            _cancellation: std::marker::PhantomData,
-        };
+        let processor = Self::new()?;
         if let Some(cancellation) = cancellation {
             // LibRaw only invokes this callback synchronously during operations.
             // Callers keep the borrowed token alive through Processor::drop.
             unsafe {
                 libraw_set_progress_handler(
-                    inner,
+                    processor.inner,
                     development_cancelled,
                     std::ptr::from_ref(cancellation).cast_mut().cast(),
                 );
