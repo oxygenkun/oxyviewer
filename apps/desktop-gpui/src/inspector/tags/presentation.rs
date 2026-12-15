@@ -4,8 +4,11 @@ use crate::{
     inspector::management::{Manage, TagOrder},
     shell::actions::Command,
     ui::{
-        components::{button, icon, row, scrollable_list, search_input},
-        theme::{BODY, CAPTION, HEADING},
+        components::{
+            button, control_focus, form_input, icon, option_menu, row, scrollable_list,
+            search_input,
+        },
+        theme::{BODY, CAPTION, FORM_CONTROL, HEADING},
     },
 };
 use gpui::{Anchor, App, Context, Div, SharedString, div, prelude::*, px, rems};
@@ -241,8 +244,7 @@ impl Viewer {
                             .child(l.text("Rename tag")),
                     )
                     .child(
-                        Input::new(input)
-                            .small()
+                        form_input(Input::new(input))
                             .aria_label(l.text("Tag name"))
                             .disabled(!enabled),
                     );
@@ -258,6 +260,9 @@ impl Viewer {
                     .child(
                         Select::new(select)
                             .small()
+                            .h(px(FORM_CONTROL))
+                            .text_size(BODY)
+                            .px(px(8.))
                             .w_full()
                             .accessibility_label(l.text("Move to…"))
                             .disabled(!enabled),
@@ -311,8 +316,8 @@ impl Viewer {
             .accessibility_label(l.text("Settings"))
             .tooltip(l.text("Settings"))
             .child(icon(IconName::Settings2, 14.))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let mut menu = menu.action_context(focus.clone());
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let mut menu = option_menu(menu, window).action_context(focus.clone());
                 for (order, name) in [
                     (TagOrder::Recent, "Recently used"),
                     (TagOrder::MostUsed, "Most annotated"),
@@ -487,7 +492,12 @@ impl Viewer {
             .min_w_0()
             .h_full()
             .rounded(theme.radius)
-            .focus_visible(|s| s.bg(theme.selection))
+            .border_1()
+            .border_color(theme.transparent)
+            .focus_visible(|s| control_focus(s, theme))
+            .when(enabled, |s| {
+                s.cursor_pointer().active(|s| s.bg(theme.button_active))
+            })
             .when(!enabled, |s| s.opacity(0.5))
             .child(div().flex_none().pl(px(4.)).w(px(24.)).child(indicator))
             .child(
@@ -521,8 +531,9 @@ impl Viewer {
             .accessibility_label(l.text("Manage tag"))
             .tooltip(l.text("Manage tag"))
             .child(icon(IconName::Ellipsis, 14.))
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                menu.action_context(focus.clone())
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                option_menu(menu, window)
+                    .action_context(focus.clone())
                     .menu_with_icon(
                         l.text("Rename tag"),
                         IconName::Pencil,

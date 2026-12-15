@@ -1,7 +1,7 @@
 //! GPUI Kit owns native composition, selection, context menus and undo.
 //! A field only publishes changes while its original editor is still active.
 use crate::{Viewer, inspector::management::Manage, operations::Action, shell::actions::Command};
-use gpui::{Context, Entity, Window, prelude::*, px};
+use gpui::{Context, Entity, Window, prelude::*};
 use gpui_kit::component::{
     Sizable,
     input::{Input, InputEvent, InputState},
@@ -29,7 +29,7 @@ impl Viewer {
         Input::new(self.input.as_ref().expect("editor created with its field"))
             .small()
             .aria_label(self.layout.text(label))
-            .h(px(crate::ui::theme::FIELD))
+            .when(!self.finding, crate::ui::components::form_input)
             .disabled(self.management.saving && !self.finding)
     }
     pub fn focus_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {

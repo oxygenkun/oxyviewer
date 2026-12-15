@@ -97,6 +97,9 @@ impl Layout {
             "Embedded metadata" => "内嵌元数据",
             "Retry" => "重试",
             "Apply limit" => "应用上限",
+            "Cache limit must be a whole number from 1 to 500 GiB" => {
+                "缓存上限须为 1–500 GiB 的整数"
+            }
             "Cache limit (1–500 GiB)" => "缓存上限（1–500 GiB）",
             "Edit app" => "编辑应用",
             "Application name" => "应用名称",

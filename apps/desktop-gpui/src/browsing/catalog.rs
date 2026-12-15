@@ -4,7 +4,8 @@ use crate::{
     Viewer,
     shell::actions::Command,
     ui::components::{
-        button, icon, nav_count, row, search_input, tree_button, tree_disclosure, tree_row,
+        button, icon, nav_count, option_menu, row, search_input, tree_button, tree_disclosure,
+        tree_row,
     },
     ui::theme::{BODY, CAPTION, TAG_COUNT},
     workspace::{Marks, name},
@@ -698,9 +699,9 @@ impl Viewer {
                         .icon(IconName::Ellipsis)
                         .xsmall()
                         .disabled(state.busy)
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu(move |menu, window, _| {
                             ancestors.iter().enumerate().fold(
-                                menu.action_context(focus.clone()),
+                                option_menu(menu, window).action_context(focus.clone()),
                                 |menu, (i, label)| {
                                     menu.menu(label.clone(), Box::new(Command::Catalog(Crumb(i))))
                                 },
@@ -718,14 +719,14 @@ impl Viewer {
                     .disabled(state.busy)
                     .child(layout)
                     .child(icon(IconName::ChevronDown, 13.))
-                    .dropdown_menu(move |menu, _, _| {
+                    .dropdown_menu(move |menu, window, _| {
                         [
                             (TagFolderLayout::Flat, "Flat"),
                             (TagFolderLayout::Tree, "Tree"),
                         ]
                         .into_iter()
                         .fold(
-                            menu.action_context(focus.clone()),
+                            option_menu(menu, window).action_context(focus.clone()),
                             |menu, (mode, key)| {
                                 menu.menu_with_check(
                                     l.text(key),
@@ -891,12 +892,14 @@ impl Viewer {
                             .min_w_0()
                             .child(div().truncate().text_size(BODY).flex_1().child(label))
                             .child(icon(IconName::ChevronDown, 13.))
-                            .dropdown_menu(move |menu, _, _| {
-                                let mut menu = menu.action_context(focus.clone()).menu_with_check(
-                                    all,
-                                    scope.is_none(),
-                                    Box::new(Command::Catalog(Scope(None))),
-                                );
+                            .dropdown_menu(move |menu, window, _| {
+                                let mut menu = option_menu(menu, window)
+                                    .action_context(focus.clone())
+                                    .menu_with_check(
+                                        all,
+                                        scope.is_none(),
+                                        Box::new(Command::Catalog(Scope(None))),
+                                    );
                                 for (i, root) in roots.iter().enumerate() {
                                     menu = menu.menu_with_check(
                                         root.display().to_string(),

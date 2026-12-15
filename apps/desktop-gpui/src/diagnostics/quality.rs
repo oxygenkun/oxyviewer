@@ -1581,9 +1581,34 @@ fn workspace() -> Result<(), String> {
         if stage == "general" {
             probe(&mut cx, "pref", 200., 156.)?;
             cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::Display));
+            // Hit the padded track, drag the thumb and then use the keyboard.
+            // Each action must reach the same live preference, even at the limits.
+            let bounds = cx.update(|cx| model.read(cx).settings.slider_bounds(cx));
+            assert_eq!(bounds.size.height, px(4.));
+            let y = f32::from(bounds.center().y);
+            let x = f32::from(bounds.center().x);
+            let end = f32::from(bounds.right());
+            click(&mut cx, x, y + 8.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.sensitivity, 225));
+            pointer(&mut cx, x, y, Some(end), 1)?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.sensitivity, 400));
+            for (key, value) in [("left", 375), ("home", 50), ("right", 75), ("end", 400)] {
+                press(&mut cx, key)?;
+                cx.update(|cx| assert_eq!(model.read(cx).layout.sensitivity, value, "{key}"));
+            }
+            click(&mut cx, x, y)?;
+            press(&mut cx, "left")?;
+            capture(&mut cx, "zoom-slider")?;
+            press(&mut cx, "tab")?;
+            capture(&mut cx, "switch-focus")?;
+            let before = cx.update(|cx| model.read(cx).layout.wheel_zoom);
+            press(&mut cx, "space")?;
+            cx.update(|cx| assert_ne!(model.read(cx).layout.wheel_zoom, before));
+            click(&mut cx, f32::from(bounds.left()) - 40., y + 44.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.wheel_zoom, before));
             click(&mut cx, 200., 129.)?;
             cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::General));
-            click(&mut cx, 1038., 342.)?;
+            click(&mut cx, 1038., 352.)?;
             cx.update(|cx| assert_eq!(model.read(cx).layout.font_percent, 125));
             press(&mut cx, "down")?;
             cx.update(|cx| assert_eq!(model.read(cx).layout.font_percent, 100));
@@ -1600,6 +1625,43 @@ fn workspace() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(!model.read(cx).settings.open));
+        }
+        if stage == "media" {
+            let initial = cx.update(|cx| model.read(cx).layout.prefetch);
+            let bounds = cx.update(|cx| model.read(cx).settings.slider_bounds(cx));
+            let y = f32::from(bounds.center().y);
+            click(&mut cx, f32::from(bounds.center().x), y)?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.prefetch, 10));
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.prefetch, 11));
+            capture(&mut cx, "prefetch-slider")?;
+            press(&mut cx, "home")?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.prefetch, 0));
+            for _ in 0..initial {
+                press(&mut cx, "right")?;
+            }
+            cx.update(|cx| assert!(model.read(cx).settings.cache_limit_valid()));
+            click(&mut cx, 690., 312.)?;
+            press(
+                &mut cx,
+                if cfg!(target_os = "macos") {
+                    "cmd-a"
+                } else {
+                    "ctrl-a"
+                },
+            )?;
+            press(&mut cx, "backspace")?;
+            cx.update(|cx| assert!(!model.read(cx).settings.cache_limit_valid()));
+            capture(&mut cx, "cache-invalid")?;
+            press(
+                &mut cx,
+                if cfg!(target_os = "macos") {
+                    "cmd-z"
+                } else {
+                    "ctrl-z"
+                },
+            )?;
+            cx.update(|cx| assert!(model.read(cx).settings.cache_limit_valid()));
         }
         if stage == "keys" {
             probe(&mut cx, "key", 580., 221.)?;
@@ -1733,7 +1795,7 @@ fn workspace() -> Result<(), String> {
                 tabs(&focused) == tabs(&restored),
                 "Scrolling moved the settings tabs"
             );
-            click(&mut cx, 505., 270.)?;
+            click(&mut cx, 498., 270.)?;
             click(&mut cx, 179., 96.)?;
             cx.update(|cx| {
                 let view = model.read(cx);

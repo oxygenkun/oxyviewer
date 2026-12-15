@@ -182,7 +182,7 @@ impl Viewer {
             .child(line("Flag", flags.into_any_element()))
     }
 
-    fn tag_filters(&self) -> impl IntoElement + use<> {
+    fn tag_filters(&self, theme: &Theme) -> impl IntoElement + use<> {
         div()
             .overflow_y_scrollbar()
             .id("filter-tags")
@@ -204,8 +204,10 @@ impl Viewer {
                                 .tooltip(path.clone())
                                 .flex_1()
                                 .min_w_0()
-                                .py_1()
-                                .child(div().min_w_0().truncate().child(path))
+                                .py(px(4.))
+                                .rounded(theme.radius)
+                                .hover(|s| s.bg(theme.list_hover))
+                                .child(div().min_w_0().text_size(BODY).truncate().child(path))
                                 .on_change(move |_, window, cx| {
                                     window.dispatch_action(
                                         Box::new(Command::Edit(Manage::Filter(Filter::Tag(id)))),
@@ -261,7 +263,7 @@ impl Viewer {
                         .child(icon(IconName::X, 13.)),
                     ),
             )
-            .child(self.tag_filters())
+            .child(self.tag_filters(theme))
     }
 
     pub fn management_panel(&self, cx: &gpui::Context<Self>) -> Div {

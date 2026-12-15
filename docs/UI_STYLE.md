@@ -46,8 +46,15 @@ Describe the limitation and obtain the user's approval of the design first.
   and the search query, filters and selection. Give each divider an accessible
   name, 8 px arrow steps, Home/End limits and a double-click reset.
 - Use Kit context menus for folders and photos. Keep the clicked path stable
-  across asynchronous changes. Use Kit sliders for zoom sensitivity and
-  prefetch, and a validated input with explicit Apply for the cache limit.
+  across asynchronous changes. Keep option menus at least 168 px wide
+  and file menus at least 216 px wide when space permits. Constrain both
+  to the viewport with an 8 px inset and scroll long lists.
+- Keep 44 px preference rows, 32 px form inputs and 26 px compact controls.
+  Compose Base sliders around Kit slider state for zoom sensitivity and
+  prefetch. Keep the whole 26 px track interactive around the 4 px rail.
+  Use the accent for the filled portion and focus, with a neutral remainder.
+  Make the entire Base switch row clickable and show keyboard focus on the
+  switch track. Show invalid cache limits inline and require explicit Apply.
 - Use Kit Settings above 700 logical pixels and horizontal Base Tabs at
   smaller widths. Keep a single selected page. Up/Down moves focus in the
   sidebar, Left/Right in the tab bar. Enter opens the focused page.
@@ -85,8 +92,9 @@ Describe the limitation and obtain the user's approval of the design first.
   Use the named rem sizes for labels, body, captions and headings. Keep
   layout and hit-test offsets in logical pixels, independent of device DPI.
 - Use Kit buttons, tooltips, Lucide icons, keyboard hints, ratings, inputs,
-  switches, menus and progress bars. Route clicks and shortcuts through
-  the same command. Pair visual selection with the accessibility state.
+  and menus. Use Base progress indicators for 6 px meters with neutral
+  tracks, including at zero usage. Route clicks and shortcuts through the
+  same command. Pair visual selection with the accessibility state.
 - Let the center pane determine whether sort controls fit. At compact widths
   the sort menu includes reverse order. Keep the stars, colors and flags
   visible and shorten the path and count in the status bar first.
