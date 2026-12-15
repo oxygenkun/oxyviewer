@@ -4,13 +4,13 @@ use crate::{
     events::CoreEvent,
     resources::{
         preview::PreviewRequest,
-        types::{HeifFullPresentation, HeifStatusEvent},
+        types::{HeifFullPresentation, HeifStatusEvent, ImageProjection},
     },
 };
 use oxy_media::types::{
     AssetKind, HeifDecodeSession, HeifDecodeStatus, HeifDiagnostics, PreviewPriority, RenderLevel,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct HeifFullInput {
     pub request_id: String,
@@ -40,6 +40,49 @@ impl ResourceService {
             selection,
             upgrade: None,
         })
+    }
+
+    /// Speculative Loupe reads must never start a full decode or tile session.
+    pub fn cached_heif_neighbor(
+        &self,
+        path: &Path,
+        request_id: &str,
+        display_sharpening: bool,
+    ) -> Result<Option<ImageProjection>, String> {
+        if self.runtime.is_stopping() {
+            return Err("application is shutting down".into());
+        }
+        let selection = self
+            .queue
+            .full_request_selection(path, PreviewPriority::Preload)?;
+        if self.files.get_asset(path).map_err(|e| e.to_string())?.kind != AssetKind::Heif {
+            return Err("expected HEIF neighbor".into());
+        }
+        let cached = self.queue.cached_heif_full_projection(
+            path,
+            &self.cache.preview_dir(),
+            display_sharpening,
+        )?;
+        self.check_heif_selection(selection, request_id, cached.as_ref())?;
+        Ok(cached)
+    }
+
+    fn check_heif_selection(
+        &self,
+        selection: u64,
+        request_id: &str,
+        cached: Option<&ImageProjection>,
+    ) -> Result<(), String> {
+        self.queue
+            .check_full_selection(selection, request_id)
+            .inspect_err(|_| {
+                if let Some(resource) = cached
+                    .and_then(|p| p.result.as_ref())
+                    .and_then(|r| r.resource.as_ref())
+                {
+                    oxy_media::shared_resource_registry().release(&resource.resource_id);
+                }
+            })
     }
 
     /// Run on a blocking executor. Native decode runs in the owned full queue.
@@ -90,7 +133,7 @@ impl ResourceService {
         } else {
             oxy_media::full_uses_artifact(&path, &preview_dir, false).map_err(|e| e.to_string())?
         };
-        self.queue.check_full_selection(selection, &request_id)?;
+        self.check_heif_selection(selection, &request_id, cached.as_ref())?;
         if let Some(projection) = cached {
             return Ok(HeifFullPresentation::Artifact {
                 projection: Box::new(projection),

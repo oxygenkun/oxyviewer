@@ -256,10 +256,7 @@ impl Services {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    use oxy_core::{
-                        contracts::{HeifFullPresentation, MediaSatisfaction},
-                        resources::service::HeifFullInput,
-                    };
+                    use oxy_core::contracts::MediaSatisfaction;
                     if cache.contains(&path) {
                         continue;
                     }
@@ -274,24 +271,9 @@ impl Services {
                     let priority = PreviewPriority::Preload;
                     let service = &app.resource_service;
                     let projection = if AssetKind::from_path(&path) == Some(AssetKind::Heif) {
-                        let Ok(input) = service.prepare_heif_full(HeifFullInput {
-                            path,
-                            request_id,
-                            priority,
-                            generation: id as u64,
-                            display_sharpening: sharpen,
-                        }) else {
-                            break;
-                        };
-                        if !neighbor_selection.current(id) {
-                            break;
-                        }
-                        match service.resolve_heif_full(input) {
-                            Ok(HeifFullPresentation::Artifact { projection }) => *projection,
-                            Ok(HeifFullPresentation::Tiles { session }) => {
-                                service.cancel_heif(&session.id);
-                                break;
-                            }
+                        match service.cached_heif_neighbor(&path, &request_id, sharpen) {
+                            Ok(Some(projection)) => projection,
+                            Ok(None) => continue,
                             Err(_) => break,
                         }
                     } else {
@@ -374,25 +356,17 @@ impl Services {
 
     #[cfg(test)]
     pub fn full(&self) -> async_channel::Receiver<crate::loupe::full::Update> {
-        self.full_with(
-            std::env::var_os("OXY_GPUI_HEIF_TILES").is_some_and(|v| v == "1"),
-            std::env::var_os("OXY_GPUI_HIF_SHARPEN").is_some_and(|v| v == "1"),
-        )
+        self.full_with(LoupeOptions::default())
     }
 
     pub fn full_with(
         &self,
-        native_tiles: bool,
-        sharpen: bool,
+        options: LoupeOptions,
     ) -> async_channel::Receiver<crate::loupe::full::Update> {
         let (job, rx) = self.full_receiver();
         if let Some(job) = job {
             let app = Arc::clone(&self.core);
             let selected = self.selected.clone();
-            let options = LoupeOptions {
-                native_tiles,
-                display_sharpening: sharpen,
-            };
             self.previews
                 .submit_full(job.request.clone(), options, move |delivery| {
                     job.present(&app, &selected, delivery);

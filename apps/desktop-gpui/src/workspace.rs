@@ -279,7 +279,6 @@ pub struct Layout {
     pub grid_metadata: bool,
     pub loupe_metadata: bool,
     pub sharpen: bool,
-    pub native_tiles: bool,
     pub prefetch: usize,
     pub thumb_size: usize,
     pub portrait: bool,
@@ -313,7 +312,6 @@ impl Default for Layout {
             grid_metadata: true,
             loupe_metadata: true,
             sharpen: oxy_core::resources::service::LoupeOptions::default().display_sharpening,
-            native_tiles: oxy_core::resources::service::LoupeOptions::default().native_tiles,
             prefetch: 2,
             thumb_size: 1,
             portrait: false,
@@ -397,6 +395,19 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_tile_setting_does_not_override_display_preferences() {
+        let layout: Layout =
+            serde_json::from_str(r#"{"nativeTiles":false,"sharpen":false}"#).unwrap();
+        assert!(!layout.sharpen);
+        assert!(
+            serde_json::to_value(layout)
+                .unwrap()
+                .get("nativeTiles")
+                .is_none()
+        );
+    }
+
     #[test]
     fn detail_preload_respects_filtered_order_direction_and_limit() {
         let mut session = Session::default();

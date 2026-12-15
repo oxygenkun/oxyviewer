@@ -209,72 +209,96 @@ fn tile_coverage() -> Result<(), String> {
     Ok(())
 }
 
-fn hif(native: bool) -> Result<RgbaImage, String> {
-    let profile = Profile::new(true)?;
-    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
-    let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0)?;
-    let result: Result<_, String> = (|| {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/DSC00449.HIF")
-            .canonicalize()
-            .map_err(|e| e.to_string())?;
-        let _preview = services
-            .preview(Request::new(1, path))
-            .recv_blocking()
-            .map_err(|e| e.to_string())??;
-        let rx = services.full_with(native, false);
-        let mut frame = RgbaImage::default();
-        let mut count = 0;
-        loop {
-            match rx.recv_blocking().map_err(|e| e.to_string())? {
-                Update::Begin(w, h) => frame = RgbaImage::new(w, h),
-                Update::Pixels(tile) => {
-                    for (i, bgra) in tile
-                        .image
-                        .as_bytes(0)
-                        .unwrap()
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .enumerate()
-                    {
-                        let p = frame
-                            .get_pixel_mut(tile.x + i as u32 % tile.w, tile.y + i as u32 / tile.w);
-                        if p[3] != 0 || bgra[3] != 255 {
-                            return Err("Overlapping or nonopaque HIF tile".into());
-                        }
-                        *p = Rgba([bgra[2], bgra[1], bgra[0], 255]);
+fn hif(services: &Services, path: &std::path::Path, native: bool) -> Result<RgbaImage, String> {
+    let display = services.open(
+        Request::new(if native { 1 } else { 2 }, path.to_owned()),
+        Some(oxy_core::resources::service::LoupeOptions {
+            display_sharpening: false,
+        }),
+    );
+    let rx = display.full.ok_or("Missing HIF delivery")?;
+    let mut frame = RgbaImage::default();
+    let mut count = 0;
+    loop {
+        match rx.recv_blocking().map_err(|e| e.to_string())? {
+            Update::Begin(w, h) => frame = RgbaImage::new(w, h),
+            Update::Pixels(tile) => {
+                for (i, bgra) in tile
+                    .image
+                    .as_bytes(0)
+                    .unwrap()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .enumerate()
+                {
+                    let p =
+                        frame.get_pixel_mut(tile.x + i as u32 % tile.w, tile.y + i as u32 / tile.w);
+                    if p[3] != 0 || bgra[3] != 255 {
+                        return Err("Overlapping or nonopaque HIF tile".into());
                     }
-                    count += 1;
+                    *p = Rgba([bgra[2], bgra[1], bgra[0], 255]);
                 }
-                Update::Finished(done) => {
-                    done?;
-                    break;
-                }
+                count += 1;
+            }
+            Update::Finished(done) => {
+                done?;
+                break;
             }
         }
-        if frame.dimensions() != (4672, 7008) || frame.pixels().any(|p| p[3] != 255) {
-            return Err("HIF coverage gap".into());
-        }
-        println!("HIF native={native} tiles={count}");
-        Ok((frame, count))
-    })();
-    if !services.core.shutdown(Duration::from_secs(5)) {
-        return Err("Shutdown timed out".into());
     }
-    let (frame, count) = result?;
+    if frame.dimensions() != (4672, 7008) || frame.pixels().any(|p| p[3] != 255) {
+        return Err("HIF coverage gap".into());
+    }
+    println!("HIF native={native} tiles={count}");
+    display.base.recv_blocking().map_err(|e| e.to_string())??;
     if count != if native { 140 } else { 35 } {
         return Err("Unexpected Sony HIF delivery path".into());
     }
     Ok(frame)
 }
 
+fn hif_pair() -> Result<(RgbaImage, RgbaImage), String> {
+    let profile = Profile::new(true)?;
+    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
+    let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0)?;
+    let result = (|| {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00449.HIF")
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let native = hif(&services, &path, true)?;
+        // Keep the selection alive through the deferred JPEG cache write.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(projection) = services.core.resource_service.cached_heif_neighbor(
+                &path,
+                "quality-cache",
+                false,
+            )? {
+                if let Some(resource) = projection.result.and_then(|r| r.resource) {
+                    services.core.media_resources.release(&resource.resource_id);
+                }
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("HIF cache publication timed out".into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok((hif(&services, &path, false)?, native))
+    })();
+    if !services.core.shutdown(Duration::from_secs(5)) {
+        return Err("Shutdown timed out".into());
+    }
+    result
+}
+
 pub fn run() -> Result<(), String> {
     tile_coverage()?;
     gpu(RgbaImage::from_fn(1027, 829, sample))?;
     workspace()?;
-    let a = hif(false)?;
-    let b = hif(true)?;
+    let (a, b) = hif_pair()?;
     for (path, frame) in [("artifact", &a), ("native", &b)] {
         println!("HIF GPU path={path} crop=1027x829");
         gpu(image::imageops::crop_imm(frame, 1823, 3089, 1027, 829).to_image())?;

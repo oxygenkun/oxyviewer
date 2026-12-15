@@ -281,7 +281,6 @@ impl Layout {
             "Show grid metadata" => "显示网格元数据",
             "Show loupe metadata" => "显示单图元数据",
             "Sony HIF sharpening" => "索尼 HIF 锐化",
-            "Native HEIF tiles on cold cache" => "无缓存时使用原生 HEIF 分块",
             "Undo" => "撤销",
             "On" => "开启",
             "Off" => "关闭",

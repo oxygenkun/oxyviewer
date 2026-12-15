@@ -51,14 +51,12 @@ impl LoupeRequest {
 /// receivers before submitting the selection. No source probing on the UI thread.
 #[derive(Clone, Copy)]
 pub struct LoupeOptions {
-    pub native_tiles: bool,
     pub display_sharpening: bool,
 }
 
 impl Default for LoupeOptions {
     fn default() -> Self {
         Self {
-            native_tiles: cfg!(target_os = "macos"),
             display_sharpening: true,
         }
     }
@@ -69,8 +67,8 @@ impl LoupeRequest {
         AssetKind::from_path(&self.path) == Some(AssetKind::Heif)
     }
 
-    fn base_level(&self, options: LoupeOptions, macos: bool) -> RenderLevel {
-        if macos && self.parallel_full() && (options.native_tiles || options.display_sharpening) {
+    fn base_level(&self, macos: bool) -> RenderLevel {
+        if macos && self.parallel_full() {
             RenderLevel::Thumbnail
         } else {
             self.level
@@ -199,11 +197,7 @@ impl LoupePreviews {
             Box::new(move || {
                 present(prepared.and_then(|mut input| {
                     input.upgrade = upgrade;
-                    if options.native_tiles {
-                        service.resolve_heif_tiles(input)
-                    } else {
-                        service.resolve_heif_full(input)
-                    }
+                    service.resolve_heif_tiles(input)
                 }));
             })
         } else {
@@ -243,7 +237,7 @@ impl LoupePreviews {
             return;
         }
         let mut initial = request.clone();
-        initial.level = request.base_level(options, cfg!(target_os = "macos"));
+        initial.level = request.base_level(cfg!(target_os = "macos"));
         if initial.level != RenderLevel::Thumbnail {
             self.submit(initial, base);
             self.submit_full(request, options, move |result| {
@@ -426,26 +420,12 @@ mod tests {
     #[test]
     fn only_native_mac_heif_uses_a_quick_base() {
         let heif = LoupeRequest::new(1, "camera.HIF".into());
-        let options = LoupeOptions {
-            native_tiles: true,
-            display_sharpening: false,
-        };
         assert!(heif.parallel_full());
-        assert_eq!(heif.base_level(options, true), RenderLevel::Thumbnail);
-        assert_eq!(heif.base_level(options, false), RenderLevel::Preview);
-        assert_eq!(
-            heif.base_level(
-                LoupeOptions {
-                    native_tiles: false,
-                    ..options
-                },
-                true
-            ),
-            RenderLevel::Preview
-        );
+        assert_eq!(heif.base_level(true), RenderLevel::Thumbnail);
+        assert_eq!(heif.base_level(false), RenderLevel::Preview);
         let raw = LoupeRequest::new(2, "camera.ARW".into());
         assert!(!raw.parallel_full());
-        assert_eq!(raw.base_level(options, true), RenderLevel::Preview);
+        assert_eq!(raw.base_level(true), RenderLevel::Preview);
     }
 
     #[test]
@@ -462,16 +442,15 @@ mod tests {
         let full = tx.clone();
         let (release, hold) = mpsc::channel();
         let (release_full, hold_full) = mpsc::channel();
-        // Exercise the Preview + Full policy on any host. A missing file
-        // makes full resolution deterministic without requiring a codec.
+        let request = LoupeRequest::new(1, dir.path().join("missing.HIF"));
+        let initial = request.base_level(cfg!(target_os = "macos"));
         queue.open(
-            LoupeRequest::new(1, dir.path().join("missing.HIF")),
+            request,
             LoupeOptions {
-                native_tiles: false,
                 display_sharpening: false,
             },
             move |req, input| {
-                assert_eq!(req.level, RenderLevel::Preview);
+                assert_eq!(req.level, initial);
                 assert!(input.is_ok());
                 tx.send("preview").unwrap();
                 let _ = hold.recv_timeout(timeout);
@@ -480,7 +459,8 @@ mod tests {
                 assert!(delivery.is_err());
                 full.send("full").unwrap();
                 let _ = hold_full.recv_timeout(timeout);
-                false
+                // Suppress the failure upgrade, tested separately.
+                true
             },
         );
         let a = rx.recv_timeout(timeout).unwrap();

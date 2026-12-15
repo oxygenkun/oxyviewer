@@ -240,8 +240,6 @@ impl Viewer {
 
     pub(crate) fn loupe_options(&self) -> oxy_core::resources::service::LoupeOptions {
         oxy_core::resources::service::LoupeOptions {
-            native_tiles: std::env::var_os("OXY_GPUI_HEIF_TILES")
-                .map_or(self.layout.native_tiles, |v| v == "1"),
             display_sharpening: std::env::var_os("OXY_GPUI_HIF_SHARPEN")
                 .map_or(self.layout.sharpen, |v| v == "1"),
         }
@@ -265,10 +263,7 @@ impl Viewer {
             self.predecode();
             return;
         }
-        let options = self.loupe_options();
-        let updates = self
-            .services
-            .full_with(options.native_tiles, options.display_sharpening);
+        let updates = self.services.full_with(self.loupe_options());
         self.receive_full(started, updates, cx);
     }
 
