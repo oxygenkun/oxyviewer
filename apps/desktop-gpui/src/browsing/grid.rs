@@ -506,11 +506,11 @@ impl Viewer {
                         ),
                 ),
             )
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, window, _| {
                 let path = path.clone();
                 let viewer = viewer.clone();
-                menu.item(
-                    gpui_kit::component::menu::PopupMenuItem::new(locate).on_click(
+                file_menu(menu, window).item(
+                    file_menu_item(gpui_kit::assets::IconName::LocateFixed, locate).on_click(
                         move |_, window, cx| {
                             let _ = viewer.update(cx, |v, cx| {
                                 if let Some(i) = v.grid.folders.iter().position(|f| f.path == path)

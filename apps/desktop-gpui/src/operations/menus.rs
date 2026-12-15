@@ -5,9 +5,13 @@ use crate::{
     browsing::library::Operation,
     settings::{Section, Setting},
     shell::actions::Command,
+    ui::components::{delete_menu_item, file_menu, file_menu_item, file_submenu_icon},
 };
 use gpui::{ClipboardItem, Context, PromptLevel, Window};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::{
+    assets::IconName,
+    component::menu::{PopupMenu, PopupMenuItem},
+};
 use oxy_core::contracts::FileOperation;
 use std::path::{Path, PathBuf};
 
@@ -30,15 +34,15 @@ fn path_items(
         ("Copy relative path", relative(root, path)),
         ("Copy absolute path", path.to_string_lossy().into_owned()),
     ] {
-        menu = menu.item(
-            PopupMenuItem::new(layout.text(key)).on_click(move |_, _, cx| {
+        menu = menu.item(file_menu_item(IconName::Copy, layout.text(key)).on_click(
+            move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-            }),
-        );
+            },
+        ));
     }
     let path = path.to_owned();
     menu.item(
-        PopupMenuItem::new(layout.text("Reveal in file manager"))
+        file_menu_item(IconName::FolderOpen, layout.text("Reveal in file manager"))
             .on_click(move |_, _, cx| cx.reveal_path(&path)),
     )
 }
@@ -70,16 +74,17 @@ impl Viewer {
                 .or(state.library.root.as_ref())
                 .map_or_else(|| path.parent().unwrap_or(&path), PathBuf::as_path)
                 .to_owned();
-            let mut menu = menu.action_context(state.focus.clone());
+            let mut menu = file_menu(menu, window).action_context(state.focus.clone());
             let settings = state.services.core.external_apps.get().unwrap_or_default();
             let permanent = state.library.permanent;
+            let catalog = state.catalog.active;
             let external = {
                 let path = path.clone();
                 let entity = entity.clone();
                 move |label: String, id: Option<String>| {
                     let path = path.clone();
                     let entity = entity.clone();
-                    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    file_menu_item(IconName::ExternalLink, label).on_click(move |_, _, cx| {
                         let _ = entity.update(cx, |v, cx| {
                             v.submit_operation(Task::External(path.clone(), id.clone()), cx);
                         });
@@ -94,64 +99,71 @@ impl Viewer {
                 menu = menu.item(external(app.name.clone(), Some(app.id.clone())));
             }
             let editor = entity.clone();
-            menu = menu.submenu(l.text("Open with…"), window, cx, move |mut menu, _, _| {
-                for app in &settings.apps {
-                    menu = menu.item(external(app.name.clone(), Some(app.id.clone())));
-                }
-                if cfg!(windows) {
-                    menu = menu.item(external(l.text("More…").into(), None));
-                }
-                let editor = editor.clone();
-                menu.separator().item(
-                    PopupMenuItem::new(l.text("External applications")).on_click(
-                        move |_, w, cx| {
-                            let _ = editor.update(cx, |v, cx| {
-                                v.settings.page = Section::Apps;
-                                v.run(&Command::Settings(Setting::Toggle), w, cx);
-                            });
-                        },
-                    ),
-                )
-            });
+            menu = menu.submenu_with_icon(
+                Some(file_submenu_icon(IconName::ExternalLink)),
+                l.text("Open with…"),
+                window,
+                cx,
+                move |menu, window, _| {
+                    let mut menu = file_menu(menu, window);
+                    for app in &settings.apps {
+                        menu = menu.item(external(app.name.clone(), Some(app.id.clone())));
+                    }
+                    if cfg!(windows) {
+                        menu = menu.item(external(l.text("More…").into(), None));
+                    }
+                    let editor = editor.clone();
+                    menu.separator().item(
+                        file_menu_item(IconName::Settings, l.text("External applications"))
+                            .on_click(move |_, w, cx| {
+                                let _ = editor.update(cx, |v, cx| {
+                                    v.settings.page = Section::Apps;
+                                    v.run(&Command::Settings(Setting::Toggle), w, cx);
+                                });
+                            }),
+                    )
+                },
+            );
             menu = path_items(menu.separator(), l, &root, &path);
-            let mut entries = vec![("Photo actions", Command::File(Action::Menu))];
-            if view.read(cx).catalog.active {
-                entries.push((
-                    "Locate in folder",
+            let photo_action = |item: PopupMenuItem, command: Command| {
+                let entity = entity.clone();
+                item.on_click(move |_, window, cx| {
+                    let _ = entity.update(cx, |v, cx| {
+                        if v.grid.epoch != epoch
+                            || !v.can_load()
+                            || v.session.visible.binary_search(&index).is_err()
+                        {
+                            return;
+                        }
+                        if !v.grid.selected.contains(&index) {
+                            v.grid.select(&v.session.visible, index, false, false);
+                        }
+                        if v.session.selected != Some(index) {
+                            v.load(index, cx);
+                        }
+                        v.run(&command, window, cx);
+                    });
+                })
+            };
+            if catalog {
+                menu = menu.item(photo_action(
+                    file_menu_item(IconName::LocateFixed, l.text("Locate in folder")),
                     Command::Catalog(crate::browsing::catalog::Browse::Locate),
                 ));
             }
-            entries.push((
-                if permanent {
+            menu.item(photo_action(
+                file_menu_item(IconName::Ellipsis, l.text("Photo actions")),
+                Command::File(Action::Menu),
+            ))
+            .separator()
+            .item(photo_action(
+                delete_menu_item(l.text(if permanent {
                     "Delete permanently…"
                 } else {
                     "Move to Trash…"
-                },
+                })),
                 Command::File(Action::Delete),
-            ));
-            for (label, command) in entries {
-                let entity = entity.clone();
-                menu = menu.item(PopupMenuItem::new(l.text(label)).on_click(
-                    move |_, window, cx| {
-                        let _ = entity.update(cx, |v, cx| {
-                            if v.grid.epoch != epoch
-                                || !v.can_load()
-                                || v.session.visible.binary_search(&index).is_err()
-                            {
-                                return;
-                            }
-                            if !v.grid.selected.contains(&index) {
-                                v.grid.select(&v.session.visible, index, false, false);
-                            }
-                            if v.session.selected != Some(index) {
-                                v.load(index, cx);
-                            }
-                            v.run(&command, window, cx);
-                        });
-                    },
-                ));
-            }
-            menu
+            ))
         }
     }
 
@@ -163,8 +175,8 @@ impl Viewer {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + use<> {
         let entity = cx.entity().downgrade();
         let l = self.layout;
-        move |menu, _, cx| {
-            let mut menu = path_items(menu, l, &root, &path).separator();
+        move |menu, window, cx| {
+            let mut menu = path_items(file_menu(menu, window), l, &root, &path).separator();
             let Some(view) = entity.upgrade() else {
                 return menu;
             };
@@ -176,8 +188,8 @@ impl Viewer {
                 let target = path.clone();
                 let entity = entity.clone();
                 menu = menu.item(
-                    PopupMenuItem::new(l.text("Remove folder from library")).on_click(
-                        move |_, w, cx| {
+                    file_menu_item(IconName::FolderMinus, l.text("Remove folder from library"))
+                        .on_click(move |_, w, cx| {
                             let _ = entity.update(cx, |v, cx| {
                                 if let Some(i) = v.library.roots.iter().position(|p| p == &target) {
                                     v.run(
@@ -189,34 +201,40 @@ impl Viewer {
                                     );
                                 }
                             });
-                        },
-                    ),
+                        }),
                 );
             }
-            for (label, action) in [
-                ("Review folder XMP sync…", Action::ScanFolder),
-                ("Migrate current folder…", Action::Move),
-                ("Delete folder…", Action::Delete),
+            for (item, action) in [
+                (
+                    file_menu_item(IconName::FileInput, l.text("Review folder XMP sync…")),
+                    Action::ScanFolder,
+                ),
+                (
+                    file_menu_item(IconName::FolderInput, l.text("Migrate current folder…")),
+                    Action::Move,
+                ),
+                (delete_menu_item(l.text("Delete folder…")), Action::Delete),
             ] {
+                if action == Action::Delete {
+                    menu = menu.separator();
+                }
                 let (root, path, entity) = (root.clone(), path.clone(), entity.clone());
-                menu = menu.item(PopupMenuItem::new(l.text(label)).on_click(
-                    move |_, window, cx| {
-                        let _ = entity.update(cx, |v, cx| {
-                            if !v.can_load() || v.operations.busy || v.management.saving {
-                                return;
-                            }
-                            if action == Action::Delete {
-                                v.confirm_directory_delete(root.clone(), path.clone(), window, cx);
-                            } else if action == Action::Move {
-                                v.settings.page = Section::Library;
-                                v.run(&Command::Settings(Setting::Toggle), window, cx);
-                                v.migration_picker(root.clone(), path.clone(), cx);
-                            } else {
-                                v.scan_directory(root.clone(), path.clone(), cx);
-                            }
-                        });
-                    },
-                ));
+                menu = menu.item(item.on_click(move |_, window, cx| {
+                    let _ = entity.update(cx, |v, cx| {
+                        if !v.can_load() || v.operations.busy || v.management.saving {
+                            return;
+                        }
+                        if action == Action::Delete {
+                            v.confirm_directory_delete(root.clone(), path.clone(), window, cx);
+                        } else if action == Action::Move {
+                            v.settings.page = Section::Library;
+                            v.run(&Command::Settings(Setting::Toggle), window, cx);
+                            v.migration_picker(root.clone(), path.clone(), cx);
+                        } else {
+                            v.scan_directory(root.clone(), path.clone(), cx);
+                        }
+                    });
+                }));
             }
             menu
         }

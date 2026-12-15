@@ -729,6 +729,30 @@ fn workspace() -> Result<(), String> {
             Ok(())
         };
         let click = |cx: &mut HeadlessAppContext, x, y| pointer(cx, x, y, None, 1);
+        let context_menu = |cx: &mut HeadlessAppContext, x, y| -> Result<(), String> {
+            let position = gpui::point(px(x), px(y));
+            send(
+                cx,
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    position,
+                    button: gpui::MouseButton::Right,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            send(
+                cx,
+                gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+                    position,
+                    button: gpui::MouseButton::Right,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+            )?;
+            cx.advance_clock(Duration::from_millis(250));
+            cx.run_until_parked();
+            Ok(())
+        };
         let press = |cx: &mut HeadlessAppContext, key: &'static str| -> Result<(), String> {
             cx.update_window(win.into(), |_, window, cx| {
                 let keystroke = gpui::Keystroke::parse(key).unwrap();
@@ -1034,30 +1058,6 @@ fn workspace() -> Result<(), String> {
             capture(&mut cx, "tag-after-create")?;
             press(&mut cx, "escape")?;
             // A context menu must not change the underlying photo on dismissal.
-            let context_menu = |cx: &mut HeadlessAppContext, x, y| -> Result<(), String> {
-                let position = gpui::point(px(x), px(y));
-                send(
-                    cx,
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        position,
-                        button: gpui::MouseButton::Right,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                )?;
-                send(
-                    cx,
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        position,
-                        button: gpui::MouseButton::Right,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                )?;
-                cx.advance_clock(Duration::from_millis(250));
-                cx.run_until_parked();
-                Ok(())
-            };
             context_menu(&mut cx, 532., 174.)?;
             capture(&mut cx, "photo-menu")?;
             press(&mut cx, "escape")?;
@@ -1327,6 +1327,27 @@ fn workspace() -> Result<(), String> {
                 px(30. * rows as f32),
                 "{stage} row height"
             );
+        }
+        if stage == "folders-compact" {
+            // The last action must remain reachable at 175% text without activating it.
+            context_menu(&mut cx, 91., 125.)?;
+            press(&mut cx, "up")?;
+            capture(&mut cx, "folder-menu-large")?;
+            let menu = cx
+                .capture_screenshot(win.into())
+                .map_err(|e| e.to_string())?;
+            // Both the trash icon and its label should paint in the danger color
+            // over the neutral sidebar, even if the menu shifts up to fit.
+            for lane in [100..134, 140..188] {
+                assert!(
+                    menu.enumerate_pixels().any(|(x, _, pixel)| {
+                        let [r, g, b, _] = pixel.0;
+                        lane.contains(&((x as f32 / scale) as u32)) && r > 200 && g < 175 && b < 175
+                    }),
+                    "Missing destructive menu content in {lane:?}"
+                );
+            }
+            press(&mut cx, "escape")?;
         }
         if stage == "tags" {
             cx.update(|cx| {
@@ -1618,6 +1639,24 @@ fn workspace() -> Result<(), String> {
                 );
             });
         } else if stage == "grid" {
+            // The first photo is not selected. Copy its path through the Kit menu,
+            // skipping the separator after Open with, without changing selection.
+            cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+            context_menu(&mut cx, 320., 174.)?;
+            press(&mut cx, "down")?;
+            capture(&mut cx, "photo-menu-apps")?;
+            press(&mut cx, "down")?;
+            capture(&mut cx, "photo-menu-copy")?;
+            press(&mut cx, "enter")?;
+            cx.update(|cx| {
+                assert_eq!(
+                    cx.read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .as_deref(),
+                    Some("chart.png")
+                );
+                assert_eq!(model.read(cx).session.selected, Some(1));
+            });
             probe(&mut cx, "mode", 870., 26.)?;
             cx.update(|cx| assert!(!model.read(cx).grid.shown, "Loupe button"));
             click(&mut cx, 842., 26.)?;
