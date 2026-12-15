@@ -105,7 +105,7 @@ pub(super) fn folder_button(
             let style = window.text_style();
             let line = window.text_system().shape_line(
                 label.clone(),
-                NAV_LABEL.to_pixels(window.rem_size()),
+                CAPTION.to_pixels(window.rem_size()),
                 &[style.to_run(label.len())],
                 None,
             );
@@ -246,6 +246,7 @@ impl Viewer {
                     )
                     .min_w_0()
                     .w(px(TREE_ACTION))
+                    .h(px(22.))
                     .child(icon(IconName::ArrowUp, 13.).text_color(cx.theme().muted_foreground)),
                 )
             })
@@ -258,6 +259,7 @@ impl Viewer {
                 )
                 .min_w_0()
                 .w(px(TREE_ACTION))
+                .h(px(22.))
                 .child(icon(IconName::Minus, 13.).text_color(cx.theme().muted_foreground)),
             )
     }
@@ -432,6 +434,7 @@ impl Viewer {
                     )
                     .min_w_0()
                     .w(px(TREE_ACTION))
+                    .h(px(22.))
                     .child(icon(IconName::RefreshCw, 13.).text_color(cx.theme().danger)),
                 );
                 if self.roots.retried.contains(path) {
@@ -444,6 +447,7 @@ impl Viewer {
                         )
                         .min_w_0()
                         .w(px(TREE_ACTION))
+                        .h(px(22.))
                         .child(icon(IconName::Folder, 13.).text_color(cx.theme().muted_foreground)),
                     );
                 }

@@ -61,7 +61,13 @@ impl Viewer {
             .gap_0()
             .flex_none()
             .when(self.finding, |d| {
-                d.child(self.field().prefix(icon(FIND, 14.)))
+                d.child(
+                    search_input(self.field(), FIELD)
+                        .prefix(icon(FIND, 15.))
+                        .pl(px(10.))
+                        .pr(px(7.))
+                        .gap(px(7.)),
+                )
             })
             .when(!self.finding, |d| {
                 d.child(
@@ -73,34 +79,40 @@ impl Viewer {
                     )
                     .flex_1()
                     .min_w_0()
-                    .px_2()
+                    .pl(px(10.))
+                    .pr(px(7.))
                     .h(px(FIELD))
                     .bg(theme.background)
                     .border_color(theme.border)
-                    .child(icon(FIND, 14.).text_color(theme.muted_foreground))
-                    .when(tags > 0, |d| {
-                        d.child(div().text_color(theme.primary).child(format!("#{tags}")))
-                    })
                     .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(BODY)
-                            .flex_1()
-                            .text_color(if query.is_empty() {
-                                theme.muted_foreground
-                            } else {
-                                theme.foreground
+                        row()
+                            .w_full()
+                            .gap(px(7.))
+                            .child(icon(FIND, 15.).text_color(theme.muted_foreground))
+                            .when(tags > 0, |d| {
+                                d.child(div().text_color(theme.primary).child(format!("#{tags}")))
                             })
-                            .child(if query.is_empty() {
-                                self.layout.text("Filename or #tag").to_owned()
-                            } else {
-                                query.clone()
-                            }),
-                    )
-                    .when(
-                        wide && cols.center > 600. && query.is_empty() && tags == 0,
-                        |d| d.child(keycap(format!("{MOD}K"))),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(CAPTION)
+                                    .flex_1()
+                                    .text_color(if query.is_empty() {
+                                        theme.muted_foreground
+                                    } else {
+                                        theme.foreground
+                                    })
+                                    .child(if query.is_empty() {
+                                        self.layout.text("Filename or #tag").to_owned()
+                                    } else {
+                                        query.clone()
+                                    }),
+                            )
+                            .when(
+                                wide && cols.center > 600. && query.is_empty() && tags == 0,
+                                |d| d.child(keycap(format!("{MOD} K"))),
+                            ),
                     ),
                 )
             })

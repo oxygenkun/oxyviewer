@@ -7,6 +7,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, Selectable, Sizable, Theme,
     button::{Button, ButtonVariant, ButtonVariants},
+    input::Input,
     scroll::ScrollableElement,
 };
 
@@ -24,6 +25,12 @@ pub fn icon(name: gpui_kit::assets::IconName, edge: f32) -> gpui_kit::component:
 
 pub fn row() -> Div {
     div().flex().items_center().gap(px(6.)).min_w_0()
+}
+
+/// Kit's inherent Input::h only sizes multiline editors. Set the style on
+/// single-line searches so focus and text scaling preserve the field height.
+pub fn search_input(input: Input, height: f32) -> Input {
+    Styled::h(input, px(height)).text_size(CAPTION).py_0()
 }
 
 /// UniformList owns the viewport. Bind Kit's overlay to the same handle so
@@ -79,58 +86,48 @@ pub(crate) fn command_button(
 }
 
 /// Keep the whole row painted, including the indent and trailing actions.
-/// Cap indentation in narrow panels so deep paths still have a text column.
 pub fn tree_row(depth: usize, selected: bool, enabled: bool, theme: &Theme) -> Div {
     row()
         .w_full()
-        .h_8()
-        .min_h(px(TREE_ROW_MIN))
+        .h(px(SIDEBAR_ROW))
         .flex_none()
         .rounded(theme.radius)
         .gap_0()
-        .pl_1()
-        .pr_2()
+        .pl(px(3.))
+        .pr(px(6.))
         .when(enabled && !selected, |d| {
             d.hover(|s| s.bg(theme.list_hover))
         })
         .when(selected, |d| d.bg(theme.sidebar_accent))
-        .child(
-            div()
-                .flex_none()
-                .w(px(TREE_INDENT * depth as f32))
-                .max_w(gpui::relative(0.35)),
-        )
+        .child(div().w(px(TREE_INDENT * depth as f32)))
 }
 
 /// Reserve the disclosure lane for leaves without creating an empty button.
 pub fn tree_disclosure(toggle: Option<Button>, expanded: bool, theme: &Theme) -> Div {
-    div()
-        .flex_none()
-        .w(px(TREE_ACTION))
-        .children(toggle.map(|button| {
-            button
-                .min_w_0()
-                .w_full()
-                .aria_expanded(expanded)
-                .with_variant(ButtonVariant::Text)
-                .child(
-                    icon(
-                        if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        12.,
-                    )
-                    .text_color(theme.muted_foreground),
+    div().flex_none().w(px(19.)).children(toggle.map(|button| {
+        button
+            .min_w_0()
+            .w_full()
+            .aria_expanded(expanded)
+            .with_variant(ButtonVariant::Text)
+            .child(
+                icon(
+                    if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    },
+                    13.,
                 )
-        }))
+                .text_color(theme.muted_foreground),
+            )
+    }))
 }
 
 pub fn nav_count(count: impl ToString, theme: &Theme) -> Div {
     div()
         .flex_none()
-        .text_size(BODY)
+        .text_size(CAPTION)
         .font_weight(FontWeight::NORMAL)
         .text_color(theme.muted_foreground)
         .child(count.to_string())
@@ -143,23 +140,31 @@ pub fn tree_button(
     label: Div,
     theme: &Theme,
 ) -> Button {
+    let edge = if matches!(glyph, IconName::Tag) {
+        14.
+    } else {
+        15.
+    };
     control
         .with_variant(ButtonVariant::Text)
         .aria_selected(selected)
-        .min_w_0()
+        .px(px(2.))
+        // Let the indent shrink first on paths deeper than the available panel.
+        .min_w(px(40.))
         .flex_1()
         .h_full()
         .child(
             row()
                 .w_full()
-                .gap_2()
-                .text_size(NAV_LABEL)
+                .gap(px(8.))
+                .text_size(CAPTION)
+                .line_height(gpui::relative(1.5))
                 .font_weight(if selected {
                     FontWeight::MEDIUM
                 } else {
                     FontWeight::NORMAL
                 })
-                .child(icon(glyph, 16.).text_color(if selected {
+                .child(icon(glyph, edge).text_color(if selected {
                     theme.sidebar_accent_foreground
                 } else {
                     theme.muted_foreground

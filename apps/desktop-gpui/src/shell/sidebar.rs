@@ -36,7 +36,9 @@ impl Viewer {
                 && self.session.len() == 0
                 && self.library.roots.is_empty());
         use gpui_kit::component::sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem};
+        let compact = window.viewport_size().width <= px(700.);
         let nav = SidebarMenu::new()
+            .gap(px(2.))
             .children(
                 [
                     (
@@ -65,7 +67,15 @@ impl Viewer {
                     };
                     SidebarMenuItem::new(l.text(label))
                         .id(id)
-                        .icon(icon(glyph, 16.))
+                        // Kit applies its rem height after custom styles.
+                        .min_h(px(SIDEBAR_ROW))
+                        .max_h(px(SIDEBAR_ROW))
+                        .py_0()
+                        .px(px(8.))
+                        .gap_x(px(9.))
+                        .text_size(HEADING)
+                        .line_height(gpui::relative(1.4))
+                        .icon(icon(glyph, 15.))
                         .active(active)
                         .suffix(move |_, cx| {
                             n.map_or_else(div, |count| nav_count(count, cx.theme()))
@@ -85,27 +95,26 @@ impl Viewer {
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
-            .pt_2()
-            .pb_3()
-            .px(px(8.))
-            .child(div().mb_3().flex_none().child(nav));
+            .pt(px(8.))
+            .pb(px(12.))
+            .px(px(if compact { 8. } else { 12. }))
+            .child(div().mx(px(3.)).mb(px(12.)).flex_none().child(nav));
         if tags {
             panel = panel.child(self.tag_sidebar(cx));
         } else {
             panel = panel
                 .child(
                     row()
-                        .h(px(28.))
+                        .h(px(if compact { 28. } else { 24. }))
                         .flex_none()
-                        .pl_2()
-                        .pr_1()
-                        .gap_0()
+                        .px(px(if compact { 0. } else { 7. }))
+                        .gap(px(1.))
                         .child(
                             div()
                                 .flex_1()
                                 .truncate()
-                                .text_size(BODY)
-                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_size(CAPTION)
+                                .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(l.text("Folders")),
                         )
@@ -139,8 +148,9 @@ impl Viewer {
                                         Command::Folder(action),
                                         add && available,
                                     )
-                                    .min_w(px(19.))
-                                    .size(px(20.))
+                                    .min_w_0()
+                                    .w(px(20.))
+                                    .h(px(22.))
                                     .toggled(
                                         action == Folder::Search
                                             && self.folder_search.input.is_some(),
@@ -157,8 +167,9 @@ impl Viewer {
                                 add && (self.library.session.is_some()
                                     || !self.library.roots.is_empty()),
                             )
-                            .min_w(px(20.))
-                            .size(px(22.))
+                            .min_w_0()
+                            .w(px(20.))
+                            .h(px(22.))
                             .child(
                                 icon(IconName::RefreshCw, 13.)
                                     .text_color(cx.theme().muted_foreground),
@@ -171,8 +182,9 @@ impl Viewer {
                                 Command::AddFolder,
                                 add,
                             )
-                            .min_w(px(20.))
-                            .size(px(22.))
+                            .min_w_0()
+                            .w(px(20.))
+                            .h(px(22.))
                             .when(highlight, |d| d.bg(cx.theme().primary))
                             .child(icon(PLUS, 14.).text_color(if highlight {
                                 cx.theme().background
@@ -194,20 +206,25 @@ impl Viewer {
                                 Command::AddFolder,
                                 add,
                             )
-                            .w_full()
                             .h(px(40.))
-                            .mt_2()
-                            .px_2()
+                            .my(px(7.))
+                            .mx(px(4.))
+                            .px(px(if compact { 4. } else { 9. }))
                             .justify_start()
                             .border_color(cx.theme().border)
-                            .child(icon(ADD_FOLDER, 15.).text_color(cx.theme().muted_foreground))
                             .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
+                                row()
+                                    .w_full()
+                                    .gap(px(8.))
                                     .text_color(cx.theme().muted_foreground)
-                                    .text_size(CAPTION)
-                                    .child(l.text("Add a photo folder here")),
+                                    .child(icon(ADD_FOLDER, 15.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .truncate()
+                                            .text_size(CAPTION)
+                                            .child(l.text("Add a photo folder here")),
+                                    ),
                             ),
                         )
                     },
@@ -219,7 +236,7 @@ impl Viewer {
                 .when(
                     self.folder_search.query.is_empty()
                         && (!self.library.nodes.is_empty() || !self.library.roots.is_empty()),
-                    |panel| panel.child(self.folders(cx)),
+                    |panel| panel.child(self.folders(cx).mb(px(21.))),
                 )
                 .when(self.library.busy && !self.library.paging, |d| {
                     d.child(
@@ -263,7 +280,7 @@ impl Viewer {
                                         view.can_load(),
                                     );
                                     tree_row(0, selected, view.can_load(), cx.theme())
-                                        .pl_2()
+                                        .pl(px(8.))
                                         .child(tree_button(
                                             control,
                                             selected,
@@ -355,7 +372,8 @@ impl Viewer {
                 row()
                     .h(px(34.))
                     .flex_none()
-                    .px_1()
+                    .px(px(5.))
+                    .gap_0()
                     .child(
                         button(
                             "settings",

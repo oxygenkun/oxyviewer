@@ -2,7 +2,7 @@
 use super::library::Operation;
 use crate::{Viewer, shell::actions::Command, ui::components::*};
 use gpui::Focusable;
-use gpui::{Context, Div, Window, div, prelude::*};
+use gpui::{Context, Div, Window, div, prelude::*, px};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -63,6 +63,8 @@ impl Viewer {
             .ghost()
             .xsmall()
             .compact()
+            .w(px(20.))
+            .h(px(22.))
             .icon(MORE)
             .accessibility_label(label)
             .tooltip(label)
@@ -290,22 +292,25 @@ impl Viewer {
     pub fn folder_input(&self) -> Option<Div> {
         let input = self.folder_search.input.as_ref()?;
         Some(
-            row()
-                .my_1()
-                .child(
-                    Input::new(input)
-                        .small()
-                        .aria_label(self.layout.text("Search folders…")),
-                )
-                .child(
-                    button(
-                        "close-folder-search",
-                        self.layout.text("Close"),
-                        Command::Folder(Folder::Search),
-                        true,
-                    )
-                    .child(icon(CLEAR, 13.)),
-                ),
+            div().flex_none().mt(px(2.)).mx(px(4.)).mb(px(7.)).child(
+                search_input(Input::new(input).small(), 29.)
+                    .pl(px(8.))
+                    .pr(px(6.))
+                    .gap(px(6.))
+                    .aria_label(self.layout.text("Search folders…"))
+                    .prefix(icon(FIND, 13.))
+                    .suffix(
+                        button(
+                            "close-folder-search",
+                            self.layout.text("Close"),
+                            Command::Folder(Folder::Search),
+                            true,
+                        )
+                        .min_w_0()
+                        .size(px(17.))
+                        .child(icon(CLEAR, 13.)),
+                    ),
+            ),
         )
     }
 
@@ -352,15 +357,15 @@ impl Viewer {
                                     .strip_prefix(root)
                                     .map_or(0, |p| p.components().count());
                                 let selected = view.library.directory.as_ref() == Some(path);
-                                tree_row(depth, selected, enabled, cx.theme()).pl_2().child(
-                                    tree_button(
+                                tree_row(depth, selected, enabled, cx.theme())
+                                    .child(tree_disclosure(None, false, cx.theme()))
+                                    .child(tree_button(
                                         control,
                                         selected,
                                         gpui_kit::assets::IconName::Folder,
                                         label,
                                         cx.theme(),
-                                    ),
-                                )
+                                    ))
                             })
                             .collect::<Vec<_>>()
                     }),

@@ -884,7 +884,13 @@ fn workspace() -> Result<(), String> {
             });
             capture(&mut cx, "imported")?;
             click(&mut cx, 108., 94.)?;
-            cx.update(|cx| assert!(model.read(cx).folder_search.input.is_some()));
+            cx.update(|cx| {
+                use gpui_kit::component::scroll::ScrollbarHandle;
+                let view = model.read(cx);
+                assert!(view.folder_search.input.is_some());
+                let tree = view.library.outline.as_ref().unwrap().scroll(cx);
+                assert_eq!(tree.viewport_bounds().origin.y, px(106. + 2. + 29. + 7.));
+            });
             capture(&mut cx, "folder-search")?;
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(model.read(cx).folder_search.input.is_none()));
@@ -1214,7 +1220,7 @@ fn workspace() -> Result<(), String> {
             cx.update(|cx| assert_eq!(model.read(cx).library.directory.as_ref(), Some(&root)));
             click(&mut cx, 75., 56.)?;
             check_grid(&mut cx, true, 1, 0)?;
-            click(&mut cx, 148., 656.)?;
+            click(&mut cx, 190., 650.)?;
             let deadline = std::time::Instant::now() + Duration::from_secs(12);
             loop {
                 cx.run_until_parked();
@@ -1235,6 +1241,41 @@ fn workspace() -> Result<(), String> {
             check_grid(&mut cx, false, 0, 3)?;
             cx.update(|cx| assert_eq!(model.read(cx).library.directory.as_ref(), Some(&root)));
         }
+        if matches!(stage, "folders" | "folders-compact" | "tags") {
+            use gpui_kit::component::scroll::ScrollbarHandle;
+            // Tauri layout in logical pixels, including the 175% text fixture.
+            let (scroll, x, y, rows) = cx.update(|cx| {
+                let view = model.read(cx);
+                match stage {
+                    "tags" => (
+                        view.catalog.tree_scroll(cx),
+                        15.,
+                        155.,
+                        view.catalog.visible_nodes(),
+                    ),
+                    _ => {
+                        let outline = view.library.outline.as_ref().unwrap();
+                        let (x, y) = if stage == "folders-compact" {
+                            (8., 110.)
+                        } else {
+                            (12., 106.)
+                        };
+                        (outline.scroll(cx), x, y, outline.rows.len())
+                    }
+                }
+            });
+            assert_eq!(
+                scroll.viewport_bounds().origin,
+                gpui::point(px(x), px(y)),
+                "{stage} origin"
+            );
+            let state = scroll.0.borrow();
+            assert_eq!(
+                state.last_item_size.as_ref().unwrap().contents.height,
+                px(30. * rows as f32),
+                "{stage} row height"
+            );
+        }
         if stage == "tags" {
             cx.update(|cx| {
                 let catalog = &model.read(cx).catalog;
@@ -1245,7 +1286,7 @@ fn workspace() -> Result<(), String> {
             cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 2));
             // Focus the tree in its leading inset, outside both Kit buttons.
             // A disclosure must not send the next arrow key to the photo grid.
-            click(&mut cx, 10., 176.)?;
+            click(&mut cx, 16., 170.)?;
             press(&mut cx, "down")?;
             press(&mut cx, "right")?;
             cx.update(|cx| assert_eq!(model.read(cx).catalog.visible_nodes(), 3));
@@ -1275,7 +1316,7 @@ fn workspace() -> Result<(), String> {
             let x = f32::from(viewport.origin.x) as u32;
             let y = f32::from(viewport.origin.y) as u32;
             // Sample the blank leading inset, away from glyphs and antialiased edges.
-            let height = crate::ui::theme::TREE_ROW_MIN as u32;
+            let height = crate::ui::theme::SIDEBAR_ROW as u32;
             let center = y + height / 2;
             let selected = image.get_pixel(x + 4, center);
             let rest = image.get_pixel(x + 4, center + height);
