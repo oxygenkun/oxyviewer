@@ -1194,7 +1194,15 @@ mod tests {
             );
             std::thread::yield_now();
         }
-        assert!(queue.debug_snapshot().is_some());
+        // A worker may briefly hold the queue lock while entering its wait.
+        // Admission must allow a snapshot while the writer remains blocked.
+        while queue.debug_snapshot().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "queue remained locked during admission"
+            );
+            std::thread::yield_now();
+        }
         let stopping_runtime = runtime.clone();
         let (stopped, stop_complete) = mpsc::channel();
         let stopper = std::thread::spawn(move || {
