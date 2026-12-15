@@ -4,6 +4,39 @@ use oxy_core::contracts::ResourceLoadStatus;
 use std::time::Duration;
 
 #[test]
+fn committed_tag_updates_frozen_targets_and_filmstrip_without_reloading_details() {
+    let mut session = Session::default();
+    session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
+    session.selected = Some(1);
+    session.filters.tags = vec![7];
+    session.filter(String::new());
+    let mut state = Management::default();
+    let mut tag = CustomTag {
+        id: 7,
+        parent_id: Some(1),
+        name: "海".into(),
+        path: "旅行|海".into(),
+        sort_order: 0,
+        usage_count: None,
+        last_used_at: None,
+    };
+    state.set_tags(vec![tag.clone()]);
+    state.committed_tag(&mut session, vec![0, 2], 7, true);
+    state.committed_tag(&mut session, vec![0], 7, true);
+    assert_eq!(session.visible, [0, 2]);
+    assert_eq!(session.selected, Some(1));
+    assert_eq!(session.marks[0].tags, [7]);
+    assert!(session.marks[1].tags.is_empty());
+    assert_eq!(state.dirty, BTreeSet::from([0, 2]));
+    assert_eq!(state.tag(session.marks[2].tags[0]).unwrap().name, "海");
+    tag.name = "海边".into();
+    state.set_tags(vec![tag]);
+    assert_eq!(state.tag(7).unwrap().name, "海边");
+    state.set_tags(Vec::new());
+    assert!(state.tag(7).is_none());
+}
+
+#[test]
 fn nested_tag_edits_and_deletion_respect_preview() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _events) = OxyApp::open(Profile::under(dir.path()).paths()).unwrap();

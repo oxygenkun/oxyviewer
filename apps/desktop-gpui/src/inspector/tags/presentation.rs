@@ -33,19 +33,14 @@ impl Viewer {
         let theme = cx.theme();
         let marks = self.grid.summary(&self.session);
         let enabled =
-            marks.count > 0 && !self.management.saving && self.session.position().is_some();
+            marks.count > 0 && !self.management.show_saving() && self.session.position().is_some();
         let assigned: Vec<_> = self
             .management
             .tags
             .iter()
             .filter(|t| marks.assigned(t.id) || marks.partial(t.id))
             .collect();
-        let mut chips = row()
-            .group("tag-editor")
-            .flex_1()
-            .flex_wrap()
-            .gap(px(4.))
-            .pl(px(3.));
+        let mut chips = row().flex_1().flex_wrap().gap(px(4.)).pl(px(3.));
         for tag in &assigned {
             if self.removing_tag(tag.id, None)
                 || (marks.count == 1 && self.removing_tag(tag.id, self.session.current()))
@@ -120,6 +115,7 @@ impl Viewer {
                 p.child(self.picker_content(picker, cx))
             });
         row()
+            .group("tag-editor")
             .items_start()
             .pt(px(2.))
             .min_h(px(24.))
@@ -133,7 +129,9 @@ impl Viewer {
                     .text_color(theme.muted_foreground)
                     .child(self.layout.text("Tags")),
             )
-            .child(chips.child(popover))
+            // Anchor the picker to the panel edge, independent of chip wrapping.
+            .child(chips)
+            .child(popover)
     }
 
     fn tag_chip(
@@ -303,7 +301,7 @@ impl Viewer {
     fn picker_content(&self, picker: &Picker, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
         let l = self.layout;
-        let enabled = !self.management.saving && self.grid.target_count(&self.session) > 0;
+        let enabled = !self.management.show_saving() && self.grid.target_count(&self.session) > 0;
         if let Some(form) = &picker.form {
             return self.tag_form(form, enabled, cx);
         }
