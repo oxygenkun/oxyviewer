@@ -43,15 +43,23 @@ Core reserves one metadata worker for selected requests. A second worker takes
 the highest priority available, so at most one background read can be active.
 Both share the same priority queue, promotion, per-path gates and invalidation.
 
-For a GPUI RAW selection, Media shares a lazy read-only mapping between the
-inspector, burst reader, thumbnail and embedded preview. The first consumer
-opens the file and records its handle identity. Subsequent consumers check the
-current version and reuse its mapping and parsed tags. A changed source gets a
-new mapping. The selection and active readers own it. The registry holds only
-weak references. On Unix, read-only RAW and XMP validation uses stat including
-device, inode, length and nanosecond modification time. Windows keeps handle
-checks. File actions retain their original handle-based proofs. A mapping can
-fault in multiple pages over SMB. See the [RAW inspector measurements](research/2026-12-15-gpui-raw-inspector.md).
+GPUI and Tauri keep a lazy `MediaReadScope` for the current photo. The
+inspector, burst reader, thumbnail, preview and in-process full decoder share
+one read-only mapping per path and file version. The first consumer opens
+the file and records its handle identity. Subsequent consumers validate the
+version and reuse the mapping and parsed tags. Cache hits can skip the open.
+The selection and active readers own the input. The registry holds weak
+references. Tauri releases its selection on deselection and ignores stale
+selection messages. Protocol responses still reserve space before copying
+original bytes and check the revision before delivery.
+
+On Unix, read-only media and XMP validation uses stat including device, inode,
+length and nanosecond modification time. Windows keeps handle checks. File
+actions retain their original handle-based proofs. The `media_opens` counter
+measures shared input opens for a selection. It excludes independent XMP,
+cache files, WIC and external FFmpeg processes. One mapping can fault in
+multiple pages over SMB. See the [RAW inspector measurements](research/2026-12-15-gpui-raw-inspector.md)
+and [mixed-format checks](research/2026-12-15-media-selection.md).
 
 After selected details arrive, a single background reader preloads up to two
 more photos in browsing order, respecting filters, collapsed grid bursts and the

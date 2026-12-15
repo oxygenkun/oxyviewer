@@ -190,6 +190,7 @@ pub fn run() {
             let (core, core_events) = oxy_core::OxyApp::open(oxy_core::AppPaths::from_roots(data_dir, cache_dir))?;
             events::forward(app.handle().clone(), core_events);
             app.manage(core);
+            app.manage(SelectedMedia::default());
 
             create_debug_queue_window(app.handle())?;
 
@@ -212,6 +213,7 @@ pub fn run() {
             set_active_directory,
             search_directories,
             refresh_directory,
+            set_media_selection,
             get_asset_details,
             request_metadata,
             scan_burst_groups,

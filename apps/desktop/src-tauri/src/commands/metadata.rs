@@ -4,8 +4,45 @@ use oxy_core::contracts::{
     MetadataRequestPriority,
 };
 use oxy_core::metadata::provider::ExiftoolStatus;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Mutex};
 use tauri::State;
+
+/// Only the foreground selection pins an input between independent IPC calls.
+/// Preloads and delayed details must never replace a newer selection.
+#[derive(Default)]
+pub(crate) struct SelectedMedia(Mutex<(u64, Option<oxy_media::MediaReadScope>)>);
+
+impl SelectedMedia {
+    pub(crate) fn content_opens(&self) -> Option<usize> {
+        self.0
+            .lock()
+            .unwrap()
+            .1
+            .as_ref()
+            .map(oxy_media::MediaReadScope::content_opens)
+    }
+
+    fn select(&self, generation: u64, path: Option<PathBuf>) {
+        let next = path
+            .as_deref()
+            .and_then(oxy_media::MediaReadScope::for_path);
+        let mut current = self.0.lock().unwrap();
+        if generation > current.0 {
+            let previous = std::mem::replace(&mut *current, (generation, next));
+            drop(current);
+            drop(previous);
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_media_selection(
+    path: Option<PathBuf>,
+    generation: u64,
+    selected: State<'_, SelectedMedia>,
+) {
+    selected.select(generation, path);
+}
 
 #[tauri::command]
 pub(crate) async fn get_asset_details(
@@ -91,4 +128,20 @@ pub(crate) async fn install_exiftool(state: State<'_, AppState>) -> Result<Exift
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn stale_selection_cannot_retain_or_release_a_newer_photo() {
+        let selected = SelectedMedia::default();
+        selected.select(2, Some("image.png".into()));
+        selected.select(1, None);
+        assert_eq!(selected.content_opens(), Some(0));
+        selected.select(3, None);
+        selected.select(2, Some("image.jpg".into()));
+        assert_eq!(selected.content_opens(), None);
+    }
 }

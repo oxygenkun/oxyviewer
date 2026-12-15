@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { listAssets, listLibraryRoots, requestMetadata } from "@/lib/api";
+import { listAssets, listLibraryRoots, requestMetadata, setMediaSelection } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
@@ -15,6 +15,7 @@ const rawRenderer = vi.hoisted(() => ({ report: undefined as ((status: RawPrevie
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
   listAssets: vi.fn(),
+  setMediaSelection: vi.fn(async () => undefined),
   listLibraryRoots: vi.fn(),
   requestMetadata: vi.fn(async () => []),
   preloadAssetThumbnail: vi.fn(async () => undefined),
@@ -87,9 +88,11 @@ it("shares mixed-format results and metadata filters between Grid and Loupe", as
     expect(host.querySelector(".loupe__caption")?.textContent).not.toContain("KB");
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", code: "ArrowLeft" })));
     expect(statusPath()?.textContent).toBe(png.path);
+    expect(setMediaSelection).toHaveBeenLastCalledWith(png.path);
 
     await act(async () => useWorkspaceStore.getState().select(raw.id));
     expect(statusPath()?.textContent).toBe(raw.path);
+    expect(setMediaSelection).toHaveBeenLastCalledWith(raw.path);
     expect(statusPath()?.nextElementSibling).toBe(status());
     expect(status()?.closest("footer.statusbar")).toBeTruthy();
     expect(status()?.textContent).toBe("Loading preview");

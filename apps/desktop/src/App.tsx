@@ -57,6 +57,7 @@ import {
   restoreFolderMigrationSource,
   reorderLibraryRoots,
   setActiveDirectory,
+  setMediaSelection,
   setTagDisplayDirectory,
   startFolderMigration,
   stopWarmingTags,
@@ -590,6 +591,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const heldReviewAsset = globalPeople.enabled && globalPeople.heldAsset?.id === activeId ? globalPeople.heldAsset : undefined;
   const retainingReview = view === "loupe" && !!heldReviewAsset;
   const activeAsset = assets.find((asset) => asset.id === activeId) ?? heldReviewAsset;
+  const inspectorAsset = tagsMode ? (tagMediaReady ? tagBrowse.active ?? tagBrowse.held?.asset : undefined) : waitingForBrowseMedia ? undefined : activeAsset;
+  const selectionPath = inspectorAsset?.path;
+  useLayoutEffect(() => {
+    void setMediaSelection(selectionPath).catch(console.warn);
+  }, [selectionPath]);
+  useLayoutEffect(() => () => {
+    void setMediaSelection().catch(console.warn);
+  }, []);
   // The status bar reports the selected photo's position in the visible order,
   // not how many thumbs happen to be paged in so far.
   const activeOrdinal = useMemo(
@@ -1658,7 +1667,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         value={displayedInspectorWidth}
       />
       <Inspector
-        asset={tagsMode ? (tagMediaReady ? tagBrowse.active ?? tagBrowse.held?.asset : undefined) : waitingForBrowseMedia ? undefined : activeAsset}
+        asset={inspectorAsset}
         selectedPaths={(tagsMode ? tagBrowse.assets : assets).filter((asset) => selectedIds.includes(asset.id)).map((asset) => asset.path)}
         t={t}
       />

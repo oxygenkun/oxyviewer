@@ -83,6 +83,7 @@ runner 汇总 N 次运行 → median/p95 → 绝对预算 + 基线回归判定 �
 | `harness:select` | PerfHarness | 选中目标图片（冷/热预览计时起点） |
 | `harness:viewport-jump` | PerfHarness | 网格快速跳到目录末端（冷区域计时起点） |
 | `preview:queued` / `preview:result` | api.generatedPreview | 预览请求入队 / 后端返回（含 `diagnostics`） |
+| `metadata:details` | api.getAssetDetails | 选中图片的详情 IPC 已返回并接收元数据投影（含 `assetName`） |
 | `image:loaded` | Thumbnail.onLoad | 某一语义等级上屏（detail 含 `stage` / `renderLevel`） |
 | `image:loaded@full` | Thumbnail | HEIF/RAW 完整 JPEG 上屏 |
 | `heif:base-painted` | HeifTileCanvas | 临时底图写入画布，记录像素宽高与画布的 CSS 像素边界 `bounds` |
@@ -96,6 +97,10 @@ Runner 由 mark 对计算出命名指标，`scenarios.json` 的 `budgets` 引用
 
 `Server-Timing` 与 `Timing-Allow-Origin` 仅在显式性能场景中启用；常规请求不增加计时采样。
 性能探针扩大 Resource Timing 缓冲到 8192 项，避免整目录预热后默认 250 项缓冲已满。
+验证选图读取次数时，在 `awaitMarks` 中同时等待 `image:loaded` 和 `metadata:details`。
+Tauri 在写报告时将当前选择的 `media_opens` 记录到对应的 `.stderr.log`。
+该值只统计共享输入的原图内容打开次数，范围见 [Performance](PERFORMANCE.md)。
+
 `image:loaded` 是现有解码就绪/状态更新标记，不能等同于 GPU present；最终画面另做截图检查。
 
 | 指标 | 计算 |
