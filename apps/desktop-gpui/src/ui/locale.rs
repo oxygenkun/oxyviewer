@@ -314,6 +314,7 @@ impl Layout {
             "Reveal in file manager" => "在文件管理器中显示",
             "Copy absolute path" => "复制绝对路径",
             "Copy relative path" => "复制相对路径",
+            "Locate in folder" => "在浏览中定位",
             "Rename…" => "重命名…",
             "Copy to folder…" => "复制到文件夹…",
             "Move to folder…" => "移动到文件夹…",
