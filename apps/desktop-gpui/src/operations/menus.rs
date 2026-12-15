@@ -158,9 +158,9 @@ impl Viewer {
             .separator()
             .item(photo_action(
                 delete_menu_item(l.text(if permanent {
-                    "Delete permanently…"
+                    "Delete permanently"
                 } else {
-                    "Move to Trash…"
+                    "Move to Trash"
                 })),
                 Command::File(Action::Delete),
             ))

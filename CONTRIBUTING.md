@@ -203,9 +203,11 @@ person tags hidden. Use the … menu on a tag to rename, move or delete it.
 Restart the first-run folder guide from General settings.
 For text fields, type or paste and press Enter to save or Escape to cancel.
 Right-click a photo for file operations. F2 renames and F5 refreshes the
-current directory. Confirm the displayed deletion mode for the folder.
-Photo deletion, tag subtree deletion and removing a tag from one photo
-allow three seconds to undo before submission. Settings (Cmd/Ctrl+,)
+current directory. Folder deletion asks for confirmation. Delete or
+Cmd+Backspace removes the selected photos from view immediately. Use **Undo**
+in the bottom-right toast within three seconds to cancel, including in
+permanent deletion mode. Deleting a tag subtree and removing a tag from
+one photo use the same undo window. Settings (Cmd/Ctrl+,)
 contains display, language, shortcuts, media, recovery and update controls.
 Fresh profiles start in Simplified Chinese. Use Settings → General → Language
 to switch to English. The status bar switches between landscape and portrait

@@ -93,16 +93,6 @@ pub fn install(cx: &mut App) {
             File(crate::operations::Action::Rename),
             Some("Viewer"),
         ),
-        KeyBinding::new(
-            "delete",
-            File(crate::operations::Action::Delete),
-            Some("Viewer"),
-        ),
-        KeyBinding::new(
-            "cmd-backspace",
-            File(crate::operations::Action::Delete),
-            Some("Viewer"),
-        ),
         KeyBinding::new(key("cmd-o", "ctrl-o"), Open, None),
         KeyBinding::new(key("cmd-shift-o", "ctrl-shift-o"), AddFolder, None),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, Some("Viewer")),
@@ -252,6 +242,16 @@ impl Viewer {
                 cx.notify();
                 return;
             }
+        }
+        // A pending removal can still be withdrawn while editing a tag or searching.
+        use crate::operations::Action::{DismissFailure, Undo};
+        if let File(op @ (Undo(_) | DismissFailure(_))) = *cmd {
+            self.file_action(op, window, cx);
+            if !self.editing() && self.management.picker.is_none() {
+                window.focus(&self.focus, cx);
+            }
+            cx.notify();
+            return;
         }
         if self.management.picker.is_some() {
             match *cmd {

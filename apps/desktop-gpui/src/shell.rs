@@ -304,7 +304,6 @@ impl Render for Viewer {
                             .child(label),
                         )
                     })
-                    .child(self.undo_controls())
                     .child(self.status(cols.center, cx.theme())),
             )
             .when(cols.right > 0., |d| {
@@ -317,6 +316,7 @@ impl Render for Viewer {
                 d.child(self.splitter(Panel::Inspector, width - cols.right, cx))
             })
             .when_some(self.guidance(cols, cx.theme()), ParentElement::child)
+            .children(self.removal_toasts(size, cx))
             .when(self.operations.open || self.settings.open, |d| {
                 d.child(self.dialog(width, size.height.into(), cx))
             })

@@ -2,14 +2,19 @@
 use super::{Action, Task};
 use crate::{
     Viewer,
-    inspector::management::Write,
+    inspector::management::{Write, WriteOrigin},
     shell::actions::Command,
     ui::{
-        components::button,
-        theme::{CAPTION, STATUS},
+        components::{command_button, icon},
+        theme::{BODY, CAPTION, STATUS},
     },
 };
-use gpui::{Context, Div, div, prelude::*};
+use gpui::{Animation, AnimationExt, Context, Div, FontWeight, Pixels, Size, div, prelude::*, px};
+use gpui_kit::{
+    assets::IconName,
+    base::{Toast, ToastTransitionStatus},
+    component::{ActiveTheme, Theme, scroll::ScrollableElement},
+};
 use oxy_core::contracts::{CustomTag, FileOperation, TagDeleteImpact};
 use std::{
     collections::HashSet,
@@ -33,6 +38,10 @@ struct Pending {
 }
 
 impl Pending {
+    fn can_undo(&self, now: Instant) -> bool {
+        now < self.deadline
+    }
+
     fn conflicts(&self, other: &Self) -> bool {
         if self.tags.is_disjoint(&other.tags) {
             return false;
@@ -48,6 +57,21 @@ impl Pending {
 pub(super) struct PendingWrites {
     serial: usize,
     items: Vec<Pending>,
+    failures: Vec<(usize, String)>,
+}
+
+impl PendingWrites {
+    fn undo(&mut self, id: usize, now: Instant) -> Option<Removal> {
+        let index = self
+            .items
+            .iter()
+            .position(|p| p.id == id && p.can_undo(now))?;
+        Some(self.items.remove(index).removal)
+    }
+
+    pub(super) fn dismiss_failure(&mut self, id: usize) {
+        self.failures.retain(|(failed, _)| *failed != id);
+    }
 }
 
 impl Viewer {
@@ -70,9 +94,11 @@ impl Viewer {
                     return;
                 }
                 if self.layout.chinese {
-                    format!("删除 {} 张照片", paths.len())
+                    format!("已移除 {} 张照片", paths.len())
+                } else if paths.len() == 1 {
+                    "1 photo removed".into()
                 } else {
-                    format!("Delete {} photo(s)", paths.len())
+                    format!("{} photos removed", paths.len())
                 }
             }
             Removal::Vocabulary(tag, _) => {
@@ -85,14 +111,24 @@ impl Viewer {
                         .filter(|t| t.path.starts_with(&prefix))
                         .map(|t| t.id),
                 );
-                tag.path.replace('|', " › ")
+                let path = tag.path.replace('|', " › ");
+                if self.layout.chinese {
+                    format!("已删除标签“{path}”及其子标签")
+                } else {
+                    format!("Deleted tag “{path}” and its children")
+                }
             }
             Removal::Assignment(id, _) => {
                 tags.insert(*id);
                 let Some(tag) = self.management.tags.iter().find(|t| t.id == *id) else {
                     return;
                 };
-                tag.path.replace('|', " › ")
+                let path = tag.path.replace('|', " › ");
+                if self.layout.chinese {
+                    format!("已从图片移除标签“{path}”")
+                } else {
+                    format!("Removed tag “{path}” from this photo")
+                }
             }
         };
         let queue = &mut self.operations.pending;
@@ -100,7 +136,7 @@ impl Viewer {
         let id = queue.serial;
         let request = Pending {
             id,
-            deadline: Instant::now() + WINDOW,
+            deadline: cx.background_executor().now() + WINDOW,
             removal,
             tags,
             label,
@@ -136,16 +172,20 @@ impl Viewer {
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let mut delay = WINDOW;
-            loop {
-                cx.background_executor().timer(delay).await;
-                if !matches!(
-                    this.update(cx, |view, cx| view.commit_removal(id, cx)),
-                    Ok(true)
-                ) {
-                    break;
+            cx.background_executor().timer(WINDOW).await;
+            // Hide the action at expiry even when another write delays admission.
+            let mut expired = false;
+            while let Ok(true) = this.update(cx, |view, cx| {
+                let retry = view.commit_removal(id, cx);
+                if retry && !expired {
+                    expired = true;
+                    cx.notify();
                 }
-                delay = Duration::from_millis(80);
+                retry
+            }) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(80))
+                    .await;
             }
         })
         .detach();
@@ -166,7 +206,7 @@ impl Viewer {
         };
         if self.operations.busy
             || self.management.saving
-            || self.operations.pending.items[i].deadline > Instant::now()
+            || self.operations.pending.items[i].can_undo(cx.background_executor().now())
         {
             return true;
         }
@@ -180,23 +220,28 @@ impl Viewer {
                 self.submit_operation(Task::Files(op), cx);
             }
             Removal::Vocabulary(tag, impact) => {
-                self.write_frozen(Write::Delete(tag, impact), Vec::new(), false, cx);
+                self.write_frozen(
+                    Write::Delete(tag, impact),
+                    Vec::new(),
+                    WriteOrigin::Removal(id),
+                    cx,
+                );
             }
             Removal::Assignment(tag, path) => {
-                self.write_frozen(Write::Tag(tag, false), vec![path], false, cx);
+                self.write_frozen(
+                    Write::Tag(tag, false),
+                    vec![path],
+                    WriteOrigin::Removal(id),
+                    cx,
+                );
             }
         }
         cx.notify();
         false
     }
 
-    pub(super) fn undo_removal(&mut self, id: usize) {
-        let items = &mut self.operations.pending.items;
-        if let Some(i) = items
-            .iter()
-            .position(|p| p.id == id && p.deadline > Instant::now())
-            && let Removal::Photos(paths, _) = items.remove(i).removal
-        {
+    pub(super) fn undo_removal(&mut self, id: usize, now: Instant) {
+        if let Some(Removal::Photos(paths, _)) = self.operations.pending.undo(id, now) {
             for p in paths {
                 self.session.hidden.remove(&p);
             }
@@ -205,34 +250,139 @@ impl Viewer {
         self.refresh_picker();
     }
 
-    pub(crate) fn undo_controls(&self) -> Div {
-        div()
+    pub(crate) fn removal_failed(&mut self, id: usize, message: String) {
+        self.operations.pending.failures.push((id, message));
+    }
+
+    pub(crate) fn removal_toasts(&self, size: Size<Pixels>, cx: &gpui::App) -> Option<Div> {
+        let queue = &self.operations.pending;
+        let now = cx.background_executor().now();
+        let theme = cx.theme();
+        let mut pending = queue.items.iter().filter(|p| p.can_undo(now)).peekable();
+        if queue.failures.is_empty() && pending.peek().is_none() {
+            return None;
+        }
+        // Keep each Undo visible without reserving space in the photo viewport.
+        let inset = px(10.);
+        let stack = div()
+            .id("removal-toasts")
             .flex()
             .flex_col()
-            .children(self.operations.pending.items.iter().map(|p| {
-                // Keep every independent undo target reachable for its full deadline.
-                gpui_kit::component::status_bar::StatusBar::new()
-                    .h(gpui::px(STATUS))
-                    .py_0()
-                    .text_size(CAPTION)
-                    .child(div().flex_1().truncate().child(p.label.clone()))
-                    .right(
-                        button(
-                            ("undo-removal", p.id),
-                            self.layout.text("Undo"),
-                            Command::File(Action::Undo(p.id)),
-                            p.deadline > Instant::now(),
-                        )
-                        .px_2()
-                        .child(self.layout.text("Undo")),
-                    )
-            }))
+            .gap(px(8.))
+            .max_h((size.height - px(STATUS) - inset * 2.).max(px(0.)))
+            .overflow_y_scrollbar()
+            .children(
+                queue
+                    .failures
+                    .iter()
+                    .map(|(id, message)| self.removal_toast(*id, message, false, theme)),
+            )
+            .children(pending.map(|p| self.removal_toast(p.id, &p.label, true, theme)));
+        Some(
+            div()
+                .absolute()
+                .right(inset)
+                .bottom(px(STATUS + 8.))
+                .w((size.width - inset * 2.).clamp(px(0.), px(384.)))
+                .child(stack),
+        )
+    }
+
+    fn removal_toast(&self, id: usize, message: &str, pending: bool, theme: &Theme) -> Toast {
+        let (glyph, color, label, action) = if pending {
+            (
+                IconName::Undo2,
+                theme.primary,
+                self.layout.text("Undo"),
+                Action::Undo(id),
+            )
+        } else {
+            (
+                IconName::TriangleAlert,
+                theme.danger,
+                self.layout.text("Cancel"),
+                Action::DismissFailure(id),
+            )
+        };
+        Toast::new(("removal", id))
+            .transition_status(ToastTransitionStatus::Present)
+            .relative()
+            .occlude()
+            .flex()
+            .flex_none()
+            .items_center()
+            .w_full()
+            .gap(px(10.))
+            .p(px(10.))
+            .pl(px(14.))
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_size(BODY)
+            .font_weight(FontWeight::MEDIUM)
+            .child(icon(glyph, 16.).text_color(color))
+            .child(div().flex_1().min_w_0().child(message.to_owned()))
+            .child(
+                command_button(
+                    ("removal-action", id),
+                    label.into(),
+                    Command::File(action),
+                    true,
+                )
+                .px_2()
+                .child(
+                    div()
+                        .text_size(CAPTION)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color)
+                        .child(label),
+                ),
+            )
+            .when(pending, |card| {
+                card.child(
+                    div()
+                        .absolute()
+                        .bottom_0()
+                        .left_2()
+                        .right_2()
+                        .h(px(1.))
+                        .bg(color)
+                        .with_animation(
+                            ("undo-countdown", id),
+                            Animation::new(WINDOW).with_max_fps(15.),
+                            |line, t| line.opacity(1. - t),
+                        ),
+                )
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_expires_per_request_even_when_submission_is_busy() {
+        let now = Instant::now();
+        let mut queue = PendingWrites::default();
+        for (id, deadline) in [(1, now), (2, now + WINDOW)] {
+            queue.items.push(Pending {
+                id,
+                deadline,
+                removal: Removal::Photos(vec![format!("{id}.jpg").into()], true),
+                tags: HashSet::new(),
+                label: String::new(),
+            });
+        }
+        assert!(queue.undo(1, now).is_none());
+        assert!(queue.undo(2, now).is_some());
+        assert!(queue.undo(2, now).is_none());
+        assert_eq!(queue.items.len(), 1);
+        assert_eq!(queue.items[0].id, 1);
+    }
+
     #[test]
     fn same_tag_on_different_photos_has_independent_undo() {
         let assignment = |id, path: &str| Pending {

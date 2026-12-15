@@ -12,6 +12,7 @@ use std::{path::PathBuf, sync::Arc};
 pub enum Action {
     Menu,
     Undo(usize),
+    DismissFailure(usize),
     RetryTags,
     EditZoom,
     SetZoom,
@@ -352,8 +353,11 @@ impl Viewer {
                         view.session.filter(view.session.query.clone());
                     }
                 }
-                view.operations.notice =
-                    Some(result.unwrap_or_else(|e| format!("Check files before retrying · {e}")));
+                view.operations.notice = match result {
+                    Ok(_) if deleting_photos => None,
+                    Ok(message) => Some(message),
+                    Err(e) => Some(format!("Check files before retrying · {e}")),
+                };
                 if refresh && view.grid.epoch == epoch {
                     if view.catalog.active {
                         view.catalog.dirty = true;
@@ -392,7 +396,11 @@ impl Viewer {
             return;
         }
         if let Undo(id) = action {
-            self.undo_removal(id);
+            self.undo_removal(id, cx.background_executor().now());
+            return;
+        }
+        if let DismissFailure(id) = action {
+            self.operations.pending.dismiss_failure(id);
             return;
         }
         if action == RetryTags {
@@ -541,32 +549,10 @@ impl Viewer {
                 })
                 .detach();
             }
-            Delete | Sync => {
-                let (title, label, task) = if action == Sync {
-                    (
-                        self.layout.text("Write XMP metadata into original files?"),
-                        self.layout.text("Write originals"),
-                        Task::Sync(paths.clone(), String::new()),
-                    )
-                } else if self.library.permanent {
-                    (
-                        self.layout.text(
-                            "Permanently delete originals and sidecars? This cannot be undone.",
-                        ),
-                        self.layout.text("Delete permanently"),
-                        Task::Files(FileOperation::DeletePermanently {
-                            paths: paths.clone(),
-                        }),
-                    )
-                } else {
-                    (
-                        self.layout.text("Move originals and sidecars to Trash?"),
-                        self.layout.text("Move to Trash"),
-                        Task::Files(FileOperation::Trash {
-                            paths: paths.clone(),
-                        }),
-                    )
-                };
+            Delete => {
+                self.defer_removal(deferred::Removal::Photos(paths, self.library.permanent), cx);
+            }
+            Sync => {
                 let mut detail = format!("{} photo(s)", paths.len());
                 for p in paths.iter().take(4) {
                     detail.push_str(&format!("\n{}", p.display()));
@@ -576,29 +562,24 @@ impl Viewer {
                 }
                 let answer = window.prompt(
                     PromptLevel::Warning,
-                    title,
+                    self.layout.text("Write XMP metadata into original files?"),
                     Some(&detail),
-                    &[self.layout.text("Cancel"), label],
+                    &[
+                        self.layout.text("Cancel"),
+                        self.layout.text("Write originals"),
+                    ],
                     cx,
                 );
                 self.picking = true;
                 cx.spawn(async move |this, cx| {
                     let confirm = matches!(answer.await, Ok(1));
-                    let _ =
-                        this.update(cx, |view, cx| {
-                            view.picking = false;
-                            if confirm {
-                                match task {
-                                    Task::Files(FileOperation::Trash { paths }) => view
-                                        .defer_removal(deferred::Removal::Photos(paths, false), cx),
-                                    Task::Files(FileOperation::DeletePermanently { paths }) => view
-                                        .defer_removal(deferred::Removal::Photos(paths, true), cx),
-                                    Task::Sync(paths, _) => view.check_sync(paths, cx),
-                                    _ => view.submit_operation(task, cx),
-                                }
-                            }
-                            cx.notify();
-                        });
+                    let _ = this.update(cx, |view, cx| {
+                        view.picking = false;
+                        if confirm {
+                            view.check_sync(paths, cx);
+                        }
+                        cx.notify();
+                    });
                 })
                 .detach();
             }

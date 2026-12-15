@@ -69,9 +69,12 @@ Describe the limitation and obtain the user's approval of the design first.
   reserve 19px for disclosure even on leaves and leave 8px between icon
   and text. Use a lighter fill and medium weight for the current destination.
   Keyboard focus has its own ring. Folder icons reflect expansion.
-- Use StatusBar for progress, cancellation, retries and time-limited undo.
-  Show terminal file results once with an in-app Notification. Keep file
-  and tag effects in their existing command handlers.
+- Use StatusBar for progress, cancellation and retries. Stack Base Toasts
+  above the bottom-right corner of the status bar for photo and tag removals.
+  Each has its own Kit Undo button and a fading line for the three-second
+  deadline. Keep tag failures visible until dismissed. Report other file
+  results once with an in-app Notification. Keep file and tag effects in
+  their existing command handlers.
 - Use Kit `Scrollable` for ordinary panels. Keep settings navigation and each
   page independently keyed. Bind each Kit scrollbar to its virtual list's
   scroll handle so dragging and keyboard navigation share one viewport.

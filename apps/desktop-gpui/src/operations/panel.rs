@@ -174,9 +174,9 @@ impl Viewer {
                 ),
                 (
                     if self.library.permanent {
-                        self.layout.text("Delete permanently…")
+                        self.layout.text("Delete permanently")
                     } else {
-                        self.layout.text("Move to Trash…")
+                        self.layout.text("Move to Trash")
                     },
                     Command::File(Delete),
                 ),

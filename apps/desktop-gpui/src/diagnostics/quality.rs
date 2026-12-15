@@ -458,6 +458,7 @@ fn workspace() -> Result<(), String> {
         ("filmstrip", 1080., 640., 1.),
         ("tag-filter", 1200., 720., 1.),
         ("import", 1080., 888., 1.),
+        ("removals", 560., 400., 1.),
     ] {
         win.update(&mut cx, |_, window, cx| {
             model.update(cx, |view, cx| {
@@ -553,6 +554,17 @@ fn workspace() -> Result<(), String> {
                 );
                 use crate::{shell::actions::Command, shell::guidance::Guide};
                 match stage {
+                    "removals" => {
+                        // Only non-existent paths in the isolated profile are eligible.
+                        view.clear_folder(cx);
+                        view.library = Default::default();
+                        view.management.tags = tags.clone();
+                        let data = profile.paths().data_dir;
+                        view.session
+                            .append(vec![data.join("undo-a.jpg"), data.join("undo-b.jpg")]);
+                        view.grid.select(&view.session.visible, 0, false, false);
+                        view.session.selected = Some(0);
+                    }
                     "tag-filter" => {
                         view.clear_folder(cx);
                         view.library = Default::default();
@@ -885,6 +897,97 @@ fn workspace() -> Result<(), String> {
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(!model.read(cx).dashboard.open));
         }
+        let wait = |cx: &mut HeadlessAppContext,
+                    label: &str,
+                    ready: fn(&crate::Viewer) -> bool|
+         -> Result<(), String> {
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                cx.run_until_parked();
+                cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                    .map_err(|e| e.to_string())?;
+                if cx.update(|cx| ready(model.read(cx))) {
+                    return Ok(());
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(format!("Workspace check timeout during {label}"));
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        };
+        if stage == "removals" {
+            use crate::operations::deferred::Removal;
+            press(&mut cx, "delete")?;
+            send(
+                &mut cx,
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("delete").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+            )?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.session.visible, [1]);
+                assert!(!v.picking && !v.operations.busy);
+            });
+            press(&mut cx, "cmd-backspace")?;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    assert!(v.session.visible.is_empty());
+                    let photo = v.session.path(0).to_path_buf();
+                    v.defer_removal(Removal::Assignment(tag.id, photo.clone()), cx);
+                    assert!(v.removing_tag(tag.id, Some(&photo)));
+                    assert!(!v.removing_tag(tag.id, None));
+                });
+            });
+            cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            capture(&mut cx, "undo-stack")?;
+            // Undo the middle photo, then the tag, then the first photo.
+            click(&mut cx, width - 44., height - 116.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.visible, [1]));
+            click(&mut cx, width - 44., height - 60.)?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(!v.removing_tag(tag.id, Some(v.session.path(0))) && !v.management.saving);
+            });
+            click(&mut cx, width - 44., height - 60.)?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.session.visible, [0, 1]);
+                assert!(v.session.hidden.is_empty() && !v.operations.busy);
+            });
+
+            // A stale impact must fail safely and replace Undo with a persistent error.
+            let viewport = size(px(width), px(height));
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    assert!(v.removal_toasts(viewport, cx).is_none());
+                    let stale = oxy_core::contracts::TagDeleteImpact {
+                        tag_count: 0,
+                        asset_count: 0,
+                    };
+                    v.defer_removal(Removal::Vocabulary(group.clone(), stale), cx);
+                });
+            });
+            cx.run_until_parked();
+            cx.advance_clock(Duration::from_millis(2999));
+            cx.run_until_parked();
+            cx.update(|cx| assert!(model.read(cx).removing_tag(group.id, None)));
+            cx.advance_clock(Duration::from_millis(1));
+            wait(&mut cx, "tag deletion failure", |v| !v.management.saving)?;
+            cx.advance_clock(Duration::from_secs(4));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(!v.removing_tag(group.id, None));
+                assert!(v.removal_toasts(viewport, cx).is_some());
+            });
+            capture(&mut cx, "removal-failure")?;
+            click(&mut cx, width - 44., height - 60.)?;
+            cx.update(|cx| assert!(model.read(cx).removal_toasts(viewport, cx).is_none()));
+        }
         if stage == "import" {
             let root = profile.paths().data_dir.join("photos");
             std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -900,24 +1003,6 @@ fn workspace() -> Result<(), String> {
                     v.import_paths(vec![root.clone()], cx);
                 });
             });
-            let wait = |cx: &mut HeadlessAppContext,
-                        label: &str,
-                        ready: fn(&crate::Viewer) -> bool|
-             -> Result<(), String> {
-                let deadline = std::time::Instant::now() + Duration::from_secs(12);
-                loop {
-                    cx.run_until_parked();
-                    cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-                        .map_err(|e| e.to_string())?;
-                    if cx.update(|cx| ready(model.read(cx))) {
-                        return Ok(());
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(format!("Import check timeout during {label}"));
-                    }
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-            };
             wait(&mut cx, "registration", |v| {
                 !v.picking
                     && !v.library.busy
@@ -2058,33 +2143,6 @@ fn workspace() -> Result<(), String> {
             });
         }
     }
-    // Only a synthetic, non-existent path in the temporary profile is eligible.
-    win.update(&mut cx, |_, w, cx| {
-        model.update(cx, |v, cx| {
-            let path = profile.paths().data_dir.join("undo-probe.jpg");
-            v.clear_folder(cx);
-            v.session.append(vec![path.clone()]);
-            v.defer_removal(
-                crate::operations::deferred::Removal::Photos(vec![path], false),
-                cx,
-            );
-            assert!(v.session.visible.is_empty());
-            v.file_action(crate::operations::Action::Undo(1), w, cx);
-            assert_eq!(v.session.visible, [0]);
-            assert!(!v.operations.busy && v.session.hidden.is_empty());
-            v.management.tags = tags.clone();
-            let photo = v.session.path(0).to_path_buf();
-            v.defer_removal(
-                crate::operations::deferred::Removal::Assignment(tag.id, photo.clone()),
-                cx,
-            );
-            assert!(v.removing_tag(tag.id, Some(&photo)));
-            assert!(!v.removing_tag(tag.id, None));
-            v.file_action(crate::operations::Action::Undo(2), w, cx);
-            assert!(!v.removing_tag(tag.id, Some(&photo)) && !v.management.saving);
-        });
-    })
-    .map_err(|e| e.to_string())?;
     drop(model);
     drop(cx);
     if !app.shutdown(Duration::from_secs(4)) {
