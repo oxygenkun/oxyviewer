@@ -44,6 +44,13 @@ A committed assignment updates the affected photos without reloading camera
 details or prefetching neighbors. The XMP indicator stays in the inspector
 header.
 
+After the undo window, successful photo deletion in a fully loaded folder or
+loose file list retires the hidden slots in place, retaining the other
+thumbnails, selection and viewport. A partial failure, invalidated paging
+cursor or indexed tag query can still require a fresh listing. When burst
+grouping is off, single-photo removal and undo use binary search in the
+visible order. Moving the remaining indices still costs a vector tail copy.
+
 Core reserves one metadata worker for selected requests. A second worker takes
 the highest priority available, so at most one background read can be active.
 Both share the same priority queue, promotion, per-path gates and invalidation.

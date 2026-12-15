@@ -18,6 +18,24 @@ pub(crate) struct Bursts {
 }
 
 impl Bursts {
+    pub fn hide_pending(&mut self, hidden: &HashSet<usize>, visible: &[usize]) {
+        if !self.enabled {
+            return;
+        }
+        // Reject scans started before the deletion, keeping unrelated groups collapsed.
+        self.generation += 1;
+        let affected: HashSet<_> = hidden
+            .iter()
+            .filter_map(|i| self.members.get(i).map(|m| m.0))
+            .collect();
+        self.members
+            .retain(|_, (first, _)| !affected.contains(first));
+        self.expanded.retain(|first| !affected.contains(first));
+        // Recheck the surviving prefix even if the old scan had finished.
+        self.scanned = self.scanned.min(visible.len().saturating_sub(1));
+        self.rebuild(visible);
+    }
+
     pub fn invalidate(&mut self) {
         *self = Self {
             enabled: self.enabled,
@@ -173,6 +191,10 @@ mod tests {
         assert!(!s.bursts.toggle(0, &s.visible));
         assert_eq!(s.tiles(), [0, 1, 2, 3]);
         assert!(s.bursts.toggle(0, &s.visible));
+        s.hide_pending(&["d.jpg".into()]);
+        assert_eq!(s.tiles(), [0, 2]);
+        s.accept_groups(0, 4, Vec::new());
+        assert_eq!(s.tiles(), [0, 2]);
         s.filter("b".into());
         s.accept_groups(0, 3, vec![group()]);
         assert_eq!(s.tiles(), [1]);

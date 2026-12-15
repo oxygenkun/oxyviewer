@@ -144,30 +144,31 @@ impl Viewer {
         if queue.items.iter().any(|p| p.conflicts(&request)) {
             return;
         }
-        if let Removal::Photos(paths, _) = &request.removal {
-            self.session.hidden.extend(paths.iter().cloned());
-        }
+        let position = if let Removal::Photos(paths, _) = &request.removal {
+            let position = self.session.position().unwrap_or_default();
+            self.session.hide_pending(paths);
+            Some(position)
+        } else {
+            None
+        };
         queue.items.push(request);
         self.refresh_picker();
-        if !self.session.hidden.is_empty() {
-            let position = self.session.position().unwrap_or_default();
-            self.session.filter(self.session.query.clone());
-            if self
+        if let Some(position) = position
+            && self
                 .session
                 .current()
                 .is_some_and(|p| self.session.hidden.contains(p))
+        {
+            if let Some(&next) = self
+                .session
+                .visible
+                .get(position)
+                .or_else(|| self.session.visible.last())
             {
-                if let Some(&next) = self
-                    .session
-                    .visible
-                    .get(position)
-                    .or_else(|| self.session.visible.last())
-                {
-                    self.grid.select(&self.session.visible, next, false, false);
-                    self.load(next, cx);
-                } else {
-                    self.clear_selection(cx);
-                }
+                self.grid.select(&self.session.visible, next, false, false);
+                self.load(next, cx);
+            } else {
+                self.clear_selection(cx);
             }
         }
         cx.notify();
@@ -242,10 +243,7 @@ impl Viewer {
 
     pub(super) fn undo_removal(&mut self, id: usize, now: Instant) {
         if let Some(Removal::Photos(paths, _)) = self.operations.pending.undo(id, now) {
-            for p in paths {
-                self.session.hidden.remove(&p);
-            }
-            self.session.filter(self.session.query.clone());
+            self.session.restore_pending(&paths);
         }
         self.refresh_picker();
     }

@@ -40,6 +40,7 @@ pub struct Operations {
     pub zoom: Option<String>,
     pub rename: Option<(PathBuf, String)>,
     pub busy: bool,
+    pub(crate) deleting: bool,
     pub progress: Option<oxy_core::contracts::EmbeddedSyncProgress>,
     pub request: Option<String>,
     pub(crate) awaiting_tool: Option<Vec<PathBuf>>,
@@ -300,17 +301,25 @@ impl Viewer {
             Task::Files(FileOperation::Copy { .. }) | Task::Recover(..) => directory,
             _ => true,
         };
+        let deleting = match &task {
+            Task::Files(
+                FileOperation::Trash { paths } | FileOperation::DeletePermanently { paths },
+            ) => Some(paths.clone()),
+            _ => None,
+        };
+        self.operations.deleting = deleting.is_some();
         let mut remaining = Vec::new();
-        if refresh && !directory {
+        if refresh && !directory && deleting.is_none() {
             let affected: std::collections::HashSet<_> = match &task {
-                Task::Files(
-                    FileOperation::Move { sources: paths, .. }
-                    | FileOperation::Trash { paths }
-                    | FileOperation::DeletePermanently { paths },
-                ) => paths.iter().map(PathBuf::as_path).collect(),
+                Task::Files(FileOperation::Move { sources, .. }) => {
+                    sources.iter().map(PathBuf::as_path).collect()
+                }
                 _ => Default::default(),
             };
             for i in 0..self.session.len() {
+                if self.session.retired(i) {
+                    continue;
+                }
                 let path = self.session.path(i);
                 let next = match &task {
                     Task::Files(FileOperation::Rename { source, new_name }) if path == source => {
@@ -321,36 +330,42 @@ impl Viewer {
                     }) if affected.contains(path) => {
                         destination_dir.join(path.file_name().unwrap_or_default())
                     }
-                    Task::Files(
-                        FileOperation::Trash { .. } | FileOperation::DeletePermanently { .. },
-                    ) if affected.contains(path) => continue,
                     _ => path.to_owned(),
                 };
                 remaining.push(next);
             }
         }
-        let deleting = match &task {
-            Task::Files(
-                FileOperation::Trash { paths } | FileOperation::DeletePermanently { paths },
-            ) => Some(paths.clone()),
-            _ => None,
-        };
         self.run_worker(
             "gpui-file",
             move |core| task.run(core),
             move |view, result, cx| {
                 view.operations.busy = false;
+                view.operations.deleting = false;
                 view.operations.request = None;
                 view.operations.progress = None;
                 view.operations.stopping = false;
                 let success = result.is_ok();
                 let deleting_photos = deleting.is_some();
                 if let Some(paths) = deleting {
-                    for path in paths {
-                        view.session.hidden.remove(&path);
-                    }
-                    if !success {
-                        view.session.filter(view.session.query.clone());
+                    // The undo window already moved the selection. Keep the live view
+                    // and its textures unless we need a fresh query or paging cursor.
+                    if success {
+                        for path in paths {
+                            if let Some((i, image)) =
+                                view.grid.retire_hidden(&mut view.session, &path)
+                            {
+                                if let Some(image) = image {
+                                    cx.drop_image(image.image, None);
+                                }
+                                view.management.dirty.remove(&i);
+                                view.management.failed.remove(&i);
+                                if !view.catalog.active {
+                                    view.library.total = view.library.total.saturating_sub(1);
+                                }
+                            }
+                        }
+                    } else {
+                        view.session.restore_pending(&paths);
                     }
                 }
                 view.operations.notice = match result {
@@ -363,6 +378,15 @@ impl Viewer {
                         view.catalog.dirty = true;
                         if deleting_photos && view.session.current().is_none() {
                             view.grid.shown = true;
+                        }
+                    } else if deleting_photos
+                        && success
+                        && view.library.next.is_none()
+                        && !view.library.paging
+                        && view.library.failed.is_none()
+                    {
+                        if view.session.all_retired() {
+                            view.clear_folder(cx);
                         }
                     } else if view.library.directory.is_some() {
                         view.refresh(cx);

@@ -56,6 +56,16 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// Keep a completed slot so background warming cannot request the deleted file again.
+    pub(crate) fn retire_hidden(
+        &mut self,
+        session: &mut crate::workspace::Session,
+        path: &std::path::Path,
+    ) -> Option<(usize, Option<Thumbnail>)> {
+        let index = session.retire_hidden(path)?;
+        Some((index, self.images.insert(index, None).flatten()))
+    }
+
     // A filter retains selection identity for when it is cleared. Do not present
     // that hidden selection as the active grid photo or open it from the grid.
     pub fn active_photo<'a>(
@@ -345,7 +355,8 @@ impl Viewer {
                     &view.services.core.resource_service,
                     index,
                     image.is_some(),
-                ) {
+                ) && !view.session.retired(index)
+                {
                     view.grid.images.insert(index, image);
                 }
                 view.pump(cx);
@@ -881,6 +892,43 @@ fn geometry(width: f32, size: usize, portrait: bool) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finishing_delete_retains_the_selected_texture_and_viewport_in_both_modes() {
+        for shown in [false, true] {
+            let mut session = crate::workspace::Session::default();
+            session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
+            let mut grid = Grid {
+                shown,
+                visible: 0..2,
+                epoch: 5,
+                ..Default::default()
+            };
+            let image = crate::app::preview::drawable(image::RgbaImage::new(4, 4));
+            grid.images.insert(
+                1,
+                Some(Thumbnail {
+                    image: Arc::clone(&image),
+                    display_size: None,
+                }),
+            );
+            session.hide_pending(&["a.jpg".into()]);
+            grid.select(&session.visible, 1, false, false);
+            session.selected = Some(1);
+            grid.retire_hidden(&mut session, std::path::Path::new("a.jpg"))
+                .unwrap();
+            assert_eq!(grid.visible, 0..2);
+            assert_eq!(grid.epoch, 5);
+            assert_eq!(grid.shown, shown);
+            assert_eq!(grid.targets(&session), [PathBuf::from("b.jpg")]);
+            assert!(Arc::ptr_eq(
+                &image,
+                &grid.images[&1].as_ref().unwrap().image
+            ));
+            assert!(grid.images[&0].is_none());
+        }
+    }
+
     #[test]
     fn default_grid_matches_desktop_in_both_orientations() {
         assert_eq!(geometry(694., 1, false), (3, 134.));
