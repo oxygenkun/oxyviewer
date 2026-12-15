@@ -1,4 +1,4 @@
-//! Browse through core snapshots. A button requests one more page, never a recursive scan.
+//! Browse through core snapshots. Only accepted pages can change the active directory.
 use oxy_core::{
     OxyApp,
     contracts::{AssetQuery, AssetSummary, DirectoryTreeNode, DirectoryTreeSnapshot},
@@ -48,7 +48,27 @@ impl Selection {
     }
 }
 
+pub struct PageJob {
+    operation: Operation,
+    layout: crate::workspace::Layout,
+    result: async_channel::Sender<Result<Page, String>>,
+}
+
+impl PageJob {
+    pub fn run(self, app: &OxyApp) {
+        let size = if matches!(self.operation, Operation::More(_)) {
+            512
+        } else {
+            128
+        };
+        let _ = self
+            .result
+            .try_send(page(app, self.operation, size, self.layout));
+    }
+}
+
 pub struct Page {
+    activation: Option<oxy_core::browse::PreparedMediaDirectory>,
     total: usize,
     snapshot_revision: Option<u64>,
     permanent: bool,
@@ -76,6 +96,8 @@ pub struct Library {
     pub returning: bool,
     pub session: Option<String>,
     pub directory: Option<PathBuf>,
+    // Show the requested row immediately. File commands still use the committed page.
+    pub navigating: Option<PathBuf>,
     pub nodes: Vec<(usize, PathBuf, bool, bool)>,
     pub revision: Option<u64>,
     pub generation: usize,
@@ -86,6 +108,16 @@ pub struct Library {
     pub busy: bool,
     pub notice: Option<String>,
     pub failed_root: Option<PathBuf>,
+}
+
+impl Library {
+    pub fn can_navigate(&self) -> bool {
+        !self.busy || self.paging || self.navigating.is_some()
+    }
+
+    pub fn selected_directory(&self) -> Option<&PathBuf> {
+        self.navigating.as_ref().or(self.directory.as_ref())
+    }
 }
 
 pub fn page(
@@ -132,10 +164,6 @@ pub fn page(
             (folder.id, folder.root_path, None, None)
         }
     };
-    if offset.is_none() {
-        core.browse
-            .set_active_directory(session.clone(), directory.clone())?;
-    }
     let query = AssetQuery {
         page_size: Some(size),
         sort: layout.sort,
@@ -149,6 +177,14 @@ pub fn page(
         offset,
         revision,
     )?;
+    // The listing already resolved the directory and populated the snapshot.
+    let activation = offset
+        .is_none()
+        .then(|| {
+            core.browse
+                .prepare_active_directory(session.clone(), directory.clone())
+        })
+        .transpose()?;
     let root = core
         .files
         .session_root(&session)
@@ -157,6 +193,7 @@ pub fn page(
         && oxy_core::files::deletion_mode_for_path(&root)
             == oxy_core::contracts::FileDeletionMode::Permanent;
     Ok(Page {
+        activation,
         total: result.page.total,
         snapshot_revision: result.snapshot_revision,
         root,
@@ -191,9 +228,22 @@ impl crate::Viewer {
             None
         };
         let more = retry.is_some();
-        if self.library.busy && (!self.library.paging || more) {
+        let target = match &operation {
+            Operation::Open(dir) | Operation::Resume(_, dir) | Operation::Directory(_, dir)
+                if !self.library.returning =>
+            {
+                Some(dir.clone())
+            }
+            _ => None,
+        };
+        if self.library.busy
+            && (more
+                || !self.library.can_navigate()
+                || !self.library.paging && (target.is_none() || self.library.navigating == target))
+        {
             return;
         }
+        self.library.navigating = target;
         let fallback = match &operation {
             Operation::Resume(root, dir) if root != dir => Some(root.clone()),
             _ => None,
@@ -235,7 +285,6 @@ impl crate::Viewer {
         self.library.paging = more;
         self.library.generation += 1;
         let generation = self.library.generation;
-        let app = std::sync::Arc::clone(&self.services.core);
         let (tx, rx) = async_channel::bounded(1);
         self.library.busy = true;
         self.library.notice = None;
@@ -245,19 +294,11 @@ impl crate::Viewer {
         }
 
         cx.notify();
-        if let Err(error) =
-            self.services
-                .core
-                .runtime
-                .spawn_named("gpui-library".into(), move || {
-                    let result = page(&app, operation, if more { 512 } else { 128 }, layout);
-                    let _ = tx.try_send(result);
-                })
-        {
-            self.library.busy = false;
-            self.library.notice = Some(error.to_string());
-            return;
-        }
+        let _ = self.services.pages.force_send(PageJob {
+            operation,
+            layout,
+            result: tx,
+        });
         cx.spawn(async move |this, cx| {
             let result = rx
                 .recv()
@@ -267,10 +308,14 @@ impl crate::Viewer {
                 if view.library.generation != generation {
                     return;
                 }
+                view.library.navigating = None;
                 view.library.busy = false;
                 view.library.paging = false;
                 match result {
                     Ok(page) => {
+                        if let Some(activation) = page.activation {
+                            activation.activate();
+                        }
                         if imported {
                             view.layout.guide = view.layout.guide.imported();
                         }
@@ -371,6 +416,18 @@ impl crate::Viewer {
                             view.load(i, cx);
                         }
                         view.restore_paths(start, view.library.next.is_none(), cx);
+                        // A fresh grid starts at the top. Start the first thumbnails
+                        // before layout, then let the virtual list supply the real range.
+                        if !more
+                            && view.grid.shown
+                            && view.session.selected.is_none()
+                            && view.library.restore.is_none()
+                            && view.grid.migrated.empty()
+                            && !view.session.tiles().is_empty()
+                        {
+                            view.grid.visible = 0..view.session.tiles().len().min(4);
+                            view.pump(cx);
+                        }
                         if !view.grid.shown
                             && view.library.restore.is_none()
                             && view.session.selected.is_none()
@@ -548,6 +605,45 @@ mod tests {
         }
         assert!(selection.pending.is_empty());
         assert!(app.shutdown(Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn superseded_listing_cannot_retarget_the_active_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::under(dir.path());
+        let folder = dir.path().join("photos");
+        std::fs::create_dir_all(folder.join("nested")).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let photo = folder.join("nested/current.jpg");
+        image::RgbImage::new(8, 8).save(&photo).unwrap();
+        let (app, _) = OxyApp::open(profile.paths()).unwrap();
+        let session = app.browse.open_folder(folder.clone()).unwrap().id;
+        let winner = page(
+            &app,
+            Operation::Directory(session.clone(), folder.join("nested")),
+            1,
+            Default::default(),
+        )
+        .unwrap();
+        winner.activation.unwrap().activate();
+        let stale = page(
+            &app,
+            Operation::Directory(session, folder.clone()),
+            1,
+            Default::default(),
+        )
+        .unwrap();
+        drop(stale);
+        assert_eq!(
+            app.metadata_service
+                .details(photo.clone())
+                .unwrap()
+                .details
+                .asset
+                .path,
+            photo
+        );
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

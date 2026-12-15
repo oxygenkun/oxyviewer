@@ -25,6 +25,7 @@ pub struct PreparedMediaDirectory {
     directory: PathBuf,
     metadata: MetadataQueue,
     previews: PreviewQueue,
+    tree: Option<(DirectoryTreeQueue, String)>,
 }
 
 impl PreparedMediaDirectory {
@@ -34,6 +35,9 @@ impl PreparedMediaDirectory {
             .clear_pending_outside_directory(&self.directory);
         self.previews
             .clear_pending_outside_directory(&self.directory);
+        if let Some((tree, session)) = self.tree {
+            tree.set_active(session, self.directory);
+        }
     }
 }
 
@@ -325,6 +329,17 @@ impl BrowseService {
         session_id: String,
         directory: PathBuf,
     ) -> Result<(), String> {
+        self.prepare_active_directory(session_id, directory)?
+            .activate();
+        Ok(())
+    }
+
+    /// Resolve on a worker. Only the winning navigation may retarget the queues.
+    pub fn prepare_active_directory(
+        &self,
+        session_id: String,
+        directory: PathBuf,
+    ) -> Result<PreparedMediaDirectory, String> {
         if self.runtime.is_stopping() {
             return Err("application is shutting down".into());
         }
@@ -352,9 +367,9 @@ impl BrowseService {
                 Err(error) => Err(error.to_string()),
             }
         }?;
-        self.media_directory(directory.clone()).activate();
-        self.directory_tree_queue.set_active(session_id, directory);
-        Ok(())
+        let mut prepared = self.media_directory(directory);
+        prepared.tree = Some((self.directory_tree_queue.clone(), session_id));
+        Ok(prepared)
     }
 
     /// Tag browse has no live filesystem session. Its real directory can be
@@ -398,6 +413,7 @@ impl BrowseService {
             directory,
             metadata: self.metadata_queue.clone(),
             previews: self.preview_queue.clone(),
+            tree: None,
         }
     }
 

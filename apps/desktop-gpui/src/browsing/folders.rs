@@ -382,8 +382,8 @@ impl Viewer {
             return div().into_any_element();
         };
         let open = row_id.command(false);
-        let selected = self.library.directory.as_ref() == Some(path);
-        let enabled = self.can_load() && (!self.library.busy || self.library.paging);
+        let selected = self.library.selected_directory() == Some(path);
+        let enabled = self.can_load() && self.library.can_navigate();
         let toggle = row_id.command(true);
         let (control, label) = folder_button(("folder", i), path, open, enabled, window, cx);
         let disclosure = children.then(|| {
