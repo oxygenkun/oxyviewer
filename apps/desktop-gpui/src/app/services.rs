@@ -16,6 +16,8 @@ use std::{
 pub use oxy_core::resources::service::LoupeRequest as Request;
 
 struct Active {
+    // Keep one lazy RAW mapping across thumbnail, preview and inspector work.
+    raw: Option<oxy_media::RawReadScope>,
     request: Request,
     images: Option<mpsc::Sender<Box<ImageProjection>>>,
     revision: Option<u64>,
@@ -41,7 +43,9 @@ impl Selection {
         request: Request,
         images: Option<mpsc::Sender<Box<ImageProjection>>>,
     ) {
+        let raw = oxy_media::RawReadScope::for_path(&request.path);
         let old = self.0.lock().unwrap().replace(Active {
+            raw,
             request,
             images,
             revision: None,
@@ -483,6 +487,15 @@ impl Services {
             self.previews.submit(request, load);
             Display { base, full: None }
         }
+    }
+
+    pub fn selected_raw_opens(&self) -> Option<usize> {
+        let active = self.selected.0.lock().unwrap();
+        active
+            .as_ref()?
+            .raw
+            .as_ref()
+            .map(oxy_media::RawReadScope::content_opens)
     }
 
     pub fn details(&self, request: Request) -> Receiver<Result<AssetDetailsResult, String>> {

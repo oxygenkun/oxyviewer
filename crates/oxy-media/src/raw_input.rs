@@ -1,0 +1,211 @@
+//! A selected RAW can have independently scheduled preview and metadata readers.
+//! Keep only weak references in the registry. A selection or an active reader
+//! owns the mapping, so browsing a directory never retains its RAW contents.
+use crate::source::{FileObservation, observe_media_file, open_observed};
+use oxy_metadata_parser::{SiftFile, Tag};
+use std::{
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
+
+#[derive(Default)]
+struct Slot {
+    mapping: Mutex<Option<Arc<Mapping>>>,
+    opens: AtomicUsize,
+}
+
+struct Mapping {
+    source: FileObservation,
+    file: SiftFile,
+    tags: OnceLock<Result<Vec<Tag>, String>>,
+}
+
+/// Retains a lazily opened RAW input across consumers of one selection.
+/// Creating a scope performs no filesystem access or wait on native reads.
+pub struct RawReadScope(Arc<Slot>);
+
+impl RawReadScope {
+    pub fn for_path(path: &Path) -> Option<Self> {
+        (crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw))
+            .then(|| Self::acquire(path))
+    }
+
+    /// Number of successful content opens across the active selection.
+    /// Does not wait on a reader or access the filesystem.
+    pub fn content_opens(&self) -> usize {
+        self.0.opens.load(Ordering::Relaxed)
+    }
+
+    fn acquire(path: &Path) -> Self {
+        static SLOTS: OnceLock<Mutex<HashMap<PathBuf, Weak<Slot>>>> = OnceLock::new();
+        let mut slots = SLOTS.get_or_init(Mutex::default).lock().unwrap();
+        if let Some(slot) = slots.get(path).and_then(Weak::upgrade) {
+            return Self(slot);
+        }
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        let slot = Arc::new(Slot::default());
+        slots.insert(path.to_owned(), Arc::downgrade(&slot));
+        Self(slot)
+    }
+}
+
+pub(crate) struct RawInput {
+    _scope: RawReadScope,
+    mapping: Arc<Mapping>,
+}
+
+impl RawInput {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        let scope = RawReadScope::acquire(path);
+        let mapping = {
+            // Only readers of this exact path wait for its first open. Parsing
+            // and LibRaw run independently once the shared mapping is ready.
+            let mut slot = scope.0.mapping.lock().unwrap();
+            if let Some(current) = slot.as_ref()
+                && current.source == observe_media_file(path)?
+            {
+                Arc::clone(current)
+            } else {
+                let (handle, source) = open_observed(path)?;
+                scope.0.opens.fetch_add(1, Ordering::Relaxed);
+                let file = SiftFile::from_file(&handle, path).map_err(io::Error::other)?;
+                let mapping = Arc::new(Mapping {
+                    source,
+                    file,
+                    tags: OnceLock::new(),
+                });
+                *slot = Some(Arc::clone(&mapping));
+                mapping
+            }
+        };
+        Ok(Self {
+            _scope: scope,
+            mapping,
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        self.mapping.file.data()
+    }
+
+    pub(crate) fn tags(&self) -> Result<&[Tag], crate::metadata::MetadataReadError> {
+        self.mapping
+            .tags
+            .get_or_init(|| {
+                self.mapping
+                    .file
+                    .parse()
+                    .map(|doc| doc.tags())
+                    .map_err(|e| e.to_string())
+            })
+            .as_deref()
+            .map_err(|e| crate::metadata::MetadataReadError::Read(e.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::metadata::{
+        MetadataReader, NativeMetadataReader, read_capture_summary, read_with_dimensions,
+    };
+    use crate::types::AssetKind;
+    use std::{fs, sync::Barrier, thread};
+
+    #[test]
+    fn a_selection_shares_one_mapping_and_releases_it_on_last_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.ARW");
+        let selected = RawReadScope::for_path(&path).unwrap();
+        assert!(selected.0.mapping.lock().unwrap().is_none());
+        assert!(RawInput::open(&path).is_err());
+        fs::write(&path, b"II*\0\x08\0\0\0\0\0\0\0\0\0").unwrap();
+        let barrier = Barrier::new(4);
+        let readers = thread::scope(|scope| {
+            let workers: Vec<_> = (0..4)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        RawInput::open(&path).unwrap()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|job| job.join().unwrap())
+                .collect::<Vec<_>>()
+        });
+        let weak = Arc::downgrade(&readers[0].mapping);
+        assert!(
+            readers
+                .iter()
+                .all(|reader| Arc::ptr_eq(&reader.mapping, &readers[0].mapping))
+        );
+        assert_eq!(selected.content_opens(), 1);
+        drop(readers);
+        assert!(weak.upgrade().is_some());
+        drop(selected);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn replacement_with_same_size_and_time_cannot_reuse_old_mapping() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("same.arw");
+        let replacement = dir.path().join("replacement.arw");
+        fs::write(&path, b"first version").unwrap();
+        let first = RawInput::open(&path).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        fs::write(&replacement, b"other version").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let next = RawInput::open(&path).unwrap();
+        assert_eq!(next._scope.content_opens(), 2);
+        assert_eq!(first.bytes(), b"first version");
+        assert_eq!(next.bytes(), b"other version");
+        assert_ne!(
+            first.mapping.source.revision_id(),
+            next.mapping.source.revision_id()
+        );
+    }
+
+    #[test]
+    fn sony_preview_and_details_share_input_and_keep_camera_geometry() {
+        let path = std::env::var_os("OXY_SONY_ARW_FIXTURE").map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/DSC00529.ARW"),
+            PathBuf::from,
+        );
+        if !path.exists() {
+            return;
+        }
+        let selected = RawReadScope::for_path(&path).unwrap();
+        let (dimensions, document) = read_with_dimensions(&path, AssetKind::Raw);
+        let document = document.unwrap();
+        let mapping = selected.0.mapping.lock().unwrap().clone().unwrap();
+        let (thumbnail, size) = crate::backends::libraw::embedded(&path, 512).unwrap();
+        drop(thumbnail);
+        let (_, reference) = crate::backends::libraw::embedded(&path, 0).unwrap();
+        assert_eq!(reference, size);
+        assert_eq!(selected.content_opens(), 1);
+        assert_eq!(dimensions, Some((size.0.width, size.0.height)));
+        assert_eq!(read_capture_summary(&path).unwrap(), document.capture);
+        assert_eq!(
+            NativeMetadataReader.read(&path, dimensions).unwrap(),
+            document
+        );
+        assert!(Arc::ptr_eq(
+            selected.0.mapping.lock().unwrap().as_ref().unwrap(),
+            &mapping
+        ));
+    }
+}

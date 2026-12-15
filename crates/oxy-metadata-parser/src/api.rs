@@ -30,11 +30,19 @@ mod cr3;
 /// [`SiftFile::parse`] to get a [`SiftDocument`] that borrows from it.
 pub fn open(path: impl AsRef<std::path::Path>) -> Result<SiftFile> {
     let path = path.as_ref();
-    let mmap = MappedFile::open(path)?;
-    // Use extension hint to disambiguate TIFF-based RAW formats
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-    let file_type = FileType::detect_with_ext(mmap.as_bytes(), ext);
-    Ok(SiftFile { mmap, file_type })
+    let file = std::fs::File::open(path)?;
+    SiftFile::from_file(&file, path)
+}
+
+impl SiftFile {
+    /// Use the handle for all input and the path only as a format hint.
+    pub fn from_file(file: &std::fs::File, path: &std::path::Path) -> Result<Self> {
+        let mmap = MappedFile::from_file(file)?;
+        // Use extension hint to disambiguate TIFF-based RAW formats
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let file_type = FileType::detect_with_ext(mmap.as_bytes(), ext);
+        Ok(SiftFile { mmap, file_type })
+    }
 }
 
 /// Parse metadata and content from a byte slice.

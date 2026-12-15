@@ -136,10 +136,11 @@ impl MetadataQueue {
         asset: &AssetSummary,
         key: &RequestKey,
         input: EmbeddedInput<'_>,
+        sidecar: Option<&crate::metadata::SidecarSnapshot>,
         revision: Option<u64>,
     ) {
         if let (Some((collector, sync)), Some(revision)) = (&self.tag_collection, revision)
-            && let Ok(result) = collector.collect(asset, input, revision, || {
+            && let Ok(result) = collector.collect(asset, input, sidecar, revision, || {
                 app.is_stopping() || !self.is_current(key)
             })
         {
@@ -210,7 +211,7 @@ impl MetadataQueue {
                 .sidecar_editable()
                 .map_err(|error| error.to_string())?
             {
-                self.import_sidecar_tags(app, &asset, &key, &editable);
+                self.import_sidecar_tags(app, &asset, &key, &source, &editable);
             }
             if optimistic.as_ref().map(|value| value.state_revision) != Some(cached.state_revision)
             {
@@ -226,6 +227,7 @@ impl MetadataQueue {
         app: &CoreRuntime,
         asset: &AssetSummary,
         key: &RequestKey,
+        source: &SummaryMetadataSource,
         editable: &EditableMetadata,
     ) {
         if !asset.has_sidecar || app.is_stopping() {
@@ -237,6 +239,7 @@ impl MetadataQueue {
                 asset,
                 key,
                 EmbeddedInput::Deferred,
+                source.sidecar(),
                 collector.roots_revision().ok(),
             );
             return;
@@ -566,16 +569,21 @@ impl MetadataQueue {
         if !needs_details {
             let read = self.metadata.read_editable_observation(&observation, || {
                 let (collector, _) = self.tag_collection.as_ref()?;
-                let source = Source::read(&asset.path).ok()?;
+                let source = observation
+                    .source
+                    .raw
+                    .as_ref()
+                    .map(Source::from_observation)
+                    .or_else(|| Source::read(&asset.path).ok())?;
                 let facts = collector.cached_metadata(&asset.path, &source)?;
                 (Source::read(&asset.path).ok().as_ref() == Some(&source)).then_some(facts.editable)
             });
-            if !self.is_current(key) {
+            if !self.is_current(key) || !observation.source.current(&asset.path) {
                 return false;
             }
             let candidate = match read {
                 Ok((editable, projection)) => {
-                    self.import_sidecar_tags(app, &asset, key, &editable);
+                    self.import_sidecar_tags(app, &asset, key, &observation.source, &editable);
                     projection
                 }
                 Err(error) => self
@@ -617,7 +625,12 @@ impl MetadataQueue {
         }
 
         let tag_source = self.tag_collection.as_ref().and_then(|(collector, _)| {
-            let source = Source::read(&asset.path).ok()?;
+            let source = observation
+                .source
+                .raw
+                .as_ref()
+                .map(Source::from_observation)
+                .or_else(|| Source::read(&asset.path).ok())?;
             Some((collector, collector.roots_revision().ok()?, source))
         });
         let cached = tag_source.as_ref().and_then(|(collector, _, source)| {
@@ -631,18 +644,15 @@ impl MetadataQueue {
         );
         let (document, native) = match native {
             Ok(facts) => (
-                MetadataFacade::with_sidecar(&asset.path, Ok(facts.document())),
+                observation.source.with_sidecar(Ok(facts.document())),
                 Some(facts),
             ),
-            Err(error) => (
-                MetadataFacade::with_sidecar(&asset.path, Err(error.into())),
-                None,
-            ),
+            Err(error) => (observation.source.with_sidecar(Err(error.into())), None),
         };
         if app.is_stopping() {
             return true;
         }
-        if !self.is_current(key) {
+        if !self.is_current(key) || !observation.source.current(&asset.path) {
             return false;
         }
         if let Some((_, revision, source)) = &tag_source {
@@ -655,13 +665,14 @@ impl MetadataQueue {
                 } else {
                     EmbeddedInput::Observed(source, native.as_ref())
                 },
+                observation.source.sidecar(),
                 Some(*revision),
             );
         }
         if self.tag_collection.is_none()
             && let Ok(document) = &document
         {
-            self.import_sidecar_tags(app, &asset, key, &document.editable);
+            self.import_sidecar_tags(app, &asset, key, &observation.source, &document.editable);
         }
         let candidate = match &document {
             Ok(document) => self

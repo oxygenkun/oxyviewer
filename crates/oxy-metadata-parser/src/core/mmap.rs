@@ -13,9 +13,14 @@ impl MappedFile {
     /// Open and memory-map a file.
     pub fn open(path: &Path) -> Result<Self> {
         let file = std::fs::File::open(path).map_err(Error::Io)?;
+        Self::from_file(&file)
+    }
+
+    /// Map an already opened source without resolving its path a second time.
+    pub fn from_file(file: &std::fs::File) -> Result<Self> {
         // SAFETY: We treat the mapped region as read-only and do not hold references
         // across file modifications (the file is opened read-only).
-        let mmap = unsafe { memmap2::Mmap::map(&file).map_err(Error::Io)? };
+        let mmap = unsafe { memmap2::Mmap::map(file).map_err(Error::Io)? };
         Ok(Self { mmap })
     }
 

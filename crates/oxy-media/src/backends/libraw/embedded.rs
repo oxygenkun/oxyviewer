@@ -2,8 +2,7 @@
 //! track JPEGs, and any other backend exposing an unresolved JPEG range).
 use super::{LibRawData, Processor};
 use std::{
-    fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{BufReader, Cursor, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -18,12 +17,11 @@ unsafe extern "C" {
     fn oxy_libraw_resolve_jpeg(raw: *mut LibRawData, index: u32, width: u32, height: u32);
 }
 
-pub(super) fn resolve_unknown_dimensions(path: &Path, raw: &Processor<'_>) -> Result<(), String> {
-    let mut file = None;
+pub(super) fn resolve_unknown_dimensions(path: &Path, raw: &Processor<'_>, bytes: &[u8]) {
+    let mut reader = Cursor::new(bytes);
     if path.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("rw2") || extension.eq_ignore_ascii_case("rwl")
     }) {
-        let mut reader = File::open(path).map_err(|error| error.to_string())?;
         for range in crate::formats::rw2::jpeg_ranges(&mut reader).unwrap_or_default() {
             let Ok(Some(length)) = crate::formats::rw2::payload_length(&mut reader, &range) else {
                 continue;
@@ -35,7 +33,6 @@ pub(super) fn resolve_unknown_dimensions(path: &Path, raw: &Processor<'_>) -> Re
                 unsafe { oxy_libraw_add_jpeg(raw.inner, range.offset, length, width, height) };
             }
         }
-        file = Some(reader);
     }
     // LibRaw has at most LIBRAW_THUMBNAIL_MAXCOUNT (8) entries. Retain a bound
     // even if a future backend changes its representation.
@@ -49,22 +46,17 @@ pub(super) fn resolve_unknown_dimensions(path: &Path, raw: &Processor<'_>) -> Re
         if status == 0 {
             continue;
         }
-        if file.is_none() {
-            file = Some(File::open(path).map_err(|error| error.to_string())?);
-        }
-        let file = file.as_mut().unwrap();
-        let Some((width, height)) = probe_range(file, offset, u64::from(length)) else {
+        let Some((width, height)) = probe_range(&mut reader, offset, u64::from(length)) else {
             // An invalid or over-budget candidate cannot displace a known preview.
             continue;
         };
         // SAFETY: the wrapper checks index, format, and JPEG dimension bounds.
         unsafe { oxy_libraw_resolve_jpeg(raw.inner, index, width, height) };
     }
-    Ok(())
 }
 
-fn probe_range(file: &mut File, offset: u64, length: u64) -> Option<(u32, u32)> {
-    if length < 4 || offset.checked_add(length)? > file.metadata().ok()?.len() {
+fn probe_range(file: &mut (impl Read + Seek), offset: u64, length: u64) -> Option<(u32, u32)> {
+    if length < 4 || offset.checked_add(length)? > file.seek(SeekFrom::End(0)).ok()? {
         return None;
     }
     file.seek(SeekFrom::Start(offset)).ok()?;

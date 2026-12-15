@@ -346,7 +346,9 @@ impl TagScanService {
             if cancelled() {
                 break;
             }
-            let result = self.collector.collect(asset, input, revision, cancelled);
+            let result = self
+                .collector
+                .collect(asset, input, None, revision, cancelled);
             if let Some(last) = report.as_deref_mut() {
                 let mut state = self.manual.lock();
                 if !cancelled() {

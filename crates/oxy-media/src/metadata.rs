@@ -10,7 +10,7 @@ pub mod xmp;
 pub(crate) use crate::sony_hif_fixture;
 pub use engine::{
     MetadataDocument, MetadataReader, NativeMetadataReader, RawMetadataTag,
-    editable_from_embedded_xmp, heif_metadata_digest, heif_summary_xmp,
+    editable_from_embedded_xmp, heif_metadata_digest, heif_summary_xmp, read_with_dimensions,
 };
 use xmp::{
     is_rejected_xmp_rating, normalize_color_label, parse_pick_label, parse_xmp_rating, xmp_value,
@@ -40,6 +40,10 @@ impl MetadataDocument {
 /// Lightweight capture facts used for chronological grouping. This deliberately
 /// avoids the full native reader's HEIF item and chroma inspection.
 pub fn read_capture_summary(path: &Path) -> Result<CaptureMetadata, MetadataReadError> {
+    if crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw) {
+        let input = crate::raw_input::RawInput::open(path)?;
+        return Ok(capture::from_tags(input.tags()?, path));
+    }
     let tags = oxy_metadata_parser::tags(path)
         .map_err(|error| MetadataReadError::Read(error.to_string()))?;
     Ok(capture::from_tags(&tags, path))

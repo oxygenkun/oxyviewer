@@ -43,6 +43,16 @@ Core reserves one metadata worker for selected requests. A second worker takes
 the highest priority available, so at most one background read can be active.
 Both share the same priority queue, promotion, per-path gates and invalidation.
 
+For a GPUI RAW selection, Media shares a lazy read-only mapping between the
+inspector, burst reader, thumbnail and embedded preview. The first consumer
+opens the file and records its handle identity. Subsequent consumers check the
+current version and reuse its mapping and parsed tags. A changed source gets a
+new mapping. The selection and active readers own it. The registry holds only
+weak references. On Unix, read-only RAW and XMP validation uses stat including
+device, inode, length and nanosecond modification time. Windows keeps handle
+checks. File actions retain their original handle-based proofs. A mapping can
+fault in multiple pages over SMB. See the [RAW inspector measurements](research/2026-12-15-gpui-raw-inspector.md).
+
 After selected details arrive, a single background reader preloads up to two
 more photos in browsing order, respecting filters, collapsed grid bursts and the
 predecode setting (zero disables it). Selection changes replace queued work.
@@ -101,10 +111,11 @@ limits work ahead, not guaranteed retained images: the 512 MiB pixel budget can
 evict large images sooner. Folder enumeration and thumbnail warming are unchanged.
 Release WebView/real-camera performance qualification for this behavior is pending.
 
-Metadata summary admission captures the adjacent XMP once. The worker derives
+Metadata summary and detail admission each capture the adjacent XMP once. The worker derives
 markings and keywords from the same bytes used for the projection fingerprint,
 and cache hits reuse the summary projection. Tag reconciliation verifies the
-adjacent XMP version separately and skips a source version it already observed.
+adjacent XMP version separately, reuses the captured bytes after validation,
+and skips a source version it already observed.
 After directory pages render, the frontend admits discovered sidecars in batches
 of at most 32, yielding 200 ms between batches at background priority. Visible,
 filter and selected requests retain their higher priorities. This pass does not

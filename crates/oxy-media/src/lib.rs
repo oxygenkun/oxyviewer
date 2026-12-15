@@ -31,7 +31,9 @@ pub use preview_pixels::{
     preview_pixels, preview_pixels_cancellable, tile_pixels,
 };
 mod publication;
+mod raw_input;
 mod raw_support;
+pub use raw_input::RawReadScope;
 
 pub use analysis_input::{
     AnalysisInput, AnalysisInputService, AnalysisRequirement, prepare_analysis_input,

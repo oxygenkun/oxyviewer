@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     ffi::OsString,
     fs,
-    io::Write,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command, Output},
     sync::{
@@ -93,15 +93,69 @@ pub(crate) struct SummaryMetadataFingerprint {
 pub(crate) struct SummaryMetadataSource {
     pub(crate) fingerprint: SummaryMetadataFingerprint,
     xmp: Option<Arc<SummaryXmp>>,
+    pub(crate) raw: Option<oxy_media::source::FileObservation>,
 }
 
 #[derive(Debug)]
 enum SummaryXmp {
-    Sidecar(std::io::Result<Vec<u8>>),
+    Sidecar(std::io::Result<SidecarSnapshot>),
     Embedded(String),
 }
 
+#[derive(Debug)]
+pub(crate) struct SidecarSnapshot {
+    bytes: Vec<u8>,
+    pub(crate) revision: String,
+}
+
+impl SidecarSnapshot {
+    pub(crate) fn text(&self) -> Result<&str, MetadataError> {
+        std::str::from_utf8(&self.bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error).into())
+    }
+
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let (mut file, observed) = oxy_media::source::open_observed(path)?;
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        Ok(Self {
+            bytes,
+            revision: observed.revision_id(),
+        })
+    }
+}
+
 impl SummaryMetadataSource {
+    pub(crate) fn sidecar(&self) -> Option<&SidecarSnapshot> {
+        match self.xmp.as_deref() {
+            Some(SummaryXmp::Sidecar(Ok(snapshot))) => Some(snapshot),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn current(&self, path: &Path) -> bool {
+        if self.raw.as_ref().is_some_and(|raw| {
+            oxy_media::source::observe_media_file(path).as_ref().ok() != Some(raw)
+        }) {
+            return false;
+        }
+        if let Some(snapshot) = self.sidecar() {
+            return oxy_media::source::observe_media_file(&sidecar_path(path))
+                .is_ok_and(|current| current.revision_id() == snapshot.revision);
+        }
+        self.fingerprint.sidecar_size_bytes.is_some() || !sidecar_path(path).is_file()
+    }
+
+    pub(crate) fn with_sidecar(
+        &self,
+        native: Result<MetadataDocument, MetadataError>,
+    ) -> Result<MetadataDocument, MetadataError> {
+        let Some(SummaryXmp::Sidecar(snapshot)) = self.xmp.as_deref() else {
+            return native;
+        };
+        apply_sidecar(native, sidecar_text(snapshot)?)
+    }
+
     pub(crate) fn sidecar_editable(&self) -> Result<Option<EditableMetadata>, MetadataError> {
         match self.xmp.as_deref() {
             Some(SummaryXmp::Sidecar(bytes)) => parse_summary_sidecar(bytes).map(Some),
@@ -110,15 +164,29 @@ impl SummaryMetadataSource {
     }
 }
 
-fn parse_summary_sidecar(
-    bytes: &std::io::Result<Vec<u8>>,
-) -> Result<EditableMetadata, MetadataError> {
-    let bytes = bytes
+fn apply_sidecar(
+    native: Result<MetadataDocument, MetadataError>,
+    xml: &str,
+) -> Result<MetadataDocument, MetadataError> {
+    let mut document = native.unwrap_or_else(|error| MetadataDocument {
+        diagnostics: vec![format!("failed to read embedded metadata: {error}")],
+        ..MetadataDocument::default()
+    });
+    document.apply_sidecar(xml)?;
+    Ok(document)
+}
+
+fn sidecar_text(snapshot: &std::io::Result<SidecarSnapshot>) -> Result<&str, MetadataError> {
+    let snapshot = snapshot
         .as_ref()
         .map_err(|error| std::io::Error::new(error.kind(), error.to_string()))?;
-    let xml = std::str::from_utf8(bytes)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    Ok(editable_from_sidecar_xml(xml))
+    snapshot.text()
+}
+
+fn parse_summary_sidecar(
+    snapshot: &std::io::Result<SidecarSnapshot>,
+) -> Result<EditableMetadata, MetadataError> {
+    Ok(editable_from_sidecar_xml(sidecar_text(snapshot)?))
 }
 
 /// Read lease bound to the source identity and logical time observed when the
@@ -126,7 +194,7 @@ fn parse_summary_sidecar(
 #[derive(Debug, Clone)]
 pub struct MetadataObservation {
     asset: crate::browse::types::AssetSummary,
-    source: SummaryMetadataSource,
+    pub(crate) source: SummaryMetadataSource,
     valid_at: u64,
 }
 
@@ -185,33 +253,15 @@ impl MetadataFacade {
         _kind: AssetKind,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<MetadataDocument, MetadataError> {
-        Self::with_sidecar(
-            path,
-            NativeMetadataReader
-                .read(path, display_dimensions)
-                .map_err(Into::into),
-        )
-    }
-
-    pub(crate) fn with_sidecar(
-        path: &Path,
-        native: Result<MetadataDocument, MetadataError>,
-    ) -> Result<MetadataDocument, MetadataError> {
+        let native = NativeMetadataReader
+            .read(path, display_dimensions)
+            .map_err(Into::into);
         let sidecar = sidecar_path(path);
-        let has_sidecar = sidecar.is_file();
-        let mut document = match native {
-            Ok(document) => document,
-            Err(error) if has_sidecar => MetadataDocument {
-                diagnostics: vec![format!("failed to read embedded metadata: {error}")],
-                ..MetadataDocument::default()
-            },
-            Err(error) => return Err(error),
-        };
-        if has_sidecar {
-            let xml = fs::read_to_string(sidecar)?;
-            document.apply_sidecar(&xml)?;
+        if sidecar.is_file() {
+            apply_sidecar(native, &fs::read_to_string(sidecar)?)
+        } else {
+            native
         }
-        Ok(document)
     }
 
     /// Reads a document and publishes its editable projection into the same
@@ -269,11 +319,10 @@ impl MetadataFacade {
         observation: &MetadataObservation,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<(MetadataDocument, MetadataProjection), MetadataError> {
-        let document = self.read_document(
-            &observation.asset.path,
-            observation.asset.kind,
-            display_dimensions,
-        )?;
+        let native = NativeMetadataReader.read(&observation.asset.path, display_dimensions);
+        let document = observation
+            .source
+            .with_sidecar(native.map_err(Into::into))?;
         let projection = self.project_editable(observation, &document.editable);
         Ok((document, projection))
     }
@@ -566,15 +615,31 @@ pub(crate) fn summary_metadata_source(
     let sidecar = sidecar_path(&asset.path);
     let sidecar_metadata = fs::metadata(&sidecar).ok();
     let (metadata_digest, xmp) = if sidecar_metadata.as_ref().is_some_and(fs::Metadata::is_file) {
-        let bytes = fs::read(&sidecar);
-        let digest = bytes.as_deref().ok().map(stable_bytes_digest);
-        (digest, Some(SummaryXmp::Sidecar(bytes)))
+        let snapshot = SidecarSnapshot::read(&sidecar);
+        let digest = snapshot
+            .as_ref()
+            .ok()
+            .map(|snapshot| stable_bytes_digest(&snapshot.bytes));
+        (digest, Some(SummaryXmp::Sidecar(snapshot)))
     } else if sidecar_metadata.is_none() && has_hif_extension(&asset.path) {
         let (digest, packet) = heif_summary_xmp(&asset.path);
         (digest, packet.map(SummaryXmp::Embedded))
     } else {
         (None, None)
     };
+    // Same-size replacement within a millisecond must invalidate an in-memory
+    // RAW detail just as it invalidates the persistent embedded facts.
+    let raw = (asset.kind == AssetKind::Raw)
+        .then(|| oxy_media::source::observe_media_file(&asset.path).ok())
+        .flatten();
+    let metadata_digest = raw.as_ref().map_or(metadata_digest, |source| {
+        let key = format!(
+            "{}:{}",
+            source.revision_id(),
+            metadata_digest.unwrap_or_default()
+        );
+        Some(stable_bytes_digest(key.as_bytes()))
+    });
     let fingerprint = SummaryMetadataFingerprint {
         source_modified_at_ms: asset.modified_at_ms,
         source_size_bytes: asset.size_bytes,
@@ -589,6 +654,7 @@ pub(crate) fn summary_metadata_source(
     SummaryMetadataSource {
         fingerprint,
         xmp: xmp.map(Arc::new),
+        raw,
     }
 }
 
@@ -1419,6 +1485,12 @@ mod tests {
 
         let old = facade.read_summary_observation(&observed).unwrap();
         assert_eq!(old.rating, Some(3));
+        assert!(!observed.source.current(&path));
+        let document = observed
+            .source
+            .with_sidecar(Ok(MetadataDocument::default()))
+            .unwrap();
+        assert_eq!(document.editable.rating, Some(3));
         assert!(
             old.source_revision
                 .ends_with(&format!(":{}", stable_bytes_digest(old_xml.as_bytes())))
