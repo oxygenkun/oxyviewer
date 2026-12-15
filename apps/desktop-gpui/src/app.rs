@@ -335,16 +335,18 @@ impl Viewer {
             return;
         }
         self.closing = Some(false);
+        // Remove the window immediately but keep the event loop alive for the
+        // join. GPUI's on_app_quit budget is too short for in-flight native work.
+        cx.set_quit_mode(QuitMode::Explicit);
         let app = Arc::clone(&self.services.core);
         let stopped = cx.background_spawn(async move { app.shutdown(Duration::from_secs(3)) });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let joined = stopped.await;
-            let _ = this.update_in(cx, |view, window, _| {
-                view.closing = Some(joined);
-                window.remove_window();
-            });
+            let _ = this.update(cx, |view, _| view.closing = Some(joined));
+            cx.update(|cx| cx.quit());
         })
         .detach();
+        window.remove_window();
     }
 }
 
