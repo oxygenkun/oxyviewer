@@ -576,7 +576,7 @@ impl Viewer {
             Page(i) => {
                 self.settings.editing_app = None;
                 self.settings.page = i;
-                self.bindings.capture = None;
+                self.bindings.leave_panel();
             }
             Updates => layout.auto_updates = !layout.auto_updates,
             Check => self.check_updates(true, cx),
@@ -591,14 +591,11 @@ impl Viewer {
                     Err(e) => self.settings.update_error = Some(e),
                 }
             }
-            Capture(i, k) => {
-                self.bindings.capture = Some((i, k));
-                self.bindings.notice = None;
-            }
+            Capture(i, k) => self.bindings.toggle_capture(i, k),
             ResetKeys => self.bindings = Default::default(),
             ResetKey(i) => crate::shell::bindings::reset(&mut self.bindings, i),
             Toggle => {
-                self.bindings.capture = None;
+                self.bindings.leave_panel();
                 self.settings.plan = None;
                 self.settings.cache_input = None;
                 self.settings.limit = None;
