@@ -11,9 +11,11 @@ Shared controls and menus also retain the original compact sizing.
 
 Follow the [GPUI Kit design guide](https://gpui-kit.com/docs/design-guides/)
 and the [toolbar composition guide](https://gpui-kit.com/component/toolbar/).
-The native workspace uses [gpuicn Nova](https://github.com/karyalabs/gpuicn)
-as its visual reference. Apply its neutral dark palette and rounded surfaces
-through Kit's theme. Keep the system typeface and OxyViewer's lime accent.
+Match the original Tauri workspace for typography, row heights, padding and
+gaps. Use logical pixels for fixed geometry and scale text with the user's
+font preference. Use [gpuicn Nova](https://github.com/karyalabs/gpuicn) for
+interaction feedback, neutral dark surfaces and rounded corners through Kit's
+theme. Keep the system typeface and OxyViewer's lime accent.
 Use neutral selection fills in navigation, reserve strong emphasis for
 the primary action, focus and selected photos, and keep camera overlays and
 photo pixels independent of the component theme.
@@ -50,9 +52,11 @@ Describe the limitation and obtain the user's approval of the design first.
 - Use SidebarMenu for workspace navigation and Base Tree for folders and
   tags. Build ordered snapshots from committed data and resolve commands
   by stable row identities. Keep child actions independent of expansion.
-  Both trees share a 32 logical pixel minimum row height, 16 pixel depth
-  steps capped at 35% of the available space, and a reserved disclosure
-  column. Use a lighter fill and medium weight for the current destination.
+  Navigation and tree rows are 30 logical pixels high. At 100%, use 13px
+  navigation labels and 11px counts and tree labels. Keep 2px between
+  navigation items and 12px below them. Indent trees by 13px per level,
+  reserve 19px for disclosure even on leaves and leave 8px between icon
+  and text. Use a lighter fill and medium weight for the current destination.
   Keyboard focus has its own ring. Folder icons reflect expansion.
 - Use StatusBar for progress, cancellation, retries and time-limited undo.
   Show terminal file results once with an in-app Notification. Keep file

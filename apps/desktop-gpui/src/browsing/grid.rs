@@ -418,7 +418,7 @@ impl Viewer {
         div()
             .w(px(w))
             .h(px(h + 60.))
-            .px_1()
+            .px(px(4.))
             .pt(px(10.))
             .child(
                 button(
@@ -546,7 +546,7 @@ impl Viewer {
             .aria_selected(selected)
             .w(px(w))
             .h(px(h + 60.))
-            .px_1()
+            .px(px(4.))
             .pt(px(10.))
             .cursor_pointer()
             .on_mouse_down(
@@ -586,6 +586,8 @@ impl Viewer {
                     }
                 }),
             );
+        let (gap, name_height, meta_height) =
+            caption_layout(self.layout.font_percent, self.layout.grid_metadata);
         let content = div()
             .rounded(cx.theme().radius_lg)
             .h_full()
@@ -680,8 +682,9 @@ impl Viewer {
                 ))
                 .child(
                     div()
-                        .mt(px(3.))
-                        .line_height(px(17.))
+                        .mt(px(gap))
+                        .mb(px(2.))
+                        .line_height(px(name_height))
                         .mx(px(2.))
                         .truncate()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -692,7 +695,8 @@ impl Viewer {
                     d.child(
                         row()
                             .mx(px(2.))
-                            .line_height(px(17.))
+                            .gap(px(5.))
+                            .line_height(px(meta_height))
                             .text_size(CAPTION)
                             .text_color(cx.theme().muted_foreground)
                             .font_family(MONO)
@@ -780,6 +784,20 @@ impl Viewer {
     }
 }
 
+// Tauri leaves 7px above the filename and 2px before the metadata. At large
+// font sizes the fixed row has 42px left for the first gap and both lines
+// after the top inset, card border, top padding and the interline gap.
+fn caption_layout(font_percent: u16, metadata: bool) -> (f32, f32, f32) {
+    let scale = f32::from(font_percent) / 100.;
+    let name = 16.5 * scale;
+    if !metadata {
+        return (7., name, 0.);
+    }
+    let name = name.min(20.);
+    let meta = (13. * scale).min(20.);
+    ((42. - name - meta).min(7.), name, meta)
+}
+
 // AssetBrowser uses 190/150 px column targets and 194/274 px rows.
 // Keep the extra GPUI size steps relative to those defaults.
 fn geometry(width: f32, size: usize, portrait: bool) -> (usize, f32) {
@@ -800,6 +818,18 @@ mod tests {
         assert_eq!(geometry(694., 1, true), (4, 214.));
         assert_eq!(geometry(360., 1, false), (2, 134.));
     }
+    #[test]
+    fn grid_captions_keep_desktop_spacing_and_fit_large_text() {
+        assert_eq!(caption_layout(100, true), (7., 16.5, 13.));
+        for percent in 80..=175 {
+            let (gap, name, meta) = caption_layout(percent, true);
+            let font = 11. * f32::from(percent) / 100.;
+            assert!(gap >= 2. && name >= font && meta >= font);
+            assert!(gap + name + meta <= 42.01);
+            assert_eq!(caption_layout(percent, false).0, 7.);
+        }
+    }
+
     #[test]
     fn tag_folder_slots_do_not_shift_photo_requests() {
         let mut grid = Grid {

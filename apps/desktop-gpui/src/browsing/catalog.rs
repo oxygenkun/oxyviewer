@@ -3,7 +3,10 @@ use super::saved::Saved;
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, icon, nav_count, row, tree_button, tree_disclosure, tree_row},
+    ui::components::{
+        button, icon, nav_count, row, search_input, tree_button, tree_disclosure, tree_row,
+    },
+    ui::theme::{BODY, CAPTION, TAG_COUNT},
     workspace::{Marks, name},
 };
 use gpui::{Context, Div, div, prelude::*, px};
@@ -87,6 +90,11 @@ impl Catalog {
     #[cfg(feature = "quality-check")]
     pub(crate) fn visible_nodes(&self) -> usize {
         self.outline.as_ref().unwrap().rows.len()
+    }
+
+    #[cfg(feature = "quality-check")]
+    pub(crate) fn tree_scroll(&self, cx: &gpui::App) -> gpui::UniformListScrollHandle {
+        self.outline.as_ref().unwrap().scroll(cx)
     }
 
     pub(super) fn request_next_page(&mut self) -> bool {
@@ -598,7 +606,7 @@ impl Viewer {
                     div().truncate().child(tag.name.clone()),
                     cx.theme(),
                 )
-                .child(nav_count(tag.count, cx.theme())),
+                .child(nav_count(tag.count, cx.theme()).text_size(TAG_COUNT)),
             )
             .into_any_element()
     }
@@ -745,25 +753,33 @@ impl Viewer {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap_2()
-            .pt_1()
+            .px(px(3.))
             .when_some(state.input.as_ref(), |d, input| {
-                d.child(Input::new(input).small().aria_label(l.text("Search tags…")))
+                d.child(
+                    div().flex_none().mt(px(6.)).mx(px(4.)).mb(px(9.)).child(
+                        search_input(Input::new(input).small(), 28.)
+                            .px(px(8.))
+                            .aria_label(l.text("Search tags…")),
+                    ),
+                )
             })
             .child(
-                tree_row(0, all, !state.busy, cx.theme()).pl_2().child(
-                    tree_button(
-                        reset,
-                        all,
-                        IconName::Tags,
-                        div().truncate().child(l.text("All tags")),
-                        cx.theme(),
-                    )
-                    .child(nav_count(
-                        state.photo_count().unwrap_or_default(),
-                        cx.theme(),
-                    )),
-                ),
+                tree_row(0, all, !state.busy, cx.theme())
+                    .px(px(8.))
+                    .child(tree_disclosure(None, false, cx.theme()))
+                    .child(
+                        tree_button(
+                            reset,
+                            all,
+                            IconName::Tags,
+                            div().truncate().child(l.text("All tags")),
+                            cx.theme(),
+                        )
+                        .child(
+                            nav_count(state.photo_count().unwrap_or_default(), cx.theme())
+                                .text_size(TAG_COUNT),
+                        ),
+                    ),
             )
             .when(!state.needle.is_empty() && tree.rows.is_empty(), |d| {
                 d.child(l.text("No matching tags"))
@@ -788,8 +804,13 @@ impl Viewer {
             .flex_none()
             .border_t_1()
             .border_color(cx.theme().border)
-            .pt_2()
-            .pb_1();
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .text_size(CAPTION)
+            .mt(px(8.))
+            .mx(px(4.))
+            .py(px(8.));
         if let Some(error) = &state.scan_error {
             panel = panel.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
@@ -806,12 +827,26 @@ impl Viewer {
                 "Reading sidecars"
             });
             let progress = l.scan_summary(status.processed, status.failed);
-            panel = panel.child(stage).child(div().mb_1().child(progress));
+            panel = panel.child(
+                row()
+                    .flex_wrap()
+                    .gap_x(px(8.))
+                    .gap_y(px(2.))
+                    .child(stage)
+                    .child(progress),
+            );
         }
         let action = |id, key, op, enabled| {
             button(id, l.text(key), Command::Catalog(op), enabled)
-                .px_1()
-                .child(l.text(key))
+                .h(px(32.))
+                .border_1()
+                .px(px(8.))
+                .child(
+                    row()
+                        .text_size(BODY)
+                        .when(op == Scan, |r| r.child(icon(IconName::ScanLine, 14.)))
+                        .child(l.text(key)),
+                )
         };
         if status.running {
             let enabled = ready && !status.cancelled;
@@ -835,29 +870,32 @@ impl Viewer {
         panel.child(
             row()
                 .child(
-                    gpui_kit::component::button::Button::new("scan-scope")
-                        .small()
-                        .accessibility_label(l.text("Scan scope"))
-                        .disabled(!enabled)
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().truncate().flex_1().child(label))
-                        .child(icon(IconName::ChevronDown, 13.))
-                        .dropdown_menu(move |menu, _, _| {
-                            let mut menu = menu.action_context(focus.clone()).menu_with_check(
-                                all,
-                                scope.is_none(),
-                                Box::new(Command::Catalog(Scope(None))),
-                            );
-                            for (i, root) in roots.iter().enumerate() {
-                                menu = menu.menu_with_check(
-                                    root.display().to_string(),
-                                    scope.as_ref() == Some(root),
-                                    Box::new(Command::Catalog(Scope(Some(i)))),
+                    div().flex_1().min_w_0().child(
+                        gpui_kit::component::button::Button::new("scan-scope")
+                            .w_full()
+                            .small()
+                            .h(px(32.))
+                            .accessibility_label(l.text("Scan scope"))
+                            .disabled(!enabled)
+                            .min_w_0()
+                            .child(div().truncate().text_size(BODY).flex_1().child(label))
+                            .child(icon(IconName::ChevronDown, 13.))
+                            .dropdown_menu(move |menu, _, _| {
+                                let mut menu = menu.action_context(focus.clone()).menu_with_check(
+                                    all,
+                                    scope.is_none(),
+                                    Box::new(Command::Catalog(Scope(None))),
                                 );
-                            }
-                            menu
-                        }),
+                                for (i, root) in roots.iter().enumerate() {
+                                    menu = menu.menu_with_check(
+                                        root.display().to_string(),
+                                        scope.as_ref() == Some(root),
+                                        Box::new(Command::Catalog(Scope(Some(i)))),
+                                    );
+                                }
+                                menu
+                            }),
+                    ),
                 )
                 .child(action("start-scan", "Scan", Scan, enabled)),
         )
