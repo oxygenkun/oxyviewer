@@ -1,3 +1,4 @@
+use crate::media_input::MediaInput;
 use crate::metadata::{
     MetadataReadError, is_rejected_xmp_rating, normalize_color_label, parse_pick_label,
     parse_xmp_rating, xmp_value,
@@ -6,7 +7,7 @@ use crate::types::{CaptureMetadata, EditableMetadata, FocusInfo};
 use libheif_rs::{Chroma, ColorSpace, HeifContext};
 use oxy_metadata_parser::{Tag, core::TagValue};
 use sha2::{Digest, Sha256};
-use std::{fs, io::Read, path::Path};
+use std::path::Path;
 
 mod heif_xmp;
 
@@ -53,36 +54,40 @@ impl MetadataReader for NativeMetadataReader {
         path: &Path,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<MetadataDocument, MetadataReadError> {
-        if crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw) {
-            let input = crate::raw_input::RawInput::open(path)?;
-            return Ok(document_from_tags(input.tags()?, path, display_dimensions));
-        }
-        let tags = oxy_metadata_parser::tags(path)
-            .map_err(|error| MetadataReadError::Read(error.to_string()))?;
-        let mut document = document_from_tags(&tags, path, display_dimensions);
+        let input = MediaInput::open(path)?;
+        let heif = crate::metadata::capture::is_heif_path(path).then(|| heif_info(input.bytes()));
+        read_document(&input, path, display_dimensions, heif)
+    }
+}
 
-        if crate::metadata::capture::is_heif_path(path) {
-            match read_heif_container_metadata(path) {
-                Ok((xmp, chroma_subsampling)) => {
-                    if let Some(chroma_subsampling) = chroma_subsampling {
-                        document.capture.chroma_subsampling = Some(chroma_subsampling);
-                    }
-                    if let Some(xmp) = xmp {
-                        overlay_document_xmp(&mut document, &xmp);
-                    }
+fn read_document(
+    input: &MediaInput,
+    path: &Path,
+    display_dimensions: Option<(u32, u32)>,
+    heif: Option<HeifInfo>,
+) -> Result<MetadataDocument, MetadataReadError> {
+    let mut document = document_from_tags(input.tags()?, path, display_dimensions);
+    if let Some(heif) = heif {
+        match heif.metadata {
+            Ok((xmp, chroma_subsampling)) => {
+                if let Some(chroma_subsampling) = chroma_subsampling {
+                    document.capture.chroma_subsampling = Some(chroma_subsampling);
                 }
-                Err(error) => {
-                    document.diagnostics.push(error.to_string());
-                    if let Some(xmp) = read_bounded_xmp_fallback(path)? {
-                        overlay_document_xmp(&mut document, &xmp);
-                    }
+                if let Some(xmp) = xmp {
+                    overlay_document_xmp(&mut document, &xmp);
+                }
+            }
+            Err(error) => {
+                document.diagnostics.push(error.to_string());
+                if let Some(xmp) = read_bounded_xmp_fallback(input.bytes())? {
+                    overlay_document_xmp(&mut document, &xmp);
                 }
             }
         }
-
-        document.embedded_editable = document.editable.clone();
-        Ok(document)
     }
+
+    document.embedded_editable = document.editable.clone();
+    Ok(document)
 }
 
 /// The dimensions and the document are independent results. In particular a
@@ -94,23 +99,23 @@ pub fn read_with_dimensions(
     Option<(u32, u32)>,
     Result<MetadataDocument, MetadataReadError>,
 ) {
-    if kind == crate::types::AssetKind::Raw {
-        let input = match crate::raw_input::RawInput::open(path) {
-            Ok(input) => input,
-            Err(error) => return (None, Err(error.into())),
-        };
-        let dimensions = crate::backends::libraw::buffer_dimensions(input.bytes())
+    let input = match MediaInput::open(path) {
+        Ok(input) => input,
+        Err(error) => return (None, Err(error.into())),
+    };
+    use crate::types::AssetKind;
+    let heif = (kind == AssetKind::Heif).then(|| heif_info(input.bytes()));
+    let dimensions = match kind {
+        AssetKind::Raw => crate::backends::libraw::buffer_dimensions(input.bytes())
             .ok()
-            .map(|d| (d.width, d.height));
-        let document = input
-            .tags()
-            .map(|tags| document_from_tags(tags, path, dimensions));
-        return (dimensions, document);
-    }
-    let dimensions = crate::dimensions(path, kind)
-        .ok()
-        .map(|d| (d.width, d.height));
-    (dimensions, NativeMetadataReader.read(path, dimensions))
+            .map(|d| (d.width, d.height)),
+        AssetKind::Heif => heif.as_ref().and_then(|info| info.dimensions),
+        _ => image::ImageReader::new(input.reader())
+            .with_guessed_format()
+            .ok()
+            .and_then(|reader| reader.into_dimensions().ok()),
+    };
+    (dimensions, read_document(&input, path, dimensions, heif))
 }
 
 fn document_from_tags(
@@ -261,18 +266,36 @@ fn parse_frame_size(tag: &Tag) -> Option<(u32, u32)> {
     }
 }
 
-fn read_heif_xmp(path: &Path) -> Result<Option<String>, MetadataReadError> {
-    read_heif_container_metadata(path).map(|(xmp, _)| xmp)
+fn read_heif_xmp(input: &MediaInput) -> Result<Option<String>, MetadataReadError> {
+    heif_info(input.bytes()).metadata.map(|(xmp, _)| xmp)
+}
+
+struct HeifInfo {
+    dimensions: Option<(u32, u32)>,
+    metadata: Result<(Option<String>, Option<String>), MetadataReadError>,
+}
+
+fn heif_info(bytes: &[u8]) -> HeifInfo {
+    // Invalid XMP must not discard valid geometry. Keep the context alive
+    // through both reads and never store native handles in a shared slot.
+    let mut dimensions = None;
+    let metadata = HeifContext::read_from_bytes(bytes)
+        .and_then(|context| {
+            let handle = context.primary_image_handle()?;
+            dimensions = Some((handle.width(), handle.height()));
+            Ok(read_heif_container_metadata(&handle))
+        })
+        .map_err(|error| MetadataReadError::Read(error.to_string()))
+        .and_then(|metadata| metadata);
+    HeifInfo {
+        dimensions,
+        metadata,
+    }
 }
 
 fn read_heif_container_metadata(
-    path: &Path,
+    handle: &libheif_rs::ImageHandle,
 ) -> Result<(Option<String>, Option<String>), MetadataReadError> {
-    let context = HeifContext::read_from_file(&path.to_string_lossy())
-        .map_err(|error| MetadataReadError::Read(error.to_string()))?;
-    let handle = context
-        .primary_image_handle()
-        .map_err(|error| MetadataReadError::Read(error.to_string()))?;
     let chroma_subsampling = handle
         .preferred_decoding_colorspace()
         .ok()
@@ -300,13 +323,16 @@ pub fn heif_metadata_digest(path: &Path) -> Option<u64> {
 /// Returns the revision digest and the original packet when the container
 /// supports direct XMP reads. Other layouts use the full reader.
 pub fn heif_summary_xmp(path: &Path) -> (Option<u64>, Option<String>) {
-    if let Some(xmp) = heif_xmp::read_shif(path) {
+    let Ok(input) = MediaInput::open(path) else {
+        return (None, None);
+    };
+    if let Some(xmp) = heif_xmp::read_shif(input.bytes()) {
         return (Some(xmp_digest(&xmp)), Some(xmp));
     }
-    let digest = read_heif_xmp(path)
+    let digest = read_heif_xmp(&input)
         .ok()
         .flatten()
-        .or_else(|| read_bounded_xmp_fallback(path).ok().flatten())
+        .or_else(|| read_bounded_xmp_fallback(input.bytes()).ok().flatten())
         .as_deref()
         .map(xmp_digest);
     (digest, None)
@@ -330,10 +356,8 @@ pub fn editable_from_embedded_xmp(xmp: &str) -> EditableMetadata {
 
 /// Compatibility path for damaged and synthetic BMFF files that libheif
 /// refuses to open. Valid HEIF/HIF files always take the item-table path.
-fn read_bounded_xmp_fallback(path: &Path) -> Result<Option<String>, MetadataReadError> {
-    const LIMIT: u64 = 1024 * 1024;
-    let mut bytes = Vec::new();
-    fs::File::open(path)?.take(LIMIT).read_to_end(&mut bytes)?;
+fn read_bounded_xmp_fallback(bytes: &[u8]) -> Result<Option<String>, MetadataReadError> {
+    let bytes = &bytes[..bytes.len().min(1024 * 1024)];
     let start = bytes
         .windows(b"<x:xmpmeta".len())
         .position(|window| window == b"<x:xmpmeta");
@@ -552,7 +576,12 @@ mod tests {
         };
         let (digest, xmp) = heif_summary_xmp(&path);
         let xmp = xmp.expect("Sony fixture should use the direct XMP reader");
-        assert_eq!(Some(xmp.as_str()), read_heif_xmp(&path).unwrap().as_deref());
+        assert_eq!(
+            Some(xmp.as_str()),
+            read_heif_xmp(&MediaInput::open(&path).unwrap())
+                .unwrap()
+                .as_deref()
+        );
         assert_eq!(digest, Some(xmp_digest(&xmp)));
         assert_eq!(
             editable_from_embedded_xmp(&xmp),
@@ -588,7 +617,7 @@ mod tests {
         jpeg.extend_from_slice(&u16::try_from(sof.len() + 2).unwrap().to_be_bytes());
         jpeg.extend_from_slice(&sof);
         jpeg.extend_from_slice(&[0xff, 0xd9]);
-        fs::write(&path, jpeg).unwrap();
+        std::fs::write(&path, jpeg).unwrap();
 
         let document = NativeMetadataReader.read(&path, None).unwrap();
         assert_eq!(

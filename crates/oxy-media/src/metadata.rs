@@ -40,13 +40,8 @@ impl MetadataDocument {
 /// Lightweight capture facts used for chronological grouping. This deliberately
 /// avoids the full native reader's HEIF item and chroma inspection.
 pub fn read_capture_summary(path: &Path) -> Result<CaptureMetadata, MetadataReadError> {
-    if crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw) {
-        let input = crate::raw_input::RawInput::open(path)?;
-        return Ok(capture::from_tags(input.tags()?, path));
-    }
-    let tags = oxy_metadata_parser::tags(path)
-        .map_err(|error| MetadataReadError::Read(error.to_string()))?;
-    Ok(capture::from_tags(&tags, path))
+    let input = crate::media_input::MediaInput::open(path)?;
+    Ok(capture::from_tags(input.tags()?, path))
 }
 
 pub(crate) fn format_number(value: f64) -> String {

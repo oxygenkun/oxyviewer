@@ -49,11 +49,11 @@ pub fn observe_file(path: &Path) -> io::Result<FileObservation> {
 }
 
 /// Read-only media validation. A single Unix stat supplies the same device,
-/// inode, size and nanosecond mtime as fstat without opening the RAW again.
+/// inode, size and nanosecond mtime as fstat without opening the source again.
 /// Mutation and recovery callers continue using observe_file.
 pub fn observe_media_file(path: &Path) -> io::Result<FileObservation> {
     #[cfg(unix)]
-    if crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw)
+    if crate::types::AssetKind::from_path(path).is_some()
         || path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"))

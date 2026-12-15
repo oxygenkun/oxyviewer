@@ -30,10 +30,10 @@ pub use preview_pixels::{
     copy_rgba_tile, full_artifact_pixels, full_pixels, full_pixels_cancellable, into_bgra_frame,
     preview_pixels, preview_pixels_cancellable, tile_pixels,
 };
+mod media_input;
 mod publication;
-mod raw_input;
 mod raw_support;
-pub use raw_input::RawReadScope;
+pub use media_input::MediaReadScope;
 
 pub use analysis_input::{
     AnalysisInput, AnalysisInputService, AnalysisRequirement, prepare_analysis_input,

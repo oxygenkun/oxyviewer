@@ -93,6 +93,66 @@ fn heif_session_cache_is_lookup_only_and_comes_from_the_source_heif() {
 }
 
 #[test]
+fn selected_rasters_share_one_input_through_protocol_delivery() {
+    let directory = tempfile::tempdir().unwrap();
+    let registry = shared_resource_registry();
+    for extension in ["jpg", "png", "webp", "tiff"] {
+        let path = directory.path().join(format!("original.{extension}"));
+        DynamicImage::new_rgb8(64, 32).save(&path).unwrap();
+        let path = path.canonicalize().unwrap();
+        let kind = AssetKind::from_path(&path).unwrap();
+        let selected = MediaReadScope::for_path(&path).unwrap();
+        let (size, document) = metadata::read_with_dimensions(&path, kind);
+        assert_eq!(size, Some((64, 32)));
+        assert_eq!(
+            metadata::read_capture_summary(&path).unwrap(),
+            document.unwrap().capture
+        );
+        let result = preview_for_app(
+            &path,
+            directory.path(),
+            RenderLevel::Full,
+            PreviewPriority::Loupe,
+            kind,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let id = result.resource.unwrap().resource_id;
+        let lease = registry.resolve(&id).unwrap();
+        let bytes = registry.materialize_protocol(&lease).unwrap();
+        assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 64);
+        if kind != AssetKind::Tiff {
+            assert_eq!(bytes, fs::read(&path).unwrap());
+        }
+        assert_eq!(selected.content_opens(), 1, "{extension}");
+        registry.release(&id);
+    }
+}
+
+#[test]
+fn selected_heif_shares_summary_dimensions_and_preview() {
+    let Some(path) = crate::sony_hif_fixture() else {
+        return;
+    };
+    let path = path.canonicalize().unwrap();
+    let selected = MediaReadScope::for_path(&path).unwrap();
+    let _ = metadata::heif_summary_xmp(&path);
+    let (size, document) = metadata::read_with_dimensions(&path, AssetKind::Heif);
+    let dimensions = libheif::dimensions(&path).unwrap();
+    assert_eq!(size, Some((dimensions.width, dimensions.height)));
+    assert!(document.unwrap().capture.chroma_subsampling.is_some());
+    assert!(
+        crate::formats::heif::quirks::sony::inspect(&path, Some(dimensions))
+            .unwrap()
+            .embedded_jpeg
+            .is_some()
+    );
+    #[cfg(target_os = "macos")]
+    assert!(apple_image_io::decode_rgba8(&path, 512).unwrap().width() <= 512);
+    assert_eq!(selected.content_opens(), 1);
+}
+
+#[test]
 fn app_original_preview_uses_a_registered_direct_file_resource() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("original.jpg");

@@ -112,6 +112,7 @@ fn execute(
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
+    let _scope = crate::MediaReadScope::for_path(path);
     let result = match (kind, level) {
         (AssetKind::Jpeg, RenderLevel::Thumbnail | RenderLevel::Preview) => {
             super::jpeg::thumbnail(path, cache_dir, level, priority, cancellation)

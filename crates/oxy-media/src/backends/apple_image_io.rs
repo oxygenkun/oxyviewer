@@ -37,10 +37,12 @@ unsafe extern "C" {
         width: u32,
         height: u32,
     ) -> bool;
-    fn oxy_apple_image_io_can_decode(path: *const u8, path_len: usize) -> i32;
+    fn oxy_apple_image_io_can_decode(bytes: *const u8, bytes_len: usize) -> i32;
     fn oxy_apple_image_io_decode_rgba8(
-        path: *const u8,
-        path_len: usize,
+        bytes: *const u8,
+        bytes_len: usize,
+        extension: *const u8,
+        extension_len: usize,
         max_size: u32,
         embedded_only: bool,
         pixels: *mut *mut u8,
@@ -49,8 +51,10 @@ unsafe extern "C" {
         height: *mut u32,
     ) -> i32;
     fn oxy_apple_image_io_render_jpeg(
-        source_path: *const u8,
-        source_path_len: usize,
+        source_bytes: *const u8,
+        source_bytes_len: usize,
+        extension: *const u8,
+        extension_len: usize,
         destination_path: *const u8,
         destination_path_len: usize,
         max_size: u32,
@@ -66,8 +70,8 @@ unsafe extern "C" {
         quality: u8,
     ) -> i32;
     fn oxy_apple_image_io_transcode_jpeg(
-        source_path: *const u8,
-        source_path_len: usize,
+        source_bytes: *const u8,
+        source_bytes_len: usize,
         destination_path: *const u8,
         destination_path_len: usize,
         quality: u8,
@@ -134,8 +138,9 @@ pub(crate) fn sharpen_display(image: &mut RgbaImage) -> bool {
 }
 
 pub fn can_decode(path: &Path) -> Result<(), MediaError> {
-    let path = path.as_os_str().as_bytes();
-    if unsafe { oxy_apple_image_io_can_decode(path.as_ptr(), path.len()) } != 0 {
+    let input = crate::media_input::MediaInput::open(path)?;
+    let bytes = input.bytes();
+    if unsafe { oxy_apple_image_io_can_decode(bytes.as_ptr(), bytes.len()) } != 0 {
         Ok(())
     } else {
         Err(native_error("ImageIO could not open the selected image"))
@@ -151,15 +156,19 @@ pub(crate) fn embedded_thumbnail(path: &Path, max_size: u32) -> Result<RgbaImage
 }
 
 fn read_rgba8(path: &Path, max_size: u32, embedded_only: bool) -> Result<DynamicImage, MediaError> {
-    let path_bytes = path.as_os_str().as_bytes();
+    let input = crate::media_input::MediaInput::open(path)?;
+    let bytes = input.bytes();
+    let extension = super::apple_core_image::raw_extension(path);
     let mut pixels = ptr::null_mut();
     let mut pixels_len = 0;
     let mut width = 0;
     let mut height = 0;
     let status = unsafe {
         oxy_apple_image_io_decode_rgba8(
-            path_bytes.as_ptr(),
-            path_bytes.len(),
+            bytes.as_ptr(),
+            bytes.len(),
+            extension.as_ptr(),
+            extension.len(),
             max_size.max(1),
             embedded_only,
             &mut pixels,
@@ -201,12 +210,16 @@ pub fn render_jpeg(
     max_size: Option<u32>,
     quality: u8,
 ) -> Result<(), MediaError> {
-    let source = source.as_os_str().as_bytes();
+    let input = crate::media_input::MediaInput::open(source)?;
+    let extension = super::apple_core_image::raw_extension(source);
+    let source = input.bytes();
     let destination = destination.as_os_str().as_bytes();
     let status = unsafe {
         oxy_apple_image_io_render_jpeg(
             source.as_ptr(),
             source.len(),
+            extension.as_ptr(),
+            extension.len(),
             destination.as_ptr(),
             destination.len(),
             max_size.unwrap_or(0),
@@ -256,8 +269,9 @@ pub fn write_jpeg(image: &DynamicImage, path: &Path, quality: u8) -> Result<(), 
 }
 
 pub fn transcode_jpeg(source: &Path, destination: &Path, quality: u8) -> Result<(), MediaError> {
+    let input = crate::media_input::MediaInput::open(source)?;
+    let source_bytes = input.bytes();
     let _guard = lock_heif_transcode();
-    let source_bytes = source.as_os_str().as_bytes();
     let destination_bytes = destination.as_os_str().as_bytes();
     let status = unsafe {
         oxy_apple_image_io_transcode_jpeg(

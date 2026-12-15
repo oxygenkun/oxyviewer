@@ -2,8 +2,6 @@ use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage, imageops::FilterType,
 };
 mod embedded;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-use std::ffi::CString;
 use std::{
     ffi::{CStr, c_char, c_int, c_uint, c_void},
     io::Cursor,
@@ -41,10 +39,6 @@ unsafe extern "C" {
     fn libraw_init(flags: c_uint) -> *mut LibRawData;
     fn libraw_close(raw: *mut LibRawData);
     fn libraw_open_buffer(raw: *mut LibRawData, bytes: *const c_void, len: usize) -> c_int;
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn libraw_open_file(raw: *mut LibRawData, path: *const c_char) -> c_int;
-    #[cfg(target_os = "windows")]
-    fn libraw_open_wfile(raw: *mut LibRawData, path: *const u16) -> c_int;
     fn libraw_unpack(raw: *mut LibRawData) -> c_int;
     fn libraw_adjust_sizes_info_only(raw: *mut LibRawData) -> c_int;
     fn libraw_dcraw_process(raw: *mut LibRawData) -> c_int;
@@ -71,7 +65,7 @@ unsafe extern "C" {
 }
 
 pub fn dimensions(path: &Path) -> Result<crate::ImageDimensions, String> {
-    let input = crate::raw_input::RawInput::open(path).map_err(|e| e.to_string())?;
+    let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
     buffer_dimensions(input.bytes())
 }
 
@@ -169,7 +163,7 @@ fn embedded_preview(
     path: &Path,
     max_size: u32,
 ) -> Result<(ProcessedImage, crate::types::DisplayDimensions), String> {
-    let input = crate::raw_input::RawInput::open(path).map_err(|e| e.to_string())?;
+    let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
     let raw = Processor::open_buffer(input.bytes())?;
     let reference = crate::types::DisplayDimensions(raw.dimensions()?);
     embedded::resolve_unknown_dimensions(path, &raw, input.bytes());
@@ -196,7 +190,8 @@ fn developed_preview(
     if cancellation.is_cancelled() {
         return Err("RAW development cancelled".into());
     }
-    let raw = Processor::open_cancellable(path, Some(cancellation))?;
+    let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
+    let raw = Processor::open_cancellable(input.bytes(), Some(cancellation))?;
     unsafe {
         if full {
             oxy_libraw_configure_full(raw.inner);
@@ -213,7 +208,7 @@ fn developed_preview(
     let reference = if full {
         crate::types::DisplayDimensions((image.width(), image.height()).into())
     } else {
-        crate::types::DisplayDimensions(dimensions(path)?)
+        crate::types::DisplayDimensions(buffer_dimensions(input.bytes())?)
     };
     Ok((image, reference))
 }
@@ -257,15 +252,11 @@ impl<'c> Processor<'c> {
     }
 
     fn open_buffer(bytes: &'c [u8]) -> Result<Self, String> {
-        let processor = Self::new()?;
-        // SAFETY: LibRaw borrows the const buffer until libraw_close. The
-        // processor lifetime keeps the read-only mapping alive through Drop.
-        check(unsafe { libraw_open_buffer(processor.inner, bytes.as_ptr().cast(), bytes.len()) })?;
-        Ok(processor)
+        Self::open_cancellable(bytes, None)
     }
 
     fn open_cancellable(
-        path: &Path,
+        bytes: &'c [u8],
         cancellation: Option<&'c crate::control::CancellationToken>,
     ) -> Result<Self, String> {
         let processor = Self::new()?;
@@ -280,29 +271,9 @@ impl<'c> Processor<'c> {
                 );
             }
         }
-        processor.open_path(path)?;
+        // The mapping and cancellation token outlive the native processor.
+        check(unsafe { libraw_open_buffer(processor.inner, bytes.as_ptr().cast(), bytes.len()) })?;
         Ok(processor)
-    }
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    fn open_path(&self, path: &Path) -> Result<(), String> {
-        use std::os::unix::ffi::OsStrExt;
-
-        let path = CString::new(path.as_os_str().as_bytes())
-            .map_err(|_| "path contains a null byte".to_owned())?;
-        check(unsafe { libraw_open_file(self.inner, path.as_ptr()) })
-    }
-
-    #[cfg(target_os = "windows")]
-    fn open_path(&self, path: &Path) -> Result<(), String> {
-        use std::os::windows::ffi::OsStrExt;
-
-        let path = path
-            .as_os_str()
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect::<Vec<_>>();
-        check(unsafe { libraw_open_wfile(self.inner, path.as_ptr()) })
     }
 }
 

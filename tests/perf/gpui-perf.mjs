@@ -91,11 +91,16 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       : lines.includes("smoke complete: " + sequence.length + " previews") &&
         measurements.filter(m => m.metadata).length === sequence.length &&
         (mode === "preview" || measurements.filter(m => m.full).length === sequence.length);
+    // Fixed fixtures can be served entirely from caches. A second content
+    // open for an unchanged selection indicates a lost shared input.
+    const opens = measurements.filter(m => m.media_opens !== undefined);
+    const shared = mode === "grid" || mode === "scroll" ||
+      (opens.length === sequence.length && opens.every(m => m.media_opens <= 1));
     const delivery = mode !== "heif" ||
       measurements.filter(m => m.delivery).map(m => m.delivery).join(",") === "tiles,artifact";
     const released = mode === "grid" || mode === "scroll" ||
       measurements.some(m => m.leases === 0 && m.reads === 0);
-    if (result.status !== 0 || !lines.includes("core stopped") || !ok || !delivery || !released) {
+    if (result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
       throw new Error(result.stdout + "\n" + result.stderr);
     }
     const rss = result.stderr.match(/(\d+)\s+maximum resident set size/);

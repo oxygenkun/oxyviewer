@@ -125,6 +125,8 @@ impl MetadataService {
         path: PathBuf,
         priority: MetadataRequestPriority,
     ) -> Result<AssetDetailsResult, String> {
+        // A HIF summary can read XMP before the details worker starts.
+        let _scope = oxy_media::MediaReadScope::for_path(&path);
         self.queue
             .request_details(&self.runtime, path, priority)?
             .recv()

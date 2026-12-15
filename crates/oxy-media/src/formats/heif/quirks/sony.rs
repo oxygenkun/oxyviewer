@@ -5,7 +5,7 @@ mod geometry;
 
 use crate::{ImageDimensions, MediaError};
 use image::GenericImageView;
-use std::{fs::File, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 // Sony HIF stores its sidebar JPEG near the start of the BMFF file. Keep the
 // scan bounded so a corrupt or unusual file cannot turn thumbnail discovery
@@ -22,7 +22,8 @@ pub(crate) fn display_sharpening(path: &Path, requested: bool) -> bool {
 
 pub(crate) fn is_shif(path: &Path) -> bool {
     let read_brand = || -> std::io::Result<bool> {
-        let mut file = File::open(path)?;
+        let input = crate::media_input::MediaInput::open(path)?;
+        let mut file = input.reader();
         let mut header = [0; 8];
         file.read_exact(&mut header)?;
         let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
@@ -59,7 +60,10 @@ pub fn inspect(
     path: &Path,
     display_size: Option<ImageDimensions>,
 ) -> Result<Inspection, MediaError> {
-    inspect_reader(File::open(path)?, display_size)
+    inspect_reader(
+        crate::media_input::MediaInput::open(path)?.reader(),
+        display_size,
+    )
 }
 
 fn inspect_reader(
@@ -509,7 +513,7 @@ mod tests {
         )
         .unwrap();
         let mut full_prefix = Vec::new();
-        File::open(&path)
+        std::fs::File::open(&path)
             .unwrap()
             .take(SCAN_LIMIT)
             .read_to_end(&mut full_prefix)

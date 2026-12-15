@@ -114,8 +114,7 @@ pub(crate) fn preview_with_size(
 }
 
 fn source_dimensions(path: &Path) -> Result<crate::types::PixelDimensions, MediaError> {
-    image::image_dimensions(path)
-        .map(Into::into)
+    crate::media_source::raster_dimensions(path)
         .or_else(|_| crate::backends::libheif::dimensions(path))
 }
 
@@ -142,9 +141,10 @@ fn decode_with_limit(
     if let Ok(image) = crate::backends::apple_image_io::decode_rgba8(path, target) {
         let encoded = crate::types::EncodedDimensions(source_dimensions(path)?);
         use image::ImageDecoder;
-        let orientation = image::ImageReader::open(path)
+        let input = crate::media_input::MediaInput::open(path)?;
+        let orientation = image::ImageReader::new(input.reader())
+            .with_guessed_format()
             .ok()
-            .and_then(|reader| reader.with_guessed_format().ok())
             .and_then(|reader| reader.into_decoder().ok())
             .and_then(|mut decoder| decoder.orientation().ok())
             .map_or(1, image::metadata::Orientation::to_exif);
