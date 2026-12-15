@@ -156,6 +156,14 @@ impl Viewer {
             Vec::new()
         }
     }
+    pub(crate) fn search_tag_path(&self, id: i64) -> String {
+        self.management
+            .tags
+            .iter()
+            .find(|t| t.id == id)
+            .map_or_else(|| format!("#{id}"), |t| t.path.replace('|', " › "))
+    }
+
     pub fn search_tag(&mut self, id: i64) {
         let tags = &mut self.session.filters.tags;
         if tags.contains(&id) {
@@ -182,14 +190,7 @@ impl Viewer {
         let list = self.management.search.matches.as_ref();
         let count = list.map_or(0, |l| l.read(cx).delegate().items.len());
         let selected = &self.session.filters.tags;
-        let path = |id: i64| {
-            self.management
-                .tags
-                .iter()
-                .find(|t| t.id == id)
-                .map_or_else(|| format!("#{id}"), |t| t.path.replace('|', " › "))
-        };
-
+        let path = |id| self.search_tag_path(id);
         let any = self.session.filters.any;
         let width = cols.search_width().max(240.).min(cols.center - 16.);
         let mut panel = popup(cx.theme()).w(px(width)).p_2().text_size(BODY);
@@ -216,17 +217,22 @@ impl Viewer {
                         .id("selected-tags")
                         .h_auto()
                         .max_h(px(56.))
-                        .children(selected.iter().enumerate().map(|(i, &id)| {
-                            button(("remove-token", i), path(id), Command::SearchTag(id), true)
-                                .toggled(self.management.search.pending_token == Some(id))
-                                .when(self.management.search.pending_token == Some(id), |b| {
-                                    b.bg(cx.theme().list_active)
-                                })
-                                .w_full()
-                                .px_2()
-                                .text_color(cx.theme().primary)
-                                .child(div().flex_1().min_w_0().truncate().child(path(id)))
-                                .child(icon(IconName::X, 13.))
+                        .children(selected.iter().map(|&id| {
+                            button(
+                                ("remove-token", id as usize),
+                                path(id),
+                                Command::SearchTag(id),
+                                true,
+                            )
+                            .toggled(self.management.search.pending_token == Some(id))
+                            .when(self.management.search.pending_token == Some(id), |b| {
+                                b.bg(cx.theme().list_active)
+                            })
+                            .w_full()
+                            .px_2()
+                            .text_color(cx.theme().primary)
+                            .child(div().flex_1().min_w_0().truncate().child(path(id)))
+                            .child(icon(IconName::X, 13.))
                         })),
                 );
         }

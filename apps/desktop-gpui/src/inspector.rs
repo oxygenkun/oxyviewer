@@ -1,6 +1,7 @@
 //! Photo details, editable markings and tag management.
 mod controls;
 pub(crate) mod management;
+mod tags;
 
 use crate::{
     Viewer,
@@ -85,8 +86,10 @@ impl Viewer {
         &self,
         cols: Columns,
         scale: f32,
-        theme: &Theme,
+        cx: &gpui::Context<Self>,
     ) -> impl IntoElement + use<> {
+        use gpui_kit::component::ActiveTheme;
+        let theme = cx.theme();
         let l = &self.layout;
         let panel = div()
             .overflow_y_scrollbar()
@@ -197,7 +200,7 @@ impl Viewer {
             )
             .child(self.info(theme))
             .child(Separator::horizontal().mt_3())
-            .child(self.management_panel(theme))
+            .child(self.management_panel(cx))
             .child(Separator::horizontal().my_2())
             .child(heading(l.text("File information")))
             .child(

@@ -572,16 +572,11 @@ fn workspace() -> Result<(), String> {
                     "filters" => view.show_filters = true,
                     "move-tag" => {
                         view.show_filters = false;
-                        use crate::inspector::management::{Field, Manage};
+                        view.open_tag_picker(window, cx);
                         view.run(
-                            &Command::Edit(Manage::Edit(Field::Rename(tag.id, tag.parent_id))),
+                            &Command::Edit(crate::inspector::management::Manage::MoveTag(tag.id)),
                             window,
                             cx,
-                        );
-                        view.run(&Command::Edit(Manage::Parent(None)), window, cx);
-                        assert_eq!(
-                            view.management.draft,
-                            Some((Field::Rename(tag.id, None), tag.name.clone()))
                         );
                     }
                     "search" => {
@@ -943,7 +938,7 @@ fn workspace() -> Result<(), String> {
                     Some(root.join("DSC00449.HIF").as_path())
                 );
             });
-            probe(&mut cx, "mark", 975., 443.)?;
+            probe(&mut cx, "mark", 959., 443.)?;
             wait(&mut cx, "rating", |v| {
                 !v.management.saving && v.session.marks[0].rating == 5
             })?;
@@ -981,6 +976,63 @@ fn workspace() -> Result<(), String> {
             wait(&mut cx, "clear filter", |v| {
                 v.session.filters.minimum == 0 && v.session.visible.len() == 2
             })?;
+            // Exercise assignment and hierarchical creation only on the imported copy.
+            cx.update(|cx| {
+                model.update(cx, |v, _| {
+                    v.layout.tag_order = crate::inspector::management::TagOrder::Tree;
+                });
+            });
+            move_to(&mut cx, 907., 520.)?;
+            click(&mut cx, 907., 520.)?;
+            wait(&mut cx, "picker", |v| {
+                v.management
+                    .picker
+                    .as_ref()
+                    .is_some_and(|p| p.candidate_count() == 2)
+            })?;
+            capture(&mut cx, "tag-before-assign")?;
+            click(&mut cx, 716., 594.)?;
+            wait(&mut cx, "assignment", |v| {
+                !v.management.saving && v.session.marks[0].tags.len() == 1
+            })?;
+            capture(&mut cx, "tag-after-assign")?;
+            click(&mut cx, 742., 554.)?;
+            win.update(&mut cx, |_, window, cx| {
+                use gpui::EntityInputHandler;
+                let search = model
+                    .read(cx)
+                    .management
+                    .picker
+                    .as_ref()
+                    .unwrap()
+                    .search
+                    .clone();
+                search.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, "旅行 / 山景", window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            move_to(&mut cx, 900., 554.)?;
+            capture(&mut cx, "tag-before-create")?;
+            click(&mut cx, 900., 554.)?;
+            wait(&mut cx, "creation", |v| {
+                !v.management.saving && v.session.marks[0].tags.len() == 2
+            })?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                let picker = v.management.picker.as_ref().unwrap();
+                assert!(picker.search.read(cx).value().is_empty());
+                assert_eq!(picker.candidate_count(), 3);
+                assert!(v.session.marks[1].tags.is_empty());
+                assert!(
+                    v.management
+                        .tags
+                        .iter()
+                        .any(|t| t.path == "旅行|山景" && Some(t.id) == v.management.last_tag)
+                );
+            });
+            capture(&mut cx, "tag-after-create")?;
+            press(&mut cx, "escape")?;
             // A context menu must not change the underlying photo on dismissal.
             let context_menu = |cx: &mut HeadlessAppContext, x, y| -> Result<(), String> {
                 let position = gpui::point(px(x), px(y));
@@ -1700,11 +1752,88 @@ fn workspace() -> Result<(), String> {
         }
         if stage == "mixed" {
             use crate::inspector::management::TagOrder;
-            click(&mut cx, 1031., 535.)?;
-            cx.update(|cx| assert!(model.read(cx).management.tags_open));
+            move_to(&mut cx, 1102., 535.)?;
+            capture(&mut cx, "quick-add")?;
+            click(&mut cx, 1102., 535.)?;
+            cx.update(|cx| assert!(model.read(cx).management.picker.is_some()));
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if cx.update(|cx| {
+                    model
+                        .read(cx)
+                        .management
+                        .picker
+                        .as_ref()
+                        .unwrap()
+                        .candidate_count()
+                        == 2
+                }) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("Tag picker failed to load".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            move_to(&mut cx, 982., 640.)?;
             capture(&mut cx, "tag-editor")?;
-            click(&mut cx, 1031., 561.)?;
-            cx.update(|cx| assert_eq!(model.read(cx).layout.tag_order, TagOrder::Tree));
+            cx.update_window(win.into(), |_, window, cx| {
+                let picker = model.read(cx).management.picker.as_ref().unwrap();
+                assert!(gpui::Focusable::focus_handle(&picker.search, cx).is_focused(window));
+            })
+            .map_err(|e| e.to_string())?;
+            click(&mut cx, 1099., 570.)?;
+            capture(&mut cx, "tag-settings")?;
+            click(&mut cx, 1034., 603.)?;
+            cx.run_until_parked();
+            cx.update(|cx| {
+                assert_eq!(model.read(cx).layout.tag_order, TagOrder::Recent);
+                assert!(model.read(cx).management.picker.is_some());
+            });
+            move_to(&mut cx, 1129., 639.)?;
+            capture(&mut cx, "tag-recent")?;
+            click(&mut cx, 1129., 639.)?;
+            capture(&mut cx, "tag-menu")?;
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert!(model.read(cx).management.picker.is_some()));
+            win.update(&mut cx, |_, window, cx| {
+                use gpui::EntityInputHandler;
+                let input = model
+                    .read(cx)
+                    .management
+                    .picker
+                    .as_ref()
+                    .unwrap()
+                    .search
+                    .clone();
+                input.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, "旅行 / 山景", window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            cx.run_until_parked();
+            move_to(&mut cx, 966., 570.)?;
+            capture(&mut cx, "tag-create")?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert_eq!(
+                    view.management
+                        .picker
+                        .as_ref()
+                        .unwrap()
+                        .search
+                        .read(cx)
+                        .value(),
+                    "旅行 / 山景"
+                );
+                assert_eq!(
+                    view.management.picker.as_ref().unwrap().candidate_count(),
+                    0
+                );
+            });
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert!(model.read(cx).management.picker.is_none()));
         }
         if stage == "filters" {
             for active in [true, false] {
@@ -1761,7 +1890,7 @@ fn workspace() -> Result<(), String> {
             cx.update(|cx| {
                 let view = model.read(cx);
                 assert!(
-                    view.management.draft.is_none(),
+                    view.management.picker.is_none(),
                     "Escape did not cancel tag editing"
                 );
                 if stage == "search" {

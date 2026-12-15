@@ -186,11 +186,20 @@ photo. Use the Tags tab to browse indexed tags across registered roots.
 Type `#` after a space or at the start of a search to add tags. Use Up/Down
 and Enter to choose a match, then select All or Any. In an empty search field
 press Backspace twice to remove the last tag, or Escape after the first
-Backspace to keep it. Parent matches include
-descendants. In the inspector, a dash indicates a partially assigned tag.
-Click to assign it to the whole selection. Clicking a checked tag removes it.
-**+ New tag** accepts paths such as `Travel / Coast` and assigns the leaf to
-the selection on save. Use the pencil to rename or move a tag.
+Backspace to keep it. Parent matches include descendants. The search field
+shows the first tag and the number of additional tags.
+
+In the inspector, hover over the tags row and click **+ Add tag**. A dashed
+chip or a dash in a checkbox indicates a partially assigned tag. Click the
+checkbox to assign it to the whole selection. Uncheck it to remove the tag
+from the selection. The × on a chip targets only the current photo. Embedded
+image tags are read-only.
+
+Enter a path such as `Travel / Coast` and click **New tag** to create the
+hierarchy and assign the leaf. The settings menu remembers the sort order
+and whether to show person tags. The default is tree order by name with
+person tags hidden. Use the … menu on a tag to rename, move or delete it.
+
 Restart the first-run folder guide from General settings.
 For text fields, type or paste and press Enter to save or Escape to cancel.
 Right-click a photo for file operations. F2 renames and F5 refreshes the

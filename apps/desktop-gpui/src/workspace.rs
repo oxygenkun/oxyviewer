@@ -211,6 +211,7 @@ pub enum Panel {
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Layout {
+    pub show_person_tags: bool,
     pub tag_order: crate::inspector::management::TagOrder,
     pub guide: crate::shell::guidance::Guide,
     pub folder_order: crate::browsing::directory::Order,
@@ -247,6 +248,7 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             tag_order: Default::default(),
+            show_person_tags: false,
             guide: Default::default(),
             folder_order: Default::default(),
             folder_drag: false,

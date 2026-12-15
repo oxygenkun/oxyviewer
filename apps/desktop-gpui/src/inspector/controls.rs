@@ -1,7 +1,7 @@
 //! Shared marking controls. The filter bar narrows the session, the inspector edits visible selections.
 use crate::{
     Viewer,
-    inspector::management::{Field, Filter, Manage, TagOrder},
+    inspector::management::{Field, Filter, Manage},
     shell::actions::Command,
     ui::components::{button, heading, icon, row},
     ui::theme::*,
@@ -10,10 +10,9 @@ use gpui::{Div, div, prelude::*, px, rgb};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::ToggleGroup;
 use gpui_kit::component::{
-    Disableable, Selectable, Sizable, Theme,
-    button::{ButtonGroup, ButtonVariant, ButtonVariants},
+    Sizable, Theme,
+    button::{ButtonVariant, ButtonVariants},
     checkbox::Checkbox,
-    radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
 };
 use oxy_core::contracts::PickLabel;
@@ -143,7 +142,7 @@ impl Viewer {
                 .min_h(px(26.))
                 .child(
                     div()
-                        .w(gpui::rems(3.5))
+                        .w(gpui::rems(2.5))
                         .text_size(CAPTION)
                         .text_color(theme.muted_foreground)
                         .child(self.layout.text(label)),
@@ -181,170 +180,39 @@ impl Viewer {
                     .into_any_element(),
             ))
             .child(line("Flag", flags.into_any_element()))
-            .child({
-                let open = self.management.tags_open;
-                let assigned = self
-                    .management
-                    .tags
-                    .iter()
-                    .filter(|tag| {
-                        marks.assigned(tag.id) && !self.removing_tag(tag.id, self.session.current())
-                    })
-                    .map(|tag| tag.path.replace('|', " › "))
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                let label = self.layout.text("Edit tags");
-                let trigger = button(
-                    "edit-tags",
-                    label,
-                    Command::Edit(Manage::ToggleTags),
-                    enabled,
-                )
-                .w_full()
-                .justify_start()
-                .toggled(open)
-                .child(
-                    div()
-                        .w(gpui::rems(3.5))
-                        .text_color(theme.muted_foreground)
-                        .text_size(CAPTION)
-                        .child(self.layout.text("Tags")),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(assigned))
-                .child(icon(
-                    if open {
-                        IconName::ChevronUp
-                    } else {
-                        IconName::Plus
-                    },
-                    13.,
-                ));
-                gpui_kit::component::collapsible::Collapsible::new()
-                    .open(open)
-                    .child(trigger)
-                    .when(open, |section| {
-                        section.content(
-                            div()
-                                .child(
-                                    ButtonGroup::new("tag-order").compact().children(
-                                        [
-                                            (TagOrder::Recent, "Recent"),
-                                            (TagOrder::MostUsed, "Most used"),
-                                            (TagOrder::Tree, "Tree"),
-                                        ]
-                                        .into_iter()
-                                        .enumerate()
-                                        .map(
-                                            |(i, (order, key))| {
-                                                let label = self.layout.text(key);
-                                                button(
-                                                    ("tag-order", i),
-                                                    label,
-                                                    Command::Edit(Manage::Order(order)),
-                                                    true,
-                                                )
-                                                .px_1()
-                                                .selected(self.layout.tag_order == order)
-                                                .toggled(self.layout.tag_order == order)
-                                                .child(label)
-                                            },
-                                        ),
-                                    ),
-                                )
-                                .child(self.tag_list(false, enabled)),
-                        )
-                    })
-            })
     }
 
-    fn tag_list(&self, filter: bool, enabled: bool) -> impl IntoElement + use<> {
-        let marks = self.grid.summary(&self.session);
-        let f = &self.session.filters;
-        let mut tags: Vec<_> = self.management.tags.iter().collect();
-        if !filter {
-            tags.sort_by(|a, b| match self.layout.tag_order {
-                TagOrder::Recent => b.last_used_at.cmp(&a.last_used_at),
-                TagOrder::MostUsed => b.usage_count.cmp(&a.usage_count),
-                TagOrder::Tree => a.path.cmp(&b.path),
-            });
-        }
+    fn tag_filters(&self) -> impl IntoElement + use<> {
         div()
             .overflow_y_scrollbar()
-            .id(if filter { "filter-tags" } else { "tags" })
+            .id("filter-tags")
             .h_auto()
             .max_h(px(82.))
             .children(
-                tags.into_iter()
-                    .filter(|tag| {
-                        !self.removing_tag(
-                            tag.id,
-                            if filter { None } else { self.session.current() },
-                        )
-                    })
+                self.management
+                    .tags
+                    .iter()
+                    .filter(|tag| !self.removing_tag(tag.id, None))
                     .map(|tag| {
                         let id = tag.id;
-                        let on = if filter {
-                            f.tags.contains(&id)
-                        } else {
-                            marks.assigned(id)
-                        };
-                        let i = id as usize;
-                        let toggle = Checkbox::new((if filter { "match" } else { "assign" }, i))
-                            .small()
-                            .checked(on)
-                            .indeterminate(!filter && marks.partial(id))
-                            .accessibility_label(tag.path.clone())
-                            .tooltip(tag.path.clone())
-                            .disabled(!enabled)
-                            .flex_1()
-                            .min_w_0()
-                            .py_1()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(tag.path.replace('|', " › ")),
-                            )
-                            .on_change(move |&next, window, cx| {
-                                let edit = if filter {
-                                    Manage::Filter(Filter::Tag(id))
-                                } else {
-                                    Manage::Tag(id, next)
-                                };
-                                window.dispatch_action(Box::new(Command::Edit(edit)), cx);
-                            });
-                        row().gap_0().child(toggle).when(!filter, |r| {
-                            r.child(
-                                button(
-                                    ("child-tag", i),
-                                    self.layout.text("New child tag"),
-                                    Command::Edit(Manage::Edit(Field::Child(tag.id))),
-                                    enabled,
-                                )
-                                .child(icon(IconName::Plus, 13.)),
-                            )
-                            .child(
-                                button(
-                                    ("rename-tag", i),
-                                    self.layout.text("Rename tag"),
-                                    Command::Edit(Manage::Edit(Field::Rename(
-                                        tag.id,
-                                        tag.parent_id,
-                                    ))),
-                                    enabled,
-                                )
-                                .child(icon(IconName::Pencil, 13.)),
-                            )
-                            .child(
-                                button(
-                                    ("delete-tag", i),
-                                    self.layout.text("Review tag deletion"),
-                                    Command::Edit(Manage::DeleteImpact(tag.id)),
-                                    enabled,
-                                )
-                                .child(icon(IconName::Minus, 13.)),
-                            )
-                        })
+                        let path = tag.path.replace('|', " › ");
+                        row().child(
+                            Checkbox::new(("match", id as usize))
+                                .small()
+                                .checked(self.session.filters.tags.contains(&id))
+                                .accessibility_label(path.clone())
+                                .tooltip(path.clone())
+                                .flex_1()
+                                .min_w_0()
+                                .py_1()
+                                .child(div().min_w_0().truncate().child(path))
+                                .on_change(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(Command::Edit(Manage::Filter(Filter::Tag(id)))),
+                                        cx,
+                                    );
+                                }),
+                        )
                     }),
             )
     }
@@ -393,10 +261,12 @@ impl Viewer {
                         .child(icon(IconName::X, 13.)),
                     ),
             )
-            .child(self.tag_list(true, true))
+            .child(self.tag_filters())
     }
 
-    pub fn management_panel(&self, theme: &Theme) -> Div {
+    pub fn management_panel(&self, cx: &gpui::Context<Self>) -> Div {
+        use gpui_kit::component::ActiveTheme;
+        let theme = cx.theme();
         let state = &self.management;
         let selected = self.grid.target_count(&self.session);
         let mut panel = div()
@@ -423,141 +293,10 @@ impl Viewer {
             .when_some(state.notice.clone(), |d, msg| {
                 d.child(div().text_color(theme.primary).child(msg))
             });
-        if let Some((tag, impact)) = &state.deletion {
-            let message = if self.layout.chinese {
-                format!(
-                    "删除“{}”及子标签？将从 {} 张照片移除 {} 个标签，3 秒内可撤销。",
-                    tag.path, impact.asset_count, impact.tag_count
-                )
-            } else {
-                format!(
-                    "Delete “{}” and its children? This removes {} tag(s) from {} photos. You have 3 seconds to undo.",
-                    tag.path, impact.tag_count, impact.asset_count
-                )
-            };
-            return panel.child(div().py_2().child(message)).child(
-                row()
-                    .justify_end()
-                    .child(
-                        button(
-                            "keep-tags",
-                            self.layout.text("Cancel"),
-                            Command::Edit(Manage::Cancel),
-                            true,
-                        )
-                        .px_2()
-                        .child(self.layout.text("Cancel")),
-                    )
-                    .child(
-                        button(
-                            "delete-tags",
-                            self.layout.text("Delete tags"),
-                            Command::Edit(Manage::ConfirmDelete),
-                            true,
-                        )
-                        .px_2()
-                        .text_color(theme.danger)
-                        .child(self.layout.text("Delete tags")),
-                    ),
-            );
-        }
-        if let Some((field, _)) = &state.draft {
-            let needle = state.draft.as_ref().unwrap().1.trim().to_lowercase();
+        if state.draft.is_some() {
             return panel
-                .child(heading(match field {
-                    Field::Tag => self.layout.text("New tag"),
-                    Field::Child(_) => self.layout.text("New child tag"),
-                    Field::Rename(..) => self.layout.text("Rename tag"),
-                    _ => self.layout.text("Edit field"),
-                }))
+                .child(heading(self.layout.text("Edit field")))
                 .child(div().py_2().child(self.field()))
-                .when(*field == Field::Tag && !needle.is_empty(), |d| {
-                    d.children(
-                        state
-                            .tags
-                            .iter()
-                            .filter(|t| {
-                                t.path.to_lowercase().contains(&needle)
-                                    && !self.removing_tag(t.id, self.session.current())
-                            })
-                            .take(6)
-                            .enumerate()
-                            .map(|(i, tag)| {
-                                button(
-                                    ("tag-candidate", i),
-                                    tag.path.clone(),
-                                    Command::Edit(Manage::AssignCandidate(tag.id)),
-                                    !state.saving,
-                                )
-                                .w_full()
-                                .justify_start()
-                                .child(div().truncate().child(tag.path.replace('|', " › ")))
-                            }),
-                    )
-                })
-                .when(matches!(field, Field::Tag | Field::Child(_)), |d| {
-                    d.child(
-                        div()
-                            .py_1()
-                            .text_color(theme.muted_foreground)
-                            .child(self.layout.text("Use / for levels. Save assigns the tag.")),
-                    )
-                })
-                .when_some(
-                    if let Field::Rename(id, parent) = field {
-                        Some((*id, *parent))
-                    } else {
-                        None
-                    },
-                    |d, (id, parent)| {
-                        let prefix = state
-                            .tags
-                            .iter()
-                            .find(|t| t.id == id)
-                            .map(|t| format!("{}|", t.path));
-                        let options =
-                            std::iter::once((None, self.layout.text("Top level").to_owned()))
-                                .chain(
-                                    state
-                                        .tags
-                                        .iter()
-                                        .filter(|t| {
-                                            t.id != id
-                                                && !prefix
-                                                    .as_ref()
-                                                    .is_some_and(|p| t.path.starts_with(p))
-                                        })
-                                        .map(|t| (Some(t.id), t.path.replace('|', " › "))),
-                                );
-                        let options: Vec<_> = options.collect();
-                        let ids: Vec<_> = options.iter().map(|(id, _)| *id).collect();
-                        let radios = RadioGroup::vertical("move-tag")
-                            .selected_index(ids.iter().position(|id| *id == parent))
-                            .disabled(state.saving)
-                            .children(options.into_iter().map(|(id, label)| {
-                                Radio::new(format!("tag-parent-{id:?}"))
-                                    .accessibility_label(label.clone())
-                                    .tooltip(label.clone())
-                                    .child(div().flex_1().truncate().child(label))
-                            }))
-                            .on_change(move |&i, window, cx| {
-                                if let Some(&id) = ids.get(i) {
-                                    window.dispatch_action(
-                                        Box::new(Command::Edit(Manage::Parent(id))),
-                                        cx,
-                                    );
-                                }
-                            });
-                        d.child(heading(self.layout.text("Move under"))).child(
-                            div()
-                                .overflow_y_scrollbar()
-                                .id("tag-parents")
-                                .h_auto()
-                                .max_h(px(108.))
-                                .child(radios),
-                        )
-                    },
-                )
                 .child(
                     row()
                         .justify_end()
@@ -584,26 +323,18 @@ impl Viewer {
                         ),
                 );
         }
-        panel = panel.child(self.markings(false, theme));
+        panel = panel
+            .child(self.markings(false, theme))
+            .child(self.tag_editor(cx))
+            .when_some(state.tag_hint.as_ref(), |d, (hint, _)| {
+                d.child(
+                    div()
+                        .text_size(CAPTION)
+                        .text_color(theme.muted_foreground)
+                        .child(hint.clone()),
+                )
+            });
         if let Some(Ok(details)) = &self.details {
-            if selected == 1 {
-                let keywords: std::collections::BTreeSet<_> = details
-                    .embedded_keywords
-                    .iter()
-                    .chain(&details.embedded_hierarchical_keywords)
-                    .cloned()
-                    .collect();
-                if !keywords.is_empty() {
-                    panel = panel
-                        .child(heading(self.layout.text("Embedded keywords")))
-                        .child(
-                            div()
-                                .text_size(CAPTION)
-                                .text_color(theme.muted_foreground)
-                                .child(keywords.into_iter().collect::<Vec<_>>().join(" · ")),
-                        );
-                }
-            }
             let enabled = !state.saving && self.session.position().is_some();
             if selected == 1
                 && details.asset.has_sidecar
@@ -627,7 +358,6 @@ impl Viewer {
             let label = self.layout.text("Edit metadata");
             let mut fields = div();
             for (i, (field, label)) in [
-                (Field::Tag, self.layout.text("+ New tag")),
                 (Field::Title, self.layout.text("Title")),
                 (Field::Description, self.layout.text("Description")),
                 (Field::Creator, self.layout.text("Creator")),
@@ -636,10 +366,7 @@ impl Viewer {
             .into_iter()
             .enumerate()
             {
-                if field == Field::Tag && !state.tags_open {
-                    continue;
-                }
-                let text = if selected > 1 && field != Field::Tag {
+                let text = if selected > 1 {
                     self.layout.text("Edit selected photos")
                 } else {
                     field.text(&details.metadata)
@@ -655,14 +382,8 @@ impl Viewer {
                 .px_1()
                 .child(div().text_color(theme.muted_foreground).child(label))
                 .child(div().flex_1().min_w_0().truncate().child(text.to_string()))
-                .when(field != Field::Tag, |b| {
-                    b.child(icon(IconName::ChevronRight, 13.).text_color(theme.muted_foreground))
-                });
-                if field == Field::Tag {
-                    panel = panel.child(action);
-                } else {
-                    fields = fields.child(action);
-                }
+                .child(icon(IconName::ChevronRight, 13.).text_color(theme.muted_foreground));
+                fields = fields.child(action);
             }
             panel = panel.child(
                 gpui_kit::component::collapsible::Collapsible::new()

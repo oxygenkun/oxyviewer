@@ -164,6 +164,9 @@ impl Render for Viewer {
         let size = window.viewport_size();
         let width = f32::from(size.width);
         let cols = self.layout.columns(width);
+        if cols.right <= 0. && self.management.picker.take().is_some() {
+            window.focus(&self.focus, cx);
+        }
         let scale = window.scale_factor();
         div()
             .id("workspace")
@@ -177,6 +180,7 @@ impl Render for Viewer {
                         .is_some_and(|i| i.focus_handle(cx).is_focused(window))
                     || self.folder_input_focused(window, cx)
                     || self.finding
+                    || self.management.picker.is_some()
                     || self.management.draft.is_some()
                 {
                     "Find"
@@ -304,7 +308,7 @@ impl Render for Viewer {
                     .child(self.status(cols.center, cx.theme())),
             )
             .when(cols.right > 0., |d| {
-                d.child(self.inspector(cols, scale, cx.theme()))
+                d.child(self.inspector(cols, scale, cx))
             })
             .when(cols.left > 0., |d| {
                 d.child(self.splitter(Panel::Sidebar, cols.left, cx))

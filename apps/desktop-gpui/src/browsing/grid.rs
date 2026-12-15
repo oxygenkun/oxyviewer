@@ -225,6 +225,8 @@ impl Viewer {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.management.picker = None;
+        self.management.tag_hint = None;
         self.session.selected = None;
         self.grid.focused_folder = None;
         self.grid.selected.clear();

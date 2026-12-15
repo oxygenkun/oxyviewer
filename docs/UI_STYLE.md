@@ -31,8 +31,12 @@ Describe the limitation and obtain the user's approval of the design first.
   it. Photos and folders use a 6% white hover fill and a 16% accent selection
   fill. The active photo has a solid border, additional selections dashed.
   Star hover previews the whole value without changing the saved rating.
-- Keep tag folders in the main grid. The inspector shows a tag summary before
-  the expandable editor. In the loupe, reserve 44 logical pixels on each
+- Keep tag folders in the main grid. In the inspector, wrap tag chips and
+  use dashed outlines for partial assignments. Reveal the add button on
+  hover or keyboard focus. Use a Kit Popover with a focused search field,
+  Base checkboxes for the selection and Kit menus for sorting and tag actions.
+  Keep embedded tags read-only and scope chip removal to the current photo.
+- In the loupe, reserve 44 logical pixels on each
   side and 28 above and below for fit calculations, retaining the full
   viewport for panning. Guide steps advance without changing the user's view.
 - Use Base Dialog for preferences and Base Sheet for file actions. Both

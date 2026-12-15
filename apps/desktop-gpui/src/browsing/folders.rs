@@ -1,11 +1,7 @@
 //! Insert the current tree in place of its root. Only visible rows build controls.
 use super::{directory::Order, library::Library};
 use gpui_kit::component::ActiveTheme;
-use icu_collator::{
-    Collator, CollatorPreferences,
-    options::{CollatorOptions, Strength},
-    preferences::CollationNumericOrdering,
-};
+use icu_collator::Collator;
 use icu_locale_core::locale;
 use std::path::PathBuf;
 
@@ -14,17 +10,12 @@ fn root_order(roots: &[PathBuf], order: Order, chinese: bool) -> Vec<usize> {
     if order == Order::Import || roots.len() < 2 {
         return indices;
     }
+    let by_name = super::name_collator(chinese);
     let locale = if chinese {
         locale!("zh")
     } else {
         locale!("en")
     };
-    let mut preferences = CollatorPreferences::from(locale.clone());
-    preferences.numeric_ordering = Some(CollationNumericOrdering::True);
-    let mut options = CollatorOptions::default();
-    options.strength = Some(Strength::Primary);
-    let by_name =
-        Collator::try_new(preferences, options).expect("bundled English and Chinese collations");
     let by_path =
         Collator::try_new(locale.into(), Default::default()).expect("bundled directory collations");
     let names: Vec<_> = roots.iter().map(|p| name(p)).collect();
