@@ -14,6 +14,7 @@ pub const BADGE: Rems = rems(10. / BASE);
 
 pub const CONTROL: f32 = 26.;
 pub const FIELD: f32 = 30.;
+pub const FORM_CONTROL: f32 = 32.;
 pub const SETTING_ROW: f32 = 44.;
 const RADIUS: f32 = 8.;
 const RADIUS_GROUP: f32 = 10.;
@@ -77,6 +78,10 @@ pub fn init(cx: &mut App) {
         c.ring = c.primary;
         c.caret = c.primary;
         c.progress_bar = c.primary;
+        c.slider_bar = c.primary;
+        c.slider_thumb = c.background;
+        c.switch = c.input;
+        c.switch_thumb = c.foreground;
         c.selection = rgba(SELECTION_BORDER).into();
         c.danger = rgb(DANGER).into();
 
@@ -103,7 +108,11 @@ pub fn init(cx: &mut App) {
         c.button = c.secondary;
         c.button_foreground = c.foreground;
         c.button_hover = c.secondary_active;
-        c.button_active = c.background;
+        c.button_active = rgba(0xffffff20).into();
+        c.button_secondary = c.secondary;
+        c.button_secondary_foreground = c.secondary_foreground;
+        c.button_secondary_hover = c.secondary_active;
+        c.button_secondary_active = c.button_active;
         c.button_primary = c.primary;
         c.button_primary_hover = c.primary_hover;
         c.button_primary_active = c.primary_active;

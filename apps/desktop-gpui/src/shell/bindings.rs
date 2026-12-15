@@ -4,7 +4,7 @@ use crate::{
     inspector::management::Manage,
     settings::Setting,
     shell::actions::Command,
-    ui::components::{button, icon, row},
+    ui::components::{button, control_focus, form_button, icon, row},
     ui::theme::*,
 };
 use gpui::Focusable;
@@ -342,7 +342,7 @@ impl Viewer {
                             Command::Settings(Setting::ResetKeys),
                             true,
                         )
-                        .px_2()
+                        .map(form_button)
                         .child(self.layout.text("Reset all")),
                     ),
             )
@@ -361,17 +361,10 @@ impl Viewer {
                             Command::Settings(Setting::Capture(i, slot)),
                             true,
                         )
+                        .map(form_button)
                         .w(px(105.))
-                        .border_1()
-                        .border_color(if active {
-                            theme.primary
-                        } else {
-                            theme.transparent
-                        })
-                        .bg(if active {
-                            theme.selection_fill()
-                        } else {
-                            theme.popover
+                        .when(active, |b| {
+                            control_focus(b, theme).bg(theme.selection_fill())
                         })
                         .map(|b| match (active, k) {
                             (true, _) => b.child(

@@ -12,7 +12,7 @@ use gpui_kit::component::{Disableable, Sizable, Theme};
 impl Viewer {
     pub(super) fn general_settings(&self, ready: bool, theme: &Theme) -> Div {
         let l = &self.layout;
-        let group = |id, title| settings_group(id).mt_3().title(heading(title));
+        let group = |id, title| settings_group(id).mt(px(12.)).title(heading(title));
         let languages = RadioGroup::new("language")
             .axis(gpui::Axis::Horizontal)
             .aria_label(l.text("Language"))
@@ -36,15 +36,25 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .gap_1()
+                                .gap(px(4.))
                                 .flex_1()
-                                .h(px(FIELD))
+                                .h(px(SETTING_ROW - 4.))
                                 .rounded(theme.radius)
                                 .border_1()
                                 .border_color(theme.transparent)
-                                .focus_visible(|s| s.border_color(theme.ring))
-                                .when(!active, |b| b.hover(|s| s.bg(theme.secondary_hover)))
-                                .when(active, |b| b.bg(theme.tab_active))
+                                .cursor_pointer()
+                                .focus_visible(|s| control_focus(s, theme))
+                                .when(!active, |b| {
+                                    b.text_color(theme.muted_foreground).hover(|s| {
+                                        s.bg(theme.secondary_hover).text_color(theme.foreground)
+                                    })
+                                })
+                                .active(|s| s.bg(theme.button_active))
+                                .when(active, |b| {
+                                    b.bg(theme.tab_active)
+                                        .border_color(theme.border)
+                                        .shadow_sm()
+                                })
                                 .child(label)
                                 .when(active, |b| {
                                     b.child(icon(IconName::Check, 14.).text_color(theme.primary))
@@ -60,6 +70,8 @@ impl Viewer {
                     div().w(gpui::rems(9.)).child(
                         gpui_kit::component::input::NumberInput::new(input)
                             .small()
+                            .h(px(FORM_CONTROL))
+                            .text_size(BODY)
                             .accessibility_label(l.text("Text size"))
                             .suffix("%")
                             .disabled(!ready),
@@ -95,7 +107,7 @@ impl Viewer {
                     .child(appearance),
             )
             .child(
-                settings_group("guide-group").mt_3().child(
+                settings_group("guide-group").mt(px(12.)).child(
                     row()
                         .justify_between()
                         .child(heading(l.text("Folder guide")))
@@ -106,9 +118,7 @@ impl Viewer {
                                 Command::Settings(Setting::ResetGuide),
                                 true,
                             )
-                            .px_2()
-                            .border_1()
-                            .border_color(theme.border)
+                            .map(form_button)
                             .child(l.text("Restart guide")),
                         ),
                 ),

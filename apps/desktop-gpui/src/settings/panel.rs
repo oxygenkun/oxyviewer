@@ -1,13 +1,17 @@
-use super::{GIB, Section, Setting};
+use super::{
+    GIB, Section, Setting,
+    controls::{meter, preference_row, range_field, switch_row},
+};
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, heading, icon, row},
+    ui::components::{button, form_button, form_input, heading, icon, row},
     ui::theme::*,
 };
 use gpui::{Div, div, prelude::*, px};
 use gpui_kit::assets::IconName;
-use gpui_kit::component::{Sizable, Theme, progress::Progress, switch::Switch};
+use gpui_kit::component::input::Input;
+use gpui_kit::component::{Sizable, Theme};
 use gpui_kit::component::{
     alert::Alert,
     button::ButtonVariants,
@@ -16,13 +20,14 @@ use gpui_kit::component::{
     separator::Separator,
     spinner::Spinner,
 };
-use gpui_kit::component::{input::Input, slider::Slider};
 use oxy_core::contracts::{AboutLink, AssetKind};
 pub(super) fn settings_group(id: impl Into<gpui::ElementId>) -> GroupBox {
-    GroupBox::new()
-        .id(id)
-        .fill()
-        .content_style(gpui::StyleRefinement::default().px_3().py_2().gap_1())
+    GroupBox::new().id(id).fill().content_style(
+        gpui::StyleRefinement::default()
+            .px(px(12.))
+            .py(px(8.))
+            .gap(px(4.)),
+    )
 }
 
 impl Viewer {
@@ -60,10 +65,13 @@ impl Viewer {
                 Command::Settings(op),
                 enabled,
             )
-            .px_2()
-            .border_1()
-            .border_color(theme.border)
-            .child(label.to_owned())
+            .map(|b| match op {
+                ApplyLimit | SaveApp if enabled => b.primary().px(px(8.)),
+                RemoveApp(_) | Clear if enabled => b.danger().outline().px(px(8.)),
+                Link(_) => b.link().px(px(8.)),
+                _ => form_button(b),
+            })
+            .child(div().text_size(BODY).child(label.to_owned()))
         };
         let mut panel = div().text_size(BODY);
         if state.page == Section::General {
@@ -87,67 +95,35 @@ impl Viewer {
                 )
             };
             panel = panel.child(
-                row()
-                    .min_h(px(SETTING_ROW))
-                    .child(div().flex_1().child(label))
+                preference_row(div())
+                    .child(div().min_w_0().child(label))
+                    .child(range_field(slider, label))
                     .child(
                         div()
-                            .w(px(146.))
-                            .child(Slider::new(slider).accessibility_label(label)),
-                    )
-                    .child(div().w(px(52.)).child(value)),
+                            .flex_none()
+                            .min_w(px(42.))
+                            .text_right()
+                            .font_family(MONO)
+                            .text_color(theme.muted_foreground)
+                            .child(value),
+                    ),
             );
         }
         if state.page == Section::Display {
             return panel.children(
                 [
+                    ("Zoom with mouse wheel", layout.wheel_zoom, Wheel),
+                    ("Camera focus areas", layout.focus_boxes, Focus),
+                    ("Show grid metadata", layout.grid_metadata, Grid),
+                    ("Show loupe metadata", layout.loupe_metadata, Loupe),
+                    ("Sony HIF sharpening", layout.sharpen, Sharpen),
                     (
-                        self.layout.text("Zoom with mouse wheel"),
-                        layout.wheel_zoom,
-                        Wheel,
-                    ),
-                    (
-                        self.layout.text("Camera focus areas"),
-                        layout.focus_boxes,
-                        Focus,
-                    ),
-                    (
-                        self.layout.text("Show grid metadata"),
-                        layout.grid_metadata,
-                        Grid,
-                    ),
-                    (
-                        self.layout.text("Show loupe metadata"),
-                        layout.loupe_metadata,
-                        Loupe,
-                    ),
-                    (
-                        self.layout.text("Sony HIF sharpening"),
-                        layout.sharpen,
-                        Sharpen,
-                    ),
-                    (
-                        self.layout.text("Native HEIF tiles on cold cache"),
+                        "Native HEIF tiles on cold cache",
                         layout.native_tiles,
                         Native,
                     ),
                 ]
-                .into_iter()
-                .enumerate()
-                .map(|(i, (label, on, op))| {
-                    row()
-                        .min_h(px(SETTING_ROW))
-                        .child(div().flex_1().child(label))
-                        .child(
-                            Switch::new(("preference", i))
-                                .small()
-                                .checked(on)
-                                .accessibility_label(label)
-                                .on_change(move |_, window, cx| {
-                                    window.dispatch_action(Box::new(Command::Settings(op)), cx);
-                                }),
-                        )
-                }),
+                .map(|(key, on, op)| switch_row(key, layout.text(key), on, op)),
             );
         }
         if state.page == Section::Shortcuts {
@@ -163,41 +139,16 @@ impl Viewer {
                 .child(
                     row()
                         .my_2()
-                        .child(
-                            item(90, t("Repository"), Link(AboutLink::Repository), true)
-                                .link()
-                                .border_0(),
-                        )
-                        .child(
-                            item(91, t("License"), Link(AboutLink::License), true)
-                                .link()
-                                .border_0(),
-                        )
-                        .child(
-                            item(92, t("Releases"), Link(AboutLink::Releases), true)
-                                .link()
-                                .border_0(),
-                        ),
+                        .child(item(90, t("Repository"), Link(AboutLink::Repository), true))
+                        .child(item(91, t("License"), Link(AboutLink::License), true))
+                        .child(item(92, t("Releases"), Link(AboutLink::Releases), true)),
                 )
-                .child(
-                    row()
-                        .my_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .child(t("Check once one minute after startup")),
-                        )
-                        .child(
-                            Switch::new("auto-updates")
-                                .small()
-                                .checked(layout.auto_updates)
-                                .accessibility_label(t("Check once one minute after startup"))
-                                .on_change(|_, window, cx| {
-                                    window
-                                        .dispatch_action(Box::new(Command::Settings(Updates)), cx);
-                                }),
-                        ),
-                )
+                .child(switch_row(
+                    "auto-updates",
+                    t("Check once one minute after startup"),
+                    layout.auto_updates,
+                    Updates,
+                ))
                 .child(
                     item(
                         94,
@@ -243,26 +194,38 @@ impl Viewer {
                                 cache.max_size_bytes / GIB
                             )),
                     )
-                    .child(
-                        Progress::new("cache-usage")
-                            .accessibility_label(layout.text("Preview cache"))
-                            .value(
-                                (100. * cache.used_size_bytes as f32
-                                    / cache.max_size_bytes.max(1) as f32)
-                                    .min(100.),
-                            ),
-                    )
+                    .child(meter(
+                        "cache-usage",
+                        layout.text("Preview cache"),
+                        cache.used_size_bytes,
+                        cache.max_size_bytes,
+                    ))
                     .when_some(state.cache_input.as_ref(), |panel, editor| {
-                        let label = self.layout.text("Cache limit (1–500 GiB)");
+                        let invalid = !state.cache_limit_valid();
+                        let label = if invalid {
+                            layout.text("Cache limit must be a whole number from 1 to 500 GiB")
+                        } else {
+                            layout.text("Cache limit (1–500 GiB)")
+                        };
                         panel.child(
                             row()
                                 .my_2()
-                                .child(div().flex_1().child(label))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .when(invalid, |s| s.text_color(theme.danger))
+                                        .child(label),
+                                )
                                 .child(
                                     div().w(px(80.)).child(
-                                        Input::new(editor)
-                                            .small()
+                                        form_input(Input::new(editor))
                                             .aria_label(label)
+                                            .when(invalid, |input| {
+                                                input
+                                                    .border_color(theme.danger)
+                                                    .bg(theme.danger.opacity(0.1))
+                                            })
                                             .disabled(!ready),
                                     ),
                                 )
@@ -482,11 +445,12 @@ impl Viewer {
                     status.destination.display()
                 ));
                 if status.total_bytes > 0 {
-                    panel = panel.child(
-                        Progress::new(("migration-progress", i))
-                            .accessibility_label(self.layout.text("Folder migration"))
-                            .value(100. * status.copied_bytes as f32 / status.total_bytes as f32),
-                    );
+                    panel = panel.child(meter(
+                        gpui::SharedString::from(format!("migration-progress-{}", status.id)),
+                        self.layout.text("Folder migration"),
+                        status.copied_bytes,
+                        status.total_bytes,
+                    ));
                 }
                 if let Some(detail) = &status.detail {
                     panel = panel.child(detail.clone());
@@ -552,13 +516,11 @@ impl Viewer {
                     {
                         panel = panel
                             .child(
-                                Input::new(&fields[0])
-                                    .small()
+                                form_input(Input::new(&fields[0]))
                                     .aria_label(layout.text("Application name")),
                             )
                             .child(
-                                Input::new(&fields[1])
-                                    .small()
+                                form_input(Input::new(&fields[1]))
                                     .aria_label(layout.text("Executable")),
                             )
                             .child(

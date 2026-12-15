@@ -66,11 +66,12 @@ impl Viewer {
             .rounded(theme.radius)
             .bg(theme.background)
             .border_1()
-            .border_color(if self.finding {
-                theme.ring
-            } else {
-                theme.border
-            })
+            .border_color(theme.border)
+            .when(
+                self.finding && !self.settings.open && !self.operations.open,
+                |d| control_focus(d, theme),
+            )
+            .when(!self.finding, |d| d.hover(|s| s.border_color(theme.input)))
             .child(icon(FIND, 15.).text_color(theme.muted_foreground))
             .when_some(self.session.filters.tags.first(), |d, &id| {
                 let path = self.search_tag_path(id);
@@ -292,8 +293,8 @@ impl Viewer {
             .when(!compact, |b| {
                 b.label(layout.text(&format!("{:?}", layout.sort)).to_owned())
             })
-            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
-                let mut menu = menu.action_context(focus.clone());
+            .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, window, _| {
+                let mut menu = option_menu(menu, window).action_context(focus.clone());
                 for (i, sort) in SORTS.iter().enumerate() {
                     let selected =
                         std::mem::discriminant(sort) == std::mem::discriminant(&layout.sort);

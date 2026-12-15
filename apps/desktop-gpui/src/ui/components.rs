@@ -30,9 +30,17 @@ pub fn row() -> Div {
 
 // Tauri's asset and folder menus share a 216px minimum and an 8px viewport inset.
 pub fn file_menu(menu: PopupMenu, window: &gpui::Window) -> PopupMenu {
+    bounded_menu(menu, window, 216.)
+}
+
+pub fn option_menu(menu: PopupMenu, window: &gpui::Window) -> PopupMenu {
+    bounded_menu(menu, window, 168.)
+}
+
+fn bounded_menu(menu: PopupMenu, window: &gpui::Window, minimum: f32) -> PopupMenu {
     let viewport = window.viewport_size();
     let width = (viewport.width - px(16.)).max(px(0.));
-    menu.min_w(width.min(px(216.)))
+    menu.min_w(width.min(px(minimum)))
         .max_w(width.min(px(360.)))
         .max_h((viewport.height - px(16.)).max(px(0.)))
         .scrollable(true)
@@ -77,6 +85,33 @@ pub fn file_menu_item(glyph: IconName, label: impl Into<gpui::SharedString>) -> 
     })
     .accessibility_label(label)
     .icon(file_menu_icon(glyph))
+}
+
+/// Match the Kit focus line on Base controls without changing their layout.
+pub fn control_focus<S: Styled>(control: S, theme: &Theme) -> S {
+    control
+        .border_color(theme.ring)
+        .shadow(vec![gpui::BoxShadow {
+            color: theme.ring.opacity(0.24),
+            spread_radius: px(2.),
+            offset: gpui::point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            inset: false,
+        }])
+}
+
+pub fn form_button(control: Button) -> Button {
+    control
+        .with_variant(ButtonVariant::Default)
+        .outline()
+        .px(px(8.))
+}
+
+pub fn form_input(input: Input) -> Input {
+    Styled::h(input.small(), px(FORM_CONTROL))
+        .text_size(BODY)
+        .py_0()
+        .px(px(8.))
 }
 
 /// Kit's inherent Input::h only sizes multiline editors. Set the style on

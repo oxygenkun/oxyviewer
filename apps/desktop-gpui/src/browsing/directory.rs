@@ -69,9 +69,9 @@ impl Viewer {
             .accessibility_label(label)
             .tooltip(label)
             .disabled(!self.can_load())
-            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, _, _| {
+            .dropdown_menu_with_anchor(gpui::Anchor::TopLeft, move |menu, window, _| {
                 let cmd = |op| Box::new(Command::Folder(op));
-                let mut menu = menu.action_context(focus.clone());
+                let mut menu = option_menu(menu, window).action_context(focus.clone());
                 if compact {
                     menu = menu
                         .menu(layout.text("Search folders…"), cmd(Folder::Search))

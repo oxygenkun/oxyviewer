@@ -1,5 +1,6 @@
 //! Workspace preferences live with the window layout. Core owns shared service
 //! settings, persistent recovery records and all filesystem access.
+mod controls;
 mod general;
 mod navigation;
 mod panel;
@@ -94,6 +95,21 @@ pub struct Settings {
     message: Option<String>,
 }
 impl Settings {
+    pub(crate) fn cache_limit_valid(&self) -> bool {
+        self.limit.is_some()
+    }
+
+    #[cfg(feature = "quality-check")]
+    pub(crate) fn slider_bounds(&self, cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {
+        let sliders = self.slider.as_ref().unwrap();
+        let index = match self.page {
+            Section::Display => 0,
+            Section::Media => 1,
+            _ => panic!("No slider on {:?}", self.page),
+        };
+        sliders[index].read(cx).bounds()
+    }
+
     #[cfg(feature = "quality-check")]
     pub fn snapshot_settings(core: &OxyApp) -> Result<Self, String> {
         Ok(Self {
@@ -1023,6 +1039,7 @@ impl Viewer {
             && let Some(data) = &self.settings.data
         {
             let value = (data.cache.max_size_bytes / GIB).to_string();
+            self.settings.limit = cache_limit(&value);
             let state = cx.new(|cx| InputState::new(window, cx).default_value(value));
             cx.subscribe(&state, |view, editor, event: &InputEvent, cx| {
                 if view.settings.cache_input.as_ref() == Some(&editor)

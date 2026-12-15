@@ -47,9 +47,9 @@ impl Viewer {
             .icon(SETTINGS)
             .tooltip(label)
             .accessibility_label(label)
-            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(gpui::Anchor::BottomRight, move |menu, window, _| {
                 let cmd = |setting| Box::new(Command::Settings(setting));
-                let mut menu = menu
+                let mut menu = option_menu(menu, window)
                     .action_context(focus.clone())
                     .menu_with_check(
                         layout.text("Camera focus areas"),
