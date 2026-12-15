@@ -106,7 +106,23 @@ impl Viewer {
                 }
                 println!("metadata={} ready", self.count);
                 if let Some(next) = self.paths.pop_front() {
-                    self.add(vec![next], cx);
+                    // Allow a cache write between measured selections in the
+                    // HEIF performance probe. Never delay interactive browsing.
+                    if let Some(ms) = std::env::var("OXY_GPUI_SMOKE_DWELL_MS")
+                        .ok()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .filter(|ms| *ms > 0)
+                    {
+                        cx.spawn(async move |this, cx| {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(ms))
+                                .await;
+                            let _ = this.update(cx, |view, cx| view.add(vec![next], cx));
+                        })
+                        .detach();
+                    } else {
+                        self.add(vec![next], cx);
+                    }
                 } else {
                     self.finish_smoke(Instant::now(), window, cx);
                 }

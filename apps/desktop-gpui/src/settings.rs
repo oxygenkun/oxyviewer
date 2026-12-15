@@ -33,7 +33,6 @@ pub enum Setting {
     Grid,
     Loupe,
     Sharpen,
-    Native,
     Wheel,
     Focus,
     AutoHide,
@@ -635,13 +634,9 @@ impl Viewer {
             AutoHide => layout.auto_hide = !layout.auto_hide,
             Navigator => layout.navigator_hidden = !layout.navigator_hidden,
             Corner(corner) => layout.navigator_corner = corner,
-            Native | Sharpen => {
+            Sharpen => {
                 self.services.warm.begin(&[]);
-                if setting == Native {
-                    layout.native_tiles = !layout.native_tiles;
-                } else {
-                    layout.sharpen = !layout.sharpen;
-                }
+                layout.sharpen = !layout.sharpen;
                 if let Some(i) = self.session.selected
                     && AssetKind::from_path(self.session.path(i)) == Some(AssetKind::Heif)
                 {

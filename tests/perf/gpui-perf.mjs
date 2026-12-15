@@ -18,7 +18,8 @@ const binary = fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
   (process.platform === "win32" ? ".exe" : ""), import.meta.url));
 const timed = process.platform === "darwin" && !looping;
 // Loop mode reuses the same viewer and profile across every pass.
-const sequence = looping ? Array.from({length: runs}, () => files).flat() : files;
+const sequence = looping ? Array.from({length: runs}, () => files).flat()
+  : mode === "heif" ? [...files, ...files] : files;
 const reports = fileURLToPath(new URL("./.reports", import.meta.url));
 mkdirSync(reports, { recursive: true });
 const samples = [];
@@ -30,8 +31,8 @@ async function measure(args, variant) {
     detached: timed,
     env: {
       ...process.env,
-      OXY_GPUI_HEIF_TILES: variant === "B" ? "1" : "0",
-      OXY_GPUI_HIF_SHARPEN: "0",
+      OXY_GPUI_SMOKE_DWELL_MS: mode === "heif" ? "2000" : "0",
+      OXY_GPUI_HIF_SHARPEN: variant === "sharpened" ? "1" : "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -79,7 +80,7 @@ async function measure(args, variant) {
 }
 
 for (let run = 0; run < (looping ? 1 : runs); run++) {
-  for (const variant of mode === "heif" ? (run % 2 ? ["B","A"] : ["A","B"]) : ["A"]) {
+  for (const variant of mode === "heif" ? (run % 2 ? ["sharpened","plain"] : ["plain","sharpened"]) : ["A"]) {
     const args = [flags[mode], ...sequence];
     const result = await measure(args, variant);
     const lines = result.stdout.trim().split(/\r?\n/);
@@ -90,8 +91,8 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       : lines.includes("smoke complete: " + sequence.length + " previews") &&
         measurements.filter(m => m.metadata).length === sequence.length &&
         (mode === "preview" || measurements.filter(m => m.full).length === sequence.length);
-    const delivery = mode !== "heif" || measurements.some(m =>
-      m.delivery === (variant === "B" ? "tiles" : "artifact"));
+    const delivery = mode !== "heif" ||
+      measurements.filter(m => m.delivery).map(m => m.delivery).join(",") === "tiles,artifact";
     const released = mode === "grid" || mode === "scroll" ||
       measurements.some(m => m.leases === 0 && m.reads === 0);
     if (result.status !== 0 || !lines.includes("core stopped") || !ok || !delivery || !released) {

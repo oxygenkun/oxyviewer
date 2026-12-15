@@ -226,9 +226,9 @@ navigator to pan. Pinch and wheel zoom use the sensitivity in Display.
 Double-click toggles 100%. Space cycles Fit, 20% and 100%, skipping steps
 at or below Fit. Click the percentage for precise zoom up to 400%.
 F toggles camera focus areas and Alt temporarily inverts them.
-Fresh macOS profiles request native HEIF tiles on a cold cache. The Display
-preference or `OXY_GPUI_HEIF_TILES=0` selects the full JPEG path when
-sharpening is off. Fresh profiles enable Sony HIF display sharpening by default.
+All macOS profiles request native HEIF tiles on a cold cache. Core ignores the
+old `nativeTiles` setting and `OXY_GPUI_HEIF_TILES` override. Sony HIF sharpening
+defaults to on for new profiles and only affects pixels and cache matching.
 Set `OXY_GPUI_HIF_SHARPEN=0` to disable it for full-image delivery.
 For the GPU readback suite, restore DSC00449.HIF and DSC00529.ARW under
 `tests/fixtures` and run `pnpm gpui:quality` on a Mac with Metal. The command
@@ -236,6 +236,11 @@ uses an isolated profile and the optional `quality-check` feature. Set
 `OXY_GPUI_SNAPSHOTS` to an existing directory to keep test images. Rebuild
 with `pnpm gpui:build` for normal Release measurements. See the
 [quality report and comparison limits](docs/research/2026-12-14-gpui-quality.md).
+
+The HEIF probe alternates plain and sharpened runs. Each opens one file
+twice in a fresh profile. It expects tiles on the first selection and a
+matching JPEG on the second. The smoke window waits two seconds between
+selections for deferred persistence, outside both timing intervals.
 
 The loop probe repeats all inputs in one window. On macOS and Linux it
 samples process RSS every 100 ms into `tests/perf/.reports/gpui-loop.json`.

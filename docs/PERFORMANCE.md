@@ -54,7 +54,10 @@ Loupe uses the selected thumbnail for pan and zoom while the preview loads.
 Zoom steps entered before the first drawable are relative to Fit. A selection
 change resets that intent and rejects late results from both requests.
 The preview-only probe still measures the stable decoded preview. In a full
-HEIF run, Core admits both requests together. The base frame can be a thumbnail.
+HEIF run, Core admits both requests together. On macOS a thumbnail accompanies
+native tiles on a cold cache with either sharpening setting. Neighbor reads
+only predecode matching HEIF cache entries. The HEIF probe records cold and
+warm selections separately in each run.
 Measure from selection through full delivery and keep those timings separate
 from older runs that started after preview. See the [HEIF window and service
 measurements](research/2026-12-15-gpui-heif.md).

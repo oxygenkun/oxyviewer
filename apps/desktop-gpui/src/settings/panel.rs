@@ -117,11 +117,6 @@ impl Viewer {
                     ("Show grid metadata", layout.grid_metadata, Grid),
                     ("Show loupe metadata", layout.loupe_metadata, Loupe),
                     ("Sony HIF sharpening", layout.sharpen, Sharpen),
-                    (
-                        "Native HEIF tiles on cold cache",
-                        layout.native_tiles,
-                        Native,
-                    ),
                 ]
                 .map(|(key, on, op)| switch_row(key, layout.text(key), on, op)),
             );
