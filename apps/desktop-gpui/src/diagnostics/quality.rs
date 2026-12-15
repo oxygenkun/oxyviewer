@@ -1042,6 +1042,26 @@ fn workspace() -> Result<(), String> {
                 assert!(v.photo.is_none() && v.grid.deferred_preview.is_some());
             });
             capture(&mut cx, "native-grid")?;
+            let selection = cx.update(|cx| model.read(cx).count);
+            click(&mut cx, 592., 74.)?;
+            wait(&mut cx, "empty color filter", |v| {
+                v.session.visible.is_empty()
+            })?;
+            for key in ["space", "enter"] {
+                press(&mut cx, key)?;
+                cx.update(|cx| {
+                    let v = model.read(cx);
+                    assert!(v.grid.shown && v.grid.active_photo(&v.session).is_none());
+                    assert_eq!(v.count, selection);
+                    assert!(v.grid.deferred_preview.is_some());
+                });
+            }
+            capture(&mut cx, "empty-color-filter")?;
+            click(&mut cx, 592., 74.)?;
+            wait(&mut cx, "restore selection", |v| {
+                v.session.visible.len() == 2
+                    && v.grid.active_photo(&v.session) == Some(v.session.path(1))
+            })?;
             pointer(&mut cx, 532., 174., None, 2)?;
             wait(&mut cx, "RAW full", |v| !v.grid.shown && v.loupe.done)?;
             cx.update(|cx| assert!(model.read(cx).loupe.error.is_none()));
@@ -1093,6 +1113,20 @@ fn workspace() -> Result<(), String> {
             wait(&mut cx, "rating", |v| {
                 !v.management.saving && v.session.marks[0].rating == 5
             })?;
+            press(&mut cx, "6")?;
+            wait(&mut cx, "keyboard color", |v| {
+                !v.management.saving && v.grid.summary(&v.session).colored("Red")
+            })?;
+            capture(&mut cx, "native-color")?;
+            click(&mut cx, 979., 469.)?;
+            wait(&mut cx, "inspector clear color", |v| {
+                !v.management.saving && !v.grid.summary(&v.session).has_color
+            })?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(v.session.marks[1].color.is_none());
+                assert_eq!(v.session.marks[0].rating, 5);
+            });
             capture(&mut cx, "native-rated")?;
             probe(&mut cx, "stars", 482., 74.)?;
             wait(&mut cx, "rating filter", |v| {
@@ -1127,6 +1161,35 @@ fn workspace() -> Result<(), String> {
             wait(&mut cx, "clear filter", |v| {
                 v.session.filters.minimum == 0 && v.session.visible.len() == 2
             })?;
+            // Bind a wheel direction and prove it works before testing picker isolation.
+            let wheel = || {
+                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                    position: gpui::point(px(716.), px(594.)),
+                    delta: gpui::ScrollDelta::Lines(gpui::point(0., -1.)),
+                    ..Default::default()
+                })
+            };
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.bindings
+                        .capture_alternate(crate::shell::actions::Command::Edit(
+                            crate::inspector::management::Manage::Color(Some("Red")),
+                        ));
+                    cx.notify();
+                });
+            });
+            cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                .map_err(|e| e.to_string())?;
+            send(&mut cx, wheel())?;
+            cx.update(|cx| assert!(model.read(cx).bindings.capture.is_none()));
+            send(&mut cx, wheel())?;
+            wait(&mut cx, "wheel color", |v| {
+                !v.management.saving && v.grid.summary(&v.session).colored("Red")
+            })?;
+            press(&mut cx, "6")?;
+            wait(&mut cx, "keyboard clear color", |v| {
+                !v.management.saving && !v.grid.summary(&v.session).has_color
+            })?;
             // Exercise assignment and hierarchical creation only on the imported copy.
             cx.update(|cx| {
                 model.update(cx, |v, _| {
@@ -1141,6 +1204,12 @@ fn workspace() -> Result<(), String> {
                     .as_ref()
                     .is_some_and(|p| p.candidate_count() == 2)
             })?;
+            send(&mut cx, wheel())?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(v.management.picker.is_some());
+                assert!(!v.management.saving && !v.grid.summary(&v.session).has_color);
+            });
             capture(&mut cx, "tag-before-assign")?;
             click(&mut cx, 716., 594.)?;
             wait(&mut cx, "assignment", |v| {
@@ -1326,6 +1395,13 @@ fn workspace() -> Result<(), String> {
             });
             capture(&mut cx, "tag-folders")?;
             probe(&mut cx, "folder", 342., 210.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).grid.focused_folder, Some(0)));
+            press(&mut cx, "space")?;
+            check_grid(&mut cx, true, 0, 1)?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.path(0), camera));
+            click(&mut cx, 89., 196.)?;
+            check_grid(&mut cx, true, 1, 0)?;
+            click(&mut cx, 342., 210.)?;
             cx.update(|cx| assert_eq!(model.read(cx).grid.focused_folder, Some(0)));
             press(&mut cx, "enter")?;
             check_grid(&mut cx, true, 0, 1)?;
@@ -1868,6 +1944,14 @@ fn workspace() -> Result<(), String> {
         }
         if stage == "keys" {
             probe(&mut cx, "key", 580., 221.)?;
+            cx.update(|cx| assert_eq!(model.read(cx).bindings.capture, Some((0, 0))));
+            click(&mut cx, 580., 221.)?;
+            cx.update(|cx| assert!(model.read(cx).bindings.capture.is_none()));
+            click(&mut cx, 580., 221.)?;
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert!(model.read(cx).bindings.capture.is_none()));
+            capture(&mut cx, "shortcut-conflict")?;
+            click(&mut cx, 580., 221.)?;
             cx.update(|cx| assert_eq!(model.read(cx).bindings.capture, Some((0, 0))));
             press(&mut cx, "escape")?;
             cx.update(|cx| {

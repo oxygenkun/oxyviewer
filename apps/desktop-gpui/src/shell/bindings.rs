@@ -148,6 +148,12 @@ impl Bindings {
     fn pair(&self, b: &Binding) -> Pair {
         self.custom.get(b.0).cloned().unwrap_or_else(|| defaults(b))
     }
+    #[cfg(feature = "quality-check")]
+    pub(crate) fn capture_alternate(&mut self, command: Command) {
+        let index = ACTIONS.iter().position(|b| b.2 == command).unwrap();
+        self.toggle_capture(index, 1);
+    }
+
     pub fn toggle_capture(&mut self, action: usize, slot: usize) {
         let target = (action, slot);
         self.capture = (self.capture != Some(target)).then_some(target);
