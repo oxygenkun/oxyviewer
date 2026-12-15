@@ -27,7 +27,7 @@ impl Viewer {
             marks.rating.unwrap_or_default()
         };
         let enabled = filter
-            || (!self.management.saving
+            || (!self.management.show_saving()
                 && marks.count > 0
                 && self.session.position().is_some()
                 && self.management.draft.is_none());
@@ -284,7 +284,7 @@ impl Viewer {
                         div()
                             .text_color(theme.muted_foreground)
                             .text_size(CAPTION)
-                            .child(if state.saving {
+                            .child(if state.show_saving() {
                                 self.layout.text("Saving…")
                             } else {
                                 self.layout.text("Writes XMP")
@@ -336,7 +336,7 @@ impl Viewer {
                 )
             });
         if let Some(Ok(details)) = &self.details {
-            let enabled = !state.saving && self.session.position().is_some();
+            let enabled = !state.show_saving() && self.session.position().is_some();
             if selected == 1
                 && details.asset.has_sidecar
                 && matches!(

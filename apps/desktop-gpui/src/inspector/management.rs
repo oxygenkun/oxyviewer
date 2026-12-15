@@ -105,6 +105,8 @@ pub struct Management {
     pub sync: Option<oxy_core::contracts::TagSyncStatus>,
     pub search: crate::browsing::search::Search,
     pub tags: Vec<CustomTag>,
+    tag_indices: HashMap<i64, usize>,
+    tag_revision: usize,
     pub(crate) picker: Option<super::tags::Picker>,
     pub(super) tag_query: String,
     pub(crate) tag_hint: Option<(String, gpui::Task<()>)>,
@@ -117,6 +119,7 @@ pub struct Management {
     retry: BTreeSet<usize>,
     pub draft: Option<(Field, String)>,
     pub saving: bool,
+    quiet_tag_write: bool,
     pub notice: Option<String>,
     pub reading: bool,
     pub cursor: usize,
@@ -127,6 +130,41 @@ pub struct Management {
     pub(crate) details_task: Option<gpui::Task<()>>,
 }
 impl Management {
+    pub(crate) fn set_tags(&mut self, tags: Vec<CustomTag>) {
+        self.tag_indices = tags
+            .iter()
+            .enumerate()
+            .map(|(i, tag)| (tag.id, i))
+            .collect();
+        self.tags = tags;
+    }
+
+    pub(crate) fn tag(&self, id: i64) -> Option<&CustomTag> {
+        self.tags.get(*self.tag_indices.get(&id)?)
+    }
+
+    pub(super) fn show_saving(&self) -> bool {
+        self.saving && !self.quiet_tag_write
+    }
+
+    fn committed_tag(
+        &mut self,
+        session: &mut crate::workspace::Session,
+        edited: Vec<usize>,
+        id: i64,
+        adding: bool,
+    ) {
+        self.last_tag = Some(id);
+        for i in edited {
+            // Removal can leave a person contribution. Reconcile it from Core.
+            if adding && !session.marks[i].tags.contains(&id) {
+                session.marks[i].tags.push(id);
+                session.refresh_match(i);
+            }
+            self.dirty.insert(i);
+        }
+    }
+
     fn summary_batch(
         &mut self,
         visible: &[usize],
@@ -367,6 +405,32 @@ impl Viewer {
     pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
         let changes = std::mem::take(&mut *self.services.inbox.pending.lock().unwrap());
         if let Some(status) = changes.tag_status {
+            // The mirror may have created the first sidecar. Avoid re-reading
+            // camera metadata and restarting neighbor preloads for a tag edit.
+            if status.pending_count == 0
+                && let Some(Ok(details)) = &self.details
+                && !details.asset.has_sidecar
+            {
+                let path = details.asset.path.clone();
+                let selection = self.count;
+                self.run_worker(
+                    "gpui-tag-sidecar",
+                    move |core| core.files.get_asset(path).map_err(|e| e.to_string()),
+                    move |view, result, _| {
+                        if view.count == selection
+                            && let Ok(asset) = result
+                            && asset.has_sidecar
+                            && let Some(i) = view.session.selected
+                            && view.session.path(i) == asset.path
+                            && let Some(Ok(details)) = &mut view.details
+                        {
+                            details.asset.has_sidecar = true;
+                            view.session.marks[i].file = Some((&details.asset).into());
+                        }
+                    },
+                    cx,
+                );
+            }
             self.management.sync = Some(status);
         }
         for tree in changes.trees.into_values() {
@@ -473,6 +537,7 @@ impl Viewer {
         let app = Arc::clone(&self.services.core);
         let (tx, rx) = async_channel::bounded(1);
         state.reading = true;
+        let tag_revision = state.tag_revision;
         let batch = indices.clone();
         let work = move || {
             let mut failed = BTreeSet::new();
@@ -531,6 +596,12 @@ impl Viewer {
                                 view.session.project(&p);
                             }
                         }
+                        // An older summary must not undo a committed edit or restore a deleted tag.
+                        if tag_revision != view.management.tag_revision {
+                            view.management.dirty.extend(batch);
+                            cx.notify();
+                            return;
+                        }
                         let parents = all
                             .iter()
                             .filter_map(|t| Some((t.id, t.parent_id?)))
@@ -558,7 +629,7 @@ impl Viewer {
                             }
                         }
                         if view.management.tags != all {
-                            view.management.tags = all;
+                            view.management.set_tags(all);
                             view.refresh_picker();
                         }
                         if failure.is_some() {
@@ -775,6 +846,7 @@ impl Viewer {
                 if let Some(path) = self.session.current().map(ToOwned::to_owned) {
                     let target = path.clone();
                     self.management.saving = true;
+                    self.management.quiet_tag_write = true;
                     self.run_worker(
                         "gpui-tag-sources",
                         move |app| {
@@ -784,6 +856,7 @@ impl Viewer {
                         },
                         move |view, result, cx| {
                             view.management.saving = false;
+                            view.management.quiet_tag_write = false;
                             match result {
                                 Ok(sources)
                                     if sources.iter().any(|s| {
@@ -918,7 +991,9 @@ impl Viewer {
         let path = self
             .session
             .current()
-            .filter(|p| targets.iter().any(|target| target == p))
+            .filter(|p| {
+                matches!(write, Write::Metadata(_)) && targets.iter().any(|target| target == p)
+            })
             .map(ToOwned::to_owned);
         let is_root = matches!(write, Write::Remove(_) | Write::Reorder(_));
         let removed = if let Write::Remove(root) = &write {
@@ -928,6 +1003,8 @@ impl Viewer {
         };
         let app = Arc::clone(&self.services.core);
         let creation = matches!(write, Write::NewTag(..));
+        let adding = creation || matches!(write, Write::Tag(_, true));
+        let tag_write = creation || matches!(write, Write::Tag(..));
         let form = matches!(write, Write::Rename(..));
         let picker = self.management.picker.as_ref().map(|p| p.search.clone());
         let hierarchy = matches!(
@@ -935,7 +1012,7 @@ impl Viewer {
             Write::Delete(..) | Write::Rename(..) | Write::NewTag(..)
         );
         // Refresh every affected photo, including a deferred removal after selection changed.
-        let edited: Vec<_> = if creation || matches!(write, Write::Tag(..)) {
+        let edited: Vec<_> = if tag_write {
             targets
                 .iter()
                 .filter_map(|p| self.session.index(p))
@@ -966,18 +1043,38 @@ impl Viewer {
             return;
         }
         self.management.saving = true;
+        self.management.quiet_tag_write = tag_write;
         self.management.notice = None;
         if is_root {
             self.library.busy = true;
         }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = rx
-                .recv()
+            use gpui::FutureExt;
+            let mut reply = std::pin::pin!(rx.recv());
+            let result = match reply
+                .as_mut()
+                .with_timeout(
+                    std::time::Duration::from_millis(150),
+                    cx.background_executor(),
+                )
                 .await
-                .unwrap_or_else(|_| Err("Edit worker stopped".into()));
+            {
+                Ok(result) => result,
+                Err(_) => {
+                    if tag_write {
+                        let _ = this.update(cx, |view, cx| {
+                            view.management.quiet_tag_write = false;
+                            cx.notify();
+                        });
+                    }
+                    reply.await
+                }
+            }
+            .unwrap_or_else(|_| Err("Edit worker stopped".into()));
             let _ = this.update(cx, |view, cx| {
                 view.management.saving = false;
+                view.management.quiet_tag_write = false;
                 if is_root {
                     view.library.busy = false;
                 }
@@ -1012,9 +1109,12 @@ impl Viewer {
                     }
                     Ok((None, tags, applied_tag)) => {
                         view.catalog.dirty = view.catalog.active;
+                        if tags.is_some() || applied_tag.is_some() {
+                            view.management.tag_revision += 1;
+                        }
                         if let Some(tags) = tags {
                             let ids: BTreeSet<_> = tags.iter().map(|t| t.id).collect();
-                            view.management.tags = tags;
+                            view.management.set_tags(tags);
                             view.refresh_picker();
                             view.management.last_tag =
                                 view.management.last_tag.filter(|id| ids.contains(id));
@@ -1039,8 +1139,8 @@ impl Viewer {
                             view.finish_tag_edit(&picker, creation, cx);
                         }
                         if let Some(id) = applied_tag {
-                            view.management.last_tag = Some(id);
-                            view.management.dirty.extend(edited);
+                            view.management
+                                .committed_tag(&mut view.session, edited, id, adding);
                         }
                         if draft.is_some() && draft == view.management.draft {
                             view.management.draft = None;

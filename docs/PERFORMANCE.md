@@ -39,6 +39,11 @@ thumbnails remain eligible for warming. Other requests cover the visible
 range, then one grid row or two filmstrip neighbors on each side, then
 the rest of the folder. See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
 
+GPUI reads filmstrip labels from the same tag summaries as the inspector.
+A committed assignment updates the affected photos without reloading camera
+details or prefetching neighbors. The XMP indicator stays in the inspector
+header.
+
 Core reserves one metadata worker for selected requests. A second worker takes
 the highest priority available, so at most one background read can be active.
 Both share the same priority queue, promotion, per-path gates and invalidation.

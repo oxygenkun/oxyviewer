@@ -427,6 +427,18 @@ impl Viewer {
     ) -> impl IntoElement + use<> {
         let path = self.session.path(i);
         let selected = self.session.selected == Some(i);
+        let marks = &self.session.marks[i];
+        let tags: Vec<_> = marks
+            .tags
+            .iter()
+            .filter(|&&id| !self.removing_tag(id, Some(path)))
+            .filter_map(|&id| self.management.tag(id))
+            .collect();
+        let mut label = name(path);
+        for tag in &tags {
+            label.push('\n');
+            label.push_str(&tag.path.replace('|', " › "));
+        }
         let visual = row()
             .bg(cx.theme().popover)
             .rounded(cx.theme().radius)
@@ -461,7 +473,7 @@ impl Viewer {
                 viewer.upgrade()?.read(cx).drag_payload(*i)
             })
             .child(
-                button(("strip", i), name(path), Command::Select(i), true)
+                button(("strip", i), label, Command::Select(i), true)
                     .w(px(width))
                     .h(px(height - STRIP_CHROME))
                     .p(px(2.))
@@ -485,13 +497,37 @@ impl Viewer {
                             .flex_col()
                             .gap(px(3.))
                             .child(visual)
-                            .when(self.layout.grid_metadata, |d| {
+                            .when(self.layout.grid_metadata || !tags.is_empty(), |d| {
                                 d.child(
                                     row()
+                                        .w_full()
+                                        .overflow_hidden()
+                                        .gap(px(3.))
                                         .h(gpui::rems(0.875))
                                         .flex_none()
                                         .justify_center()
-                                        .child(badges(&self.session.marks[i])),
+                                        .when(self.layout.grid_metadata, |r| {
+                                            r.child(badges(marks).flex_none())
+                                        })
+                                        .children(tags.iter().take(3).map(|tag| {
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .rounded(px(3.))
+                                                .px(px(3.))
+                                                .bg(cx.theme().selection)
+                                                .text_size(CAPTION)
+                                                .line_height(gpui::rems(0.875))
+                                                .child(tag.name.clone())
+                                        }))
+                                        .when(tags.len() > 3, |r| {
+                                            r.child(
+                                                div()
+                                                    .flex_none()
+                                                    .text_size(BADGE)
+                                                    .child(format!("+{}", tags.len() - 3)),
+                                            )
+                                        }),
                                 )
                             })
                             .child(

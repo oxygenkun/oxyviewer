@@ -558,7 +558,7 @@ fn workspace() -> Result<(), String> {
                         // Only non-existent paths in the isolated profile are eligible.
                         view.clear_folder(cx);
                         view.library = Default::default();
-                        view.management.tags = tags.clone();
+                        view.management.set_tags(tags.clone());
                         let data = profile.paths().data_dir;
                         view.session
                             .append(vec![data.join("undo-a.jpg"), data.join("undo-b.jpg")]);
@@ -573,6 +573,8 @@ fn workspace() -> Result<(), String> {
                     }
                     "filmstrip" => {
                         view.layout.guide = Guide::Done;
+                        view.management.set_tags(tags.clone());
+                        view.session.marks[0].tags = vec![tag.id];
                         for i in 2..20 {
                             view.session
                                 .push(format!("DSC{i:05}.ARW").into(), Default::default());
@@ -604,7 +606,7 @@ fn workspace() -> Result<(), String> {
                     }
                     "mixed" => {
                         view.library = Default::default();
-                        view.management.tags = tags.clone();
+                        view.management.set_tags(tags.clone());
                         view.session.marks[1].tags = vec![tag.id];
                         view.session.marks[1].rating = 4;
                         view.run(&Command::All, window, cx);
@@ -1196,8 +1198,8 @@ fn workspace() -> Result<(), String> {
                     v.layout.tag_order = crate::inspector::management::TagOrder::Tree;
                 });
             });
-            move_to(&mut cx, 907., 520.)?;
-            click(&mut cx, 907., 520.)?;
+            move_to(&mut cx, width - 48., 520.)?;
+            click(&mut cx, width - 48., 520.)?;
             wait(&mut cx, "picker", |v| {
                 v.management
                     .picker
@@ -1211,12 +1213,12 @@ fn workspace() -> Result<(), String> {
                 assert!(!v.management.saving && !v.grid.summary(&v.session).has_color);
             });
             capture(&mut cx, "tag-before-assign")?;
-            click(&mut cx, 716., 594.)?;
+            click(&mut cx, width - 292., 594.)?;
             wait(&mut cx, "assignment", |v| {
                 !v.management.saving && v.session.marks[0].tags.len() == 1
             })?;
             capture(&mut cx, "tag-after-assign")?;
-            click(&mut cx, 742., 554.)?;
+            click(&mut cx, width - 260., 554.)?;
             win.update(&mut cx, |_, window, cx| {
                 use gpui::EntityInputHandler;
                 let search = model
@@ -1232,9 +1234,9 @@ fn workspace() -> Result<(), String> {
                 });
             })
             .map_err(|e| e.to_string())?;
-            move_to(&mut cx, 900., 554.)?;
+            move_to(&mut cx, width - 106., 554.)?;
             capture(&mut cx, "tag-before-create")?;
-            click(&mut cx, 900., 554.)?;
+            click(&mut cx, width - 106., 554.)?;
             wait(&mut cx, "creation", |v| {
                 !v.management.saving && v.session.marks[0].tags.len() == 2
             })?;
@@ -2141,9 +2143,9 @@ fn workspace() -> Result<(), String> {
         }
         if stage == "mixed" {
             use crate::inspector::management::TagOrder;
-            move_to(&mut cx, 1102., 535.)?;
+            move_to(&mut cx, width - 48., 535.)?;
             capture(&mut cx, "quick-add")?;
-            click(&mut cx, 1102., 535.)?;
+            click(&mut cx, width - 48., 535.)?;
             cx.update(|cx| assert!(model.read(cx).management.picker.is_some()));
             let deadline = std::time::Instant::now() + Duration::from_secs(5);
             loop {
@@ -2172,7 +2174,7 @@ fn workspace() -> Result<(), String> {
                 assert!(gpui::Focusable::focus_handle(&picker.search, cx).is_focused(window));
             })
             .map_err(|e| e.to_string())?;
-            click(&mut cx, 1099., 570.)?;
+            click(&mut cx, width - 61., 570.)?;
             capture(&mut cx, "tag-settings")?;
             click(&mut cx, 1034., 603.)?;
             cx.run_until_parked();
@@ -2180,9 +2182,9 @@ fn workspace() -> Result<(), String> {
                 assert_eq!(model.read(cx).layout.tag_order, TagOrder::Recent);
                 assert!(model.read(cx).management.picker.is_some());
             });
-            move_to(&mut cx, 1129., 639.)?;
+            move_to(&mut cx, width - 33., 639.)?;
             capture(&mut cx, "tag-recent")?;
-            click(&mut cx, 1129., 639.)?;
+            click(&mut cx, width - 33., 639.)?;
             capture(&mut cx, "tag-menu")?;
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(model.read(cx).management.picker.is_some()));

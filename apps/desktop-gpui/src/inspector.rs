@@ -101,35 +101,38 @@ impl Viewer {
             .border_color(theme.border)
             .bg(theme.sidebar)
             .px(px(13.))
-            .pb_3()
-            .when_some(
-                self.management
-                    .sync
-                    .as_ref()
-                    .filter(|s| s.failed_count + s.pending_count > 0),
-                |panel, status| {
-                    let label = l.sync_summary(status);
-                    panel.child(row().child(div().flex_1().child(label)).when(
-                        status.failed_count > 0,
-                        |r| {
-                            r.child(
-                                button(
-                                    "retry-tags",
-                                    status
-                                        .last_error
-                                        .clone()
-                                        .unwrap_or_else(|| l.text("Retry").into()),
-                                    Command::File(crate::operations::Action::RetryTags),
-                                    true,
-                                )
-                                .child(l.text("Retry")),
-                            )
-                        },
-                    ))
-                },
-            );
+            .pb_3();
+        // A short XMP drain must never insert a row above the inspector.
+        let sync = self.management.sync.as_ref().and_then(|status| {
+            use gpui_kit::assets::IconName;
+            let failed = status.failed_count > 0;
+            if !failed && status.pending_count == 0 {
+                return None;
+            }
+            let mut label = l.sync_summary(status);
+            if failed {
+                if let Some(error) = &status.last_error {
+                    label.push_str(&format!(" · {error}"));
+                }
+                label.push_str(&format!(" · {}", l.text("Retry")));
+            }
+            Some(
+                button(
+                    "retry-tags",
+                    label,
+                    Command::File(crate::operations::Action::RetryTags),
+                    failed,
+                )
+                .child(if failed {
+                    icon(IconName::TriangleAlert, 13.).text_color(theme.danger)
+                } else {
+                    icon(IconName::RefreshCw, 13.).text_color(theme.muted_foreground)
+                }),
+            )
+        });
         let Some(path) = self.grid.active_photo(&self.session) else {
             return panel
+                .children(sync)
                 .when_some(self.management.notice.clone(), |d, msg| {
                     d.child(div().text_color(theme.primary).child(msg))
                 })
@@ -192,9 +195,7 @@ impl Viewer {
                         d.child(Spinner::new().xsmall())
                             .child(l.text("Reading metadata…"))
                     })
-                    .when(self.management.saving, |d| {
-                        d.child(div().text_color(theme.primary).child(l.text("Saving…")))
-                    })
+                    .children(sync)
                     .child(
                         button(
                             "file-actions",
