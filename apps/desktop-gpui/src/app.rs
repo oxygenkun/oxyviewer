@@ -182,6 +182,9 @@ impl Viewer {
             self.request_preview(request.clone(), cx);
         }
         self.request_details(request, cx);
+        if !self.smoke {
+            self.focus_thumbnail(index, cx);
+        }
     }
 
     pub(crate) fn request_preview(&self, request: Request, cx: &mut Context<Self>) {
