@@ -596,6 +596,14 @@ export async function startAssetDrag(paths: string[], previewPath = paths[0]): P
   }
 }
 
+// Seed from the document start so a WebView reload can supersede earlier IPC.
+let mediaSelectionGeneration = Math.floor(performance.timeOrigin * 1000);
+
+export async function setMediaSelection(path?: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke("set_media_selection", { path: path ?? null, generation: ++mediaSelectionGeneration });
+}
+
 export async function getAssetDetails(asset: AssetSummary): Promise<AssetDetails> {
   if (!isTauri()) {
     demoTagObserved.add(asset.path);
@@ -655,6 +663,7 @@ export async function getAssetDetails(asset: AssetSummary): Promise<AssetDetails
   }
   const result = await invoke<AssetDetailsResult>("get_asset_details", { path: asset.path });
   acceptMetadataProjection(result.metadataProjection);
+  perfMark("metadata:details", { assetName: asset.name });
   return result.details;
 }
 

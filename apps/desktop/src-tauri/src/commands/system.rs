@@ -90,7 +90,14 @@ pub(crate) fn close_debug_queue_window(app: AppHandle) -> Result<(), String> {
 
 /// Writes the performance harness report JSON to a runner-owned path.
 #[tauri::command]
-pub(crate) fn write_perf_report(path: PathBuf, contents: String) -> Result<(), String> {
+pub(crate) fn write_perf_report(
+    path: PathBuf,
+    contents: String,
+    selected: State<'_, super::SelectedMedia>,
+) -> Result<(), String> {
+    if let Some(opens) = selected.content_opens() {
+        eprintln!("selection media_opens={opens}");
+    }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
