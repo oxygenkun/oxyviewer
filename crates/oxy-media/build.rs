@@ -124,6 +124,9 @@ fn build_apple_media(manifest_dir: &Path) {
     }
 
     let image_io_wrapper = manifest_dir.join("src/backends/apple_image_io/wrapper.c");
+    let sharpen = manifest_dir.join("src/backends/apple_image_io/sharpen.m");
+    println!("cargo:rerun-if-changed={}", sharpen.display());
+    println!("cargo:rustc-link-lib=framework=Metal");
     let core_image_wrapper = manifest_dir.join("src/backends/apple_core_image/wrapper.m");
     println!("cargo:rerun-if-changed={}", image_io_wrapper.display());
     println!("cargo:rerun-if-changed={}", core_image_wrapper.display());
@@ -143,6 +146,7 @@ fn build_apple_media(manifest_dir: &Path) {
         .extra_warnings(false)
         .flag("-fblocks")
         .flag("-fobjc-arc")
+        .file(sharpen)
         .file(core_image_wrapper)
         .compile("oxy_apple_core_image");
 }

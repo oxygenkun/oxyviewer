@@ -1,7 +1,5 @@
 use crate::MediaError;
-#[cfg(test)]
-use image::RgbaImage;
-use image::{DynamicImage, ImageBuffer, Rgba};
+use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
 use std::{
     fs::File,
     io::{Read, Seek, SeekFrom},
@@ -24,6 +22,13 @@ fn lock_heif_transcode() -> std::sync::MutexGuard<'static, ()> {
 }
 
 unsafe extern "C" {
+    fn oxy_heif_metal_sharpen(
+        pixels: *mut u8,
+        length: usize,
+        width: u32,
+        height: u32,
+        source: *const std::ffi::c_char,
+    ) -> bool;
     fn oxy_apple_image_io_can_decode(path: *const u8, path_len: usize) -> i32;
     fn oxy_apple_image_io_decode_rgba8(
         path: *const u8,
@@ -70,6 +75,28 @@ unsafe extern "C" {
 
 pub fn capability() -> Result<(), MediaError> {
     Ok(())
+}
+
+/// Bound each of the two temporary Metal buffers to one native display frame.
+/// Failure keeps the CPU input intact for the existing per-tile computation.
+pub(crate) fn sharpen_display(image: &mut RgbaImage) -> bool {
+    let (width, height) = image.dimensions();
+    let bytes = image.as_mut();
+    if bytes.is_empty() || bytes.len() > 256 * 1024 * 1024 {
+        return false;
+    }
+    let source = concat!(include_str!("apple_image_io/sharpen.metal"), "\0");
+    // SAFETY: RgbaImage is tightly packed. The wrapper reads the nul-terminated
+    // source synchronously and finishes all writes before returning.
+    unsafe {
+        oxy_heif_metal_sharpen(
+            bytes.as_mut_ptr(),
+            bytes.len(),
+            width,
+            height,
+            source.as_ptr().cast(),
+        )
+    }
 }
 
 pub fn can_decode(path: &Path) -> Result<(), MediaError> {

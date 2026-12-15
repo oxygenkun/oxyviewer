@@ -307,13 +307,20 @@ impl HeifDecodeService {
                 codec,
                 presentation,
             } => {
-                // Keep canonical pixels unsharpened for cache persistence and
-                // apply display sharpening only while cropping. Presentation
-                // facts come from the selected backend; fallback RGB is not
-                // assumed to have undergone an sRGB transform.
+                // A Display session persists its displayed tiles. An unsharpened
+                // session keeps canonical pixels for the None cache variant.
                 let image = image.into_rgba8();
+                #[cfg(target_os = "macos")]
+                let (image, sharpen_on_crop) = {
+                    let mut image = image;
+                    let cpu = display_sharpening
+                        && !crate::backends::apple_image_io::sharpen_display(&mut image);
+                    (image, cpu)
+                };
+                #[cfg(not(target_os = "macos"))]
+                let sharpen_on_crop = display_sharpening;
                 for (x, y) in tile_coordinates(image.width(), image.height(), session.tile_size) {
-                    let tile = crop_rgba(&image, x, y, session.tile_size, display_sharpening);
+                    let tile = crop_rgba(&image, x, y, session.tile_size, sharpen_on_crop);
                     let event = tile_event(session, x, y, tile.width, tile.height, false);
                     if display_sharpening {
                         cache_tiles.push(tile_cache::PositionedTile {
@@ -872,6 +879,28 @@ mod tests {
         let (stride, bytes) = rgba_payload(&tile);
         assert_eq!((tile.width, tile.height, stride), (88, 38, 352));
         assert_eq!(bytes.len(), 88 * 38 * 4);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn metal_matches_cpu_at_edges_and_tile_boundaries() {
+        for (w, h) in [(1, 1), (1, 31), (517, 523)] {
+            let mut image = RgbaImage::from_fn(w, h, |x, y| {
+                image::Rgba([
+                    (x * 17 + y * 31) as u8,
+                    (x ^ y) as u8,
+                    (x * 113 + y * 67) as u8,
+                    (x + y) as u8,
+                ])
+            });
+            let HeifTileData::Rgba { bytes, .. } = crop_rgba_rect(&image, 0, 0, w, h, true).payload
+            else {
+                unreachable!()
+            };
+            assert!(crate::backends::apple_image_io::sharpen_display(&mut image));
+            assert_eq!(image.as_raw().as_slice(), bytes.as_ref());
+        }
     }
 
     #[test]
