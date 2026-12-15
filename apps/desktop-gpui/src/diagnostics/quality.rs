@@ -1649,7 +1649,8 @@ fn workspace() -> Result<(), String> {
             );
             cx.update(|cx| assert!(model.read(cx).zoom, "preview reset pending zoom"));
             let before = cx.update(|cx| model.read(cx).loupe.offset.0);
-            pointer(&mut cx, 885., 455., Some(895.), 1)?;
+            // Drag from the centered portrait thumbnail, not the panel padding.
+            pointer(&mut cx, 837., 455., Some(847.), 1)?;
             cx.update(|cx| {
                 let view = model.read(cx);
                 assert!(
@@ -1657,6 +1658,61 @@ fn workspace() -> Result<(), String> {
                     "Navigator did not pan the magnified photo in the expected direction"
                 );
                 assert_eq!(view.session.selected, Some(1));
+            });
+            // Compare the zoom readout itself, away from the trigger and the
+            // panel. An open popover must keep its parent toolbar painted.
+            let readout = |cx: &mut HeadlessAppContext| -> Result<_, String> {
+                let frame = cx
+                    .capture_screenshot(win.into())
+                    .map_err(|e| e.to_string())?;
+                Ok(image::imageops::crop_imm(&frame, 535, 540, 40, 18).to_image())
+            };
+            let shown = readout(&mut cx)?;
+            move_to(&mut cx, 655., 549.)?;
+            click(&mut cx, 655., 549.)?;
+            click(&mut cx, 800., 442.)?;
+            cx.update(|cx| assert!(model.read(cx).layout.auto_hide));
+            move_to(&mut cx, 730., 539.)?;
+            click(&mut cx, 730., 539.)?;
+            cx.update(|cx| {
+                assert_eq!(
+                    model.read(cx).layout.navigator_corner,
+                    crate::loupe::Corner::TopLeft
+                );
+            });
+            assert!(
+                readout(&mut cx)? == shown,
+                "Toolbar disappeared over its settings"
+            );
+            capture(&mut cx, "loupe-options")?;
+            press(&mut cx, "escape")?;
+            cx.update(|cx| assert!(model.read(cx).zoom, "Escape reached the photo"));
+            move_to(&mut cx, 440., 320.)?;
+            assert!(
+                readout(&mut cx)? != shown,
+                "Toolbar remained visible after dismissal"
+            );
+            move_to(&mut cx, 655., 549.)?;
+            assert!(
+                readout(&mut cx)? == shown,
+                "Toolbar did not reappear on hover"
+            );
+            click(&mut cx, 655., 549.)?;
+            move_to(&mut cx, 800., 442.)?;
+            assert!(
+                readout(&mut cx)? == shown,
+                "Toolbar disappeared on entering the panel"
+            );
+            click(&mut cx, 800., 442.)?;
+            click(&mut cx, 875., 539.)?;
+            click(&mut cx, 440., 320.)?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(!view.layout.auto_hide);
+                assert_eq!(
+                    view.layout.navigator_corner,
+                    crate::loupe::Corner::BottomRight
+                );
             });
             press(&mut cx, "space")?;
         }

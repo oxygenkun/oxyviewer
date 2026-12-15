@@ -105,7 +105,7 @@ pub fn install(cx: &mut App) {
         KeyBinding::new(key("cmd-q", "ctrl-q"), Quit, None),
         KeyBinding::new("f11", FullScreen, None),
         // Let Kit dismiss the active menu without changing selection or view.
-        KeyBinding::new("escape", Escape, Some("!PopupMenu")),
+        KeyBinding::new("escape", Escape, Some("!PopupMenu && !PopoverContent")),
         KeyBinding::new("=", Step(1), Some("Viewer")),
         KeyBinding::new("-", Step(-1), Some("Viewer")),
         KeyBinding::new(
@@ -537,8 +537,13 @@ impl Viewer {
                 Tree(_, true)
                     | Parked(_, _, true)
                     | Catalog(crate::browsing::catalog::Browse::Expand(_))
+                    | Settings(
+                        crate::settings::Setting::AutoHide
+                            | crate::settings::Setting::Navigator
+                            | crate::settings::Setting::Corner(_)
+                    )
             ) {
-                // A disclosure leaves focus with Kit so the next arrow still navigates the tree.
+                // Keep focus in Kit trees and the loupe popover for the next key.
                 window.focus(&self.focus, cx);
             }
         }

@@ -167,7 +167,7 @@ impl PhotoTheme for Theme {
         self.primary.opacity(0.16)
     }
     fn navigator_fill(&self) -> gpui::Hsla {
-        self.primary.opacity(0.08)
+        self.primary.opacity(0.09)
     }
 }
 

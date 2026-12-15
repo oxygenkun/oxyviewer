@@ -103,24 +103,33 @@ impl RenderOnce for RangeField {
 }
 
 #[derive(IntoElement)]
-pub(super) struct SwitchRow {
+pub(crate) struct SwitchRow {
+    compact: bool,
     id: &'static str,
     label: &'static str,
     checked: bool,
     setting: Setting,
 }
 
-pub(super) fn switch_row(
+pub(crate) fn switch_row(
     id: &'static str,
     label: &'static str,
     checked: bool,
     setting: Setting,
 ) -> SwitchRow {
     SwitchRow {
+        compact: false,
         id,
         label,
         checked,
         setting,
+    }
+}
+
+impl SwitchRow {
+    pub(crate) fn compact(mut self) -> Self {
+        self.compact = true;
+        self
     }
 }
 
@@ -174,6 +183,9 @@ impl RenderOnce for SwitchRow {
             .checked(self.checked)
             .accessibility_label(self.label)
             .map(preference_row)
+            .when(self.compact, |row| {
+                row.min_h(px(34.)).px(px(2.)).gap_1().text_size(CAPTION)
+            })
             .rounded(theme.radius)
             .cursor_pointer()
             .hover(|s| s.bg(theme.group_box))
