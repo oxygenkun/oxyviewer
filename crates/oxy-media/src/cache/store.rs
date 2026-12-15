@@ -684,8 +684,8 @@ impl DiskMediaCache {
 
     fn protected_paths(&self) -> Result<Vec<PathBuf>, MediaError> {
         let mut protected = self.inner.leases.protected_paths();
-        let protected_ids = self.protected_lease_ids()?;
-        for artifact in collect_artifacts(&self.inner.root)? {
+        let protected_ids = self.protected_lease_ids(&|| false)?;
+        for artifact in collect_artifacts(&self.inner.root, &|| false)? {
             if protected_ids.contains(&lease_marker_id(&artifact.path)) {
                 protected.push(artifact.path);
             }
@@ -693,7 +693,10 @@ impl DiskMediaCache {
         Ok(protected)
     }
 
-    fn protected_lease_ids(&self) -> Result<HashSet<String>, MediaError> {
+    fn protected_lease_ids(
+        &self,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<HashSet<String>, MediaError> {
         let mut protected_ids = self
             .inner
             .leases
@@ -703,6 +706,7 @@ impl DiskMediaCache {
             .collect::<HashSet<_>>();
         let now = SystemTime::now();
         for marker in fs::read_dir(self.inner.root.join(LEASE_FOLDER))? {
+            check_cancelled(cancelled)?;
             let marker = marker?;
             if !marker.file_type()?.is_file() {
                 continue;
@@ -730,21 +734,28 @@ impl DiskMediaCache {
     }
 
     pub fn usage(&self) -> Result<CacheUsage, MediaError> {
+        self.usage_cancellable(&|| false)
+    }
+
+    fn usage_cancellable(&self, cancelled: &impl Fn() -> bool) -> Result<CacheUsage, MediaError> {
+        check_cancelled(cancelled)?;
         // Readers and publishers can proceed while usage is enumerated. Clear
         // and individual prune deletions still coordinate through this lock.
         let cache_lock = self.open_cache_lock()?;
         FileExt::lock_shared(&cache_lock)?;
-        let usage = collect_artifacts(&self.inner.root)?.into_iter().fold(
-            CacheUsage {
-                size_bytes: 0,
-                artifact_count: 0,
-            },
-            |mut usage, artifact| {
-                usage.size_bytes = usage.size_bytes.saturating_add(artifact.size_bytes);
-                usage.artifact_count += 1;
-                usage
-            },
-        );
+        let usage = collect_artifacts(&self.inner.root, cancelled)?
+            .into_iter()
+            .fold(
+                CacheUsage {
+                    size_bytes: 0,
+                    artifact_count: 0,
+                },
+                |mut usage, artifact| {
+                    usage.size_bytes = usage.size_bytes.saturating_add(artifact.size_bytes);
+                    usage.artifact_count += 1;
+                    usage
+                },
+            );
         FileExt::unlock(&cache_lock)?;
         Ok(usage)
     }
@@ -758,10 +769,22 @@ impl DiskMediaCache {
         max_size_bytes: u64,
         protected_path: Option<&Path>,
     ) -> Result<CacheUsage, MediaError> {
+        self.prune_cancellable(max_size_bytes, protected_path, &|| false)
+    }
+
+    /// Background maintenance may stop between entries. Once an artifact is
+    /// removed, finish repairing its manifest before observing cancellation.
+    pub fn prune_cancellable(
+        &self,
+        max_size_bytes: u64,
+        protected_path: Option<&Path>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<CacheUsage, MediaError> {
+        check_cancelled(cancelled)?;
         let cache_lock = self.open_cache_lock()?;
         FileExt::lock_shared(&cache_lock)?;
         let generation = self.current_generation_unlocked()?;
-        let mut artifacts = collect_artifacts(&self.inner.root)?;
+        let mut artifacts = collect_artifacts(&self.inner.root, cancelled)?;
         FileExt::unlock(&cache_lock)?;
         let mut total = artifacts
             .iter()
@@ -784,8 +807,10 @@ impl DiskMediaCache {
                 artifact_count: artifacts.len(),
             });
         }
+        check_cancelled(cancelled)?;
         artifacts.sort_by_key(|artifact| artifact.modified);
         for artifact in &artifacts {
+            check_cancelled(cancelled)?;
             if (total <= max_size_bytes && !stale_staging(artifact))
                 || protected_path == Some(artifact.path.as_path())
             {
@@ -816,12 +841,13 @@ impl DiskMediaCache {
                 || metadata.len() != artifact.size_bytes
                 || metadata.modified().ok() != Some(artifact.modified)
                 || self
-                    .protected_lease_ids()?
+                    .protected_lease_ids(cancelled)?
                     .contains(&lease_marker_id(&artifact.path))
             {
                 FileExt::unlock(&cache_lock)?;
                 continue;
             }
+            check_cancelled(cancelled)?;
             match fs::remove_file(&artifact.path) {
                 Ok(()) => {
                     total = total.saturating_sub(artifact.size_bytes);
@@ -839,7 +865,7 @@ impl DiskMediaCache {
             }
             FileExt::unlock(&cache_lock)?;
         }
-        self.usage()
+        self.usage_cancellable(cancelled)
     }
 
     fn source_dir(&self, source: &SourceRevision) -> PathBuf {
@@ -1677,16 +1703,28 @@ struct OwnedArtifact {
     modified: SystemTime,
 }
 
-fn collect_artifacts(root: &Path) -> Result<Vec<OwnedArtifact>, MediaError> {
+fn check_cancelled(cancelled: &impl Fn() -> bool) -> Result<(), MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    Ok(())
+}
+
+fn collect_artifacts(
+    root: &Path,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Vec<OwnedArtifact>, MediaError> {
     let mut artifacts = Vec::new();
-    collect_regular_files(&root.join(".backend-tmp"), &mut artifacts)?;
+    collect_regular_files(&root.join(".backend-tmp"), &mut artifacts, cancelled)?;
     for prefix in fs::read_dir(root)? {
+        check_cancelled(cancelled)?;
         let prefix = prefix?;
         let prefix_name = prefix.file_name().to_string_lossy().into_owned();
         if !prefix.file_type()?.is_dir() || !is_lower_hex(&prefix_name, 2) {
             continue;
         }
         for source in fs::read_dir(prefix.path())? {
+            check_cancelled(cancelled)?;
             let source = source?;
             let source_name = source.file_name().to_string_lossy().into_owned();
             if !source.file_type()?.is_dir()
@@ -1695,8 +1733,9 @@ fn collect_artifacts(root: &Path) -> Result<Vec<OwnedArtifact>, MediaError> {
             {
                 continue;
             }
-            collect_regular_files(&source.path().join(".tmp"), &mut artifacts)?;
+            collect_regular_files(&source.path().join(".tmp"), &mut artifacts, cancelled)?;
             for artifact in fs::read_dir(source.path())? {
+                check_cancelled(cancelled)?;
                 let artifact = artifact?;
                 let name = artifact.file_name();
                 if !artifact.file_type()?.is_file() || name == MANIFEST_FILE {
@@ -1712,6 +1751,7 @@ fn collect_artifacts(root: &Path) -> Result<Vec<OwnedArtifact>, MediaError> {
 fn collect_regular_files(
     directory: &Path,
     artifacts: &mut Vec<OwnedArtifact>,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<(), MediaError> {
     let metadata = match fs::symlink_metadata(directory) {
         Ok(metadata) => metadata,
@@ -1725,6 +1765,7 @@ fn collect_regular_files(
         )));
     }
     for entry in fs::read_dir(directory)? {
+        check_cancelled(cancelled)?;
         let entry = entry?;
         if entry.file_type()?.is_file() {
             push_owned_artifact(&entry.path(), artifacts)?;
@@ -2380,6 +2421,51 @@ mod tests {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ));
         assert_eq!(receiver.recv().unwrap().unwrap(), 7);
+    }
+
+    #[test]
+    fn prune_can_stop_while_enumerating_sources_and_releases_the_cache_lock() {
+        let (directory, source) = fixture();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let prefix = cache.root().join("ab");
+        for i in 0..32 {
+            fs::create_dir_all(prefix.join(format!("ab{i:062x}"))).unwrap();
+        }
+        cache
+            .publish(pending(&source, 64, cache.generation().unwrap()))
+            .unwrap();
+        let checks = std::cell::Cell::new(0);
+        let result = cache.prune_cancellable(u64::MAX, None, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() >= 16
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        let lock = cache.open_cache_lock().unwrap();
+        FileExt::try_lock_exclusive(&lock).unwrap();
+        FileExt::unlock(&lock).unwrap();
+        assert!(cache.lookup(&request(&source, 64)).unwrap().is_some());
+    }
+
+    #[test]
+    fn cancelled_prune_finishes_manifest_repair_before_stopping() {
+        let (directory, source) = fixture();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let paths = [64, 128].map(|size| {
+            let publication = cache.publish(pending(&source, size, generation)).unwrap();
+            let ArtifactLocation::Managed(path) = publication.artifact.location else {
+                panic!("expected a managed artifact");
+            };
+            path
+        });
+        let result = cache.prune_cancellable(0, None, &|| paths.iter().any(|p| !p.exists()));
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        let dir = cache.source_dir(&source);
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(dir.join(MANIFEST_FILE)).unwrap()).unwrap();
+        assert_eq!(manifest.artifacts.len(), 1);
+        assert!(dir.join(&manifest.artifacts[0].file_name).is_file());
+        assert_eq!(cache.prune(0).unwrap().artifact_count, 0);
     }
 
     #[test]
