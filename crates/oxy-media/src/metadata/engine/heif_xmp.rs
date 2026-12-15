@@ -1,17 +1,12 @@
 //! Bounded HEIF primary-image XMP reads without opening a decoder context.
 
-use std::{
-    fs::File,
-    io::{BufReader, Read, Seek},
-    path::Path,
-};
+use std::io::{BufReader, Cursor, Read, Seek};
 
 const LIMIT: u64 = 1024 * 1024;
 
 /// Enable direct reads for the qualified Sony SHIF layout.
-pub(super) fn read_shif(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
-    let mut reader = BufReader::new(&mut file);
+pub(super) fn read_shif(bytes: &[u8]) -> Option<String> {
+    let mut reader = BufReader::new(Cursor::new(bytes));
     let ftyp = read_box(&mut reader, b"ftyp", 4096)?;
     if !ftyp.starts_with(b"SHIF")
         && !ftyp
@@ -200,16 +195,19 @@ mod tests {
         file.write_all(&bmff_box(b"meta", &meta)).unwrap();
         file.seek(SeekFrom::Start(u64::from(offset))).unwrap();
         file.write_all(packet.as_bytes()).unwrap();
-        assert_eq!(read_shif(file.path()), Some(packet.into()));
+        assert_eq!(
+            read_shif(&std::fs::read(file.path()).unwrap()),
+            Some(packet.into())
+        );
 
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(&bmff_box(b"ftyp", b"heix\0\0\0\0mif1"))
             .unwrap();
-        assert_eq!(read_shif(file.path()), None);
+        assert_eq!(read_shif(&std::fs::read(file.path()).unwrap()), None);
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(&shif).unwrap();
 
         file.as_file().set_len(u64::from(offset)).unwrap();
-        assert_eq!(read_shif(file.path()), None);
+        assert_eq!(read_shif(&std::fs::read(file.path()).unwrap()), None);
     }
 }

@@ -7,7 +7,8 @@ use std::path::Path;
 use crate::{ImageDimensions, MediaError};
 
 pub fn dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
-    let context = open(path)?;
+    let input = crate::media_input::MediaInput::open(path)?;
+    let context = open(path, input.bytes())?;
     let handle = context
         .primary_image_handle()
         .map_err(|error| heif_error(path, error))?;
@@ -22,7 +23,8 @@ pub(crate) fn decode_frame(
     request: crate::request::MediaRequest,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
     let max_size = request.max_size;
-    let context = open(path)?;
+    let input = crate::media_input::MediaInput::open(path)?;
+    let context = open(path, input.bytes())?;
     let handle = context
         .primary_image_handle()
         .map_err(|error| heif_error(path, error))?;
@@ -139,7 +141,8 @@ const fn may_use_undersized_thumbnail(allow_interim: bool) -> bool {
 }
 
 pub fn decode_full_rgb8(path: &Path) -> Result<DynamicImage, MediaError> {
-    let context = open(path)?;
+    let input = crate::media_input::MediaInput::open(path)?;
+    let context = open(path, input.bytes())?;
     let handle = context
         .primary_image_handle()
         .map_err(|error| heif_error(path, error))?;
@@ -180,9 +183,8 @@ fn image_from_rgb8_plane(
     Ok(DynamicImage::ImageRgb8(buffer))
 }
 
-fn open(path: &Path) -> Result<HeifContext<'static>, MediaError> {
-    let path_string = path.to_string_lossy();
-    HeifContext::read_from_file(&path_string).map_err(|error| heif_error(path, error))
+fn open<'a>(path: &Path, bytes: &'a [u8]) -> Result<HeifContext<'a>, MediaError> {
+    HeifContext::read_from_bytes(bytes).map_err(|error| heif_error(path, error))
 }
 
 fn heif_error(path: &Path, error: impl std::fmt::Display) -> MediaError {

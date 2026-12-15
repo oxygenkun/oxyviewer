@@ -14,8 +14,9 @@ pub(crate) fn decode_pixels(
     cancellation: &CancellationToken,
 ) -> Result<MediaPixels, MediaError> {
     check_cancelled(cancellation)?;
-    let length = std::fs::metadata(path)?.len();
-    let reader = ImageReader::open(path)?.with_guessed_format()?;
+    let input = crate::media_input::MediaInput::open(path)?;
+    let length = input.bytes().len() as u64;
+    let reader = ImageReader::new(input.reader()).with_guessed_format()?;
     let format = reader.format();
     let dimensions: PixelDimensions = reader.into_dimensions()?.into();
     let plan = libjpeg::plan_decode(EncodedDimensions(dimensions), target);
@@ -31,7 +32,7 @@ pub(crate) fn decode_pixels(
         estimate(dimensions, 16, length)?
     };
     let _permit = decode_control::acquire_pixel_input(cost, &|| cancellation.is_cancelled())?;
-    decode_with_limit(path, revision, target, cost, cancellation)
+    decode_bytes_with_limit(input.bytes(), revision, target, cost, cancellation)
 }
 
 pub(crate) fn decode_with_limit(
@@ -41,16 +42,23 @@ pub(crate) fn decode_with_limit(
     cost: usize,
     cancellation: &CancellationToken,
 ) -> Result<MediaPixels, MediaError> {
-    let mut reader = ImageReader::open(path)?.with_guessed_format()?;
-    let bytes = if reader.format() == Some(ImageFormat::Jpeg) {
-        Some(std::fs::read(path)?)
-    } else {
-        None
-    };
+    let input = crate::media_input::MediaInput::open(path)?;
+    decode_bytes_with_limit(input.bytes(), revision, target, cost, cancellation)
+}
+
+fn decode_bytes_with_limit(
+    bytes: &[u8],
+    revision: &SourceRevision,
+    target: u32,
+    cost: usize,
+    cancellation: &CancellationToken,
+) -> Result<MediaPixels, MediaError> {
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let bytes = (reader.format() == Some(ImageFormat::Jpeg)).then_some(bytes);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(cost as u64);
     reader.limits(limits);
-    decode_reader(reader, bytes.as_deref(), revision, target, cancellation)
+    decode_reader(reader, bytes, revision, target, cancellation)
 }
 
 pub(crate) fn decode_bytes(
@@ -63,12 +71,7 @@ pub(crate) fn decode_bytes(
     let dimensions: PixelDimensions = probe.into_dimensions()?.into();
     let cost = estimate(dimensions, 16, bytes.len() as u64)?;
     let _permit = decode_control::acquire_pixel_input(cost, &|| cancellation.is_cancelled())?;
-    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
-    let jpeg = (reader.format() == Some(ImageFormat::Jpeg)).then_some(bytes);
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(cost as u64);
-    reader.limits(limits);
-    decode_reader(reader, jpeg, revision, target, cancellation)
+    decode_bytes_with_limit(bytes, revision, target, cost, cancellation)
 }
 
 fn decode_reader<R: std::io::BufRead + std::io::Seek + Send>(

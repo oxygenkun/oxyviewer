@@ -86,6 +86,7 @@ pub(crate) struct SummaryMetadataFingerprint {
     source_size_bytes: u64,
     sidecar_modified_at_ns: Option<u128>,
     sidecar_size_bytes: Option<u64>,
+    source_identity: Option<u64>,
     metadata_digest: Option<u64>,
 }
 
@@ -93,7 +94,7 @@ pub(crate) struct SummaryMetadataFingerprint {
 pub(crate) struct SummaryMetadataSource {
     pub(crate) fingerprint: SummaryMetadataFingerprint,
     xmp: Option<Arc<SummaryXmp>>,
-    pub(crate) raw: Option<oxy_media::source::FileObservation>,
+    pub(crate) original: Option<oxy_media::source::FileObservation>,
 }
 
 #[derive(Debug)]
@@ -134,8 +135,8 @@ impl SummaryMetadataSource {
     }
 
     pub(crate) fn current(&self, path: &Path) -> bool {
-        if self.raw.as_ref().is_some_and(|raw| {
-            oxy_media::source::observe_media_file(path).as_ref().ok() != Some(raw)
+        if self.original.as_ref().is_some_and(|original| {
+            oxy_media::source::observe_media_file(path).as_ref().ok() != Some(original)
         }) {
             return false;
         }
@@ -612,6 +613,7 @@ fn summary_metadata_fingerprint(
 pub(crate) fn summary_metadata_source(
     asset: &crate::browse::types::AssetSummary,
 ) -> SummaryMetadataSource {
+    let original = oxy_media::source::observe_media_file(&asset.path).ok();
     let sidecar = sidecar_path(&asset.path);
     let sidecar_metadata = fs::metadata(&sidecar).ok();
     let (metadata_digest, xmp) = if sidecar_metadata.as_ref().is_some_and(fs::Metadata::is_file) {
@@ -627,20 +629,12 @@ pub(crate) fn summary_metadata_source(
     } else {
         (None, None)
     };
-    // Same-size replacement within a millisecond must invalidate an in-memory
-    // RAW detail just as it invalidates the persistent embedded facts.
-    let raw = (asset.kind == AssetKind::Raw)
-        .then(|| oxy_media::source::observe_media_file(&asset.path).ok())
-        .flatten();
-    let metadata_digest = raw.as_ref().map_or(metadata_digest, |source| {
-        let key = format!(
-            "{}:{}",
-            source.revision_id(),
-            metadata_digest.unwrap_or_default()
-        );
-        Some(stable_bytes_digest(key.as_bytes()))
-    });
+    // Include inode/file identity independently of the XMP digest. A replacement
+    // may preserve both file length and modification time.
     let fingerprint = SummaryMetadataFingerprint {
+        source_identity: original
+            .as_ref()
+            .map(|file| stable_bytes_digest(file.revision_id().as_bytes())),
         source_modified_at_ms: asset.modified_at_ms,
         source_size_bytes: asset.size_bytes,
         sidecar_modified_at_ns: sidecar_metadata
@@ -654,7 +648,7 @@ pub(crate) fn summary_metadata_source(
     SummaryMetadataSource {
         fingerprint,
         xmp: xmp.map(Arc::new),
-        raw,
+        original,
     }
 }
 
@@ -665,11 +659,12 @@ pub fn metadata_source_revision(asset: &crate::browse::types::AssetSummary) -> S
 impl SummaryMetadataFingerprint {
     pub(crate) fn source_revision(self) -> String {
         format!(
-            "{}:{}:{}:{}:{}",
+            "{}:{}:{}:{}:{}:{}",
             self.source_modified_at_ms,
             self.source_size_bytes,
             self.sidecar_modified_at_ns.unwrap_or_default(),
             self.sidecar_size_bytes.unwrap_or_default(),
+            self.source_identity.unwrap_or_default(),
             self.metadata_digest.unwrap_or_default()
         )
     }
@@ -1467,6 +1462,29 @@ mod tests {
 
         shared_caller.invalidate_summary_directory(directory.path());
         assert!(facade.summary_cache.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn same_size_and_time_raster_replacement_invalidates_selected_details() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("photo.jpg");
+        fs::write(&path, b"original").unwrap();
+        let asset = crate::files::FsCatalog::default().get_asset(&path).unwrap();
+        let old = summary_metadata_source(&asset);
+        let replacement = directory.path().join("replacement.jpg");
+        fs::write(&replacement, b"replaced").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(fs::metadata(&path).unwrap().modified().unwrap())
+            .unwrap();
+        fs::rename(replacement, &path).unwrap();
+        assert!(!old.current(&path));
+        assert_ne!(
+            old.fingerprint.source_revision(),
+            metadata_source_revision(&asset)
+        );
     }
 
     #[test]

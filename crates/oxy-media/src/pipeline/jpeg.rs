@@ -14,7 +14,6 @@ use crate::{
     policy::JPEG_THUMBNAIL,
 };
 use std::{
-    fs::File,
     io::{BufReader, Cursor, Read, Seek, SeekFrom},
     path::Path,
     time::Instant,
@@ -41,11 +40,12 @@ pub(crate) fn thumbnail(
         |generation| {
             check_source(path, &source, cancellation)?;
             let started = Instant::now();
+            let input = crate::media_input::MediaInput::open(path)?;
             let mut reader = BufReader::with_capacity(
                 jpeg::HEADER_BUFFER,
-                jpeg::TrackedReader::new(File::open(path)?),
+                jpeg::TrackedReader::new(input.reader()),
             );
-            let length = reader.get_ref().inner.metadata()?.len();
+            let length = input.bytes().len() as u64;
             let primary = jpeg::probe(&mut reader, length, || cancellation.is_cancelled())?;
             let probe_ms = started.elapsed().as_millis() as u64;
             let dimensions = primary.encoded_dimensions.ok_or_else(|| {
@@ -78,12 +78,11 @@ pub(crate) fn thumbnail(
                         Err(MediaError::ResourceBudgetExhausted { .. }) => continue,
                         Err(error) => return Err(error),
                     };
-                reader.seek(SeekFrom::Start(range.offset))?;
-                let bytes_length = usize::try_from(range.length).map_err(|_| {
-                    MediaError::CacheArtifact("JPEG preview length overflow".into())
-                })?;
-                let mut bytes = vec![0; bytes_length];
-                reader.read_exact(&mut bytes)?;
+                let bytes = jpeg_range(input.bytes(), range.offset, range.length)?;
+                // Include the decoder's borrowed range in the logical read
+                // budget even though no second buffer or file read is needed.
+                reader.get_mut().bytes += range.length;
+                reader.get_mut().calls += 1;
                 check_source(path, &source, cancellation)?;
                 match normalize(
                     bytes,
@@ -128,16 +127,20 @@ pub(crate) fn thumbnail(
                 cancellation.is_cancelled()
             })?;
             check_source(path, &source, cancellation)?;
-            reader.seek(SeekFrom::Start(0))?;
-            let mut bytes = Vec::new();
-            (&mut reader).take(length).read_to_end(&mut bytes)?;
-            check_source(path, &source, cancellation)?;
+            reader.get_mut().bytes += length;
+            reader.get_mut().calls += 1;
             let EncodedJpegThumbnail {
                 mut facts,
                 bytes,
                 dimensions: output_dimensions,
                 presentation,
-            } = normalize(bytes, &primary, None, conversion.decode, cancellation)?;
+            } = normalize(
+                input.bytes(),
+                &primary,
+                None,
+                conversion.decode,
+                cancellation,
+            )?;
             facts.source.candidate_id = "primary".into();
             let mut result = artifacts.publish(
                 bytes,
@@ -159,6 +162,15 @@ pub(crate) fn thumbnail(
             Ok(result)
         },
     )
+}
+
+fn jpeg_range(bytes: &[u8], offset: u64, length: u64) -> Result<&[u8], MediaError> {
+    let start = usize::try_from(offset).map_err(|_| MediaError::InvalidMediaRequest)?;
+    let length = usize::try_from(length).map_err(|_| MediaError::InvalidMediaRequest)?;
+    bytes
+        .get(start..)
+        .and_then(|tail| tail.get(..length))
+        .ok_or(MediaError::InvalidMediaRequest)
 }
 
 fn check_source(
@@ -208,7 +220,7 @@ fn thumbnail_presentation(
 }
 
 fn probe_candidates(
-    reader: &mut BufReader<jpeg::TrackedReader<File>>,
+    reader: &mut BufReader<jpeg::TrackedReader<Cursor<&[u8]>>>,
     primary: &Header,
     path: &Path,
     source: &SourceRevision,
@@ -248,11 +260,12 @@ pub(crate) fn decode_pixels(
     cancellation: &CancellationToken,
 ) -> Result<super::input::MediaPixels, MediaError> {
     check_source(path, source, cancellation)?;
+    let input = crate::media_input::MediaInput::open(path)?;
     let mut reader = BufReader::with_capacity(
         jpeg::HEADER_BUFFER,
-        jpeg::TrackedReader::new(File::open(path)?),
+        jpeg::TrackedReader::new(input.reader()),
     );
-    let length = reader.get_ref().inner.metadata()?.len();
+    let length = input.bytes().len() as u64;
     let primary = jpeg::probe(&mut reader, length, || cancellation.is_cancelled())?;
     let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
     let mut candidates = planner::plan_candidates(&primary, candidates, request)
@@ -284,13 +297,10 @@ pub(crate) fn decode_pixels(
         let _permit = decode_control::acquire_pixel_input(cost.max(resize_cost), &|| {
             cancellation.is_cancelled()
         })?;
-        reader.seek(SeekFrom::Start(range.offset))?;
-        let mut bytes =
-            vec![0; usize::try_from(range.length).map_err(|_| MediaError::InvalidMediaRequest)?];
-        reader.read_exact(&mut bytes)?;
+        let bytes = jpeg_range(input.bytes(), range.offset, range.length)?;
         check_source(path, source, cancellation)?;
         let decoded = super::jpeg_transform::decode_frame(
-            &bytes,
+            bytes,
             &primary,
             embedded.as_ref(),
             plan,
@@ -406,7 +416,8 @@ mod tests {
         let Some(path) = std::env::var_os("OXY_JPEG_FIXTURE").map(std::path::PathBuf::from) else {
             return;
         };
-        let mut reader = BufReader::with_capacity(jpeg::HEADER_BUFFER, File::open(&path).unwrap());
+        let mut reader =
+            BufReader::with_capacity(jpeg::HEADER_BUFFER, std::fs::File::open(&path).unwrap());
         let length = reader.get_ref().metadata().unwrap().len();
         let header = jpeg::probe(&mut reader, length, || false).unwrap();
         assert!(header.complete);

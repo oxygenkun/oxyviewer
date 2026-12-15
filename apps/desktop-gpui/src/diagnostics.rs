@@ -104,8 +104,8 @@ impl Viewer {
                         self.loupe.started.unwrap().elapsed().as_secs_f64() * 1000.
                     );
                 }
-                if let Some(opens) = self.services.selected_raw_opens() {
-                    println!("selection={} raw_opens={opens}", self.count);
+                if let Some(opens) = self.services.selected_media_opens() {
+                    println!("selection={} media_opens={opens}", self.count);
                 }
                 println!("metadata={} ready", self.count);
                 if let Some(next) = self.paths.pop_front() {

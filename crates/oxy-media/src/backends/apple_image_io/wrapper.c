@@ -7,20 +7,11 @@
 #include <string.h>
 #include <limits.h>
 
-static CGImageSourceRef oxy_image_source(const uint8_t *path, size_t path_len) {
-  CFURLRef url = CFURLCreateFromFileSystemRepresentation(
-      kCFAllocatorDefault, path, path_len, false);
-  if (url == NULL) {
-    return NULL;
-  }
-  CGImageSourceRef source =
-      CGImageSourceCreateWithURL(url, NULL);
-  CFRelease(url);
-  return source;
-}
+extern CGImageSourceRef oxy_image_source(const uint8_t *bytes, size_t length,
+                                          const uint8_t *extension, size_t extension_len);
 
-int32_t oxy_apple_image_io_can_decode(const uint8_t *path, size_t path_len) {
-  CGImageSourceRef source = oxy_image_source(path, path_len);
+int32_t oxy_apple_image_io_can_decode(const uint8_t *bytes, size_t bytes_len) {
+  CGImageSourceRef source = oxy_image_source(bytes, bytes_len, NULL, 0);
   if (source == NULL) {
     return 0;
   }
@@ -70,11 +61,12 @@ bool oxy_apple_cached_jpeg(const uint8_t *bytes, size_t length,
   return ok;
 }
 
-int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *path, size_t path_len,
+int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
+                                        const uint8_t *extension, size_t extension_len,
                                         uint32_t max_size, bool embedded_only, uint8_t **pixels,
                                         size_t *pixels_len, uint32_t *width,
                                         uint32_t *height) {
-  CGImageSourceRef source = oxy_image_source(path, path_len);
+  CGImageSourceRef source = oxy_image_source(bytes, bytes_len, extension, extension_len);
   if (source == NULL) {
     return 1;
   }
@@ -187,10 +179,11 @@ static CGImageRef oxy_image_in_srgb(CGImageRef image) {
 }
 
 int32_t oxy_apple_image_io_render_jpeg(
-    const uint8_t *source_path, size_t source_path_len,
+    const uint8_t *source_bytes, size_t source_bytes_len,
+    const uint8_t *extension, size_t extension_len,
     const uint8_t *destination_path, size_t destination_path_len,
     uint32_t max_size, uint8_t quality) {
-  CGImageSourceRef source = oxy_image_source(source_path, source_path_len);
+  CGImageSourceRef source = oxy_image_source(source_bytes, source_bytes_len, extension, extension_len);
   if (source == NULL || CGImageSourceGetCount(source) == 0) {
     if (source != NULL) {
       CFRelease(source);
@@ -337,7 +330,7 @@ int32_t oxy_apple_image_io_write_jpeg(const uint8_t *path, size_t path_len,
 }
 
 int32_t oxy_apple_image_io_transcode_jpeg(
-    const uint8_t *source_path, size_t source_path_len,
+    const uint8_t *source_bytes, size_t source_bytes_len,
     const uint8_t *destination_path, size_t destination_path_len,
     uint8_t quality) {
   // The shared render path requests ImageIO's transform-aware thumbnail at
@@ -345,7 +338,7 @@ int32_t oxy_apple_image_io_transcode_jpeg(
   // This produces pixel-applied orientation and color facts; copying EXIF
   // orientation metadata alone would make cached JPEG tile coordinates wrong.
   return oxy_apple_image_io_render_jpeg(
-      source_path, source_path_len, destination_path, destination_path_len, 0,
+      source_bytes, source_bytes_len, NULL, 0, destination_path, destination_path_len, 0,
       quality);
 }
 

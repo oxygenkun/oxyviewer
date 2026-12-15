@@ -73,7 +73,7 @@ pub(crate) fn encode_jpeg_thumbnail(
     let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
         cancellation.is_cancelled()
     })?;
-    normalize(bytes, &header, None, conversion.decode, cancellation)
+    normalize(&bytes, &header, None, conversion.decode, cancellation)
 }
 
 pub(super) fn presentation(srgb: bool) -> ArtifactPresentation {
@@ -208,7 +208,7 @@ pub(super) fn decode_frame(
 }
 
 pub(super) fn normalize(
-    bytes: Vec<u8>,
+    bytes: &[u8],
     primary: &Header,
     embedded: Option<&Header>,
     plan: DecodePlan,
@@ -219,14 +219,7 @@ pub(super) fn normalize(
         mut facts,
         profile,
         presentation,
-    } = decode_frame(
-        &bytes,
-        primary,
-        embedded,
-        plan,
-        THUMBNAIL_EDGE,
-        cancellation,
-    )?;
+    } = decode_frame(bytes, primary, embedded, plan, THUMBNAIL_EDGE, cancellation)?;
     let dimensions = facts.display_dimensions.0;
     let mut bytes = Vec::new();
     let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 90);
@@ -276,7 +269,7 @@ mod tests {
         };
         assert!(matches!(
             normalize(
-                encoded,
+                &encoded,
                 &primary,
                 Some(&child),
                 libjpeg::plan_decode(
@@ -321,7 +314,7 @@ mod tests {
             let EncodedJpegThumbnail {
                 bytes, dimensions, ..
             } = normalize(
-                encoded.clone(),
+                &encoded,
                 &header,
                 Some(&header),
                 libjpeg::plan_decode(

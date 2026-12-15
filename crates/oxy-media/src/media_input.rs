@@ -1,6 +1,6 @@
-//! A selected RAW can have independently scheduled preview and metadata readers.
+//! A selected photo can have independently scheduled preview and metadata readers.
 //! Keep only weak references in the registry. A selection or an active reader
-//! owns the mapping, so browsing a directory never retains its RAW contents.
+//! owns the mapping, so browsing a directory never retains its image contents.
 use crate::source::{FileObservation, observe_media_file, open_observed};
 use oxy_metadata_parser::{SiftFile, Tag};
 use std::{
@@ -25,13 +25,14 @@ struct Mapping {
     tags: OnceLock<Result<Vec<Tag>, String>>,
 }
 
-/// Retains a lazily opened RAW input across consumers of one selection.
+/// Retains a lazily opened media input across consumers of one selection.
 /// Creating a scope performs no filesystem access or wait on native reads.
-pub struct RawReadScope(Arc<Slot>);
+pub struct MediaReadScope(Arc<Slot>);
 
-impl RawReadScope {
+impl MediaReadScope {
     pub fn for_path(path: &Path) -> Option<Self> {
-        (crate::types::AssetKind::from_path(path) == Some(crate::types::AssetKind::Raw))
+        crate::types::AssetKind::from_path(path)
+            .is_some()
             .then(|| Self::acquire(path))
     }
 
@@ -41,9 +42,22 @@ impl RawReadScope {
         self.0.opens.load(Ordering::Relaxed)
     }
 
-    fn acquire(path: &Path) -> Self {
+    fn slots() -> &'static Mutex<HashMap<PathBuf, Weak<Slot>>> {
         static SLOTS: OnceLock<Mutex<HashMap<PathBuf, Weak<Slot>>>> = OnceLock::new();
-        let mut slots = SLOTS.get_or_init(Mutex::default).lock().unwrap();
+        SLOTS.get_or_init(Mutex::default)
+    }
+
+    fn existing(path: &Path) -> Option<Self> {
+        Self::slots()
+            .lock()
+            .unwrap()
+            .get(path)
+            .and_then(Weak::upgrade)
+            .map(Self)
+    }
+
+    fn acquire(path: &Path) -> Self {
+        let mut slots = Self::slots().lock().unwrap();
         if let Some(slot) = slots.get(path).and_then(Weak::upgrade) {
             return Self(slot);
         }
@@ -54,17 +68,24 @@ impl RawReadScope {
     }
 }
 
-pub(crate) struct RawInput {
-    _scope: RawReadScope,
+pub(crate) struct MediaInput {
+    _scope: MediaReadScope,
     mapping: Arc<Mapping>,
 }
 
-impl RawInput {
+impl MediaInput {
     pub(crate) fn open(path: &Path) -> io::Result<Self> {
-        let scope = RawReadScope::acquire(path);
+        Self::open_in(path, MediaReadScope::acquire(path))
+    }
+
+    pub(crate) fn open_if_active(path: &Path) -> Option<io::Result<Self>> {
+        MediaReadScope::existing(path).map(|scope| Self::open_in(path, scope))
+    }
+
+    fn open_in(path: &Path, scope: MediaReadScope) -> io::Result<Self> {
         let mapping = {
             // Only readers of this exact path wait for its first open. Parsing
-            // and LibRaw run independently once the shared mapping is ready.
+            // and decoding run independently once the shared mapping is ready.
             let mut slot = scope.0.mapping.lock().unwrap();
             if let Some(current) = slot.as_ref()
                 && current.source == observe_media_file(path)?
@@ -91,6 +112,10 @@ impl RawInput {
 
     pub(crate) fn bytes(&self) -> &[u8] {
         self.mapping.file.data()
+    }
+
+    pub(crate) fn reader(&self) -> io::Cursor<&[u8]> {
+        io::Cursor::new(self.bytes())
     }
 
     pub(crate) fn tags(&self) -> Result<&[Tag], crate::metadata::MetadataReadError> {
@@ -121,9 +146,9 @@ mod tests {
     fn a_selection_shares_one_mapping_and_releases_it_on_last_drop() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.ARW");
-        let selected = RawReadScope::for_path(&path).unwrap();
+        let selected = MediaReadScope::for_path(&path).unwrap();
         assert!(selected.0.mapping.lock().unwrap().is_none());
-        assert!(RawInput::open(&path).is_err());
+        assert!(MediaInput::open(&path).is_err());
         fs::write(&path, b"II*\0\x08\0\0\0\0\0\0\0\0\0").unwrap();
         let barrier = Barrier::new(4);
         let readers = thread::scope(|scope| {
@@ -131,7 +156,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         barrier.wait();
-                        RawInput::open(&path).unwrap()
+                        MediaInput::open(&path).unwrap()
                     })
                 })
                 .collect();
@@ -159,7 +184,7 @@ mod tests {
         let path = dir.path().join("same.arw");
         let replacement = dir.path().join("replacement.arw");
         fs::write(&path, b"first version").unwrap();
-        let first = RawInput::open(&path).unwrap();
+        let first = MediaInput::open(&path).unwrap();
         let modified = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&replacement, b"other version").unwrap();
         fs::File::options()
@@ -169,7 +194,7 @@ mod tests {
             .set_modified(modified)
             .unwrap();
         fs::rename(&replacement, &path).unwrap();
-        let next = RawInput::open(&path).unwrap();
+        let next = MediaInput::open(&path).unwrap();
         assert_eq!(next._scope.content_opens(), 2);
         assert_eq!(first.bytes(), b"first version");
         assert_eq!(next.bytes(), b"other version");
@@ -188,7 +213,7 @@ mod tests {
         if !path.exists() {
             return;
         }
-        let selected = RawReadScope::for_path(&path).unwrap();
+        let selected = MediaReadScope::for_path(&path).unwrap();
         let (dimensions, document) = read_with_dimensions(&path, AssetKind::Raw);
         let document = document.unwrap();
         let mapping = selected.0.mapping.lock().unwrap().clone().unwrap();

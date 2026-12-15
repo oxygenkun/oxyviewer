@@ -48,7 +48,7 @@ pub(crate) fn thumbnail(
         || cancellation.is_cancelled(),
         |generation| {
             let length = std::fs::metadata(path)?.len();
-            let dimensions = image::image_dimensions(path)?.into();
+            let dimensions = crate::media_source::raster_dimensions(path)?;
             if THUMBNAIL_LIMITS.classify(dimensions, length) == Delivery::Direct {
                 return register_original_resource(
                     path,

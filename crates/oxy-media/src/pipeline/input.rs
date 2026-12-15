@@ -82,6 +82,7 @@ fn prepare(
     if SourceRevision::observe(path)? != *expected {
         return Err(MediaError::StaleSourceRevision);
     }
+    let _scope = crate::MediaReadScope::for_path(path);
     let dimensions = crate::dimensions(path, kind)?;
     let target = request
         .max_size

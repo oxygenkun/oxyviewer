@@ -571,7 +571,7 @@ impl MetadataQueue {
                 let (collector, _) = self.tag_collection.as_ref()?;
                 let source = observation
                     .source
-                    .raw
+                    .original
                     .as_ref()
                     .map(Source::from_observation)
                     .or_else(|| Source::read(&asset.path).ok())?;
@@ -627,7 +627,7 @@ impl MetadataQueue {
         let tag_source = self.tag_collection.as_ref().and_then(|(collector, _)| {
             let source = observation
                 .source
-                .raw
+                .original
                 .as_ref()
                 .map(Source::from_observation)
                 .or_else(|| Source::read(&asset.path).ok())?;

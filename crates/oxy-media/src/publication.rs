@@ -404,15 +404,23 @@ impl ResourceRegistry {
         let bytes = match &resource.payload {
             ResourcePayload::Encoded(bytes) => bytes.to_vec(),
             ResourcePayload::File(path) => {
-                // Never grow a response beyond its reservation if an original
-                // file changes between metadata observation and reading.
-                let mut file = fs::File::open(path)?;
-                let mut bytes = vec![0; byte_size];
-                file.read_exact(&mut bytes)?;
-                if file.read(&mut [0])? != 0 {
-                    return Err(MediaError::StaleSourceRevision);
+                // Never grow a response beyond its reservation if the original
+                // changes. Staged files and unselected resources stay streamed.
+                if let Some(input) = crate::media_input::MediaInput::open_if_active(path) {
+                    let input = input?;
+                    if input.bytes().len() != byte_size {
+                        return Err(MediaError::StaleSourceRevision);
+                    }
+                    input.bytes().to_vec()
+                } else {
+                    let mut file = fs::File::open(path)?;
+                    let mut bytes = vec![0; byte_size];
+                    file.read_exact(&mut bytes)?;
+                    if file.read(&mut [0])? != 0 {
+                        return Err(MediaError::StaleSourceRevision);
+                    }
+                    bytes
                 }
-                bytes
             }
         };
         if let Some(expected) = &resource.file_revision {

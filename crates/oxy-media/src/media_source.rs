@@ -3,7 +3,7 @@ use crate::{MediaError, backends::libheif, pipeline::raw};
 use image::ImageReader;
 use std::{
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -116,14 +116,10 @@ pub(crate) fn decoded_facts(
     facts
 }
 
-fn raster_dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
-    let raster = || -> Result<ImageDimensions, MediaError> {
-        let reader = ImageReader::new(BufReader::new(File::open(path)?)).with_guessed_format()?;
-        let (width, height) = reader.into_dimensions()?;
-        Ok(ImageDimensions { width, height })
-    };
-
-    raster()
+pub(crate) fn raster_dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
+    let input = crate::media_input::MediaInput::open(path)?;
+    let reader = ImageReader::new(input.reader()).with_guessed_format()?;
+    Ok(reader.into_dimensions()?.into())
 }
 
 pub fn dimensions(path: &Path, kind: AssetKind) -> Result<ImageDimensions, MediaError> {
@@ -142,7 +138,8 @@ pub(crate) fn preview_result(
     level: RenderLevel,
 ) -> Result<PreviewResult, MediaError> {
     use image::ImageDecoder;
-    let mut decoder = ImageReader::new(BufReader::new(File::open(&path)?))
+    let input = crate::media_input::MediaInput::open(&path)?;
+    let mut decoder = ImageReader::new(input.reader())
         .with_guessed_format()?
         .into_decoder()?;
     let encoded = EncodedDimensions(decoder.dimensions().into());

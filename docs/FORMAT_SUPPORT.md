@@ -10,13 +10,17 @@
 
 RAW support follows bundled LibRaw 0.22.3. The code builds LibRaw from the
 pinned source submodule and does not depend on a developer machine's system package.
-The RAW inspector passes one mapped input to both LibRaw for oriented canvas
-dimensions and the native tag parser for camera, focus and editable fields.
-The embedded preview path also uses this buffer, including CR3 and RW2 JPEG
-range checks. Native development fallbacks retain their platform-specific input
-paths. The full RAW fixture matrix and Windows/Linux packaging validation remain part
-of milestone RAW-1. “Implemented” here describes the code path; it does not mean
-that every camera/codec combination has passed the release matrix.
+The full RAW fixture matrix and Windows/Linux packaging validation remain part
+of milestone RAW-1. Support depends on the camera and codec.
+
+For the active photo, the media library shares mapped input across the native tag
+parser, dimensions, preview and in-process decoding. JPEG MPF ranges and Sony
+SHIF header probes retain their byte limits. Raster readers use independent
+cursors. LibRaw, libheif, macOS ImageIO and Core Image RAW consume the mapped
+bytes. The Apple adapters derive the RAW type identifier from the extension
+to distinguish TIFF-based camera formats from ordinary TIFF images.
+Windows WIC and external FFmpeg/ffprobe still take paths and can open
+the source separately.
 
 Explicit background analysis obtains frames through `AnalysisInputService` for
 all discovered kinds: JPEG, RAW, HEIF/HIF, PNG, WebP and TIFF. This is a native
