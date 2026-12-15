@@ -10,6 +10,9 @@
 
 > `WebView 原文件`表示不经过 OxyViewer 的生成式解码流水线。缓存命中会直接返回已有产物，不列入解码回退顺序。
 
+GPUI 的 HEIF 底图与原图独立调度。macOS 默认以缩略图占位，FFmpeg 瓦片路径并行请求
+预览和原图。各清晰等级的回退顺序见下表，启动条件见 [HEIF 会话](architecture/04-heif-tile-session.md)。
+
 | 格式与清晰等级 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | **JPEG/JPG** | WebView 原文件 | WebView 原文件 | WebView 原文件 |
@@ -18,9 +21,9 @@
 | **RAW**（ARW/CR2/CR3/NEF/DNG/RAF/RW2/ORF）· `thumbnail` | LibRaw 内嵌 JPEG / bitmap（目标 512）<br>↓<br>LibRaw half-size development | LibRaw 内嵌 JPEG / bitmap（目标 512）<br>↓<br>Apple ImageIO JPEG（512）<br>↓<br>Apple Core Image RAW JPEG（512）<br>↓<br>LibRaw half-size development | LibRaw 内嵌 JPEG / bitmap（目标 512）<br>↓<br>LibRaw half-size development |
 | **RAW**（ARW/CR2/CR3/NEF/DNG/RAF/RW2/ORF）· `preview` | LibRaw 内嵌 JPEG / bitmap（目标 4096）<br>↓<br>LibRaw half-size development | LibRaw 内嵌 JPEG / bitmap（目标 4096）<br>↓<br>Apple Core Image RAW JPEG（4096）<br>↓<br>Apple ImageIO JPEG（4096）<br>↓<br>LibRaw half-size development | LibRaw 内嵌 JPEG / bitmap（目标 4096）<br>↓<br>LibRaw half-size development |
 | **RAW**（ARW/CR2/CR3/NEF/DNG/RAF/RW2/ORF）· `full` | LibRaw 近全尺寸内嵌 JPEG（覆盖源显示尺寸至少 90%）<br>↓<br>合格的 Windows WIC RAW full JPEG<br>↓<br>LibRaw full development | LibRaw 近全尺寸内嵌 JPEG（覆盖源显示尺寸至少 90%）<br>↓<br>Apple Core Image RAW full JPEG<br>↓<br>Apple ImageIO full JPEG<br>↓<br>LibRaw full development | LibRaw 近全尺寸内嵌 JPEG（覆盖源显示尺寸至少 90%）<br>↓<br>LibRaw full development |
-| **HEIF/HEIC/HIF** · `thumbnail` | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（512）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>Apple ImageIO（512）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（512）<br>↓<br>libheif scaled preview |
-| **HEIF/HEIC/HIF** · `preview` | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（4096）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>Apple ImageIO（4096）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（4096）<br>↓<br>libheif scaled preview |
-| **HEIF/HEIC/HIF** · `full` | **FFmpeg 可用：**<br>FFmpeg JPEG tile-grid<br>↓<br>FFmpeg RGBA fallback<br>↓<br>libheif full decode<br><br>**FFmpeg 不可用：**<br>Windows WIC（仅开启硬件加速且该文件受支持）<br>↓<br>libheif full decode | Apple ImageIO full JPEG<br>↓<br>FFmpeg full JPEG<br>↓<br>Apple ImageIO 8192 preview<br>↓<br>libheif 8192 preview | FFmpeg full tile session<br>↓<br>libheif full decode |
+| **HEIF/HEIC/HIF** · `thumbnail` | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（512）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>Apple ImageIO（512）<br>↓<br>FFmpeg scaled frame<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（512）<br>↓<br>libheif scaled preview |
+| **HEIF/HEIC/HIF** · `preview` | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（4096）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>Apple ImageIO（4096）<br>↓<br>FFmpeg scaled frame<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（4096）<br>↓<br>libheif scaled preview |
+| **HEIF/HEIC/HIF** · `full` | **FFmpeg 可用：**<br>FFmpeg JPEG tile-grid<br>↓<br>FFmpeg RGBA fallback<br>↓<br>libheif full decode<br><br>**FFmpeg 不可用：**<br>Windows WIC（仅开启硬件加速且该文件受支持）<br>↓<br>libheif full decode | **原生分块或锐化**<br>ImageIO RGBA → FFmpeg RGBA → libheif RGB<br>**完整 JPEG**<br>ImageIO → FFmpeg → 8192 兼容预览 | FFmpeg full tile session<br>↓<br>libheif full decode |
 | **TIFF** · `thumbnail` | 不支持：Windows native preview 尚未实现 | Apple ImageIO JPEG 512 | 不支持：Linux native preview 尚未实现 |
 | **TIFF** · `preview` | 不支持：Windows native preview 尚未实现 | Apple ImageIO JPEG 512 | 不支持：Linux native preview 尚未实现 |
 | **TIFF** · `full` | 不支持：Windows native preview 尚未实现 | Apple ImageIO JPEG 4096（当前最佳可用表示） | 不支持：Linux native preview 尚未实现 |

@@ -1,11 +1,7 @@
 use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
-use oxy_core::{
-    OxyApp,
-    contracts::{ImageProjection, MediaSatisfaction},
-    resources::service::PreparedPreview,
-};
+use oxy_core::{OxyApp, contracts::ImageProjection, resources::service::PreparedPreview};
 use std::{
     sync::{Arc, mpsc::Receiver},
     time::{Duration, Instant},
@@ -40,18 +36,10 @@ pub fn load(
         .map_err(|e| e.to_string())?;
     check()?;
     let started = Instant::now();
-    let projection = app.resource_service.resolve_preview(prepared)?;
-    let mut result = projection.result.as_ref().ok_or("Missing preview")?;
-    let upgrade;
-    if result.satisfaction == Some(MediaSatisfaction::Interim) {
-        if let Some(resource) = &result.resource {
-            app.media_resources.release(&resource.resource_id);
-        }
-        upgrade = await_upgrade(events, &projection).inspect_err(|_| {
-            request.cancel(&app.resource_service);
-        })?;
-        result = upgrade.result.as_ref().ok_or("Missing upgraded preview")?;
-    }
+    let projection = app
+        .resource_service
+        .resolve_loupe_base(request, prepared, events)?;
+    let result = projection.result.as_ref().ok_or("Missing preview")?;
     let ready = started.elapsed();
     let key = &result
         .resource
@@ -82,36 +70,6 @@ pub fn load(
     })
 }
 
-fn await_upgrade(
-    events: &Receiver<Box<ImageProjection>>,
-    first: &ImageProjection,
-) -> Result<Box<ImageProjection>, String> {
-    let deadline = Instant::now() + Duration::from_secs(12);
-    loop {
-        let projection = events
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|e| format!("Waiting for stable preview: {e}"))?;
-        if projection.path != first.path
-            || projection.level != first.level
-            || projection.source_revision != first.source_revision
-            || projection.valid_at != first.valid_at
-            || projection.state_revision <= first.state_revision
-        {
-            continue;
-        }
-        if let Some(error) = projection.error {
-            return Err(error);
-        }
-        if projection
-            .result
-            .as_ref()
-            .is_some_and(|result| result.satisfaction == Some(MediaSatisfaction::Satisfied))
-        {
-            return Ok(projection);
-        }
-    }
-}
-
 pub fn drawable(mut pixels: RgbaImage) -> Arc<RenderImage> {
     for pixel in pixels.pixels_mut() {
         pixel.0.swap(0, 2);
@@ -123,7 +81,7 @@ pub fn drawable(mut pixels: RgbaImage) -> Arc<RenderImage> {
 mod tests {
     use super::*;
     use crate::app::services::Services;
-    use oxy_core::{AppPaths, contracts::RenderLevel};
+    use oxy_core::AppPaths;
 
     #[test]
     fn gpui_requires_bgra() {
@@ -166,37 +124,5 @@ mod tests {
                 .recv_blocking()
                 .is_err()
         );
-    }
-
-    #[test]
-    fn upgrade_ignores_other_sources_and_old_revisions() {
-        use oxy_core::contracts::ResourceLoadStatus;
-        let first = ImageProjection {
-            path: "photo.HIF".into(),
-            source_revision: "current".into(),
-            state_revision: 10,
-            valid_at: 7,
-            status: ResourceLoadStatus::Ready,
-            level: RenderLevel::Preview,
-            result: None,
-            error: None,
-        };
-        let (tx, rx) = std::sync::mpsc::channel();
-        let send = |revision, valid_at, source: &str, error: &str| {
-            tx.send(Box::new(ImageProjection {
-                state_revision: revision,
-                source_revision: source.into(),
-                valid_at,
-                status: ResourceLoadStatus::Error,
-                error: Some(error.into()),
-                ..first.clone()
-            }))
-            .unwrap();
-        };
-        send(11, 6, "current", "old request");
-        send(12, 7, "other", "old source");
-        send(9, 7, "current", "old state");
-        send(13, 7, "current", "current error");
-        assert_eq!(await_upgrade(&rx, &first).unwrap_err(), "current error");
     }
 }

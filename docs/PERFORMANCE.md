@@ -53,8 +53,11 @@ consumer. See the [Loupe switch measurements](research/2026-12-15-gpui-navigatio
 Loupe uses the selected thumbnail for pan and zoom while the preview loads.
 Zoom steps entered before the first drawable are relative to Fit. A selection
 change resets that intent and rejects late results from both requests.
-The preview timing above still refers to the decoded preview, excluding the
-temporary thumbnail.
+The preview-only probe still measures the stable decoded preview. In a full
+HEIF run, Core admits both requests together. The base frame can be a thumbnail.
+Measure from selection through full delivery and keep those timings separate
+from older runs that started after preview. See the [HEIF window and service
+measurements](research/2026-12-15-gpui-heif.md).
 
 The GPUI filmstrip uses Kit's horizontal virtual list. It reuses item sizes
 until the item count, orientation or height (84–300 px) changes and feeds the

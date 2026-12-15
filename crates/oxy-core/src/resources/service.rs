@@ -17,7 +17,7 @@ mod drag;
 mod heif;
 mod loupe;
 pub use heif::{HeifFullInput, PreparedHeifFull};
-pub use loupe::{LoupePreviews, LoupeRequest};
+pub use loupe::{LoupeOptions, LoupePreviews, LoupeRequest};
 
 pub struct ResourceService {
     pub(crate) runtime: CoreRuntime,
