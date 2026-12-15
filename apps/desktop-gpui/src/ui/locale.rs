@@ -380,6 +380,7 @@ impl Layout {
             "JPEG, RAW, HEIF, PNG, WebP and TIFF" => "JPEG、RAW、HEIF、PNG、WebP 和 TIFF",
             "Hold" => "待定",
             "Type" => "格式",
+            "Collapse folder" => "收起文件夹",
             "Expand folder" => "展开文件夹",
             "Preview only" => "仅预览",
             "Full" => "完整图",

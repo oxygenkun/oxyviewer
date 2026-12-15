@@ -65,13 +65,10 @@ impl Viewer {
                     };
                     SidebarMenuItem::new(l.text(label))
                         .id(id)
-                        .icon(icon(glyph, 15.))
+                        .icon(icon(glyph, 16.))
                         .active(active)
                         .suffix(move |_, cx| {
-                            div()
-                                .text_size(CAPTION)
-                                .text_color(cx.theme().muted_foreground)
-                                .when_some(n, |d, n| d.child(n.to_string()))
+                            n.map_or_else(div, |count| nav_count(count, cx.theme()))
                         })
                         .on_click(move |_, window, cx| window.dispatch_action(Box::new(cmd), cx))
                 }),
@@ -90,7 +87,7 @@ impl Viewer {
             .border_color(cx.theme().sidebar_border)
             .pt_2()
             .pb_3()
-            .px(px(if width < 220. { 8. } else { 12. }))
+            .px(px(8.))
             .child(div().mb_3().flex_none().child(nav));
         if tags {
             panel = panel.child(self.tag_sidebar(cx));
@@ -98,15 +95,17 @@ impl Viewer {
             panel = panel
                 .child(
                     row()
-                        .h(px(24.))
+                        .h(px(28.))
                         .flex_none()
-                        .px_1()
+                        .pl_2()
+                        .pr_1()
                         .gap_0()
                         .child(
                             div()
                                 .flex_1()
                                 .truncate()
-                                .text_size(CAPTION)
+                                .text_size(BODY)
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(cx.theme().muted_foreground)
                                 .child(l.text("Folders")),
                         )
@@ -257,28 +256,21 @@ impl Viewer {
                                     let index = view.session.visible[row];
                                     let path = view.session.path(index);
                                     let selected = view.session.selected == Some(index);
-                                    button(
+                                    let control = button(
                                         ("file", index),
                                         path.to_string_lossy().into_owned(),
                                         Command::Select(index),
                                         view.can_load(),
-                                    )
-                                    .w_full()
-                                    .h(px(FIELD))
-                                    .px_2()
-                                    .justify_start()
-                                    .aria_selected(selected)
-                                    .when(selected, |b| b.bg(cx.theme().list_hover))
-                                    .child(icon(PHOTO, 15.).text_color(cx.theme().muted_foreground))
-                                    .child(div().flex_1().min_w_0().truncate().child(name(path)))
-                                    .when(selected, |b| {
-                                        b.child(
-                                            div()
-                                                .size(px(5.))
-                                                .rounded_full()
-                                                .bg(cx.theme().primary),
-                                        )
-                                    })
+                                    );
+                                    tree_row(0, selected, view.can_load(), cx.theme())
+                                        .pl_2()
+                                        .child(tree_button(
+                                            control,
+                                            selected,
+                                            PHOTO,
+                                            div().truncate().child(name(path)),
+                                            cx.theme(),
+                                        ))
                                 })
                                 .collect::<Vec<_>>()
                         }),

@@ -314,7 +314,11 @@ impl Viewer {
         }
         let rows = (self.grid.folders.len() + self.session.tiles().len()).div_ceil(cols);
         let w = (width - 16.) / cols as f32;
-        let mut area = div().flex_1().min_h_0().px(px(8.)).bg(cx.theme().popover);
+        let mut area = div()
+            .flex_1()
+            .min_h_0()
+            .px(px(8.))
+            .bg(cx.theme().background);
         if rows == 0
             && self.session.len() == 0
             && self.library.directory.is_none()
@@ -600,7 +604,7 @@ impl Viewer {
             .bg(if selected {
                 cx.theme().selection_fill()
             } else {
-                cx.theme().popover
+                cx.theme().background
             })
             .when(!selected, |d| d.hover(|s| s.bg(cx.theme().group_box)));
         let picture = row()
@@ -609,7 +613,7 @@ impl Viewer {
             .w_full()
             .h(px(h))
             .overflow_hidden()
-            .bg(cx.theme().background)
+            .bg(photo_matte())
             .rounded(cx.theme().radius);
         let picture = match self.grid.images.get(&index) {
             Some(Some(image)) => picture.child(

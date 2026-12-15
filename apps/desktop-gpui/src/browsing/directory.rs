@@ -4,7 +4,7 @@ use crate::{Viewer, shell::actions::Command, ui::components::*};
 use gpui::Focusable;
 use gpui::{Context, Div, Window, div, prelude::*};
 use gpui_kit::component::{
-    Disableable, Sizable,
+    ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     menu::DropdownMenu,
@@ -336,6 +336,7 @@ impl Viewer {
                             .map(|i| {
                                 let (root, path) = &view.folder_search.matches[i];
                                 let full = path.to_string_lossy().into_owned();
+                                let enabled = !view.library.busy || view.library.paging;
                                 let (control, label) = super::folders::folder_button(
                                     gpui::SharedString::from(format!(
                                         "result:{}:{full}",
@@ -343,21 +344,23 @@ impl Viewer {
                                     )),
                                     path,
                                     Command::Folder(Folder::Match(i)),
-                                    !view.library.busy || view.library.paging,
+                                    enabled,
                                     window,
                                     cx,
                                 );
-                                control
-                                    .w_full()
-                                    .justify_start()
-                                    .pl(gpui::px(
-                                        12. * path
-                                            .strip_prefix(root)
-                                            .map_or(0, |p| p.components().count())
-                                            .min(6)
-                                            as f32,
-                                    ))
-                                    .child(label)
+                                let depth = path
+                                    .strip_prefix(root)
+                                    .map_or(0, |p| p.components().count());
+                                let selected = view.library.directory.as_ref() == Some(path);
+                                tree_row(depth, selected, enabled, cx.theme()).pl_2().child(
+                                    tree_button(
+                                        control,
+                                        selected,
+                                        gpui_kit::assets::IconName::Folder,
+                                        label,
+                                        cx.theme(),
+                                    ),
+                                )
                             })
                             .collect::<Vec<_>>()
                     }),

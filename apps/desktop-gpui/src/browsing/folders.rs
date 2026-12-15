@@ -1,7 +1,6 @@
 //! Insert the current tree in place of its root. Only visible rows build controls.
 use super::{directory::Order, library::Library};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::ButtonVariants;
 use icu_collator::{
     Collator, CollatorPreferences,
     options::{CollatorOptions, Strength},
@@ -98,9 +97,6 @@ pub(super) fn folder_button(
     let control = command_button(id, full.clone(), command, enabled)
         .when(*clipped.read(cx), |b| b.tooltip(full));
     let text = div()
-        .flex_1()
-        .min_w_0()
-        .text_size(CAPTION)
         .child(div().w_full().truncate().child(label.clone()))
         .on_children_prepainted(move |bounds, window, cx| {
             let Some(column) = bounds.first() else {
@@ -109,7 +105,7 @@ pub(super) fn folder_button(
             let style = window.text_style();
             let line = window.text_system().shape_line(
                 label.clone(),
-                CAPTION.to_pixels(window.rem_size()),
+                NAV_LABEL.to_pixels(window.rem_size()),
                 &[style.to_run(label.len())],
                 None,
             );
@@ -235,9 +231,10 @@ impl Viewer {
         }
     }
 
-    fn root_controls(&self, i: usize) -> Div {
+    fn root_controls(&self, i: usize, cx: &gpui::App) -> Div {
         let enabled = !self.library.busy && !self.management.saving;
         row()
+            .flex_none()
             .gap_0()
             .when(i > 0 && self.layout.folder_drag, |d| {
                 d.child(
@@ -247,7 +244,9 @@ impl Viewer {
                         Command::Edit(Manage::Up(i)),
                         enabled,
                     )
-                    .child(icon(IconName::ArrowUp, 13.)),
+                    .min_w_0()
+                    .w(px(TREE_ACTION))
+                    .child(icon(IconName::ArrowUp, 13.).text_color(cx.theme().muted_foreground)),
                 )
             })
             .child(
@@ -257,7 +256,9 @@ impl Viewer {
                     Command::Edit(Manage::Remove(i)),
                     enabled,
                 )
-                .child(icon(IconName::Minus, 13.)),
+                .min_w_0()
+                .w(px(TREE_ACTION))
+                .child(icon(IconName::Minus, 13.).text_color(cx.theme().muted_foreground)),
             )
     }
 
@@ -392,50 +393,27 @@ impl Viewer {
         let enabled = self.can_load() && (!self.library.busy || self.library.paging);
         let toggle = row_id.command(true);
         let (control, label) = folder_button(("folder", i), path, open, enabled, window, cx);
-        let entry = crate::ui::components::tree_row(selected, cx.theme())
-            .id(("folder-row", i))
-            .w_full()
-            .h(px(FIELD))
-            .rounded(cx.theme().radius)
-            .gap_0()
-            .pl(px((depth as f32 * 16.).min(72.)))
-            .child(
-                button(
-                    ("expand", i),
-                    self.layout.text("Expand folder"),
-                    toggle,
-                    children && enabled,
-                )
-                .min_w(px(19.))
-                .w(px(19.))
-                .when(children, |b| {
-                    b.child(icon(
-                        if expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        13.,
-                    ))
+        let disclosure = children.then(|| {
+            button(
+                ("expand", i),
+                self.layout.text(if expanded {
+                    "Collapse folder"
+                } else {
+                    "Expand folder"
                 }),
+                toggle,
+                enabled,
             )
-            .child(
-                control
-                    .with_variant(gpui_kit::component::button::ButtonVariant::Text)
-                    .aria_selected(selected)
-                    .min_w_0()
-                    .flex_1()
-                    .justify_start()
-                    .child(icon(FOLDER, 14.).text_color(if selected {
-                        cx.theme().foreground
-                    } else {
-                        cx.theme().muted_foreground
-                    }))
-                    .child(label)
-                    .when(selected, |b| {
-                        b.child(div().size(px(5.)).rounded_full().bg(cx.theme().primary))
-                    }),
-            );
+        });
+        let glyph = if expanded {
+            IconName::FolderOpen
+        } else {
+            IconName::Folder
+        };
+        let entry = tree_row(depth, selected, enabled, cx.theme())
+            .id(("folder-row", i))
+            .child(tree_disclosure(disclosure, expanded, cx.theme()))
+            .child(tree_button(control, selected, glyph, label, cx.theme()));
         let root = row_id
             .root
             .or(row_id.background)
@@ -452,6 +430,8 @@ impl Viewer {
                         Command::RetryRoot(i),
                         enabled,
                     )
+                    .min_w_0()
+                    .w(px(TREE_ACTION))
                     .child(icon(IconName::RefreshCw, 13.).text_color(cx.theme().danger)),
                 );
                 if self.roots.retried.contains(path) {
@@ -462,11 +442,13 @@ impl Viewer {
                             Command::RelinkRoot(i),
                             enabled,
                         )
-                        .child(icon(IconName::Folder, 13.)),
+                        .min_w_0()
+                        .w(px(TREE_ACTION))
+                        .child(icon(IconName::Folder, 13.).text_color(cx.theme().muted_foreground)),
                     );
                 }
             }
-            entry = entry.child(self.root_controls(i));
+            entry = entry.child(self.root_controls(i, cx));
             if self.layout.folder_drag {
                 let target = path.clone();
                 entry = entry

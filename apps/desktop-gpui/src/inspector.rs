@@ -63,7 +63,7 @@ fn capture(theme: &Theme, label: &str, value: Option<&str>) -> Div {
         .h(px(50.))
         .px_2()
         .py_2()
-        .bg(theme.popover)
+        .bg(theme.secondary)
         .child(
             div()
                 .font_family(MONO)
@@ -96,7 +96,7 @@ impl Viewer {
             .w(px(cols.right))
             .border_l_1()
             .border_color(theme.border)
-            .bg(theme.background)
+            .bg(theme.sidebar)
             .px(px(13.))
             .pb_3()
             .when_some(
