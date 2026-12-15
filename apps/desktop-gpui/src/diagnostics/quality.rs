@@ -1692,11 +1692,19 @@ fn workspace() -> Result<(), String> {
                 readout(&mut cx)? != shown,
                 "Toolbar remained visible after dismissal"
             );
-            move_to(&mut cx, 655., 549.)?;
-            assert!(
-                readout(&mut cx)? == shown,
-                "Toolbar did not reappear on hover"
-            );
+            // Approach from the filmstrip and cross the zoom-in button in both
+            // directions. The toolbar must stay visible over its children too.
+            for (x, y) in [
+                (592., 569.),
+                (592., 549.),
+                (592., 521.),
+                (592., 549.),
+                (627., 549.),
+                (655., 549.),
+            ] {
+                move_to(&mut cx, x, y)?;
+                assert!(readout(&mut cx)? == shown, "Toolbar hidden at ({x}, {y})");
+            }
             click(&mut cx, 655., 549.)?;
             move_to(&mut cx, 800., 442.)?;
             assert!(
