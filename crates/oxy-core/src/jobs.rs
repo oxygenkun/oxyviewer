@@ -357,7 +357,16 @@ where
     }
 
     pub fn pop(&mut self) -> Option<(K, V, P)> {
-        while let Some(candidate) = self.heap.pop() {
+        self.pop_if(|_| true)
+    }
+
+    /// A reserved worker must leave lower priorities in their original order.
+    pub(crate) fn pop_if(&mut self, accepts: impl Fn(P) -> bool) -> Option<(K, V, P)> {
+        while let Some(candidate) = self.heap.peek() {
+            if !accepts(candidate.priority) {
+                return None;
+            }
+            let candidate = self.heap.pop()?;
             let Some(current) = self.pending.get(&candidate.key) else {
                 continue;
             };
@@ -672,6 +681,21 @@ mod tests {
             scheduler.effective_position(&"c"),
             Some(SchedulePosition::new(0, 2))
         );
+    }
+
+    #[test]
+    fn reserved_worker_keeps_background_order_and_accepts_promotions() {
+        let mut queue = CoalescingPriorityQueue::default();
+        queue.push("a", 1, 0);
+        queue.push("b", 2, 0);
+        queue.push("c", 3, 0);
+        assert_eq!(queue.pop_if(|p| p >= 1), None);
+        assert!(queue.update_if_present(&"b", 1, |value| *value = 4));
+        assert_eq!(queue.pop_if(|p| p >= 1), Some(("b", 4, 1)));
+        assert_eq!(queue.pop_if(|p| p >= 1), None);
+        assert_eq!(queue.pop(), Some(("a", 1, 0)));
+        assert_eq!(queue.pop(), Some(("c", 3, 0)));
+        assert!(queue.pop().is_none());
     }
 
     #[test]

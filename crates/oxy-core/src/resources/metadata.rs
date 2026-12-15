@@ -115,7 +115,18 @@ impl MetadataQueue {
             }
             stop_work.1.notify_all();
         });
-        queue.spawn_worker(app);
+        // Keep background I/O serial. The reserved worker can pick up a
+        // selection even while an unrelated native read is blocked on SMB.
+        queue.spawn_worker(
+            app.clone(),
+            "oxy-metadata-projection",
+            MetadataRequestPriority::Background,
+        );
+        queue.spawn_worker(
+            app,
+            "oxy-metadata-selected",
+            MetadataRequestPriority::Selected,
+        );
         queue
     }
 
@@ -336,7 +347,7 @@ impl MetadataQueue {
             .collect::<Option<Vec<_>>>()?;
         Some(DebugQueueState {
             name: "metadata".into(),
-            concurrency: 1,
+            concurrency: 2,
             pending,
             active,
         })
@@ -455,6 +466,7 @@ impl MetadataQueue {
             });
             debug_assert!(updated);
             drop(work);
+            self.work.1.notify_all();
             return self
                 .metadata
                 .cached_projection(&asset, source.fingerprint)
@@ -503,7 +515,7 @@ impl MetadataQueue {
         work.pending
             .push_or_merge(key, request, priority, |_, _| unreachable!());
         drop(work);
-        self.work.1.notify_one();
+        self.work.1.notify_all();
         let _ = app.publish(CoreEvent::MetadataProjectionUpdated(loading.clone()));
         Ok(loading)
     }
@@ -702,33 +714,31 @@ impl MetadataQueue {
         true
     }
 
-    fn spawn_worker(&self, app: CoreRuntime) {
+    fn spawn_worker(&self, app: CoreRuntime, name: &str, minimum: MetadataRequestPriority) {
         let queue = self.clone();
         app.clone()
-            .spawn_named("oxy-metadata-projection".into(), move || {
+            .spawn_named(name.into(), move || {
                 loop {
-                    let request = {
-                        let mut pending =
-                            queue.work.0.lock().expect("metadata queue lock poisoned");
-                        while pending.pending.is_empty() && !app.is_stopping() {
-                            pending = queue
+                    let (key, request) = {
+                        let mut work = queue.work.0.lock().expect("metadata queue lock poisoned");
+                        loop {
+                            if app.is_stopping() || work.stopping {
+                                return;
+                            }
+                            if let Some((key, mut request, priority)) =
+                                work.pending.pop_if(|priority| priority >= minimum)
+                            {
+                                request.priority = priority;
+                                let request = Arc::new(Mutex::new(request));
+                                work.active.insert(key.clone(), Arc::clone(&request));
+                                break (key, request);
+                            }
+                            work = queue
                                 .work
                                 .1
-                                .wait(pending)
+                                .wait(work)
                                 .expect("metadata queue lock poisoned");
                         }
-                        if app.is_stopping() {
-                            return;
-                        }
-                        pending.pending.pop().map(|(key, mut request, priority)| {
-                            request.priority = priority;
-                            let request = Arc::new(Mutex::new(request));
-                            pending.active.insert(key.clone(), request.clone());
-                            (key, request)
-                        })
-                    };
-                    let Some((key, request)) = request else {
-                        continue;
                     };
                     let current = queue
                         .with_path_gate(&key.path, || queue.process_request(&app, &key, &request));
@@ -840,6 +850,72 @@ fn metadata_for_details(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_can_finish_while_another_path_blocks_the_background_worker() {
+        use std::time::{Duration, Instant};
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("blocked.jpg");
+        let selected = root.path().join("selected.jpg");
+        for path in [&blocked, &selected] {
+            image::RgbImage::new(8, 8).save(path).unwrap();
+        }
+        let runtime = CoreRuntime::default();
+        let store = Arc::new(crate::storage::Store::in_memory().unwrap());
+        let queue = MetadataQueue::new(
+            runtime.clone(),
+            Arc::new(FsCatalog::default()),
+            MetadataFacade::default(),
+            Arc::new(ResourceProjections::new(Arc::clone(&store))),
+            Arc::new(Tags::new(store)),
+            None,
+        );
+        let timeout = Duration::from_secs(3);
+        let background = queue.with_path_gate(&blocked, || {
+            let (tx, rx) = mpsc::channel();
+            let asset = queue.files.get_asset(&blocked).unwrap();
+            let source = summary_metadata_source(&asset);
+            let key = RequestKey {
+                path: blocked.clone(),
+                source_revision: source.fingerprint.source_revision(),
+                generation: 0,
+                path_generation: 0,
+            };
+            queue
+                .enqueue_admitted(
+                    &runtime,
+                    asset,
+                    key.clone(),
+                    source,
+                    MetadataRequestPriority::Background,
+                    Some(tx),
+                )
+                .unwrap();
+            let deadline = Instant::now() + timeout;
+            while !queue.work.0.lock().unwrap().active.contains_key(&key) {
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            let foreground = queue
+                .request_details(
+                    &runtime,
+                    selected.clone(),
+                    MetadataRequestPriority::Selected,
+                )
+                .unwrap();
+            assert_eq!(
+                foreground.recv_timeout(timeout).unwrap().details.asset.path,
+                selected
+            );
+            assert!(rx.try_recv().is_err());
+            rx
+        });
+        assert_eq!(
+            background.recv_timeout(timeout).unwrap().details.asset.path,
+            blocked
+        );
+        assert!(runtime.shutdown(timeout));
+    }
 
     #[test]
     fn invalidated_pending_details_are_reobserved_and_waiters_are_released() {
