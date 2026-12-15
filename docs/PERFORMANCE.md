@@ -30,8 +30,14 @@ In GPUI, a grid selection requests details immediately and defers large-image
 decoding until Loupe opens. The inspector keeps its fields in place and shows
 file information from the page. Only its loading indicator waits 120 ms.
 Visible grid and filmstrip summaries take priority over background batches.
-Thumbnails warm the visible range first, then a row on either side of the grid
-or two neighbors on each side of the filmstrip, then the rest of the folder.
+Selecting an unloaded grid or filmstrip photo puts its thumbnail first, even
+before layout reports the new viewport. A temporary Loupe priority applies
+only to that thumbnail. Queued work is promoted in place and active reads
+can finish. With all four slots occupied, one request yields, preferring an
+offscreen photo. The latest selection gets the next free slot. Cancelled
+thumbnails remain eligible for warming. Other requests cover the visible
+range, then one grid row or two filmstrip neighbors on each side, then
+the rest of the folder. See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
 
 After selected details arrive, a single background reader preloads up to two
 more photos in browsing order, respecting filters, collapsed grid bursts and the
