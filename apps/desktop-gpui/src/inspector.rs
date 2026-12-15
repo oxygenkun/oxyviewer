@@ -128,7 +128,7 @@ impl Viewer {
                     ))
                 },
             );
-        let Some(path) = self.session.current() else {
+        let Some(path) = self.grid.active_photo(&self.session) else {
             return panel
                 .when_some(self.management.notice.clone(), |d, msg| {
                     d.child(div().text_color(theme.primary).child(msg))

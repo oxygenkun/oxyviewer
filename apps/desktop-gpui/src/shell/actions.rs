@@ -180,17 +180,16 @@ impl Viewer {
     }
 
     fn open_loupe(&mut self, cx: &mut Context<Self>) {
-        if self.session.position().is_none()
-            && let Some(&first) = self.session.tiles().first()
-        {
-            self.grid.select(self.session.tiles(), first, false, false);
-            self.load(first, cx);
+        let Some(index) = self.grid.loupe_target(&self.session) else {
+            return;
+        };
+        if self.session.selected != Some(index) {
+            self.grid.select(self.session.tiles(), index, false, false);
+            self.load(index, cx);
         }
-        if self.session.selected.is_some() {
-            self.grid.shown = false;
-            if let Some(request) = self.grid.deferred_preview.take() {
-                self.request_preview(request, cx);
-            }
+        self.grid.shown = false;
+        if let Some(request) = self.grid.deferred_preview.take() {
+            self.request_preview(request, cx);
         }
     }
 
