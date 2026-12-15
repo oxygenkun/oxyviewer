@@ -250,11 +250,17 @@ The loop probe repeats all inputs in one window. On macOS and Linux it
 samples process RSS every 100 ms into `tests/perf/.reports/gpui-loop.json`.
 This is a sampled process measurement. It cannot isolate GPU allocations.
 
-GPUI keeps its own library, panel settings and preview cache under
-`oxyviewer-gpui/core-v2` in the platform's local data and cache directories.
-The Tauri profile stays separate. For a repeatable test across restarts,
-set `OXY_GPUI_HOME` to a fresh absolute path. Its `data` and `cache` directories
-become the two roots. The `--temporary` option and smoke runs always use a
+GPUI and Tauri share the library, tags, Core settings and preview cache by
+default. Both use `app.oxyviewer.desktop/core-v2` under the platform's data
+and cache directories and honor the same custom cache location. Changes to
+the library and clearing previews affect both apps. GPUI keeps its layout,
+shortcuts and browsing history in the local data directory under
+`oxyviewer-gpui/core-v2/workspace-v1.json`. Earlier GPUI catalogs and preview
+caches stay on disk and are not merged.
+
+For an isolated test across restarts, set `OXY_GPUI_HOME` to a fresh absolute
+path. Its `data` and `cache` directories become the two roots. The
+`--temporary` option, smoke runs and grid and scroll probes always use a
 fresh temporary profile, even when this variable is set.
 
 Use Command on macOS and Control elsewhere for the shortcuts below.
