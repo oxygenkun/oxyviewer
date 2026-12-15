@@ -263,13 +263,9 @@ impl Viewer {
 
     fn invoke_binding(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
         let cmd = match cmd {
-            Command::Edit(Manage::Color(Some(value)))
-                if self
-                    .session
-                    .selected
-                    .is_some_and(|i| self.session.marks[i].color.as_deref() == Some(value)) =>
-            {
-                Command::Edit(Manage::Color(None))
+            Command::Edit(Manage::Color(Some(value))) => {
+                let next = self.grid.summary(&self.session).toggled_color(value);
+                Command::Edit(Manage::Color(next))
             }
             _ => cmd,
         };

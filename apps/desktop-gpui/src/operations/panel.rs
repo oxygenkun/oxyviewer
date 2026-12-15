@@ -132,7 +132,7 @@ impl Viewer {
         }
         body = body.child(item(
             16,
-            self.layout.text("Reveal in file manager"),
+            self.layout.file_manager_label(),
             Command::File(Reveal),
             count > 0,
         ));

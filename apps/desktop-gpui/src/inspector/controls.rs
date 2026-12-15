@@ -39,14 +39,15 @@ impl Viewer {
             enabled,
             chinese: self.layout.chinese,
         };
-        let group = |id, label| {
+        let group = |id, label, filter_label| {
             ToggleGroup::new((id, usize::from(filter)))
-                .aria_label(self.layout.text(label))
+                .aria_label(self.layout.text(if filter { filter_label } else { label }))
                 .flex()
                 .items_center()
                 .min_w_0()
         };
-        let flags = group("flags", "Flag").gap(px(2.)).children(
+        let flags = group("flags", "Flag", "Filter by flag");
+        let flags = flags.gap(px(2.)).children(
             [
                 (PickLabel::Accepted, "Pick", "✓", COLORS[2].1),
                 (PickLabel::Pending, "Hold", "−", COLORS[1].1),
@@ -94,7 +95,7 @@ impl Viewer {
                 )
             }),
         );
-        let colors = group("colors", "Color")
+        let colors = group("colors", "Color label", "Filter by color label")
             .gap_0()
             .children(COLORS.into_iter().enumerate().map(|(i, (name, swatch))| {
                 let on = if filter {
@@ -105,7 +106,10 @@ impl Viewer {
                 button(
                     (if filter { "filter-label" } else { "label" }, i),
                     self.layout.text(name),
-                    action(Manage::Color((!on).then_some(name)), Filter::Color(name)),
+                    action(
+                        Manage::Color(marks.toggled_color(name)),
+                        Filter::Color(name),
+                    ),
                     enabled,
                 )
                 .min_w(px(20.))
@@ -161,21 +165,16 @@ impl Viewer {
             .child(line(
                 "Color",
                 colors
-                    .when(
-                        COLORS.iter().any(|(name, _)| marks.colored(name)),
-                        |group| {
-                            group.child(
-                                button(
-                                    "clear-color",
-                                    self.layout.text("Clear color label"),
-                                    Command::Edit(Manage::Color(None)),
-                                    enabled,
-                                )
-                                .min_w(px(18.))
-                                .size(px(18.))
-                                .child(icon(IconName::X, 11.)),
-                            )
-                        },
+                    .child(
+                        button(
+                            "clear-color",
+                            self.layout.text("Clear color label"),
+                            Command::Edit(Manage::Color(None)),
+                            enabled && marks.has_color,
+                        )
+                        .min_w(px(18.))
+                        .size(px(18.))
+                        .child(icon(IconName::X, 11.)),
                     )
                     .into_any_element(),
             ))

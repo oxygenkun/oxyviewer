@@ -42,7 +42,7 @@ fn path_items(
     }
     let path = path.to_owned();
     menu.item(
-        file_menu_item(IconName::FolderOpen, layout.text("Reveal in file manager"))
+        file_menu_item(IconName::FolderOpen, layout.file_manager_label())
             .on_click(move |_, _, cx| cx.reveal_path(&path)),
     )
 }
@@ -114,7 +114,7 @@ impl Viewer {
                     }
                     let editor = editor.clone();
                     menu.separator().item(
-                        file_menu_item(IconName::Settings, l.text("External applications"))
+                        file_menu_item(IconName::Settings, l.text("Configure applications…"))
                             .on_click(move |_, w, cx| {
                                 let _ = editor.update(cx, |v, cx| {
                                     v.settings.page = Section::Apps;
