@@ -14,8 +14,8 @@ use gpui_kit::component::{
 };
 use oxy_core::{
     OxyApp,
-    contracts::{PreviewPriority, RenderLevel, SchedulePlacement, TagBrowseFolder},
-    resources::service::PreviewInput,
+    contracts::{PreviewPriority, RenderLevel, TagBrowseFolder},
+    resources::{service::PreviewInput, thumbnails::ThumbnailSchedule},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -23,9 +23,6 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
-
-const THUMBNAIL_LIMIT: usize = 4;
-const SELECTION_SCOPE: &str = "gpui-selected-thumbnail";
 
 #[derive(Default)]
 pub struct Grid {
@@ -46,11 +43,8 @@ pub struct Grid {
     pub anchor: Option<usize>,
     pub epoch: usize,
     pub images: HashMap<usize, Option<Arc<RenderImage>>>,
-    pub pending: HashMap<usize, String>,
-    pub foreground: Option<usize>,
-    pub retiring: Option<usize>,
+    pub thumbnails: ThumbnailSchedule,
     pub visible: Range<usize>,
-    pub warm: usize,
     pub requests: usize,
     pub max_rows: usize,
 }
@@ -156,74 +150,14 @@ impl Grid {
         }
     }
 
-    // Keep the retiring request in the budget until its worker returns, even
-    // when cancellation races a blocking source read or pixel conversion.
-    fn make_room(&mut self, index: usize, order: &[usize]) -> Option<usize> {
-        if self.pending.len() < THUMBNAIL_LIMIT
-            || self.pending.contains_key(&index)
-            || self.retiring.is_some()
-        {
-            return None;
-        }
-        let displaced = self.pending.keys().copied().max_by_key(|i| {
-            let on_screen = order
-                .binary_search(i)
-                .is_ok_and(|pos| self.visible.contains(&pos));
-            (!on_screen, i.abs_diff(index))
-        })?;
-        self.retiring = Some(displaced);
-        Some(displaced)
-    }
-
-    fn finish(&mut self, index: usize, image: Option<Arc<RenderImage>>) {
-        self.pending.remove(&index);
-        if self.retiring == Some(index) {
-            self.retiring = None;
-            if image.is_none() {
-                // Warming may already have skipped this index while it was pending.
-                self.warm = self.warm.min(index);
-                return;
-            }
-        }
-        self.images.insert(index, image);
-    }
-
-    fn next(&mut self, visible: &[usize], len: usize) -> Option<(usize, PreviewPriority)> {
-        let missing = |i: &usize| !self.images.contains_key(i) && !self.pending.contains_key(i);
-        if let Some(index) = self.foreground.filter(missing) {
-            // The selection scope raises this to Loupe in Core. Use Visible as
-            // the fallback so switching away also demotes a queued request.
-            return Some((index, PreviewPriority::Visible));
-        }
-        if let Some(index) = visible
-            [self.visible.start.min(visible.len())..self.visible.end.min(visible.len())]
-            .iter()
-            .copied()
-            .find(missing)
-        {
-            return Some((index, PreviewPriority::Visible));
-        }
-        // Warm one row on either side before continuing through the folder.
-        let start = self.visible.start.min(visible.len());
-        let end = self.visible.end.min(visible.len());
-        let margin = if self.shown { self.columns.max(1) } else { 2 };
-        if start < end
-            && let Some(index) = visible[end..(end + margin).min(visible.len())]
-                .iter()
-                .chain(visible[start.saturating_sub(margin)..start].iter().rev())
-                .copied()
-                .find(missing)
-        {
-            return Some((index, PreviewPriority::Nearby));
-        }
-        while self.warm < len {
-            let i = self.warm;
-            self.warm += 1;
-            if missing(&i) {
-                return Some((i, PreviewPriority::Preload));
-            }
-        }
-        None
+    fn next(&mut self, order: &[usize], len: usize) -> Option<(usize, PreviewPriority)> {
+        self.thumbnails.next(
+            order,
+            self.visible.clone(),
+            if self.shown { self.columns.max(1) } else { 2 },
+            len,
+            |i| self.images.contains_key(&i),
+        )
     }
 }
 
@@ -263,14 +197,9 @@ pub fn thumbnail(
 impl Viewer {
     pub fn clear_folder(&mut self, cx: &mut Context<Self>) {
         self.services.core.tag_scan.stop_warming();
-        self.release_thumbnail_focus();
-        for (index, id) in self.grid.pending.drain() {
-            self.services.core.resource_service.cancel_preview(
-                self.session.path(index).to_owned(),
-                RenderLevel::Thumbnail,
-                &id,
-            );
-        }
+        self.grid
+            .thumbnails
+            .clear(&self.services.core.resource_service);
         for image in self.grid.images.drain().filter_map(|(_, image)| image) {
             cx.drop_image(image, None);
         }
@@ -293,7 +222,9 @@ impl Viewer {
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
         self.management.picker = None;
         self.management.tag_hint = None;
-        self.release_thumbnail_focus();
+        self.grid
+            .thumbnails
+            .select(&self.services.core.resource_service, None, &[]);
         self.session.selected = None;
         self.backward = false;
         self.grid.deferred_preview = None;
@@ -318,60 +249,27 @@ impl Viewer {
         cx.notify();
     }
 
-    fn release_thumbnail_focus(&mut self) {
-        if let Some(index) = self.grid.foreground.take() {
-            self.services.core.resource_service.release_schedule(
-                SELECTION_SCOPE,
-                self.grid.epoch as u64,
-                self.session.path(index).to_owned(),
-                RenderLevel::Thumbnail,
-            );
-        }
-    }
-
     pub(crate) fn focus_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.grid.foreground == Some(index) {
-            return;
-        }
-        self.release_thumbnail_focus();
-        if self.grid.images.contains_key(&index)
-            || (!self.grid.shown && self.session.visible.len() <= 1)
-        {
-            return;
-        }
-        self.grid.foreground = Some(index);
-        let service = &self.services.core.resource_service;
-        // Also promote a request already waiting in Core without resubmitting it.
-        service.upsert_schedule(
-            SELECTION_SCOPE.into(),
-            self.grid.epoch as u64,
-            self.session.path(index).to_owned(),
-            RenderLevel::Thumbnail,
-            PreviewPriority::Loupe,
-            SchedulePlacement::Front,
-        );
         let order = self.grid.order_for_thumbnails(&self.session);
-        if let Some(old) = self.grid.make_room(index, order) {
-            service.cancel_preview(
-                self.session.path(old).to_owned(),
-                RenderLevel::Thumbnail,
-                &self.grid.pending[&old],
-            );
-        }
-        // The list still describes the previous viewport until the next layout.
-        if self.grid.pending.len() < THUMBNAIL_LIMIT && !self.grid.pending.contains_key(&index) {
+        let visible = &order
+            [self.grid.visible.start.min(order.len())..self.grid.visible.end.min(order.len())];
+        let target = (!self.grid.images.contains_key(&index)
+            && (self.grid.shown || order.len() > 1))
+            .then(|| (index, self.session.path(index).to_owned()));
+        if let Some(index) =
+            self.grid
+                .thumbnails
+                .select(&self.services.core.resource_service, target, visible)
+        {
             self.start_thumbnail(index, PreviewPriority::Visible, cx);
         }
     }
 
     pub fn pump(&mut self, cx: &mut Context<Self>) {
-        while self.grid.pending.len() < THUMBNAIL_LIMIT {
-            let Some((index, priority)) = self.grid.next(
-                self.grid.order_for_thumbnails(&self.session),
-                self.session.len(),
-            ) else {
-                break;
-            };
+        while let Some((index, priority)) = self.grid.next(
+            self.grid.order_for_thumbnails(&self.session),
+            self.session.len(),
+        ) {
             if !self.start_thumbnail(index, priority, cx) {
                 break;
             }
@@ -387,8 +285,10 @@ impl Viewer {
         let epoch = self.grid.epoch;
         self.grid.requests += 1;
         let id = format!("grid-{epoch}-{}", self.grid.requests);
-        self.grid.pending.insert(index, id.clone());
         let path = self.session.path(index).to_owned();
+        self.grid
+            .thumbnails
+            .started(index, path.clone(), id.clone());
         let app = Arc::clone(&self.services.core);
         let (tx, rx) = async_channel::bounded(1);
         if let Err(error) =
@@ -399,10 +299,9 @@ impl Viewer {
                     let _ = tx.try_send(thumbnail(&app, path, id, priority));
                 })
         {
-            self.grid.pending.remove(&index);
-            if self.grid.foreground == Some(index) {
-                self.release_thumbnail_focus();
-            }
+            self.grid
+                .thumbnails
+                .finish(&self.services.core.resource_service, index, false);
             self.library.notice = Some(error.to_string());
             return false;
         }
@@ -412,13 +311,16 @@ impl Viewer {
                 if view.grid.epoch != epoch {
                     return;
                 }
-                view.grid.finish(index, result.ok().and_then(Result::ok));
-                let focused = view.grid.foreground == Some(index);
-                if focused && view.grid.images.contains_key(&index) {
-                    view.release_thumbnail_focus();
+                let image = result.ok().and_then(Result::ok);
+                if view.grid.thumbnails.finish(
+                    &view.services.core.resource_service,
+                    index,
+                    image.is_some(),
+                ) {
+                    view.grid.images.insert(index, image);
                 }
                 view.pump(cx);
-                if focused
+                if view.session.selected == Some(index)
                     || view
                         .grid
                         .order_for_thumbnails(&view.session)
@@ -1009,60 +911,8 @@ mod tests {
             (0, PreviewPriority::Preload),
         ] {
             assert_eq!(grid.next(&order, 10), Some((i, priority)));
-            grid.pending.insert(i, String::new());
+            grid.thumbnails.started(i, PathBuf::new(), String::new());
         }
-    }
-
-    #[test]
-    fn rapid_selection_uses_the_next_slot_before_the_viewport_catches_up() {
-        let order = [0, 2, 3, 5, 7, 8, 10, 11];
-        let mut grid = Grid {
-            shown: true,
-            visible: 1..4,
-            pending: [2, 3, 5, 8].map(|i| (i, i.to_string())).into(),
-            foreground: Some(11),
-            ..Default::default()
-        };
-        // Only the offscreen request should yield, even though 2 is further away.
-        assert_eq!(grid.make_room(11, &order), Some(8));
-        grid.foreground = Some(10);
-        assert_eq!(grid.make_room(10, &order), None);
-        assert_eq!(grid.pending.len(), THUMBNAIL_LIMIT);
-        grid.finish(8, None);
-        assert!(!grid.images.contains_key(&8));
-        assert_eq!(grid.next(&order, 12), Some((10, PreviewPriority::Visible)));
-        grid.pending.insert(10, "latest".into());
-        assert_eq!(grid.make_room(10, &order), None);
-        grid.finish(2, None);
-        assert_eq!(grid.next(&order, 12), Some((7, PreviewPriority::Nearby)));
-    }
-
-    #[test]
-    fn cancelled_warm_request_is_retried_even_after_the_cursor_passes_it() {
-        let mut grid = Grid {
-            pending: [(1, "warm".into())].into(),
-            retiring: Some(1),
-            warm: 3,
-            ..Default::default()
-        };
-        grid.finish(1, None);
-        assert_eq!(grid.next(&[], 3), Some((1, PreviewPriority::Preload)));
-        grid.finish(1, None);
-        assert!(grid.images.contains_key(&1));
-    }
-
-    #[test]
-    fn returning_to_a_cancelling_thumbnail_waits_for_its_result_then_retries() {
-        let mut grid = Grid {
-            pending: [(6, "previous".into())].into(),
-            foreground: Some(6),
-            retiring: Some(6),
-            visible: 0..1,
-            ..Default::default()
-        };
-        assert_eq!(grid.next(&[4, 6], 7), Some((4, PreviewPriority::Visible)));
-        grid.finish(6, None);
-        assert_eq!(grid.next(&[4, 6], 7), Some((6, PreviewPriority::Visible)));
     }
 
     #[test]

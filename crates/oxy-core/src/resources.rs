@@ -7,4 +7,5 @@ pub(crate) mod projections;
 pub(crate) mod repo;
 pub(crate) mod schema;
 pub mod service;
+pub mod thumbnails;
 pub mod types;
