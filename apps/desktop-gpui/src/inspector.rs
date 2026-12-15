@@ -314,7 +314,7 @@ impl Viewer {
                     ("Chroma", &c.chroma_subsampling),
                     ("Temperature", &c.color_temperature),
                     ("Tint", &c.tint),
-                    ("Dynamic range", &c.dynamic_range_optimizer),
+                    ("DRO status", &c.dynamic_range_optimizer),
                     ("Captured", &captured),
                     ("Modified", &modified),
                     ("Camera make", &c.camera_make),

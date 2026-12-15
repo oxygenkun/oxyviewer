@@ -1,6 +1,16 @@
 //! Translate interface labels only. Command IDs and user data stay unchanged.
 use crate::workspace::Layout;
 impl Layout {
+    pub fn file_manager_label(&self) -> &'static str {
+        self.text(if cfg!(target_os = "macos") {
+            "Open in Finder"
+        } else if cfg!(windows) {
+            "Open in File Explorer"
+        } else {
+            "Open in File Manager"
+        })
+    }
+
     pub fn sync_summary(&self, status: &oxy_core::contracts::TagSyncStatus) -> String {
         let (pending, failed) = (status.pending_count, status.failed_count);
         if self.chinese {
@@ -236,16 +246,19 @@ impl Layout {
             "No applications yet. Add one to open originals from the photo menu." => {
                 "尚未添加应用。添加后可从照片右键菜单打开原件。"
             }
+            "Filter by flag" => "按旗标筛选",
+            "Filter by color label" => "按颜色标签筛选",
+            "Color label" => "颜色标签",
             "Clear color label" => "清除颜色标签",
             "Compensation" => "曝光补偿",
             "Chroma" => "色度采样",
             "Temperature" => "色温",
             "Tint" => "色调",
-            "Dynamic range" => "动态范围",
+            "DRO status" => "DRO 状态",
             "Drive mode" => "拍摄模式",
             "Rating" => "星标",
             "Color" => "颜色",
-            "Pick" => "旗标",
+            "Pick" => "接受",
             "Unrated" => "未评分",
             "Reading…" => "读取中…",
             "Unavailable" => "不可用",
@@ -253,7 +266,7 @@ impl Layout {
             "Find" => "搜索",
             "Grid / Loupe" => "网格 / 单图",
             "Rate selection" => "选中项评分",
-            "Pick / Reject / Clear" => "选中 / 拒绝 / 清除",
+            "Pick / Reject / Clear" => "接受 / 拒绝 / 清除",
             "Previous / next" => "上一张 / 下一张",
             "Fit / 20% / 100%" => "适应 / 20% / 100%",
             "Sidebar" => "侧边栏",
@@ -315,8 +328,11 @@ impl Layout {
             "Photo actions" => "照片操作",
             "File name including extension" => "文件名（含扩展名）",
             "Rename" => "重命名",
-            "Open with…" => "打开方式…",
-            "Reveal in file manager" => "在文件管理器中显示",
+            "Open with…" => "通过…打开",
+            "Configure applications…" => "设置打开软件…",
+            "Open in Finder" => "在 Finder 中打开",
+            "Open in File Explorer" => "在文件资源管理器中打开",
+            "Open in File Manager" => "在文件管理器中打开",
             "Copy absolute path" => "复制绝对路径",
             "Copy relative path" => "复制相对路径",
             "Locate in folder" => "在浏览中定位",
@@ -381,6 +397,7 @@ impl Layout {
             "Yellow" => "黄色",
             "Green" => "绿色",
             "Blue" => "蓝色",
+            "Purple" => "紫色",
             "Repeat last tag" => "重复上次标签",
             "Accept" => "选中",
             "Reject" => "拒绝",
@@ -426,5 +443,25 @@ impl Layout {
             "Update available" => "发现新版本",
             _ => label,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ui::theme::COLORS;
+    use crate::workspace::Layout;
+
+    #[test]
+    fn chinese_photo_controls_name_every_label_and_the_platform_file_manager() {
+        let layout = Layout::default();
+        assert!(layout.chinese);
+        for (name, _) in COLORS {
+            assert_ne!(layout.text(name), name);
+        }
+        assert_eq!(layout.text("Pick"), "接受");
+        assert_eq!(layout.text("DRO status"), "DRO 状态");
+        assert!(layout.file_manager_label().ends_with("中打开"));
+        #[cfg(target_os = "macos")]
+        assert_eq!(layout.file_manager_label(), "在 Finder 中打开");
     }
 }
