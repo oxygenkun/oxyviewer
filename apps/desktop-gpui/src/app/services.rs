@@ -58,11 +58,15 @@ impl Selection {
             .is_some_and(|a| a.request.id == id)
     }
 
-    fn replace(&self, app: &OxyApp, request: Request) -> mpsc::Receiver<Box<ImageProjection>> {
-        let (tx, rx) = mpsc::channel();
+    fn replace(
+        &self,
+        app: &OxyApp,
+        request: Request,
+        images: Option<mpsc::Sender<Box<ImageProjection>>>,
+    ) {
         let old = self.0.lock().unwrap().replace(Active {
             request,
-            images: Some(tx),
+            images,
             revision: None,
             full: None,
             neighbor: None,
@@ -79,13 +83,11 @@ impl Selection {
                     &format!("full-{}", old.request.id),
                 );
             }
-            if old.images.is_none() {
-                return rx;
-            }
             // Dropping the old sender also wakes a pending interim-upgrade wait.
-            old.request.cancel(app);
+            if old.images.is_some() {
+                old.request.cancel(app);
+            }
         }
-        rx
     }
 
     fn forward(
@@ -210,6 +212,7 @@ pub struct Services {
     previews: Sender<Load>,
     full: Sender<crate::loupe::full::Job>,
     details: Sender<DetailsJob>,
+    pub detail_preloads: Sender<(usize, Vec<PathBuf>)>,
     pub warm: crate::loupe::warm::Warm,
     pub neighbors: Sender<(usize, Vec<PathBuf>, bool, u64)>,
 }
@@ -253,15 +256,31 @@ impl Services {
         })?;
         let metadata = Arc::clone(&core.metadata_service);
         let metadata_selection = selected.clone();
-        let details = lane(
+        let details = workers(
             &core,
             "gpui-details",
+            2,
             move |(request, result): DetailsJob| {
-                if metadata_selection.current(request.id) {
+                if !result.is_closed() && metadata_selection.current(request.id) {
                     let value = metadata.details(request.path);
                     if metadata_selection.current(request.id) {
                         let _ = result.try_send(value);
                     }
+                }
+            },
+        )?;
+        let metadata = Arc::clone(&core.metadata_service);
+        let selection = selected.clone();
+        let runtime = core.runtime.clone();
+        let detail_preloads = lane(
+            &core,
+            "gpui-detail-preloads",
+            move |(id, paths): (usize, Vec<PathBuf>)| {
+                for path in paths {
+                    if !selection.current(id) || runtime.is_stopping() {
+                        break;
+                    }
+                    let _ = metadata.preload_details(path);
                 }
             },
         )?;
@@ -395,6 +414,7 @@ impl Services {
             selected,
             previews,
             details,
+            detail_preloads,
         })
     }
 
@@ -450,8 +470,13 @@ impl Services {
         }
     }
 
+    pub fn select_grid(&self, request: Request) {
+        self.selected.replace(&self.core, request, None);
+    }
+
     pub fn preview(&self, request: Request) -> Receiver<Result<Photo, String>> {
-        let images = self.selected.replace(&self.core, request.clone());
+        let (tx, images) = mpsc::channel();
+        self.selected.replace(&self.core, request.clone(), Some(tx));
         let (result, rx) = async_channel::bounded(1);
         let _ = self.previews.force_send(Load {
             request,
@@ -488,8 +513,10 @@ mod tests {
         let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
         let selected = Selection::default();
-        let old = selected.replace(&app, Request::new(1, "old.jpg".into()));
-        let current = selected.replace(&app, Request::new(2, "current.jpg".into()));
+        let (tx, old) = mpsc::channel();
+        selected.replace(&app, Request::new(1, "old.jpg".into()), Some(tx));
+        let (tx, current) = mpsc::channel();
+        selected.replace(&app, Request::new(2, "current.jpg".into()), Some(tx));
         assert!(matches!(
             old.try_recv(),
             Err(mpsc::TryRecvError::Disconnected)

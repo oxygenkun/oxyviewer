@@ -920,11 +920,13 @@ fn workspace() -> Result<(), String> {
             })
             .map_err(|e| e.to_string())?;
             probe(&mut cx, "card", 532., 174.)?;
-            wait(&mut cx, "RAW preview", |v| {
-                v.session.selected == Some(1)
-                    && v.photo.is_some()
-                    && matches!(v.details, Some(Ok(_)))
+            wait(&mut cx, "RAW grid details", |v| {
+                v.session.selected == Some(1) && matches!(v.details, Some(Ok(_)))
             })?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(v.photo.is_none() && v.grid.deferred_preview.is_some());
+            });
             capture(&mut cx, "native-grid")?;
             pointer(&mut cx, 532., 174., None, 2)?;
             wait(&mut cx, "RAW full", |v| !v.grid.shown && v.loupe.done)?;
@@ -1210,16 +1212,28 @@ fn workspace() -> Result<(), String> {
                 cx.run_until_parked();
                 if cx.update(|cx| {
                     let v = model.read(cx);
-                    v.photo.is_some() && matches!(v.details, Some(Ok(_)))
+                    v.grid.deferred_preview.is_some() && matches!(v.details, Some(Ok(_)))
                 }) {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
-                    return Err("Tag selection did not load its preview and inspector".into());
+                    return Err("Tag selection did not load its inspector".into());
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
             capture(&mut cx, "tag-detail")?;
+            let selection = cx.update(|cx| model.read(cx).count);
+            press(&mut cx, "enter")?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(!v.grid.shown && v.grid.deferred_preview.is_none());
+                assert_eq!(
+                    v.count, selection,
+                    "opening a grid selection must retain its details"
+                );
+                assert!(matches!(v.details, Some(Ok(_))));
+            });
+            press(&mut cx, "g")?;
             // Locate must recover the clicked photo even when its root was parked.
             cx.update_window(win.into(), |_, window, cx| {
                 model.update(cx, |view, cx| {

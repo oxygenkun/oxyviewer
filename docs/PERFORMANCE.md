@@ -26,8 +26,19 @@ replaces the current page. File actions continue to use the committed page.
 A fresh grid starts up to four thumbnails before its first layout. The virtual
 list takes over priority once the visible range is known.
 
-In GPUI, selecting a photo starts preview and inspector requests independently.
-Loupe uses the selected thumbnail for pan and zoom while the preview loads.
+In GPUI, a grid selection requests details immediately and defers large-image
+decoding until Loupe opens. The inspector keeps its fields in place and shows
+file information from the page. Only its loading indicator waits 120 ms.
+Visible grid and filmstrip summaries take priority over background batches.
+Thumbnails warm the visible range first, then a row on either side of the grid
+or two neighbors on each side of the filmstrip, then the rest of the folder.
+
+After selected details arrive, a single background reader preloads up to two
+more photos in browsing order, respecting filters, collapsed grid bursts and the
+predecode setting (zero disables it). Selection changes replace queued work.
+Core revalidates source and sidecar identity before serving a warmed entry.
+Loupe starts preview and inspector reads independently on selection changes.
+It uses the selected thumbnail for pan and zoom while the preview loads.
 Zoom steps entered before the first drawable are relative to Fit. A selection
 change resets that intent and rejects late results from both requests.
 The preview timing above still refers to the decoded preview, excluding the

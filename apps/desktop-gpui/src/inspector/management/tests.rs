@@ -240,3 +240,24 @@ fn combined_filter_tracks_revisions_without_changing_selection() {
     s.refresh_match(3);
     assert!(s.visible.is_empty());
 }
+
+#[test]
+fn viewport_admission_precedes_thumbnails_and_is_not_repeated_by_warming() {
+    let mut state = Management::default();
+    let visible = [1, 3, 8];
+    let (first, priority) = state.summary_batch(&visible, 0, false);
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    assert_eq!(first, BTreeSet::from(visible));
+    let (next, priority) = state.summary_batch(&[8, 10], 4, true);
+    assert_eq!(next, BTreeSet::from([10]));
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    let (background, priority) = state.summary_batch(&visible, 4, false);
+    assert_eq!(background, BTreeSet::from([0, 2]));
+    assert_eq!(priority, MetadataRequestPriority::Background);
+    let (filtered, priority) = state.summary_batch(&visible, 11, true);
+    assert_eq!(filtered, BTreeSet::from([4, 5, 6, 7, 9]));
+    assert_eq!(priority, MetadataRequestPriority::Filter);
+    assert_eq!(state.cursor, 11);
+    state.reset();
+    assert_eq!(state.summary_batch(&visible, 0, false).0, first);
+}

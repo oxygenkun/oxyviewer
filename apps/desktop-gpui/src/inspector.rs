@@ -148,7 +148,14 @@ impl Viewer {
             .details
             .as_ref()
             .and_then(|result| result.as_ref().ok());
-        let sidecar = details.is_some_and(|d| d.asset.has_sidecar);
+        let file = details
+            .map(|d| crate::workspace::FileInfo::from(&d.asset))
+            .or_else(|| {
+                self.session
+                    .selected
+                    .and_then(|i| self.session.marks[i].file)
+            });
+        let sidecar = file.is_some_and(|f| f.sidecar);
         let source = if sidecar {
             l.text("Sidecar overrides embedded metadata")
         } else if details.is_some_and(|d| {
@@ -162,13 +169,9 @@ impl Viewer {
         } else {
             "—"
         };
-        let bytes = self.photo.as_ref().map(|photo| photo.bytes).or_else(|| {
-            self.details
-                .as_ref()?
-                .as_ref()
-                .ok()
-                .map(|details| details.asset.size_bytes)
-        });
+        let bytes = file
+            .map(|f| f.bytes)
+            .or_else(|| self.photo.as_ref().map(|photo| photo.bytes));
         let ext = path
             .extension()
             .unwrap_or_default()
@@ -185,6 +188,10 @@ impl Viewer {
                             .text_color(theme.muted_foreground)
                             .child(l.text("Basic info")),
                     )
+                    .when(self.management.slow_details, |d| {
+                        d.child(Spinner::new().xsmall())
+                            .child(l.text("Reading metadata…"))
+                    })
                     .when(self.management.saving, |d| {
                         d.child(div().text_color(theme.primary).child(l.text("Saving…")))
                     })
@@ -198,7 +205,7 @@ impl Viewer {
                         .child(icon(MORE, 16.)),
                     ),
             )
-            .child(self.info(theme))
+            .child(self.info(theme, file.map(|f| f.modified)))
             .child(Separator::horizontal().mt_3())
             .child(self.management_panel(cx))
             .child(Separator::horizontal().my_2())
@@ -246,22 +253,17 @@ impl Viewer {
                 )
             })
     }
-    fn info(&self, theme: &Theme) -> Div {
+    fn info(&self, theme: &Theme, modified: Option<u64>) -> Div {
         let l = &self.layout;
-        let Some(Ok(details)) = &self.details else {
-            return row()
-                .when(self.details.is_none(), |r| r.child(Spinner::new().xsmall()))
-                .text_color(theme.muted_foreground)
-                .child(match &self.details {
-                    Some(Err(error)) => error.clone(),
-                    _ => l.text("Reading metadata…").to_owned(),
-                });
-        };
-        let c = &details.capture_metadata;
+        if let Some(Err(error)) = &self.details {
+            return row().text_color(theme.danger).child(error.clone());
+        }
+        let details = self.details.as_ref().and_then(|r| r.as_ref().ok());
+        let pending = oxy_core::contracts::CaptureMetadata::default();
+        let c = details.map_or(&pending, |d| &d.capture_metadata);
         let iso = c.iso.as_ref().map(|iso| format!("ISO {iso}"));
         let dimensions = details
-            .width
-            .zip(details.height)
+            .and_then(|d| d.width.zip(d.height))
             .map(|(w, h)| format!("{w} × {h}"));
         let captured = c.captured_at.as_deref().map(capture_date);
         let exposure = format!(
@@ -297,8 +299,8 @@ impl Viewer {
                     ))
                     .child(capture(theme, &exposure, iso.as_deref())),
             );
-        let modified = i64::try_from(details.asset.modified_at_ms)
-            .ok()
+        let modified = modified
+            .and_then(|ms| i64::try_from(ms).ok())
             .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
             .map(|t| {
                 t.to_zoned(jiff::tz::TimeZone::system())

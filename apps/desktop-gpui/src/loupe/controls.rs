@@ -341,6 +341,7 @@ impl Viewer {
                 if range.len() > 1 {
                     view.grid.visible = range.clone();
                     view.pump(cx);
+                    view.summaries(cx);
                 }
                 view.session.visible[range]
                     .iter()
