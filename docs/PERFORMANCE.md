@@ -18,6 +18,14 @@ GPUI has a separate [Release measurement and GPU readback procedure](research/20
 Frame callbacks measure application progress. GPU readback checks the rendered
 pixels at simulated device scales. Neither measures physical display latency.
 
+GPUI highlights the requested directory immediately. Two readers share one
+replaceable pending page so a slow listing can be superseded. Readers use the
+Core directory snapshot and prepare the queue change without applying it.
+Only the latest successful navigation changes the media and tree queues and
+replaces the current page. File actions continue to use the committed page.
+A fresh grid starts up to four thumbnails before its first layout. The virtual
+list takes over priority once the visible range is known.
+
 In GPUI, selecting a photo starts preview and inspector requests independently.
 Loupe uses the selected thumbnail for pan and zoom while the preview loads.
 Zoom steps entered before the first drawable are relative to Fit. A selection

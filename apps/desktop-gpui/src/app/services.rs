@@ -163,24 +163,39 @@ struct Load {
 fn lane<T: Send + 'static>(
     app: &OxyApp,
     name: &str,
-    work: impl Fn(T) + Send + 'static,
+    work: impl Fn(T) + Clone + Send + 'static,
+) -> Result<Sender<T>, String> {
+    workers(app, name, 1, work)
+}
+
+// A slow filesystem call can outlive a selection. Bound the active reads
+// independently of the one replaceable pending request.
+fn workers<T: Send + 'static>(
+    app: &OxyApp,
+    name: &str,
+    count: usize,
+    work: impl Fn(T) + Clone + Send + 'static,
 ) -> Result<Sender<T>, String> {
     let (tx, rx) = async_channel::bounded(1);
     let stop = rx.clone();
     app.runtime.on_stop(move || {
         stop.close();
     });
-    let runtime = app.runtime.clone();
-    app.runtime
-        .spawn_named(name.into(), move || {
-            while let Ok(item) = rx.recv_blocking() {
-                if runtime.is_stopping() {
-                    break;
+    for _ in 0..count {
+        let rx = rx.clone();
+        let work = work.clone();
+        let runtime = app.runtime.clone();
+        app.runtime
+            .spawn_named(name.into(), move || {
+                while let Ok(item) = rx.recv_blocking() {
+                    if runtime.is_stopping() {
+                        break;
+                    }
+                    work(item);
                 }
-                work(item);
-            }
-        })
-        .map_err(|e| e.to_string())?;
+            })
+            .map_err(|e| e.to_string())?;
+    }
     Ok(tx)
 }
 
@@ -190,6 +205,7 @@ pub struct Services {
     pub core: Arc<OxyApp>,
     pub changes: Receiver<()>,
     pub inbox: crate::inspector::management::Inbox,
+    pub pages: Sender<crate::browsing::library::PageJob>,
     selected: Selection,
     previews: Sender<Load>,
     full: Sender<crate::loupe::full::Job>,
@@ -204,6 +220,13 @@ impl Services {
         events: mpsc::Receiver<CoreEvent>,
         updates: Sender<(usize, MetadataProjection)>,
     ) -> Result<Self, String> {
+        let app = Arc::clone(&core);
+        let pages = workers(
+            &core,
+            "gpui-library",
+            2,
+            move |job: crate::browsing::library::PageJob| job.run(&app),
+        )?;
         let selected = Selection::default();
         let listener = selected.clone();
         let (change_tx, changes) = async_channel::bounded(1);
@@ -363,6 +386,7 @@ impl Services {
         )?;
         Ok(Self {
             changes,
+            pages,
             inbox,
             core,
             neighbors,

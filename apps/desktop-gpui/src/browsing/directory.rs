@@ -341,7 +341,7 @@ impl Viewer {
                             .map(|i| {
                                 let (root, path) = &view.folder_search.matches[i];
                                 let full = path.to_string_lossy().into_owned();
-                                let enabled = !view.library.busy || view.library.paging;
+                                let enabled = view.library.can_navigate();
                                 let (control, label) = super::folders::folder_button(
                                     gpui::SharedString::from(format!(
                                         "result:{}:{full}",
@@ -356,7 +356,7 @@ impl Viewer {
                                 let depth = path
                                     .strip_prefix(root)
                                     .map_or(0, |p| p.components().count());
-                                let selected = view.library.directory.as_ref() == Some(path);
+                                let selected = view.library.selected_directory() == Some(path);
                                 tree_row(depth, selected, enabled, cx.theme())
                                     .child(tree_disclosure(None, false, cx.theme()))
                                     .child(tree_button(
