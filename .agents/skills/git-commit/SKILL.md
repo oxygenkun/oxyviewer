@@ -1,50 +1,26 @@
 ---
 name: git-commit
-description: Plan, split, draft, review, or create Git commits for this repository. Apply when preparing commits, proposing commit messages, or checking whether commits follow the repository convention.
+description: Group, draft, review or create OxyViewer Git commits. Use for commit requests and message conventions.
 ---
 
-# Git Commit Messages
+# OxyViewer commits
 
-Follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.0/).
+Deliver the requested plan, message, review or local commits. A request for
+wording or review alone leaves the index and history unchanged.
 
-## Commit Grouping
+## Scope
 
-Before staging, inspect the complete status and diff, including untracked files,
-and decide automatically whether the work forms one coherent commit or several.
+Use status, staged and unstaged diffs, and relevant untracked files to identify
+independently revertible changes. Keep tests and required docs with their change.
+Preserve unrelated work, including staged changes and overlapping edits.
+Resolve clear groupings directly. Ask only if ownership cannot be determined.
 
-- Split changes when they represent independently reviewable or revertible
-  concerns, use materially different commit types or scopes, or include unrelated
-  pre-existing worktree edits.
-- Keep implementation together with its focused tests and required documentation.
-  Keep file moves together with the link or import updates required by the move.
-- Stage each selected group explicitly, inspect its staged diff, and write a
-  message that describes only that group. Do not use broad staging that could
-  absorb unrelated changes.
-- Do not ask the user to choose when the grouping is clear. Ask only when
-  overlapping edits or unclear intent make a safe split materially ambiguous.
-- After each commit, verify the commit and remaining worktree state before
-  continuing with another group.
+## Acceptance
 
-Use this structure:
-
-```text
-<type>[optional scope]: <one-sentence summary>
-
-- <optional implementation detail>
-- <optional implementation detail>
-
-[optional footer(s)]
-```
-
-## Requirements
-
-- Start with a concise, specific, imperative summary in the form `<type>[optional scope]: <description>`.
-- Use `feat` for new behavior and `fix` for bug fixes. Other common types are `docs`, `refactor`, `perf`, `test`, `build`, `ci`, and `chore`.
-- Add a lowercase scope when it clarifies the affected area, for example `feat(library): add persistent folder indexing`.
-- For a non-trivial change that the summary cannot fully explain, leave one blank line and add a Markdown bullet list of the important implementation details.
-- Omit the body for simple commits, and do not repeat the summary in the body.
-- Mark breaking changes with `!` before the colon, a `BREAKING CHANGE: <description>` footer, or both.
-- Keep each commit focused on one coherent change; apply the grouping rules
-  above instead of assuming the entire worktree belongs in one commit.
-
-Before committing, inspect the actual diff so the message describes only the changes included in that commit.
+- Match [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
+  Use an imperative `type(scope): summary` with an optional lowercase scope.
+  Use `feat` for features, `fix` for fixes and `!` or a `BREAKING CHANGE:`
+  footer for breaking changes. Add a body only where context matters.
+- For commits, select paths or hunks explicitly and inspect the exact diff to
+  commit. Check each resulting commit and remaining index and worktree against
+  the intended group. Report commit IDs and any unresolved discrepancies.
