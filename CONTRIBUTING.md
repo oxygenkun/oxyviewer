@@ -49,7 +49,12 @@ git -C $env:VCPKG_ROOT switch --detach $pin.revision
 & "$env:VCPKG_ROOT/vcpkg.exe" install "libheif[core,libde265]:x64-windows-static-md"
 ```
 
-Set `VCPKG_ROOT` to that checkout again in new shells. After switching roots,
+On Windows, `pnpm tauri` uses `VCPKG_ROOT` when its revision matches the pin.
+If it is unset, unavailable or at a different revision, Tauri can use the
+pinned checkout in `build/vcpkg` for that invocation. Package and feature
+checks still apply. For standalone `pnpm deps:check`, GPUI and direct Cargo
+commands, set `VCPKG_ROOT` to the pinned checkout in each new shell.
+After switching roots,
 run `cargo clean -p libheif-sys` and `cargo clean --release -p libheif-sys`
 to refresh cached native link paths. This port needs an explicit `libde265`
 feature to decode HEVC with libde265 1.1.3 in libheif 1.23.7. The `hevc`

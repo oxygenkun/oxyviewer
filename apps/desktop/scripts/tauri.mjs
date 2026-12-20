@@ -35,9 +35,9 @@ if (process.platform !== "win32") {
 
 try {
   const { args, native } = buildArgs(process.argv.slice(2));
-  if (native) checkDependencies(native);
+  if (native) checkDependencies({ ...native, allowLocalVcpkg: true });
   await cli.run(args, "pnpm tauri");
 } catch (error) {
-  cli.logError(error instanceof Error ? error.message : String(error));
+  console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;
 }
