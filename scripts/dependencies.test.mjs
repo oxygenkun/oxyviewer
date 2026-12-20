@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { prefixDigest } from "../3rdpart/ffmpeg/prepare.mjs";
 import { buildArgs } from "../apps/desktop/scripts/tauri-args.mjs";
-import { checkSubmodules, checkWindowsPackages } from "./dependencies.mjs";
+import { checkSubmodules, checkWindowsPackages, selectVcpkgRoot } from "./dependencies.mjs";
 
 function temporaryDirectory(t) {
   const path = mkdtempSync(join(tmpdir(), "oxy-deps-"));
@@ -77,6 +77,18 @@ test("rejects dirty submodules and clean checkouts at a different commit", (t) =
   git(path, "add", "extra.cpp");
   git(path, "commit", "-qm", "change");
   assert.throws(() => checkSubmodules(root), /git submodule update/);
+});
+
+test("Windows keeps a pinned VCPKG_ROOT and only falls back to a matching local revision", () => {
+  const { revision } = JSON.parse(readFileSync("3rdpart/libheif/vcpkg.json", "utf8"));
+  const lookup = (path) => ({ configured: revision, local: revision, stale: "old" })[path];
+  assert.equal(selectVcpkgRoot("configured", "local", lookup), "configured");
+  for (const configured of [undefined, "missing", "stale"]) {
+    assert.equal(selectVcpkgRoot(configured, "local", lookup), "local");
+  }
+  assert.throws(() => selectVcpkgRoot("stale", "missing", lookup), /vcpkg revision.*old/);
+  assert.throws(() => selectVcpkgRoot(undefined, "stale", lookup), /Set VCPKG_ROOT/);
+  assert.throws(() => selectVcpkgRoot("stale", undefined, lookup), /vcpkg revision/);
 });
 
 test("Windows requires both pinned packages and the libde265 feature on the same triplet", () => {

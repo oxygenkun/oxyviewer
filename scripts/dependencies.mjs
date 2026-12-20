@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { prepare as prepareFfmpeg } from "../3rdpart/ffmpeg/prepare.mjs";
@@ -40,16 +40,34 @@ export function checkWindowsPackages(status) {
   expect("libheif features", features.map((entry) => entry.Feature).join(","), "libde265");
 }
 
-function checkWindows() {
-  const directory = process.env.VCPKG_ROOT;
-  if (!directory) throw new Error("Set VCPKG_ROOT to the pinned vcpkg checkout. See CONTRIBUTING.md.");
-  expect("vcpkg revision", run("git", ["-C", directory, "rev-parse", "HEAD"]), vcpkg.revision);
+function gitRevision(directory) {
+  const result = spawnSync("git", ["-C", directory, "rev-parse", "HEAD"], { encoding: "utf8" });
+  return result.status === 0 ? result.stdout.trim() : undefined;
+}
+
+export function selectVcpkgRoot(configured, local, revision = gitRevision) {
+  const current = configured && revision(configured);
+  if (current === vcpkg.revision) return configured;
+  if (local && revision(local) === vcpkg.revision) return local;
+  if (!configured) throw new Error("Set VCPKG_ROOT to the pinned vcpkg checkout. See CONTRIBUTING.md.");
+  throw new Error(
+    `vcpkg revision at ${configured}: expected ${vcpkg.revision}, got ${current || "(unavailable)"}. See CONTRIBUTING.md.`,
+  );
+}
+
+function checkWindows(allowLocalVcpkg) {
+  const configured = process.env.VCPKG_ROOT;
+  const directory = selectVcpkgRoot(configured, allowLocalVcpkg && join(root, "build/vcpkg"));
   expect("VCPKGRS_TRIPLET", process.env.VCPKGRS_TRIPLET ?? vcpkg.triplet, vcpkg.triplet);
   if ("VCPKGRS_DYNAMIC" in process.env) throw new Error("Unset VCPKGRS_DYNAMIC for static libheif.");
   checkWindowsPackages(readFileSync(join(directory, "installed/vcpkg/status"), "utf8"));
+  if (directory !== configured) {
+    console.warn(`Using pinned VCPKG_ROOT=${directory} for Tauri (configured: ${configured || "unset"}).`);
+    process.env.VCPKG_ROOT = directory;
+  }
 }
 
-export function checkDependencies({ target, sidecars = false } = {}) {
+export function checkDependencies({ target, sidecars = false, allowLocalVcpkg = false } = {}) {
   expect("Node.js", process.versions.node, manifest.engines.node);
   expect(".nvmrc", read(".nvmrc"), manifest.engines.node);
   if (process.env.npm_config_user_agent) {
@@ -68,7 +86,7 @@ export function checkDependencies({ target, sidecars = false } = {}) {
     cwd: root, stdio: ["ignore", "ignore", "inherit"],
   });
   if (process.platform === "win32") {
-    checkWindows();
+    checkWindows(allowLocalVcpkg);
     if (!sidecars) return;
     prepareFfmpeg(target);
   } else {
