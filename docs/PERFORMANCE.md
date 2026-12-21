@@ -18,6 +18,15 @@ GPUI has a separate [Release measurement and GPU readback procedure](research/20
 Frame callbacks measure application progress. GPU readback checks the rendered
 pixels at simulated device scales. Neither measures physical display latency.
 
+For video seeking, use the [native playback probes](../CONTRIBUTING.md#experimental-video-playback)
+with a release helper. The timeline reflects the accepted target immediately.
+The helper coalesces pending seeks and can replace an in-progress seek after
+libmpv signals its start. Only a restart for the new timeline can resume frame
+delivery. Measure from the last request to the first matching surface, then
+check that playback advances. The [video target](tasks/video-playback-plan.md)
+of 500 ms P95 is for a visible frame on 1080p30 footage with keyframes at most
+two seconds apart. Surface arrival alone cannot establish that result.
+
 GPUI highlights the requested directory immediately. Two readers share one
 replaceable pending page so a slow listing can be superseded. Readers use the
 Core directory snapshot and prepare the queue change without applying it.

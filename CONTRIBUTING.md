@@ -324,7 +324,9 @@ cargo run --locked --release -p oxyviewer --features tauri/custom-protocol -- --
 For a playback regression test, choose a moving clip longer than three
 seconds with a known duration. The test exercises the native helper without
 opening a window. On macOS it compares pixel payloads and time to first packet for both paths.
-These measurements exclude compositor and display latency.
+The `native_playing_seeks` probe also measures 30 individual seeks and 30
+bursts during playback. It checks the final generation, position and continued
+playback. These measurements exclude compositor and display latency.
 
 ```sh
 OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURE=/path/to/clip.mp4 \

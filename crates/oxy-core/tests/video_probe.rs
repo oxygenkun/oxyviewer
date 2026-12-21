@@ -339,3 +339,58 @@ fn compare_video_paths() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a macOS GPU, oxy-video and a moving clip longer than 3s"]
+fn native_playing_seeks() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    let player = Playback::open_native(Path::new(&helper), Path::new(&clip)).unwrap();
+    let next = |generation, min_position| {
+        let start = Instant::now();
+        loop {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "generation {generation}"
+            );
+            if let Some(frame) = player.take().unwrap() {
+                let s = frame.status;
+                assert_eq!(s.generation, generation);
+                assert!(frame.surface.is_some() && !s.paused && !s.ended);
+                if s.position >= min_position {
+                    return s;
+                }
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    assert!(next(0, 150).duration > 3000);
+    for burst in [false, true] {
+        let mut samples = Vec::new();
+        for i in 0..30 {
+            if burst {
+                player.seek(1850).unwrap();
+                thread::sleep(Duration::from_millis(12));
+                player.seek(550).unwrap();
+                thread::sleep(Duration::from_millis(12));
+            }
+            let target = 250 + (i * 787) % 2140;
+            let start = Instant::now();
+            let generation = player.seek(target).unwrap();
+            let first = next(generation, 0);
+            samples.push(start.elapsed());
+            assert!(
+                first.position.abs_diff(target) < 110,
+                "{target} -> {first:?}"
+            );
+            next(generation, first.position + 100);
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "playing burst={burst} median {:?}, P95 {:?}",
+            (samples[14] + samples[15]) / 2,
+            samples[28]
+        );
+    }
+}
