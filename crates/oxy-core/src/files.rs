@@ -1178,7 +1178,7 @@ pub(crate) fn checked_video_source(
 ) -> Result<FileObservation, FsError> {
     if !path.starts_with(root)
         || !oxy_media::video::is_video_candidate(path)
-        || !oxy_media::video::is_local_path(path)
+        || !oxy_media::video::is_file_path(path)
     {
         return Err(FsError::InvalidFileName);
     }
@@ -1196,21 +1196,16 @@ pub(crate) fn checked_video_source(
     Ok(source)
 }
 
-/// Explicit local input for single-file playback.
+/// Explicit filesystem input for single-file playback.
 pub(crate) fn video_source(path: &Path) -> std::io::Result<FileObservation> {
-    let invalid = || {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "expected a local video file",
-        )
-    };
-    if !oxy_media::video::is_local_path(path) {
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected a video file");
+    if !oxy_media::video::is_file_path(path) {
         return Err(invalid());
     }
     let path = path.canonicalize()?;
     // The registry provides discovery hints. Explicit open also accepts
     // unknown suffixes so libmpv can recognize newly supported containers.
-    if !oxy_media::video::is_local_path(&path)
+    if !oxy_media::video::is_file_path(&path)
         || !path.is_file()
         || (!oxy_media::video::is_video_candidate(&path) && AssetKind::from_path(&path).is_some())
     {

@@ -3,10 +3,16 @@
 Tauri and GPUI list [video candidates](../crates/oxy-media/src/video/extensions.rs)
 alongside photos, with silent static posters and a video filter. The dedicated
 [video picker](../CONTRIBUTING.md#experimental-video-playback) also accepts
-unknown suffixes. libmpv probes the selected local file by content. Automatic
-network access, external references, scripts, playlists and companion files
-are disabled. Video entries are read-only. They do not participate in photo
+unknown suffixes. On Windows, posters and playback support files on accessible
+UNC shares, including canonical `\\?\UNC\` paths. The helper verifies the
+opened file and supplies a read-only stream to libmpv for content probing.
+Media URLs, external references, scripts, playlists and companion files
+remain disabled. Video entries are read-only. They do not participate in photo
 marking, XMP edits or face analysis. A same-stem photo retains its sidecar.
+
+Playback allows up to 30 seconds for the first frame on a UNC
+share. Local opening and seeking retain the 10-second limit. Poster requests
+still time out after 8 seconds and leaving the player cancels playback.
 
 The [video runtime](../3rdpart/video/README.md) is packaged for macOS and
 Windows. Linux needs libmpv and an X11 or XWayland window. Native Wayland
