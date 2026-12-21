@@ -107,6 +107,13 @@ struct SnapshotPublish {
     enqueue_ms: u64,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Validation {
+    Superseded,
+    Unchanged,
+    Updated,
+}
+
 impl DirectorySnapshots {
     pub(crate) fn new(connection: Arc<Mutex<Connection>>) -> Self {
         let (sender, receiver) = mpsc::sync_channel(SNAPSHOT_PERSIST_QUEUE_CAPACITY);
@@ -497,36 +504,49 @@ impl BrowseSnapshots {
 
     /// A single background directory scan at a time. Failed scans retain the
     /// last complete snapshot. Epoch fencing prevents refresh from reviving it.
-    pub(crate) fn revalidate_directory(
+    pub(super) fn revalidate_directory(
         &self,
         root: &Path,
         directory: &Path,
         epoch: u64,
         mut report: impl FnMut(crate::files::ScanProgress),
-    ) -> Result<bool, BrowseError> {
+    ) -> Result<Validation, BrowseError> {
         let _background = self.directory_snapshots.background_scan.lock();
         self.foreground.wait_for_background();
         let slot = self.directory_slot(root, directory)?;
-        if slot.state.lock().epoch != epoch {
-            return Ok(false);
-        }
+        let previous = {
+            let state = slot.state.lock();
+            if state.epoch != epoch {
+                return Ok(Validation::Superseded);
+            }
+            state.assets.clone()
+        };
         let result = self
             .scan_browse_directory(root, directory, |progress| {
                 self.foreground.wait_for_background();
                 report(progress);
             })
-            .and_then(|assets| self.publish_directory(root, directory, &slot, epoch, assets))
-            .map(|publish| publish.published);
+            .and_then(|assets| {
+                // Compare outside the slot lock. Even an unchanged listing can
+                // come from the root index and still need its own disk snapshot.
+                let unchanged = previous.as_ref() == Some(&assets);
+                let publish = self.publish_directory(root, directory, &slot, epoch, assets)?;
+                Ok(if !publish.published {
+                    Validation::Superseded
+                } else if unchanged {
+                    Validation::Unchanged
+                } else {
+                    Validation::Updated
+                })
+            });
         let mut state = slot.state.lock();
         if state.epoch != epoch {
-            return Ok(false);
+            return Ok(Validation::Superseded);
         }
-        if state.epoch == epoch {
-            state.validating = false;
-            // Retry on next explicit refresh/restart rather than an offline loop.
-            state.validated = true;
-            state.error = result.as_ref().err().map(ToString::to_string);
-        }
+        state.validating = false;
+        // Retry on next explicit refresh/restart rather than an offline loop.
+        state.validated = true;
+        state.error = result.as_ref().err().map(ToString::to_string);
         result
     }
 
@@ -1087,13 +1107,20 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        let read = Library::open(&database)
-            .unwrap()
+        let library = Library::open(&database).unwrap();
+        let read = library
             .snapshots
             .browse_directory(&root, &root, |_| panic!("empty is cached"))
             .unwrap();
         assert!(read.assets.is_empty());
         assert_eq!(read.source, "snapshot");
+        assert_eq!(
+            library
+                .snapshots
+                .revalidate_directory(&root, &root, read.epoch, |_| {})
+                .unwrap(),
+            Validation::Unchanged
+        );
     }
 
     #[test]
@@ -1117,11 +1144,12 @@ mod tests {
             .browse_directory(&root, &root, |_| {})
             .unwrap();
         assert_eq!(read.assets[0].name, "old.jpg");
-        assert!(
+        assert_eq!(
             library
                 .snapshots
                 .revalidate_directory(&root, &root, read.epoch, |_| {})
-                .unwrap()
+                .unwrap(),
+            Validation::Updated
         );
         let updated = library
             .snapshots
@@ -1197,7 +1225,7 @@ mod tests {
                 .unwrap();
             drop(_foreground);
             resume_tx.send(()).unwrap();
-            assert!(!background.join().unwrap());
+            assert_eq!(background.join().unwrap(), Validation::Superseded);
         });
     }
 

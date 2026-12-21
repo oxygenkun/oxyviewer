@@ -23,6 +23,7 @@ pub enum Operation {
         selected: Vec<PathBuf>,
     },
     Refresh(String, PathBuf),
+    Revalidated(String, PathBuf),
     Open(PathBuf),
     Imported(PathBuf),
     More(Cursor),
@@ -69,6 +70,7 @@ impl PageJob {
 
 pub struct Page {
     activation: Option<oxy_core::browse::PreparedMediaDirectory>,
+    from_snapshot: bool,
     total: usize,
     snapshot_revision: Option<u64>,
     permanent: bool,
@@ -82,6 +84,8 @@ pub struct Page {
 
 #[derive(Default)]
 pub struct Library {
+    pub(crate) updated: std::collections::BTreeSet<(String, PathBuf)>,
+    pub(crate) from_snapshot: bool,
     pub total: usize,
     pub permanent: bool,
     pub failed: Option<Cursor>,
@@ -117,6 +121,22 @@ impl Library {
 
     pub fn selected_directory(&self) -> Option<&PathBuf> {
         self.navigating.as_ref().or(self.directory.as_ref())
+    }
+
+    // Validation can finish before the page worker returns. Match notifications
+    // against the accepted first page, never the previously displayed folder.
+    fn take_update(&mut self) -> Option<Operation> {
+        if self.busy && !self.paging {
+            return None;
+        }
+        let updates = std::mem::take(&mut self.updated);
+        if !self.from_snapshot {
+            return None;
+        }
+        updates.into_iter().find_map(|(session, directory)| {
+            (Some(&session) == self.session.as_ref() && Some(&directory) == self.directory.as_ref())
+                .then_some(Operation::Revalidated(session, directory))
+        })
     }
 }
 
@@ -158,7 +178,7 @@ pub fn page(
                 .refresh_directory(id.clone(), Some(path.clone()))?;
             (id, path, None, None)
         }
-        Operation::Directory(id, path) => (id, path, None, None),
+        Operation::Directory(id, path) | Operation::Revalidated(id, path) => (id, path, None, None),
         Operation::Open(root) | Operation::Imported(root) => {
             let folder = core.browse.open_folder(root)?;
             (folder.id, folder.root_path, None, None)
@@ -194,6 +214,7 @@ pub fn page(
             == oxy_core::contracts::FileDeletionMode::Permanent;
     Ok(Page {
         activation,
+        from_snapshot: result.progress.source == "snapshot",
         total: result.page.total,
         snapshot_revision: result.snapshot_revision,
         root,
@@ -212,6 +233,18 @@ pub fn page(
 }
 
 impl crate::Viewer {
+    pub(crate) fn apply_directory_update(&mut self, cx: &mut gpui::Context<Self>) {
+        if self.catalog.active {
+            self.library.updated.clear();
+        } else if !self.library.updated.is_empty()
+            && self.grid.shown
+            && self.can_load()
+            && let Some(operation) = self.library.take_update()
+        {
+            self.browse(operation, cx);
+        }
+    }
+
     pub fn resume_library(&mut self, cx: &mut gpui::Context<Self>) {
         if let Some((root, dir)) = self.history.destination(&self.library.roots) {
             self.browse(Operation::Resume(root, dir), cx);
@@ -266,7 +299,10 @@ impl crate::Viewer {
         };
         let imported = matches!(operation, Operation::Imported(_));
         let migrated = matches!(operation, Operation::Migrated { .. });
-        let refreshing = matches!(operation, Operation::Refresh(..));
+        let refreshing = matches!(
+            operation,
+            Operation::Refresh(..) | Operation::Revalidated(..)
+        );
         let returning = std::mem::take(&mut self.library.returning);
         if refreshing {
             self.library.pending_paths = self.grid.targets(&self.session).into_iter().collect();
@@ -320,6 +356,7 @@ impl crate::Viewer {
                             view.layout.guide = view.layout.guide.imported();
                         }
                         if !more {
+                            view.library.from_snapshot = page.from_snapshot;
                             let filters = std::mem::take(&mut view.session.filters);
                             let query = std::mem::take(&mut view.session.query);
                             let shown = view.grid.shown;
@@ -535,6 +572,77 @@ mod tests {
     use super::*;
     use crate::app::profile::Profile;
     use std::time::Duration;
+
+    #[test]
+    fn cached_empty_folder_picks_up_videos_on_the_first_visit() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::under(dir.path());
+        let root = dir.path().canonicalize().unwrap().join("clips");
+        std::fs::create_dir(&root).unwrap();
+        let open = || Operation::Open(root.clone());
+        {
+            let (app, _) = OxyApp::open(profile.paths()).unwrap();
+            assert_eq!(page(&app, open(), 1, Default::default()).unwrap().total, 0);
+            assert!(app.shutdown(Duration::from_secs(4)));
+        }
+        for name in ["01 奇跡.mp4", "02.MP4"] {
+            std::fs::write(root.join(name), b"video").unwrap();
+        }
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let first = page(&app, open(), 1, Default::default()).unwrap();
+        assert!(first.from_snapshot && first.items.is_empty());
+        let mut library = Library {
+            busy: true,
+            ..Default::default()
+        };
+        loop {
+            if let oxy_core::events::CoreEvent::DirectoryBrowseProgress(progress) =
+                events.recv_timeout(Duration::from_secs(5)).unwrap()
+                && progress.stage == "updated"
+            {
+                library
+                    .updated
+                    .insert((progress.session_id, progress.directory));
+                break;
+            }
+        }
+        // A fast scan can notify the UI before the cached page is installed.
+        assert!(library.take_update().is_none());
+        library.session = Some(first.session);
+        library.directory = Some(first.directory);
+        library.from_snapshot = first.from_snapshot;
+        library.busy = false;
+        let updated = page(&app, library.take_update().unwrap(), 1, Default::default()).unwrap();
+        assert!(!updated.from_snapshot);
+        assert_eq!(updated.total, 2);
+        assert_eq!(updated.items[0].kind, oxy_core::contracts::AssetKind::Video);
+        assert!(library.take_update().is_none());
+        let next = page(
+            &app,
+            Operation::More(updated.next.unwrap()),
+            1,
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(next.items[0].name, "02.MP4");
+        assert!(app.shutdown(Duration::from_secs(4)));
+    }
+
+    #[test]
+    fn late_validation_does_not_replace_a_different_folder_or_fresh_page() {
+        let mut library = Library {
+            session: Some("current".into()),
+            directory: Some("clips".into()),
+            from_snapshot: true,
+            ..Default::default()
+        };
+        library.updated.insert(("previous".into(), "clips".into()));
+        library.updated.insert(("current".into(), "other".into()));
+        assert!(library.take_update().is_none());
+        library.from_snapshot = false;
+        library.updated.insert(("current".into(), "clips".into()));
+        assert!(library.take_update().is_none());
+    }
 
     #[test]
     fn migrated_child_uses_verified_ids_across_pages_and_preserves_the_original() {

@@ -142,6 +142,7 @@ impl Render for Viewer {
             self.imports.preview = None;
         }
         self.show_file_result(window, cx);
+        self.apply_directory_update(cx);
         self.prepare_catalog(window, cx);
         self.prepare_folders(window, cx);
         self.prepare_suggestions(window, cx);
