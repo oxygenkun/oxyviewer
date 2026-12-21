@@ -30,6 +30,10 @@ edits and keep native inputs pinned unless the task requires a change.
   cheap, paged and non-recursive. Keep heavy work off UI and async threads,
   and I/O outside queue locks. Preserve cancellation, ordering, leases,
   stale-result rejection and shutdown timeouts.
+- For GPUI interactions, use GPUI Kit controls backed by GPUI Base or compose
+  the pinned Base primitives. Only consider custom behavior if neither can
+  meet a concrete OxyViewer requirement. Explain the gap and ask the user
+  to approve the interaction design before implementing it.
 
 ## Acceptance
 
