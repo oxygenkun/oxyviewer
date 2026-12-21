@@ -20,6 +20,9 @@ $oxyViewerLicenses = Join-Path $portableRoot "licenses/OxyViewer"
 New-Item -ItemType Directory -Path @($portableRoot, $oxyViewerLicenses, $bundleDirectory) -Force | Out-Null
 
 $files = @{
+  "target/release/oxy-video.exe" = "oxy-video.exe"
+  "target/release/vulkan-1.dll" = "vulkan-1.dll"
+  "target/release/libmpv-2.dll" = "libmpv-2.dll"
   "target/release/oxyviewer.exe" = "OxyViewer.exe"
   "apps/desktop/src-tauri/binaries/oxy-ffmpeg-x86_64-pc-windows-msvc.exe" = "oxy-ffmpeg.exe"
   "apps/desktop/src-tauri/binaries/oxy-ffprobe-x86_64-pc-windows-msvc.exe" = "oxy-ffprobe.exe"
@@ -37,6 +40,7 @@ foreach ($entry in $files.GetEnumerator()) {
   Copy-Item -LiteralPath $source -Destination (Join-Path $portableRoot $entry.Value)
 }
 
+Copy-Item -LiteralPath (Join-Path $repositoryRoot "target/release/licenses/video") -Destination (Join-Path $portableRoot "licenses/video") -Recurse
 $ffmpegResources = Join-Path $repositoryRoot "apps/desktop/src-tauri/resources/ffmpeg"
 $ffmpegLicenses = Join-Path $portableRoot "licenses/ffmpeg"
 New-Item -ItemType Directory -Path $ffmpegLicenses -Force | Out-Null
@@ -55,4 +59,5 @@ Expand-Archive -LiteralPath $archivePath -DestinationPath $verificationRoot
 $expandedPortableRoot = Join-Path $verificationRoot $portableName
 & node (Join-Path $repositoryRoot "3rdpart/ffmpeg/prepare.mjs") --verify-bundle $expandedPortableRoot
 
+& node (Join-Path $repositoryRoot "3rdpart/video/verify.mjs") $expandedPortableRoot
 Write-Output "Created and verified $archivePath"

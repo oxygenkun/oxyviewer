@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { listAssets, listLibraryRoots, requestMetadata, setMediaSelection } from "@/lib/api";
+import { openGalleryVideo, closeVideo, updateVideo, listAssets, listLibraryRoots, requestMetadata, setMediaSelection } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
@@ -14,6 +14,9 @@ import type { AssetSummary } from "@/types";
 const rawRenderer = vi.hoisted(() => ({ report: undefined as ((status: RawPreviewStatus) => void) | undefined }));
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
+  openGalleryVideo: vi.fn(),
+  closeVideo: vi.fn(async () => undefined),
+  updateVideo: vi.fn(),
   listAssets: vi.fn(),
   setMediaSelection: vi.fn(async () => undefined),
   listLibraryRoots: vi.fn(),
@@ -178,6 +181,64 @@ it("stops metadata filter pagination on error and retries the failed page", asyn
     client.clear();
     useWorkspaceStore.setState(initialState);
     vi.mocked(requestMetadata).mockReset();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it("opens a mixed gallery video once, steps to a photo, and filters videos without marking them", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const folder = "/demo/Mixed";
+  const video: AssetSummary = { id: "v", name: "1.webm", path: folder + "/1.webm", kind: "video",
+    extension: "webm", sizeBytes: 42, modifiedAtMs: 100, hasSidecar: false };
+  const photo: AssetSummary = { ...video, id: "p", name: "2.jpg", path: folder + "/2.jpg", extension: "jpg", kind: "jpeg" };
+  vi.mocked(listLibraryRoots).mockResolvedValue([folder]);
+  vi.mocked(listAssets).mockImplementation(async (_session, _directory, query) => {
+    const items = filterAndSortAssets([video, photo], query);
+    return { items, total: items.length };
+  });
+  vi.mocked(openGalleryVideo).mockResolvedValue(17);
+  vi.mocked(updateVideo).mockResolvedValue({
+    name: video.name, width: 3840, height: 2160, positionMs: 100, durationMs: 4000,
+    paused: false, muted: true, hardware: true, hdr: false, ended: false,
+  });
+  vi.mocked(requestMetadata).mockResolvedValue([]);
+  saveFolderOnboarding("done");
+  const original = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ locale: "en", view: "grid", search: "", minimumRating: undefined });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>));
+    await flush();
+    await flush();
+    expect(openGalleryVideo).not.toHaveBeenCalled();
+    await act(async () => useWorkspaceStore.getState().select(video.id));
+    await act(async () => useWorkspaceStore.getState().setView("loupe"));
+    await flush();
+    await flush();
+    expect(openGalleryVideo).toHaveBeenCalledOnce();
+    expect(openGalleryVideo).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: video.id }));
+    expect(host.querySelector(".loupe--video")?.textContent).toContain("3840 × 2160");
+    await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight",code:"ArrowRight"})));
+    await flush();
+    expect(useWorkspaceStore.getState().activeId).toBe(photo.id);
+    expect(closeVideo).toHaveBeenCalledWith(17);
+    await act(async () => host.querySelector<HTMLButtonElement>(".video-filter")!.click());
+    await flush();
+    expect(useWorkspaceStore.getState().view).toBe("grid");
+    expect(host.querySelector(".video-filter")?.getAttribute("aria-pressed")).toBe("true");
+    expect(vi.mocked(listAssets).mock.calls.some(([, , query]) => query.kind === "video")).toBe(true);
+    expect(vi.mocked(requestMetadata).mock.calls.flatMap(([paths]) => paths)).not.toContain(video.path);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    client.clear();
+    useWorkspaceStore.setState(original);
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }

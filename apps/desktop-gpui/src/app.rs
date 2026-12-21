@@ -64,6 +64,8 @@ impl Viewer {
             smoke: false,
             closing: None,
             full_smoke: false,
+            video: None,
+            gallery_video: false,
             loupe: Default::default(),
             count: 0,
             backward: false,
@@ -116,6 +118,10 @@ impl Viewer {
     }
 
     pub(crate) fn open_photos(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if paths.len() == 1 && oxy_media::video::is_video_candidate(&paths[0]) {
+            self.open_video(paths[0].clone(), cx);
+            return;
+        }
         if self.session.len() == 0 {
             self.grid.shown = paths.len() > 1;
         }
@@ -139,6 +145,10 @@ impl Viewer {
     }
 
     pub(crate) fn load(&mut self, index: usize, cx: &mut Context<Self>) {
+        {
+            self.video = None;
+            self.gallery_video = false;
+        }
         self.count += 1;
         let id = self.count;
         if self.library.restore.is_some() {
@@ -181,13 +191,21 @@ impl Viewer {
         } else {
             self.request_preview(request.clone(), cx);
         }
-        self.request_details(request, cx);
+        if !oxy_media::video::is_video_candidate(&request.path) {
+            self.request_details(request, cx);
+        }
         if !self.smoke {
             self.focus_thumbnail(index, cx);
         }
     }
 
     pub(crate) fn request_preview(&mut self, request: Request, cx: &mut Context<Self>) {
+        if oxy_media::video::is_video_candidate(&request.path) {
+            let path = request.path.clone();
+            self.services.select_grid(request);
+            self.start_video(path, true, cx);
+            return;
+        }
         let started = Instant::now();
         let id = request.id;
         let options = (!self.smoke || self.full_smoke).then(|| self.loupe_options());
@@ -419,7 +437,28 @@ pub fn run() -> Result<(), String> {
     let services = Services::start(Arc::clone(&app), events, updates).inspect_err(|_| {
         app.shutdown(Duration::from_secs(2));
     })?;
-    gpui_platform::application()
+    // libmpv can embed into an XID, including under XWayland. Preserve
+    // Wayland-only desktop startup when an X server is unavailable.
+    #[cfg(target_os = "linux")]
+    let application = {
+        let mut environment = gpui::GraphicalEnvironment::detect();
+        if environment
+            .x11_display
+            .as_ref()
+            .is_some_and(|name| !name.is_empty())
+            && environment.wayland_display.is_some()
+            && std::env::var_os("GDK_BACKEND").is_none()
+        {
+            environment.wayland_display = None;
+            gpui_platform::linux(gpui::WindowingModes::X11)
+                .with_windowing(gpui::WindowingRequest::Windowed(environment))
+        } else {
+            gpui_platform::application()
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let application = gpui_platform::application();
+    application
         .with_assets(gpui_kit::assets::AllAssets)
         .with_quit_mode(QuitMode::LastWindowClosed)
         .run(move |cx: &mut App| {
@@ -549,6 +588,14 @@ pub fn run() -> Result<(), String> {
                             view.resume_library(cx);
                         } else {
                             view.grid.shown = false;
+                            if !smoke
+                                && initial.len() == 1
+                                && oxy_media::video::is_video_candidate(&initial[0])
+                            {
+                                view.grid.shown = true;
+                                view.open_video(initial[0].clone(), cx);
+                                return view;
+                            }
                             view.add(initial, cx);
                         }
                         view

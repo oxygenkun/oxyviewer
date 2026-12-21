@@ -13,6 +13,12 @@ pub fn prepare_drag_paths(paths: Vec<PathBuf>) -> io::Result<Vec<PathBuf>> {
     let mut seen = HashSet::new();
     let mut result = Vec::with_capacity(paths.len());
     for path in paths {
+        if oxy_media::video::is_video_candidate(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                super::FsError::VideoReadOnly,
+            ));
+        }
         if !path.is_absolute() || !path.metadata()?.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

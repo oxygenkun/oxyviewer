@@ -33,6 +33,7 @@
   border-bottom: 1px solid var(--line);
   background: var(--panel-raised);
 }
+.toolbar:has(.toolbar__video) { --toolbar-side-width: 136px; }
 .toolbar__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; min-width: 0; }
 .icon-button {
   display: grid;
@@ -495,3 +496,10 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+.thumbnail__video {
+  position: absolute; bottom: 6px; right: 6px; z-index: 1;
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 6px; border-radius: 5px; background: rgb(0 0 0 / 72%);
+  color: white; font-size: 10px; font-weight: 600; pointer-events: none;
+}
+.filterbar .video-filter[aria-pressed="true"] { background: var(--accent); color: var(--bg); }

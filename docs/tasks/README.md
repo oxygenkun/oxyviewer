@@ -10,8 +10,8 @@ override them.
   follow-up work for persistent decoding and broader qualification.
 - [Native image presentation](native-image-presentation-plan.md): deferred
   long-term investigation with explicit measurement gates.
-- [FFmpeg video playback](video-playback-plan.md): proposed mixed browsing,
-  poster generation, synchronized playback and release qualification.
+- [Video playback](video-playback-plan.md) tracks the libmpv Loupe
+  in Tauri and GPUI, mixed browsing, posters and release gates.
 - [Top search and tag filtering](top-search-tag-filter-design.md): basic hierarchical custom-tag search is implemented;
   tracks the remaining interaction refinements and full native qualification.
 - [Tag browser implementation plan](tag-browser-plan.md) covers browsing cached tags

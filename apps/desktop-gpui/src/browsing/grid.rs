@@ -744,8 +744,13 @@ impl Viewer {
         tile.child(
             content
                 .child(picture.when(
-                    oxy_core::contracts::AssetKind::from_path(path)
-                        == Some(oxy_core::contracts::AssetKind::Raw),
+                    matches!(
+                        oxy_core::contracts::AssetKind::from_path(path),
+                        Some(
+                            oxy_core::contracts::AssetKind::Raw
+                                | oxy_core::contracts::AssetKind::Video
+                        )
+                    ),
                     |picture| {
                         picture.child(
                             div()
@@ -756,7 +761,11 @@ impl Viewer {
                                 .px_1()
                                 .text_size(BADGE)
                                 .rounded(cx.theme().radius_tokens().sm)
-                                .child("RAW"),
+                                .child(if oxy_media::video::is_video_candidate(path) {
+                                    "▶ VIDEO"
+                                } else {
+                                    "RAW"
+                                }),
                         )
                     },
                 ))

@@ -13,6 +13,9 @@ license and copyright notice in binary distributions.
 
 | Component | Purpose | Intended integration |
 | --- | --- | --- |
+| [libmpv2 7.0.1 and libmpv2-sys 4.0.1](https://github.com/kohsine/libmpv2-rs) | Rust bindings used by the separate video helper | Both crates declare LGPL-2.1. |
+| [Vulkan Runtime 1.4.321.0](https://vulkan.lunarg.com/sdk/home/) | Windows x64 loader required by libmpv | The Windows package includes the upstream notice in `licenses/video/VulkanRT-License.txt`. |
+| [mpv](https://github.com/mpv-player/mpv) and its codec libraries | The video helper dynamically loads the packaged runtime on macOS and Windows, and the system runtime on Linux | See [mpv copyright and build options](https://github.com/mpv-player/mpv/blob/master/Copyright), the distribution's `licenses/video` directory and the [packaging notes](3rdpart/video/README.md). The photo FFmpeg build configuration does not apply to this runtime. |
 | GPUI and gpui_platform 0.3.0 | Experimental GPUI viewer only | [Apache-2.0](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE). Include the license and any applicable notices when distributing this binary. No example fonts or example artwork are imported. |
 | [GPUI Kit](https://github.com/longbridge/gpui-kit), GPUI Base, GPUI Component and GPUI Kit Assets 1.0.0 | Controls, text editing, themes and assets for the experimental GPUI viewer | Apache-2.0. Include the license and applicable notices with the GPUI binary. |
 | Lucide 1.43.0 | SVG glyphs embedded by GPUI Kit Assets | ISC and MIT. Retain the [upstream icon notices](apps/desktop-gpui/LICENSE-LUCIDE) with the GPUI binary. |

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 
 function verifyApp(appPath) {
   // Check sidecars explicitly as well as the resource seal on the whole app.
-  for (const executable of ["oxyviewer", "oxy-ffmpeg", "oxy-ffprobe"]) {
+  for (const executable of ["oxyviewer", "oxy-ffmpeg", "oxy-ffprobe", "oxy-video-player"]) {
     execFileSync("codesign", [
       "--verify", "--strict", "--verbose=2",
       join(appPath, "Contents", "MacOS", executable),

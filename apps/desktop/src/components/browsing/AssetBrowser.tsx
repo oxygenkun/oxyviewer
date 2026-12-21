@@ -37,6 +37,7 @@ export interface GridPosition {
 const NO_FOLDERS: TagBrowseFolder[] = [];
 
 interface AssetBrowserProps {
+  sessionId?: string;
   folders?: TagBrowseFolder[];
   onOpenFolder?: (folder: TagBrowseFolder) => void;
   onLocateInBrowse?: (target: AssetSummary | TagBrowseFolder) => void;
@@ -179,9 +180,10 @@ export function AssetBrowser(props: AssetBrowserProps) {
       : [asset];
     if (!selected.has(asset.id)) state.select(asset.id);
     setDragError(undefined);
+    if (targets.some(item => item.kind === "video")) { setDragError(props.t("videoReadOnly")); return; }
     void startAssetDrag(targets.map((target) => target.path), asset.path)
       .catch((error: unknown) => setDragError(String(error)));
-  }, [props.assets, props.view]);
+  }, [props.assets, props.view, props.t]);
   const externalApps = useExternalAppSettings();
   const openSettings = useWorkspaceStore((state) => state.openSettings);
   const select = useWorkspaceStore((state) => state.select);
@@ -206,8 +208,11 @@ export function AssetBrowser(props: AssetBrowserProps) {
     const targets = selected.has(asset.id)
       ? props.assets.filter((candidate) => selected.has(candidate.id))
       : [asset];
+    if (targets.some(item => item.kind === "video") || asset.kind === "video") {
+      setDragError(props.t("videoReadOnly")); return;
+    }
     props.onTrashAssets(targets.length ? targets : [asset]);
-  }, [props.assets, props.onTrashAssets]);
+  }, [props.assets, props.onTrashAssets, props.t]);
 
   let content;
   if (props.assets.length === 0 && !props.folders?.length && !(props.view === "loupe" && props.heldAsset)) {
@@ -221,6 +226,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
   } else if (props.view === "loupe") {
     content = (
       <Loupe
+        sessionId={props.sessionId}
         assets={props.assets}
         heldAsset={props.heldAsset}
         heldIndex={props.heldIndex}
@@ -280,6 +286,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
         onReveal={props.onOpenInFileManager}
         onLocateInBrowse={props.onLocateInBrowse}
         selectionCount={useWorkspaceStore.getState().selectedIds.length}
+        readOnly={props.assets.some(asset => asset.kind === "video" && useWorkspaceStore.getState().selectedIds.includes(asset.id))}
         onTrash={requestTrash}
       /> : null}
 
@@ -409,7 +416,7 @@ function VirtualGrid({
     [scheduleCandidates, selectedAsset],
   );
   const visibleMetadataPaths = scheduleCandidates
-    .filter((candidate) => candidate.visible)
+    .filter((candidate) => candidate.visible && candidate.asset.kind !== "video")
     .map((candidate) => candidate.asset.path);
   const visibleMetadataSignature = visibleMetadataPaths.join("\u0000");
   useEffect(() => {

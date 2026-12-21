@@ -123,10 +123,10 @@ jobs:
         if: runner.arch == 'X64' && runner.os != 'Linux'
       - name: Linux system dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libmpv-dev xvfb xauth libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
       - name: macOS native build tools
         if: runner.os == 'macOS'
-        run: brew list pkg-config >/dev/null 2>&1 || brew install pkg-config
+        run: brew install pkg-config mpv dylibbundler
       - name: Windows FFmpeg build tools
         if: runner.os == 'Windows'
         id: msys2
@@ -236,6 +236,9 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: apps/desktop
         run: pnpm tauri build --bundles nsis
+      - name: Verify packaged macOS video runtime
+        if: runner.os == 'macOS'
+        run: node 3rdpart/video/verify.mjs target/release/bundle/macos/OxyViewer.app
       - name: Verify macOS app FFmpeg payload
         if: runner.os == 'macOS'
         run: node 3rdpart/ffmpeg/prepare.mjs --verify-bundle target/release/bundle/macos/OxyViewer.app
@@ -254,11 +257,24 @@ jobs:
         run: |
           dpkg-deb -x target/release/bundle/deb/*.deb "$RUNNER_TEMP/oxy-deb"
           node 3rdpart/ffmpeg/prepare.mjs --verify-bundle "$RUNNER_TEMP/oxy-deb"
+          node 3rdpart/video/verify.mjs "$RUNNER_TEMP/oxy-deb"
           appimage=$(realpath target/release/bundle/appimage/*.AppImage)
           mkdir -p "$RUNNER_TEMP/oxy-appimage"
           cd "$RUNNER_TEMP/oxy-appimage"
           "$appimage" --appimage-extract > /dev/null
           node "$GITHUB_WORKSPACE/3rdpart/ffmpeg/prepare.mjs" --verify-bundle squashfs-root
+          node "$GITHUB_WORKSPACE/3rdpart/video/verify.mjs" squashfs-root
+      - name: Exercise bundled video poster and embedded playback
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            macOS) export OXY_VIDEO_HELPER="$PWD/target/release/bundle/macos/OxyViewer.app/Contents/MacOS/oxy-video-player" ;;
+            Windows) export OXY_VIDEO_HELPER="$(cygpath -w "$PWD/target/release/oxy-video.exe")" ;;
+            Linux) export OXY_VIDEO_HELPER="$RUNNER_TEMP/oxy-deb/usr/bin/oxy-video" ;;
+          esac
+          runner=()
+          if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi
+          "${runner[@]}" cargo test --locked -p oxy-media --lib video::runtime_tests -- --ignored --test-threads=1 --nocapture
       - name: Upload macOS DMG
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4

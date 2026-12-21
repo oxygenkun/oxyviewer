@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>OxyViewer · Video · Tauri</title>
+<style>
+  :root { color-scheme: dark; font: 13px system-ui; background: #0a0a0a; color: #fafafa; }
+  body { margin: 0; height: 100vh; display: grid; grid-template-rows: minmax(0,1fr) auto; }
+  main { display: grid; place-items: center; min-width: 0; overflow: hidden; }
+  canvas { display: block; object-fit: fill; }
+  output { position: absolute; top: 45%; width: 100%; text-align: center; }
+  footer { display: flex; gap: 12px; padding: 12px; align-items: center; background: #171717; }
+  button { padding: 7px 14px; border-radius: 7px; background: #292929; border: 1px solid #444; }
+  button:hover { background: #333; }
+  time { font-variant-numeric: tabular-nums; }
+  input { accent-color: #d6ff58; width: 90px; }
+  #position { flex: 1; }
+</style>
+<main><canvas></canvas></main>
+<output>Opening video…</output>
+<footer>
+  <button id="toggle">Pause</button>
+  <time>00:00 / 00:00</time>
+  <input aria-label="Seek" id="position" type="range" min="0" max="1" value="0">
+  <span id="hdr" hidden>HDR · SDR preview</span>
+  <button id="mute">Unmute</button>
+  <input aria-label="Volume" id="volume" type="range" min="0" max="100" value="100">
+</footer>
+<script>
+const get = selector => document.querySelector(selector)
+const message = get("output"), toggle = get("#toggle"), mute = get("#mute"), timeline = get("#position")
+const canvas = get("canvas"), surface = get("main")
+const gl = canvas.getContext("webgl2", { alpha: false, antialias: false })
+function setup() {
+  if (!gl) throw Error("WebGL2 unavailable")
+  const program = gl.createProgram()
+  function shader(type, source) {
+    const shader = gl.createShader(type)
+    gl.shaderSource(shader, "#version 300 es\n" + source)
+    gl.compileShader(shader)
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader))
+    gl.attachShader(program, shader)
+  }
+  shader(gl.VERTEX_SHADER, `out vec2 uv;
+    void main() {
+      vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+      uv = vec2(p.x, 1.0 - p.y);
+      gl_Position = vec4(p * 2.0 - 1.0, 0, 1);
+    }`)
+  shader(gl.FRAGMENT_SHADER, `precision highp float;
+    uniform sampler2D pixels;
+    in vec2 uv;
+    out vec4 color;
+    void main() { color = texture(pixels, uv).bgra; }`)
+  gl.linkProgram(program)
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
+  gl.useProgram(program)
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+}
+let aspect = 0, width = 0, height = 0
+function fit() {
+  if (!aspect) return
+  const h = Math.min(surface.clientHeight, surface.clientWidth / aspect)
+  canvas.style.width = h * aspect + "px"
+  canvas.style.height = h + "px"
+}
+new ResizeObserver(fit).observe(surface)
+function upload(packet, header) {
+  const w = header.getUint32(32, true), h = header.getUint32(36, true)
+  const ratio = header.getFloat32(40, true)
+  if (header.getUint8(0) !== 79 || header.getUint8(1) !== 86 || header.getUint8(2) !== 50 ||
+      !w || !h || !(ratio > 0) || !Number.isFinite(ratio) || packet.byteLength !== 44 + w * h * 4 ||
+      header.getUint32(4, true) !== packet.byteLength - 44) throw Error("Invalid video frame")
+  if (w !== width || h !== height) {
+    const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE)
+    if (w > limit || h > limit) throw Error("Native video exceeds GPU texture limit")
+    canvas.width = w
+    canvas.height = h
+    if (gl.drawingBufferWidth !== w || gl.drawingBufferHeight !== h)
+      throw Error("Native video exceeds WebGL surface limit")
+    gl.viewport(0, 0, w, h)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
+    if (gl.getError() !== gl.NO_ERROR) throw Error("Cannot allocate native video texture")
+    width = w
+    height = h
+  }
+  if (ratio !== aspect) {
+    aspect = ratio
+    fit()
+  }
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(packet, 44))
+  gl.drawArrays(gl.TRIANGLES, 0, 3)
+}
+let paused = false, muted = true, ended = false, dragging = false, generation = 0, seeking = false
+function label(element, text) {
+  if (element.textContent !== text) element.textContent = text
+}
+const time = ms => [Math.floor(ms / 60000), Math.floor(ms / 1000) % 60].map(n => String(n).padStart(2,"0")).join(":")
+async function send(action) {
+  const response = await fetch(action, { method: "POST" })
+  if (!response.ok) throw Error("Control unavailable")
+  return response.text()
+}
+async function seek(ms) {
+  seeking = true
+  try { generation = Number(await send("seek/" + ms)) }
+  finally { seeking = false; dragging = false }
+}
+toggle.onclick = async () => {
+  if (ended) await seek(0)
+  await send(paused || ended ? "play" : "pause")
+}
+mute.onclick = () => send(muted ? "unmute" : "mute")
+timeline.oninput = () => { dragging = true }
+timeline.onchange = () => seek(timeline.value)
+get("#volume").onchange = event => send("volume/" + event.target.value)
+async function poll() {
+  const response = await fetch("frame", { cache: "no-store" })
+  if (!response.ok) throw Error(await response.text())
+  if (response.status === 200) {
+    const packet = await response.arrayBuffer()
+    const header = new DataView(packet)
+    const number = offset => Number(header.getBigUint64(offset, true))
+    if (!seeking && number(8) === generation) {
+      const flags = header.getUint8(3)
+      paused = flags & 1
+      muted = flags & 2
+      ended = flags & 4
+      label(toggle, ended ? "Replay" : paused ? "Play" : "Pause")
+      label(mute, muted ? "Unmute" : "Mute")
+      label(get("time"), time(ended ? number(24) : number(16)) + " / " + time(number(24)))
+      if (!dragging) {
+        timeline.max = Math.max(0, number(24) - 1)
+        timeline.value = number(16)
+      }
+      get("#hdr").hidden = !(flags & 48)
+      upload(packet, header)
+      label(message, "")
+    }
+  }
+  if ((paused || ended) && response.status === 204) {
+    setTimeout(() => poll().catch(fail), 80)
+  } else {
+    requestAnimationFrame(() => poll().catch(fail))
+  }
+}
+function fail(error) { message.textContent = error.message }
+window.onunhandledrejection = event => fail(event.reason)
+try { setup(); poll().catch(fail) } catch (error) { fail(error) }
+</script>
+</html>

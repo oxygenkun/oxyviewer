@@ -1683,3 +1683,24 @@ export async function stopWarmingTags(): Promise<void> {
 export async function setTagDisplayDirectory(root: string, directory: string): Promise<void> {
   if (isTauri()) await invoke("set_tag_display_directory", { root, directory });
 }
+
+// The native picker grants one local file. The browser demo has no native
+// compositor and never asks for filesystem access.
+import type { VideoAction, VideoState } from "@/generated/contracts";
+export function nativeVideoSupported() {
+  return isTauri();
+}
+export async function openVideo(launchOnly = false): Promise<number | null> {
+  return nativeVideoSupported() ? invoke("open_video", { launchOnly }) : null;
+}
+export async function openGalleryVideo(sessionId: string, asset: AssetSummary): Promise<number | null> {
+  if (!nativeVideoSupported()) return null;
+  return invoke("open_gallery_video", { sessionId, asset });
+}
+export async function updateVideo(id: number, action?: VideoAction, rect?: number[]): Promise<VideoState> {
+  if (!nativeVideoSupported()) throw Error("Native video unavailable");
+  return invoke("update_video", { id, action, rect });
+}
+export async function closeVideo(id: number): Promise<void> {
+  if (nativeVideoSupported()) await invoke("close_video", { id });
+}

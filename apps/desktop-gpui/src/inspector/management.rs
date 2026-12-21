@@ -253,6 +253,7 @@ pub enum Filter {
     Color(&'static str),
     Tag(i64),
     Extension,
+    Videos,
     Reset,
 }
 
@@ -333,6 +334,12 @@ fn ensure_path(core: &OxyApp, mut parent: Option<i64>, path: &str) -> Result<i64
 }
 impl Write {
     fn apply(self, core: &OxyApp, paths: Vec<PathBuf>) -> Result<Applied, String> {
+        if paths
+            .iter()
+            .any(|p| oxy_media::video::is_video_candidate(p))
+        {
+            return Err("Videos are read-only. Select photos only to edit.".into());
+        }
         let mut applied = Applied::default();
         if paths.is_empty() && matches!(self, Self::Metadata(_) | Self::Tag(..)) {
             return Err("Select a photo".into());
@@ -515,7 +522,11 @@ impl Viewer {
         {
             indices.insert(i);
         }
-        indices.retain(|&i| !self.session.retired(i));
+        // Video posters and playback use the media service. Photo summary
+        // requests would parse an unrelated same-stem sidecar.
+        indices.retain(|&i| {
+            !self.session.retired(i) && !oxy_media::video::is_video_candidate(self.session.path(i))
+        });
         // The vocabulary can be searched even when the active folder has no photos.
         if indices.is_empty()
             && (state.tags_loaded
@@ -672,7 +683,16 @@ impl Viewer {
             }
         }
         let f = &mut self.session.filters;
+        if !matches!(choice, Filter::Videos) {
+            f.videos_only = false;
+        }
         match choice {
+            Filter::Videos => {
+                *f = Filters {
+                    videos_only: !f.videos_only,
+                    ..Default::default()
+                };
+            }
             Filter::Minimum(n) => f.minimum = if f.minimum == n { 0 } else { n },
             Filter::Pick(p) => toggle(&mut f.picks, p),
             Filter::Color(c) => toggle(&mut f.colors, c),

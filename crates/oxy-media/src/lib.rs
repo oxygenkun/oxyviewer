@@ -83,3 +83,5 @@ pub(crate) fn sony_hif_fixture() -> Option<std::path::PathBuf> {
 mod tests;
 
 pub use pipeline::input::{MediaPixels, MediaService};
+
+pub mod video;

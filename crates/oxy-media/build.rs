@@ -123,6 +123,18 @@ fn build_apple_media(manifest_dir: &Path) {
         target_os => panic!("oxy-media does not support target OS {target_os}"),
     }
 
+    let video = manifest_dir.join("src/video/apple.m");
+    println!("cargo:rerun-if-changed={}", video.display());
+    for framework in ["AppKit", "IOSurface", "OpenGL", "QuartzCore"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    cc::Build::new()
+        .flag("-fobjc-arc")
+        .flag("-fblocks")
+        .flag("-Wno-deprecated-declarations")
+        .file(video)
+        .compile("oxy_video_surface");
+
     let image_io_wrapper = manifest_dir.join("src/backends/apple_image_io/wrapper.c");
     let sharpen = manifest_dir.join("src/backends/apple_image_io/sharpen.m");
     println!("cargo:rerun-if-changed={}", sharpen.display());

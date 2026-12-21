@@ -38,6 +38,7 @@ pub struct Marks {
 pub struct Filters {
     pub any: bool,
     pub minimum: u8,
+    pub videos_only: bool,
     pub picks: Vec<PickLabel>,
     pub colors: Vec<&'static str>,
     pub tags: Vec<i64>,
@@ -61,7 +62,8 @@ impl Filters {
                 false
             })
         };
-        marks.rating >= self.minimum
+        (!self.videos_only || oxy_media::video::is_video_candidate(Path::new(file)))
+            && marks.rating >= self.minimum
             && (self.picks.is_empty() || marks.pick.is_some_and(|p| self.picks.contains(&p)))
             && (self.colors.is_empty()
                 || marks
@@ -583,6 +585,20 @@ mod tests {
         assert_eq!(s.visible, [0, 1]);
         s.filter(String::new());
         assert_eq!(s.visible, [0, 1, 2]);
+    }
+
+    #[test]
+    fn video_filter_accepts_mixed_containers_and_preserves_order() {
+        let mut s = Session::default();
+        for file in ["a.MOV", "b.ARW", "c.webm", "d.mkv.jpg"] {
+            s.push(file.into(), Marks::default());
+        }
+        s.filters.videos_only = true;
+        s.filter(String::new());
+        assert_eq!(s.visible, [0, 2]);
+        s.filters.videos_only = false;
+        s.filter(String::new());
+        assert_eq!(s.visible, [0, 1, 2, 3]);
     }
 
     #[test]

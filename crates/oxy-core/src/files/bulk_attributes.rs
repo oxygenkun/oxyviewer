@@ -180,7 +180,8 @@ pub(super) fn scan(
         if cancelled() {
             return Err(FsError::Cancelled);
         }
-        asset.has_sidecar = sidecars.contains(&sidecar_key(&sidecar_path(&asset.path)));
+        asset.has_sidecar = asset.kind != AssetKind::Video
+            && sidecars.contains(&sidecar_key(&sidecar_path(&asset.path)));
     }
     progress.attributes_ms = pairing_started.elapsed().as_millis() as u64;
     progress.discovered_count = assets.len();

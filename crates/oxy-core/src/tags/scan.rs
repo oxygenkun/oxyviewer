@@ -338,6 +338,9 @@ impl TagScanService {
         let mut mirror = false;
         let mut tag_changes = false;
         for asset in assets {
+            if asset.kind == oxy_media::types::AssetKind::Video {
+                continue;
+            }
             if report.is_some() {
                 self.manual_checkpoint(cancelled);
             } else {

@@ -25,6 +25,14 @@ impl Render for Badge {
     }
 }
 
+// Grid and filmstrip prime a native drag on mouse-down, including ordinary
+// clicks. Keep video and mixed selections out of this photo-only operation.
+fn can_prepare_drag(paths: &[PathBuf]) -> bool {
+    !paths
+        .iter()
+        .any(|path| oxy_media::video::is_video_candidate(path))
+}
+
 impl Viewer {
     pub fn prepare_drag(&mut self, index: usize, cx: &mut Context<Self>) {
         self.grid.drag = Prepared::default();
@@ -36,6 +44,9 @@ impl Viewer {
         } else {
             vec![self.session.path(index).to_owned()]
         };
+        if !can_prepare_drag(&paths) {
+            return;
+        }
         self.grid.drag.source = Some(index);
         let files = Arc::clone(&self.grid.drag.files);
         self.run_worker(
@@ -285,6 +296,19 @@ pub fn preview(paths: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clicking_a_video_never_primes_a_photo_drag() {
+        assert!(!super::can_prepare_drag(&["clip.MP4".into()]));
+        assert!(!super::can_prepare_drag(&[
+            "photo.jpg".into(),
+            "clip.mov".into()
+        ]));
+        assert!(super::can_prepare_drag(&[
+            "photo.jpg".into(),
+            "raw.ARW".into()
+        ]));
+    }
+
     #[test]
     fn completion_before_registration_and_unrelated_index_events() {
         let mut state = super::Imports {

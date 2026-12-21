@@ -14,6 +14,9 @@ pub enum Command {
     File(crate::operations::Action),
     Settings(crate::settings::Setting),
     Guide(crate::shell::guidance::Guide),
+    OpenVideo,
+    ToggleVideo,
+    MuteVideo,
     Open,
     AddFolder,
     RetryImports,
@@ -93,6 +96,10 @@ pub fn install(cx: &mut App) {
             File(crate::operations::Action::Rename),
             Some("Viewer"),
         ),
+        KeyBinding::new("m", MuteVideo, Some("VideoLoupe")),
+        KeyBinding::new("space", ToggleVideo, Some("VideoLoupe")),
+        KeyBinding::new("left", Previous, Some("VideoLoupe")),
+        KeyBinding::new("right", Next, Some("VideoLoupe")),
         KeyBinding::new(key("cmd-o", "ctrl-o"), Open, None),
         KeyBinding::new(key("cmd-shift-o", "ctrl-shift-o"), AddFolder, None),
         KeyBinding::new(key("cmd-f", "ctrl-f"), Find, Some("Viewer")),
@@ -142,6 +149,7 @@ pub fn menus(cx: &mut App, layout: crate::workspace::Layout) {
         ]),
         Menu::new(layout.text("File")).items([
             MenuItem::action(layout.text("Open photos…"), Open),
+            MenuItem::action(layout.text("Open video…"), OpenVideo),
             MenuItem::action(layout.text("Add library folder…"), AddFolder),
             MenuItem::action(layout.text("Find in session"), Find),
             MenuItem::action(
@@ -195,6 +203,47 @@ impl Viewer {
 
     pub fn run(&mut self, cmd: &Command, window: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
+        if let Some(video) = &self.video {
+            match cmd {
+                Previous | Next | Select(_) if self.gallery_video => {
+                    let next = match cmd {
+                        Select(i) => self.session.visible.contains(i).then_some(*i),
+                        _ => self.session.neighbor(if *cmd == Previous { -1 } else { 1 }),
+                    };
+                    if let Some(index) = next
+                        && Some(index) != self.session.selected
+                    {
+                        self.grid.select(&self.session.visible, index, false, false);
+                        self.load(index, cx);
+                        window.focus(&self.focus, cx);
+                    }
+                }
+                Escape | Grid => {
+                    self.video = None;
+                    if self.gallery_video {
+                        self.gallery_video = false;
+                        self.grid.shown = true;
+                        if let Some(pos) = self.session.tile_position() {
+                            self.grid.reveal(pos);
+                        }
+                        if let Some(index) = self.session.selected {
+                            self.load(index, cx);
+                        }
+                    }
+                    window.focus(&self.focus, cx);
+                    cx.notify();
+                }
+                MuteVideo => video.update(cx, |player, _| player.toggle_mute()),
+                ToggleVideo => video.update(cx, |player, _| player.toggle()),
+                Close | Quit => {
+                    self.video = None;
+                    self.close_window(window, cx);
+                }
+                FullScreen => window.toggle_fullscreen(),
+                _ => {}
+            }
+            return;
+        }
         if self.closing.is_some() {
             return;
         }
@@ -277,6 +326,8 @@ impl Viewer {
             return;
         }
         match *cmd {
+            OpenVideo => self.choose_video(cx),
+            ToggleVideo | MuteVideo => {}
             RetryImports => self.retry_imports(cx),
             DismissImports => self.imports.dismiss(),
             ImportDetails => self.imports.expanded = !self.imports.expanded,

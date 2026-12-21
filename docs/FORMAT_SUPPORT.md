@@ -1,5 +1,26 @@
 # Format Support
 
+Tauri and GPUI list [video candidates](../crates/oxy-media/src/video/extensions.rs)
+alongside photos, with silent static posters and a video filter. The dedicated
+[video picker](../CONTRIBUTING.md#experimental-video-playback) also accepts
+unknown suffixes. libmpv probes the selected local file by content. Automatic
+network access, external references, scripts, playlists and companion files
+are disabled. Video entries are read-only. They do not participate in photo
+marking, XMP edits or face analysis. A same-stem photo retains its sidecar.
+
+The [video runtime](../3rdpart/video/README.md) is packaged for macOS and
+Windows. Linux needs libmpv and an X11 or XWayland window. Native Wayland
+embedding is unavailable. The verified desktop is Apple silicon macOS.
+Ubuntu 24.04 arm64 passed the helper and X11 stage tests using Mesa software
+rendering under Xvfb. Windows and Linux desktop installers and hardware
+acceleration still require target-host verification.
+
+The GPU path preserves the oriented raster and display aspect ratio.
+It maps tagged PQ and HLG to 8-bit sRGB for SDR presentation. It does not
+drive an HDR display in extended range. Limits include 16,384 pixels per
+edge, 256 MiB per BGRA frame and the local GPU and decoder capabilities.
+See the [tested matrix](research/2026-12-20-video-loupe.md) for 4K60 and 8K.
+
 | Format | Discovery | Preview | Metadata read | Metadata write |
 | --- | --- | --- | --- | --- |
 | JPEG/JPG | Implemented | Original file in WebView; generated paths are not required | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; sidecar-first editable metadata | XMP sidecar by default; optional embedded sync through ExifTool |

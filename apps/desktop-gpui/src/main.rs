@@ -42,6 +42,8 @@ struct Viewer {
     smoke: bool,
     closing: Option<bool>,
     full_smoke: bool,
+    video: Option<gpui::Entity<loupe::video::Player>>,
+    gallery_video: bool,
     loupe: loupe::Loupe,
     count: usize,
     backward: bool,

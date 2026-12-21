@@ -4,6 +4,12 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-20 macOS video Loupe](2026-12-20-video-loupe.md) covers IOSurface
+  delivery, SDR tone mapping, the two desktop windows and release checks.
+- [2026-12-19 native video](2026-12-19-native-video.md) covers content probing,
+  hardware fallback, full-size frame delivery, HDR and GPU options.
+- [2026-12-19 libmpv playback](2026-12-19-video-probe.md) records the macOS
+  helper measurements, window checks and remaining distribution work.
 - [2026-12-15 GPUI and Tauri HEIF delivery](2026-12-15-gpui-heif.md) measures concurrent base and full delivery, Metal display sharpening, and cold and warm window latency.
 - [2026-12-15 GPUI navigation and inspector preloading](2026-12-15-gpui-navigation.md)
   compares folder and selection latency with local camera fixtures.

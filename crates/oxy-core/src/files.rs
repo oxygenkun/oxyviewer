@@ -40,6 +40,8 @@ const MAX_PAGE_SIZE: usize = 1_000;
 
 #[derive(Debug, Error)]
 pub enum FsError {
+    #[error("Videos are read-only. Select photos only for this operation.")]
+    VideoReadOnly,
     #[error("folder scan was cancelled")]
     Cancelled,
     #[error("folder does not exist or is not a directory: {0}")]
@@ -402,7 +404,11 @@ impl FsCatalog {
         .map(|directories| directories.as_ref().clone())
     }
 
+    /// Photo services must never follow a video stem to a photo's sidecar.
     pub fn get_asset(&self, path: impl AsRef<Path>) -> Result<AssetSummary, FsError> {
+        if oxy_media::video::is_video_candidate(path.as_ref()) {
+            return Err(FsError::VideoReadOnly);
+        }
         summary_for_path(path.as_ref())?.ok_or(FsError::InvalidFileName)
     }
 
@@ -973,7 +979,27 @@ pub fn execute_file_operation(operation: &FileOperation) -> Result<FileOperation
     }
 }
 
+fn reject_video_operation(operation: &FileOperation) -> Result<(), FsError> {
+    use oxy_media::video::is_video_candidate;
+    let blocked = match operation {
+        FileOperation::Rename { source, new_name } => {
+            is_video_candidate(source) || is_video_candidate(Path::new(new_name))
+        }
+        FileOperation::Move { sources: paths, .. }
+        | FileOperation::Copy { sources: paths, .. }
+        | FileOperation::Trash { paths }
+        | FileOperation::DeletePermanently { paths } => {
+            paths.iter().any(|p| is_video_candidate(p) && !p.is_dir())
+        }
+    };
+    if blocked {
+        return Err(FsError::VideoReadOnly);
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_file_operation(operation: &FileOperation) -> Result<(), FsError> {
+    reject_video_operation(operation)?;
     match operation {
         FileOperation::Rename { source, new_name } => {
             let mut components = Path::new(new_name).components();
@@ -1131,6 +1157,68 @@ pub fn open_in_file_manager(path: &Path) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Revalidate the gallery entry before acquiring a decoder. Use the exact
+/// observation as the helper's input proof, including the canonical identity.
+pub(crate) fn gallery_video_source(
+    root: &Path,
+    asset: &AssetSummary,
+) -> Result<FileObservation, FsError> {
+    let path = &asset.path;
+    if asset.kind != AssetKind::Video || asset_id(path) != asset.id {
+        return Err(FsError::InvalidFileName);
+    }
+    checked_video_source(root, path, asset.size_bytes, asset.modified_at_ms)
+}
+
+pub(crate) fn checked_video_source(
+    root: &Path,
+    path: &Path,
+    bytes: u64,
+    modified: u64,
+) -> Result<FileObservation, FsError> {
+    if !path.starts_with(root)
+        || !oxy_media::video::is_video_candidate(path)
+        || !oxy_media::video::is_local_path(path)
+    {
+        return Err(FsError::InvalidFileName);
+    }
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(root) || !oxy_media::video::is_video_candidate(&canonical) {
+        return Err(FsError::OutsideSessionRoot(canonical));
+    }
+    let source = video_source(&canonical)?;
+    if source.canonical_path != canonical
+        || source.size_bytes != bytes
+        || source.modified_at_ms != modified
+    {
+        return Err(FsError::InvalidFileName);
+    }
+    Ok(source)
+}
+
+/// Explicit local input for single-file playback.
+pub(crate) fn video_source(path: &Path) -> std::io::Result<FileObservation> {
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "expected a local video file",
+        )
+    };
+    if !oxy_media::video::is_local_path(path) {
+        return Err(invalid());
+    }
+    let path = path.canonicalize()?;
+    // The registry provides discovery hints. Explicit open also accepts
+    // unknown suffixes so libmpv can recognize newly supported containers.
+    if !oxy_media::video::is_local_path(&path)
+        || !path.is_file()
+        || (!oxy_media::video::is_video_candidate(&path) && AssetKind::from_path(&path).is_some())
+    {
+        return Err(invalid());
+    }
+    observe_file(&path)
+}
+
 pub fn sidecar_path(path: &Path) -> PathBuf {
     path.with_extension("xmp")
 }
@@ -1162,7 +1250,7 @@ fn summary_for_path_with_sidecar(
     path: &Path,
     known_sidecar: Option<bool>,
 ) -> Result<Option<AssetSummary>, FsError> {
-    let Some(_) = AssetKind::from_path(path) else {
+    let Some(kind) = AssetKind::from_path(path) else {
         return Ok(None);
     };
     let Ok(metadata) = fs::metadata(path) else {
@@ -1174,7 +1262,7 @@ fn summary_for_path_with_sidecar(
     summary_from_metadata(
         path,
         &metadata,
-        known_sidecar.unwrap_or_else(|| sidecar_path(path).is_file()),
+        kind != AssetKind::Video && known_sidecar.unwrap_or_else(|| sidecar_path(path).is_file()),
     )
 }
 
@@ -1217,7 +1305,7 @@ fn summary_from_attributes(
         kind,
         size_bytes,
         modified_at_ms,
-        has_sidecar,
+        has_sidecar: kind != AssetKind::Video && has_sidecar,
         rating: None,
         color_label: None,
         pick_label: None,
@@ -1386,6 +1474,59 @@ mod tests {
     use oxy_media::types::PickLabel;
     use std::fs::File;
     use tempfile::tempdir;
+
+    #[test]
+    fn mixed_gallery_preserves_photo_sidecars_and_rejects_stale_video() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let movie = root.join("scene.MKV");
+        let photo = root.join("scene.JPG");
+        fs::write(&movie, b"clip").unwrap();
+        fs::write(&photo, b"photo").unwrap();
+        fs::write(root.join("scene.xmp"), b"original").unwrap();
+        fs::write(root.join("scene.m3u8"), b"ignored").unwrap();
+        let page = scan_directory(&root, &AssetQuery::default(), 0).unwrap();
+        assert_eq!(page.total, 2);
+        let clip = page
+            .items
+            .iter()
+            .find(|a| a.kind == AssetKind::Video)
+            .unwrap();
+        assert!(!clip.has_sidecar);
+        assert!(page.items.iter().any(|a| a.path == photo && a.has_sidecar));
+        let scan = scan_index_directory(&root).unwrap();
+        assert!(
+            scan.assets
+                .iter()
+                .any(|a| a.kind == AssetKind::Video && !a.has_sidecar)
+        );
+        assert_eq!(gallery_video_source(&root, clip).unwrap().size_bytes, 4);
+        assert!(crate::metadata::write_sidecar(&movie, &Default::default()).is_err());
+        assert!(drag::prepare_drag_paths(vec![movie.clone()]).is_err());
+        let op = FileOperation::Trash {
+            paths: vec![photo.clone(), movie.clone()],
+        };
+        assert!(matches!(
+            validate_file_operation(&op),
+            Err(FsError::VideoReadOnly)
+        ));
+        assert!(photo.exists());
+        assert_eq!(fs::read(root.join("scene.xmp")).unwrap(), b"original");
+        fs::write(&movie, b"new clip").unwrap();
+        assert!(gallery_video_source(&root, clip).is_err());
+        #[cfg(unix)]
+        {
+            let other = tempdir().unwrap();
+            let outside = other.path().join("scene.MKV");
+            fs::write(&outside, b"clip").unwrap();
+            fs::remove_file(&movie).unwrap();
+            std::os::unix::fs::symlink(outside, &movie).unwrap();
+            assert!(matches!(
+                gallery_video_source(&root, clip),
+                Err(FsError::OutsideSessionRoot(_))
+            ));
+        }
+    }
 
     #[test]
     fn discovers_supported_files_and_pairs_sidecars() {

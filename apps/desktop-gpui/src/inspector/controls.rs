@@ -239,6 +239,20 @@ impl Viewer {
                     .px_1()
                     .child(heading(title))
                     .child(div().flex_1())
+                    .when(!self.catalog.active, |row| {
+                        row.child(
+                            button(
+                                "video-filter",
+                                self.layout.text("Videos only"),
+                                Command::Edit(Manage::Filter(Filter::Videos)),
+                                true,
+                            )
+                            .when(self.session.filters.videos_only, |b| {
+                                b.text_color(theme.primary)
+                            })
+                            .child(self.layout.text("Video")),
+                        )
+                    })
                     .child(
                         button(
                             "ext",

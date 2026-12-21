@@ -228,6 +228,7 @@ fn combined_filter_tracks_revisions_without_changing_selection() {
     let mut s = Session::default();
     s.selected = s.add(vec!["a.jpg".into(), "b.jpg".into(), "a.png".into()]);
     s.filters = Filters {
+        videos_only: false,
         any: false,
         minimum: 3,
         picks: vec![PickLabel::Accepted, PickLabel::Pending],

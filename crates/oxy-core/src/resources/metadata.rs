@@ -164,6 +164,7 @@ impl MetadataQueue {
         }
         paths
             .into_iter()
+            .filter(|path| !oxy_media::video::is_video_candidate(path))
             .map(|path| self.with_path_gate(&path, || self.request_summary(app, &path, priority)))
             .collect()
     }

@@ -123,6 +123,7 @@ pub fn enroll_folder_snapshot<S: AnalysisTaskSink>(
         Err(FsError::Cancelled) => return Err(AnalysisEnrollmentError::Cancelled),
         result => result?,
     };
+    assets.retain(|asset| asset.kind != oxy_media::types::AssetKind::Video);
     assets.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     let fingerprints = stages
         .iter()

@@ -168,6 +168,12 @@ impl MetadataService {
         if !(1..=4).contains(&options.concurrency) {
             return Err("embedded metadata concurrency must be between 1 and 4".into());
         }
+        if paths
+            .iter()
+            .any(|p| oxy_media::video::is_video_candidate(p))
+        {
+            return Err(crate::files::FsError::VideoReadOnly.to_string());
+        }
         let job = EditingJob {
             registry: Arc::clone(&self.jobs),
             ticket: self.jobs.register(JobPriority::SelectedMetadata),
@@ -189,6 +195,12 @@ impl MetadataService {
         paths: Vec<PathBuf>,
         edit: Edit,
     ) -> Result<Receiver<Result<JobId, String>>, String> {
+        if paths
+            .iter()
+            .any(|p| oxy_media::video::is_video_candidate(p))
+        {
+            return Err(crate::files::FsError::VideoReadOnly.to_string());
+        }
         let job = EditingJob {
             registry: self.jobs.clone(),
             ticket: self.jobs.register(JobPriority::SelectedMetadata),

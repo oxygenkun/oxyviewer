@@ -582,7 +582,11 @@ impl Viewer {
                                     .line_height(BODY)
                                     .text_center()
                                     .text_size(CAPTION)
-                                    .child(name(path)),
+                                    .child(if oxy_media::video::is_video_candidate(path) {
+                                        format!("▶ {}", name(path))
+                                    } else {
+                                        name(path)
+                                    }),
                             ),
                     ),
             )

@@ -24,6 +24,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum TagError {
+    #[error("Videos are read-only. Select photos only for this operation.")]
+    VideoReadOnly,
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -237,6 +239,12 @@ impl Tags {
         tag_id: CustomTagId,
         assigned: bool,
     ) -> Result<(), TagError> {
+        if paths
+            .iter()
+            .any(|p| oxy_media::video::is_video_candidate(p))
+        {
+            return Err(TagError::VideoReadOnly);
+        }
         let mut connection = self.store.write();
         let transaction = connection.transaction().map_err(StoreError::from)?;
         if !crate::tags::repo::tag_exists(&transaction, tag_id)? {

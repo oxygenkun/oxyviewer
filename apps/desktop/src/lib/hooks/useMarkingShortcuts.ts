@@ -59,6 +59,7 @@ export function useMarkingShortcuts(
       const { selectedIds, lastTagId } = useWorkspaceStore.getState();
       const selected = assets.filter((asset) => selectedIds.includes(asset.id));
       const targets = selected.length ? selected : activeAsset ? [activeAsset] : [];
+      if (targets.some(asset => asset.kind === "video")) return;
       if (action === "marking.repeatLastTag") {
         event.preventDefault();
         if (lastTagId !== undefined && targets.length) {

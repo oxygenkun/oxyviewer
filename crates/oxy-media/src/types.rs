@@ -23,6 +23,7 @@ pub enum AssetKind {
     Png,
     Tiff,
     Webp,
+    Video,
 }
 
 impl AssetKind {
@@ -43,6 +44,7 @@ impl AssetKind {
             "png" => Some(Self::Png),
             "tif" | "tiff" => Some(Self::Tiff),
             "webp" => Some(Self::Webp),
+            ext if crate::video::VIDEO_EXTENSIONS.binary_search(&ext).is_ok() => Some(Self::Video),
             _ => None,
         }
     }

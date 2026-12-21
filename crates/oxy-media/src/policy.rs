@@ -8,6 +8,7 @@ pub(crate) const HEIF_FULL: &str = "heif-source-jpeg-v2-facts-v1";
 pub(crate) const HEIF_THUMBNAIL: &str = "heif-native-thumbnail-v11-bounded-delivery-facts-v1";
 pub(crate) const SYSTEM_PREVIEW: &str = "system-preview-v4-shared-pixels-png";
 pub(crate) const COMPATIBLE_THUMBNAIL: &str = "compatible-thumbnail-v1-bounded-jpeg-facts-v1";
+pub(crate) const VIDEO_POSTER: &str = "video-default-track-start-display-v1-512";
 const ORIGINAL: &str = "original-v1-facts-v1";
 pub(crate) const JPEG_THUMBNAIL: &str = "jpeg-thumbnail-v1-bounded-mpf-facts-v1";
 pub(crate) const RASTER_THUMBNAIL: &str = "raster-thumbnail-v1-bounded-png-facts-v1";
@@ -17,6 +18,7 @@ pub(crate) const RASTER_THUMBNAIL: &str = "raster-thumbnail-v1-bounded-png-facts
 /// at an artifact produced by an older policy.
 pub const fn preview_policy_revision(kind: AssetKind, level: RenderLevel) -> &'static str {
     match (kind, level) {
+        (AssetKind::Video, _) => VIDEO_POSTER,
         (AssetKind::Raw, RenderLevel::Full) => RAW_FULL,
         (AssetKind::Raw, RenderLevel::Thumbnail) => RAW_THUMBNAIL,
         (AssetKind::Raw, _) => RAW_PREVIEW,
