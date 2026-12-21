@@ -292,10 +292,23 @@ impl Timeline {
     }
 }
 
+const PLAYBACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn opening_timeout(path: &std::path::Path) -> Duration {
+    // A large MP4 on SMB may need several remote reads before the first frame.
+    // The host still enforces its own cancellation and poster deadlines.
+    if cfg!(windows) && path.as_os_str().to_string_lossy().starts_with(r"\\?\UNC\") {
+        Duration::from_secs(30)
+    } else {
+        PLAYBACK_TIMEOUT
+    }
+}
+
 fn run(
     mpv: &Arc<Mpv>,
     output: &Mutex<Output>,
     renderer: Option<&mpsc::SyncSender<()>>,
+    opening_timeout: Duration,
 ) -> Result<()> {
     const COMMAND_CAPACITY: usize = 8;
     let (send, commands) = mpsc::sync_channel(COMMAND_CAPACITY);
@@ -322,6 +335,7 @@ fn run(
         ..Default::default()
     };
     let mut timeline = Timeline::Opening;
+    let mut timeout = opening_timeout;
     let mut started = Instant::now();
     let mut published = Instant::now();
     let mut pending = None;
@@ -374,6 +388,7 @@ fn run(
                     redraw = true;
                 }
                 event if timeline.restarted(&event) => {
+                    timeout = PLAYBACK_TIMEOUT;
                     rotation = configure_video(mpv, &mut status)?;
                     redraw = true;
                 }
@@ -381,7 +396,7 @@ fn run(
             }
         }
         if timeline != Timeline::Playing {
-            if started.elapsed() > Duration::from_secs(10) {
+            if started.elapsed() > timeout {
                 return Err("playback timed out".into());
             }
             continue;
@@ -438,8 +453,8 @@ fn main() -> Result<()> {
         println!("oxy-video {}", mpv.get_property::<String>("mpv-version")?);
         return Ok(());
     }
-    let path = PathBuf::from(std::env::args_os().nth(1).ok_or("expected a local video")?);
-    if !path.is_absolute() || !oxy_media::video::is_local_path(&path) || !path.is_file() {
+    let path = PathBuf::from(std::env::args_os().nth(1).ok_or("expected a video file")?);
+    if !path.is_absolute() || !oxy_media::video::is_file_path(&path) || !path.is_file() {
         return Err("expected an absolute regular file".into());
     }
     let (file, source) = oxy_media::source::open_observed(&path)?;
@@ -460,8 +475,9 @@ fn main() -> Result<()> {
     let mpv = Arc::new(player(window)?);
     input::register(&mpv, file)?;
     let output = Mutex::new(Output::default());
+    let timeout = opening_timeout(&source.canonical_path);
     if window.is_some() {
-        return run(&mpv, &output, None);
+        return run(&mpv, &output, None, timeout);
     }
     thread::scope(|scope| -> Result<()> {
         // One buffer in the renderer and one in the writer. The rendezvous
@@ -481,7 +497,7 @@ fn main() -> Result<()> {
         });
         let result = match started.recv() {
             Ok(renderer) => {
-                let result = run(&mpv, &output, Some(&renderer));
+                let result = run(&mpv, &output, Some(&renderer), timeout);
                 output.lock().unwrap().stop = true;
                 let _ = renderer.try_send(());
                 result
@@ -497,6 +513,20 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_canonical_share_files_get_a_longer_opening_deadline() {
+        use std::path::Path;
+        assert_eq!(
+            opening_timeout(Path::new(r"\\?\C:\clip.mp4")),
+            PLAYBACK_TIMEOUT
+        );
+        assert_eq!(
+            opening_timeout(Path::new(r"\\?\UNC\nas\photo\clip.mp4")),
+            Duration::from_secs(30)
+        );
+    }
 
     #[test]
     fn replacement_seek_interrupts_decode_and_rejects_a_queued_restart() {

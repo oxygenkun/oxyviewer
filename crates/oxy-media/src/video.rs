@@ -1,4 +1,4 @@
-//! Local video transport for native presentation and bounded poster extraction.
+//! File-based video transport for native presentation and bounded poster extraction.
 //! One process per clip, no resource registry or disk-cache entries.
 #[cfg(target_os = "macos")]
 pub mod apple;
@@ -35,16 +35,32 @@ const MAGIC: &[u8; 3] = b"OV2";
 const MAX_FRAME_BYTES: usize = 256 * 1024 * 1024;
 const MAX_EDGE: u32 = 16384;
 
-/// Reject URL and network/device syntax before filesystem access. Windows
-/// canonicalizes ordinary drive paths with a verbatim disk prefix.
-pub fn is_local_path(path: &Path) -> bool {
+/// Accept filesystem inputs, including Windows shares selected in the viewer.
+/// The decoder only receives the opened file through the private stream callback.
+pub fn is_file_path(path: &Path) -> bool {
     let text = path.as_os_str().to_string_lossy();
+    if text.contains("://") || text.starts_with("//") {
+        return false;
+    }
     #[cfg(windows)]
     if let Some(std::path::Component::Prefix(prefix)) = path.components().next() {
         use std::path::Prefix;
-        return matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_));
+        return match prefix.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                !server.is_empty()
+                    && !share.is_empty()
+                    && path.file_name().is_some()
+                    && server != "."
+                    && server != "?"
+                    && !share.eq_ignore_ascii_case("pipe")
+                    && !share.eq_ignore_ascii_case("mailslot")
+                    && !text.contains(':')
+            }
+            _ => false,
+        };
     }
-    !text.contains("://") && !text.starts_with("//") && !text.starts_with(r"\\")
+    !text.starts_with(r"\\")
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -315,7 +331,7 @@ pub(crate) fn poster(
     source: &crate::source::FileObservation,
     cancelled: impl Fn() -> bool,
 ) -> Result<Packet, crate::MediaError> {
-    if !is_local_path(&source.canonical_path) || !is_video_candidate(&source.canonical_path) {
+    if !is_file_path(&source.canonical_path) || !is_video_candidate(&source.canonical_path) {
         return Err(crate::MediaError::InvalidMediaRequest);
     }
     let (commands, input) = mpsc::channel();
@@ -356,6 +372,34 @@ impl Drop for Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn video_accepts_windows_disk_and_share_files_but_not_urls_or_devices() {
+        for path in [
+            r"C:\clips\01.mp4",
+            r"\\?\C:\clips\01.mp4",
+            r"\\nas.local\photo\现场 clip\01 奇跡.mp4",
+            r"\\?\UNC\nas.local\photo\现场 clip\01 奇跡.mp4",
+        ] {
+            assert!(is_file_path(Path::new(path)), "{path}");
+        }
+        for path in [
+            "https://host/video.mp4",
+            "smb://nas/share/video.mp4",
+            "file://nas/share/video.mp4",
+            "//nas/share/video.mp4",
+            r"\\nas\share.mp4",
+            r"\\?\UNC\nas\share.mp4",
+            r"\\.\pipe\video.mp4",
+            r"\\?\GLOBALROOT\Device\video.mp4",
+            r"\\nas\PIPE\video.mp4",
+            r"\\?\UNC\nas\mailslot\video.mp4",
+            r"\\nas\share\file:stream.mp4",
+        ] {
+            assert!(!is_file_path(Path::new(path)), "{path}");
+        }
+    }
 
     #[test]
     fn native_status_has_no_pixel_payload_and_posters_are_bounded() {
