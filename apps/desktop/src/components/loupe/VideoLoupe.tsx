@@ -23,6 +23,8 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   const [state, setState] = useState<VideoState>();
   const [error, setError] = useState("");
   const [drag, setDrag] = useState<number>();
+  const gesture = useRef<{ slider: HTMLInputElement; pointerId: number } | null>(null);
+  const timeline = useRef({ pending: false });
   const [volume, setVolume] = useState(100);
   const failed = useCallback((reason: unknown) => {
     setError(String(reason));
@@ -47,9 +49,10 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
         resized = false;
       }
       try {
+        const requested = timeline.current.pending ? null : timeline.current;
         const next = await updateVideo(videoId, undefined, rect);
         if (active) {
-          setState(next);
+          if (requested === timeline.current) setState(next);
           timer = window.setTimeout(refresh, 100);
         }
       } catch (reason) { if (active) failed(reason); }
@@ -59,9 +62,17 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   }, [videoId, failed, error, blocked]);
 
   const send = (action: VideoAction) => updateVideo(videoId, action).catch(failed);
+  const seekTo = async (ms: number) => {
+    // A poll started before release may still carry the old position.
+    const request = { pending: true };
+    timeline.current = request;
+    setState(previous => previous && { ...previous, positionMs: ms, ended: false });
+    await send({ seek: ms });
+    request.pending = false;
+  };
   const toggle = async () => {
     if (!state) return;
-    if (state.ended) await send({ seek: 0 });
+    if (state.ended) await seekTo(0);
     await send({ pause: !state.ended && !state.paused });
   };
   useEffect(() => {
@@ -77,8 +88,28 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
       event.preventDefault();
       event.stopPropagation();
     }
+    // WebKit's native thumb handles dragging. Capturing on the input
+    // instead prevents it from tracking movement after pointerdown.
+    function cancelDrag() {
+      gesture.current = null;
+      setDrag(undefined);
+    }
+    function finish(event: PointerEvent) {
+      const active = gesture.current;
+      if (!active || active.pointerId !== event.pointerId) return;
+      cancelDrag();
+      if (event.type === "pointerup") void seekTo(active.slider.valueAsNumber);
+    }
     window.addEventListener("keydown", key, true);
-    return () => window.removeEventListener("keydown", key, true);
+    window.addEventListener("blur", cancelDrag);
+    window.addEventListener("pointerup", finish, true);
+    window.addEventListener("pointercancel", finish, true);
+    return () => {
+      window.removeEventListener("keydown", key, true);
+      window.removeEventListener("blur", cancelDrag);
+      window.removeEventListener("pointerup", finish, true);
+      window.removeEventListener("pointercancel", finish, true);
+    };
   });
   const duration = state?.durationMs ?? 0;
   const position = drag ?? (state?.ended ? duration : state?.positionMs ?? 0);
@@ -105,11 +136,13 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
       <input aria-label={t("videoSeek")} type="range" disabled={!duration || !!error} max={Math.max(0, duration - 1)}
         value={position} onChange={event => {
           const seek = Number(event.currentTarget.value);
-          if (drag == null) void send({ seek });
+          if (!gesture.current) void seekTo(seek);
           else setDrag(seek);
-        }} onPointerDown={event => { event.currentTarget.setPointerCapture(event.pointerId); setDrag(position); }}
-        onPointerUp={event => { setDrag(undefined); void send({ seek: Number(event.currentTarget.value) }); }}
-        onPointerCancel={() => setDrag(undefined)} />
+        }} onPointerDown={event => {
+          if (event.button !== 0 || gesture.current) return;
+          gesture.current = { slider: event.currentTarget, pointerId: event.pointerId };
+          setDrag(position);
+        }} />
       <button className="icon-button" aria-label={muteLabel} title={muteLabel} disabled={!state?.width || !!error}
         onClick={() => void send({ mute: !state?.muted })}>{state?.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
       <input aria-label={t("videoVolume")} type="range" value={volume} disabled={!!error}

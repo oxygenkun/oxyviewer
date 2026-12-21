@@ -87,12 +87,18 @@ impl Player {
     fn new(session: VideoSession, layout: Layout, cx: &mut Context<Self>) -> Self {
         let timeline = cx.new(|_| SliderState::new().max(1000.).step(1.));
         let volume = cx.new(|_| SliderState::new().max(100.).default_value(100.));
-        cx.subscribe(&timeline, |this, _, event: &SliderEvent, _| {
+        cx.subscribe(&timeline, |this, _, event: &SliderEvent, cx| {
             this.dragging = matches!(event, SliderEvent::Change(_));
             if let SliderEvent::Release(SliderValue::Single(n)) = event {
                 this.send(VideoAction::Seek(
                     this.state.duration_ms.saturating_sub(1) * *n as u64 / 1000,
                 ));
+                // Keep the released thumb at the accepted target through
+                // repaints before the next periodic state refresh.
+                if let Ok(state) = this.session.state() {
+                    this.state = state;
+                }
+                cx.notify();
             }
         })
         .detach();

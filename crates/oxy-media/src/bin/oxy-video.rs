@@ -14,7 +14,7 @@ use std::{
     error::Error,
     io::{self, BufRead},
     path::PathBuf,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -99,6 +99,7 @@ fn player(window: Option<std::num::NonZeroU32>) -> Result<Mpv> {
             // decoder orientation ourselves after rendering its full raster.
             ("video-rotate", if native { "0" } else { "no" }),
             ("keep-open", "yes"),
+            ("hr-seek", "yes"),
             ("mute", "yes"),
         ] {
             init.set_option(name, value)
@@ -257,8 +258,48 @@ fn configure_video(mpv: &Mpv, status: &mut Status) -> Result<i64> {
     Ok(rotation)
 }
 
-fn run(mpv: &Mpv, output: &Mutex<Output>, renderer: Option<&mpsc::SyncSender<()>>) -> Result<()> {
-    let (send, commands) = mpsc::sync_channel(8);
+// libmpv does not tag restarts with request IDs. A replacement can
+// interrupt decoding once the previous seek has started. Ignore any
+// queued restart until we see the replacement's own Seek event.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Timeline {
+    Opening,
+    Playing,
+    AwaitingSeek,
+    Seeking,
+}
+
+impl Timeline {
+    fn begin_seek(&mut self, pending: &mut Option<(u64, u64)>) -> Option<(u64, u64)> {
+        if !matches!(self, Self::Playing | Self::Seeking) {
+            return None;
+        }
+        let target = pending.take()?;
+        *self = Self::AwaitingSeek;
+        Some(target)
+    }
+
+    fn restarted(&mut self, event: &Event<'_>) -> bool {
+        match event {
+            Event::Seek if *self == Self::AwaitingSeek => *self = Self::Seeking,
+            Event::PlaybackRestart if *self != Self::AwaitingSeek => {
+                *self = Self::Playing;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+fn run(
+    mpv: &Arc<Mpv>,
+    output: &Mutex<Output>,
+    renderer: Option<&mpsc::SyncSender<()>>,
+) -> Result<()> {
+    const COMMAND_CAPACITY: usize = 8;
+    let (send, commands) = mpsc::sync_channel(COMMAND_CAPACITY);
+    let wake = Arc::downgrade(mpv);
     thread::spawn(move || {
         for line in io::stdin().lock().lines() {
             let Ok(line) = line else { break };
@@ -268,6 +309,10 @@ fn run(mpv: &Mpv, output: &Mutex<Output>, renderer: Option<&mpsc::SyncSender<()>
             if send.send(control).is_err() {
                 break;
             }
+            let Some(player) = wake.upgrade() else { break };
+            // SAFETY: the strong reference keeps the handle alive for this
+            // thread-safe wakeup. Never retain it while blocked on stdin.
+            unsafe { libmpv2_sys::mpv_wakeup(player.ctx.as_ptr()) };
         }
     });
     mpv.command("loadfile", &[input::URL, "replace"])?;
@@ -276,64 +321,67 @@ fn run(mpv: &Mpv, output: &Mutex<Output>, renderer: Option<&mpsc::SyncSender<()>
         muted: true,
         ..Default::default()
     };
-    let mut waiting = Some(Instant::now());
+    let mut timeline = Timeline::Opening;
+    let mut started = Instant::now();
     let mut published = Instant::now();
     let mut pending = None;
     let mut redraw = false;
     loop {
-        match commands.try_recv() {
-            Ok(Control::Seek { generation, ms }) => pending = Some((generation, ms)),
-            Ok(Control::Pause(value)) => {
-                mpv.set_property("pause", value)?;
-                redraw = true;
+        // Collapse queued targets without starving playback events.
+        for _ in 0..COMMAND_CAPACITY {
+            match commands.try_recv() {
+                Ok(Control::Seek { generation, ms }) => pending = Some((generation, ms)),
+                Ok(Control::Pause(value)) => {
+                    mpv.set_property("pause", value)?;
+                    redraw = true;
+                }
+                Ok(Control::Mute(value)) => {
+                    mpv.set_property("mute", value)?;
+                    redraw = true;
+                }
+                Ok(Control::Volume(value)) => {
+                    mpv.set_property("volume", i64::from(value.min(100)))?;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    // Stop before tearing down the render context. In particular,
+                    // do not drain queued audio after the host closed its window.
+                    mpv.set_property("pause", true)?;
+                    mpv.command("stop", &[])?;
+                    return Ok(());
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
             }
-            Ok(Control::Mute(value)) => {
-                mpv.set_property("mute", value)?;
-                redraw = true;
-            }
-            Ok(Control::Volume(value)) => mpv.set_property("volume", i64::from(value.min(100)))?,
-            Err(mpsc::TryRecvError::Disconnected) => {
-                // Stop before tearing down the render context. In particular,
-                // do not drain queued audio after the host closed its window.
-                mpv.set_property("pause", true)?;
-                mpv.command("stop", &[])?;
-                return Ok(());
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
         }
-        if waiting.is_none()
-            && let Some((generation, ms)) = pending.take()
-        {
+        if let Some((generation, ms)) = timeline.begin_seek(&mut pending) {
             output.lock().unwrap().status = None;
             status.generation = generation;
-            mpv.command(
-                "seek",
-                &[&format!("{:.3}", ms as f64 / 1000.), "absolute+exact"],
-            )?;
-            waiting = Some(Instant::now());
+            // With hr-seek enabled this remains frame-accurate. Writing
+            // time-pos avoids the interactive seek command's repeat delay.
+            mpv.set_property("time-pos", ms as f64 / 1000.)?;
+            started = Instant::now();
         }
         if let Some(event) = mpv.wait_event(0.01) {
             match event? {
                 Event::Shutdown | Event::EndFile(_) => return Err("playback stopped".into()),
-                Event::VideoReconfig if waiting.is_none() => {
+                Event::VideoReconfig if timeline == Timeline::Playing => {
                     output.lock().unwrap().status = None;
                     if mpv.get_property::<i64>("video-out-params/w").is_err() {
-                        waiting = Some(Instant::now());
+                        timeline = Timeline::Opening;
+                        started = Instant::now();
                         continue;
                     }
                     rotation = configure_video(mpv, &mut status)?;
                     redraw = true;
                 }
-                Event::PlaybackRestart => {
+                event if timeline.restarted(&event) => {
                     rotation = configure_video(mpv, &mut status)?;
-                    waiting = None;
                     redraw = true;
                 }
                 _ => {}
             }
         }
-        if let Some(start) = waiting {
-            if start.elapsed() > Duration::from_secs(10) {
+        if timeline != Timeline::Playing {
+            if started.elapsed() > Duration::from_secs(10) {
                 return Err("playback timed out".into());
             }
             continue;
@@ -409,7 +457,7 @@ fn main() -> Result<()> {
     } else {
         None
     };
-    let mpv = player(window)?;
+    let mpv = Arc::new(player(window)?);
     input::register(&mpv, file)?;
     let output = Mutex::new(Output::default());
     if window.is_some() {
@@ -444,4 +492,25 @@ fn main() -> Result<()> {
         writer.join().map_err(|_| "frame writer failed")??;
         result
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_seek_interrupts_decode_and_rejects_a_queued_restart() {
+        let mut timeline = Timeline::Opening;
+        let mut pending = Some((1, 1800));
+        assert_eq!(timeline.begin_seek(&mut pending), None);
+        assert!(timeline.restarted(&Event::PlaybackRestart));
+        assert_eq!(timeline.begin_seek(&mut pending), Some((1, 1800)));
+        pending = Some((2, 400));
+        assert_eq!(timeline.begin_seek(&mut pending), None);
+        assert!(!timeline.restarted(&Event::Seek));
+        assert_eq!(timeline.begin_seek(&mut pending), Some((2, 400)));
+        assert!(!timeline.restarted(&Event::PlaybackRestart));
+        assert!(!timeline.restarted(&Event::Seek));
+        assert!(timeline.restarted(&Event::PlaybackRestart));
+    }
 }

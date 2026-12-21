@@ -59,3 +59,41 @@ it("stops polling a failed session and retains a way back", async () => {
   container.querySelector<HTMLButtonElement>('[aria-label="videoBack"]')!.click();
   expect(back).toHaveBeenCalledOnce();
 });
+
+it("keeps the released seek target when a pre-drag poll finishes late", async () => {
+  const playing = { ...ended, positionMs: 500, paused: false, ended: false };
+  let resolvePoll!: (value: VideoState) => void;
+  const poll = new Promise<VideoState>(resolve => { resolvePoll = resolve; });
+  vi.mocked(updateVideo).mockResolvedValueOnce(playing).mockReturnValueOnce(poll)
+    .mockResolvedValue({ ...playing, positionMs: 3100 });
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const slider = container.querySelector<HTMLInputElement>('[aria-label="videoSeek"]')!;
+  await act(async () => { slider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 9 })); });
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "3000");
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 8 })); });
+  expect(updateVideo).toHaveBeenCalledTimes(2);
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 9 })); });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { seek: 3000 });
+  expect(slider.value).toBe("3000");
+  await act(async () => resolvePoll(playing));
+  expect(slider.value).toBe("3000");
+  await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  expect(slider.value).toBe("3100");
+});
+
+it("cancels a pointer gesture without swallowing the next keyboard seek", async () => {
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const slider = container.querySelector<HTMLInputElement>('[aria-label="videoSeek"]')!;
+  await act(async () => { slider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); });
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointercancel")); });
+  expect(updateVideo).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "2000");
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { seek: 2000 });
+});
