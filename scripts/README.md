@@ -18,6 +18,7 @@ scenario and the code that runs it stay together.
 | `browser/` | Pasted into a browser or WebView page | not runnable by Node |
 | `contracts.mjs` | Node invoking the optional Rust generator | `pnpm contracts:generate` / `pnpm contracts:check` |
 | `dependencies.mjs` | Node verifying the toolchain, lockfile, submodules and native libraries | `pnpm deps:check` / `pnpm native:prepare` |
+| `gpui.mjs` | Node running GPUI with the verified native dependencies | `pnpm gpui:dev` / `pnpm gpui:build` / `pnpm gpui:quality` |
 
 ### `release/`
 

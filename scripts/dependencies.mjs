@@ -62,7 +62,7 @@ function checkWindows(allowLocalVcpkg) {
   if ("VCPKGRS_DYNAMIC" in process.env) throw new Error("Unset VCPKGRS_DYNAMIC for static libheif.");
   checkWindowsPackages(readFileSync(join(directory, "installed/vcpkg/status"), "utf8"));
   if (directory !== configured) {
-    console.warn(`Using pinned VCPKG_ROOT=${directory} for Tauri (configured: ${configured || "unset"}).`);
+    console.warn(`Using pinned VCPKG_ROOT=${directory} for this invocation (configured: ${configured || "unset"}).`);
     process.env.VCPKG_ROOT = directory;
   }
 }

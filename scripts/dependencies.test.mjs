@@ -7,6 +7,7 @@ import test from "node:test";
 import { prefixDigest } from "../3rdpart/ffmpeg/prepare.mjs";
 import { buildArgs } from "../apps/desktop/scripts/tauri-args.mjs";
 import { checkSubmodules, checkWindowsPackages, selectVcpkgRoot } from "./dependencies.mjs";
+import { runGpui } from "./gpui.mjs";
 
 function temporaryDirectory(t) {
   const path = mkdtempSync(join(tmpdir(), "oxy-deps-"));
@@ -58,6 +59,34 @@ test("local video helper follows the application profile and ignores trailing ap
   }
   assert.equal(buildArgs(["build"]).native.bundled, true);
   assert.equal(buildArgs(["bundle"]).native.bundled, true);
+});
+
+test("GPUI selects the pinned checkout before video and Cargo and preserves trailing arguments", () => {
+  const extra = ["--temporary", "photo folder/image.HIF"];
+  for (const [mode, args, cargo] of [
+    ["dev", extra, ["run", "--locked", "-p", "oxyviewer-gpui", "--", ...extra]],
+    ["build", ["--offline"], ["build", "--locked", "--release", "-p", "oxyviewer-gpui", "--offline"]],
+    ["quality", [], ["run", "--locked", "--release", "-p", "oxyviewer-gpui", "--features", "quality-check", "--", "--quality"]],
+  ]) {
+    const calls = [];
+    runGpui(mode, args, {
+      check: options => calls.push(["check", options]),
+      prepare: options => calls.push(["video", options]),
+      run: (program, argv) => calls.push([program, argv]),
+    });
+    const expected = [["check", { allowLocalVcpkg: true }]];
+    if (mode !== "quality") expected.push(["video", { optional: true, release: mode === "build" }]);
+    expected.push(["cargo", cargo]);
+    assert.deepEqual(calls, expected);
+  }
+});
+
+test("GPUI stops before building if pinned dependency checks fail", () => {
+  assert.throws(() => runGpui("dev", [], {
+    check() { throw new Error("vcpkg revision mismatch"); },
+    prepare: assert.fail,
+    run: assert.fail,
+  }), /vcpkg revision mismatch/);
 });
 
 test("static prefix digest covers headers, link metadata and archives", (t) => {
