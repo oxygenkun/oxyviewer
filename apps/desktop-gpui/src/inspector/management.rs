@@ -17,6 +17,7 @@ use std::{
 #[derive(Default)]
 struct Changes {
     trees: HashMap<String, oxy_core::contracts::DirectoryTreeSnapshot>,
+    updated: BTreeSet<(String, PathBuf)>,
     indexed: bool,
     completed: HashMap<PathBuf, usize>,
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
@@ -43,6 +44,14 @@ impl Inbox {
     }
     pub fn progress(&self) {
         let _ = self.wake.try_send(());
+    }
+    pub fn directory_updated(&self, session: String, directory: PathBuf) {
+        self.pending
+            .lock()
+            .unwrap()
+            .updated
+            .insert((session, directory));
+        self.progress();
     }
     pub fn tree(&self, tree: oxy_core::contracts::DirectoryTreeSnapshot) {
         let mut changes = self.pending.lock().unwrap();
@@ -411,6 +420,7 @@ impl Write {
 impl Viewer {
     pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
         let changes = std::mem::take(&mut *self.services.inbox.pending.lock().unwrap());
+        self.library.updated.extend(changes.updated);
         if let Some(status) = changes.tag_status {
             // The mirror may have created the first sidecar. Avoid re-reading
             // camera metadata and restarting neighbor preloads for a tag edit.

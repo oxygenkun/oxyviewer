@@ -32,6 +32,10 @@ replaceable pending page so a slow listing can be superseded. Readers use the
 Core directory snapshot and prepare the queue change without applying it.
 Only the latest successful navigation changes the media and tree queues and
 replaces the current page. File actions continue to use the committed page.
+A cached first page can precede background validation. When the listing
+changes, the GPUI grid reloads from the new snapshot for the matching
+session and directory, even if validation finished before the page arrived.
+An unchanged listing keeps the displayed grid and its thumbnails.
 A fresh grid starts up to four thumbnails before its first layout. The virtual
 list takes over priority once the visible range is known.
 

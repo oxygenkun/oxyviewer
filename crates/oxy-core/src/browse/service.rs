@@ -1,4 +1,5 @@
 //! Folder browsing and application query/invalidation coordination.
+use crate::browse::snapshots::Validation;
 use crate::browse::types::{
     AssetQuery, BrowsePage, DirectoryBrowseProgress, DirectorySearchMatch, DirectoryTreeSnapshot,
     FolderSession,
@@ -269,8 +270,9 @@ impl BrowseService {
                         });
                     background.elapsed_ms = started.elapsed().as_millis() as u64;
                     match result {
-                        Ok(true) => background.stage = "updated".into(),
-                        Ok(false) => return,
+                        Ok(Validation::Updated) => background.stage = "updated".into(),
+                        Ok(Validation::Unchanged) => background.stage = "ready".into(),
+                        Ok(Validation::Superseded) => return,
                         Err(error) => {
                             background.stage = "stale".into();
                             background.error = Some(error.to_string());

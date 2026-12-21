@@ -86,6 +86,9 @@ impl Selection {
                     inbox.indexed(Some((update.root_path, update.asset_count)));
                 }
                 CoreEvent::DirectoryTreeUpdated(tree) => inbox.tree(tree),
+                CoreEvent::DirectoryBrowseProgress(progress) if progress.stage == "updated" => {
+                    inbox.directory_updated(progress.session_id, progress.directory);
+                }
                 CoreEvent::ImageProjectionUpdated(value) => {
                     let slot = self.0.lock().unwrap();
                     if let Some(active) = slot.as_ref()
