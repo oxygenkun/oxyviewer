@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowUp,
   Grid3x2,
+  Film,
   PanelLeftClose,
   PanelLeftOpen,
   PanelRightClose,
@@ -25,12 +26,15 @@ const views: Array<[ViewMode, typeof Grid3x2, MessageKey]> = [
 ];
 
 interface ToolbarProps {
+  videosOnly?: boolean;
+  onToggleVideos?: () => void;
+  onOpenVideo?: () => void;
   total: number;
   loading?: boolean;
   t: (key: MessageKey) => string;
 }
 
-export function Toolbar({ total, loading, t }: ToolbarProps) {
+export function Toolbar({ total, loading, t, onOpenVideo, videosOnly, onToggleVideos }: ToolbarProps) {
   const {
     sort, setSort, direction, toggleDirection, minimumRating, colorLabels, pickLabels,
   } = useWorkspaceStore();
@@ -44,9 +48,9 @@ export function Toolbar({ total, loading, t }: ToolbarProps) {
 
   return (
     <>
-      <WorkspaceHeader search={<WorkspaceSearch t={t} />} t={t} />
+      <WorkspaceHeader onOpenVideo={onOpenVideo} search={<WorkspaceSearch t={t} />} t={t} />
       <span className="search-result-announcement" aria-live="polite" aria-atomic="true">
-        {announcedTotal === undefined ? null : `${announcedTotal.toLocaleString()} ${t("photos")}`}
+        {announcedTotal === undefined ? null : `${announcedTotal.toLocaleString()} ${t(videosOnly ? "videoFiles" : "mediaFiles")}`}
       </span>
       <MetadataFilterBar
         filters={{ minimumRating: minimumRating ?? null, colorLabels, pickLabels }}
@@ -55,12 +59,15 @@ export function Toolbar({ total, loading, t }: ToolbarProps) {
         })}
         t={t}
       >
+        {onToggleVideos && <button className="icon-button video-filter" title={t("videosOnly")} aria-label={t("videosOnly")}
+          aria-pressed={!!videosOnly} onClick={onToggleVideos}><Film size={14} /></button>}
         <AssetSortControls sort={sort} direction={direction} onSort={setSort} onToggleDirection={toggleDirection} t={t} />
       </MetadataFilterBar>
     </>
   );
 }
-export function WorkspaceHeader({ search, loupeDisabled, t }: {
+export function WorkspaceHeader({ search, loupeDisabled, t, onOpenVideo }: {
+  onOpenVideo?: () => void;
   search: ReactNode;
   loupeDisabled?: boolean;
   t: ToolbarProps["t"];
@@ -73,6 +80,7 @@ export function WorkspaceHeader({ search, loupeDisabled, t }: {
       </button>
       {search}
       <div className="toolbar__actions">
+        {onOpenVideo && <button className="icon-button toolbar__video" onClick={onOpenVideo} title={t("openVideo")} aria-label={t("openVideo")}><Film size={16} /></button>}
         <div className="segmented" aria-label={t("viewMode")}>
           {views.map(([mode, Icon, label]) => (
             <button

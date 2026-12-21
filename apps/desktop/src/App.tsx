@@ -138,6 +138,9 @@ interface StatusNotice {
 const IMPORT_NOTICE_MS = 6000;
 const NEXT_GUIDE_STEP = { folder: "grid", grid: "loupe", loupe: "inspector", inspector: "done" } as const;
 
+import { Loupe } from "@/components/loupe/Loupe";
+import { openVideo, closeVideo, nativeVideoSupported } from "@/lib/api";
+
 export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   useStartupUpdateCheck(isTauri() && !perfScenario);
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(() => perfScenario ? { currentDirectories: {} } : loadWorkspace());
@@ -156,6 +159,20 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const [folderImport, setFolderImport] = useState<FolderImportState>(IDLE_FOLDER_IMPORT);
   const [onboarding, setOnboarding] = useState(() => loadFolderOnboarding());
   const [error, setError] = useState<string>();
+  const [videoId, setVideoId] = useState<number>();
+  const openingVideo = useRef(false);
+  const chooseVideo = useCallback(async (launchOnly = false) => {
+    if (openingVideo.current) return;
+    openingVideo.current = true;
+    try {
+      const id = await openVideo(launchOnly);
+      if (id != null) setVideoId(id);
+    } catch (reason) { setError(String(reason)); }
+    finally { openingVideo.current = false; }
+  }, []);
+  useEffect(() => {
+    if (nativeVideoSupported()) void chooseVideo(true);
+  }, [chooseVideo]);
   const [folderReveal, setFolderReveal] = useState<{ sessionId: string; path: string }>();
   const [browsePhotoLocation, setBrowsePhotoLocation] = useState<{
     sessionId: string; directory: string; photo: AssetSummary;
@@ -207,7 +224,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     const observer = new ResizeObserver(updateWidth);
     observer.observe(shell);
     return () => observer.disconnect();
-  }, []);
+  }, [videoId]);
 
   const inspectorMax = maxInspectorWidth(appShellWidth, leftPanelOpen ? leftPanelWidth : 0);
   const displayedInspectorWidth = Math.min(inspectorWidth, inspectorMax);
@@ -422,7 +439,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     };
   }, []);
 
+  const [videosOnly, setVideosOnly] = useState(false);
   const query = useMemo<AssetQuery>(() => ({
+    ...(videosOnly ? { kind: "video" as const } : {}),
     personTupleFilter: tupleFilter,
     search: search || undefined,
     tagIds: tagIds.length ? tagIds : undefined,
@@ -433,13 +452,13 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     sort,
     direction,
     pageSize: 250,
-  }), [tupleFilter, colorLabels, direction, minimumRating, pickLabels, search, sort, tagIds, tagMatch]);
+  }), [tupleFilter, videosOnly, colorLabels, direction, minimumRating, pickLabels, search, sort, tagIds, tagMatch]);
   const metadataFiltersActive = Boolean(minimumRating || colorLabels.length || pickLabels.length);
   if (metadataFiltersActive && activeId) filteredFocusRef.current = activeId;
   const filteredFocusRestoreId = metadataFiltersActive ? undefined : filteredFocusRef.current;
   const progressivelyFilterMetadata = Boolean(!tupleFilter && !search && !tagIds.length && (minimumRating || colorLabels.length || pickLabels.length));
   const metadataRecords = useMetadataProjectionStore((state) => progressivelyFilterMetadata ? state.records : NO_METADATA_RECORDS);
-  const shouldPreloadFilteredAssets = Boolean(tagIds.length || search || minimumRating || colorLabels.length || pickLabels.length);
+  const shouldPreloadFilteredAssets = Boolean(videosOnly || tagIds.length || search || minimumRating || colorLabels.length || pickLabels.length);
   const preloadQuery = useMemo<AssetQuery>(() => ({
     sort: "name",
     direction: "ascending",
@@ -488,7 +507,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         pageParam.offset,
         pageParam.snapshotRevision,
       );
-      const snapshots = await requestMetadata(page.items.map((asset) => asset.path), "filter");
+      const photos = page.items.filter(asset => asset.kind !== "video");
+      const snapshots = photos.length ? await requestMetadata(photos.map(asset => asset.path), "filter") : [];
       acceptMetadataProjections(snapshots);
       return page;
     },
@@ -513,6 +533,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     [metadataRecords, progressiveMetadataQuery.data],
   );
   const metadataProjectionPending = progressivelyEnrichedAssets.some((asset) => {
+    if (asset.kind === "video") return false;
     const projection = metadataRecords[asset.path];
     return !projection || projection.status === "loading";
   });
@@ -1400,6 +1421,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   } as const;
   const nextGuideStep = guideStep && (guideStep !== "folder" || activeSession) ? NEXT_GUIDE_STEP[guideStep] : undefined;
 
+  if (videoId != null) return <Loupe videoId={videoId} t={t} onBack={() => {
+    setVideoId(undefined);
+    void closeVideo(videoId).catch(reason => setError(String(reason)));
+  }} />;
+
   return (
     <GlobalPeopleContext.Provider value={globalPeople}>
     <div
@@ -1505,7 +1531,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               t={t}
             />
           )}
-        </> : peopleMode && globalPeople.surface === "library" ? <PeopleLibrary key={globalPeople.libraryVisit} onOpenFolder={openPersonFolder} /> : <><Toolbar total={total} loading={assetsLoading || assetsQuery.isFetching || !activeSession && restoringFolders} t={t} />
+        </> : peopleMode && globalPeople.surface === "library" ? <PeopleLibrary key={globalPeople.libraryVisit} onOpenFolder={openPersonFolder} /> : <><Toolbar videosOnly={videosOnly} onToggleVideos={() => {
+          setVideosOnly(!videosOnly);
+          setView("grid");
+          if (!videosOnly) {
+            setTupleFilter(undefined);
+            useWorkspaceStore.setState({ minimumRating: undefined, colorLabels: [], pickLabels: [], tagIds: [] });
+          }
+        }} onOpenVideo={nativeVideoSupported() ? () => void chooseVideo() : undefined} total={total} loading={assetsLoading || assetsQuery.isFetching || !activeSession && restoringFolders} t={t} />
         {!activeSession ? (
           <div className="workspace-empty">
             {restoringFolders ? <>
@@ -1519,7 +1552,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           </div>
         ) : waitingForBrowseMedia || assetsLoading && !resultData && !retainingReview ? (
           <div className="workspace-loading" role="status"><Aperture size={24} aria-hidden="true" /> {t(readingFilterMetadata ? "readingFilterMetadata" : "scanningFolder")} {currentPath?.split(/[\\/]/).pop() || activeSession.displayName}…
-            {currentBrowseProgress && <span>{t("browseDiscovered")} {currentBrowseProgress.discoveredCount.toLocaleString()} {t("photos")}</span>}
+            {currentBrowseProgress && <span>{t("browseDiscovered")} {currentBrowseProgress.discoveredCount.toLocaleString()} {t("mediaFiles")}</span>}
           </div>
         ) : assetsError && (!resultsLoaded || progressivelyFilterMetadata && assets.length === 0) ? (
           <div className="workspace-error is-selectable">
@@ -1534,6 +1567,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             <button onClick={() => { clearSearch(); setTupleFilter(undefined); }}>{t("clearSearchTags")} / 清除人物过滤</button></div>
         ) : (
           <AssetBrowser
+            sessionId={activeSession.id}
             assets={displayedAssets}
             gridPosition={gridPosition}
             locatedPhoto={locatedPhoto}
@@ -1616,7 +1650,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             </span>
           ) : null}
           {migrationRecords?.length ? <FolderMigrationStatus records={migrationRecords} onRestore={setRestoreMigration} t={t} /> : null}
-          <span>{assetsLoading || !activeSession && restoringFolders ? t("loading") : `${activeOrdinal === undefined ? "–" : activeOrdinal.toLocaleString()} / ${total.toLocaleString()} ${t("photos")}`}</span>
+          <span>{assetsLoading || !activeSession && restoringFolders ? t("loading") : `${activeOrdinal === undefined ? "–" : activeOrdinal.toLocaleString()} / ${total.toLocaleString()} ${t(videosOnly ? "videoFiles" : assets.some(asset => asset.kind === "video") ? "mediaFiles" : "photos")}`}</span>
           <span className="statusbar__thumbnail-controls">
             <button
               className={`statusbar__burst-toggle ${burstGroupingEnabled ? "is-active" : ""}`}
@@ -1668,6 +1702,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       />
       <Inspector
         asset={inspectorAsset}
+        hasVideo={!tagsMode && assets.some(asset => asset.kind === "video" && selectedIds.includes(asset.id))}
         selectedPaths={(tagsMode ? tagBrowse.assets : assets).filter((asset) => selectedIds.includes(asset.id)).map((asset) => asset.path)}
         t={t}
       />

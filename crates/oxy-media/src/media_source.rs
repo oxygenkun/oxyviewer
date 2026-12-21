@@ -129,6 +129,7 @@ pub fn dimensions(path: &Path, kind: AssetKind) -> Result<ImageDimensions, Media
         }
         AssetKind::Heif => libheif::dimensions(path),
         AssetKind::Raw => raw::dimensions(path),
+        AssetKind::Video => Err(MediaError::AnalysisFormatUnavailable),
     }
 }
 

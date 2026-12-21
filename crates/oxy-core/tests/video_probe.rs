@@ -1,0 +1,341 @@
+use oxy_core::playback::Playback;
+use oxy_media::video::{Packet, Status, Transfer};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+#[test]
+fn rejects_directories_and_photo_files_before_launch() {
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("folder.mp4");
+    fs::create_dir(&directory).unwrap();
+    let photo = root.path().join("frame.JPG");
+    fs::write(&photo, b"photo").unwrap();
+    for path in [
+        directory,
+        photo,
+        "https://example.invalid/video.mkv".into(),
+        r"\\server\video.mp4".into(),
+    ] {
+        let error = Playback::open(Path::new("no-helper"), &path).err().unwrap();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
+
+fn receive(player: &Playback, accept: impl Fn(Status) -> bool) -> Packet {
+    let start = Instant::now();
+    loop {
+        if let Some(packet) = player.take().unwrap()
+            && accept(packet.status)
+        {
+            assert_eq!(
+                packet.pixels.len(),
+                packet.status.layout.byte_len().unwrap()
+            );
+            assert!(
+                packet
+                    .pixels
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .take(512)
+                    .all(|p| p[3] == 255)
+            );
+            return packet;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "no matching video frame"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+#[ignore = "requires the separately built oxy-video and a moving video fixture"]
+fn real_playback() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    let player = Playback::open(Path::new(&helper), Path::new(&clip)).unwrap();
+    let first = receive(&player, |_| true);
+    eprintln!(
+        "first packet: {} ms, {:?}",
+        player.elapsed_ms(),
+        first.status
+    );
+    assert!(first.status.muted && first.status.duration > 3000);
+    let next = receive(&player, |s| s.position >= first.status.position + 200);
+    assert!(first.pixels != next.pixels, "expected moving footage");
+    assert!(player.pause(true));
+    receive(&player, |s| s.paused);
+    let start = Instant::now();
+    let mut generation = 0;
+    for target in [1500, 1000, 2500] {
+        generation = player.seek(target).unwrap();
+    }
+    let paused = receive(&player, |s| s.generation == generation && s.paused);
+    eprintln!(
+        "paused seek burst: {:?}, {:?}",
+        start.elapsed(),
+        paused.status
+    );
+    assert!(paused.status.position.abs_diff(2500) <= 100);
+    assert!(player.pause(false));
+    receive(&player, |s| !s.paused && s.position > 2600);
+    let generation = player.seek(first.status.duration - 400).unwrap();
+    receive(&player, |s| s.ended && s.generation == generation);
+    let generation = player.seek(0).unwrap();
+    assert!(player.pause(false));
+    receive(&player, |s| {
+        !s.ended && s.generation == generation && s.position < 500
+    });
+    let close = Instant::now();
+    drop(player);
+    eprintln!("close: {:?}", close.elapsed());
+    assert!(close.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+#[ignore = "requires the separately built oxy-video and a local video fixture"]
+fn rejects_disguised_playlist() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let clip = std::env::var("OXY_VIDEO_FIXTURE").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("list.MP4");
+    let sidecar = dir.path().join("list.xmp");
+    fs::write(&sidecar, b"photo keywords").unwrap();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    for playlist in [
+        format!("#EXTM3U\n{clip}\n"),
+        format!("ffconcat version 1.0\nfile '{clip}'\n"),
+        format!(
+            "#EXTM3U\n#EXT-X-TARGETDURATION:5\n#EXTINF:5,\nhttp://{address}/clip.ts\n#EXT-X-ENDLIST\n"
+        ),
+    ] {
+        fs::write(&path, playlist).unwrap();
+        expect_rejection(Path::new(&helper), &path);
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        assert_eq!(fs::read(&sidecar).unwrap(), b"photo keywords");
+    }
+}
+
+fn expect_rejection(helper: &Path, path: &Path) {
+    let player = Playback::open(helper, path).unwrap();
+    let start = Instant::now();
+    loop {
+        match player.take() {
+            Err(_) => break,
+            Ok(Some(_)) => panic!("unexpected frame from external reference"),
+            Ok(None) => {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "30 fresh processes, requires oxy-video and a local seekable video longer than 3s"]
+fn packet_latency() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    let mut samples = [[Duration::ZERO; 30]; 3];
+    for round in 0..30 {
+        let start = Instant::now();
+        let player = Playback::open(Path::new(&helper), Path::new(&clip)).unwrap();
+        let first = receive(&player, |_| true);
+        samples[0][round] = start.elapsed();
+        assert!(first.status.duration > 3000);
+        assert!(player.pause(true));
+        receive(&player, |s| s.paused);
+        let target = 200 + round as u64 * 787 % (first.status.duration - 500);
+        let start = Instant::now();
+        let generation = player.seek(target).unwrap();
+        let frame = receive(&player, |s| s.generation == generation && s.paused);
+        samples[1][round] = start.elapsed();
+        assert!(frame.status.position.abs_diff(target) < 110);
+        let start = Instant::now();
+        drop(player);
+        samples[2][round] = start.elapsed();
+    }
+    for (name, mut values) in ["first", "seek", "close"].into_iter().zip(samples) {
+        values.sort_unstable();
+        let median = (values[14] + values[15]) / 2;
+        eprintln!("{name} median {median:?}, P95 {:?}", values[28]);
+    }
+}
+
+#[test]
+#[ignore = "requires oxy-video and tests/perf/video-fixtures.sh output"]
+fn native_matrix() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let root = std::path::PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURES").unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["clip", "clip.unknown", "clip.mp4"] {
+        let path = dir.path().join(name);
+        fs::copy(root.join("av1.webm"), &path).unwrap();
+        let player = Playback::open(Path::new(&helper), &path).unwrap();
+        assert_eq!(receive(&player, |_| true).status.layout.width, 1280);
+    }
+    {
+        let player = Playback::open(Path::new(&helper), &root.join("resize.ts")).unwrap();
+        receive(&player, |s| (s.layout.width, s.layout.height) == (640, 360));
+        receive(&player, |s| {
+            (s.layout.width, s.layout.height) == (1280, 720)
+        });
+    }
+    for (file, width, height, transfer) in [
+        ("4k60.mkv", 3840, 2160, Transfer::Other),
+        ("8k.mp4", 7680, 4320, Transfer::Other),
+        ("main10.mp4", 1920, 1080, Transfer::Other),
+        ("av1.webm", 1280, 720, Transfer::Other),
+        ("prores.mov", 1920, 1080, Transfer::Other),
+        ("wide.avi", 720, 576, Transfer::Other),
+        ("portrait.mp4", 360, 640, Transfer::Other),
+        ("smpte2084.mp4", 1920, 1080, Transfer::Pq),
+        ("arib-std-b67.mp4", 1920, 1080, Transfer::Hlg),
+    ] {
+        let player = Playback::open(Path::new(&helper), &root.join(file)).unwrap();
+        let mut pictures = 0;
+        let mut last = Vec::new();
+        loop {
+            let packet = receive(&player, |_| true);
+            let s = packet.status;
+            let aspect = if width < height { 9. / 16. } else { 16. / 9. };
+            assert_eq!((s.layout.width, s.layout.height), (width, height), "{file}");
+            assert!((s.layout.aspect - aspect).abs() < 0.001, "{file}");
+            assert_eq!(s.transfer, transfer);
+            // Status can be repeated or refreshed independently of the image.
+            // Count changing pixel samples in these moving test patterns.
+            let sample: Vec<_> = packet
+                .pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .step_by(1009)
+                .copied()
+                .collect();
+            if last.is_empty() {
+                eprintln!(
+                    "{file} first {} ms, hardware {}",
+                    player.elapsed_ms(),
+                    s.hardware
+                );
+                assert!(sample.iter().any(|p| p[2] > 160));
+            }
+            if last != sample {
+                pictures += 1;
+                last = sample;
+            }
+            if s.ended {
+                eprintln!(
+                    "{file} {pictures} changing images over {} ms",
+                    player.elapsed_ms()
+                );
+                assert!(pictures > 1);
+                break;
+            }
+            assert!(player.elapsed_ms() < 20000, "{file}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the separately built oxy-video and a seekable local video longer than 3s"]
+fn replacement_does_not_redirect_a_live_stream() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.unknown");
+    fs::copy(clip, &path).unwrap();
+    let source = oxy_media::source::observe_file(&path).unwrap();
+    let player = Playback::open(Path::new(&helper), &path).unwrap();
+    let first = receive(&player, |_| true).status;
+    fs::rename(&path, dir.path().join("original")).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+    let generation = player.seek(2500).unwrap();
+    let after = receive(&player, |s| s.generation == generation).status;
+    assert_eq!(after.layout, first.layout);
+    assert_eq!(after.duration, first.duration);
+    drop(player);
+
+    let rejected = std::process::Command::new(helper)
+        .arg(&source.canonical_path)
+        .arg(source.revision_id())
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("source changed"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a macOS GPU, oxy-video and a moving local fixture"]
+fn compare_video_paths() {
+    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    let (helper, clip) = (Path::new(&helper), Path::new(&clip));
+    let mut layout = None;
+    for native in [false, true] {
+        let start = Instant::now();
+        let player = if native {
+            Playback::open_native(helper, clip)
+        } else {
+            Playback::open(helper, clip)
+        }
+        .unwrap();
+        let mut bytes = 0_u64;
+        let mut count = 0;
+        let mut first = None;
+        // Compare the first three seconds, including cold player startup.
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(15));
+            if let Some(packet) = player.take().unwrap() {
+                first.get_or_insert_with(|| start.elapsed());
+                assert_eq!(packet.surface.is_some(), native);
+                assert_eq!(packet.pixels.is_empty(), native);
+                assert_eq!(
+                    *layout.get_or_insert(packet.status.layout),
+                    packet.status.layout
+                );
+                count += 1;
+                bytes += packet.pixels.len() as u64;
+                if packet.status.position >= 3000 || packet.status.ended {
+                    break;
+                }
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(count > 1);
+        eprintln!(
+            "native={native} first {:?}, {count} packets, {bytes} pixel bytes, elapsed {:?}",
+            first.unwrap(),
+            start.elapsed()
+        );
+        if native {
+            assert!(player.pause(true));
+            let generation = player.seek(1000).unwrap();
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < Duration::from_secs(5));
+                if let Some(packet) = player.take().unwrap() {
+                    assert_eq!(packet.status.generation, generation);
+                    if packet.status.paused {
+                        assert!(packet.status.position.abs_diff(1000) < 110);
+                        break;
+                    }
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}

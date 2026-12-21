@@ -20,6 +20,7 @@ interface AssetMenuProps extends MenuProps {
   settingsError?: boolean;
   deletionMode: FileDeletionMode;
   selectionCount?: number;
+  readOnly?: boolean;
   onOpen: (path: string, appId?: string) => void;
   onSettings: () => void;
   onCopy: (asset: AssetSummary, relative: boolean) => void;
@@ -141,7 +142,7 @@ export function AssetContextMenu(props: AssetMenuProps | FolderMenuProps) {
         </button> : null}
         <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onReveal(props.target.asset.path))}><FolderOpen size={13} />{t(managerLabels[platformFileManager()])}</button>
         <div role="separator" />
-        <button role="menuitem" data-variant="danger" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onTrash(props.target.asset))}><Trash2 size={13} />{deleteLabel}</button>
+        <button role="menuitem" disabled={props.readOnly || props.target.asset.kind === "video"} title={props.readOnly ? t("videoReadOnly") : undefined} data-variant="danger" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onTrash(props.target.asset))}><Trash2 size={13} />{deleteLabel}</button>
       </>}
     </div>
     {expanded && assetMenu ? <div ref={submenu} className="asset-context-menu asset-context-menu--external" role="menu" aria-label={t("externalOpenWith")} style={{ left: subPosition.x, top: subPosition.y }}>

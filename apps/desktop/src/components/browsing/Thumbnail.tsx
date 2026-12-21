@@ -1,3 +1,4 @@
+import { Play } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -586,6 +587,7 @@ export function Thumbnail({
           }}
         />
       ) : null}
+      {asset.kind === "video" ? <span className="thumbnail__video"><Play size={11} fill="currentColor" />{asset.extension}</span> : null}
       {asset.kind === "raw" ? <span className="thumbnail__badge">RAW</span> : null}
     </div>
   );

@@ -1,5 +1,6 @@
 //! Single-photo viewport, progressive delivery and overlays.
 mod controls;
+pub(crate) mod video;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{base::InteractiveElementExt as _, component::menu::ContextMenuExt};
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -484,6 +485,18 @@ impl Viewer {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Some(video) = &self.video {
+            let mut stage = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(div().flex_1().min_h_0().child(video.clone()));
+            if self.gallery_video && self.session.visible.len() > 1 {
+                let strip_height = self.layout.filmstrip_height.min((height - 96.).max(84.));
+                stage = stage.child(self.filmstrip(width, strip_height, window, cx));
+            }
+            return stage;
+        }
         self.begin_full(cx);
         let scale = window.scale_factor();
         let invert_focus = window.modifiers().alt;

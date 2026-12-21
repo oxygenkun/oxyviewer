@@ -21,6 +21,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::AssetQuery>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetSort>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetSummary>(&mut types, &cfg);
+    register::<oxy_core::contracts::VideoState>(&mut types, &cfg);
+    register::<oxy_core::contracts::VideoAction>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetTagAssignment>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetTagAssignmentsByPath>(&mut types, &cfg);
     register::<oxy_core::contracts::BeginPersonAnalysis>(&mut types, &cfg);

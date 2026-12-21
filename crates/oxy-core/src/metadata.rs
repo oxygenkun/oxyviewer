@@ -43,6 +43,8 @@ use oxy_media::metadata::{editable_from_embedded_xmp, heif_summary_xmp};
 
 #[derive(Debug, Error)]
 pub enum MetadataError {
+    #[error("Video metadata is read-only")]
+    VideoReadOnly,
     #[error(transparent)]
     Native(#[from] oxy_media::metadata::MetadataReadError),
     #[error("ExifTool was not found; install it or set OXY_EXIFTOOL_PATH")]
@@ -254,6 +256,9 @@ impl MetadataFacade {
         _kind: AssetKind,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<MetadataDocument, MetadataError> {
+        if oxy_media::video::is_video_candidate(path) {
+            return Err(MetadataError::VideoReadOnly);
+        }
         let native = NativeMetadataReader
             .read(path, display_dimensions)
             .map_err(Into::into);
@@ -320,6 +325,9 @@ impl MetadataFacade {
         observation: &MetadataObservation,
         display_dimensions: Option<(u32, u32)>,
     ) -> Result<(MetadataDocument, MetadataProjection), MetadataError> {
+        if observation.asset.kind == AssetKind::Video {
+            return Err(MetadataError::VideoReadOnly);
+        }
         let native = NativeMetadataReader.read(&observation.asset.path, display_dimensions);
         let document = observation
             .source
@@ -615,7 +623,9 @@ pub(crate) fn summary_metadata_source(
 ) -> SummaryMetadataSource {
     let original = oxy_media::source::observe_media_file(&asset.path).ok();
     let sidecar = sidecar_path(&asset.path);
-    let sidecar_metadata = fs::metadata(&sidecar).ok();
+    let sidecar_metadata = (asset.kind != AssetKind::Video)
+        .then(|| fs::metadata(&sidecar).ok())
+        .flatten();
     let (metadata_digest, xmp) = if sidecar_metadata.as_ref().is_some_and(fs::Metadata::is_file) {
         let snapshot = SidecarSnapshot::read(&sidecar);
         let digest = snapshot
@@ -730,7 +740,7 @@ pub fn enrich_summaries_with_exiftool(
 ) -> Result<(), MetadataError> {
     let embedded = assets
         .iter()
-        .filter(|asset| !sidecar_path(&asset.path).is_file())
+        .filter(|asset| asset.kind != AssetKind::Video && !sidecar_path(&asset.path).is_file())
         .map(|asset| asset.path.clone())
         .collect::<Vec<_>>();
     let embedded_values = match read_embedded_batch(&embedded, exiftool) {
@@ -739,6 +749,9 @@ pub fn enrich_summaries_with_exiftool(
         Err(error) => return Err(error),
     };
     for asset in assets {
+        if asset.kind == AssetKind::Video {
+            continue;
+        }
         let metadata = if sidecar_path(&asset.path).is_file() {
             read_sidecar(&asset.path)?
         } else {
@@ -781,6 +794,9 @@ fn validate_patch(patch: &crate::metadata::types::MetadataPatch) -> Result<(), M
 }
 
 pub(crate) fn read_sidecar(asset_path: &Path) -> Result<EditableMetadata, MetadataError> {
+    if oxy_media::video::is_video_candidate(asset_path) {
+        return Err(MetadataError::VideoReadOnly);
+    }
     let path = sidecar_path(asset_path);
     if !path.is_file() {
         return Ok(EditableMetadata::default());
@@ -1037,6 +1053,9 @@ fn patch_sidecar(
     asset_path: &Path,
     patch: &crate::metadata::types::MetadataPatch,
 ) -> Result<PathBuf, MetadataError> {
+    if oxy_media::video::is_video_candidate(asset_path) {
+        return Err(MetadataError::VideoReadOnly);
+    }
     let destination = sidecar_path(asset_path);
     let mut xml = if destination.is_file() {
         fs::read_to_string(&destination)?
@@ -1284,6 +1303,9 @@ pub fn write_sidecar(
     asset_path: &Path,
     metadata: &EditableMetadata,
 ) -> Result<PathBuf, MetadataError> {
+    if oxy_media::video::is_video_candidate(asset_path) {
+        return Err(MetadataError::VideoReadOnly);
+    }
     let destination = sidecar_path(asset_path);
     let xml = serialize_xmp(metadata);
     write_sidecar_atomically(&destination, &xml)?;

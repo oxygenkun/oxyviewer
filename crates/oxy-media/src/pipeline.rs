@@ -12,4 +12,5 @@ pub(crate) mod thumbnail;
 
 pub(crate) mod input;
 pub(crate) mod pixels;
+mod poster;
 mod resize;

@@ -109,6 +109,18 @@ impl BrowseService {
         Ok(session)
     }
 
+    pub fn video_source(
+        &self,
+        session_id: &str,
+        asset: &super::types::AssetSummary,
+    ) -> Result<crate::files::FileObservation, String> {
+        let root = self
+            .files
+            .session_root(session_id)
+            .map_err(|e| e.to_string())?;
+        crate::files::gallery_video_source(&root, asset).map_err(|e| e.to_string())
+    }
+
     pub fn list_assets(
         &self,
         session_id: String,

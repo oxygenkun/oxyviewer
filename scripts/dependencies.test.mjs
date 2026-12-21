@@ -43,6 +43,23 @@ test("Tauri locks the Cargo runner without changing app arguments or standalone 
   assert.equal(buildArgs(["build", "--help"]).native, undefined);
 });
 
+test("local video helper follows the application profile and ignores trailing application flags", () => {
+  for (const [args, release] of [
+    [["dev"], false],
+    [["dev", "--release"], true],
+    [["dev", "--", "--", "--release"], false],
+    [["build", "--no-bundle"], true],
+    [["build", "--debug", "--no-bundle"], false],
+    [["build", "-d", "--no-bundle"], false],
+  ]) {
+    const { native } = buildArgs(args);
+    assert.equal(native.bundled, false);
+    assert.equal(native.release, release);
+  }
+  assert.equal(buildArgs(["build"]).native.bundled, true);
+  assert.equal(buildArgs(["bundle"]).native.bundled, true);
+});
+
 test("static prefix digest covers headers, link metadata and archives", (t) => {
   const path = temporaryDirectory(t);
   assert.equal(prefixDigest(path), null);

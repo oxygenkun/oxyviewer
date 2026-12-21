@@ -292,6 +292,59 @@ with successive photos, checks the panel layout, focus, previous drawable
 release and selected metadata, and verifies completion and shutdown. The reported frame callback
 is a timing proxy. Actual GPU presentation and memory require separate checks.
 
+### Experimental video playback
+
+The folder grid and filmstrip mix videos and photos. Double-click a video
+to open it muted in Loupe. Left and Right step through the current results,
+Space toggles playback, M toggles mute and Escape returns to the grid.
+For an unregistered suffix use the Browse film button or File → Open video…
+in GPUI. This opens a single local clip outside the library.
+
+`pnpm gpui:dev`, `pnpm gpui:build`, `pnpm tauri dev` and `pnpm tauri build --no-bundle`
+prepare and check `oxy-video` beside the host in the matching Cargo profile.
+On macOS and Linux install pkg-config and libmpv with client API 2.x.
+Without these, local builds warn and remain usable for photos. Windows x64
+prepares the pinned DLLs. For direct Cargo runs, use `pnpm video:prepare`
+first (add `--release` for a release host). Restart the viewer and reopen the
+clip after installing the helper to retry any failed poster. The macOS path
+requires OpenGL. Linux embedding uses X11 or XWayland. Windows uses D3D11.
+For distribution use `pnpm tauri build`, which prepares the runtime and
+notices. See [package prerequisites and checks](3rdpart/video/README.md)
+and the [GPU measurements](docs/research/2026-12-20-video-loupe.md).
+
+```sh
+pnpm deps:check
+pnpm native:prepare
+pnpm video:prepare --release
+cargo run --locked --release -p oxyviewer-gpui -- --temporary /path/to/clip.mkv
+pnpm build
+cargo run --locked --release -p oxyviewer --features tauri/custom-protocol -- --video /path/to/clip.mkv
+```
+
+For a playback regression test, choose a moving clip longer than three
+seconds with a known duration. The test exercises the native helper without
+opening a window. On macOS it compares pixel payloads and time to first packet for both paths.
+These measurements exclude compositor and display latency.
+
+```sh
+OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURE=/path/to/clip.mp4 \
+  cargo test --locked --release -p oxy-core --test video_probe -- --include-ignored --skip native_matrix --test-threads=1 --nocapture
+```
+
+To generate a separate local matrix, use a development FFmpeg with libx264,
+libx265, libsvtav1 and prores_ks. The script expects a new output directory.
+This exercises native rasters, rotation, anamorphic pixels, a mid-stream size
+change, mislabeled WebM and PQ/HLG flags. The macOS GPU test also samples
+SDR, PQ and HLG ramps using test-only readback. Hardware decoding is optional.
+
+```sh
+bash tests/perf/video-fixtures.sh target/video-fixtures
+OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURES="$PWD/target/video-fixtures" \
+  cargo test --locked --release -p oxy-core --test video_probe native_matrix -- --ignored --nocapture
+OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURES="$PWD/target/video-fixtures" \
+  cargo test --locked --release -p oxy-media --lib video::apple -- --ignored --test-threads=1 --nocapture
+```
+
 ## Project Structure
 
 - `apps/desktop/src`: React frontend and browser demo behavior

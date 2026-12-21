@@ -96,6 +96,7 @@ export function renderPlan(
   surface: RenderSurface,
   platform = runtimeRenderPlatform(),
 ): RenderStep[] {
+  if (kind === "video") return [{ level: "thumbnail", method: { type: "generatedImage", requestLevel: "thumbnail" } }];
   const profile = renderProfile(kind, platform);
   return SURFACE_LEVELS[surface].map((level) => ({
     level,

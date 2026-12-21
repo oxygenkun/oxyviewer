@@ -81,6 +81,7 @@ fn kind_name(kind: AssetKind) -> &'static str {
         AssetKind::Png => "png",
         AssetKind::Tiff => "tiff",
         AssetKind::Webp => "webp",
+        AssetKind::Video => "video",
     }
 }
 
@@ -92,6 +93,7 @@ fn parse_kind(value: &str) -> Result<AssetKind, rusqlite::Error> {
         "png" => Ok(AssetKind::Png),
         "tiff" => Ok(AssetKind::Tiff),
         "webp" => Ok(AssetKind::Webp),
+        "video" => Ok(AssetKind::Video),
         _ => Err(rusqlite::Error::InvalidQuery),
     }
 }

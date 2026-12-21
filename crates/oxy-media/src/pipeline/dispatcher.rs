@@ -114,6 +114,10 @@ fn execute(
     }
     let _scope = crate::MediaReadScope::for_path(path);
     let result = match (kind, level) {
+        (AssetKind::Video, RenderLevel::Thumbnail) => {
+            super::poster::thumbnail(path, cache_dir, priority, cancellation)
+        }
+        (AssetKind::Video, _) => Err(MediaError::InvalidMediaRequest),
         (AssetKind::Jpeg, RenderLevel::Thumbnail | RenderLevel::Preview) => {
             super::jpeg::thumbnail(path, cache_dir, level, priority, cancellation)
         }
@@ -161,6 +165,7 @@ pub(crate) fn prepare_pixels(
 ) -> Result<MediaPixels, MediaError> {
     let target = request.max_size;
     match kind {
+        AssetKind::Video => Err(MediaError::AnalysisFormatUnavailable),
         AssetKind::Png | AssetKind::Webp => {
             super::raster::decode_pixels(path, revision, target, cancellation)
         }

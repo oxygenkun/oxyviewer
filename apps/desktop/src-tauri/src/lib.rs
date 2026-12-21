@@ -1,6 +1,7 @@
 mod commands;
 mod events;
 mod state;
+mod video;
 
 use commands::*;
 use state::AppState;
@@ -8,6 +9,20 @@ use tauri::{Emitter, Manager, http, webview::PageLoadEvent};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|name| !name.is_empty())
+        && std::env::var_os("WAYLAND_DISPLAY").is_some()
+        && std::env::var_os("GDK_BACKEND").is_none()
+    {
+        // Prefer an embeddable XWayland surface when available. GTK can
+        // still open the photo browser if it must fall back to Wayland.
+        #[link(name = "gdk-3")]
+        unsafe extern "C" {
+            fn gdk_set_allowed_backends(backends: *const std::ffi::c_char);
+        }
+        // SAFETY: before GTK initialization, with a static C string.
+        unsafe { gdk_set_allowed_backends(c"x11,wayland".as_ptr()) };
+    }
     let measure_media_protocol = std::env::var_os("OXY_PERF_SCENARIO").is_some();
     let show_main = std::sync::Once::new();
     tauri::Builder::default()
@@ -131,6 +146,10 @@ pub fn run() {
         )
         .on_page_load(move |webview, payload| {
             let window = webview.window();
+            if window.label()=="main" && matches!(payload.event(), PageLoadEvent::Started)
+                && let Some(host)=window.try_state::<video::VideoHost>(){
+                host.clear();
+            }
             // Dev reloads can occasionally leave the webview underneath the native title bar.
             // Reapplying decorations forces the native client area to be recalculated.
             let _ = window.set_decorations(true);
@@ -164,6 +183,7 @@ pub fn run() {
                     tauri::WindowEvent::CloseRequested { .. } => {
                         // Hide before the WebView drops its surface and workers start draining.
                         let _ = window.hide();
+                        window.state::<video::VideoHost>().clear();
                         window.app_handle().exit(0);
                     }
                     tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
@@ -191,12 +211,17 @@ pub fn run() {
             events::forward(app.handle().clone(), core_events);
             app.manage(core);
             app.manage(SelectedMedia::default());
+            app.manage(video::VideoHost::default());
 
             create_debug_queue_window(app.handle())?;
 
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            video::open_video,
+            video::open_gallery_video,
+            video::update_video,
+            video::close_video,
             start_asset_drag,
             get_external_app_settings,
             update_external_app_settings,

@@ -8,6 +8,19 @@
 [ADR 0008](../adr/0008-rust-owned-resource-projections.md)，多级 scope 调度契约见
 [ADR 0009](../adr/0009-scoped-multilevel-work-scheduling.md)。
 
+### 图库视频与独立播放
+
+`files` 按扩展名枚举视频，扫描不启动解码器。网格和胶片栏复用缩略图队列、缓存和租约。
+封面未命中时最多并发两个静音辅助进程，输出长边不超过 512 像素的静帧。
+照片预览、人物分析和 XMP 写入跳过视频。系统选择器也可独立打开未知后缀的本地文件。
+
+`oxy-core::playback::VideoSession` 管理播放命令、会话和定位代次。图库打开前校验目录、
+文件大小和修改时间，辅助进程重新核对文件版本。libmpv 只得到已打开文件的字节流。
+`oxy-media` 管理辅助进程。macOS 复用三块 IOSurface，经 Mach 传递使用权并由 Core Animation
+按显示宽高比适配。Windows 和 Linux 使用宿主创建的原生子窗口，分别配置 D3D11 和 X11 EGL。
+WebView 只交换控制、布局和状态。离开 Loupe 释放呈现资源并停止辅助进程。
+见[验证记录](../research/2026-12-20-video-loupe.md)。
+
 ## 1. 为什么需要预览，而不是总显示原文件
 
 JPEG、PNG、WebP 通常能由 WebView 直接显示。RAW、HEIF、TIFF 则可能需要相机格式库、

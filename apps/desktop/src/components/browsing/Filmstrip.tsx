@@ -104,7 +104,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, nearbyPreview
       .filter((id) => id !== active.id)
       .flatMap((id) => visibleAssets.get(id) ?? [])];
   }, [active, assets, virtualFilmstripItems, visibleFilmstripIds]);
-  const visibleMetadataPaths = visibleFilmstripAssets.map((asset) => asset.path);
+  const visibleMetadataPaths = visibleFilmstripAssets.filter(asset => asset.kind !== "video").map((asset) => asset.path);
   const visibleMetadataSignature = visibleMetadataPaths.join("\u0000");
   useEffect(() => {
     if (!visibleMetadataPaths.length) return;

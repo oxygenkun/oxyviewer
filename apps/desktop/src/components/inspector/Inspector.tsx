@@ -22,6 +22,7 @@ import { TagEditor } from "./TagEditor";
 import { TagSyncIndicator } from "./TagSyncIndicator";
 
 interface InspectorProps {
+  hasVideo?: boolean;
   asset?: AssetSummary;
   selectedPaths: string[];
   t: (key: MessageKey) => string;
@@ -34,7 +35,20 @@ const pickLabels: Array<[PickLabel, MessageKey]> = [
   ["rejected", "flagRejected"],
 ];
 
-export function Inspector({ asset, selectedPaths, t }: InspectorProps) {
+export function Inspector(props: InspectorProps) {
+  const { asset, t } = props;
+  if (!props.hasVideo && asset?.kind !== "video") return <PhotoInspector {...props} />;
+  return <aside className="inspector" data-guide-anchor="inspector" aria-label={t("inspector")}>
+    <div className="inspector__body"><InspectorSection title={t("basicInfo")}>
+      {asset && <><strong style={{overflowWrap: "anywhere"}}>{asset.name}</strong>
+        <DataRow label={t("format")} value={asset.extension} />
+        <DataRow label={t("size")} value={formatBytes(asset.sizeBytes)} /></>}
+      <p>{t("videoReadOnly")}</p>
+    </InspectorSection></div>
+  </aside>;
+}
+
+function PhotoInspector({ asset, selectedPaths, t }: InspectorProps) {
   const queryClient = useQueryClient();
   const [syncPending, setSyncPending] = useState(false);
   const projection = useMetadataProjectionStore((state) => asset ? state.records[asset.path] : undefined);

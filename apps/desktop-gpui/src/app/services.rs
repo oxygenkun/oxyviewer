@@ -242,7 +242,9 @@ impl Services {
                     if !selection.current(id) || runtime.is_stopping() {
                         break;
                     }
-                    let _ = metadata.preload_details(path);
+                    if !oxy_media::video::is_video_candidate(&path) {
+                        let _ = metadata.preload_details(path);
+                    }
                 }
             },
         )?;
@@ -261,7 +263,7 @@ impl Services {
                         break;
                     }
                     use oxy_core::contracts::MediaSatisfaction;
-                    if cache.contains(&path) {
+                    if oxy_media::video::is_video_candidate(&path) || cache.contains(&path) {
                         continue;
                     }
                     let request_id = format!("neighbor-{id}-{rank}");

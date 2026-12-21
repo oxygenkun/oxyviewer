@@ -240,6 +240,15 @@ pub(crate) fn acquire_pixel_input(
 
 /// Acquire capacity within the requested render lane. Native decoders must
 /// observe the same cancellation signal during their work.
+pub(crate) fn acquire_poster(
+    priority: DecodePriority,
+    cancelled: &impl Fn() -> bool,
+) -> Result<DecodePermit<'static>, crate::MediaError> {
+    // Keep large decoder allocations out of the photo conversion budget.
+    static POSTERS: DecodeGate = DecodeGate::with_capacity(2);
+    POSTERS.acquire(priority, cancelled)
+}
+
 pub(crate) fn acquire_decode<F: Fn() -> bool>(
     level: crate::types::RenderLevel,
     priority: DecodePriority,

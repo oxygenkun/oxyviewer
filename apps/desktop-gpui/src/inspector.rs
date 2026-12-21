@@ -147,6 +147,11 @@ impl Viewer {
                         .child(l.text("Select a photo to view details")),
                 );
         };
+        if oxy_media::video::is_video_candidate(path) {
+            return panel
+                .child(div().py_3().child(crate::workspace::name(path)))
+                .child(l.text("Video · Read only"));
+        }
         let details = self
             .details
             .as_ref()

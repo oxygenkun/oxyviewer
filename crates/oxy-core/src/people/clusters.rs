@@ -229,6 +229,9 @@ impl People {
         )?;
         let mut current = HashMap::new();
         for asset in &assets {
+            if asset.kind == oxy_media::types::AssetKind::Video {
+                continue;
+            }
             cancelled(token)?;
             let observation = crate::files::observe_file(&asset.path)?;
             current.insert(

@@ -56,7 +56,11 @@ import { HeifTileCanvas } from "./HeifTileCanvas";
 import { Thumbnail } from "@/components/browsing/Thumbnail";
 import { ResizeHandle } from "@/components/browsing/ResizeHandle";
 
+import { closeVideo, openGalleryVideo } from "@/lib/api";
+import { VideoLoupe, type VideoLoupeProps } from "./VideoLoupe";
+
 interface LoupeProps {
+  sessionId?: string;
   assets: AssetSummary[];
   heldAsset?: AssetSummary;
   heldIndex?: number;
@@ -97,7 +101,115 @@ function elementContentSize(element: HTMLElement): Size {
   };
 }
 
-export function Loupe({
+export function Loupe(props: LoupeProps | VideoLoupeProps) {
+  return "videoId" in props ? <VideoLoupe key={props.videoId} {...props} /> : <GalleryLoupe {...props} />;
+}
+
+function useLoupeStep({ assets, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage }:
+  Pick<LoupeProps, "assets" | "heldIndex" | "hasNextPage" | "isFetchingNextPage" | "fetchNextPage"> & { active: AssetSummary }) {
+  const select = useWorkspaceStore((state) => state.select);
+  const pendingStep = useRef<{ id: string; index: number }>(undefined);
+  const stepSelection = useCallback((direction: -1 | 1) => {
+    const index = assets.indexOf(active);
+    const nextIndex = index < 0 && heldIndex !== undefined
+      ? Math.min(heldIndex, assets.length) + (direction < 0 ? -1 : 0)
+      : index + direction;
+    const next = assets[nextIndex];
+    if (next) {
+      pendingStep.current = undefined;
+      select(next.id);
+    } else if (direction > 0 && (hasNextPage || isFetchingNextPage)) {
+      pendingStep.current = { id: active.id, index: nextIndex };
+      if (!isFetchingNextPage) fetchNextPage();
+    }
+  }, [active, assets, fetchNextPage, hasNextPage, heldIndex, isFetchingNextPage, select]);
+
+  useEffect(() => {
+    const pending = pendingStep.current;
+    if (!pending) return;
+    if (pending.id !== active.id) {
+      pendingStep.current = undefined;
+      return;
+    }
+    const next = assets[pending.index];
+    if (next) {
+      pendingStep.current = undefined;
+      select(next.id);
+    } else if (!hasNextPage && !isFetchingNextPage) {
+      pendingStep.current = undefined;
+    } else if (!isFetchingNextPage) {
+      fetchNextPage();
+    }
+  }, [active.id, assets, fetchNextPage, hasNextPage, isFetchingNextPage, select]);
+
+  return stepSelection;
+}
+
+function GalleryLoupe(props: LoupeProps) {
+  const activeId = useWorkspaceStore(state => state.activeId);
+  const active = props.assets.find(asset => asset.id === activeId)
+    ?? (props.heldAsset?.id === activeId ? props.heldAsset : undefined) ?? props.assets[0];
+  if (!active) return null;
+  if (active.kind !== "video") return <PhotoLoupe {...props} />;
+  return <GalleryVideo key={`${props.sessionId}:${active.id}:${active.modifiedAtMs}:${active.sizeBytes}`} {...props} active={active} />;
+}
+
+function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
+  const { active, sessionId, keyboardSuppressed, t } = props;
+  const [session, setSession] = useState<number>();
+  const [error, setError] = useState("");
+  const [attempt, retry] = useState(0);
+  const filmstripHeight = useWorkspaceStore(state => state.filmstripHeight);
+  const settingsOpen = useWorkspaceStore(state => state.settingsOpen);
+  const shortcuts = useWorkspaceStore(state => state.shortcuts);
+  const back = () => useWorkspaceStore.getState().setView("grid");
+  const step = useLoupeStep(props);
+  const blocked = settingsOpen || keyboardSuppressed;
+  const [file] = useState(active);
+  useEffect(() => {
+    const { activeId, select } = useWorkspaceStore.getState();
+    if (activeId !== active.id && (!activeId || props.restoringActiveId !== activeId)) select(active.id);
+  }, [active.id, props.restoringActiveId]);
+  const unavailable = t("videoUnavailable");
+  useEffect(() => {
+    let alive = true;
+    let opened: number | null;
+    setError("");
+    setSession(undefined);
+    if (!sessionId) { setError(unavailable); return; }
+    void openGalleryVideo(sessionId, file).then(id => {
+      opened = id;
+      if (!alive && id != null) void closeVideo(id).catch(() => {});
+      else if (alive && id != null) setSession(id);
+      else if (alive) setError(unavailable);
+    }).catch(reason => { if (alive) setError(String(reason)); });
+    return () => {
+      alive = false;
+      if (opened != null) void closeVideo(opened).catch(() => {});
+    };
+  }, [sessionId, file, attempt, unavailable]);
+  useEffect(() => listenShortcutInput(event => {
+    if (blocked || (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable=true],[role=dialog],[role=menu]"))) return;
+    if (matchesAction(event, shortcuts, "loupe.previousAsset")) { event.preventDefault(); step(-1); }
+    else if (matchesAction(event, shortcuts, "loupe.nextAsset")) { event.preventDefault(); step(1); }
+    else if ("key" in event && event.key === "Escape") { event.preventDefault(); back(); }
+  }), [blocked, shortcuts, step]);
+  const index = props.assets.indexOf(active);
+  return <div className="loupe loupe--gallery-video" style={{ "--filmstrip-height": `${filmstripHeight}px` } as React.CSSProperties}>
+    {session != null ? <VideoLoupe videoId={session} t={t} onBack={back}
+      onStep={step} canGoBack={index > 0} canGoNext={index < props.assets.length - 1 || props.hasNextPage}
+      blocked={blocked} onRetry={() => retry(v => v + 1)} /> :
+      <div className="loupe__stage">
+        {error ? <div role="alert">{error} <button onClick={() => retry(v => v + 1)}>{t("videoRetry")}</button>
+          <button onClick={back}>{t("videoBack")}</button></div> : t("videoOpening")}
+      </div>}
+    <Filmstrip active={active} assets={props.assets} nearbyPreviewAssets={[]} total={props.total}
+      fetchNextPage={props.fetchNextPage} hasNextPage={props.hasNextPage} isFetchingNextPage={props.isFetchingNextPage}
+      onAssetContextMenu={props.onAssetContextMenu} onAssetDrag={props.onAssetDrag} />
+  </div>;
+}
+
+function PhotoLoupe({
   assets,
   heldAsset,
   heldIndex,
@@ -285,39 +397,7 @@ export function Loupe({
     return () => document.removeEventListener("pointerdown", closeSettingsOutside);
   }, [settingsOpen]);
 
-  const pendingStep = useRef<{ id: string; index: number }>(undefined);
-  const stepSelection = useCallback((direction: -1 | 1) => {
-    const index = assets.indexOf(active);
-    const nextIndex = index < 0 && heldIndex !== undefined
-      ? Math.min(heldIndex, assets.length) + (direction < 0 ? -1 : 0)
-      : index + direction;
-    const next = assets[nextIndex];
-    if (next) {
-      pendingStep.current = undefined;
-      select(next.id);
-    } else if (direction > 0 && (hasNextPage || isFetchingNextPage)) {
-      pendingStep.current = { id: active.id, index: nextIndex };
-      if (!isFetchingNextPage) fetchNextPage();
-    }
-  }, [active, assets, fetchNextPage, hasNextPage, heldIndex, isFetchingNextPage, select]);
-
-  useEffect(() => {
-    const pending = pendingStep.current;
-    if (!pending) return;
-    if (pending.id !== active.id) {
-      pendingStep.current = undefined;
-      return;
-    }
-    const next = assets[pending.index];
-    if (next) {
-      pendingStep.current = undefined;
-      select(next.id);
-    } else if (!hasNextPage && !isFetchingNextPage) {
-      pendingStep.current = undefined;
-    } else if (!isFetchingNextPage) {
-      fetchNextPage();
-    }
-  }, [active.id, assets, fetchNextPage, hasNextPage, isFetchingNextPage, select]);
+  const stepSelection = useLoupeStep({ assets, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage });
 
   useMarkingShortcuts(assets, keyboardSuppressed, active);
 
@@ -410,7 +490,7 @@ export function Loupe({
   ), [activeIndex, assets, navigation.direction]);
   const predecodeAssets = useMemo(() => activeIndex < 0 ? [] : (
     Array.from({ length: fullPredecodeCount }, (_, index) => assets[activeIndex + (index + 1) * navigation.direction])
-      .filter((asset): asset is AssetSummary => Boolean(asset))
+      .filter((asset): asset is AssetSummary => Boolean(asset) && asset.kind !== "video")
   ), [activeIndex, assets, fullPredecodeCount, navigation.direction]);
   const handleInputZoom = useEffectEvent((factor: number, point: Point) => {
     setZoomAroundPoint((current) => current * factor, point);

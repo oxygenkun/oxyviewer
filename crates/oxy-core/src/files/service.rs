@@ -195,6 +195,7 @@ fn revision(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn normalize(operation: FileOperation) -> Result<FileOperation, String> {
+    super::reject_video_operation(&operation).map_err(|e| e.to_string())?;
     fn source(path: PathBuf) -> Result<PathBuf, String> {
         let name = path.file_name().ok_or("invalid file name")?;
         // Resolve parents but keep the final link itself for safe deletion.
