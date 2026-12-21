@@ -10,7 +10,8 @@ Media URLs, external references, scripts, playlists and companion files
 remain disabled. Video entries are read-only. They do not participate in photo
 marking, XMP edits or face analysis. A same-stem photo retains its sidecar.
 
-Playback allows up to 30 seconds for the first frame on a UNC
+On Windows, the embedded player uses the host window's DPI settings from
+startup. Playback allows up to 30 seconds for the first frame on a UNC
 share. Local opening and seeking retain the 10-second limit. Poster requests
 still time out after 8 seconds and leaving the player cancels playback.
 

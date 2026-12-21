@@ -467,11 +467,25 @@ fn main() -> Result<()> {
     let window = if cfg!(any(windows, target_os = "linux")) && !poster() {
         std::env::var("OXY_VIDEO_WINDOW")
             .ok()
-            .map(|s| s.parse())
+            .map(|s| s.parse::<std::num::NonZeroU32>())
             .transpose()?
     } else {
         None
     };
+    #[cfg(windows)]
+    if let Some(id) = window {
+        use windows_sys::Win32::UI::HiDpi::{
+            GetWindowDpiAwarenessContext, SetProcessDpiAwarenessContext,
+        };
+        // Match the host before libmpv creates its rendering thread and HWND.
+        // SAFETY: the stage ID is an HWND, validated by User32. No borrowed pointers.
+        unsafe {
+            let context = GetWindowDpiAwarenessContext(id.get() as usize as _);
+            if !context.is_null() {
+                SetProcessDpiAwarenessContext(context);
+            }
+        }
+    }
     let mpv = Arc::new(player(window)?);
     input::register(&mpv, file)?;
     let output = Mutex::new(Output::default());

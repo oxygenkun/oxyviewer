@@ -43,7 +43,13 @@ fn embedded_playback() {
         ))
     };
     #[cfg(windows)]
+    use windows_sys::Win32::UI::HiDpi::*;
+    #[cfg(windows)]
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    #[cfg(windows)]
+    // SAFETY: scope the desktop host's DPI mode to the test thread.
+    let previous_dpi =
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     #[cfg(windows)]
     let parent = {
         // SAFETY: test thread owns this temporary top-level STATIC window
@@ -54,8 +60,8 @@ fn embedded_playback() {
                 windows_sys::w!("STATIC"),
                 std::ptr::null(),
                 WS_POPUP | WS_VISIBLE,
-                0,
-                0,
+                260,
+                170,
                 480,
                 270,
                 std::ptr::null_mut(),
@@ -125,6 +131,29 @@ fn embedded_playback() {
             }
         }
     }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{HWND, RECT};
+        // SAFETY: the test still owns the stage and its live playback process.
+        // Compare screen coordinates before a resize can mask initial placement.
+        unsafe {
+            let stage = id.get() as usize as HWND;
+            let player = GetWindow(stage, GW_CHILD);
+            let bounds = |window| {
+                let mut rect = RECT::default();
+                assert_ne!(GetWindowRect(window, &mut rect), 0);
+                (rect.left, rect.top, rect.right, rect.bottom)
+            };
+            assert_eq!(bounds(player), bounds(stage));
+            assert_ne!(
+                AreDpiAwarenessContextsEqual(
+                    GetWindowDpiAwarenessContext(player),
+                    GetWindowDpiAwarenessContext(stage),
+                ),
+                0
+            );
+        }
+    }
     stage.attach(parent, [0.; 4], 1.);
     stage.attach(parent, [0., 0., 320., 180.], 1.);
     assert_eq!(stage.window_id().unwrap(), Some(id));
@@ -136,6 +165,7 @@ fn embedded_playback() {
         // SAFETY: created above on this thread, also destroys its children.
         unsafe {
             DestroyWindow(parent.hwnd.get() as _);
+            SetThreadDpiAwarenessContext(previous_dpi);
         }
     }
 }
