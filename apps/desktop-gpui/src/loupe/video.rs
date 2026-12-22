@@ -9,7 +9,7 @@ use crate::{
     },
     workspace::Layout,
 };
-use gpui::{Context, Entity, Window, div, prelude::*, px};
+use gpui::{Context, Entity, RenderImage, StyledImage, Window, div, img, prelude::*, px};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme,
@@ -20,11 +20,13 @@ use oxy_core::{
     contracts::{VideoAction, VideoState},
     playback::VideoSession,
 };
+#[cfg(not(target_os = "macos"))]
 use raw_window_handle::HasWindowHandle;
+#[cfg(not(target_os = "macos"))]
+use std::{cell::Cell, rc::Rc};
 use std::{
-    cell::Cell,
     path::PathBuf,
-    rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -65,7 +67,10 @@ impl Controls {
 }
 
 pub(crate) struct Player {
+    #[cfg(target_os = "macos")]
+    native_view: Option<gpui::NativeView>,
     session: VideoSession,
+    poster: Option<Arc<RenderImage>>,
     state: VideoState,
     timeline: Entity<SliderState>,
     volume: Entity<SliderState>,
@@ -157,7 +162,15 @@ impl Viewer {
         match session {
             Ok(session) => {
                 let layout = self.layout;
-                self.video = Some(cx.new(|cx| Player::new(session, layout, cx)));
+                // Bind the existing filmstrip image to this selection only. A
+                // standalone clip must never inherit the last gallery poster.
+                let poster = self
+                    .session
+                    .selected
+                    .filter(|_| gallery)
+                    .and_then(|i| self.grid.images.get(&i)?.as_ref())
+                    .map(|thumbnail| Arc::clone(&thumbnail.image));
+                self.video = Some(cx.new(|cx| Player::new(session, layout, poster, cx)));
             }
             Err(error) => self.error = Some(error.to_string()),
         }
@@ -175,7 +188,12 @@ fn clock(ms: u64) -> String {
 }
 
 impl Player {
-    fn new(session: VideoSession, layout: Layout, cx: &mut Context<Self>) -> Self {
+    fn new(
+        session: VideoSession,
+        layout: Layout,
+        poster: Option<Arc<RenderImage>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let timeline = cx.new(|_| SliderState::new().max(1000.).step(1.));
         let volume = cx.new(|_| SliderState::new().max(100.).step(1.));
         cx.subscribe(&timeline, |this, _, event: &SliderEvent, cx| {
@@ -202,10 +220,19 @@ impl Player {
             }
         })
         .detach();
+        let state = session.state().unwrap_or_default();
+        let poster = poster.filter(|_| state.width == 0);
+        let mut showing_poster = poster.is_some();
         cx.spawn(async move |this, cx| {
             loop {
+                // A GPUI poster can cover the native picture until this tick.
+                let ms = if cfg!(target_os = "macos") && showing_poster {
+                    16
+                } else {
+                    100
+                };
                 cx.background_executor()
-                    .timer(Duration::from_millis(100))
+                    .timer(Duration::from_millis(ms))
                     .await;
                 if !this
                     .update(cx, |this, cx| {
@@ -215,6 +242,8 @@ impl Player {
                             Ok(state) if state == this.state && !expired => return true,
                             Ok(state) => {
                                 if this.state.width == 0 && state.width > 0 {
+                                    showing_poster = false;
+                                    this.poster = None;
                                     this.controls.wake(cx);
                                 }
                                 this.state = state;
@@ -232,7 +261,10 @@ impl Player {
         })
         .detach();
         Self {
-            state: session.state().unwrap_or_default(),
+            #[cfg(target_os = "macos")]
+            native_view: None,
+            state,
+            poster,
             timeline,
             volume,
             session,
@@ -297,8 +329,53 @@ impl Player {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub(crate) fn native_video_view(
+    presentation: &oxy_media::video::Presentation,
+    window: &mut Window,
+    cx: &mut gpui::App,
+) -> std::io::Result<gpui::NativeView> {
+    let view = presentation.embedded_view()?;
+    // SAFETY: render runs on the main thread. The live presentation
+    // lends an unattached NSView once and GPUI retains it until detach.
+    let view = unsafe { gpui::NativeView::new(view, window, cx) }.map_err(std::io::Error::other)?;
+    view.set_background(gpui::rgb(0), cx);
+    Ok(view)
+}
+
+pub(crate) fn video_stage(
+    surface: Option<impl IntoElement>,
+    poster: Option<&Arc<RenderImage>>,
+    input: impl IntoElement,
+) -> gpui::Div {
+    // Paint the input target after the native view so GPUI keeps mouse
+    // and keyboard dispatch. Menus and tooltips use normal scene order.
+    div()
+        .absolute()
+        .inset_0()
+        .bg(gpui::rgb(0))
+        .children(surface)
+        .when_some(poster, |d, poster| {
+            d.child(
+                img(Arc::clone(poster))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(gpui::ObjectFit::Contain),
+            )
+        })
+        .child(input)
+}
+
 impl Render for Player {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        if self.native_view.is_none() && self.error.is_none() {
+            match native_video_view(&self.session.presentation, window, cx) {
+                Ok(view) => self.native_view = Some(view),
+                Err(error) => self.error = Some(error.to_string()),
+            }
+        }
         let s = &self.state;
         let l = self.layout;
         let volume = self.audio.audible();
@@ -329,47 +406,48 @@ impl Render for Player {
                 window.last_input_was_keyboard()
                     && self.controls_focus.contains_focused(window, cx),
             );
-        // All prepaint callbacks run before the picture is attached in paint.
-        // Measure the Kit toolbar itself, including font scaling and compact layouts.
+        // Only out-of-scene video layers need a cutout for the toolbar.
+        #[cfg(not(target_os = "macos"))]
         let controls_bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
-        let measured = Rc::clone(&controls_bounds);
-        let target = self.session.presentation.clone();
-        let stage = gpui::canvas(
-            |_, _, _| (),
-            move |bounds, _, window, _| {
-                if let Ok(handle) = HasWindowHandle::window_handle(window) {
-                    let rect = [
-                        bounds.origin.x,
-                        bounds.origin.y,
-                        bounds.size.width,
-                        bounds.size.height,
-                    ]
-                    .map(|p| f64::from(f32::from(p)));
-                    let controls = measured.get().map(|bar| {
-                        [
-                            bar.origin.x - bounds.origin.x,
-                            bar.origin.y - bounds.origin.y,
-                            bar.size.width,
-                            bar.size.height,
-                        ]
-                        .map(|p| f64::from(f32::from(p)))
-                    });
-                    #[cfg(target_os = "macos")]
-                    if let raw_window_handle::RawWindowHandle::AppKit(view) = handle.as_raw() {
-                        // SAFETY: GPUI paints on the main thread with the live NSView.
-                        unsafe { target.attach(view.ns_view.as_ptr(), rect, controls) }
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    target.attach(
-                        handle.as_raw(),
-                        rect,
-                        f64::from(window.scale_factor()),
-                        controls,
-                    );
-                }
-            },
-        )
-        .size_full();
+        #[cfg(not(target_os = "macos"))]
+        let surface = {
+            let measured = Rc::clone(&controls_bounds);
+            let target = self.session.presentation.clone();
+            Some(
+                gpui::canvas(
+                    |_, _, _| (),
+                    move |bounds, _, window, _| {
+                        if let Ok(handle) = HasWindowHandle::window_handle(window) {
+                            let rect = [
+                                bounds.origin.x,
+                                bounds.origin.y,
+                                bounds.size.width,
+                                bounds.size.height,
+                            ]
+                            .map(|p| f64::from(f32::from(p)));
+                            let controls = measured.get().map(|bar| {
+                                [
+                                    bar.origin.x - bounds.origin.x,
+                                    bar.origin.y - bounds.origin.y,
+                                    bar.size.width,
+                                    bar.size.height,
+                                ]
+                                .map(|p| f64::from(f32::from(p)))
+                            });
+                            target.attach(
+                                handle.as_raw(),
+                                rect,
+                                f64::from(window.scale_factor()),
+                                controls,
+                            );
+                        }
+                    },
+                )
+                .size_full(),
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let surface = self.native_view.clone();
         let info = if self.error.is_some() {
             l.text("Video unavailable").to_string()
         } else if s.width == 0 {
@@ -428,18 +506,17 @@ impl Render for Player {
                     .child(format!("{info} · {}", l.text(error))),
             );
         }
-        let stage = gpui_kit::base::Button::new("video-stage")
+        let input = gpui_kit::base::Button::new("video-stage")
             .absolute()
             .inset_0()
             .occlude()
             .on_mouse_move(cx.listener(|this, _, _, cx| this.controls.wake(cx)))
-            .bg(gpui::rgb(0x000000))
             .accessibility_label(l.text(label))
             .tab_stop(false)
             .disabled(!ready)
             .when(ready, Styled::cursor_pointer)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(Command::ToggleVideo), cx))
-            .child(stage);
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Command::ToggleVideo), cx));
+        let stage = video_stage(surface, self.poster.as_ref(), input);
         let time = row()
             .gap_0()
             .flex_1()
@@ -562,14 +639,16 @@ impl Render for Player {
             .pt(px(5.))
             .pb(px(10.))
             .when(visible, |d| {
-                d.occlude().child(
+                #[cfg(not(target_os = "macos"))]
+                let d = d.child(
                     gpui::canvas(
                         move |bounds, _, _| controls_bounds.set(Some(bounds)),
                         |_, _, _, _| {},
                     )
                     .absolute()
                     .inset_0(),
-                )
+                );
+                d.occlude()
             })
             .when(!visible, |d| d.opacity(0.))
             .child(

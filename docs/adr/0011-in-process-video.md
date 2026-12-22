@@ -52,13 +52,16 @@ require another conversion or a renderer change.
 
 | Option | Benefit | Cost |
 | --- | --- | --- |
-| Keep OpenGL → IOSurface → Core Animation | Both hosts share the tested output. Frames can advance independently of UI refreshes. | OpenGL is deprecated. The sibling layer needs a toolbar mask and the producer waits for GPU completion in [`oxy_video_lease`](../../crates/oxy-media/src/video/apple.m). |
+| Keep OpenGL → IOSurface → Core Animation | Both hosts share the tested output. Frames can advance independently of UI refreshes. | OpenGL is deprecated. Tauri's sibling layer needs a toolbar mask and the producer waits for GPU completion in [`oxy_video_lease`](../../crates/oxy-media/src/video/apple.m). |
 | Composite IOSurface in GPUI's Metal scene | GPUI controls, popovers and clipping can follow normal scene order. | Extend the renderer for BGRA or convert each frame to YCbCr. Retain leases through GPU completion and schedule frame-driven redraws. OpenGL remains in the producer and Tauri needs its own presentation path. |
 | Add a private libmpv backend for native Metal rendering | VideoToolbox buffers could feed Metal directly. Both hosts could still consume IOSurfaces. | Maintain a versioned extension, handle software-decoded frames, reproduce color conversion, tone mapping and rotation, and verify synchronization. Scene integration is a separate decision. |
 
 We retain the first option for both hosts. It has [release measurements](../research/2026-12-22-in-process-video.md)
-and requires no private Metal interface or changes to GPUI.
-Revisit the second for overlay problems and the third for OS compatibility
+and requires no private Metal interface or changes to GPUI. On macOS the GPUI
+host embeds the Core Animation view with `NativeView`. GPUI places the view
+behind its canvas and clears the corresponding area in scene order. Menus,
+tooltips and controls can cover the video without per-overlay masks.
+Revisit the second for effects requiring direct texture access and the third for OS compatibility
 or a measured GPU bottleneck. Compare visible frame timing, power and HDR
 mapping on identical footage before switching.
 

@@ -43,6 +43,13 @@ check that playback advances. The [video target](tasks/video-playback-plan.md)
 of 500 ms P95 is for a visible frame on 1080p30 footage with keyframes at most
 two seconds apart. Surface arrival alone cannot establish that result.
 
+For video switching, run `native_gallery_switch` with two clips on the
+target volume. Separate the first open in each process from subsequent
+switches. Record cache conditions and whether read latency was simulated.
+Time to the first native frame excludes the temporary filmstrip poster.
+Check rapid changes in the running gallery for the correct poster, final
+selection, muted playback and continued progress after unmuting.
+
 GPUI highlights the requested directory immediately. Two readers share one
 replaceable pending page so a slow listing can be superseded. Readers use the
 Core directory snapshot and prepare the queue change without applying it.
