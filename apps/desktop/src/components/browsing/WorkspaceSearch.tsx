@@ -1,14 +1,21 @@
 import { useQuery } from "@tanstack/react-query";
+import { CircleAlert, Folder, FolderTree, HardDrive, LoaderCircle } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { listCustomTags } from "@/lib/api";
 import { splitTagInput } from "@/lib/assets/tagSearch";
 import type { MessageKey } from "@/lib/i18n";
 import { useWorkspaceStore } from "@/store";
-import type { TagMatchMode } from "@/types";
+import type { AssetSearchScope, TagMatchMode } from "@/types";
+import { Button } from "../ui/Button";
 import { SearchField } from "./SearchField";
 
 type Translate = (key: MessageKey) => string;
 type TagId = number | string;
+const scopes = {
+  folder: { label: "searchFolderOnly", icon: Folder },
+  subtree: { label: "searchSubtree", icon: FolderTree },
+  root: { label: "searchRoot", icon: HardDrive },
+} as const;
 
 interface TagSearchFieldProps<Id extends TagId> {
   search: string;
@@ -21,11 +28,13 @@ interface TagSearchFieldProps<Id extends TagId> {
   onMatch: (match: TagMatchMode) => void;
   onClear: () => void;
   error?: ReactNode;
+  scope?: AssetSearchScope;
+  onScope?: (scope: AssetSearchScope) => void;
   t: Translate;
 }
 
 export function WorkspaceSearch({ t }: { t: Translate }) {
-  const { search, setSearch, tagIds, setTagIds, tagMatch, setTagMatch, clearSearch, searchReset } = useWorkspaceStore();
+  const { searchScope, sidebarMode, search, setSearch, tagIds, setTagIds, tagMatch, setTagMatch, clearSearch, searchReset } = useWorkspaceStore();
   const tags = useQuery({ queryKey: ["custom-tags"], queryFn: listCustomTags });
   useEffect(() => {
     if (!tags.isSuccess || !tags.data) return;
@@ -37,12 +46,14 @@ export function WorkspaceSearch({ t }: { t: Translate }) {
   return <TagSearchField search={search} reset={searchReset} selected={tagIds} match={tagMatch}
     options={tags.data} onSearch={setSearch} onSelect={setTagIds} onMatch={setTagMatch}
     onClear={clearSearch} t={t}
+    scope={sidebarMode === "browse" ? searchScope : undefined}
+    onScope={(scope) => useWorkspaceStore.setState({ searchScope: scope })}
     error={tags.isError ? <div role="status">{t("searchTagsUnavailable")}
-      <button type="button" onClick={() => void tags.refetch()}>{t("retry")}</button></div> : undefined} />;
+      <Button size="small" onClick={() => void tags.refetch()}>{t("retry")}</Button></div> : undefined} />;
 }
 
 export function TagSearchField<Id extends TagId>({
-  search, reset, selected, match, options, onSearch, onSelect, onMatch, onClear, error, t,
+  search, reset, selected, match, options, onSearch, onSelect, onMatch, onClear, error, scope, onScope, t,
 }: TagSearchFieldProps<Id>) {
   const [draft, setDraft] = useState({ text: search, search, reset });
   const [recent, setRecent] = useState<Id[]>([]);
@@ -62,7 +73,9 @@ export function TagSearchField<Id extends TagId>({
   }, [options, selected, input.needle, text, recent, tagsById]);
   const pathFor = (id: Id) => (tagsById.get(id)?.path ?? `#${id}`).replaceAll("|", " › ");
 
+  const activeScope = scope && scope !== "folder" ? scopes[scope] : undefined;
   return <SearchField value={text} label={t("searchFilenameTags")} clearLabel={t("clearSearchTags")}
+    context={activeScope && { label: t(activeScope.label), icon: <activeScope.icon size={13} aria-hidden="true" /> }}
     onChange={(value) => {
       const filename = splitTagInput(value).filename;
       setDraft({ text: value, search: filename, reset });
@@ -81,12 +94,40 @@ export function TagSearchField<Id extends TagId>({
       setRecent((previous) => [tag.id, ...previous.filter((id) => id !== tag.id)].slice(0, 6));
       setDraft({ text: input.filename, search, reset });
     }}
-    panelContent={selected.length ? <div className="search-field__mode" role="group" aria-label={t("searchTagMode")}>
-      {(["all", "any"] as const).map((mode) => <button key={mode} type="button"
-        aria-pressed={match === mode} onClick={() => onMatch(mode)}>
-        {t(mode === "all" ? "searchTagsAll" : "searchTagsAny")}
-      </button>)}
-    </div> : null}
-    emptyMessage={error ?? (options === undefined ? t("loading") : input.needle !== undefined ? t("noMatchingSearchTags") : t("searchTagHint"))}
+    panelContent={<>
+      {scope && <div className="search-field__mode" role="group" aria-label={t("searchScope")}>
+        {(["folder", "subtree", "root"] as const).map((value) => {
+          const { label, icon: Icon } = scopes[value];
+          return <Button key={value} size="small" variant="ghost" aria-pressed={scope === value}
+            onMouseDown={(event) => event.preventDefault()} onClick={() => onScope?.(value)}>
+            <Icon size={14} aria-hidden="true" />{t(label)}
+          </Button>;
+        })}
+      </div>}
+      {selected.length ? <div className="search-field__mode" role="group" aria-label={t("searchTagMode")}>
+        {(["all", "any"] as const).map((mode) => <Button key={mode} size="small" variant="ghost"
+          aria-pressed={match === mode} onMouseDown={(event) => event.preventDefault()} onClick={() => onMatch(mode)}>
+          {t(mode === "all" ? "searchTagsAll" : "searchTagsAny")}
+        </Button>)}
+      </div> : null}
+    </>}
+    emptyMessage={error ?? (options === undefined ? t("loading")
+      : input.needle !== undefined ? t("noMatchingSearchTags")
+      : scope && text ? null : t("searchTagHint"))}
   />;
+}
+
+export function SearchFeedback({ message, empty, onRetry, retrying, t }: {
+  message: string;
+  empty: boolean;
+  onRetry?: () => void;
+  retrying?: boolean;
+  t: Translate;
+}) {
+  const Icon = onRetry ? CircleAlert : LoaderCircle;
+  return <div className={empty ? "workspace-empty search-feedback" : "search-feedback search-feedback--row"} role="status">
+    <Icon className={onRetry ? "search-warning" : "search-spinner"} size={empty ? 26 : 14} aria-hidden="true" />
+    <span title={message}>{message}</span>
+    {onRetry && <Button size="small" onClick={onRetry} loading={retrying}>{t("retry")}</Button>}
+  </div>;
 }

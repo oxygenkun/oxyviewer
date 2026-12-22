@@ -213,6 +213,7 @@ impl OxyApp {
             data_dir: paths.data_dir,
         });
         let browse = Arc::new(BrowseService {
+            searches: Default::default(),
             tag_browser,
             snapshots,
             projections,

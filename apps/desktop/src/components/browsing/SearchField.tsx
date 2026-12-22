@@ -1,4 +1,4 @@
-import { Search, X } from "lucide-react";
+import { Search, Tag, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 export interface SearchToken {
@@ -12,6 +12,7 @@ interface SearchFieldProps {
   onChange: (value: string) => void;
   label: string;
   clearLabel: string;
+  context?: { label: string; icon: ReactNode };
   tokens?: readonly SearchToken[];
   tokensLabel?: string;
   onRemoveToken?: (id: string) => void;
@@ -27,7 +28,7 @@ interface SearchFieldProps {
 /** Query intent belongs to the caller; composition, focus and highlighting stay local. */
 export function SearchField({
   value, onChange, label, clearLabel, tokens = [], tokensLabel, onRemoveToken, onClear,
-  suggestions, suggestionsLabel, onSelectSuggestion, panelContent, emptyMessage,
+  suggestions, suggestionsLabel, onSelectSuggestion, panelContent, emptyMessage, context,
 }: SearchFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
@@ -51,6 +52,7 @@ export function SearchField({
       if (document.querySelector('[aria-modal="true"], dialog[open]')) return;
       event.preventDefault();
       inputRef.current?.focus();
+      setOpen(true);
     };
     window.addEventListener("keydown", focusSearch);
     return () => window.removeEventListener("keydown", focusSearch);
@@ -87,7 +89,8 @@ export function SearchField({
         inputRef.current?.focus();
         setOpen(true);
       }}>+{tokens.length - 1}</button> : null}
-      <input ref={inputRef} value={draft ?? value} aria-label={label} placeholder={label}
+      <input ref={inputRef} id={`${listId}-input`} value={draft ?? value} aria-label={label} placeholder={tokens.length ? "" : label}
+        aria-description={context?.label}
         role={suggestions === undefined ? "searchbox" : "combobox"}
         aria-autocomplete={suggestions === undefined ? undefined : "list"}
         aria-expanded={suggestions === undefined ? undefined : expanded}
@@ -133,6 +136,7 @@ export function SearchField({
               ? (event.key === "ArrowDown" ? 0 : suggestions.length - 1)
               : (activeIndex + (event.key === "ArrowDown" ? 1 : -1) + suggestions.length) % suggestions.length;
             setActiveId(suggestions[next].id);
+            document.getElementById(`${listId}-${next}`)?.scrollIntoView?.({ block: "nearest" });
           } else if (event.key === "Enter" && expanded && activeIndex >= 0) {
             event.preventDefault();
             selectSuggestion(suggestions![activeIndex].id);
@@ -150,9 +154,19 @@ export function SearchField({
           inputRef.current?.focus();
         }}><X size={13} aria-hidden="true" /></button>
       ) : null}
-      <kbd aria-hidden="true">{isMac ? "⌘ K" : "Ctrl K"}</kbd>
+      {context && !expanded ? (
+        <label className="search-field__context" htmlFor={`${listId}-input`} title={context.label} aria-hidden="true">
+          {context.icon}<span>{context.label}</span>
+        </label>
+      ) : <kbd aria-hidden="true">{isMac ? "⌘ K" : "Ctrl K"}</kbd>}
       {expanded ? (
-        <div className="search-field__suggestions">
+        <div className="search-field__suggestions" onKeyDown={(event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          inputRef.current?.focus();
+          setOpen(false);
+          setPendingToken(null);
+        }}>
           {panelContent}
           {tokens.length ? <div className="search-field__selected">{tokens.map((token) => (
             <button type="button" key={token.id} title={token.label} aria-label={token.removeLabel}
@@ -160,7 +174,7 @@ export function SearchField({
               {token.label}<X size={12} aria-hidden="true" />
             </button>
           ))}</div> : null}
-          {!suggestions.length ? emptyMessage : null}
+          {!suggestions.length && emptyMessage ? <div className="search-field__hint">{emptyMessage}</div> : null}
           {suggestions.length ? <div className="search-field__heading">{suggestionsLabel ?? label}</div> : null}
           <div id={listId} role="listbox" aria-label={suggestionsLabel ?? label}>
           {suggestions.map((item, index) => (
@@ -168,7 +182,7 @@ export function SearchField({
               aria-selected={index === activeIndex}
               onMouseDown={(event) => event.preventDefault()}
               onMouseMove={() => setActiveId(item.id)}
-              onClick={() => selectSuggestion(item.id)}>{item.label}</div>
+              onClick={() => selectSuggestion(item.id)}><Tag size={13} aria-hidden="true" />{item.label}</div>
           ))}
           </div>
         </div>

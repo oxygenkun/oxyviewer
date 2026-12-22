@@ -2,6 +2,7 @@ import { queryOptions, useMutation, useQueries, useQueryClient, type UseQueryRes
 import {
   ChevronDown,
   ChevronRight,
+  CircleAlert,
   Copy,
   Crosshair,
   FileInput,
@@ -312,7 +313,7 @@ function FolderSearchRoot({
       depth={0} search={search} onNavigate={onNavigate} onContextMenu={onContextMenu} />}
     {(indexFailed || query.isError) && (
       <div className="folder-search__state folder-search__failure" title={session.rootPath}>
-        <span>{session.displayName} · {t(indexFailed ? "folderIndexFailed" : "folderSearchFailed")}
+        <span><CircleAlert size={14} className="search-warning" aria-hidden="true" />{session.displayName} · {t(indexFailed ? "folderIndexFailed" : "folderSearchFailed")}
           {error && <small>{String(error)}</small>}
         </span>
         <Button size="small" loading={retry.isPending} disabled={query.isFetching}
@@ -877,9 +878,9 @@ export function Sidebar({
                   onRetrySearch={onRetrySearch} t={t} />;
               })}
               {searchLoading ? (
-                <div className="folder-search__state"><LoaderCircle className="tree-row__loader" size={13} />{t("searchingFolders")}</div>
+                <div className="folder-search__state"><LoaderCircle className="search-spinner" size={14} aria-hidden="true" />{t("searchingFolders")}</div>
               ) : indexing ? (
-                <div className="folder-search__state">{t("folderIndexing")}</div>
+                <div className="folder-search__state"><LoaderCircle className="search-spinner" size={14} aria-hidden="true" />{t("folderIndexing")}</div>
               ) : noMatches ? (
                 <div className="folder-search__state">{t("noMatchingFolders")}</div>
               ) : null}

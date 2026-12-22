@@ -121,7 +121,7 @@ not by basic UI construction.
 - [x] Persistent, reorderable library roots and background SQLite WAL indexing
 - [x] Folder import from the folder picker and native drag and drop, with
   per-folder status-bar results and retry
-- [x] Asset FTS search plus ancestor-preserving directory search inside an indexed root
+- [x] Scoped substring search and ancestor-preserving directory search during indexing
 - [x] Configurable, size-bounded preview cache with safe clear/prune behavior
 - [x] Rename/copy/move/trash service contracts with sidecar pairing, collision
   rejection, and recoverable system trash
@@ -133,9 +133,8 @@ not by basic UI construction.
   for the first 250-item page, and 2.3 s to first-page paint for 100k files.
 - [ ] Add filesystem watching and streamed `folder_delta` updates without making
   folder open recursive or blocking.
-- [ ] Add cross-root asset search and metadata-aware indexed filters. Current FTS
-  queries cover one loaded root; rating/color/flag filters still enrich current-directory
-  metadata progressively.
+- [ ] Add cross-root asset search and metadata-aware indexed filters. Search covers at most one
+  session root. Rating, color and flag filters still require metadata enrichment.
 - [ ] Complete hierarchical custom-tag search qualification. Basic stable-ID tokens,
   subtree AND/OR filtering, keyboard/IME handling, and paged queries are implemented.
   Remaining interaction refinements and native qualification are tracked in the

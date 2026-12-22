@@ -19,13 +19,19 @@ export type AssetDetails = { asset: AssetSummary, width: number | null, height: 
 export type AssetDetailsResult = { details: AssetDetails, metadataProjection: MetadataProjection, };
 export type AssetId = string;
 export type AssetKind = "raw" | "jpeg" | "heif" | "png" | "tiff" | "webp" | "video";
-export type AssetQuery = { personTupleFilter: PersonTupleFilter | null, tagIds: Array<number>, tagMatch: TagMatchMode, search: string | null, kind: AssetKind | null, minimumRating: number | null, colorLabels: Array<string>, pickLabels: Array<string>, sort: AssetSort, direction: SortDirection, pageSize: number | null, };
+export type AssetQuery = { searchScope: AssetSearchScope, personTupleFilter: PersonTupleFilter | null, tagIds: Array<number>, tagMatch: TagMatchMode, search: string | null, kind: AssetKind | null, minimumRating: number | null, colorLabels: Array<string>, pickLabels: Array<string>, sort: AssetSort, direction: SortDirection, pageSize: number | null, };
+export type AssetSearchScope = "folder" | "subtree" | "root";
 export type AssetSort = "name" | "modified" | "size" | "kind";
 export type AssetSummary = { id: string, path: string, name: string, extension: string, kind: AssetKind, sizeBytes: number, modifiedAtMs: number, hasSidecar: boolean, rating?: number | null, colorLabel?: string | null, pickLabel?: PickLabel | null, };
 export type AssetTagAssignment = { tag: CustomTag, assignedCount: number, assetCount: number, };
 export type AssetTagAssignmentsByPath = { path: string, assignments: Array<AssetTagAssignment>, };
 export type BeginPersonAnalysis = { folderPath: string, pipelineId: string, pipelineFingerprint: string, requestId: string, };
-export type BrowsePage = { progress: DirectoryBrowseProgress, snapshotRevision: number | null, items: Array<AssetSummary>, nextCursor: number | null, total: number, };
+export type BrowsePage = { progress: DirectoryBrowseProgress, snapshotRevision: number | null,
+/**
+ * The underlying directory for validation and sidecar warming. A filtered
+ * page has its own independent snapshot_revision for continuation.
+ */
+directoryRevision: number, searchStatus: DirectorySearchStatus | null, items: Array<AssetSummary>, nextCursor: number | null, total: number, };
 export type BurstFrame = { path: string,
 /**
  * 1-based index inside the burst. `None` means the frame stands alone.

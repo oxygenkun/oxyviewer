@@ -300,7 +300,9 @@ export async function listAssets(
   snapshotRevision?: number,
 ): Promise<Page<AssetSummary>> {
   if (!isTauri()) {
-    const needle = query.search?.toLowerCase();
+    const needle = query.search?.trim().toLowerCase();
+    const scope = !query.personTupleFilter && (needle || query.tagIds?.length) ? query.searchScope : undefined;
+    const base = scope === "root" ? demoDirectoryTrees.get(sessionId)?.root.entry.path ?? demoRoot : directory;
     const tagGroups = (query.tagIds ?? []).map((id) => {
       const root = demoTags.find((tag) => tag.id === id);
       return new Set(root ? demoTags.filter((tag) => tag.id === id || tag.path.startsWith(`${root.path}|`)).map((tag) => tag.id) : []);
@@ -310,25 +312,29 @@ export async function listAssets(
         ? tagGroups.some((group) => [...demoEffectiveTagIds(asset.path)].some((id) => group.has(id)))
         : tagGroups.every((group) => [...demoEffectiveTagIds(asset.path)].some((id) => group.has(id)))))
       .filter((asset) => !query.personTupleFilter || Boolean(demoGlobalWorkspaces.get(directory)?.groups.find(g=>g.id===query.personTupleFilter?.groupId)?.members.some(t=>t.assetPath===asset.path&&(!query.personTupleFilter?.decision||t.decision===query.personTupleFilter.decision))))
-      .filter((asset) => (!query.personTupleFilter && !query.tagIds?.length && needle) || asset.path.slice(0, asset.path.lastIndexOf("/")) === directory)
+      .filter(asset => scope === "root" || scope === "subtree"
+        ? asset.path.startsWith(base + "/")
+        : asset.path.slice(0, asset.path.lastIndexOf("/")) === directory)
       .filter((asset) => !query.kind || asset.kind === query.kind)
       .filter((asset) => !query.minimumRating || (asset.rating ?? 0) >= query.minimumRating)
       .filter((asset) => !query.colorLabels?.length ||
         query.colorLabels.some((label) => asset.colorLabel?.toLowerCase() === label.toLowerCase()))
       .filter((asset) => !query.pickLabels?.length ||
         query.pickLabels.some((label) => asset.pickLabel?.toLowerCase() === label.toLowerCase()))
-      .filter((asset) => !needle || asset.name.toLowerCase().includes(needle))
+      .filter(asset => !needle || asset.path.slice(base.length + 1).toLowerCase().includes(needle))
       .sort((left, right) => {
         const multiplier = query.direction === "ascending" ? 1 : -1;
-        if (query.sort === "size") return (left.sizeBytes - right.sizeBytes) * multiplier;
-        if (query.sort === "modified")
-          return (left.modifiedAtMs - right.modifiedAtMs) * multiplier;
-        return left.name.localeCompare(right.name) * multiplier;
+        const primary = query.sort === "size" ? left.sizeBytes - right.sizeBytes
+          : query.sort === "modified" ? left.modifiedAtMs - right.modifiedAtMs
+          : query.sort === "kind" ? left.kind.localeCompare(right.kind)
+          : left.name.toLowerCase().localeCompare(right.name.toLowerCase());
+        return (primary || left.name.localeCompare(right.name) || left.path.localeCompare(right.path)) * multiplier;
       });
     const start = cursor ?? 0;
     const end = Math.min(start + query.pageSize, filtered.length);
     return {
       items: filtered.slice(start, end),
+      searchStatus: "complete",
       nextCursor: end < filtered.length ? end : undefined,
       total: filtered.length,
     };
@@ -458,7 +464,7 @@ export async function collapseDirectoryTree(sessionId: string): Promise<Director
   return invoke("collapse_directory_tree", { sessionId });
 }
 
-export async function setActiveDirectory(sessionId: string, directory: string): Promise<void> {
+export async function setActiveDirectory(sessionId: string, directory: string, searchScope?: AssetQuery["searchScope"]): Promise<void> {
   if (!isTauri()) {
     if (!demoDirectoryTrees.has(sessionId)) {
       throw new Error(`Unknown folder session: ${sessionId}`);
@@ -466,7 +472,7 @@ export async function setActiveDirectory(sessionId: string, directory: string): 
     void directory;
     return;
   }
-  await invoke("set_active_directory", { sessionId, directory });
+  await invoke("set_active_directory", { sessionId, directory, searchScope });
 }
 
 export async function searchDirectories(

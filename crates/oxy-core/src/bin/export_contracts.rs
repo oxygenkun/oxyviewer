@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::AssetDetails>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetDetailsResult>(&mut types, &cfg);
     register::<oxy_media::types::AssetKind>(&mut types, &cfg);
+    register::<oxy_core::contracts::AssetSearchScope>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetQuery>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetSort>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetSummary>(&mut types, &cfg);

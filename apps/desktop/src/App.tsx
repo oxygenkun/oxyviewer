@@ -10,7 +10,7 @@ import { GlobalPeopleContext, useGlobalPeople } from "@/components/people/Global
 import type { PersonTupleFilter } from "@/types";
 import type { RootRelocationPlan } from "@/types";
 import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
-import { Aperture, CircleAlert, FolderPlus, Layers2, RectangleHorizontal, RectangleVertical } from "lucide-react";
+import { Aperture, CircleAlert, FolderPlus, Layers2, RectangleHorizontal, RectangleVertical, SearchX } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AssetBrowser, type GridPosition } from "@/components/browsing/AssetBrowser";
 import { BackgroundPreviewPreloader } from "@/components/loupe/BackgroundPreviewPreloader";
@@ -22,6 +22,7 @@ import { TagBrowseSidebar, TagWorkspaceToolbar } from "@/components/browsing/Tag
 import { useTagBrowse } from "@/lib/hooks/useTagBrowse";
 import { Sidebar } from "@/components/browsing/Sidebar";
 import { ResizeHandle } from "@/components/browsing/ResizeHandle";
+import { SearchFeedback } from "@/components/browsing/WorkspaceSearch";
 import { Toolbar } from "@/components/browsing/Toolbar";
 import { Button } from "@/components/ui/Button";
 import { FolderGuide, type GuideStep } from "@/components/browsing/FolderGuide";
@@ -196,7 +197,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const {
     peopleModuleVisible, sidebarMode, setSidebarMode, setView,
     view, thumbnailOrientation, burstGroupingEnabled, activeId, selectedIds, inspectorOpen, leftPanelOpen, settingsOpen, locale,
-    search, tagIds, tagMatch, clearSearch, minimumRating, colorLabels, pickLabels, sort, direction, clearSelection, select, setThumbnailOrientation, restoreThumbnailOrientation, forgetThumbnailOrientation, toggleBurstGrouping, toggleSettings,
+    search, searchScope, tagIds, tagMatch, clearSearch, minimumRating, colorLabels, pickLabels, sort, direction, clearSelection, select, setThumbnailOrientation, restoreThumbnailOrientation, forgetThumbnailOrientation, toggleBurstGrouping, toggleSettings,
     leftPanelWidth, inspectorWidth, setLeftPanelWidth, setInspectorWidth, uiFontScale,
   } = useWorkspaceStore();
   const peopleMode = sidebarMode === "people";
@@ -281,9 +282,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const currentPath = activeSession
     ? workspace.currentDirectories[activeSession.rootPath] ?? activeSession.rootPath
     : undefined;
-  const waitingForBrowseMedia = !tagsMode && Boolean(
-    mediaDirectoryNotice?.startsWith("tags\0") && activeSession && currentPath,
-  );
+  const activeScope = sidebarMode === "browse" && (search.trim() || tagIds.length) ? searchScope : "folder";
+  const waitingForBrowseMedia = !tagsMode && Boolean(activeSession && currentPath && (
+    mediaDirectoryNotice?.startsWith("tags\0") ||
+    activeScope !== "folder" && mediaDirectoryNotice !== `${activeSession.id}\0${currentPath}\0${activeScope}`
+  ));
   const tupleFilter = peopleMode && currentPath ? tupleSelections[currentPath] : undefined;
   const setTupleFilter = (filter?:PersonTupleFilter) => { if(currentPath)setTupleSelections(old=>({...old,[currentPath]:filter})); };
   const globalPeople = useGlobalPeople(currentPath,peopleMode,tupleFilter,setTupleFilter);
@@ -326,19 +329,23 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, []);
 
   const notifyActiveDirectory = useCallback((session: FolderSession, path: string) => {
-    const noticeKey = `${session.id}\0${path}`;
+    const noticeKey = `${session.id}\0${path}\0${activeScope}`;
     if (activeDirectoryNoticeRef.current === noticeKey) return;
     activeDirectoryNoticeRef.current = noticeKey;
-    void queueDirectoryNotice(noticeKey, () => setActiveDirectory(session.id, path)).catch((cause) => {
+    void queueDirectoryNotice(noticeKey, () => setActiveDirectory(session.id, path, activeScope)).catch((cause) => {
       if (activeDirectoryNoticeRef.current === noticeKey) {
         activeDirectoryNoticeRef.current = undefined;
+        if (activeScope !== "folder") {
+          setError(String(cause));
+          useWorkspaceStore.setState({ searchScope: "folder" });
+        }
         setWorkspace((current) =>
           recoverMissingCurrentDirectory(current, session.rootPath, path)
         );
       }
       if (__OXY_DEBUG__) console.warn("Active directory no longer exists", cause);
     });
-  }, [queueDirectoryNotice]);
+  }, [activeScope, queueDirectoryNotice]);
 
   useEffect(() => { if (!perfScenario) saveWorkspace(workspace); }, [perfScenario, workspace]);
   useEffect(() => { if (!perfScenario) saveFolderFailures(folderRestoreStates); }, [folderRestoreStates, perfScenario]);
@@ -366,7 +373,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       }),
       onLibraryIndexUpdated((update) => {
         setFolderImport(state => applyIndexCompleted(state, update));
-        void queryClient.invalidateQueries({ queryKey: ["assets"] });
+        void queryClient.invalidateQueries({
+          queryKey: ["assets"],
+          predicate: query => query.meta?.searchRoot === update.rootPath,
+        });
         invalidateSearch(update);
       }),
     ];
@@ -449,7 +459,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const query = useMemo<AssetQuery>(() => ({
     ...(videosOnly ? { kind: "video" as const } : {}),
     personTupleFilter: tupleFilter,
-    search: search || undefined,
+    search: search.trim() || undefined,
+    searchScope: activeScope,
     tagIds: tagIds.length ? tagIds : undefined,
     tagMatch,
     minimumRating,
@@ -458,7 +469,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     sort,
     direction,
     pageSize: 250,
-  }), [tupleFilter, videosOnly, colorLabels, direction, minimumRating, pickLabels, search, sort, tagIds, tagMatch]);
+  }), [tupleFilter, videosOnly, colorLabels, direction, minimumRating, pickLabels, search, activeScope, sort, tagIds, tagMatch]);
   const metadataFiltersActive = Boolean(minimumRating || colorLabels.length || pickLabels.length);
   if (metadataFiltersActive && activeId) filteredFocusRef.current = activeId;
   const filteredFocusRestoreId = metadataFiltersActive ? undefined : filteredFocusRef.current;
@@ -479,7 +490,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     queryKey: ["assets", activeSession?.id, currentPath, query],
     queryFn: ({ pageParam }) => listAssets(activeSession!.id, currentPath!, query, pageParam.offset, pageParam.snapshotRevision),
     initialPageParam: firstBrowseCursor,
-    getNextPageParam: nextBrowseCursor,
+    getNextPageParam: (page: Page<AssetSummary>) => nextBrowseCursor(page),
+    meta: { searchRoot: activeScope === "folder" ? undefined : activeRootPath },
+    refetchInterval: state => state.state.data?.pages[0]?.searchStatus === "indexing" ? 2000 : false,
+    // An inactive filtered query can outlive the bounded native search cache.
+    gcTime: shouldPreloadFilteredAssets || tupleFilter ? 0 : undefined,
     enabled: Boolean(!tagsMode && activeSession && currentPath && !progressivelyFilterMetadata),
     staleTime: Infinity,
   });
@@ -544,6 +559,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     return !projection || projection.status === "loading";
   });
   const deletion = useDeferredDeletion();
+  const firstPage = resultData?.pages[0];
+  const searchStatus = firstPage?.searchStatus;
+  const partialSearch = searchStatus === "indexing" || searchStatus === "failed";
   const tagBrowse = useTagBrowse({ enabled: tagsMode, activeId, inLoupe: view === "loupe", hiddenPaths: deletion.hiddenPaths });
   useEffect(() => () => { tagLocateRequest.current += 1; }, [tagsMode, tagBrowse.scope]);
   const tagRoot = tagBrowse.root;
@@ -601,7 +619,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       : preloadAssetsQuery.data?.pages.flatMap((page) => page.items) ?? [];
     return [...listed, ...candidates.filter((asset) => !visibleIds.has(asset.id))];
   }, [assets, cheapAssets, preloadAssetsQuery.data, progressiveMetadataQuery.data, progressivelyFilterMetadata]);
-  const sidecarSnapshotRevision = resultData?.pages[0]?.snapshotRevision
+  const sidecarSnapshotRevision = firstPage?.directoryRevision
+    ?? firstPage?.snapshotRevision
     ?? progressiveMetadataQuery.data?.pages[0]?.snapshotRevision
     ?? preloadAssetsQuery.data?.pages[0]?.snapshotRevision;
   useSidecarMetadata(JSON.stringify([activeSession?.id, currentPath, sidecarSnapshotRevision]), preloadCandidates, !tagsMode && !waitingForBrowseMedia);
@@ -1415,6 +1434,13 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     }
   }, []);
 
+  const emptySearch = !retainingReview && !displayedAssets.length;
+  const searchFeedback = assetsError
+    ? resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) &&
+      <SearchFeedback empty={emptySearch} message={String(assetsError)} onRetry={retryAssets} t={t} />
+    : partialSearch && activeSession && <SearchFeedback empty={emptySearch}
+        message={t(searchStatus === "failed" ? "searchIncomplete" : emptySearch ? "searchIndexing" : "searchPartial")}
+        onRetry={searchStatus === "failed" ? handleRefresh : undefined} retrying={isRefreshing} t={t} />;
   const peopleLibraryOpen = peopleMode && globalPeople.surface === "library";
   const emptyLibrary = sessions.length === 0 && folderRestoreStates.length === 0;
   let guideStep: GuideStep | undefined;
@@ -1503,8 +1529,6 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         value={leftPanelWidth}
       />
       <section className={`workspace ${tagsMode ? "workspace--tags" : peopleLibraryOpen ? "workspace--people-library" : ""}`}>
-        {!tagsMode && assetsError && resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) ? <div className="search-query-error" role="status">{String(assetsError)}
-          <button onClick={retryAssets}>{t("retry")}</button></div> : null}
         {tagsMode ? <>
           <TagWorkspaceToolbar browse={tagBrowse} t={t} />
           {tagDisplayError ? (
@@ -1579,9 +1603,15 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               ? <button onClick={retryAssets}>{t("retry")}</button>
               : <button onClick={handleOpen}><FolderPlus size={15} />{t("openFolder")}</button>}
           </div>
-        ) : !retainingReview && !displayedAssets.length && !assetsQuery.isFetching && !assetsError && (tupleFilter || search || tagIds.length) ? (
-          <div className="workspace-empty"><strong>{t("noSearchResults")}</strong>
-            <button onClick={() => { clearSearch(); setTupleFilter(undefined); }}>{t("clearSearchTags")} / 清除人物过滤</button></div>
+        ) : emptySearch && searchFeedback ? searchFeedback
+        : emptySearch && !assetsQuery.isFetching && !assetsError && (tupleFilter || search || tagIds.length) ? (
+          <div className="workspace-empty">
+            <SearchX size={28} strokeWidth={1.5} aria-hidden="true" />
+            <strong>{t("noSearchResults")}</strong>
+            <Button size="small" onClick={() => { clearSearch(); setTupleFilter(undefined); }}>
+              {t(tupleFilter ? "clearSearchAndPeople" : "clearSearchTags")}
+            </Button>
+          </div>
         ) : (
           <AssetBrowser
             sessionId={activeSession.id}
@@ -1611,6 +1641,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             t={t}
           />
         )}
+        {!emptySearch && searchFeedback}
         </>}
         {tagsMode ? <footer className="statusbar">
           <div className="statusbar__asset">

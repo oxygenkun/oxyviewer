@@ -1,6 +1,7 @@
 //! Serial background indexing. One queue entry per root, including at most
 //! one replacement for an active generation invalidated by refresh.
 mod search;
+mod worker;
 
 use crate::files::FsCatalog;
 use crate::library::types::LibraryIndexUpdate;
@@ -29,7 +30,21 @@ struct LibraryIndexWork {
     running: bool,
     pending: VecDeque<PathBuf>,
     active: Option<Active>,
+    // One in-flight directory may yield to discovery, never to another
+    // asset enumeration. The worker alone owns the heavy visit plans.
+    interrupted: Option<Active>,
+    ready: VecDeque<Active>,
     failures: HashMap<PathBuf, Failure>,
+}
+
+impl LibraryIndexWork {
+    fn activity(&self, root: &Path) -> Option<&Active> {
+        self.active
+            .iter()
+            .chain(&self.interrupted)
+            .chain(&self.ready)
+            .find(|active| active.root == root)
+    }
 }
 
 struct Active {
@@ -68,9 +83,7 @@ impl LibraryIndexQueue {
         let mut work = self.work.lock();
         work.pending.retain(|path| path != root);
         work.failures.remove(root);
-        if let Some(active) = &work.active
-            && active.root == root
-        {
+        if let Some(active) = work.activity(root) {
             active.cancelled.store(true, Ordering::Release);
         }
     }
@@ -85,9 +98,7 @@ impl LibraryIndexQueue {
         }
         {
             let mut work = self.work.lock();
-            if let Some(active) = &work.active
-                && active.root == root
-            {
+            if let Some(active) = work.activity(&root) {
                 if replace {
                     active.cancelled.store(true, Ordering::Release);
                 } else if !active.cancelled.load(Ordering::Acquire) {
@@ -130,110 +141,25 @@ impl LibraryIndexQueue {
         }
     }
 
-    fn next(&self) -> Option<(PathBuf, Arc<AtomicBool>)> {
-        let mut work = self.work.lock();
-        let Some(root) = work.pending.pop_front() else {
-            work.running = false;
-            return None;
+    /// Sample without touching SQLite. An interrupted or ready asset plan
+    /// keeps its scan ID until a replacement is requested.
+    pub(crate) fn asset_search_state(&self, root: &Path) -> (Option<i64>, bool) {
+        let work = self.work.lock();
+        if work.pending.iter().any(|path| path == root) {
+            return (None, true);
+        }
+        let Some(active) = work.activity(root) else {
+            return (None, false);
         };
-        let cancelled = Arc::new(AtomicBool::new(false));
-        work.active = Some(Active {
-            root: root.clone(),
-            cancelled: Arc::clone(&cancelled),
-            progress: None,
-        });
-        Some((root, cancelled))
-    }
-
-    fn run(&self, app: &CoreRuntime) {
-        while !app.is_stopping()
-            && let Some((root, token)) = self.next()
-        {
-            let cancelled = || token.load(Ordering::Acquire) || app.is_stopping();
-            let result = self.index(app, &root, &cancelled);
-            let progress = {
-                let mut work = self.work.lock();
-                let progress = work.active.take().and_then(|active| active.progress);
-                if cancelled() {
-                    continue;
-                }
-                // An asset failure leaves the published directory generation usable.
-                if let Err(error) = &result
-                    && progress
-                        .as_ref()
-                        .is_none_or(|p| p.stage == IndexStage::Directories)
-                {
-                    work.failures.insert(
-                        root.clone(),
-                        Failure {
-                            scan_id: progress.as_ref().map(|p| p.scan_id),
-                            message: error.to_string(),
-                        },
-                    );
-                }
-                progress
-            };
-            match result {
-                Ok(Some(stats)) => {
-                    let _ = app.publish(CoreEvent::LibraryIndexed(LibraryIndexUpdate {
-                        root_path: root,
-                        asset_count: stats.asset_count,
-                        directory_count: stats.directory_count,
-                    }));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    eprintln!("library indexing failed for {}: {error}", root.display());
-                    publish_failure(app, root, progress.as_ref());
-                }
-            }
+        if active.cancelled.load(Ordering::Acquire) {
+            return (None, false);
         }
-    }
-
-    fn index(
-        &self,
-        app: &CoreRuntime,
-        root: &Path,
-        cancelled: &impl Fn() -> bool,
-    ) -> Result<Option<IndexStats>, LibraryError> {
-        if let Some(stats) = self.library.completed_index_stats(root)? {
-            return Ok(Some(stats));
-        }
-        if !self.library.contains_root(root)? {
-            return Ok(None);
-        }
-        self.library
-            .foreground
-            .wait_for_background_or_cancel(cancelled);
-        if cancelled() {
-            return Ok(None);
-        }
-        let mut directory_event_sent = false;
-        self.library
-            .index_root_with_progress_and_directory_scan_cancellable(
-                root,
-                |progress| {
-                    if progress.stage == IndexStage::Assets && !directory_event_sent && !cancelled()
-                    {
-                        directory_event_sent = true;
-                        let _ =
-                            app.publish(CoreEvent::LibraryDirectoriesIndexed(LibraryIndexUpdate {
-                                root_path: progress.root_path.clone(),
-                                asset_count: progress.asset_count,
-                                directory_count: progress.directory_count,
-                            }));
-                    }
-                    self.update_progress(progress);
-                },
-                |directory| {
-                    self.files.scan_index_directories_cached(directory, || {
-                        self.library
-                            .foreground
-                            .wait_for_background_or_cancel(cancelled);
-                    })
-                },
-                cancelled,
-            )
+        let scan_id = active
+            .progress
+            .as_ref()
+            .filter(|progress| progress.stage == IndexStage::Assets)
+            .map(|progress| progress.scan_id);
+        (scan_id, true)
     }
 
     fn update_progress(&self, progress: IndexProgress) {
@@ -251,6 +177,15 @@ impl LibraryIndexQueue {
                 .pending
                 .iter()
                 .map(|root| library_index_debug_item(root, None))
+                .chain(
+                    work.interrupted
+                        .iter()
+                        .chain(&work.ready)
+                        .filter(|active| !active.cancelled.load(Ordering::Acquire))
+                        .map(|active| {
+                            library_index_debug_item(&active.root, active.progress.as_ref())
+                        }),
+                )
                 .collect(),
             active: work.active.as_ref().map_or_default(|active| {
                 vec![library_index_debug_item(
@@ -316,7 +251,7 @@ mod tests {
         // at precise commit boundaries, without a timing-dependent UI race.
         queue.work.lock().running = true;
         queue.schedule(runtime.clone(), root.clone());
-        let (_, token) = queue.next().unwrap();
+        let token = queue.next().unwrap().token;
         let mut saw_partial = false;
         let mut refreshed = false;
         let result = library

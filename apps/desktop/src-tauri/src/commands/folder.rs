@@ -1,7 +1,7 @@
 use crate::state::AppState;
 use oxy_core::contracts::{
-    AssetQuery, BrowsePage, DirectorySearchResult, DirectoryTreeSnapshot, FileOperation,
-    FileOperationResult, FolderSession,
+    AssetQuery, AssetSearchScope, BrowsePage, DirectorySearchResult, DirectoryTreeSnapshot,
+    FileOperation, FileOperationResult, FolderSession,
 };
 use std::path::PathBuf;
 use tauri::State;
@@ -73,14 +73,17 @@ pub(crate) async fn collapse_directory_tree(
 
 #[tauri::command]
 pub(crate) async fn set_active_directory(
+    search_scope: Option<AssetSearchScope>,
     session_id: String,
     directory: PathBuf,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let browse = state.browse.clone();
-    tauri::async_runtime::spawn_blocking(move || browse.set_active_directory(session_id, directory))
-        .await
-        .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        browse.set_search_directory(session_id, directory, search_scope.unwrap_or_default())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

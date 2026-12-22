@@ -167,6 +167,9 @@
 
   & input {
     min-width: 0;
+    min-height: 0;
+    padding: 0;
+    box-shadow: none;
     flex: 1;
     border: 0;
     outline: 0;
@@ -198,17 +201,20 @@
   gap: var(--space-2);
   margin: 6px 4px;
   padding: 9px 8px;
-  border: 1px dashed var(--line-control);
-  border-radius: 5px;
-  color: var(--faint);
+  border-radius: var(--radius-control);
+  color: var(--muted);
+  background: var(--surface-control);
   font-size: var(--font-size-small);
   line-height: 1.45;
 }
 .folder-search__failure {
+  flex-wrap: wrap;
   color: var(--text);
   overflow-wrap: anywhere;
 
-  & span { flex: 1; }
+  & span { flex: 1 1 8rem; }
+  & svg { margin-right: var(--space-1); vertical-align: -2px; }
+  & button { margin-inline-start: auto; }
   & small { display: block; color: var(--muted); }
 }
 .tree-row__toggle {

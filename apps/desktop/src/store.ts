@@ -43,6 +43,7 @@ import {
 } from "@/lib/browse/workspacePersistence";
 import type {
   AssetSort,
+  AssetSearchScope,
   NavigatorPosition,
   SortDirection,
   ThumbnailOrientation,
@@ -89,6 +90,7 @@ interface WorkspaceState {
   inspectorWidth: number;
   filmstripHeight: number;
   search: string;
+  searchScope: AssetSearchScope;
   tagIds: number[];
   tagMatch: "all" | "any";
   setTagIds: (ids: number[]) => void;
@@ -195,6 +197,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   inspectorWidth: loadLayoutSize("inspector"),
   filmstripHeight: loadLayoutSize("filmstrip"),
   search: "",
+  searchScope: "folder",
   tagIds: [],
   tagMatch: "all",
   setTagIds: (tagIds) => set({ tagIds }),

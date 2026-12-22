@@ -27,7 +27,7 @@ vi.mock("@/lib/diagnostics/previewDebug", () => ({
 
 import {
   deletePaths, generatedPreview, heifTileUrl, onLibraryDirectoryIndexFailed,
-  searchDirectories, startAssetDrag, startHeifFull,
+  listAssets, searchDirectories, startAssetDrag, startHeifFull,
 } from "./api";
 import {
   acceptImageProjection,
@@ -53,6 +53,19 @@ describe("folder search", () => {
     mocks.invoke.mockReset();
     mocks.listen.mockReset();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps filename and path matching inside the selected search scope", async () => {
+    vi.stubGlobal("window", {});
+    const root = "/demo/Field Notes";
+    const query = { sort: "name", direction: "ascending", pageSize: 250, search: " COast/ " } as const;
+    expect((await listAssets("demo", root, query)).total).toBe(0);
+    const trips = await listAssets("demo", root + "/Trips", { ...query, searchScope: "subtree" });
+    expect(trips.total).toBeGreaterThan(0);
+    expect((await listAssets("demo", root + "/Portraits", { ...query, searchScope: "subtree" })).total).toBe(0);
+    expect((await listAssets("demo", root + "/Portraits", { ...query, searchScope: "root" })).items).toEqual(trips.items);
+    const text = { ...query, searchScope: "root", search: "tain-a", minimumRating: 1 } as const;
+    expect((await listAssets("demo", root, text)).items.map(a => a.name)).toEqual(["mountain-air.NEF"]);
   });
 
   it("returns complete nested and empty results in the demo", async () => {

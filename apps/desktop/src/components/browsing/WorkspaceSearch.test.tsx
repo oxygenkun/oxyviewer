@@ -15,7 +15,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   client.setQueryData(["custom-tags"], original);
-  useWorkspaceStore.setState({ search: "", tagIds: [1], tagMatch: "all" });
+  useWorkspaceStore.setState({ search: "", searchScope: "folder", sidebarMode: "browse", tagIds: [1], tagMatch: "all" });
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root.render(<QueryClientProvider client={client}><WorkspaceSearch t={(key) => key} /></QueryClientProvider>));
 });
@@ -42,4 +42,32 @@ it("clears temporary completion when the workspace clear action fires", async ()
   await act(async () => useWorkspaceStore.getState().clearSearch());
   expect(input.value).toBe("");
   expect(useWorkspaceStore.getState().tagIds).toEqual([]);
+});
+
+it("switches folder scope without clearing the current text or tag", async () => {
+  await act(async () => useWorkspaceStore.setState({ search: "coast", searchScope: "folder", sidebarMode: "browse" }));
+  const input = host.querySelector("input")!;
+  await act(async () => input.focus());
+  const buttons = host.querySelectorAll<HTMLButtonElement>('[aria-label="searchScope"] button');
+  expect(buttons[0].getAttribute("aria-pressed")).toBe("true");
+  await act(async () => buttons[1].click());
+  expect(useWorkspaceStore.getState()).toMatchObject({ searchScope: "subtree", search: "coast", tagIds: [1] });
+  expect(buttons[1].getAttribute("aria-pressed")).toBe("true");
+  await act(async () => buttons[2].click());
+  expect(useWorkspaceStore.getState().searchScope).toBe("root");
+});
+
+it("returns focus on Escape and keeps the active scope visible only in browsing", async () => {
+  const input = host.querySelector("input")!;
+  await act(async () => input.focus());
+  const button = host.querySelectorAll<HTMLButtonElement>('[aria-label="searchScope"] button')[1];
+  await act(async () => { button.focus(); button.click(); });
+  await act(async () => button.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  expect(document.activeElement).toBe(input);
+  expect(input.getAttribute("aria-expanded")).toBe("false");
+  expect(input.getAttribute("aria-description")).toBe("searchSubtree");
+  expect(host.textContent).toContain("searchSubtree");
+  await act(async () => useWorkspaceStore.setState({ sidebarMode: "people" }));
+  expect(input.hasAttribute("aria-description")).toBe(false);
+  expect(host.textContent).not.toContain("searchSubtree");
 });
