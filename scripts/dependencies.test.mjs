@@ -11,6 +11,7 @@ import { prefixDigest } from "../3rdpart/ffmpeg/prepare.mjs";
 import { buildArgs } from "../apps/desktop/scripts/tauri-args.mjs";
 import { checkSubmodules, checkWindowsPackages, selectVcpkgRoot } from "./dependencies.mjs";
 import { runGpui } from "./gpui.mjs";
+import { ensureWindowsVideoTools, prepareGpui } from "./gpui-prepare.mjs";
 
 function temporaryDirectory(t) {
   const path = mkdtempSync(join(tmpdir(), "oxy-deps-"));
@@ -64,7 +65,22 @@ test("local video runtime follows the application profile and ignores trailing a
   assert.equal(buildArgs(["bundle"]).native.bundled, true);
 });
 
-test("GPUI selects the pinned checkout before video and Cargo and preserves trailing arguments", () => {
+test("GPUI preparation requires video unless launching the development viewer", () => {
+  for (const options of [{}, { optionalVideo: true }]) {
+    const calls = [];
+    prepareGpui({
+      ...options,
+      check: settings => calls.push(["check", settings]),
+      prepare: ({ optional, ensureTools }) => calls.push(["video", optional, typeof ensureTools]),
+    });
+    assert.deepEqual(calls, [
+      ["check", { allowLocalVcpkg: true, prepareSubmodules: true }],
+      ["video", options.optionalVideo ?? false, process.platform === "win32" ? "function" : "undefined"],
+    ]);
+  }
+});
+
+test("only GPUI dev runs development setup and all modes preserve trailing arguments", () => {
   const extra = ["--temporary", "photo folder/image.HIF"];
   for (const [mode, args, cargo] of [
     ["dev", extra, ["run", "--locked", "-p", "oxyviewer-gpui", "--", ...extra]],
@@ -73,21 +89,47 @@ test("GPUI selects the pinned checkout before video and Cargo and preserves trai
   ]) {
     const calls = [];
     runGpui(mode, args, {
+      setup: options => calls.push(["setup", options]),
       check: options => calls.push(["check", options]),
       prepare: options => calls.push(["video", options]),
       run: (program, argv) => calls.push([program, argv]),
     });
-    const expected = [["check", { allowLocalVcpkg: true }]];
-    if (mode !== "quality") expected.push(["video", { optional: true, release: mode === "build" }]);
+    const expected = mode === "dev"
+      ? [["setup", { optionalVideo: true }]]
+      : [["check", { allowLocalVcpkg: true }]];
+    if (mode === "build") expected.push(["video", { optional: true, release: true }]);
     expected.push(["cargo", cargo]);
     assert.deepEqual(calls, expected);
   }
 });
 
+test("Windows GPUI dev uses pacman's own confirmation only for missing video tools", () => {
+  const packages = readFileSync("3rdpart/video/msys2-packages.txt", "utf8").trim().split(/\r?\n/);
+  assert.ok(packages.every(name => /^[a-z0-9][a-z0-9_-]*$/.test(name)));
+  const missing = ["mingw-w64-ucrt-x86_64-dav1d", "mingw-w64-ucrt-x86_64-vulkan-headers"];
+  const installed = packages.filter(name => !missing.includes(name));
+  const transactions = [];
+  let accept = false;
+  const execute = (_, args, options) => {
+    assert.equal(options.env.MSYSTEM, "UCRT64");
+    if (args.at(-1) === "-Qq") return installed.join("\r\n");
+    transactions.push([args.slice(4), options.stdio]);
+    if (accept) installed.push(...missing);
+    else throw new Error("declined");
+  };
+  assert.equal(ensureWindowsVideoTools({ interactive: false, execute }), false);
+  assert.deepEqual(transactions, []);
+  assert.equal(ensureWindowsVideoTools({ interactive: true, execute }), false);
+  accept = true;
+  assert.equal(ensureWindowsVideoTools({ interactive: true, execute }), true);
+  assert.equal(ensureWindowsVideoTools({ interactive: true, execute }), true);
+  const prompt = [["-S", "--needed", "--", ...missing], "inherit"];
+  assert.deepEqual(transactions, [prompt, prompt]);
+});
+
 test("GPUI stops before building if pinned dependency checks fail", () => {
   assert.throws(() => runGpui("dev", [], {
-    check() { throw new Error("vcpkg revision mismatch"); },
-    prepare: assert.fail,
+    setup() { throw new Error("vcpkg revision mismatch"); },
     run: assert.fail,
   }), /vcpkg revision mismatch/);
 });
@@ -105,11 +147,12 @@ test("static prefix digest covers headers, link metadata and archives", (t) => {
   }
 });
 
+const git = (cwd, ...args) => execFileSync("git", [
+  "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", ...args,
+], { cwd, encoding: "utf8" }).trim();
+
 test("rejects dirty submodules and clean checkouts at a different commit", (t) => {
   const root = temporaryDirectory(t);
-  const git = (cwd, ...args) => execFileSync("git", [
-    "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", ...args,
-  ], { cwd, encoding: "utf8" }).trim();
   git(root, "init", "-q");
   for (const name of ["3rdpart/libjpeg-turbo", "3rdpart/libraw"]) {
     const path = join(root, name);
@@ -130,6 +173,42 @@ test("rejects dirty submodules and clean checkouts at a different commit", (t) =
   checkSubmodules(root);
   git(root, "reset", "-q", "HEAD", "--", "3rdpart/libraw");
   assert.throws(() => checkSubmodules(root), /git submodule update/);
+});
+
+test("GPUI dev initializes missing submodules and restores clean checkouts to staged pins", (t) => {
+  const root = temporaryDirectory(t);
+  const source = join(root, "source");
+  mkdirSync(source);
+  git(root, "init", "-q");
+  git(source, "init", "-q");
+  git(source, "commit", "--allow-empty", "-qm", "first");
+  const first = git(source, "rev-parse", "HEAD");
+  git(source, "commit", "--allow-empty", "-qm", "second");
+  const second = git(source, "rev-parse", "HEAD");
+  const jpeg = "3rdpart/libjpeg-turbo";
+  const raw = "3rdpart/libraw";
+  for (const path of [jpeg, raw]) {
+    git(root, "-c", "protocol.file.allow=always", "submodule", "add", "-q", source, path);
+  }
+  git(root, "commit", "-qm", "pins");
+  git(root, "submodule", "deinit", "--", jpeg);
+  git(root, "update-index", "--cacheinfo", "160000", first, raw);
+
+  const prepare = () => checkSubmodules(root, { prepare: true });
+  const path = join(root, raw);
+  git(path, "switch", "-q", "--detach");
+  writeFileSync(join(path, "extra.cpp"), "change");
+  assert.throws(prepare, /local changes/);
+  assert.equal(readFileSync(join(path, "extra.cpp"), "utf8"), "change");
+  assert.throws(() => checkSubmodules(root), /libjpeg-turbo.*missing/);
+  git(path, "add", "extra.cpp");
+  git(path, "commit", "-qm", "local");
+  assert.throws(prepare, /unreferenced commit/);
+  git(path, "branch", "saved");
+  prepare();
+  assert.equal(git(join(root, jpeg), "rev-parse", "HEAD"), second);
+  assert.equal(git(path, "rev-parse", "HEAD"), first);
+  checkSubmodules(root);
 });
 
 test("Windows keeps a pinned VCPKG_ROOT and only falls back to a matching local revision", () => {

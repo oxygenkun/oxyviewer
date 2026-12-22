@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { prepare as prepareFfmpeg } from "../3rdpart/ffmpeg/prepare.mjs";
 import { prepare as prepareLibheif } from "../3rdpart/libheif/prepare.mjs";
@@ -17,16 +17,37 @@ function expect(label, actual, expected) {
   }
 }
 
-export function checkSubmodules(cwd = root) {
+export function checkSubmodules(cwd = root, { prepare = false } = {}) {
+  const pending = [];
   for (const path of ["3rdpart/libjpeg-turbo", "3rdpart/libraw"]) {
     // Use the gitlink that git submodule update checks out. This also
     // checks an intentional, staged dependency bump before its commit.
     const expected = run("git", ["-C", cwd, "rev-parse", `:${path}`]);
-    const git = (...args) => run("git", ["-C", join(cwd, path), ...args]);
-    expect(`${path} (run git submodule update --init --recursive)`, git("rev-parse", "HEAD"), expected);
-    if (git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) {
+    const directory = join(cwd, path);
+    const git = (...args) => run("git", ["-C", directory, ...args]);
+    // Git would otherwise resolve HEAD in the parent repository.
+    const current = existsSync(join(directory, ".git")) ? git("rev-parse", "HEAD") : undefined;
+    const update = prepare && current !== expected;
+    if (!update) expect(`${path} (run git submodule update --init --recursive)`, current, expected);
+    const dirty = current
+      ? git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none",
+        ...(update ? ["--ignored=matching"] : []))
+      : existsSync(directory) && readdirSync(directory).length;
+    if (dirty) {
       throw new Error(`${path} has local changes. Review them before building.`);
     }
+    if (!update) continue;
+    if (current && !git("for-each-ref", "--contains=HEAD", "--count=1", "--format=%(refname)")) {
+      throw new Error(`${path} has an unreferenced commit ${current}. Save it on a branch before building.`);
+    }
+    pending.push(path);
+  }
+  if (pending.length) {
+    console.log("Preparing pinned submodules:", pending.join(", "));
+    execFileSync("git", ["submodule", "update", "--init", "--checkout", "--", ...pending], {
+      cwd, stdio: "inherit",
+    });
+    checkSubmodules(cwd);
   }
 }
 
@@ -69,7 +90,7 @@ function checkWindows(allowLocalVcpkg) {
   }
 }
 
-export function checkDependencies({ target, sidecars = false, allowLocalVcpkg = false } = {}) {
+export function checkDependencies({ target, sidecars = false, allowLocalVcpkg = false, prepareSubmodules = false } = {}) {
   expect("Node.js", process.versions.node, manifest.engines.node);
   expect(".nvmrc", read(".nvmrc"), manifest.engines.node);
   if (process.env.npm_config_user_agent) {
@@ -79,7 +100,7 @@ export function checkDependencies({ target, sidecars = false, allowLocalVcpkg = 
   expect("rustc", run("rustc", ["-V"]).split(" ")[1], rust);
   if (process.env.RUSTC) expect("RUSTC", run(process.env.RUSTC, ["-V"]).split(" ")[1], rust);
   expect("cargo", run("cargo", ["-V"]).split(" ")[1], rust);
-  checkSubmodules();
+  checkSubmodules(root, { prepare: prepareSubmodules });
 
   // Tauri can query Cargo metadata before it starts the actual build.
   // Resolve the full graph with --locked first, including path dependencies.

@@ -127,17 +127,20 @@ jobs:
       - name: macOS native build tools
         if: runner.os == 'macOS'
         run: brew install pkg-config meson ninja libass dav1d dylibbundler
+      - name: Read Windows build packages
+        if: runner.os == 'Windows'
+        id: msys2-packages
+        shell: pwsh
+        run: |
+          $packages = (Get-Content 3rdpart/video/msys2-packages.txt) -join ' '
+          "packages=$packages" >> $env:GITHUB_OUTPUT
       - name: Windows photo and video build tools
         if: runner.os == 'Windows'
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: >-
-            make diffutils nasm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-libass mingw-w64-ucrt-x86_64-dav1d
-            mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-spirv-cross mingw-w64-ucrt-x86_64-zlib
+          install: ${{ steps.msys2-packages.outputs.packages }}
       - name: Configure Windows FFmpeg shell
         if: runner.os == 'Windows'
         shell: pwsh

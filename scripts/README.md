@@ -18,6 +18,7 @@ scenario and the code that runs it stay together.
 | `browser/` | Pasted into a browser or WebView page | not runnable by Node |
 | `contracts.mjs` | Node invoking the Rust DTO and Tauri signature generators | `pnpm contracts:generate` / `pnpm contracts:check` |
 | `dependencies.mjs` | Node verifying the toolchain, lockfile, submodules and native libraries | `pnpm deps:check` / `pnpm native:prepare` |
+| `gpui-prepare.mjs` | Node preparing development submodules and the debug video runtime | `pnpm gpui:prepare` / `pnpm gpui:dev` |
 | `gpui.mjs` | Node running GPUI with the verified native dependencies | `pnpm gpui:dev` / `pnpm gpui:build` / `pnpm gpui:quality` |
 
 ### `release/`
