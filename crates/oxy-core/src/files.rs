@@ -12,8 +12,10 @@ use oxy_media::types::AssetKind;
 use parking_lot::{Mutex, RwLock};
 pub use service::FileService;
 use std::{
+    borrow::Cow,
     cmp::Ordering,
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
+    ffi::{OsStr, OsString},
     fs,
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
@@ -31,6 +33,8 @@ mod bulk_attributes;
 pub mod drag;
 pub mod external_apps;
 mod identity;
+mod scan_context;
+pub(crate) use scan_context::ScanContext;
 pub(crate) mod migration;
 
 pub use identity::{FileObservation, observe_file, relocation_directory};
@@ -363,11 +367,12 @@ impl FsCatalog {
         // Refresh rebuilds the whole root index and tree in the background.
         // Do not let descendants republish directory entries from the previous
         // generation into either consumer.
-        self.directory_cache
-            .write()
-            .retain(|cached, _| !cached.starts_with(&root));
-        self.directory_cache_generation
-            .fetch_add(1, AtomicOrdering::AcqRel);
+        {
+            let mut cache = self.directory_cache.write();
+            cache.retain(|cached, _| !cached.starts_with(&root));
+            self.directory_cache_generation
+                .fetch_add(1, AtomicOrdering::AcqRel);
+        }
         let directories = self.cached_directories(&directory)?;
         let mut state = tree.lock();
         if state.scan_generation != generation {
@@ -383,7 +388,8 @@ impl FsCatalog {
 
     pub fn invalidate_directory(&self, directory: &Path) {
         self.asset_cache.write().remove(directory);
-        self.directory_cache.write().remove(directory);
+        let mut cache = self.directory_cache.write();
+        cache.remove(directory);
         self.directory_cache_generation
             .fetch_add(1, AtomicOrdering::AcqRel);
     }
@@ -490,18 +496,26 @@ impl FsCatalog {
             .directory_cache_generation
             .load(AtomicOrdering::Acquire);
         let directories = Arc::new(scan(directory)?);
+        Ok(self.cache_directories(directory, generation, directories))
+    }
+
+    fn cache_directories(
+        &self,
+        directory: &Path,
+        generation: u64,
+        directories: Arc<Vec<DirectorySummary>>,
+    ) -> Arc<Vec<DirectorySummary>> {
+        // Check and publish under the same lock as invalidation. Both a tree
+        // read and an asset scan may finish after a refresh.
+        let mut cache = self.directory_cache.write();
         if self
             .directory_cache_generation
             .load(AtomicOrdering::Acquire)
             != generation
         {
-            return Ok(directories);
+            return directories;
         }
-        let mut cache = self.directory_cache.write();
-        Ok(cache
-            .entry(directory.to_owned())
-            .or_insert_with(|| directories.clone())
-            .clone())
+        Arc::clone(cache.entry(directory.to_owned()).or_insert(directories))
     }
 
     fn next_tree_revision(&self) -> u64 {
@@ -790,13 +804,26 @@ pub fn scan_assets_with_progress_and_cancel(
     report: impl FnMut(ScanProgress),
     cancelled: impl Fn() -> bool,
 ) -> Result<Vec<AssetSummary>, FsError> {
+    scan_assets_with_context(root, report, cancelled, &mut ScanContext::Background)
+}
+
+pub(crate) fn scan_assets_with_context(
+    root: &Path,
+    report: impl FnMut(ScanProgress),
+    cancelled: impl Fn() -> bool,
+    children: &mut ScanContext,
+) -> Result<Vec<AssetSummary>, FsError> {
     #[cfg(target_os = "macos")]
     let mut report = report;
     #[cfg(target_os = "macos")]
-    if let Some(assets) = bulk_attributes::scan(root, &mut report, &cancelled)? {
-        return Ok(assets);
+    {
+        if let Some(assets) = bulk_attributes::scan(root, &mut report, &cancelled, children)? {
+            return Ok(assets);
+        }
+        // A partial bulk read must never be combined with a fresh listing.
+        children.discard();
     }
-    scan_assets_portable_cancellable(root, report, cancelled)
+    scan_assets_portable_cancellable(root, report, cancelled, children)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -804,13 +831,14 @@ fn scan_assets_portable(
     root: &Path,
     mut report: impl FnMut(ScanProgress),
 ) -> Result<Vec<AssetSummary>, FsError> {
-    scan_assets_portable_cancellable(root, &mut report, || false)
+    scan_assets_portable_cancellable(root, &mut report, || false, &mut ScanContext::Background)
 }
 
 fn scan_assets_portable_cancellable(
     root: &Path,
     mut report: impl FnMut(ScanProgress),
     cancelled: impl Fn() -> bool,
+    children: &mut ScanContext,
 ) -> Result<Vec<AssetSummary>, FsError> {
     if cancelled() {
         return Err(FsError::Cancelled);
@@ -819,32 +847,30 @@ fn scan_assets_portable_cancellable(
     let mut progress = ScanProgress::default();
     report(progress);
     let mut entries = Vec::new();
-    let mut sidecars = HashSet::new();
+    let mut sidecars = Sidecars::default();
     for (entry_index, entry) in fs::read_dir(root)?.enumerate() {
         if cancelled() {
             return Err(FsError::Cancelled);
         }
         let entry = entry?;
-        let path = entry.path();
         let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            children.discard();
+        }
         if file_type.is_dir() {
+            children.add(root, &entry.file_name());
             continue;
         }
-        if path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("xmp"))
-            && (file_type.is_file() || path.is_file())
-        {
-            sidecars.insert(sidecar_key(&path));
-        }
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .and_then(AssetKind::from_extension)
-            .is_some()
-        {
-            entries.push((entry, file_type.is_symlink()));
-            progress.discovered_count += 1;
+        let path = entry.path();
+        match ScanFile::classify(&path) {
+            Some(ScanFile::Sidecar) if file_type.is_file() || path.is_file() => {
+                sidecars.insert(&path);
+            }
+            Some(ScanFile::Asset(format)) => {
+                entries.push((entry, file_type.is_symlink(), path, format));
+                progress.discovered_count += 1;
+            }
+            _ => {}
         }
         if (entry_index + 1) % SCAN_PROGRESS_INTERVAL == 0 {
             progress.enumeration_ms = started.elapsed().as_millis() as u64;
@@ -856,11 +882,10 @@ fn scan_assets_portable_cancellable(
     report(progress);
     let attributes_started = Instant::now();
     let mut assets = Vec::with_capacity(entries.len());
-    for (entry_index, (entry, is_symlink)) in entries.into_iter().enumerate() {
+    for (entry_index, (entry, is_symlink, path, format)) in entries.into_iter().enumerate() {
         if cancelled() {
             return Err(FsError::Cancelled);
         }
-        let path = entry.path();
         let metadata = if is_symlink {
             fs::metadata(&path)
         } else {
@@ -872,10 +897,8 @@ fn scan_assets_portable_cancellable(
             Err(error) => return Err(error.into()),
         };
         if metadata.is_file() {
-            let has_sidecar = sidecars.contains(&sidecar_key(&sidecar_path(&path)));
-            if let Some(summary) = summary_from_metadata(&path, &metadata, has_sidecar)? {
-                assets.push(summary);
-            }
+            let has_sidecar = sidecars.contains(&path, format.kind);
+            assets.push(summary_from_metadata(path, format, &metadata, has_sidecar)?);
         }
         if (entry_index + 1) % SCAN_PROGRESS_INTERVAL == 0 {
             progress.attributes_ms = attributes_started.elapsed().as_millis() as u64;
@@ -891,14 +914,64 @@ fn scan_assets_portable_cancellable(
     Ok(assets)
 }
 
-fn sidecar_key(path: &Path) -> PathBuf {
-    // Sidecar extension matching is portable and case-insensitive, while the
-    // stem keeps the filesystem's native case semantics on Unix.
-    let extension_normalized = path.with_extension("xmp");
-    if cfg!(windows) {
-        PathBuf::from(extension_normalized.to_string_lossy().to_lowercase())
-    } else {
-        extension_normalized
+/// Classify once during enumeration. Move the path and the display extension
+/// into the summary after the entry's attributes have been validated.
+enum ScanFile {
+    Sidecar,
+    Asset(AssetFormat),
+}
+
+struct AssetFormat {
+    kind: AssetKind,
+    extension: String,
+}
+
+impl ScanFile {
+    fn classify(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        if ext.eq_ignore_ascii_case("xmp") {
+            return Some(Self::Sidecar);
+        }
+        Some(Self::Asset(AssetFormat {
+            kind: AssetKind::from_extension(ext)?,
+            extension: ext.to_ascii_uppercase(),
+        }))
+    }
+}
+
+/// This set belongs to one directory. Unix scans can look up the borrowed
+/// file stem without constructing or hashing a second absolute path.
+#[derive(Default)]
+struct Sidecars(HashSet<OsString>);
+
+impl Sidecars {
+    fn key(path: &Path) -> Cow<'_, OsStr> {
+        #[cfg(windows)]
+        {
+            // Preserve the full-path lowercase mapping used for Windows.
+            Cow::Owned(
+                path.with_extension("xmp")
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .into(),
+            )
+        }
+        #[cfg(not(windows))]
+        {
+            Cow::Borrowed(path.file_stem().unwrap_or_default())
+        }
+    }
+
+    fn insert(&mut self, path: &Path) {
+        self.0.insert(Self::key(path).into_owned());
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains(&self, path: &Path, kind: AssetKind) -> bool {
+        !self.is_empty() && kind != AssetKind::Video && self.0.contains::<OsStr>(&Self::key(path))
     }
 }
 
@@ -1264,14 +1337,7 @@ pub(crate) fn metadata_paths_within_roots(path: &Path, roots: &[PathBuf]) -> boo
 }
 
 fn summary_for_path(path: &Path) -> Result<Option<AssetSummary>, FsError> {
-    summary_for_path_with_sidecar(path, None)
-}
-
-fn summary_for_path_with_sidecar(
-    path: &Path,
-    known_sidecar: Option<bool>,
-) -> Result<Option<AssetSummary>, FsError> {
-    let Some(kind) = AssetKind::from_path(path) else {
+    let Some(ScanFile::Asset(format)) = ScanFile::classify(path) else {
         return Ok(None);
     };
     let Ok(metadata) = fs::metadata(path) else {
@@ -1280,20 +1346,19 @@ fn summary_for_path_with_sidecar(
     if !metadata.is_file() {
         return Ok(None);
     }
-    summary_from_metadata(
-        path,
-        &metadata,
-        kind != AssetKind::Video && known_sidecar.unwrap_or_else(|| sidecar_path(path).is_file()),
-    )
+    let has_sidecar = format.kind != AssetKind::Video && sidecar_path(path).is_file();
+    summary_from_metadata(path.to_owned(), format, &metadata, has_sidecar).map(Some)
 }
 
 fn summary_from_metadata(
-    path: &Path,
+    path: PathBuf,
+    format: AssetFormat,
     metadata: &fs::Metadata,
     has_sidecar: bool,
-) -> Result<Option<AssetSummary>, FsError> {
+) -> Result<AssetSummary, FsError> {
     summary_from_attributes(
         path,
+        format,
         metadata.len(),
         metadata.modified().map_or_default(epoch_ms),
         has_sidecar,
@@ -1301,36 +1366,31 @@ fn summary_from_metadata(
 }
 
 fn summary_from_attributes(
-    path: &Path,
+    path: PathBuf,
+    format: AssetFormat,
     size_bytes: u64,
     modified_at_ms: u64,
     has_sidecar: bool,
-) -> Result<Option<AssetSummary>, FsError> {
-    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
-        return Ok(None);
-    };
-    let Some(kind) = AssetKind::from_extension(extension) else {
-        return Ok(None);
-    };
+) -> Result<AssetSummary, FsError> {
     let name = path
         .file_name()
         .and_then(|value| value.to_str())
         .ok_or(FsError::InvalidFileName)?
         .to_owned();
 
-    Ok(Some(AssetSummary {
-        id: asset_id(path),
-        path: path.to_owned(),
+    Ok(AssetSummary {
+        id: asset_id(&path),
+        path,
         name,
-        extension: extension.to_ascii_uppercase(),
-        kind,
+        extension: format.extension,
+        kind: format.kind,
         size_bytes,
         modified_at_ms,
-        has_sidecar: kind != AssetKind::Video && has_sidecar,
+        has_sidecar,
         rating: None,
         color_label: None,
         pick_label: None,
-    }))
+    })
 }
 
 fn compare_assets(left: &AssetSummary, right: &AssetSummary, sort: AssetSort) -> Ordering {
@@ -1658,6 +1718,63 @@ mod tests {
                 }
             },
             || cancelled.get(),
+        );
+        assert!(matches!(result, Err(FsError::Cancelled)));
+    }
+
+    #[test]
+    fn portable_scan_preserves_summary_fields_and_pairs_only_matching_photo_stems() {
+        let directory = tempdir().unwrap();
+        let root = directory.path();
+        let formats = [
+            ("旅.1.JpEg", "JPEG", AssetKind::Jpeg),
+            ("旅.1.cR3", "CR3", AssetKind::Raw),
+            ("旅.1.mP4", "MP4", AssetKind::Video),
+            ("旅.10.Png", "PNG", AssetKind::Png),
+        ];
+        for (name, _, _) in formats {
+            fs::write(root.join(name), b"image").unwrap();
+        }
+        fs::write(root.join("unsupported.txt"), b"text").unwrap();
+        let scan = || {
+            scan_assets_portable_cancellable(root, |_| {}, || false, &mut ScanContext::Background)
+                .unwrap()
+        };
+        let first = scan();
+        assert_eq!(first.len(), formats.len());
+        for (name, extension, kind) in formats {
+            let path = root.join(name);
+            let asset = first.iter().find(|asset| asset.path == path).unwrap();
+            assert_eq!(asset.name, name);
+            assert_eq!(asset.extension, extension);
+            assert_eq!(asset.kind, kind);
+            assert_eq!(asset.id, asset_id(&path));
+            assert_eq!(asset.size_bytes, 5);
+            assert_eq!(
+                asset.modified_at_ms,
+                epoch_ms(path.metadata().unwrap().modified().unwrap())
+            );
+            assert!(!asset.has_sidecar);
+        }
+        fs::write(root.join("旅.1.XmP"), b"sidecar").unwrap();
+        let second = scan();
+        assert_eq!(second.len(), first.len());
+        for mut asset in first {
+            asset.has_sidecar = matches!(asset.kind, AssetKind::Jpeg | AssetKind::Raw);
+            assert!(second.contains(&asset));
+        }
+    }
+
+    #[test]
+    fn portable_scan_cancels_before_returning_unpaired_entries() {
+        let directory = tempdir().unwrap();
+        File::create(directory.path().join("single.jpg")).unwrap();
+        let cancelled = std::cell::Cell::new(false);
+        let result = scan_assets_portable_cancellable(
+            directory.path(),
+            |progress| cancelled.set(progress.reading_attributes),
+            || cancelled.get(),
+            &mut ScanContext::Background,
         );
         assert!(matches!(result, Err(FsError::Cancelled)));
     }
