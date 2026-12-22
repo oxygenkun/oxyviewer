@@ -1,14 +1,18 @@
 //! The same foreground cache is used with or without directional prefetch.
-//! Retain BGRA on the CPU, giving each presentation a fresh GPUI image ID.
+//! Retain losslessly packed CPU pixels, giving each presentation a fresh GPUI image ID.
 use super::{LIMIT, Warm};
 use image::Frame;
 use oxy_core::contracts::{ImageProjection, ResourceLoadStatus};
+use oxy_media::PackedPreview;
 use oxy_media::types::{
     ArtifactFacts, AssetKind, MediaSatisfaction, PreviewGeometry, PreviewKind, RenderLevel,
 };
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
-const RECENT_LIMIT: usize = 4;
+// The byte budget is authoritative. Also bound metadata for tiny images.
+const RECENT_LIMIT: usize = 16;
+const TRIAL: usize = 4;
+const AGE_INTERVAL: usize = 32;
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Identity {
@@ -54,13 +58,14 @@ impl Identity {
 }
 
 pub(crate) struct Preview {
-    pub frame: Frame,
+    pub pixels: PackedPreview,
     pub source_bytes: u64,
 }
 
 #[derive(Default)]
 pub(super) struct Recent {
     generation: u64,
+    replacements: usize,
     entries: VecDeque<(Identity, Arc<Preview>)>,
 }
 
@@ -68,7 +73,7 @@ impl Recent {
     pub(super) fn bytes(&self) -> usize {
         self.entries
             .iter()
-            .map(|(_, p)| p.frame.buffer().as_raw().len())
+            .map(|(_, p)| p.pixels.storage_bytes())
             .sum()
     }
 
@@ -76,6 +81,21 @@ impl Recent {
         let old = std::mem::take(self);
         self.generation = old.generation + 1;
         old
+    }
+
+    fn evict(&mut self) -> (Identity, Arc<Preview>) {
+        // Keep the last three visits plus the incoming image, even if a
+        // smaller victim alone cannot make room. Evicting from the end of
+        // this window lets older images survive scans. Periodically choose
+        // the global oldest so untouched images cannot stay indefinitely.
+        self.replacements = (self.replacements + 1) % AGE_INTERVAL;
+        let oldest = self.entries.len() - 1;
+        let victim = if self.replacements == 0 {
+            oldest
+        } else {
+            oldest.min(TRIAL - 1)
+        };
+        self.entries.remove(victim).unwrap()
     }
 }
 
@@ -116,14 +136,21 @@ impl Selection {
     }
 
     pub fn remember(&self, key: Identity, frame: &Frame, source_bytes: u64) {
-        let size = frame.buffer().as_raw().len();
-        if size > LIMIT || !self.current() {
+        self.remember_with_budget(key, frame, source_bytes, LIMIT);
+    }
+
+    fn remember_with_budget(&self, key: Identity, frame: &Frame, source_bytes: u64, budget: usize) {
+        if frame.buffer().as_raw().len() > LIMIT || !self.current() {
             return;
         }
         let preview = Arc::new(Preview {
-            frame: frame.clone(),
+            pixels: PackedPreview::new(frame.buffer()),
             source_bytes,
         });
+        let size = preview.pixels.storage_bytes();
+        if size > budget {
+            return;
+        }
         let mut state = self.cache.0.lock().unwrap();
         if self.generation != state.recent.generation {
             return;
@@ -135,14 +162,15 @@ impl Selection {
         let entries = &mut state.recent.entries;
         if let Some(index) = entries.iter().position(|(k, _)| k.path == key.path) {
             evicted.push(entries.remove(index).unwrap());
-        } else if entries.len() >= RECENT_LIMIT {
-            evicted.push(entries.pop_back().unwrap());
         }
-        while size > state.remaining() {
+        if entries.len() >= RECENT_LIMIT {
+            evicted.push(state.recent.evict());
+        }
+        while state.used() > budget - size {
             if let Some(neighbor) = state.entries.pop() {
                 neighbors.push(neighbor);
             } else {
-                evicted.push(state.recent.entries.pop_back().unwrap());
+                evicted.push(state.recent.evict());
             }
         }
         state.recent.entries.push_front((key, preview));
@@ -238,25 +266,100 @@ mod tests {
         assert!(Identity::from_projection(&p).is_none());
     }
 
+    fn key(id: usize) -> Identity {
+        let mut p = projection();
+        p.path = format!("{id}.arw").into();
+        Identity::from_projection(&p).unwrap()
+    }
+
     #[test]
-    fn recent_previews_share_neighbor_budget_and_evict_least_recently_used() {
+    fn recent_previews_share_neighbor_budget_and_bound_small_images() {
         let cache = Warm::default();
         let frame = Frame::new(RgbaImage::new(8, 6));
-        let key = |id| {
-            let mut p = projection();
-            p.path = format!("{id}.arw").into();
-            Identity::from_projection(&p).unwrap()
-        };
         let generation = cache.begin(&[]);
         assert!(cache.fits(generation, 8192, 8192));
-        for id in 0..4 {
+        for id in 0..RECENT_LIMIT {
             cache.select().remember(key(id), &frame, 100);
         }
         assert!(!cache.fits(generation, 8192, 8192));
         let selected = cache.select();
         assert!(selected.get(&key(0)).is_some());
-        selected.remember(key(4), &frame, 100);
-        assert!(selected.get(&key(1)).is_none());
+        selected.remember(key(RECENT_LIMIT), &frame, 100);
+        assert_eq!(cache.0.lock().unwrap().recent.entries.len(), RECENT_LIMIT);
         assert!(selected.get(&key(0)).is_some());
+    }
+
+    // Scale pixel counts and the byte budget by the same factor. This keeps
+    // the exact 2731x4096 and 1280x1920 capacity boundary without a 256 MiB test.
+    const BUDGET: usize = LIMIT / 4096;
+    fn opaque(w: u32, h: u32) -> Frame {
+        Frame::new(RgbaImage::from_pixel(w, h, image::Rgba([23, 97, 201, 255])))
+    }
+
+    #[test]
+    fn seven_large_and_one_small_preview_survive_a_full_loop() {
+        let cache = Warm::default();
+        let large = opaque(2731, 1);
+        let small = opaque(20, 30);
+        let path = PathBuf::from("next.jpg");
+        let generation = cache.begin(std::slice::from_ref(&path));
+        cache.put(
+            generation,
+            path.clone(),
+            b"next",
+            None,
+            RgbaImage::new(64, 64),
+        );
+        for id in 0..8 {
+            let frame = if id == 3 { &small } else { &large };
+            cache
+                .select()
+                .remember_with_budget(key(id), frame, 100, BUDGET);
+            assert!(cache.0.lock().unwrap().used() <= BUDGET);
+        }
+        assert!(!cache.contains(&path));
+        assert_eq!(cache.0.lock().unwrap().used(), (7 * 2731 + 600) * 3);
+        for id in 0..8 {
+            let hit = cache.select().get(&key(id)).unwrap();
+            let frame = if id == 3 { &small } else { &large };
+            assert_eq!(&hit.pixels.unpack(), frame.buffer());
+        }
+        // Replacing the small item with a large one requires two evictions.
+        cache.select().get(&key(3)).unwrap();
+        for id in 8..12 {
+            cache
+                .select()
+                .remember_with_budget(key(id), &large, 100, BUDGET);
+        }
+        for id in 8..12 {
+            assert!(cache.select().get(&key(id)).is_some());
+        }
+    }
+
+    #[test]
+    fn over_capacity_loops_keep_hits_and_allow_switching_to_another_group() {
+        let frame = opaque(2731, 1);
+        for length in [12, 16, 32, 64] {
+            let cache = Warm::default();
+            let access = |id| {
+                let selected = cache.select();
+                if selected.get(&key(id)).is_some() {
+                    return true;
+                }
+                selected.remember_with_budget(key(id), &frame, 100, BUDGET);
+                assert!(cache.0.lock().unwrap().used() <= BUDGET);
+                false
+            };
+            for pass in 0..3 {
+                let hits = (0..length).filter(|&id| access(id)).count();
+                assert_eq!(hits > 0, pass > 0, "length={length}, pass={pass}");
+            }
+            for id in length..length + 4 {
+                assert!(!access(id));
+            }
+            for id in length..length + 4 {
+                assert!(access(id), "length={length}, id={id}");
+            }
+        }
     }
 }

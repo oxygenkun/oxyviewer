@@ -1,7 +1,9 @@
 //! Presentation of uncropped JPEGs, including camera previews from RAW.
-use super::{PREVIEW_EDGE, fit_image};
+use super::{PREVIEW_EDGE, fit_extent, fit_image, resize_rgb};
 use crate::{MediaError, backends::libjpeg, types::EncodedDimensions};
+use fast_image_resize::ResizeOptions;
 use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, metadata::Orientation};
+use std::{sync::Mutex, thread};
 
 pub(super) fn preview(
     bytes: &[u8],
@@ -30,7 +32,7 @@ pub(super) fn preview(
 
     // With no content rectangle the long-edge fit is invariant under EXIF.
     // Resize first so portrait previews never rotate the full camera raster.
-    let mut image = fit_image(image, None, PREVIEW_EDGE)?;
+    let mut image = fit_preview(image)?;
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -40,7 +42,90 @@ pub(super) fn preview(
         return transpose_rgba(rgb, orientation, cancelled);
     }
     image.apply_orientation(orientation);
+    if let Some(rgb) = image.as_rgb8() {
+        return Ok(opaque_rgba(rgb));
+    }
     Ok(image.into_rgba8())
+}
+
+fn opaque_rgba(rgb: &RgbImage) -> RgbaImage {
+    let mut output = RgbaImage::new(rgb.width(), rgb.height());
+    // Four adjacent pixels give the compiler a fixed 16-byte store. Keep
+    // the final partial group for odd dimensions and smaller camera embeds.
+    let expand = |input: &[u8], out: &mut [u8]| {
+        let pixels = input.as_chunks::<3>().0;
+        for (&[r, g, b], rgba) in pixels.iter().zip(out.as_chunks_mut::<4>().0) {
+            *rgba = [r, g, b, 255];
+        }
+    };
+    let (groups, tail) = rgb.as_raw().as_chunks::<12>();
+    let (dest, remaining) = output.as_mut().as_chunks_mut::<16>();
+    for (input, out) in groups.iter().zip(dest) {
+        expand(input, out);
+    }
+    expand(tail, remaining);
+    output
+}
+
+fn fit_preview(image: DynamicImage) -> Result<DynamicImage, MediaError> {
+    // One extra CPU at most across foreground and speculative work. Never
+    // queue behind another image or start a helper for a small preview.
+    static HELPER: Mutex<()> = Mutex::new(());
+    if let Some(rgb) = image.as_rgb8()
+        && rgb.width().max(rgb.height()) > PREVIEW_EDGE
+        && rgb.width().min(rgb.height()) >= 1024
+        && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        && let Ok(_slot) = HELPER.try_lock()
+    {
+        return resize_halves(rgb).map(DynamicImage::ImageRgb8);
+    }
+    fit_image(image, None, PREVIEW_EDGE)
+}
+
+fn resize_halves(source: &RgbImage) -> Result<RgbImage, MediaError> {
+    let (w, h) = fit_extent(source.width(), source.height(), PREVIEW_EDGE);
+    // Split only the 4096-pixel axis. Its sample spacing is exactly
+    // representable even for odd source dimensions. Both halves filter
+    // against the entire source, including taps across the join.
+    let (dx, dy) = if w == PREVIEW_EDGE { (2, 1) } else { (1, 2) };
+    let sw = f64::from(source.width()) / f64::from(dx);
+    let sh = f64::from(source.height()) / f64::from(dy);
+    let half = |x, y| {
+        resize_rgb(
+            source,
+            w / dx,
+            h / dy,
+            ResizeOptions::new().crop(x, y, sw, sh),
+        )
+    };
+    thread::scope(|scope| {
+        let Ok(first) = thread::Builder::new()
+            .name("preview-resize".into())
+            .spawn_scoped(scope, || half(0., 0.))
+        else {
+            return resize_rgb(source, w, h, ResizeOptions::new());
+        };
+        let second = half(
+            f64::from(source.width()) - sw,
+            f64::from(source.height()) - sh,
+        );
+        let first = first
+            .join()
+            .map_err(|_| MediaError::CacheArtifact("JPEG resize worker failed".into()))??;
+        let second = second?;
+        // Interleave rows for a horizontal split, concatenate for a vertical split.
+        let chunk = if dx == 2 {
+            first.width() as usize * 3
+        } else {
+            first.len()
+        };
+        let mut raw = Vec::with_capacity(first.len() + second.len());
+        for (a, b) in first.chunks_exact(chunk).zip(second.chunks_exact(chunk)) {
+            raw.extend_from_slice(a);
+            raw.extend_from_slice(b);
+        }
+        RgbImage::from_raw(w, h, raw).ok_or(MediaError::InvalidMediaRequest)
+    })
 }
 
 /// Transpose small strips of source rows into contiguous RGBA spans. This
@@ -111,6 +196,36 @@ mod tests {
                 transpose_rgba(&source, orientation, &|| false).unwrap(),
                 reference.into_rgba8()
             );
+        }
+    }
+
+    #[test]
+    fn opaque_channels_include_every_partial_group() {
+        for width in 1..=9 {
+            let source = pattern(width, 5);
+            assert_eq!(
+                opaque_rgba(&source),
+                DynamicImage::ImageRgb8(source).into_rgba8()
+            );
+        }
+    }
+
+    #[test]
+    fn resize_halves_match_full_filter_at_odd_edges_and_across_the_join() {
+        for (width, height) in [
+            (4097, 35),
+            (31, 4139),
+            (6240, 79),
+            (105, 7008),
+            (8192, 69),
+            (9505, 81),
+        ] {
+            let source = pattern(width, height);
+            let actual = resize_halves(&source).unwrap();
+            let expected = fit_image(DynamicImage::ImageRgb8(source), None, PREVIEW_EDGE).unwrap();
+            let expected = expected.as_rgb8().unwrap();
+            assert_eq!(actual.dimensions(), expected.dimensions());
+            assert!(actual == *expected, "source {width}x{height}");
         }
     }
 

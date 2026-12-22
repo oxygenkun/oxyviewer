@@ -30,14 +30,17 @@ struct Entry {
 }
 
 impl State {
-    fn remaining(&self) -> usize {
-        LIMIT
-            - self.recent.bytes()
-            - self
+    fn used(&self) -> usize {
+        self.recent.bytes()
+            + self
                 .entries
                 .iter()
                 .map(|e| e.pixels.as_raw().len())
                 .sum::<usize>()
+    }
+
+    fn remaining(&self) -> usize {
+        LIMIT - self.used()
     }
 }
 
