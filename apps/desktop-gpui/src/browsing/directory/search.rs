@@ -5,7 +5,7 @@ use gpui::{Context, Entity, ScrollStrategy, Task, UniformListScrollHandle};
 use gpui_kit::component::input::InputState;
 use oxy_core::contracts::{DirectorySearchResult, DirectorySearchStatus};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -44,17 +44,17 @@ impl RootRows {
                     .unwrap_or_else(|| "Folder indexing failed".into()),
             );
         }
-        let mut seen = HashSet::new();
-        let mut paths = Vec::new();
+        // Core ranks hits by name. Path ordering compares components, keeping
+        // each subtree contiguous even when hits from different parents alternate.
+        let mut nodes = BTreeMap::new();
         for item in result.matches {
-            rows.first_hit.get_or_insert(item.ancestors.len());
-            for node in item.ancestors.into_iter().chain([item.directory]) {
-                if seen.insert(node.path.clone()) {
-                    paths.push(node.path);
-                }
+            for ancestor in item.ancestors {
+                nodes.entry(ancestor.path).or_insert(false);
             }
+            nodes.insert(item.directory.path, true);
         }
-        rows.paths = Arc::new(paths);
+        rows.first_hit = nodes.values().position(|&matched| matched);
+        rows.paths = Arc::new(nodes.into_keys().collect());
         rows
     }
 }
@@ -311,14 +311,62 @@ mod tests {
         DirectorySearchResult {
             matches: hits
                 .iter()
-                .map(|hit| DirectorySearchMatch {
-                    directory: node(root.join("Trips").join(hit)),
-                    ancestors: vec![node(root.join("Trips"))],
+                .map(|hit| {
+                    let directory = root.join("Trips").join(hit);
+                    let mut ancestors: Vec<_> = directory
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|path| *path != root)
+                        .map(|path| node(path.to_owned()))
+                        .collect();
+                    ancestors.reverse();
+                    DirectorySearchMatch {
+                        directory: node(directory),
+                        ancestors,
+                    }
                 })
                 .collect(),
             status,
             error: (status == Failed).then(|| "Unreadable branch".into()),
         }
+    }
+
+    #[test]
+    fn interleaved_hits_stay_under_their_parents_and_enter_uses_the_first_displayed_hit() {
+        let root = Path::new("photos");
+        let hits = [
+            "20250726/12 StarAxis",
+            "20250222/12starling",
+            "20250726/13StarNight",
+            "20250726/13StarNight clip",
+        ];
+        let rows = RootRows::new(root, Ok(result(root, Complete, &hits)));
+        let expected = [
+            "Trips",
+            "Trips/20250222",
+            "Trips/20250222/12starling",
+            "Trips/20250726",
+            "Trips/20250726/12 StarAxis",
+            "Trips/20250726/13StarNight",
+            "Trips/20250726/13StarNight clip",
+        ];
+        assert_eq!(rows.paths.as_slice(), expected.map(|path| root.join(path)));
+        assert_eq!(rows.first_hit, Some(2));
+    }
+
+    #[test]
+    fn a_matching_ancestor_is_selectable_even_when_its_child_arrives_first() {
+        let root = Path::new("photos");
+        let hits = ["Star/Star clip", "Star-night", "Star"];
+        let rows = RootRows::new(root, Ok(result(root, Complete, &hits)));
+        let expected = [
+            "Trips",
+            "Trips/Star",
+            "Trips/Star/Star clip",
+            "Trips/Star-night",
+        ];
+        assert_eq!(rows.paths.as_slice(), expected.map(|path| root.join(path)));
+        assert_eq!(rows.first_hit, Some(1));
     }
 
     #[test]
