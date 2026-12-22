@@ -10,7 +10,7 @@ use std::{
     ffi::CStr,
     io,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -21,15 +21,18 @@ use std::{
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 type Publish<'a> = dyn FnMut(io::Result<Packet>) + Send + 'a;
 
-fn player(file: Option<std::fs::File>, target: &OutputTarget) -> Result<Mpv> {
+fn player(file: Option<input::Stream>, target: &OutputTarget) -> Result<Mpv> {
     let native = !matches!(target, OutputTarget::Poster | OutputTarget::Pixels);
     let init = Mpv::new(file)?;
     init.set_option("hwdec-software-fallback", "yes")?;
     // One clip per core. Never drain the next clip's worth of buffered
     // audio on stop (notably AVFoundation when the demuxer is at EOF).
     init.set_option("gapless-audio", "no")?;
+    // Muting alone still waits for the first audio packet. On camera MP4s
+    // that can mean reading a full second of 4K video from a share first.
+    init.set_option("audio", "no")?;
+    init.set_option("demuxer-readahead-secs", "0.15")?;
     if matches!(target, OutputTarget::Poster) {
-        init.set_option("audio", "no")?;
         init.set_option("pause", "yes")?;
         init.set_option("demuxer-max-bytes", "8MiB")?;
     }
@@ -109,7 +112,7 @@ pub(super) fn play(
     source: &crate::source::FileObservation,
     commands: mpsc::Receiver<Control>,
     target: OutputTarget,
-    cancelled: &AtomicBool,
+    cancelled: &Arc<AtomicBool>,
     publish: &mut Publish<'_>,
 ) -> Result<()> {
     let path = &source.canonical_path;
@@ -123,7 +126,12 @@ pub(super) fn play(
     if cancelled.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mpv = player(Some(file), &target)?;
+    let stream = input::Stream {
+        file,
+        size: opened.size_bytes,
+        cancelled: Arc::clone(cancelled),
+    };
+    let mpv = player(Some(stream), &target)?;
     let session = Session {
         mpv: &mpv,
         commands,
@@ -373,6 +381,8 @@ impl Session<'_> {
         let mut started = Instant::now();
         let mut pending = None;
         let mut redraw = false;
+        let mut audio_requested = false;
+        let mut starting = true;
         loop {
             if self.cancelled.load(Ordering::Acquire) {
                 mpv.set_flag(c"mute", 1)?;
@@ -391,6 +401,12 @@ impl Session<'_> {
                         redraw = true;
                     }
                     Ok(Control::Mute(value)) => {
+                        if !value && !audio_requested && !poster {
+                            // Let mpv select and sync its default track once. Later
+                            // mute toggles keep the audio clock and device alive.
+                            mpv.command(&[c"set", c"aid", c"auto"])?;
+                            audio_requested = true;
+                        }
                         mpv.set_flag(c"mute", value.into())?;
                         redraw = true;
                     }
@@ -429,6 +445,11 @@ impl Session<'_> {
                         redraw = true;
                     }
                     event if timeline.restarted(&event) => {
+                        if starting && !poster {
+                            // Restore mpv's normal cushion for sustained playback.
+                            mpv.command(&[c"set", c"demuxer-readahead-secs", c"1"])?;
+                            starting = false;
+                        }
                         timeout = PLAYBACK_TIMEOUT;
                         rotation = configure_video(mpv, &mut status, poster)?;
                         redraw = true;

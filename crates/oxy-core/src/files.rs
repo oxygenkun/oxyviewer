@@ -1321,7 +1321,9 @@ pub(crate) fn video_source(path: &Path) -> std::io::Result<FileObservation> {
     {
         return Err(invalid());
     }
-    observe_file(&path)
+    // Avoid a redundant network open/close on Unix. The decoder still
+    // verifies the revision against the handle it actually reads.
+    oxy_media::source::observe_media_file(&path)
 }
 
 pub fn sidecar_path(path: &Path) -> PathBuf {

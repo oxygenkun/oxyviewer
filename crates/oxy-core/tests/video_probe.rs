@@ -68,8 +68,13 @@ fn real_playback() {
     assert!(first.status.muted && first.status.duration > 3000);
     let next = receive(&player, |s| s.position >= first.status.position + 200);
     assert!(first.pixels != next.pixels, "expected moving footage");
+    // Exercise deferred audio activation without sending audible output.
+    assert!(player.volume(0));
+    assert!(player.mute(false));
+    receive(&player, |s| !s.muted && s.position > next.status.position);
+    assert!(player.mute(true));
     assert!(player.pause(true));
-    receive(&player, |s| s.paused);
+    receive(&player, |s| s.paused && s.muted);
     let start = Instant::now();
     let mut generation = 0;
     for target in [1500, 1000, 2500] {
@@ -376,4 +381,57 @@ fn native_playing_seeks() {
             samples[28]
         );
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires libmpv, a macOS GPU and a moving gallery clip"]
+fn native_gallery_switch() {
+    use oxy_core::{playback::VideoSession, runtime::CoreRuntime};
+    let runtime = CoreRuntime::default();
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    let alternate = std::env::var_os("OXY_VIDEO_ALTERNATE").unwrap_or_else(|| clip.clone());
+    let sources =
+        [clip, alternate].map(|path| oxy_core::files::observe_file(Path::new(&path)).unwrap());
+    let mut active = None;
+    for source in sources.iter().cycle().take(6) {
+        let path = &source.canonical_path;
+        let started = Instant::now();
+        let session = VideoSession::open_gallery(
+            &runtime,
+            path.clone(),
+            path.parent().unwrap().into(),
+            source.size_bytes,
+            source.modified_at_ms,
+        )
+        .unwrap();
+        drop(active.take());
+        let first = loop {
+            let state = session.state().unwrap();
+            if state.width > 0 {
+                eprintln!(
+                    "gallery first surface {:?}, {} × {}",
+                    started.elapsed(),
+                    state.width,
+                    state.height
+                );
+                assert!(state.muted);
+                assert_eq!(state.name, path.file_name().unwrap().to_string_lossy());
+                break state.position_ms;
+            }
+            assert!(started.elapsed() < Duration::from_secs(12));
+            thread::sleep(Duration::from_millis(2));
+        };
+        let playing = Instant::now();
+        while session.state().unwrap().position_ms <= first {
+            assert!(
+                playing.elapsed() < Duration::from_secs(3),
+                "playback stalled"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        active = Some(session);
+    }
+    drop(active);
+    assert!(runtime.shutdown(Duration::from_secs(5)));
 }

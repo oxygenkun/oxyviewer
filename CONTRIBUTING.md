@@ -339,6 +339,10 @@ opening a window. On macOS it compares pixel payloads and time to first packet f
 The `native_playing_seeks` probe also measures 30 individual seeks and 30
 bursts during playback. It checks the final generation, position and continued
 playback. These measurements exclude compositor and display latency.
+On macOS, set `OXY_VIDEO_ALTERNATE` to a second moving clip to exercise
+gallery switching. The `native_gallery_switch` probe alternates between the two
+clips six times, checks muted startup and advancing playback, and reports time
+to the first native frame per session. With one fixture it reopens that clip.
 
 ```sh
 OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE=/path/to/clip.mp4 \
