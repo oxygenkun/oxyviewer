@@ -95,37 +95,64 @@ IOSurfaceRef oxy_video_lease(Renderer *r) {
     return surface;
 }
 
-// A transparent, non-interactive sibling of the host canvas. Only the movie
-// rectangle is covered. All controls remain in the host UI.
+// The host owns input. Fit the picture inside the view even when an
+// embedding toolkit resizes it while playback is paused.
 @interface OxyVideoView : NSView
+@property(nonatomic,strong) CALayer *picture;
+@property(nonatomic) CGFloat aspect;
+- (void)fitPicture;
 @end
 @implementation OxyVideoView
 - (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)fitPicture {
+    NSRect rect = self.bounds;
+    CGFloat aspect = self.aspect > 0 ? self.aspect : 1;
+    CGFloat h = MIN(NSHeight(rect), NSWidth(rect) / aspect), w = h * aspect;
+    self.picture.frame = CGRectMake((NSWidth(rect)-w)/2, (NSHeight(rect)-h)/2, w, h);
+}
+- (void)layout {
+    [super layout];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self fitPicture];
+    [CATransaction commit];
+}
 @end
 
 @interface OxyPresentation : NSObject
 @property(nonatomic,strong) OxyVideoView *view;
-@property(nonatomic,strong) CALayer *picture;
-@property(nonatomic) NSRect bounds;
+@property(nonatomic) BOOL embedded;
 @property(nonatomic) CGRect controls;
 @property(nonatomic,assign) IOSurfaceRef displayed;
 @property(nonatomic) CGFloat aspect;
 @property(atomic) uint64_t generation;
 @property(atomic) BOOL closed;
-- (void)layout;
+- (void)createView;
 @end
 
 @implementation OxyPresentation
-- (void)layout {
-    NSView *parent = self.view.superview;
-    NSRect rect = self.bounds;
-    if (!parent || self.closed) return;
-    self.view.frame = rect;
-    CGFloat aspect = self.aspect > 0 ? self.aspect : 1;
-    CGFloat h = MIN(NSHeight(rect), NSWidth(rect) / aspect), w = h * aspect;
-    self.picture.frame = CGRectMake((NSWidth(rect)-w)/2, (NSHeight(rect)-h)/2, w, h);
+- (void)createView {
+    self.view = [[OxyVideoView alloc] initWithFrame:NSZeroRect];
+    self.view.wantsLayer = YES;
+    self.view.aspect = self.aspect;
+    self.view.picture = [CALayer layer];
+    self.view.picture.opaque = YES;
+    if (self.displayed) self.view.picture.contents = (__bridge id)self.displayed;
+    [self.view.layer addSublayer:self.view.picture];
 }
 @end
+
+// Borrowed once. The host retains the view and owns placement, visibility
+// and removal. Never also install it above the window as a sibling.
+void *oxy_video_embedded_view(void *handle) {
+    if (!NSThread.isMainThread) return NULL;
+    OxyPresentation *p = (__bridge OxyPresentation *)handle;
+    if (p.closed || p.view) return NULL;
+    [p createView];
+    p.embedded = YES;
+    p.view.layer.backgroundColor = NSColor.blackColor.CGColor;
+    return (__bridge void *)p.view;
+}
 
 void *oxy_video_presentation(void) {
     return (__bridge_retained void *)[OxyPresentation new];
@@ -134,28 +161,23 @@ void *oxy_video_presentation(void) {
 void oxy_video_attach(void *handle, void *native, double x, double y, double w, double h, bool windowRect, const double controls[4], double radius) {
     NSCAssert(NSThread.isMainThread, @"Attach must run on the UI thread");
     OxyPresentation *p = (__bridge OxyPresentation *)handle;
-    if (p.closed) return;
+    if (p.closed || p.embedded) return;
     NSView *source = (__bridge NSView *)native;
     NSView *parent = source.window.contentView;
     if (!parent) return;
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (!p.view) {
-        p.view = [[OxyVideoView alloc] initWithFrame:NSZeroRect];
-        p.view.wantsLayer = YES;
-        p.picture = [CALayer layer];
-        p.picture.opaque = YES;
-        if (p.displayed) p.picture.contents = (__bridge id)p.displayed;
-        [p.view.layer addSublayer:p.picture];
+        [p createView];
         [parent addSubview:p.view positioned:NSWindowAbove relativeTo:nil];
     }
     NSRect rect = NSMakeRect(x,y,w,h);
     if (windowRect) source = nil; // convertRect:fromView:nil uses window coordinates.
     else if (!source.isFlipped) rect.origin.y = NSHeight(source.bounds) - NSMaxY(rect);
-    p.bounds = NSIntersectionRect([parent convertRect:rect fromView:source],parent.bounds);
-    [p layout];
+    p.view.frame = NSIntersectionRect([parent convertRect:rect fromView:source],parent.bounds);
+    [p.view fitPicture];
 
-    // The native sibling sits above both GPUI and WKWebView. Cut out just
+    // The native sibling sits above WKWebView. Cut out just
     // the host toolbar, keeping the picture's destination constant.
     CGRect bar = CGRectMake(controls[0], h - controls[1] - controls[3], controls[2], controls[3]);
     if (CGRectIsEmpty(bar)) {
@@ -193,11 +215,12 @@ void oxy_video_present(void *handle, IOSurfaceRef surface, double aspect, uint64
             [CATransaction setDisableActions:YES];
             if (p.aspect != aspect) {
                 p.aspect = aspect;
-                [p layout];
+                p.view.aspect = aspect;
+                [p.view fitPicture];
             }
             IOSurfaceRef previous = p.displayed;
             p.displayed = surface;
-            p.picture.contents = (__bridge id)surface;
+            p.view.picture.contents = (__bridge id)surface;
             [CATransaction commit];
             if (previous) oxy_video_release(previous);
             return;
@@ -210,12 +233,11 @@ void oxy_video_detach(void *handle) {
     OxyPresentation *p = (__bridge_transfer OxyPresentation *)handle;
     p.closed = YES;
     void (^remove)(void) = ^{
-        p.picture.contents = nil;
+        p.view.picture.contents = nil;
         if (p.displayed) oxy_video_release(p.displayed);
         p.displayed = NULL;
-        [p.view removeFromSuperview];
+        if (!p.embedded) [p.view removeFromSuperview];
         p.view = nil;
-        p.picture = nil;
     };
     if (NSThread.isMainThread) remove();
     else dispatch_async(dispatch_get_main_queue(), remove);

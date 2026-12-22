@@ -19,6 +19,7 @@ impl Drop for Surface {
 
 unsafe extern "C" {
     fn oxy_video_presentation() -> *mut c_void;
+    fn oxy_video_embedded_view(handle: *mut c_void) -> *mut c_void;
     fn oxy_video_attach(
         handle: *mut c_void,
         native: *mut c_void,
@@ -49,6 +50,16 @@ impl Presentation {
             .map(Self)
             .ok_or_else(invalid)
     }
+    /// Obtain this presentation's unattached NSView once on the main thread.
+    /// The pointer is borrowed from the presentation. The embedding toolkit
+    /// must retain the view and own its placement and removal.
+    pub fn embedded_view(&self) -> io::Result<NonNull<c_void>> {
+        // SAFETY: the presenter is live. The bridge checks thread and ownership
+        // before creating a view, and rejects repeated or mixed attachment.
+        NonNull::new(unsafe { oxy_video_embedded_view(self.0.as_ptr()) })
+            .ok_or_else(|| io::Error::other("Video stage unavailable"))
+    }
+
     /// # Safety
     /// Call on the main thread with a live NSView from the host.
     pub unsafe fn attach(&self, native: *mut c_void, rect: [f64; 4], controls: Option<[f64; 4]>) {

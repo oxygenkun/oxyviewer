@@ -343,6 +343,65 @@ fn paging_folder(profile: &Profile) -> Result<std::path::PathBuf, String> {
     folder.canonicalize().map_err(|e| e.to_string())
 }
 
+// Metal clears the native view's pixels to show AppKit underneath. A deferred
+// popup crossing that opening must stay opaque, just like the filmstrip menu.
+#[cfg(target_os = "macos")]
+fn video_overlay(cx: &mut HeadlessAppContext) -> Result<(), String> {
+    use crate::loupe::video::{native_video_view, video_stage};
+
+    struct Stage(gpui::NativeView);
+    impl Render for Stage {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .size_full()
+                .child(video_stage(
+                    Some(self.0.clone()),
+                    None,
+                    div().size_full().occlude(),
+                ))
+                .child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(px(40.))
+                        .top(px(40.))
+                        .size(px(40.))
+                        .bg(gpui::rgb(0xff0000)),
+                ))
+        }
+    }
+
+    let presentation = oxy_media::video::Presentation::new().map_err(|e| e.to_string())?;
+    let win = cx
+        .open_window(size(px(120.), px(120.)), |window, cx| {
+            let view = native_video_view(&presentation, window, cx).unwrap();
+            cx.new(|_| Stage(view))
+        })
+        .map_err(|e| e.to_string())?;
+    assert!(presentation.embedded_view().is_err());
+    for scale in [1., 2.] {
+        cx.simulate_window_scale_factor_change(win.into(), scale);
+        cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .map_err(|e| e.to_string())?;
+        let image = cx
+            .capture_screenshot(win.into())
+            .map_err(|e| e.to_string())?;
+        let center = image.get_pixel(image.width() / 2, image.height() / 2);
+        assert_eq!(image.get_pixel(10, 10)[3], 0, "video opening is covered");
+        assert_eq!(
+            center.0,
+            [255, 0, 0, 255],
+            "popup behind video at scale {scale}"
+        );
+    }
+    cx.update_window(win.into(), |_, window, _| window.remove_window())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn workspace() -> Result<(), String> {
     use crate::settings::Section;
     let profile = Profile::new(true)?;
@@ -356,6 +415,8 @@ fn workspace() -> Result<(), String> {
     );
     cx.update(crate::ui::theme::init);
     cx.update(crate::shell::actions::install);
+    #[cfg(target_os = "macos")]
+    video_overlay(&mut cx)?;
     let mut model = None;
     let settings = crate::settings::Settings::snapshot_settings(&app)?;
     let mut queues = Some(app.queue_diagnostics.collect(std::time::Instant::now())?);
