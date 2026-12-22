@@ -1,57 +1,56 @@
-//! The entire helper owns exactly one verified file. No filesystem path or
-//! user-provided URL reaches loadfile. Registration can outlive the Mpv handle,
-//! so the callbacks use process-lifetime storage and never borrow the caller.
-use libmpv2::Mpv;
-use libmpv2_sys as sys;
+//! Each mpv core can open its own validated handle once. Concurrent posters
+//! and playback cannot consume each other's streams.
+use super::mpv::{Mpv, StreamInfo};
 use std::{
     ffi::{CStr, c_char, c_void},
     fs::File,
+    io,
     io::{Read, Seek, SeekFrom},
     ptr,
     sync::Mutex,
 };
 
-static SOURCE: Mutex<Option<File>> = Mutex::new(None);
-pub const URL: &str = "oxyclip://selected";
+pub(super) type Source = Mutex<Option<File>>;
+pub(super) const URL: &CStr = c"oxyclip://selected";
 
-pub fn register(mpv: &Mpv, file: File) -> libmpv2::Result<()> {
-    *SOURCE.lock().unwrap() = Some(file);
-    // SAFETY: the protocol name and callbacks are static. No borrowed state.
+pub(super) fn register(mpv: &Mpv) -> io::Result<()> {
+    // SAFETY: the source has a stable allocation owned by this core through
+    // terminate_destroy. Only the callback can take the file, under the lock.
     let result = unsafe {
-        sys::mpv_stream_cb_add_ro(
+        (mpv.api.stream_cb_add_ro)(
             mpv.ctx.as_ptr(),
             c"oxyclip".as_ptr(),
-            ptr::null_mut(),
-            Some(open),
+            ptr::from_ref(&*mpv.source).cast_mut().cast(),
+            open,
         )
     };
     if result < 0 {
-        return Err(libmpv2::Error::Raw(result));
+        return Err(io::Error::other(format!(
+            "Cannot register video input: {result}"
+        )));
     }
     Ok(())
 }
 
-unsafe extern "C" fn open(
-    _: *mut c_void,
-    uri: *mut c_char,
-    info: *mut sys::mpv_stream_cb_info,
-) -> i32 {
+unsafe extern "C" fn open(data: *mut c_void, uri: *mut c_char, info: *mut StreamInfo) -> i32 {
     // SAFETY: libmpv supplies a NUL-terminated URI and a writable info slot.
-    if unsafe { CStr::from_ptr(uri) }.to_bytes() != URL.as_bytes() {
-        return libmpv2::mpv_error::LoadingFailed;
+    if unsafe { CStr::from_ptr(uri) } != URL {
+        return -13;
     }
-    let Some(file) = SOURCE.lock().ok().and_then(|mut source| source.take()) else {
-        return libmpv2::mpv_error::LoadingFailed;
+    // SAFETY: the registered pointer stays valid until the core stops.
+    let source = unsafe { &*data.cast::<Source>() };
+    let Some(file) = source.lock().ok().and_then(|mut source| source.take()) else {
+        return -13;
     };
     let cookie = Box::into_raw(Box::new(file)).cast();
     // SAFETY: libmpv owns the cookie until exactly one close callback.
     unsafe {
-        info.write(sys::mpv_stream_cb_info {
+        info.write(StreamInfo {
             cookie,
-            read_fn: Some(read),
-            seek_fn: Some(seek),
-            size_fn: Some(size),
-            close_fn: Some(close),
+            read_fn: read,
+            seek_fn: seek,
+            size_fn: size,
+            close_fn: close,
             cancel_fn: None,
         });
     }

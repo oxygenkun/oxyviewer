@@ -1,16 +1,22 @@
-//! A native child clipped to the Loupe stage. The parent handle is obtained
-//! by the UI adapter, never by IPC. The helper gets only the child ID.
+//! Native Loupe geometry. The UI adapter supplies a host handle directly.
 use raw_window_handle::RawWindowHandle;
-use std::{io, num::NonZeroU32, sync::Mutex};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+};
 
 #[cfg(target_os = "linux")]
 mod x11;
 #[cfg(target_os = "linux")]
-use x11::Child;
+use std::num::NonZeroU32;
+#[cfg(target_os = "linux")]
+use x11::Child as Host;
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
-use win32::Child;
+use win32::Host;
+#[cfg(windows)]
+pub(super) use win32::Placement;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Rect {
@@ -47,32 +53,49 @@ impl Rect {
 
 #[derive(Default)]
 struct Stage {
-    child: Option<Child>,
-    last: Option<Rect>,
+    host: Option<Arc<Host>>,
+    last: Option<(Rect, Option<Rect>)>,
     error: Option<String>,
 }
 
 pub struct Presentation(Mutex<Stage>);
 
+/// A render worker retains its stage without retaining the UI session.
+#[derive(Clone)]
+pub struct Window(Arc<Host>);
+
+#[cfg(target_os = "linux")]
+impl Window {
+    pub(super) fn id(&self) -> NonZeroU32 {
+        self.0.id
+    }
+}
+
 impl Presentation {
     pub fn new() -> io::Result<Self> {
         Ok(Self(Mutex::default()))
     }
-    pub fn window_id(&self) -> Result<Option<NonZeroU32>, String> {
+    pub fn window(&self) -> Result<Option<Window>, String> {
         let stage = self.0.lock().unwrap();
         if let Some(error) = &stage.error {
             return Err(error.clone());
         }
-        Ok(stage.child.as_ref().map(|child| child.id))
+        Ok(stage.host.as_ref().map(|c| Window(Arc::clone(c))))
     }
     /// Call on the parent window's UI thread while the window is live.
-    pub fn attach(&self, parent: RawWindowHandle, rect: [f64; 4], scale: f64) {
+    pub fn attach(
+        &self,
+        parent: RawWindowHandle,
+        rect: [f64; 4],
+        scale: f64,
+        controls: Option<[f64; 4]>,
+    ) {
         let mut stage = self.0.lock().unwrap();
         if stage.error.is_some() {
             return;
         }
-        if let Err(error) = stage.layout(parent, rect, scale) {
-            stage.child = None;
+        if let Err(error) = stage.layout(parent, rect, scale, controls) {
+            stage.host = None;
             stage.error = Some(error);
         }
     }
@@ -84,18 +107,34 @@ impl Stage {
         parent: RawWindowHandle,
         rect: [f64; 4],
         scale: f64,
+        controls: Option<[f64; 4]>,
     ) -> Result<(), String> {
+        let controls = super::control_region(rect, controls)
+            .map(|bar| Rect::pixels(bar, scale))
+            .transpose()?;
         let rect = Rect::pixels(rect, scale)?;
-        if self.last == Some(rect) {
+        if self.last == Some((rect, controls)) {
             return Ok(());
         }
-        if self.child.is_none() && rect.visible() {
-            self.child = Some(Child::create(parent)?);
+        if self.host.is_none() && rect.visible() {
+            self.host = Some(Arc::new(Host::create(parent)?));
         }
-        if let Some(child) = &self.child {
-            child.place(rect)?;
+        #[cfg(windows)]
+        if let Some(host) = &self.host {
+            let radius = (super::VIDEO_CONTROL_RADIUS * scale).round() as i32;
+            host.update(rect, controls, radius);
         }
-        self.last = Some(rect);
+        #[cfg(target_os = "linux")]
+        if let Some(child) = &self.host {
+            if rect.visible() {
+                let radius = (super::VIDEO_CONTROL_RADIUS * scale).round() as i32;
+                child.clip(rect, controls, radius)?;
+            }
+            if self.last.is_none_or(|(last, _)| last != rect) {
+                child.place(rect)?;
+            }
+        }
+        self.last = Some((rect, controls));
         Ok(())
     }
 }

@@ -1,5 +1,5 @@
 //! One explicitly opened local video. The host holds the session and the
-//! worker owns the helper, including its bounded shutdown on cancellation.
+//! worker owns the decoder, including its bounded shutdown on cancellation.
 use super::{Playback, VideoAction, VideoState};
 use oxy_media::video::{OutputTarget, Presentation, Status, Transfer};
 use parking_lot::Mutex;
@@ -141,7 +141,6 @@ fn run(
     latest: &Mutex<Result<SessionState, String>>,
     rx: mpsc::Receiver<VideoAction>,
 ) -> Result<(), String> {
-    let helper = oxy_media::video::helper_path().map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
     let output = OutputTarget::Surface;
     #[cfg(not(target_os = "macos"))]
@@ -151,8 +150,8 @@ fn run(
             let Some(view) = target.upgrade() else {
                 return Ok(());
             };
-            if let Some(id) = view.window_id()? {
-                break OutputTarget::Window(id);
+            if let Some(window) = view.window()? {
+                break OutputTarget::Window(window);
             }
             if start.elapsed() > Duration::from_secs(10) {
                 return Err("Video stage unavailable".into());
@@ -162,7 +161,7 @@ fn run(
         }
     };
     let player = match source {
-        Input::Observed(source) => Playback::from_source(&helper, &source, output),
+        Input::Observed(source) => Playback::from_source(&source, output),
         Input::Gallery {
             root,
             bytes,
@@ -170,9 +169,9 @@ fn run(
         } => {
             let source = crate::files::checked_video_source(&root, &path, bytes, modified)
                 .map_err(|e| e.to_string())?;
-            Playback::from_source(&helper, &source, output)
+            Playback::from_source(&source, output)
         }
-        Input::Picked => Playback::start(&helper, &path, output),
+        Input::Picked => Playback::start(&path, output),
     }
     .map_err(|e| e.to_string())?;
     loop {
@@ -181,7 +180,7 @@ fn run(
         }
         #[cfg(not(target_os = "macos"))]
         if let Some(view) = target.upgrade() {
-            view.window_id()?;
+            view.window()?;
         }
         match rx.recv_timeout(Duration::from_millis(5)) {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -216,8 +215,6 @@ fn run(
             }
         }
     }
-    player.mute(true);
-    player.pause(true);
     Ok(())
 }
 

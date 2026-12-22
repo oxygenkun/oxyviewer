@@ -1,0 +1,9 @@
+diff --git a/video/out/mac/view.swift b/video/out/mac/view.swift
+index f8cc625..8ac4271 100644
+--- a/video/out/mac/view.swift
++++ b/video/out/mac/view.swift
+@@ -32,2 +32,2 @@ class View: NSView, CALayerDelegate {
+-        if let metalLayer = layer as? MetalLayer {
+-            return !metalLayer.isOpaque
++        if let metalLayer = layer as? CAMetalLayer {
++            return metalLayer.isOpaque

@@ -191,10 +191,15 @@ impl Render for Player {
                     #[cfg(target_os = "macos")]
                     if let raw_window_handle::RawWindowHandle::AppKit(view) = handle.as_raw() {
                         // SAFETY: GPUI paints on the main thread with the live NSView.
-                        unsafe { target.attach(view.ns_view.as_ptr(), rect) }
+                        unsafe { target.attach(view.ns_view.as_ptr(), rect, None) }
                     }
                     #[cfg(not(target_os = "macos"))]
-                    target.attach(handle.as_raw(), rect, f64::from(window.scale_factor()));
+                    target.attach(
+                        handle.as_raw(),
+                        rect,
+                        f64::from(window.scale_factor()),
+                        None,
+                    );
                 }
             },
         )

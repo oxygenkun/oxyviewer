@@ -1,3 +1,6 @@
 3rdpart/ffmpeg/*.sh text eol=lf
 3rdpart/libheif/*.sh text eol=lf
 3rdpart/libheif/COPYING text eol=lf
+3rdpart/video/*.sh text eol=lf
+3rdpart/video/*.patch text eol=lf
+3rdpart/video/FTL.TXT text eol=lf

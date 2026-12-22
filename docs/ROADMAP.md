@@ -19,6 +19,10 @@ management. The [P3–P6 report](research/2026-12-14-gpui-p3-p6.md) separates
 working features from open performance and platform checks. Tauri remains
 the default frontend and packaging target.
 
+- [~] [Video playback](adr/0011-in-process-video.md) and posters use private
+  shared builds of libmpv 0.42.0, libplacebo and FFmpeg in both hosts.
+  Windows uses DirectComposition without a video child window. Target-machine checks
+  remain for Windows D3D11, Linux GPU acceleration and installers.
 - [~] P7 adds batch edits with partial tag states, hierarchical tag search,
   file operations, XMP sync, migration progress and paged selection recovery.
   Cross-volume recovery and OS-specific dialogs still need qualification.

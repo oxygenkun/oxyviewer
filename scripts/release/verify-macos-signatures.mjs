@@ -2,10 +2,11 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 function verifyApp(appPath) {
   // Check sidecars explicitly as well as the resource seal on the whole app.
-  for (const executable of ["oxyviewer", "oxy-ffmpeg", "oxy-ffprobe", "oxy-video-player"]) {
+  for (const executable of ["oxyviewer", "oxy-ffmpeg", "oxy-ffprobe"]) {
     execFileSync("codesign", [
       "--verify", "--strict", "--verbose=2",
       join(appPath, "Contents", "MacOS", executable),
@@ -17,20 +18,35 @@ function verifyApp(appPath) {
   console.log(`Verified macOS signatures: ${appPath}`);
 }
 
-function verifyDmg(dmgPath) {
+async function verifyDmg(dmgPath) {
   const mountPath = mkdtempSync(join(tmpdir(), "oxyviewer-signatures-"));
   let mounted = false;
   try {
     // The DMG embeds the repository license. Accept its mount prompt without
-    // installing or running the application; keep the image read-only.
+    // installing the application. Keep the image read-only.
     execFileSync("hdiutil", [
       "attach", "-readonly", "-nobrowse", "-mountpoint", mountPath, dmgPath,
     ], { input: "Y\n", stdio: ["pipe", "inherit", "inherit"] });
     mounted = true;
-    verifyApp(join(mountPath, "OxyViewer.app"));
+    const app = join(mountPath, "OxyViewer.app");
+    verifyApp(app);
+    // Run the packaged loader from the read-only volume, with no developer
+    // library paths. This also checks the DMG's own runtime and notices.
+    const verifier = join(import.meta.dirname, "../../3rdpart/video/verify.mjs");
+    execFileSync(process.execPath, [verifier, app], { stdio: "inherit" });
   } finally {
     if (mounted) {
-      execFileSync("hdiutil", ["detach", mountPath], { stdio: "inherit" });
+      // The OS can briefly retain files after verifying a newly loaded dylib.
+      // Never force-detach a busy volume.
+      for (let attempt = 0; ; attempt++) {
+        try {
+          execFileSync("diskutil", ["eject", mountPath], { stdio: "inherit" });
+          break;
+        } catch (error) {
+          if (attempt === 3) throw error;
+          await delay(500 * (attempt + 1));
+        }
+      }
     }
     rmdirSync(mountPath);
   }
@@ -46,7 +62,7 @@ try {
     if (absolutePath.endsWith(".app")) {
       verifyApp(absolutePath);
     } else if (absolutePath.endsWith(".dmg")) {
-      verifyDmg(absolutePath);
+      await verifyDmg(absolutePath);
     } else {
       throw new Error(`Expected a .app or .dmg: ${path}`);
     }

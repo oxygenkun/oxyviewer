@@ -4,6 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { macVideoBundle } from "../3rdpart/video/prepare.mjs";
+import { validateConfig } from "../3rdpart/video/build.mjs";
+import { stageRuntimeTerms } from "../3rdpart/video/stage.mjs";
 import { prefixDigest } from "../3rdpart/ffmpeg/prepare.mjs";
 import { buildArgs } from "../apps/desktop/scripts/tauri-args.mjs";
 import { checkSubmodules, checkWindowsPackages, selectVcpkgRoot } from "./dependencies.mjs";
@@ -44,7 +47,7 @@ test("Tauri locks the Cargo runner without changing app arguments or standalone 
   assert.equal(buildArgs(["build", "--help"]).native, undefined);
 });
 
-test("local video helper follows the application profile and ignores trailing application flags", () => {
+test("local video runtime follows the application profile and ignores trailing application flags", () => {
   for (const [args, release] of [
     [["dev"], false],
     [["dev", "--release"], true],
@@ -152,4 +155,59 @@ test("Windows requires both pinned packages and the libde265 feature on the same
   assert.throws(() => checkWindowsPackages(status.replace("1.1.3", "1.1.2")), /libde265:/);
   assert.throws(() => checkWindowsPackages(status.replace("Feature: libde265", "Feature: hevc")), /features/);
   assert.throws(() => checkWindowsPackages(status.replace("x64-windows-static-md", "x64-windows")), /libheif:/);
+});
+
+test("video recipe rejects license drift, missing codecs and incomplete GPU backends", () => {
+  const defines = (prefix, value, names) =>
+    names.split(" ").map(name => `#define ${prefix}_${name} ${value}\n`).join("");
+  const mpv = defines("HAVE", 0, "GPL X11 LUA JAVASCRIPT CPLUGINS") +
+    defines("HAVE", 1, "GL EGL VAAPI_DRM CUDA_INTEROP PULSE");
+  const ff = defines("CONFIG", 0, "GPL NONFREE VERSION3 NETWORK LIBX264 LIBX265") +
+    defines("CONFIG", 1, "H264_DECODER HEVC_DECODER PRORES_DECODER LIBDAV1D_DECODER VP9_DECODER " +
+      "AAC_DECODER OPUS_DECODER FLAC_DECODER RAWVIDEO_DECODER MATROSKA_DEMUXER MOV_DEMUXER " +
+      "AVI_DEMUXER YUV4MPEGPIPE_DEMUXER MPEGTS_DEMUXER HEVC_VAAPI_HWACCEL H264_VAAPI_HWACCEL");
+  validateConfig("linux", mpv, ff);
+  for (const flag of ["GPL 0", "X11 0", "LUA 0", "EGL 1"]) {
+    assert.throws(() => validateConfig("linux", mpv.replace(flag, flag.slice(0, -1) + "9"), ff), /HAVE_/);
+  }
+  for (const flag of ["GPL 0", "NONFREE 0", "NETWORK 0", "HEVC_DECODER 1"]) {
+    assert.throws(() => validateConfig("linux", mpv, ff.replace(flag, "")), /CONFIG_/);
+  }
+  for (const [platform, flags, decoder] of [
+    ["win32", "D3D11 D3D_HWACCEL WASAPI SHADERC SPIRV_CROSS", "D3D11VA"],
+    ["darwin", "GL_COCOA VIDEOTOOLBOX_GL COREAUDIO AVFOUNDATION", "VIDEOTOOLBOX"],
+  ]) {
+    const config = mpv + defines("HAVE", 1, flags);
+    const codecs = ff.replaceAll("VAAPI", decoder);
+    validateConfig(platform, config, codecs);
+    for (const flag of flags.split(" ")) {
+      assert.throws(() => validateConfig(platform, config.replace("HAVE_" + flag + " 1", ""), codecs), /HAVE_/);
+    }
+    assert.throws(() => validateConfig(platform, config, ff), /CONFIG_/);
+  }
+});
+
+test("only ad-hoc macOS bundles use the library validation exception", () => {
+  const config = { signingIdentity: "-" };
+  assert.equal(macVideoBundle(config, []).entitlements, "video-adhoc.plist");
+  const signed = macVideoBundle(config, ["libmpv.2.dylib"], "Developer ID Application: Example");
+  assert.equal(signed.entitlements, undefined);
+  assert.deepEqual(signed.frameworks, ["libmpv.2.dylib"]);
+  assert.equal(macVideoBundle({ signingIdentity: "Developer ID Application: Example" }, []).entitlements, undefined);
+});
+
+test("supplement the license texts of shipped video dependencies only", t => {
+  const notices = temporaryDirectory(t);
+  mkdirSync(join(notices, "ffmpeg"));
+  writeFileSync(join(notices, "ffmpeg/COPYING.LGPLv2.1"), "LGPL");
+  const read = path => readFileSync(join(notices, path), "utf8");
+  stageRuntimeTerms(["libmpv.so.2", "libavcodec.so.63"], notices);
+  assert.throws(() => read("freetype/FTL.TXT"), { code: "ENOENT" });
+  stageRuntimeTerms(["libfreetype.6.dylib", "libintl.8.dylib", "libglib-2.0.0.dylib"], notices);
+  assert.match(read("freetype/FTL.TXT"), /The FreeType Project LICENSE/);
+  assert.equal(read("gettext/libintl-LGPL-2.1.txt"), "LGPL");
+  assert.equal(read("glib/LGPL-2.1-or-later.txt"), "LGPL");
+  writeFileSync(join(notices, "glib/LGPL-2.1-or-later.txt"), "upstream");
+  stageRuntimeTerms(["libglib-2.0-0.dll"], notices);
+  assert.equal(read("glib/LGPL-2.1-or-later.txt"), "upstream");
 });

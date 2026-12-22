@@ -1,8 +1,11 @@
 # Bundled FFmpeg
 
+This guide covers the photo pipeline. The [video runtime](../3rdpart/video/README.md)
+builds separate shared libraries on every platform from the same archive.
+
 OxyViewer ships standalone `oxy-ffmpeg` and `oxy-ffprobe` programs built from
-unmodified FFmpeg 9.1. On Windows the application does not link FFmpeg
-libraries. On macOS and Linux the pinned libheif FFmpeg decoder links the same
+unmodified FFmpeg 9.1. On Windows the photo pipeline uses only these executables.
+On macOS and Linux the pinned libheif FFmpeg decoder links the same
 statically built libraries into the application, so the relink and
 corresponding-source material below covers the application packages as well.
 The source URL and SHA-256 are pinned in `3rdpart/ffmpeg/source.json`.
@@ -152,8 +155,9 @@ the same license/build materials as the installers; CI expands
 the finished ZIP and verifies that extracted layout before upload:
 
 Extract the portable ZIP as a directory and launch `OxyViewer.exe` in place.
-Keep `oxy-ffmpeg.exe`, `oxy-ffprobe.exe`, and the `licenses` directory beside
-the application; moving only the main executable produces an incomplete build.
+Keep `oxy-ffmpeg.exe`, `oxy-ffprobe.exe`, `video` and `licenses` beside the
+application. The ZIP uses the installer resource map for the notices and
+includes the [private video runtime](../3rdpart/video/README.md) separately.
 
 ```sh
 node 3rdpart/ffmpeg/prepare.mjs --verify-bundle target/release/bundle/macos/OxyViewer.app

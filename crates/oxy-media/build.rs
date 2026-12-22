@@ -10,6 +10,14 @@ fn main() {
 
     track_native_archives(&manifest_dir);
     build_apple_media(&manifest_dir);
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo:rerun-if-changed=src/video/egl.c");
+        cc::Build::new()
+            .file("src/video/egl.c")
+            .compile("oxy_video_egl");
+        println!("cargo:rustc-link-lib=EGL");
+        println!("cargo:rustc-link-lib=X11");
+    }
     build_libjpeg(&manifest_dir);
 
     println!("cargo:rerun-if-changed={}", wrapper.display());

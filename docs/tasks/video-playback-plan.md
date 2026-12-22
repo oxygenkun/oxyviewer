@@ -1,5 +1,10 @@
 # OxyViewer 视频播放实施方案
 
+播放与封面已按照 [ADR 0011](../adr/0011-in-process-video.md) 改为进程内动态加载。
+macOS 保留 OpenGL、IOSurface 和 Core Animation，Windows 使用应用提供的 D3D11
+纹理。参见[实测记录](../research/2026-12-22-in-process-video.md)。
+下文关于辅助进程、跨进程传帧和系统 libmpv 的方案仅保留为历史记录。
+
 2026-12-20 · macOS 已接入 Tauri 和 GPUI 正式 Loupe，支持显式打开一个本地视频。
 见[运行方式](../../CONTRIBUTING.md#experimental-video-playback)、[原生分辨率验证](../research/2026-12-19-native-video.md)和[GPU 与色调映射验证](../research/2026-12-20-video-loupe.md)。
 已实现图库混排、静态封面、视频筛选、只读检查器和打包流程。macOS 已实测，Windows D3D11
@@ -64,34 +69,32 @@ macOS/Linux 的 libheif 还依赖同一套静态库，见[打包说明](../FFMPE
 优先验证 `-Dgpl=false` 和动态链接 libmpv，逐项审查 Rust 绑定、实际链接库、构建选项及
 源码、替换或重链接要求。单靠配置开关或进程隔离无法判定整包的授权。未通过前仅做原型。
 
-## 模块和数据流
+## 当前模块和数据流
 
 ```mermaid
 flowchart LR
-    UI[React Loupe] -->|控制| T[Tauri]
-    T --> C[core playback]
-    Gp[GPUI Loupe] --> C
-    C --> M[oxy-media 播放会话]
-    M <-->|控制、事件和最新帧| H[oxy-video / libmpv]
+    UI[React Loupe] <-->|命令、布局、状态| T[Tauri]
+    T <--> C[oxy-core 播放会话]
+    Gp[GPUI Loupe] <--> C
+    C <-->|有界命令与最新状态| M[oxy-media 解码线程]
+    M <-->|进程内 Client API| H[私有 libmpv 和 FFmpeg]
     H --> A[系统音频设备]
-    M -->|帧租约| F[oxy-media 二进制协议]
-    F --> V[WebGL2 画布]
-    M -->|帧租约| Gp
-    C -->|状态快照| Gp
-    C -->|状态快照| T
-    T -->|低频事件| UI
+    M --> V[IOSurface、D3D11 纹理或 X11 子窗口]
     G[网格与胶片栏] --> R[ResourceService]
     R --> P[oxy-media 静态封面]
-    P --> B[现有预览缓存与 lease]
+    P <--> H
+    P --> B[预览缓存与租约]
 ```
 
 | 归属 | 实施入口和职责 |
 | --- | --- |
-| oxy-media | [AssetKind](../../crates/oxy-media/src/types.rs) 增加 `Video`。新增 `video/` 管理辅助进程、探测、封面和有界帧租约。辅助程序独立构建，由 media 维护，只有它链接 libmpv |
-| oxy-core | 新增 `playback` 模块，由 OxyApp 装配，负责选择顺序、准入、命令校验、状态发布和 CoreRuntime 停止。files 校验来源，resources 沿用已有静态预览和元数据调度 |
-| src-tauri | 转发命令与事件，在[现有异步协议](../../apps/desktop/src-tauri/src/lib.rs)增加只读帧路由，绑定请求窗口和会话。窗口销毁时通知 core。桌面层不做解码或调度 |
-| React | [Loupe](../../apps/desktop/src/components/loupe/Loupe.tsx) 保留导航、胶片栏和状态区，按类型挂载照片或 VideoPlayer 子组件。后者负责画布、控件、焦点和订阅清理 |
-| GPUI | [Loupe](../../apps/desktop-gpui/src/loupe.rs) 在照片 full 和预解码之前按类型分流，通过 services 订阅同一套 core 状态，直接取帧。播放与静音用 Kit Button，进度和音量用 Kit Slider，按会话持有状态和订阅 |
+| oxy-media | [video](../../crates/oxy-media/src/video.rs) 动态加载私有运行库，核对已打开文件，管理独立解码器、原生呈现和封面 |
+| oxy-core | [playback](../../crates/oxy-core/src/playback.rs) 管理会话、控制、定位代次和最新帧。files 校验来源，resources 调度封面 |
+| src-tauri | [video](../../apps/desktop/src-tauri/src/video.rs) 绑定窗口与会话，传递控件布局和状态，不接收视频像素 |
+| React | [VideoLoupe](../../apps/desktop/src/components/loupe/VideoLoupe.tsx) 管理控件、焦点、播放区域和状态订阅 |
+| GPUI | [video](../../apps/desktop-gpui/src/loupe/video.rs) 管理原生视口、控件和状态订阅，复用相同的播放会话 |
+
+## 原始功能规划
 
 ### 文件发现和封面
 

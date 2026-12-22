@@ -1,8 +1,8 @@
 //! GPU readback is intentionally confined to this test target.
 use super::*;
-use crate::video::{Packet, Process, Transfer};
+use crate::video::{Decoder, Packet, Transfer};
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -35,13 +35,11 @@ fn read_pixels<T>(packet: &Packet, inspect: impl FnOnce(&[u8], usize) -> T) -> T
 
 fn play(file: &str, mut inspect: impl FnMut(&Packet)) {
     let root = PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURES").unwrap());
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let source = crate::source::observe_file(&root.join(file)).unwrap();
     let (commands, input) = mpsc::channel();
     let (tx, rx) = mpsc::sync_channel(2);
     let start = Instant::now();
-    let process = Process::start(
-        Path::new(&helper),
+    let decoder = Decoder::start(
         &source,
         input,
         crate::video::OutputTarget::Surface,
@@ -72,11 +70,11 @@ fn play(file: &str, mut inspect: impl FnMut(&Packet)) {
     assert!(count > 1);
     drop(commands);
     drop(rx);
-    drop(process);
+    drop(decoder);
 }
 
 #[test]
-#[ignore = "requires macOS GPU, local oxy-video and video-fixtures.sh"]
+#[ignore = "requires macOS GPU, local libmpv and video-fixtures.sh"]
 fn native_hdr_mapping() {
     let mut samples = [[0; 9]; 3];
     for (i, (file, transfer)) in [
@@ -109,7 +107,7 @@ fn native_hdr_mapping() {
 }
 
 #[test]
-#[ignore = "requires macOS GPU, local oxy-video and video-fixtures.sh"]
+#[ignore = "requires macOS GPU, local libmpv and video-fixtures.sh"]
 fn native_surface_matrix() {
     for (name, w, h) in [
         ("4k60.mkv", 3840, 2160),
@@ -154,15 +152,13 @@ fn native_surface_matrix() {
 }
 
 #[test]
-#[ignore = "requires macOS GPU, local oxy-video and video-fixtures.sh"]
+#[ignore = "requires macOS GPU, local libmpv and video-fixtures.sh"]
 fn leased_surfaces_block_reuse_and_resume_after_release() {
     let root = PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURES").unwrap());
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let source = crate::source::observe_file(&root.join("portrait.mp4")).unwrap();
     let (commands, input) = mpsc::channel();
     let (tx, rx) = mpsc::channel();
-    let process = Process::start(
-        Path::new(&helper),
+    let decoder = Decoder::start(
         &source,
         input,
         crate::video::OutputTarget::Surface,
@@ -181,31 +177,5 @@ fn leased_surfaces_block_reuse_and_resume_after_release() {
     assert!(next().surface.is_some());
     drop(commands);
     drop(rx);
-    drop(process);
-}
-
-#[test]
-fn surface_header_has_no_inline_pixels_and_cannot_mix_with_software_frames() {
-    use crate::video::{HEADER_BYTES, Status};
-    let status = Status {
-        layout: Layout {
-            width: 7680,
-            height: 4320,
-            aspect: 16. / 9.,
-        },
-        transfer: Transfer::Hlg,
-        hardware: true,
-        generation: 9,
-        ..Status::default()
-    };
-    let mut output = Vec::new();
-    status.write_header(&mut output, true).unwrap();
-    assert_eq!(output.len(), HEADER_BYTES);
-    let frame = Packet::read_from(output.as_slice(), true).unwrap();
-    assert_eq!(frame.status, status);
-    assert_eq!(frame.pixels.capacity(), 0);
-    assert!(Packet::read(output.as_slice()).is_err());
-    output.clear();
-    status.write_header(&mut output, false).unwrap();
-    assert!(Packet::read_from(output.as_slice(), true).is_err());
+    drop(decoder);
 }

@@ -10,7 +10,8 @@ each component retains the upstream build system appropriate to its artifact.
 | LibRaw 0.22.3 | `3rdpart/libraw` Git submodule | Static library linked into OxyViewer |
 | libjpeg-turbo 3.2.2 | `3rdpart/libjpeg-turbo` Git submodule | Static JPEG library. On MSVC, `WITH_CRT_DLL` follows the Rust target's C runtime selection so the library and its wrappers use the same CRT. |
 | libheif 1.23.7 | URL and SHA-256 in `3rdpart/libheif/source.json`, built with the pinned FFmpeg decoder on macOS/Linux; the vcpkg curated registry at revision `b7231dbf6f3963041f39f89a6fe3765528c5e3b3` (libde265 1.1.3 decoder) on Windows | Static native library linked through `libheif-rs` |
-| [libmpv](video/README.md) | Client API 2.x. Windows archive and checksum in `video/prepare.mjs`. macOS records the build host libraries. Linux uses the distribution runtime. | Separate video helper, with provenance in `licenses/video/runtime.json` |
+| [libmpv 0.42.0](video/README.md) | SHA-256 in `video/source.json`, built with GPL disabled and a private shared build of the pinned FFmpeg source | Client API 2.6 loaded in process from the package. See `licenses/video/runtime.json` |
+| [libplacebo 7.387.0](video/placebo.json) | Pinned archive and fast_float 8.0.2 headers, built privately for libmpv | Shared library with notices under `licenses/video/libplacebo` |
 | FFmpeg 9.1 | URL and SHA-256 in `3rdpart/ffmpeg/source.json` | Standalone `oxy-ffmpeg` and `oxy-ffprobe` sidecars, plus the static prefix that libheif links on macOS/Linux |
 | sqlite-vec 0.1.9 | Exact Cargo version in `Cargo.toml` and checksum in `Cargo.lock` | Statically compiled C SQLite extension used by the rebuildable person feature cache |
 | ORT DirectML 1.24.4 + DirectML 1.15.4 | Official NuGet URLs, package and DLL SHA-256 in `crates/oxy-people/src/environment/ort.rs` | Explicit optional Windows runtime download; atomic version directory with licenses/notices; no WinML dependency in the main flow |
