@@ -6340,6 +6340,7 @@ version = "0.2.3"
 dependencies = [
  "async-channel",
  "dirs 6.0.0",
+ "embed-resource",
  "gpui",
  "gpui-kit",
  "gpui_platform",
@@ -6354,6 +6355,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows 0.62.2",
 ]
 
 [[package]]
