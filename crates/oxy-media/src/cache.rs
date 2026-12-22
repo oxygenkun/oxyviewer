@@ -4,7 +4,7 @@ mod encode;
 mod model;
 mod store;
 
-pub(crate) use encode::{ensure_srgb_icc, write_jpeg_atomically};
+pub(crate) use encode::{ensure_srgb_icc, write_jpeg_atomically, write_jpeg_atomically_cancelled};
 
 pub(crate) use model::candidate_rank;
 pub use model::{

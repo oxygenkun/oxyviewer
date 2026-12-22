@@ -1,7 +1,7 @@
 use crate::types::{AssetKind, RenderLevel};
 
 pub(crate) const RAW_PREVIEW: &str = "raw-native-v11-largest-camera-jpeg";
-pub(crate) const RAW_FULL: &str = "raw-native-full-v10-camera-jpeg-interim";
+pub(crate) const RAW_FULL: &str = "raw-native-full-v11-developed-444";
 pub(crate) const RAW_THUMBNAIL: &str = "raw-thumbnail-v2-decoder-pixels";
 pub(crate) const HEIF_PREVIEW: &str = "heif-native-preview-v13-associated-items";
 pub(crate) const HEIF_FULL: &str = "heif-source-jpeg-v2-facts-v1";

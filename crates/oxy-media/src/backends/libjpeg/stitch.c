@@ -146,12 +146,13 @@ static void oxy_prepare_output(oxy_state *s) {
     s->output.dest = &s->destination.base;
 }
 
-/* Encode an already assembled RGB canvas without a second full-size copy.
-   Keep the same 4:4:4 sampling and quality as the HEIF pixel fallback. */
+/* HEIF fallback and developed RAW use quality 95 with full chroma sampling.
+   Attach a caller-provided ICC profile without reopening the staged JPEG. */
 int oxy_libjpeg_encode_cache_rgb(const unsigned char *rgb, size_t length,
-                    uint32_t width, uint32_t height, void *context,
+                    uint32_t width, uint32_t height, const unsigned char *icc,
+                    unsigned int icc_length, void *context,
                     oxy_cancel cancel, oxy_write write, char *message, size_t message_size) {
-    if (!rgb || !width || !height || width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
+    if (!rgb || (!icc && icc_length) || !width || !height || width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
         (uint64_t)width * height * 3 != length) return 4;
     oxy_state *s = (oxy_state *)calloc(1, sizeof(*s));
     if (!s) return 3;
@@ -173,6 +174,7 @@ int oxy_libjpeg_encode_cache_rgb(const unsigned char *rgb, size_t length,
         out->comp_info[c].h_samp_factor = out->comp_info[c].v_samp_factor = 1;
     }
     jpeg_start_compress(out, TRUE);
+    if (icc_length) jpeg_write_icc_profile(out, icc, icc_length);
     while (out->next_scanline < height) {
         JSAMPROW row = (JSAMPROW)(rgb + (size_t)out->next_scanline * width * 3);
         if (jpeg_write_scanlines(out, &row, 1) != 1) oxy_fail(s, 3, "JPEG scanline write failed");

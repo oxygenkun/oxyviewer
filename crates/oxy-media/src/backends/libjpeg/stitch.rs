@@ -41,6 +41,8 @@ unsafe extern "C" {
         length: usize,
         width: u32,
         height: u32,
+        icc: *const u8,
+        icc_length: u32,
         context: *mut c_void,
         cancelled: extern "C" fn(*mut c_void) -> i32,
         write: extern "C" fn(*mut c_void, *const u8, usize) -> i32,
@@ -96,13 +98,24 @@ pub(crate) fn encode_cache_rgb(
     output: &mut dyn Write,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), MediaError> {
+    encode_cache_rgb_with_profile(image, output, cancel, &[])
+}
+
+pub(crate) fn encode_cache_rgb_with_profile(
+    image: &image::RgbImage,
+    output: &mut dyn Write,
+    cancel: &dyn Fn() -> bool,
+    profile: &[u8],
+) -> Result<(), MediaError> {
+    let length = u32::try_from(profile.len())
+        .map_err(|_| MediaError::Color("JPEG ICC profile too large".into()))?;
     let mut context = Context {
         output,
         cancelled: cancel,
         error: None,
     };
     let mut message = [0 as c_char; 256];
-    // SAFETY: libjpeg reads the borrowed RGB rows synchronously. The C adapter
+    // SAFETY: libjpeg reads the borrowed RGB rows and ICC synchronously. The C adapter
     // checks the length and contains longjmps. Both callbacks contain unwinds.
     let status = unsafe {
         oxy_libjpeg_encode_cache_rgb(
@@ -110,6 +123,8 @@ pub(crate) fn encode_cache_rgb(
             image.len(),
             image.width(),
             image.height(),
+            profile.as_ptr(),
+            length,
             (&mut context as *mut Context<'_>).cast(),
             cancelled,
             write,

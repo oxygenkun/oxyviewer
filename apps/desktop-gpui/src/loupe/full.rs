@@ -201,6 +201,15 @@ impl Job {
                 "full_backend={:?} fallback={:?}",
                 diagnostics.backend, diagnostics.fallback_reason
             );
+            if let (Some(decode), Some(encode), Some(total)) = (
+                diagnostics.decode_ms,
+                diagnostics.encode_ms,
+                diagnostics.total_ms,
+            ) {
+                println!(
+                    "full_decode_ms={decode} full_encode_ms={encode} backend_total_ms={total}"
+                );
+            }
         }
         let key = result
             .resource

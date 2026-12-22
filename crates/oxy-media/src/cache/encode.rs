@@ -49,6 +49,7 @@ pub(crate) fn write_jpeg_atomically_cancelled(
         destination,
         quality,
         presentation_icc(contract)?,
+        contract == ArtifactContract::RawDevelopedSrgb,
         cancelled,
     )
 }
@@ -125,6 +126,7 @@ fn write_jpeg_atomically_with_icc(
     destination: &Path,
     quality: u8,
     icc: Option<Vec<u8>>,
+    developed: bool,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), MediaError> {
     let mut temporary = cache_tempfile(destination, ".jpg")?;
@@ -132,13 +134,25 @@ fn write_jpeg_atomically_with_icc(
         // The encoder emits many small writes. Buffer them without weakening
         // flush, durable sync, cancellation or no-clobber publication semantics.
         let mut writer = BufWriter::with_capacity(64 * 1024, &mut temporary);
-        let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality);
-        if let Some(profile) = icc {
-            encoder
-                .set_icc_profile(profile)
-                .map_err(|error| MediaError::Color(error.to_string()))?;
+        if developed
+            && quality == 95
+            && let (Some(rgb), Some(profile)) = (image.as_rgb8(), icc.as_deref())
+        {
+            crate::backends::libjpeg::stitch::encode_cache_rgb_with_profile(
+                rgb,
+                &mut writer,
+                &cancelled,
+                profile,
+            )?;
+        } else {
+            let mut encoder = JpegEncoder::new_with_quality(&mut writer, quality);
+            if let Some(profile) = icc {
+                encoder
+                    .set_icc_profile(profile)
+                    .map_err(|error| MediaError::Color(error.to_string()))?;
+            }
+            encoder.encode_image(image)?;
         }
-        encoder.encode_image(image)?;
         writer.flush()?;
     }
     temporary.as_file().sync_all()?;
@@ -304,8 +318,9 @@ mod tests {
         write_jpeg_atomically_with_icc(
             &DynamicImage::new_rgb8(32, 16),
             &destination,
-            90,
+            95,
             Some(profile.clone()),
+            true,
             || false,
         )
         .unwrap();
