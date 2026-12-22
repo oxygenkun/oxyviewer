@@ -4,6 +4,7 @@ import {
   applyEntryOpened,
   applyEntryRetried,
   applyIndexCompleted,
+  applyIndexFailed,
   attachImportRoot,
   beginFolderImport,
   dismissFolderImport,
@@ -74,6 +75,27 @@ describe("folder import state machine", () => {
       assetCount: 1_200,
       directoryCount: 40,
     }).entries[0].assetCount).toBe(1_200);
+  });
+
+  it("settles a failed scan without counting partial results or changing other imports", () => {
+    const opened = openedState(["/photos", "/trips"]);
+    const failed = applyIndexFailed(opened, "/canonical/photos", "Incomplete");
+    expect(folderImportSummary(failed)).toMatchObject({ failed: 1, pending: true, imported: 0, assetCount: 0 });
+    const done = applyIndexCompleted(failed, { rootPath: "/canonical/trips", assetCount: 3, directoryCount: 1 });
+    expect(folderImportSummary(done)).toMatchObject({ failed: 1, pending: false, imported: 1, assetCount: 3 });
+    expect(applyIndexFailed(done, "/canonical/trips", "Later scan")).toBe(done);
+    expect(applyIndexFailed(done, "/other", "Unrelated scan")).toBe(done);
+    const idle = dismissFolderImport();
+    expect(applyIndexFailed(idle, "/canonical/photos", "Late scan")).toBe(idle);
+  });
+
+  it("keeps an index failure received before the registration response", () => {
+    const bound = attachImportRoot(beginFolderImport(["/alias"]), 0, "/root");
+    const failed = applyIndexFailed(bound, "/root", "Incomplete");
+    const opened = applyEntryOpened(failed, "/root");
+    expect(opened.entries[0]).toMatchObject({ stage: "failed", error: "Incomplete" });
+    expect(folderImportSummary(opened).pending).toBe(false);
+    expect(applyEntryRetried(opened, "/root").entries[0].stage).toBe("indexing");
   });
 
   it("reports a failed folder and can add a row for a path that never opened", () => {

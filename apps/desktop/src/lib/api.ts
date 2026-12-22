@@ -106,7 +106,7 @@ import type {
   AssetSummary,
   BurstGroup,
   CacheSettings,
-  DirectorySearchMatch,
+  DirectorySearchResult,
   DirectoryBrowseProgress,
   DirectorySummary,
   DirectoryTreeNode,
@@ -394,6 +394,13 @@ export async function onLibraryDirectoryIndexUpdated(
   return listen<LibraryIndexUpdate>("library-directory-index-updated", (event) => callback(event.payload));
 }
 
+export async function onLibraryDirectoryIndexFailed(
+  callback: (update: LibraryIndexUpdate) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<LibraryIndexUpdate>("library-directory-index-failed", (event) => callback(event.payload));
+}
+
 export async function onDirectoryTreeUpdated(
   callback: (snapshot: DirectoryTreeSnapshot) => void,
 ): Promise<UnlistenFn> {
@@ -465,11 +472,11 @@ export async function setActiveDirectory(sessionId: string, directory: string): 
 export async function searchDirectories(
   sessionId: string,
   search: string,
-): Promise<DirectorySearchMatch[] | null> {
+): Promise<DirectorySearchResult> {
   if (!isTauri()) {
     const needle = search.trim().toLocaleLowerCase();
-    if (!needle) return [];
-    return demoDirectories
+    if (!needle) return { matches: [], status: "complete", error: null };
+    const matches = demoDirectories
       .filter((entry) => entry.name.toLocaleLowerCase().includes(needle))
       .map((directory) => {
         const relativeParts = directory.path
@@ -483,6 +490,7 @@ export async function searchDirectories(
         });
         return { directory, ancestors };
       });
+    return { matches, status: "complete", error: null };
   }
   return invoke("search_directories", { sessionId, search });
 }

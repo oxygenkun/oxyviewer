@@ -9,7 +9,9 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     menu::DropdownMenu,
 };
-use std::{collections::HashMap, path::PathBuf};
+
+mod search;
+pub use search::Search;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Order {
@@ -26,31 +28,7 @@ pub enum Folder {
     Collapse,
     Reveal,
     Search,
-    Match(usize),
-}
-
-#[derive(Default)]
-pub struct Search {
-    pub input: Option<gpui::Entity<InputState>>,
-    revision: usize,
-    pub query: String,
-    pending: bool,
-    indexing: bool,
-    first_hit: usize,
-    matches: Vec<(PathBuf, PathBuf)>,
-    sessions: HashMap<PathBuf, String>,
-    scroll: gpui::UniformListScrollHandle,
-}
-
-impl Search {
-    pub fn close(&mut self) {
-        self.revision += 1;
-        self.input = None;
-        self.matches.clear();
-        self.query.clear();
-        self.pending = false;
-        self.indexing = false;
-    }
+    Match(usize, usize),
 }
 
 impl Viewer {
@@ -168,10 +146,13 @@ impl Viewer {
                             }
                             InputEvent::PressEnter { .. }
                                 if !editor.read(cx).is_composing()
-                                    && !v.folder_search.matches.is_empty() =>
+                                    && let Some(first) = v.folder_search.matches.first_hit =>
                             {
                                 v.run(
-                                    &Command::Folder(Folder::Match(v.folder_search.first_hit)),
+                                    &Command::Folder(Folder::Match(
+                                        v.folder_search.revision,
+                                        first,
+                                    )),
                                     w,
                                     cx,
                                 );
@@ -184,103 +165,16 @@ impl Viewer {
                     self.folder_search.input = Some(state);
                 }
             }
-            Folder::Match(i) => {
-                if let Some((root, dir)) = self.folder_search.matches.get(i).cloned() {
+            Folder::Match(revision, i) => {
+                if revision == self.folder_search.revision
+                    && let Some((root, dir)) = self.folder_search.matches.get(i)
+                {
+                    let operation = Operation::Resume(root.to_owned(), dir.to_owned());
                     self.folder_search.close();
-                    self.browse(Operation::Resume(root, dir), cx);
+                    self.browse(operation, cx);
                 }
             }
         }
-    }
-
-    pub(crate) fn search_folders(&mut self, text: String, cx: &mut Context<Self>) {
-        let search = &mut self.folder_search;
-        search.revision += 1;
-        let revision = search.revision;
-        search.query = text.trim().to_owned();
-        search.matches.clear();
-        search.indexing = false;
-        search.pending = !search.query.is_empty();
-        cx.notify();
-        if !search.pending {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(std::time::Duration::from_millis(200))
-                .await;
-            let _ = this.update(cx, |v, cx| {
-                if v.folder_search.revision != revision {
-                    return;
-                }
-                let mut sessions = v.folder_search.sessions.clone();
-                let query = v.folder_search.query.clone();
-                let roots = v.library.roots.clone();
-                v.run_worker(
-                    "gpui-folder-search",
-                    move |core| {
-                        let mut matches = Vec::new();
-                        let mut first_hit = None;
-                        let mut seen = std::collections::HashSet::new();
-                        let mut indexing = false;
-                        let mut error = None;
-                        for root in roots {
-                            if core.runtime.is_stopping() {
-                                break;
-                            }
-                            let result = (|| {
-                                let id = match sessions.get(&root) {
-                                    Some(id) => id.clone(),
-                                    None => {
-                                        let id = core.browse.open_folder(root.clone())?.id;
-                                        sessions.insert(root.clone(), id.clone());
-                                        id
-                                    }
-                                };
-                                core.browse.search_directories(id, query.clone())
-                            })();
-                            match result {
-                                Ok(Some(items)) => {
-                                    for item in items {
-                                        first_hit.get_or_insert(item.ancestors.len());
-                                        for node in
-                                            item.ancestors.into_iter().chain([item.directory])
-                                        {
-                                            if seen.insert((root.clone(), node.path.clone())) {
-                                                matches.push((root.clone(), node.path));
-                                            }
-                                        }
-                                    }
-                                }
-                                Ok(None) => indexing = true,
-                                Err(e) => error = Some(e),
-                            }
-                        }
-                        Ok((matches, first_hit, sessions, indexing, error))
-                    },
-                    move |v, result, _| {
-                        let s = &mut v.folder_search;
-                        if s.revision != revision {
-                            return;
-                        }
-                        s.pending = false;
-                        match result {
-                            Ok((matches, first_hit, sessions, indexing, error)) => {
-                                s.first_hit = first_hit.unwrap_or_default();
-                                s.matches = matches;
-                                s.sessions = sessions;
-                                s.indexing = indexing;
-                                v.library.notice = error;
-                                s.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
-                            }
-                            Err(e) => v.library.notice = Some(e),
-                        }
-                    },
-                    cx,
-                );
-            });
-        })
-        .detach();
     }
 
     pub fn folder_input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -316,30 +210,21 @@ impl Viewer {
 
     pub fn folder_matches(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.folder_search;
-        let label = if s.pending {
-            "Searching…"
-        } else if s.indexing {
-            "Indexing…"
-        } else {
-            "No matching folders"
-        };
         div()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .when(s.matches.is_empty() || s.indexing, |d| {
-                d.child(self.layout.text(label))
-            })
+            .when_some(s.label(), |d, label| d.child(self.layout.text(label)))
             .child(
                 scrollable_list(
                     "matching-folders",
                     &s.scroll,
-                    s.matches.len(),
+                    s.matches.len,
                     cx.processor(|view, range: std::ops::Range<usize>, window, cx| {
                         range
-                            .map(|i| {
-                                let (root, path) = &view.folder_search.matches[i];
+                            .filter_map(|i| {
+                                let (root, path) = view.folder_search.matches.get(i)?;
                                 let full = path.to_string_lossy().into_owned();
                                 let enabled = view.library.can_navigate();
                                 let (control, label) = super::folders::folder_button(
@@ -348,7 +233,7 @@ impl Viewer {
                                         root.display()
                                     )),
                                     path,
-                                    Command::Folder(Folder::Match(i)),
+                                    Command::Folder(Folder::Match(view.folder_search.revision, i)),
                                     enabled,
                                     window,
                                     cx,
@@ -356,16 +241,21 @@ impl Viewer {
                                 let depth = path
                                     .strip_prefix(root)
                                     .map_or(0, |p| p.components().count());
-                                let selected = view.library.selected_directory() == Some(path);
-                                tree_row(depth, selected, enabled, cx.theme())
-                                    .child(tree_disclosure(None, false, cx.theme()))
-                                    .child(tree_button(
-                                        control,
-                                        selected,
-                                        gpui_kit::assets::IconName::Folder,
-                                        label,
-                                        cx.theme(),
-                                    ))
+                                let selected = view
+                                    .library
+                                    .selected_directory()
+                                    .is_some_and(|selected| selected == path);
+                                Some(
+                                    tree_row(depth, selected, enabled, cx.theme())
+                                        .child(tree_disclosure(None, false, cx.theme()))
+                                        .child(tree_button(
+                                            control,
+                                            selected,
+                                            gpui_kit::assets::IconName::Folder,
+                                            label,
+                                            cx.theme(),
+                                        )),
+                                )
                             })
                             .collect::<Vec<_>>()
                     }),

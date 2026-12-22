@@ -41,6 +41,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::DetectedPersonInstance>(&mut types, &cfg);
     register::<oxy_core::contracts::DirectoryBrowseProgress>(&mut types, &cfg);
     register::<oxy_core::contracts::DirectorySearchMatch>(&mut types, &cfg);
+    register::<oxy_core::contracts::DirectorySearchResult>(&mut types, &cfg);
+    register::<oxy_core::contracts::DirectorySearchStatus>(&mut types, &cfg);
     register::<oxy_core::contracts::DirectorySummary>(&mut types, &cfg);
     register::<oxy_core::contracts::DirectoryTreeNode>(&mut types, &cfg);
     register::<oxy_core::contracts::DirectoryTreeSnapshot>(&mut types, &cfg);

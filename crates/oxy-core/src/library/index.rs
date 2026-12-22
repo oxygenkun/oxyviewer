@@ -7,6 +7,7 @@
 use crate::browse::types::{
     AssetQuery, AssetSummary, DirectorySearchMatch, DirectorySummary, Page,
 };
+use crate::files::FsError;
 use crate::library::repo::index::{
     self as repo, has_completed_directory_index, has_completed_index,
 };
@@ -17,17 +18,15 @@ use crate::library::{
 use parking_lot::MutexGuard;
 use std::{
     cmp::Ordering,
-    collections::{BinaryHeap, HashSet},
+    collections::{BinaryHeap, HashSet, hash_map::Entry},
     path::{Path, PathBuf},
-    sync::Arc,
-    time::Instant,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering as AtomicOrdering},
+    },
+    time::{Duration, Instant},
 };
 
-/// Drops every derived row for one root.
-///
-/// Removing a root is a user decision, but only the cache namespace may delete
-/// cache rows. Callers in [`crate::library::user`] go through this function so a
-/// cross-namespace delete shows up as a named call instead of raw SQL.
 #[derive(Debug, Eq, PartialEq)]
 struct IndexQueueEntry {
     depth: usize,
@@ -58,6 +57,7 @@ pub(crate) struct DirectoryPriorityQueue {
     pending: BinaryHeap<IndexQueueEntry>,
     visited: HashSet<PathBuf>,
     next_sequence: usize,
+    first_error: Option<LibraryError>,
 }
 
 impl DirectoryPriorityQueue {
@@ -72,6 +72,7 @@ impl DirectoryPriorityQueue {
             visited: HashSet::from([root.clone()]),
             root,
             next_sequence: 1,
+            first_error: None,
         }
     }
 
@@ -83,11 +84,23 @@ impl DirectoryPriorityQueue {
         &mut self,
         parent_depth: usize,
         directories: Vec<DirectorySummary>,
+        cancelled: &impl Fn() -> bool,
     ) -> Vec<DirectorySummary> {
         let mut safe_directories = directories
             .into_iter()
+            .take_while(|_| !cancelled())
             .filter_map(|mut child| {
-                let canonical = child.path.canonicalize().ok()?;
+                let canonical = match child.path.canonicalize() {
+                    Ok(path) => path,
+                    Err(error) => {
+                        self.first_error
+                            .get_or_insert(LibraryError::IndexDirectory {
+                                path: child.path,
+                                source: error.into(),
+                            });
+                        return None;
+                    }
+                };
                 if !canonical.starts_with(&self.root) || !self.visited.insert(canonical.clone()) {
                     return None;
                 }
@@ -122,6 +135,7 @@ pub struct IndexStats {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexProgress {
+    pub scan_id: i64,
     pub root_path: PathBuf,
     pub current_directory: PathBuf,
     pub pending_directory_count: usize,
@@ -137,9 +151,8 @@ pub enum IndexStage {
 }
 
 impl Library {
-    /// Rebuilds one root in low-cost directory batches. Existing completed
-    /// rows remain queryable until the final cleanup transaction, and only one
-    /// worker per canonical root is admitted at a time.
+    /// Rebuilds one root in low-cost batches. Old rows survive until their
+    /// stage completes, but are hidden from searches on the new generation.
     pub fn index_root(&self, root: &Path) -> Result<Option<IndexStats>, LibraryError> {
         self.index_root_with_progress(root, |_| {})
     }
@@ -157,7 +170,17 @@ impl Library {
         let mut reader = self.read_connection();
         let connection = reader.transaction()?;
         let registered = crate::library::repo::contains_root(&connection, &root)?;
-        Ok(registered && !has_completed_index(&connection, &root)?)
+        Ok(registered && repo::completed_index_stats(&connection, &root)?.is_none())
+    }
+
+    pub(crate) fn completed_index_stats(
+        &self,
+        root: &Path,
+    ) -> Result<Option<IndexStats>, LibraryError> {
+        Ok(repo::completed_index_stats(
+            &self.read_connection(),
+            &root.to_string_lossy(),
+        )?)
     }
 
     pub fn index_root_with_progress(
@@ -177,20 +200,52 @@ impl Library {
     pub fn index_root_with_progress_and_directory_scan(
         &self,
         root: &Path,
-        mut report_progress: impl FnMut(IndexProgress),
-        mut scan_directories: impl FnMut(&Path) -> Result<Vec<DirectorySummary>, crate::files::FsError>,
+        report_progress: impl FnMut(IndexProgress),
+        scan_directories: impl FnMut(&Path) -> Result<Vec<DirectorySummary>, FsError>,
     ) -> Result<Option<IndexStats>, LibraryError> {
-        let root = root.canonicalize()?;
+        self.index_root_with_progress_and_directory_scan_cancellable(
+            root,
+            report_progress,
+            scan_directories,
+            || false,
+        )
+    }
+
+    /// The cancellation probe must be lock-free. It also runs while waiting
+    /// for foreground work and inside the writer before publishing a stage.
+    pub(crate) fn index_root_with_progress_and_directory_scan_cancellable(
+        &self,
+        root: &Path,
+        mut report_progress: impl FnMut(IndexProgress),
+        mut scan_directories: impl FnMut(&Path) -> Result<Vec<DirectorySummary>, FsError>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<IndexStats>, LibraryError> {
+        if cancelled() || self.foreground.is_stopped() {
+            return Ok(None);
+        }
+        let root = root
+            .canonicalize()
+            .map_err(|error| LibraryError::IndexDirectory {
+                path: root.to_owned(),
+                source: error.into(),
+            })?;
+        let invalidated = Arc::new(AtomicBool::new(false));
         {
             let mut active = self.indexing_roots.lock();
-            if !active.insert(root.clone()) {
+            let Entry::Vacant(entry) = active.entry(root.clone()) else {
                 return Ok(None);
-            }
+            };
+            entry.insert(Arc::clone(&invalidated));
         }
-        let _gate = self.index_gate.lock();
-        let result = self.index_root_inner(&root, &mut report_progress, &mut scan_directories);
+        let cancelled = || invalidated.load(AtomicOrdering::Acquire) || cancelled();
+        let result = self.index_root_inner(
+            &root,
+            &mut report_progress,
+            &mut scan_directories,
+            &cancelled,
+        );
         self.indexing_roots.lock().remove(&root);
-        result.map(Some)
+        result
     }
 
     pub fn list_assets(
@@ -262,17 +317,31 @@ impl Library {
         root: &Path,
         search: &str,
     ) -> Result<Option<Vec<DirectorySearchMatch>>, LibraryError> {
+        if search.trim().is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        self.search_directory_batch(root, search, None)
+    }
+
+    /// A scan ID exposes only committed rows of that scan. Without one the
+    /// completion check and search must share a single reader snapshot.
+    pub(crate) fn search_directory_batch(
+        &self,
+        root: &Path,
+        search: &str,
+        scan_id: Option<i64>,
+    ) -> Result<Option<Vec<DirectorySearchMatch>>, LibraryError> {
+        let root_text = root.to_string_lossy();
+        let mut reader = self.read_connection();
+        let connection = reader.transaction()?;
+        if scan_id.is_none() && !has_completed_directory_index(&connection, &root_text)? {
+            return Ok(None);
+        }
         let search = search.trim();
         if search.is_empty() {
             return Ok(Some(Vec::new()));
         }
-        let root_text = root.to_string_lossy();
-        let mut reader = self.read_connection();
-        let connection = reader.transaction()?;
-        if !has_completed_directory_index(&connection, &root_text)? {
-            return Ok(None);
-        }
-        let directories = repo::search_directories(&connection, &root_text, search)?;
+        let directories = repo::search_directories(&connection, &root_text, search, scan_id)?;
         Ok(Some(
             directories
                 .into_iter()
@@ -287,6 +356,11 @@ impl Library {
     pub fn invalidate_index(&self, root: &Path) -> Result<(), LibraryError> {
         let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
         let mut connection = self.write();
+        // Serialize invalidation with both completion transactions. A worker
+        // waiting for the writer must recheck this flag after it acquires it.
+        if let Some(invalidated) = self.indexing_roots.lock().get(&root) {
+            invalidated.store(true, AtomicOrdering::Release);
+        }
         let transaction = connection.transaction()?;
         repo::forget_asset_completion(&transaction, &root)?;
         repo::forget_directory_completion(&transaction, &root)?;
@@ -298,78 +372,115 @@ impl Library {
         &self,
         root: &Path,
         report_progress: &mut impl FnMut(IndexProgress),
-        scan_directories: &mut impl FnMut(&Path) -> Result<Vec<DirectorySummary>, crate::files::FsError>,
-    ) -> Result<IndexStats, LibraryError> {
+        scan_directories: &mut impl FnMut(&Path) -> Result<Vec<DirectorySummary>, FsError>,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Option<IndexStats>, LibraryError> {
+        let stopped = || cancelled() || self.foreground.is_stopped();
+        let _gate = loop {
+            if stopped() {
+                return Ok(None);
+            }
+            if let Some(guard) = self.index_gate.try_lock_for(Duration::from_millis(30)) {
+                break guard;
+            }
+        };
         let index_started = Instant::now();
-        let scan_id = self.next_scan_id()?;
+        let Some(scan_id) = self.begin_scan(root, &stopped)? else {
+            return Ok(None);
+        };
         let mut queue = DirectoryPriorityQueue::new(root.to_owned());
         let mut discovered_directories = Vec::new();
-        let mut asset_count = 0;
         let mut directory_count = 0;
 
-        // Record the complete directory tree first. Besides making folder
-        // discovery the highest-priority work, this avoids touching asset
-        // metadata in a large directory until every folder is known.
+        // Finish the tree before doing any asset work. A failed branch must
+        // not hide readable siblings, nor allow cleanup of unvisited rows.
         while let Some((directory, depth)) = queue.pop_next() {
-            report_progress(IndexProgress {
+            if stopped() {
+                return Ok(None);
+            }
+            let progress = IndexProgress {
+                scan_id,
                 root_path: root.to_owned(),
                 current_directory: directory.clone(),
                 pending_directory_count: queue.pending.len(),
-                asset_count,
+                asset_count: 0,
                 directory_count,
                 stage: IndexStage::Directories,
-            });
-            if self.foreground.is_stopped() || !self.contains_root(root)? {
-                return Ok(IndexStats {
-                    asset_count,
-                    directory_count,
-                });
+            };
+            report_progress(progress.clone());
+            self.foreground.wait_for_background_or_cancel(cancelled);
+            if stopped() || !self.contains_root(root)? {
+                return Ok(None);
             }
-            // Preserve the last completed generation if any directory becomes
-            // unreadable. Publishing a partial scan as complete would turn a
-            // transient permission or volume error into false deletions.
-            self.foreground.wait_for_background();
-            let directories = scan_directories(&directory)?;
-            let safe_directories = queue.enqueue_children(depth, directories);
-            directory_count += safe_directories.len();
-            self.write_directory_index_batch(root, &directory, scan_id, &safe_directories)?;
-            discovered_directories.push(directory.clone());
-            report_progress(IndexProgress {
-                root_path: root.to_owned(),
-                current_directory: directory,
-                pending_directory_count: queue.pending.len(),
-                asset_count,
-                directory_count,
-                stage: IndexStage::Directories,
-            });
+            let directories = match scan_directories(&directory) {
+                Ok(directories) => directories,
+                Err(FsError::Cancelled) => return Ok(None),
+                Err(source) => {
+                    let error = LibraryError::IndexDirectory {
+                        path: directory,
+                        source,
+                    };
+                    if depth == 0 {
+                        return Err(error);
+                    }
+                    queue.first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            let children = queue.enqueue_children(depth, directories, &stopped);
+            if stopped()
+                || !self.write_directory_index_batch(
+                    root,
+                    &directory,
+                    scan_id,
+                    &children,
+                    &stopped,
+                    |committed| {
+                        report_progress(IndexProgress {
+                            pending_directory_count: queue.pending.len(),
+                            directory_count: directory_count + committed,
+                            ..progress.clone()
+                        });
+                    },
+                )?
+            {
+                return Ok(None);
+            }
+            directory_count += children.len();
+            discovered_directories.push(directory);
+        }
+        if stopped() {
+            return Ok(None);
+        }
+        if let Some(error) = queue.first_error {
+            return Err(error);
+        }
+        drop(queue);
+        if !self.finish_directory_index(root, scan_id, directory_count, &stopped)? {
+            return Ok(None);
         }
 
-        if !self.finish_directory_index(root, scan_id, directory_count)? {
-            return Ok(IndexStats {
-                asset_count,
-                directory_count,
-            });
-        }
-
+        let mut first_error = None;
+        let mut asset_count = 0;
         for (index, directory) in discovered_directories.iter().enumerate() {
-            report_progress(IndexProgress {
+            if stopped() {
+                return Ok(None);
+            }
+            let progress = IndexProgress {
+                scan_id,
                 root_path: root.to_owned(),
                 current_directory: directory.clone(),
                 pending_directory_count: discovered_directories.len() - index,
                 asset_count,
                 directory_count,
                 stage: IndexStage::Assets,
-            });
-            self.foreground.wait_for_background();
-            // The foreground listing may only have been installed while we
-            // yielded. Wait before falling back to another directory scan.
-            self.snapshots
-                .wait_for_listing(root, directory, || self.foreground.is_stopped());
-            if self.foreground.is_stopped() || !self.contains_root(root)? {
-                return Ok(IndexStats {
-                    asset_count,
-                    directory_count,
-                });
+            };
+            report_progress(progress.clone());
+            self.foreground.wait_for_background_or_cancel(cancelled);
+            // A foreground listing can first appear while the worker yields.
+            self.snapshots.wait_for_listing(root, directory, cancelled);
+            if stopped() || !self.contains_root(root)? {
+                return Ok(None);
             }
             let assets = if let Some(assets) =
                 self.snapshots
@@ -377,28 +488,77 @@ impl Library {
             {
                 assets
             } else {
-                Arc::new(crate::files::scan_assets_with_progress(directory, |_| {
-                    self.foreground.wait_for_background();
-                })?)
+                match crate::files::scan_assets_with_progress_and_cancel(
+                    directory,
+                    |_| self.foreground.wait_for_background_or_cancel(cancelled),
+                    stopped,
+                ) {
+                    Ok(assets) => Arc::new(assets),
+                    Err(FsError::Cancelled) => return Ok(None),
+                    Err(source) => {
+                        let error = LibraryError::IndexDirectory {
+                            path: directory.clone(),
+                            source,
+                        };
+                        if directory == root {
+                            return Err(error);
+                        }
+                        first_error.get_or_insert(error);
+                        continue;
+                    }
+                }
             };
+            if stopped()
+                || !self.write_asset_index_batch(root, directory, scan_id, &assets, &stopped)?
+            {
+                return Ok(None);
+            }
             asset_count += assets.len();
-            self.write_asset_index_batch(root, directory, scan_id, assets.as_ref())?;
             report_progress(IndexProgress {
-                root_path: root.to_owned(),
-                current_directory: directory.clone(),
-                pending_directory_count: discovered_directories.len() - index - 1,
+                pending_directory_count: progress.pending_directory_count - 1,
                 asset_count,
-                directory_count,
-                stage: IndexStage::Assets,
+                ..progress
             });
         }
-        if !self.foreground.is_stopped() {
-            self.finish_index(root, scan_id, asset_count, directory_count)?;
+        if stopped() {
+            return Ok(None);
         }
-        Ok(IndexStats {
+        if let Some(error) = first_error {
+            return Err(error);
+        }
+        if !self.finish_index(root, scan_id, asset_count, directory_count, &stopped)? {
+            return Ok(None);
+        }
+        Ok(Some(IndexStats {
             asset_count,
             directory_count,
-        })
+        }))
+    }
+
+    /// Check after taking the writer so refresh cannot race a queued commit.
+    /// Check again before committing so cancellation during cleanup rolls back
+    /// both the old-row deletions and the completion marker.
+    fn write_index_transaction<T>(
+        &self,
+        root: &Path,
+        cancelled: &impl Fn() -> bool,
+        write: impl FnOnce(&rusqlite::Connection) -> rusqlite::Result<T>,
+    ) -> Result<Option<T>, LibraryError> {
+        let mut connection = self.write();
+        let transaction = connection.transaction()?;
+        if cancelled()
+            || !crate::library::repo::contains_root(&transaction, &root.to_string_lossy())?
+        {
+            return Ok(None);
+        }
+        let result = write(&transaction)?;
+        if cancelled() {
+            return Ok(None);
+        }
+        transaction.commit()?;
+        // Hand the writer to an existing waiter before starting another batch.
+        MutexGuard::unlock_fair(connection);
+        Ok(Some(result))
     }
 
     fn write_directory_index_batch(
@@ -407,40 +567,26 @@ impl Library {
         parent: &Path,
         scan_id: i64,
         directories: &[DirectorySummary],
-    ) -> Result<(), LibraryError> {
-        {
-            let mut connection = self.write();
-            let transaction = connection.transaction()?;
-            if !crate::library::repo::contains_root(&transaction, &root.to_string_lossy())? {
-                return Ok(());
-            }
-            // The parent was inserted optimistically when its own parent was
-            // scanned. Once this level has been visited, its child status is
-            // authoritative and can be corrected without another filesystem read.
-            repo::update_directory_status(
-                &transaction,
-                root,
-                parent,
-                !directories.is_empty(),
-                scan_id,
-            )?;
-            transaction.commit()?;
-            // Hand the writer to an existing waiter before starting another batch.
-            MutexGuard::unlock_fair(connection);
+        cancelled: &impl Fn() -> bool,
+        mut committed: impl FnMut(usize),
+    ) -> Result<bool, LibraryError> {
+        // Correct the optimistic child status from the parent's initial listing.
+        let Some(()) = self.write_index_transaction(root, cancelled, |tx| {
+            repo::update_directory_status(tx, root, parent, !directories.is_empty(), scan_id)
+        })?
+        else {
+            return Ok(false);
+        };
+        if directories.is_empty() {
+            committed(0);
         }
-
         let mut offset = 0;
         while offset < directories.len() {
             let batch =
                 &directories[offset..directories.len().min(offset + INDEX_WRITE_BATCH_SIZE)];
-            let mut connection = self.write();
-            let started = Instant::now();
-            let transaction = connection.transaction()?;
-            if !crate::library::repo::contains_root(&transaction, &root.to_string_lossy())? {
-                return Ok(());
-            }
-            {
-                let mut statement = repo::directory_insert(&transaction)?;
+            let Some(()) = self.write_index_transaction(root, cancelled, |tx| {
+                let started = Instant::now();
+                let mut statement = repo::directory_insert(tx)?;
                 for (processed, directory) in batch.iter().enumerate() {
                     if processed > 0 && started.elapsed() >= INDEX_WRITE_TIME_SLICE {
                         break;
@@ -448,12 +594,14 @@ impl Library {
                     offset += 1;
                     repo::write_directory(&mut statement, root, parent, directory, scan_id)?;
                 }
-            }
-            transaction.commit()?;
-            // Hand the writer to an existing waiter before starting another batch.
-            MutexGuard::unlock_fair(connection);
+                Ok(())
+            })?
+            else {
+                return Ok(false);
+            };
+            committed(offset);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn write_asset_index_batch(
@@ -462,18 +610,14 @@ impl Library {
         parent: &Path,
         scan_id: i64,
         assets: &[AssetSummary],
-    ) -> Result<(), LibraryError> {
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<bool, LibraryError> {
         let mut offset = 0;
         while offset < assets.len() {
             let batch = &assets[offset..assets.len().min(offset + INDEX_WRITE_BATCH_SIZE)];
-            let mut connection = self.write();
-            let started = Instant::now();
-            let transaction = connection.transaction()?;
-            if !crate::library::repo::contains_root(&transaction, &root.to_string_lossy())? {
-                return Ok(());
-            }
-            {
-                let mut statements = repo::AssetStatements::new(&transaction)?;
+            let Some(()) = self.write_index_transaction(root, cancelled, |tx| {
+                let started = Instant::now();
+                let mut statements = repo::AssetStatements::new(tx)?;
                 for (processed, asset) in batch.iter().enumerate() {
                     if processed > 0 && started.elapsed() >= INDEX_WRITE_TIME_SLICE {
                         break;
@@ -487,21 +631,27 @@ impl Library {
                     let search_rowid = statements.search_rowid(root, asset)?;
                     statements.insert_search(root, parent, asset, search_rowid)?;
                 }
-            }
-            transaction.commit()?;
-            // Hand the writer to an existing waiter before starting another batch.
-            MutexGuard::unlock_fair(connection);
+                Ok(())
+            })?
+            else {
+                return Ok(false);
+            };
         }
-        Ok(())
+        Ok(true)
     }
 
-    pub(crate) fn next_scan_id(&self) -> Result<i64, LibraryError> {
-        let mut connection = self.write();
-        let transaction = connection.transaction()?;
-        let scan_id = repo::read_scan_id(&transaction)?;
-        repo::advance_scan_id(&transaction)?;
-        transaction.commit()?;
-        Ok(scan_id)
+    fn begin_scan(
+        &self,
+        root: &Path,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Option<i64>, LibraryError> {
+        // Batches upsert in place. Clear prior completion markers atomically
+        // before any changed row can be mistaken for a completed generation.
+        self.write_index_transaction(root, cancelled, |tx| {
+            repo::forget_asset_completion(tx, root)?;
+            repo::forget_directory_completion(tx, root)?;
+            repo::next_scan_id(tx)
+        })
     }
 
     fn finish_directory_index(
@@ -509,16 +659,13 @@ impl Library {
         root: &Path,
         scan_id: i64,
         directory_count: usize,
+        cancelled: &impl Fn() -> bool,
     ) -> Result<bool, LibraryError> {
-        let mut connection = self.write();
-        let transaction = connection.transaction()?;
-        if !crate::library::repo::contains_root(&transaction, &root.to_string_lossy())? {
-            return Ok(false);
-        }
-        repo::forget_old_directories(&transaction, root, scan_id)?;
-        repo::complete_directory_index(&transaction, root, directory_count)?;
-        transaction.commit()?;
-        Ok(true)
+        let completed = self.write_index_transaction(root, cancelled, |tx| {
+            repo::forget_old_directories(tx, root, scan_id)?;
+            repo::complete_directory_index(tx, root, directory_count)
+        })?;
+        Ok(completed.is_some())
     }
 
     pub(crate) fn finish_index(
@@ -527,18 +674,15 @@ impl Library {
         scan_id: i64,
         asset_count: usize,
         directory_count: usize,
-    ) -> Result<(), LibraryError> {
-        let mut connection = self.write();
-        let transaction = connection.transaction()?;
-        if !crate::library::repo::contains_root(&transaction, &root.to_string_lossy())? {
-            return Ok(());
-        }
-        repo::forget_old_search_rows(&transaction, root, scan_id)?;
-        repo::forget_old_search_keys(&transaction, root, scan_id)?;
-        repo::forget_old_assets(&transaction, root, scan_id)?;
-        repo::complete_asset_index(&transaction, root, asset_count, directory_count)?;
-        transaction.commit()?;
-        Ok(())
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<bool, LibraryError> {
+        let completed = self.write_index_transaction(root, cancelled, |tx| {
+            repo::forget_old_search_rows(tx, root, scan_id)?;
+            repo::forget_old_search_keys(tx, root, scan_id)?;
+            repo::forget_old_assets(tx, root, scan_id)?;
+            repo::complete_asset_index(tx, root, asset_count, directory_count)
+        })?;
+        Ok(completed.is_some())
     }
 }
 
@@ -602,7 +746,7 @@ mod tests {
         while let Some((directory, depth)) = queue.pop_next() {
             order.push(directory.strip_prefix(&canonical_root).unwrap().to_owned());
             let scan = crate::files::scan_index_directory(&directory).unwrap();
-            queue.enqueue_children(depth, scan.directories);
+            queue.enqueue_children(depth, scan.directories, &|| false);
         }
 
         assert_eq!(
@@ -629,6 +773,7 @@ mod tests {
                 name: "deep".into(),
                 has_children: false,
             }],
+            &|| false,
         );
         queue.enqueue_children(
             0,
@@ -637,9 +782,13 @@ mod tests {
                 name: "shallow".into(),
                 has_children: false,
             }],
+            &|| false,
         );
 
         assert_eq!(queue.pop_next(), Some((shallow.canonicalize().unwrap(), 1)));
         assert_eq!(queue.pop_next(), Some((deep.canonicalize().unwrap(), 2)));
     }
 }
+
+#[cfg(test)]
+mod generation_tests;

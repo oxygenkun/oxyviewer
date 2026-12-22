@@ -149,22 +149,23 @@ impl Viewer {
             },
             move |v, result, cx| {
                 v.picking = false;
-                let imports = &mut v.imports;
-                imports.registering.clear();
+                v.imports.registering.clear();
                 match result {
                     Err(e) => {
-                        imports.dismiss();
+                        v.imports.dismiss();
                         v.operations.notice = Some(e);
                     }
                     Ok((roots, registered, photos, errors)) => {
                         if let Some(updated) = roots {
-                            v.library.roots = updated;
+                            v.set_library_roots(updated, cx);
                         }
+                        let imports = &mut v.imports;
                         let first = registered.first().cloned();
                         if imports.generation == generation {
                             imports.roots.extend(registered);
                             imports.failed = errors;
                             imports.complete.retain(|p, _| imports.roots.contains(p));
+                            imports.settle_failures();
                             v.finish_import(cx);
                         }
                         if let Some(dir) = first {
@@ -204,12 +205,18 @@ impl Viewer {
     }
 }
 
+pub(crate) enum IndexOutcome {
+    Complete(usize),
+    Failed,
+}
+
 #[derive(Default)]
 pub struct Imports {
     generation: usize,
     registering: Vec<PathBuf>,
     roots: Vec<PathBuf>,
     complete: std::collections::HashMap<PathBuf, usize>,
+    index_failed: std::collections::HashSet<PathBuf>,
     pub(super) failed: Vec<(PathBuf, String)>,
     pub(super) visible: bool,
     pub(super) expanded: bool,
@@ -223,18 +230,51 @@ impl Imports {
             ..Default::default()
         };
     }
-    pub(crate) fn record(&mut self, updates: std::collections::HashMap<PathBuf, usize>) -> bool {
+    pub(crate) fn record(
+        &mut self,
+        updates: std::collections::HashMap<PathBuf, IndexOutcome>,
+    ) -> bool {
         // A small directory can finish indexing before registration returns its canonical path.
         let was_pending = self.pending();
         if self.visible {
-            for (root, count) in updates {
+            for (root, outcome) in updates {
                 if !self.registering.is_empty() || self.roots.contains(&root) {
-                    let old = self.complete.entry(root).or_default();
-                    *old = (*old).max(count);
+                    match outcome {
+                        IndexOutcome::Complete(count) => {
+                            self.index_failed.remove(&root);
+                            let old = self.complete.entry(root).or_default();
+                            *old = (*old).max(count);
+                        }
+                        IndexOutcome::Failed if !self.complete.contains_key(&root) => {
+                            self.index_failed.insert(root);
+                        }
+                        IndexOutcome::Failed => {}
+                    }
                 }
+            }
+            if self.registering.is_empty() {
+                self.settle_failures();
             }
         }
         was_pending && !self.pending()
+    }
+
+    fn settle_failures(&mut self) {
+        if self.index_failed.is_empty() {
+            return;
+        }
+        // Only registered roots belong to this drop. Move failed ones into the
+        // existing retry list, so a retry does not count a registration twice.
+        self.roots.retain(|root| {
+            if self.index_failed.contains(root) {
+                self.failed
+                    .push((root.clone(), "Folder indexing failed".into()));
+                false
+            } else {
+                true
+            }
+        });
+        self.index_failed.clear();
     }
     pub(super) fn pending(&self) -> bool {
         !self.registering.is_empty() || self.roots.iter().any(|p| !self.complete.contains_key(p))
@@ -276,7 +316,7 @@ impl Imports {
             .chain(
                 self.failed
                     .iter()
-                    .map(|(p, e)| format!("{} · {e}", p.display())),
+                    .map(move |(p, e)| format!("{} · {}", p.display(), layout.text(e))),
             )
     }
 }
@@ -296,6 +336,7 @@ pub fn preview(paths: &[PathBuf]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::IndexOutcome::{Complete, Failed};
     #[test]
     fn clicking_a_video_never_primes_a_photo_drag() {
         assert!(!super::can_prepare_drag(&["clip.MP4".into()]));
@@ -316,16 +357,56 @@ mod tests {
             registering: vec!["drop".into()],
             ..Default::default()
         };
-        assert!(!state.record([("root".into(), 2)].into()));
+        assert!(!state.record([("root".into(), Complete(2))].into()));
         state.registering.clear();
         state.roots = vec!["root".into(), "other".into()];
-        assert!(!state.record([("elsewhere".into(), 99), ("root".into(), 1)].into()));
-        assert!(state.record([("other".into(), 3)].into()));
+        assert!(
+            !state.record(
+                [
+                    ("elsewhere".into(), Complete(99)),
+                    ("root".into(), Complete(1))
+                ]
+                .into()
+            )
+        );
+        assert!(state.record([("other".into(), Complete(3))].into()));
         assert_eq!(state.message(false), "Imported 2 folder(s) · 5 photos");
-        assert!(!state.record([("other".into(), 3)].into()));
+        assert!(!state.record([("other".into(), Complete(3))].into()));
         state.dismiss();
         assert!(!state.visible);
         assert!(state.complete.is_empty());
+    }
+
+    #[test]
+    fn indexing_failure_before_or_after_registration_stops_waiting_and_allows_retry() {
+        let mut state = super::Imports {
+            visible: true,
+            registering: vec!["drop".into()],
+            ..Default::default()
+        };
+        assert!(!state.record([("first".into(), Failed), ("unrelated".into(), Failed)].into()));
+        state.registering.clear();
+        state.roots = vec!["first".into(), "second".into(), "third".into()];
+        state.settle_failures();
+        assert!(state.pending());
+        assert!(state.record([("second".into(), Complete(5)), ("third".into(), Failed)].into()));
+        assert!(!state.pending());
+        assert_eq!(state.message(false), "Imported 1 folder(s) · 2 failed");
+        assert_eq!(
+            state
+                .failed
+                .iter()
+                .map(|(p, _)| p.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first", "third"]
+        );
+        state.roots.extend(state.failed.drain(..).map(|(p, _)| p));
+        state.settle_failures();
+        assert!(state.pending());
+        assert!(
+            state.record([("first".into(), Complete(1)), ("third".into(), Complete(2))].into())
+        );
+        assert_eq!(state.message(false), "Imported 3 folder(s) · 8 photos");
     }
 
     #[test]

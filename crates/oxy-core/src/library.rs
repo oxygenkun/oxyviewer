@@ -21,7 +21,12 @@ use parking_lot::{Mutex, MutexGuard};
 use rusqlite::Connection;
 #[cfg(test)]
 use std::path::Path;
-use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 use thiserror::Error;
 
 pub(crate) const DEFAULT_PAGE_SIZE: usize = 250;
@@ -39,6 +44,11 @@ pub enum LibraryError {
     Io(#[from] std::io::Error),
     #[error(transparent)]
     Filesystem(#[from] crate::files::FsError),
+    #[error("cannot index {path}: {source}")]
+    IndexDirectory {
+        path: PathBuf,
+        source: crate::files::FsError,
+    },
     #[error(transparent)]
     Json(#[from] serde_json::Error),
     #[error("folder order must contain every library root exactly once")]
@@ -54,7 +64,7 @@ pub struct Library {
     store: Arc<Store>,
     pub(crate) snapshots: Arc<crate::browse::snapshots::BrowseSnapshots>,
     pub foreground: Arc<crate::jobs::ForegroundGate>,
-    indexing_roots: Mutex<HashSet<PathBuf>>,
+    indexing_roots: Mutex<HashMap<PathBuf, Arc<AtomicBool>>>,
     pub(crate) index_gate: Mutex<()>,
 }
 
@@ -106,7 +116,7 @@ impl Library {
         Self {
             store,
             snapshots,
-            indexing_roots: Mutex::new(HashSet::new()),
+            indexing_roots: Mutex::new(HashMap::new()),
             index_gate: Mutex::new(()),
             foreground,
         }
@@ -403,7 +413,7 @@ mod tests {
                 asset
             })
             .collect();
-        let scan_id = library.next_scan_id().unwrap();
+        let scan_id = repo::index::next_scan_id(&library.write()).unwrap();
         let start = std::sync::Barrier::new(2);
         let mut reads = Vec::new();
         let mut writes = Vec::new();
@@ -411,7 +421,7 @@ mod tests {
             scope.spawn(|| {
                 start.wait();
                 library
-                    .write_asset_index_batch(&root, &background, scan_id, &assets)
+                    .write_asset_index_batch(&root, &background, scan_id, &assets, &|| false)
                     .unwrap();
             });
             start.wait();
@@ -451,7 +461,7 @@ mod tests {
         library.add_root(&root).unwrap();
         std::fs::write(root.join("template.jpg"), b"jpeg").unwrap();
         let template = crate::files::scan_index_assets(&root).unwrap().remove(0);
-        let scan_id = library.next_scan_id().unwrap();
+        let scan_id = repo::index::next_scan_id(&library.write()).unwrap();
         let mut inserted = 0;
         for target in [1_000, 10_000, 50_000] {
             while inserted < target {
@@ -466,7 +476,7 @@ mod tests {
                     })
                     .collect();
                 library
-                    .write_asset_index_batch(&root, &root, scan_id, &assets)
+                    .write_asset_index_batch(&root, &root, scan_id, &assets, &|| false)
                     .unwrap();
                 inserted += count;
             }
@@ -481,7 +491,7 @@ mod tests {
                 .collect();
             let start = std::time::Instant::now();
             library
-                .write_asset_index_batch(&root, &root, scan_id, &assets)
+                .write_asset_index_batch(&root, &root, scan_id, &assets, &|| false)
                 .unwrap();
             println!(
                 "{target} indexed assets: next {INDEX_WRITE_BATCH_SIZE} writes took {:?}",
@@ -523,11 +533,13 @@ mod tests {
         let library = Library::open(&database).unwrap();
         let mut assets = crate::files::scan_index_assets(&root).unwrap();
         assets[0].name = "replacement.jpg".into();
-        let scan_id = library.next_scan_id().unwrap();
+        let scan_id = repo::index::next_scan_id(&library.write()).unwrap();
         library
-            .write_asset_index_batch(&root, &root, scan_id, &assets)
+            .write_asset_index_batch(&root, &root, scan_id, &assets, &|| false)
             .unwrap();
-        library.finish_index(&root, scan_id, 1, 0).unwrap();
+        library
+            .finish_index(&root, scan_id, 1, 0, &|| false)
+            .unwrap();
         assert_eq!(
             library
                 .list_assets(&root, &root, &query(Some("photo")), 0)

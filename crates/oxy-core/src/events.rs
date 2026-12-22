@@ -20,6 +20,7 @@ pub enum CoreEvent {
     DirectoryTreeUpdated(DirectoryTreeSnapshot),
     DirectoryBrowseProgress(DirectoryBrowseProgress),
     LibraryDirectoriesIndexed(LibraryIndexUpdate),
+    LibraryDirectoryIndexFailed(LibraryIndexUpdate),
     LibraryIndexed(LibraryIndexUpdate),
     Shutdown,
 }

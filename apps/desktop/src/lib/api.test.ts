@@ -25,7 +25,10 @@ vi.mock("@/lib/diagnostics/previewDebug", () => ({
   beginPreviewDebug: mocks.beginPreviewDebug,
 }));
 
-import { deletePaths, generatedPreview, heifTileUrl, startAssetDrag, startHeifFull } from "./api";
+import {
+  deletePaths, generatedPreview, heifTileUrl, onLibraryDirectoryIndexFailed,
+  searchDirectories, startAssetDrag, startHeifFull,
+} from "./api";
 import {
   acceptImageProjection,
   clearImageProjections,
@@ -44,6 +47,34 @@ const asset: AssetSummary = {
   modifiedAtMs: 1,
   hasSidecar: false,
 };
+
+describe("folder search", () => {
+  afterEach(() => {
+    mocks.invoke.mockReset();
+    mocks.listen.mockReset();
+    vi.unstubAllGlobals();
+  });
+
+  it("returns complete nested and empty results in the demo", async () => {
+    vi.stubGlobal("window", {});
+    expect(await searchDirectories("demo", " coast ")).toMatchObject({
+      status: "complete", error: null,
+      matches: [{ directory: { name: "Coast" }, ancestors: [{ name: "Trips" }] }],
+    });
+    expect(await searchDirectories("demo", "  ")).toEqual({ status: "complete", error: null, matches: [] });
+  });
+
+  it("subscribes to index failures separately from completion", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const callback = vi.fn();
+    await onLibraryDirectoryIndexFailed(callback);
+    const [name, dispatch] = mocks.listen.mock.calls[0];
+    expect(name).toBe("library-directory-index-failed");
+    const payload = { rootPath: "/photos", assetCount: 3, directoryCount: 2 };
+    dispatch({ payload });
+    expect(callback).toHaveBeenCalledExactlyOnceWith(payload);
+  });
+});
 
 describe("native file drag", () => {
   afterEach(() => {

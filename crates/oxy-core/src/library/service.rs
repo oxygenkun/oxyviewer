@@ -34,6 +34,7 @@ impl LibraryService {
         let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
         crate::app::workflows::remove_library_root::commit(&self.snapshots, &path)
             .map_err(|error| error.to_string())?;
+        self.index.forget(&path);
         self.roots()
     }
 
@@ -82,6 +83,7 @@ impl LibraryService {
             .collect::<Vec<_>>();
         root_relocation::commit(&self.library, &self.snapshots, plan, &proofs)
             .map_err(|error| error.to_string())?;
+        self.index.forget(&plan.old_root);
         let report = root_relocation::reuse_root_artifacts(&cache, plan, &sources);
         self.index
             .schedule(self.runtime.clone(), report.root_path.clone());

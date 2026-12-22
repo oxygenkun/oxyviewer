@@ -1,6 +1,6 @@
 use crate::state::AppState;
 use oxy_core::contracts::{
-    AssetQuery, BrowsePage, DirectorySearchMatch, DirectoryTreeSnapshot, FileOperation,
+    AssetQuery, BrowsePage, DirectorySearchResult, DirectoryTreeSnapshot, FileOperation,
     FileOperationResult, FolderSession,
 };
 use std::path::PathBuf;
@@ -88,7 +88,7 @@ pub(crate) async fn search_directories(
     session_id: String,
     search: String,
     state: State<'_, AppState>,
-) -> Result<Option<Vec<DirectorySearchMatch>>, String> {
+) -> Result<DirectorySearchResult, String> {
     let browse = state.browse.clone();
     tauri::async_runtime::spawn_blocking(move || browse.search_directories(session_id, search))
         .await

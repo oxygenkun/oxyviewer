@@ -59,6 +59,26 @@ pub struct DirectorySearchMatch {
     pub ancestors: Vec<DirectorySummary>,
 }
 
+/// The currently committed matches for one root. Only Complete can prove
+/// that a missing name is absent. Failed can still include readable branches.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct DirectorySearchResult {
+    pub matches: Vec<DirectorySearchMatch>,
+    pub status: DirectorySearchStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum DirectorySearchStatus {
+    Indexing,
+    Complete,
+    Failed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

@@ -2,6 +2,7 @@
 //! image upgrades. Metadata delivery is bounded independently of image loading.
 use crate::app::preview::{self, Photo};
 use crate::browsing::grid::{Thumbnail, thumbnail};
+use crate::shell::drag::IndexOutcome;
 use async_channel::{Receiver, Sender};
 use oxy_core::{
     OxyApp,
@@ -87,8 +88,14 @@ impl Selection {
                     }
                 }
                 CoreEvent::LibraryDirectoriesIndexed(_) => inbox.indexed(None),
+                CoreEvent::LibraryDirectoryIndexFailed(update) => {
+                    inbox.indexed(Some((update.root_path, IndexOutcome::Failed)));
+                }
                 CoreEvent::LibraryIndexed(update) => {
-                    inbox.indexed(Some((update.root_path, update.asset_count)));
+                    inbox.indexed(Some((
+                        update.root_path,
+                        IndexOutcome::Complete(update.asset_count),
+                    )));
                 }
                 CoreEvent::DirectoryTreeUpdated(tree) => inbox.tree(tree),
                 CoreEvent::DirectoryBrowseProgress(progress) if progress.stage == "updated" => {
