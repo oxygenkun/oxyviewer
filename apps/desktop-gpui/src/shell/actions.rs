@@ -250,7 +250,7 @@ impl Viewer {
         if self.gallery_video {
             self.gallery_video = false;
             self.grid.shown = true;
-            if let Some(pos) = self.session.tile_position() {
+            if let Some(pos) = self.grid_position() {
                 self.grid.reveal(pos);
             }
             if let Some(index) = self.session.selected {
@@ -454,7 +454,7 @@ impl Viewer {
             Filters => self.show_filters = !self.show_filters,
             Grid => {
                 self.grid.shown = true;
-                if let Some(pos) = self.session.tile_position() {
+                if let Some(pos) = self.grid_position() {
                     self.grid.reveal(pos);
                 }
             }
@@ -478,7 +478,7 @@ impl Viewer {
                 if self.session.bursts.toggle(first, &self.session.visible) {
                     self.grid.select(self.session.tiles(), first, false, false);
                     self.load(first, cx);
-                    if let Some(pos) = self.session.tile_position() {
+                    if let Some(pos) = self.grid_position() {
                         self.grid.reveal(pos);
                     }
                 }
@@ -500,7 +500,7 @@ impl Viewer {
                 self.grid.migrated = Default::default();
                 self.grid.order = self.session.tiles().to_vec();
                 self.grid.selected = self.grid.order.iter().copied().collect();
-                if self.session.tile_position().is_none()
+                if self.grid_position().is_none()
                     && let Some(&i) = self.grid.order.first()
                 {
                     self.load(i, cx);
@@ -517,7 +517,7 @@ impl Viewer {
                 let current = self
                     .grid
                     .focused_folder
-                    .or_else(|| self.session.tile_position().map(|pos| folders + pos));
+                    .or_else(|| self.grid_position().map(|pos| folders + pos));
                 let Some(slot) = current.map_or(Some(0), |pos| pos.checked_add_signed(delta))
                 else {
                     return;
@@ -526,10 +526,10 @@ impl Viewer {
                 if slot < folders {
                     self.catalog_action(crate::browsing::catalog::Browse::FocusFolder(slot), cx);
                     self.grid.reveal_slot(slot);
-                } else if let Some(&index) = tiles.get(slot - folders) {
+                } else if let Some(index) = self.grid_photo(slot - folders) {
                     self.grid.select(tiles, index, extend, false);
                     self.load(index, cx);
-                    if let Some(pos) = self.session.tile_position() {
+                    if let Some(pos) = self.grid_position() {
                         self.grid.reveal(pos);
                     }
                 }
@@ -543,7 +543,7 @@ impl Viewer {
             Select(index) if self.can_load() => {
                 self.grid.select(&self.session.visible, index, false, false);
                 self.load(index, cx);
-                if let Some(pos) = self.session.tile_position() {
+                if let Some(pos) = self.grid_position() {
                     self.grid.reveal(pos);
                 }
             }

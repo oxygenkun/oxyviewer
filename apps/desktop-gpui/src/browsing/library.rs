@@ -1,9 +1,12 @@
 //! Browse through core snapshots. Only accepted pages can change the active directory.
+use crate::workspace::slots::{FIRST_PAGE, NEXT_PAGE};
 use oxy_core::{
     OxyApp,
     contracts::{AssetQuery, AssetSummary, DirectoryTreeNode, DirectoryTreeSnapshot},
 };
 use std::path::PathBuf;
+
+mod paging;
 
 #[derive(Clone)]
 pub struct Cursor {
@@ -11,6 +14,8 @@ pub struct Cursor {
     directory: PathBuf,
     offset: usize,
     revision: Option<u64>,
+    sort: oxy_core::contracts::AssetSort,
+    direction: oxy_core::contracts::SortDirection,
 }
 
 pub enum Operation {
@@ -58,9 +63,9 @@ pub struct PageJob {
 impl PageJob {
     pub fn run(self, app: &OxyApp) {
         let size = if matches!(self.operation, Operation::More(_)) {
-            512
+            NEXT_PAGE
         } else {
-            128
+            FIRST_PAGE
         };
         let _ = self
             .result
@@ -145,7 +150,7 @@ pub fn page(
     core: &OxyApp,
     operation: Operation,
     size: usize,
-    layout: crate::workspace::Layout,
+    mut layout: crate::workspace::Layout,
 ) -> Result<Page, String> {
     let mut selection = Selection::default();
     let (session, directory, offset, revision) = match operation {
@@ -168,12 +173,16 @@ pub fn page(
             let folder = core.browse.open_folder(root)?;
             (folder.id, directory, None, None)
         }
-        Operation::More(cursor) => (
-            cursor.session,
-            cursor.directory,
-            Some(cursor.offset),
-            cursor.revision,
-        ),
+        Operation::More(cursor) => {
+            layout.sort = cursor.sort;
+            layout.direction = cursor.direction;
+            (
+                cursor.session,
+                cursor.directory,
+                Some(cursor.offset),
+                cursor.revision,
+            )
+        }
         Operation::Refresh(id, path) => {
             core.browse
                 .refresh_directory(id.clone(), Some(path.clone()))?;
@@ -198,6 +207,9 @@ pub fn page(
         offset,
         revision,
     )?;
+    if revision.is_some() && revision != result.snapshot_revision {
+        return Err("Folder listing changed. Refresh the folder.".into());
+    }
     // The listing already resolved the directory and populated the snapshot.
     let activation = offset
         .is_none()
@@ -228,6 +240,8 @@ pub fn page(
             directory,
             offset,
             revision: result.snapshot_revision,
+            sort: layout.sort,
+            direction: layout.direction,
         }),
     })
 }
@@ -347,6 +361,25 @@ impl crate::Viewer {
                 view.library.navigating = None;
                 view.library.busy = false;
                 view.library.paging = false;
+                let start = retry.as_ref().map_or(0, |c| c.offset);
+                let result = result.and_then(|page| {
+                    if more
+                        && view.library.snapshot_revision.is_some()
+                        && (view.library.snapshot_revision != page.snapshot_revision
+                            || view.library.session.as_ref() != Some(&page.session)
+                            || view.library.directory.as_ref() != Some(&page.directory)
+                            || view.library.total != page.total
+                            || page.items.len() != NEXT_PAGE.min(page.total.saturating_sub(start))
+                            || view.session.loaded(start)
+                            || page
+                                .items
+                                .iter()
+                                .any(|item| view.session.index(&item.path).is_some()))
+                    {
+                        return Err("Folder listing changed. Refresh the folder.".into());
+                    }
+                    Ok(page)
+                });
                 match result {
                     Ok(page) => {
                         if let Some(activation) = page.activation {
@@ -418,15 +451,12 @@ impl crate::Viewer {
                             }
                         }
                         view.library.total = page.total;
-                        view.library.next = page.next;
                         if page.items.is_empty() && !more {
                             view.library.notice =
                                 Some(view.layout.text("No photos in this folder").into());
                         }
-                        let start = view.session.len();
                         let mut focus = None;
-                        for item in page.items {
-                            let i = view.session.len();
+                        for (i, item) in (start..).zip(&page.items) {
                             if view.grid.migrated.pending.remove(&item.id) {
                                 view.grid.selected.insert(i);
                                 view.grid.order.push(i);
@@ -436,7 +466,19 @@ impl crate::Viewer {
                                 view.grid.anchor = Some(i);
                                 focus = Some(i);
                             }
-                            view.session.push_asset(item);
+                        }
+                        view.session.insert_page(start, page.items);
+                        // A random read can reach the last page with many holes left.
+                        // Resume at the first hole, skipping pages already merged.
+                        view.library.next =
+                            if let Some(cursor) = retry.filter(|c| c.revision.is_some()) {
+                                cursor.resume(&view.session, page.total)
+                            } else {
+                                page.next
+                            };
+                        if more && view.grid.shown && view.snapshot_grid() {
+                            view.grid.visible =
+                                view.session.snapshot_range(view.grid.viewport.clone());
                         }
                         if view.library.next.is_none() {
                             view.grid.migrated = Selection::default();

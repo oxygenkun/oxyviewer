@@ -49,6 +49,7 @@ import { renderPlan } from "@/lib/preview/preview";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary, HeifDecodeStatus, NavigatorPosition } from "@/types";
 import { AssetMetadataBadges } from "@/components/common/AssetMetadataBadges";
+import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { Filmstrip } from "@/components/browsing/Filmstrip";
 import { useImageProjectionStore } from "@/lib/projection/imageProjection";
 import { LoupePredecoder } from "./LoupePredecoder";
@@ -62,6 +63,7 @@ import { VideoLoupe, type VideoLoupeProps } from "./VideoLoupe";
 interface LoupeProps {
   sessionId?: string;
   assets: AssetSummary[];
+  viewport?: ViewportAssets;
   heldAsset?: AssetSummary;
   heldIndex?: number;
   statusTarget?: HTMLElement | null;
@@ -105,29 +107,31 @@ export function Loupe(props: LoupeProps | VideoLoupeProps) {
   return "videoId" in props ? <VideoLoupe key={props.videoId} {...props} /> : <GalleryLoupe {...props} />;
 }
 
-function useLoupeStep({ assets, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage }:
-  Pick<LoupeProps, "assets" | "heldIndex" | "hasNextPage" | "isFetchingNextPage" | "fetchNextPage"> & { active: AssetSummary }) {
+function useLoupeStep({ assets, viewport, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage }:
+  Pick<LoupeProps, "assets" | "viewport" | "heldIndex" | "hasNextPage" | "isFetchingNextPage" | "fetchNextPage"> & { active: AssetSummary }) {
   const select = useWorkspaceStore((state) => state.select);
   const pendingStep = useRef<{ id: string; index: number }>(undefined);
   const stepSelection = useCallback((direction: -1 | 1) => {
-    const index = assets.indexOf(active);
+    const index = viewport?.indexOf(active.id) ?? assets.indexOf(active);
     const nextIndex = index < 0 && heldIndex !== undefined
       ? Math.min(heldIndex, assets.length) + (direction < 0 ? -1 : 0)
       : index + direction;
-    const next = assets[nextIndex];
+    const next = viewport ? viewport.at(nextIndex) : assets[nextIndex];
     if (next) {
       pendingStep.current = undefined;
       select(next.id);
+    } else if (viewport) {
+      viewport.step(nextIndex);
     } else if (direction > 0 && (hasNextPage || isFetchingNextPage)) {
       pendingStep.current = { id: active.id, index: nextIndex };
       if (!isFetchingNextPage) fetchNextPage();
     }
-  }, [active, assets, fetchNextPage, hasNextPage, heldIndex, isFetchingNextPage, select]);
+  }, [active, assets, fetchNextPage, hasNextPage, heldIndex, isFetchingNextPage, select, viewport]);
 
   useEffect(() => {
     const pending = pendingStep.current;
     if (!pending) return;
-    if (pending.id !== active.id) {
+    if (viewport || pending.id !== active.id) {
       pendingStep.current = undefined;
       return;
     }
@@ -140,7 +144,7 @@ function useLoupeStep({ assets, active, heldIndex, hasNextPage, isFetchingNextPa
     } else if (!isFetchingNextPage) {
       fetchNextPage();
     }
-  }, [active.id, assets, fetchNextPage, hasNextPage, isFetchingNextPage, select]);
+  }, [active.id, assets, fetchNextPage, hasNextPage, isFetchingNextPage, select, viewport]);
 
   return stepSelection;
 }
@@ -215,17 +219,17 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
     else if (matchesAction(event, shortcuts, "loupe.nextAsset")) { event.preventDefault(); step(1); }
     else if ("key" in event && event.key === "Escape") { event.preventDefault(); back(); }
   }), [blocked, shortcuts, step]);
-  const index = props.assets.indexOf(active);
+  const index = props.viewport?.indexOf(active.id) ?? props.assets.indexOf(active);
   return <div ref={loupeRef} className="loupe loupe--gallery-video" style={{ "--filmstrip-height": `${filmstripHeight}px` } as React.CSSProperties}>
     {session != null ? <VideoLoupe videoId={session} t={t} onBack={back}
-      onStep={step} canGoBack={index > 0} canGoNext={index < props.assets.length - 1 || props.hasNextPage}
+      onStep={step} canGoBack={index > 0} canGoNext={props.viewport ? index < props.total - 1 : index < props.assets.length - 1 || props.hasNextPage}
       blocked={blocked} onRetry={() => retry(v => v + 1)} /> :
       <div className="loupe__stage">
         {error ? <div role="alert">{error} <button onClick={() => retry(v => v + 1)}>{t("videoRetry")}</button>
           <button onClick={back}>{t("videoBack")}</button></div> : t("videoOpening")}
       </div>}
     <FilmstripResize targetRef={loupeRef} t={t} />
-    <Filmstrip active={active} assets={props.assets} nearbyPreviewAssets={[]} total={props.total}
+    <Filmstrip active={active} assets={props.assets} viewport={props.viewport} nearbyPreviewAssets={[]} total={props.total}
       fetchNextPage={props.fetchNextPage} hasNextPage={props.hasNextPage} isFetchingNextPage={props.isFetchingNextPage}
       onAssetContextMenu={props.onAssetContextMenu} onAssetDrag={props.onAssetDrag} />
   </div>;
@@ -233,6 +237,7 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
 
 function PhotoLoupe({
   assets,
+  viewport,
   heldAsset,
   heldIndex,
   statusTarget,
@@ -418,7 +423,7 @@ function PhotoLoupe({
     return () => document.removeEventListener("pointerdown", closeSettingsOutside);
   }, [settingsOpen]);
 
-  const stepSelection = useLoupeStep({ assets, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage });
+  const stepSelection = useLoupeStep({ assets, viewport, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage });
 
   useMarkingShortcuts(assets, keyboardSuppressed, active);
 
@@ -493,8 +498,9 @@ function PhotoLoupe({
     return () => observer.disconnect();
   }, [getSizes]);
 
-  const [navigation, setNavigation] = useState({ id: active.id, index: assets.indexOf(active), direction: 1 });
-  const activeIndex = assets.indexOf(active);
+  const activeIndex = viewport?.indexOf(active.id) ?? assets.indexOf(active);
+  const [navigation, setNavigation] = useState({ id: active.id, index: activeIndex, direction: 1 });
+  const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : assets[index], [assets, viewport]);
   if (navigation.id !== active.id) {
     // Reset before committing the new renderer. An effect here would run
     // after its cache-hit layout effect and overwrite "complete" with loading.
@@ -507,12 +513,12 @@ function PhotoLoupe({
   }
   const nearbyPreviewAssets = useMemo(() => (
     [0, navigation.direction, -navigation.direction, 2 * navigation.direction, -2 * navigation.direction]
-      .flatMap((delta) => assets[activeIndex + delta] ?? [])
-  ), [activeIndex, assets, navigation.direction]);
+      .flatMap((delta) => getAsset(activeIndex + delta) ?? [])
+  ), [activeIndex, getAsset, navigation.direction]);
   const predecodeAssets = useMemo(() => activeIndex < 0 ? [] : (
-    Array.from({ length: fullPredecodeCount }, (_, index) => assets[activeIndex + (index + 1) * navigation.direction])
-      .filter((asset): asset is AssetSummary => Boolean(asset) && asset.kind !== "video")
-  ), [activeIndex, assets, fullPredecodeCount, navigation.direction]);
+    Array.from({ length: fullPredecodeCount }, (_, index) => getAsset(activeIndex + (index + 1) * navigation.direction))
+      .filter((asset): asset is AssetSummary => asset !== undefined && asset.kind !== "video")
+  ), [activeIndex, getAsset, fullPredecodeCount, navigation.direction]);
   const handleInputZoom = useEffectEvent((factor: number, point: Point) => {
     setZoomAroundPoint((current) => current * factor, point);
   });
@@ -848,7 +854,7 @@ function PhotoLoupe({
       ) : null}
       <FilmstripResize targetRef={loupeRef} t={t} />
       <LoupePredecoder key={decodeIdentity} assets={predecodeAssets} ready={fullyDecoded === decodeIdentity} displaySharpening={displaySharpening} />
-      <Filmstrip active={active} assets={assets} nearbyPreviewAssets={nearbyPreviewAssets} total={total}
+      <Filmstrip active={active} assets={assets} viewport={viewport} nearbyPreviewAssets={nearbyPreviewAssets} total={total}
         fetchNextPage={fetchNextPage} hasNextPage={hasNextPage} isFetchingNextPage={isFetchingNextPage}
         onAssetContextMenu={onAssetContextMenu} onAssetDrag={onAssetDrag} />
     </div>

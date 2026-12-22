@@ -70,6 +70,7 @@ import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { recordBrowseTiming } from "@/lib/diagnostics/browseDiagnostics";
 import { firstBrowseCursor, nextBrowseCursor } from "@/lib/browse/browsePagination";
 import { directoryRefreshes, removeAssetFromInfiniteData } from "@/lib/browse/assetQueryCache";
+import { useViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { useBackgroundAssetPagination } from "@/lib/hooks/useBackgroundAssetPagination";
 import { useStartupUpdateCheck } from "@/lib/hooks/useReleaseUpdates";
 import { useSidecarMetadata } from "@/lib/hooks/useSidecarMetadata";
@@ -544,7 +545,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     if (assetsQuery.data) setLastResult({ scope: resultScope, data: assetsQuery.data });
   }, [assetsQuery.data, resultScope]);
   const resultData = assetsQuery.data ?? (lastResult?.scope === resultScope ? lastResult.data : undefined);
-  const cheapAssets = useMemo(
+  const sequentialAssets = useMemo(
     () => resultData?.pages.flatMap((page) => page.items) ?? [],
     [resultData],
   );
@@ -562,6 +563,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const firstPage = resultData?.pages[0];
   const searchStatus = firstPage?.searchStatus;
   const partialSearch = searchStatus === "indexing" || searchStatus === "failed";
+  const viewport = useViewportAssets({
+    enabled: sidebarMode === "browse" && !burstGroupingEnabled && !shouldPreloadFilteredAssets && !tupleFilter,
+    sessionId: activeSession?.id, directory: currentPath, query,
+    revision: firstPage?.snapshotRevision, total: firstPage?.total ?? 0,
+    prefix: sequentialAssets, fetchingNext: assetsQuery.isFetchingNextPage,
+    hidden: deletion.hiddenPaths, selectedIds,
+  });
+  const cheapAssets = viewport?.loaded ?? sequentialAssets;
   const tagBrowse = useTagBrowse({ enabled: tagsMode, activeId, inLoupe: view === "loupe", hiddenPaths: deletion.hiddenPaths });
   useEffect(() => () => { tagLocateRequest.current += 1; }, [tagsMode, tagBrowse.scope]);
   const tagRoot = tagBrowse.root;
@@ -605,10 +614,16 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       : cheapAssets.filter(asset => !deletion.hiddenPaths.has(asset.path)),
     [cheapAssets, progressivelyEnrichedAssets, progressivelyFilterMetadata, query, deletion.hiddenPaths],
   );
-  // Page and metadata commits are non-urgent; keep active scrolling ahead of
-  // rebuilding the browser projection for a newly returned page.
-  const deferredAssets = useDeferredValue(assets);
-  const displayedAssets = useMemo(() => (tupleFilter ? assets : deferredAssets).filter(asset => !deletion.hiddenPaths.has(asset.path)), [tupleFilter, assets, deferredAssets, deletion.hiddenPaths]);
+  // Defer the list and its position map together. Keep input, selection and
+  // deletion changes immediate, and never reuse positions from another query.
+  const projection = useMemo(() => ({
+    assets, viewport, resultScope, selectedIds, hidden: deletion.hiddenPaths, revision: firstPage?.snapshotRevision,
+  }), [assets, viewport, resultScope, selectedIds, deletion.hiddenPaths, firstPage?.snapshotRevision]);
+  const deferred = useDeferredValue(projection);
+  const display = tupleFilter || deferred.resultScope !== resultScope || deferred.selectedIds !== selectedIds
+    || deferred.hidden !== deletion.hiddenPaths || deferred.revision != null && deferred.revision !== projection.revision
+    ? projection : deferred;
+  const displayedAssets = display.assets;
   const migrationView = useRef({ currentPath, query, progressivelyFilterMetadata, assets });
   migrationView.current = { currentPath, query, progressivelyFilterMetadata, assets };
   const preloadCandidates = useMemo(() => {
@@ -637,6 +652,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const heldReviewAsset = globalPeople.enabled && globalPeople.heldAsset?.id === activeId ? globalPeople.heldAsset : undefined;
   const retainingReview = view === "loupe" && !!heldReviewAsset;
   const activeAsset = assets.find((asset) => asset.id === activeId) ?? heldReviewAsset;
+  const selectedAssets = useMemo(() => {
+    const ids = new Set(selectedIds);
+    return (tagsMode ? tagBrowse.assets : assets).filter(asset => ids.has(asset.id));
+  }, [assets, selectedIds, tagBrowse.assets, tagsMode]);
+  const selectedPaths = useMemo(() => selectedAssets.map(asset => asset.path), [selectedAssets]);
   const inspectorAsset = tagsMode ? (tagMediaReady ? tagBrowse.active ?? tagBrowse.held?.asset : undefined) : waitingForBrowseMedia ? undefined : activeAsset;
   const selectionPath = inspectorAsset?.path;
   useLayoutEffect(() => {
@@ -647,11 +667,13 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, []);
   // The status bar reports the selected photo's position in the visible order,
   // not how many thumbs happen to be paged in so far.
-  const activeOrdinal = useMemo(
-    () => activeAssetOrdinal(displayedAssets, activeId),
-    [activeId, displayedAssets],
-  );
-  const visibleActive = activeOrdinal === undefined ? undefined : displayedAssets[activeOrdinal - 1];
+  const activeOrdinal = useMemo(() => {
+    if (!display.viewport) return activeAssetOrdinal(displayedAssets, activeId);
+    const index = display.viewport.indexOf(activeId);
+    return index === undefined ? undefined : index + 1;
+  }, [activeId, displayedAssets, display.viewport]);
+  const visibleActive = activeOrdinal === undefined ? undefined :
+    display.viewport ? display.viewport.at(activeOrdinal - 1) : displayedAssets[activeOrdinal - 1];
   const statusAsset = view === "loupe" ? visibleActive ?? heldReviewAsset ?? displayedAssets[0] : visibleActive;
   const statusPath = statusAsset?.path ?? currentPath ?? t("noFolderOpen");
   const statusName = statusAsset && statusPath.endsWith(statusAsset.name) ? statusAsset.name : "";
@@ -665,7 +687,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     : assetsQuery.isLoading;
   const assetsError = progressivelyFilterMetadata
     ? progressiveMetadataQuery.error
-    : assetsQuery.error;
+    : assetsQuery.error ?? viewport?.error;
   const resultsLoaded = progressivelyFilterMetadata ? !!progressiveMetadataQuery.data : !!resultData;
   const locatedPhoto = sidebarMode === "browse" && browsePhotoLocation?.sessionId === activeSession?.id &&
     browsePhotoLocation?.directory === currentPath && browsePhotoLocation?.photo.id === activeId
@@ -694,6 +716,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [activeId, assetsLoading, assetsQuery.hasNextPage, assetsQuery.isFetching, displayedAssets, migrationFocus,
     progressiveMetadataQuery.hasNextPage, progressiveWorkPending, progressivelyFilterMetadata, resultsLoaded]);
   const retryAssets = () => {
+    if (viewport?.error && !assetsQuery.error) {
+      viewport.retry();
+      return;
+    }
     if (progressiveMetadataQuery.isFetchNextPageError && progressivelyFilterMetadata) {
       void progressiveMetadataQuery.fetchNextPage({ cancelRefetch: false });
     } else {
@@ -708,7 +734,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [assetsQuery.fetchNextPage, progressivelyFilterMetadata]);
   useBackgroundAssetPagination({
     scopeKey: JSON.stringify([activeSession?.id, currentPath, query]),
-    enabled: Boolean(!tagsMode && activeSession && currentPath && !progressivelyFilterMetadata),
+    enabled: Boolean(!tagsMode && activeSession && currentPath && !progressivelyFilterMetadata && !viewport?.busy),
     pageCount: assetsQuery.data?.pages.length ?? 0,
     hasNextPage: assetsQuery.hasNextPage,
     isFetching: assetsQuery.isFetching,
@@ -1484,7 +1510,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         tagPanel={<TagBrowseSidebar browse={tagBrowse} t={t} />}
         tagCount={tagBrowse.tree?.count}
         onModeChange={(mode) => { setSidebarMode(mode); if (mode === "people") globalPeople.openLibrary(); }}
-        globalPeoplePanel={<GlobalPeoplePanel key={currentPath} sessionId={activeSession?.id} activeAsset={activeAsset} selectedAssetPaths={view === "grid" ? assets.filter(asset => selectedIds.includes(asset.id)).map(asset => asset.path) : undefined} />}
+        globalPeoplePanel={<GlobalPeoplePanel key={currentPath} sessionId={activeSession?.id} activeAsset={activeAsset} selectedAssetPaths={view === "grid" ? selectedPaths : undefined} />}
         globalPeopleCount={globalPeople.people.length}
         sessions={sortedSessions}
         total={total}
@@ -1616,6 +1642,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           <AssetBrowser
             sessionId={activeSession.id}
             assets={displayedAssets}
+            viewport={display.viewport}
             gridPosition={gridPosition}
             locatedPhoto={locatedPhoto}
             heldAsset={heldReviewAsset}
@@ -1627,7 +1654,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             hasNextPage={progressivelyFilterMetadata ? false : assetsQuery.hasNextPage}
             isFetchingNextPage={progressivelyFilterMetadata
               ? progressiveWorkPending
-              : assetsQuery.isFetchingNextPage}
+              : viewport?.busy ?? assetsQuery.isFetchingNextPage}
             fetchNextPage={fetchNextAssetsPage}
             onTrashAssets={(targets) => {
               const replacementId = replacementAssetIdAfterRemovals(assets, targets.map(asset => asset.id), activeId);
@@ -1750,8 +1777,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       />
       <Inspector
         asset={inspectorAsset}
-        hasVideo={!tagsMode && assets.some(asset => asset.kind === "video" && selectedIds.includes(asset.id))}
-        selectedPaths={(tagsMode ? tagBrowse.assets : assets).filter((asset) => selectedIds.includes(asset.id)).map((asset) => asset.path)}
+        hasVideo={!tagsMode && selectedAssets.some(asset => asset.kind === "video")}
+        selectedPaths={selectedPaths}
         t={t}
       />
       {!tagsMode && !waitingForBrowseMedia && (progressivelyFilterMetadata ? progressiveMetadataQuery.isSuccess : assetsQuery.isSuccess) &&

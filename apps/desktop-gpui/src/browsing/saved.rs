@@ -34,7 +34,8 @@ impl Saved {
                 .map(|&i| v.session.path(i).to_owned())
                 .collect(),
             loose: if !v.catalog.active && v.library.directory.is_none() {
-                (0..v.session.len())
+                v.session
+                    .indices()
                     .filter(|&i| !v.session.retired(i))
                     .map(|i| v.session.path(i).to_owned())
                     .collect()
@@ -63,7 +64,7 @@ impl Saved {
 impl Viewer {
     pub(super) fn restore_paths(&mut self, start: usize, finished: bool, cx: &mut Context<Self>) {
         if !self.library.pending_paths.is_empty() {
-            for i in start..self.session.len() {
+            for i in start..self.session.prefix() {
                 if self.library.pending_paths.remove(self.session.path(i))
                     && self.grid.selected.insert(i)
                 {

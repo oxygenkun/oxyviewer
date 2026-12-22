@@ -50,6 +50,9 @@ pub struct Grid {
     pub epoch: usize,
     pub images: HashMap<usize, Option<Thumbnail>>,
     pub thumbnails: ThumbnailSchedule,
+    // Snapshot slots can include gaps. Scheduler ranges index the dense
+    // list of loaded, visible photos, never placeholder cards.
+    pub(crate) viewport: Range<usize>,
     pub visible: Range<usize>,
     pub requests: usize,
     pub max_rows: usize,
@@ -308,7 +311,7 @@ impl Viewer {
     pub fn pump(&mut self, cx: &mut Context<Self>) {
         while let Some((index, priority)) = self.grid.next(
             self.grid.order_for_thumbnails(&self.session),
-            self.session.len(),
+            self.session.prefix(),
         ) {
             if !self.start_thumbnail(index, priority, cx) {
                 break;
@@ -370,15 +373,37 @@ impl Viewer {
         true
     }
 
+    pub(crate) fn grid_position(&self) -> Option<usize> {
+        if self.snapshot_grid() {
+            self.session.selected
+        } else {
+            self.session.tile_position()
+        }
+    }
+
+    pub(crate) fn grid_photo(&self, slot: usize) -> Option<usize> {
+        if self.snapshot_grid() {
+            self.session.loaded(slot).then_some(slot)
+        } else {
+            self.session.tiles().get(slot).copied()
+        }
+    }
+
     pub fn grid_view(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let (cols, h) = geometry(width, self.grid.size, self.layout.portrait);
         if self.grid.columns != cols {
             self.grid.columns = cols;
-            if let Some(pos) = self.session.tile_position() {
+            if let Some(pos) = self.grid_position() {
                 self.grid.reveal(pos);
             }
         }
-        let rows = (self.grid.folders.len() + self.session.tiles().len()).div_ceil(cols);
+        let snapshot = self.snapshot_grid();
+        let count = if snapshot {
+            self.library.total
+        } else {
+            self.session.tiles().len()
+        };
+        let rows = (self.grid.folders.len() + count).div_ceil(cols);
         let w = (width - 16.) / cols as f32;
         let mut area = div()
             .flex_1()
@@ -433,9 +458,14 @@ impl Viewer {
                         cx.notify();
                     }
                     let folders = view.grid.folders.len();
-                    let photos = view.session.tiles();
-                    let slots = folders + photos.len();
-                    view.grid.visible = view.grid.visible_photos(range.clone(), photos.len());
+                    let slots = folders + count;
+                    let viewport = view.grid.visible_photos(range.clone(), count);
+                    view.grid.viewport = viewport.clone();
+                    view.grid.visible = if snapshot {
+                        view.session.snapshot_range(viewport)
+                    } else {
+                        viewport
+                    };
                     view.grid.max_rows = view.grid.max_rows.max(range.len());
                     view.pump(cx);
                     view.summaries(cx);
@@ -446,9 +476,10 @@ impl Viewer {
                                 (start..(start + cols).min(slots)).map(|slot| {
                                     if slot < folders {
                                         view.folder_tile(slot, w, h, cx).into_any_element()
+                                    } else if let Some(index) = view.grid_photo(slot - folders) {
+                                        view.tile(index, w, h, cx).into_any_element()
                                     } else {
-                                        view.tile(view.session.tiles()[slot - folders], w, h, cx)
-                                            .into_any_element()
+                                        div().w(px(w)).h(px(h + 60.)).into_any_element()
                                     }
                                 }),
                             )

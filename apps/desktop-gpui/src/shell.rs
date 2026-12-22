@@ -167,7 +167,7 @@ impl Render for Viewer {
             let generation = self.library.generation;
             cx.on_next_frame(window, move |view, _, cx| {
                 if view.library.generation == generation
-                    && let Some(next) = view.library.next.take()
+                    && let Some(next) = view.next_folder_page()
                 {
                     view.browse(crate::browsing::library::Operation::More(next), cx);
                 }

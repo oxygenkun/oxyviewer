@@ -321,6 +321,28 @@ pub fn run() -> Result<(), String> {
     Ok(())
 }
 
+// Use the generated 100k fixture when supplied. Regular quality runs only
+// need enough isolated files to leave a gap between two loaded pages.
+fn paging_folder(profile: &Profile) -> Result<std::path::PathBuf, String> {
+    if let Some(path) = std::env::var_os("OXY_GPUI_PAGING_FIXTURE") {
+        return std::path::PathBuf::from(path)
+            .canonicalize()
+            .map_err(|e| e.to_string());
+    }
+    let folder = profile.paths().data_dir.join("paging");
+    std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
+    let first = folder.join("IMG_000001.png");
+    RgbaImage::from_fn(48, 32, sample)
+        .save(&first)
+        .map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(first).map_err(|e| e.to_string())?;
+    for i in 2..=1100 {
+        std::fs::write(folder.join(format!("IMG_{i:06}.png")), &bytes)
+            .map_err(|e| e.to_string())?;
+    }
+    folder.canonicalize().map_err(|e| e.to_string())
+}
+
 fn workspace() -> Result<(), String> {
     use crate::settings::Section;
     let profile = Profile::new(true)?;
@@ -1354,6 +1376,75 @@ fn workspace() -> Result<(), String> {
             })?;
             cx.update(|cx| assert!(model.read(cx).library.notice.is_none()));
             capture(&mut cx, "reconnected")?;
+
+            use crate::{browsing::library::Operation, workspace::slots::FIRST_PAGE};
+            let folder = paging_folder(&profile)?;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| v.browse(Operation::Open(folder.clone()), cx));
+            });
+            wait(&mut cx, "first page before jump", |v| {
+                !v.library.busy && v.snapshot_grid() && v.session.prefix() == FIRST_PAGE
+            })?;
+            let target = cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    let target = v.library.total * 9 / 10;
+                    assert!(!v.session.loaded(target));
+                    v.grid.reveal(target);
+                    cx.notify();
+                    target
+                })
+            });
+            let jump = std::time::Instant::now();
+            cx.update_window(win.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let v = model.read(cx);
+                assert!(
+                    v.grid.viewport.contains(&target),
+                    "{:?} should include {target}",
+                    v.grid.viewport
+                );
+                assert!(v.grid_photo(target).is_none());
+                window.simulate_next_frame(cx);
+            })
+            .map_err(|e| e.to_string())?;
+            wait(&mut cx, "distant viewport", |v| {
+                !v.library.busy
+                    && !v.grid.visible.is_empty()
+                    && v.session.tiles()[v.grid.visible.clone()]
+                        .iter()
+                        .all(|i| v.grid.images.get(i).is_some_and(Option::is_some))
+            })?;
+            let (x, y) = cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.session.prefix(), FIRST_PAGE);
+                assert_eq!(v.grid_photo(target), Some(target));
+                println!(
+                    "viewport_jump_ms={:.2} target={target} total={} loaded={}",
+                    jump.elapsed().as_secs_f64() * 1000.,
+                    v.library.total,
+                    v.session.len()
+                );
+                let scroll = v.grid.scroll.0.borrow();
+                let bounds = scroll.base_handle.bounds();
+                let height = f32::from(scroll.last_item_size.unwrap().contents.height)
+                    / v.library.total.div_ceil(v.grid.columns) as f32;
+                let cols = v.grid.columns;
+                (
+                    f32::from(bounds.left())
+                        + ((target % cols) as f32 + 0.5) * f32::from(bounds.size.width)
+                            / cols as f32,
+                    f32::from(bounds.top() + scroll.base_handle.offset().y)
+                        + ((target / cols) as f32 + 0.5) * height,
+                )
+            });
+            click(&mut cx, x, y)?;
+            let target_path = folder.join(format!("IMG_{:06}.png", target + 1));
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert_eq!(v.session.current(), Some(target_path.as_path()));
+                assert_eq!(v.grid.targets(&v.session), [target_path]);
+            });
+            capture(&mut cx, "viewport-jump")?;
         }
         if stage == "tag-filter" {
             use crate::browsing::library::Operation;
