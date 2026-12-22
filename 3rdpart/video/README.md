@@ -22,10 +22,14 @@ lists the full host setup.
   libegl1-mesa-dev libx11-dev patchelf`. For headless checks add
   `libgl1-mesa-dri xvfb xauth`.
 - On Windows x64 use the MSVC Rust host and MSYS2 UCRT64 for the shared
-  libraries. Install `make diffutils nasm` and the UCRT64 packages for gcc,
-  pkgconf, meson, ninja, libass, dav1d, shaderc,
-  spirv-cross and zlib. Set `OXY_FFMPEG_BASH` if the MSYS2 bash path differs
-  from `C:/msys64/usr/bin/bash.exe`.
+  libraries. Set `OXY_FFMPEG_BASH` if the MSYS2 bash path differs from
+  `C:/msys64/usr/bin/bash.exe`. Both CI and GPUI development use the same
+  [package list](msys2-packages.txt). It includes the Vulkan headers required
+  by the libplacebo stubs even with Vulkan disabled. When a video build is
+  needed, `pnpm gpui:prepare` and `pnpm gpui:dev` offer to install missing
+  packages through pacman. For manual setup, run
+  `pacman -S --needed - < 3rdpart/video/msys2-packages.txt` in UCRT64
+  from the repository root.
 
 [build.mjs](build.mjs) checks the archive hashes for [mpv 0.42.0](source.json),
 [FFmpeg 9.1](../ffmpeg/source.json) and [libplacebo 7.387.0](placebo.json).

@@ -25,7 +25,7 @@ function available() {
   } catch { return false; }
 }
 
-function prepare({ target, optional = false } = {}) {
+function prepare({ target, optional = false, ensureTools = optional ? available : undefined } = {}) {
   const host = run("rustc", ["--print", "host-tuple"]).trim();
   if (target && host !== target) throw new Error("Build the video runtime on the target architecture");
   const inputs = [...scripts, "FTL.TXT"];
@@ -34,8 +34,10 @@ function prepare({ target, optional = false } = {}) {
     const cache = JSON.parse(read(record));
     if (cache.recipe === recipe && JSON.stringify(hashes(output)) === JSON.stringify(cache.files)) return cache;
   }
-  if (optional && !available()) {
-    console.warn("Video runtime unavailable. For video playback install the prerequisites in 3rdpart/video/README.md and run pnpm video:prepare.");
+  if (ensureTools && !ensureTools()) {
+    const message = "Video runtime unavailable. See 3rdpart/video/README.md for prerequisites.";
+    if (!optional) throw new Error(message);
+    console.warn(message);
     return;
   }
   mkdirSync(stage, { recursive: true });
@@ -68,8 +70,9 @@ function prepare({ target, optional = false } = {}) {
   return manifest;
 }
 
-export function prepareLocalVideo({ target, release = false, optional = false } = {}) {
-  const manifest = prepare({ target, optional });
+export function prepareLocalVideo({ release = false, ...options } = {}) {
+  const { target } = options;
+  const manifest = prepare(options);
   if (!manifest) return;
   const metadata = JSON.parse(run("cargo", ["metadata", "--locked", "--no-deps", "--format-version", "1"]));
   const dest = join(metadata.target_directory, target ?? "", release ? "release" : "debug", "video");

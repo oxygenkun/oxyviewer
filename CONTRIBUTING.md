@@ -51,7 +51,7 @@ git -C $env:VCPKG_ROOT switch --detach $pin.revision
 & "$env:VCPKG_ROOT/vcpkg.exe" install "libheif[core,libde265]:x64-windows-static-md"
 ```
 
-On Windows, `pnpm tauri`, `pnpm gpui:dev`, `pnpm gpui:build` and
+On Windows, `pnpm tauri`, `pnpm gpui:prepare`, `pnpm gpui:dev`, `pnpm gpui:build` and
 `pnpm gpui:quality` use `VCPKG_ROOT` when its revision matches the pin.
 If it is unset, unavailable or at a different revision, these commands can
 use the pinned checkout in `build/vcpkg` for that invocation. Package and feature checks still apply. For standalone
@@ -161,7 +161,23 @@ Metal shaders on macOS. The desktop host uses [GPUI Kit](https://github.com/long
 workspaces initialize Kit and wrap the viewer in its Root. Keep one matching
 GPUI version in the dependency graph. The Tauri app remains the release target.
 
+Run `pnpm gpui:prepare` to prepare the debug environment without launching
+the viewer. It checks the toolchain, locked dependencies and native libraries,
+then builds or reuses the [video runtime](3rdpart/video/README.md).
+`pnpm gpui:dev` runs the same setup automatically. Both commands initialize
+missing LibRaw and libjpeg-turbo submodules and switch clean checkouts to
+the commits in the Git index. They stop for local changes or an unreferenced
+commit before switching. Other commands still require matching submodules.
+
+On Windows, install MSYS2 and set up vcpkg as described above. If the video
+cache needs rebuilding, these two commands let pacman show the missing
+UCRT64 packages and ask for confirmation in an interactive terminal.
+CI and non-interactive runs never install packages. If the tools are missing
+or you decline, `gpui:prepare` fails and `gpui:dev` can still open photos.
+An actual video compilation failure stops both commands.
+
 ```bash
+pnpm gpui:prepare
 pnpm gpui:dev
 pnpm gpui:dev --temporary
 pnpm gpui:dev --temporary --folder /absolute/path/to/photos
