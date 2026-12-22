@@ -404,8 +404,6 @@ impl crate::Viewer {
                             } else {
                                 view.layout.sidebar = true;
                             }
-                            view.roots.unavailable.remove(&page.root);
-                            view.roots.retried.remove(&page.root);
                             if view.library.session.as_ref() != Some(&page.session) {
                                 view.park_tree();
                                 if let Some(tree) = view
@@ -524,12 +522,10 @@ impl crate::Viewer {
                         }
                     }
                     Err(e) => {
-                        if let Some(root) = opening.filter(|p| view.library.roots.contains(p)) {
-                            view.library.failed_root = Some(root.clone());
-                            view.roots.unavailable.insert(root, e);
-                        } else {
-                            view.library.notice = Some(e);
+                        if let Some(root) = opening {
+                            view.recheck_root(root, cx);
                         }
+                        view.library.notice = Some(e);
                         view.grid.pending_step = None;
                         view.library.failed = retry;
                     }
@@ -620,6 +616,45 @@ mod tests {
     use super::*;
     use crate::app::profile::Profile;
     use std::time::Duration;
+
+    #[test]
+    fn cached_page_survives_disconnection_and_tree_reports_failed_expansion() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::under(dir.path());
+        let volume = dir.path().canonicalize().unwrap().join("card");
+        let root = volume.join("DCIM").join("10461211");
+        std::fs::create_dir_all(&root).unwrap();
+        let photo = root.join("one.jpg");
+        image::RgbImage::new(16, 12).save(&photo).unwrap();
+        let resume = || Operation::Resume(root.clone(), root.clone());
+        {
+            let (app, _) = OxyApp::open(profile.paths()).unwrap();
+            app.library_service.add_root(&root).unwrap();
+            let first = page(&app, resume(), 1, Default::default()).unwrap();
+            assert_eq!(first.items[0].path, photo);
+            assert!(app.shutdown(Duration::from_secs(5)));
+        }
+        std::fs::rename(&volume, volume.with_file_name("detached")).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        assert!(oxy_core::library::LibraryService::check_root(&root).is_err());
+        let cached = page(&app, resume(), 1, Default::default()).unwrap();
+        assert_eq!(cached.items[0].path, photo);
+        app.browse
+            .set_directory_expanded(cached.session.clone(), root.clone(), true)
+            .unwrap();
+        loop {
+            if let oxy_core::events::CoreEvent::DirectoryTreeLoadFailed {
+                session_id,
+                directory,
+            } = events.recv_timeout(Duration::from_secs(5)).unwrap()
+            {
+                assert_eq!(session_id, cached.session);
+                assert_eq!(directory, root);
+                break;
+            }
+        }
+        assert!(app.shutdown(Duration::from_secs(5)));
+    }
 
     #[test]
     fn cached_empty_folder_picks_up_videos_on_the_first_visit() {

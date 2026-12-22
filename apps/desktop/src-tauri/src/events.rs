@@ -56,6 +56,7 @@ pub(crate) fn forward(app: AppHandle, events: Receiver<CoreEvent>) {
                     CoreEvent::DirectoryTreeUpdated(value) => {
                         let _ = app.emit("directory-tree-updated", value);
                     }
+                    CoreEvent::DirectoryTreeLoadFailed { .. } => {}
                     CoreEvent::DirectoryBrowseProgress(value) => {
                         let _ = app.emit("directory-browse-progress", value);
                     }

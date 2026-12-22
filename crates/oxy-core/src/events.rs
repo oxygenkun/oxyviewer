@@ -18,6 +18,10 @@ pub enum CoreEvent {
     HeifTilePublished(Box<oxy_media::HeifTilePublication>),
     HeifStatusUpdated(HeifStatusEvent),
     DirectoryTreeUpdated(DirectoryTreeSnapshot),
+    DirectoryTreeLoadFailed {
+        session_id: String,
+        directory: PathBuf,
+    },
     DirectoryBrowseProgress(DirectoryBrowseProgress),
     LibraryDirectoriesIndexed(LibraryIndexUpdate),
     LibraryDirectoryIndexFailed(LibraryIndexUpdate),
