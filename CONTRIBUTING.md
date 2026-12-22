@@ -191,6 +191,9 @@ pnpm gpui:perf loop 15 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 ```
 
 The standalone binary is `target/release/oxyviewer-gpui` (`.exe` on Windows).
+Windows debug and release builds embed the shared `assets/icons/icon.ico` for
+the executable and GPUI window. Run `pnpm icons` to regenerate the GPUI and
+Tauri application icons in `assets/icons/`.
 Pass paths in viewing order or choose multiple photos in the native picker.
 **Add library folder** registers a root and schedules core indexing. Click a
 root or tree node to replace the session with that directory. The grid opens
