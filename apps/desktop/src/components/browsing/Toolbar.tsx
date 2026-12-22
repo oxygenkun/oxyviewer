@@ -13,10 +13,13 @@ import {
   PanelRightOpen,
   Search,
   SlidersHorizontal,
+  Tag,
+  Tags,
+  TagX,
 } from "lucide-react";
 import type { MessageKey } from "@/lib/i18n";
 import { useWorkspaceStore } from "@/store";
-import type { AssetSort, SortDirection, ViewMode } from "@/types";
+import type { AssetSort, SortDirection, TagPresence, ViewMode } from "@/types";
 import { WorkspaceSearch } from "./WorkspaceSearch";
 import { MetadataFilterBar } from "./MetadataFilterBar";
 
@@ -24,6 +27,12 @@ const views: Array<[ViewMode, typeof Grid3x2, MessageKey]> = [
   ["grid", Grid3x2, "viewGrid"],
   ["loupe", Search, "viewLoupe"],
 ];
+
+const tagModes = {
+  all: { icon: Tag, label: "tagPresenceAll", next: "tagged" },
+  tagged: { icon: Tags, label: "tagPresenceTagged", next: "untagged" },
+  untagged: { icon: TagX, label: "tagPresenceUntagged", next: "all" },
+} satisfies Record<TagPresence, { icon: typeof Tag; label: MessageKey; next: TagPresence }>;
 
 interface ToolbarProps {
   videosOnly?: boolean;
@@ -36,9 +45,10 @@ interface ToolbarProps {
 
 export function Toolbar({ total, loading, t, onOpenVideo, videosOnly, onToggleVideos }: ToolbarProps) {
   const {
-    sort, setSort, direction, toggleDirection, minimumRating, colorLabels, pickLabels,
+    sort, setSort, direction, toggleDirection, tagPresence, minimumRating, colorLabels, pickLabels,
   } = useWorkspaceStore();
 
+  const { icon: TagIcon, label, next } = tagModes[tagPresence];
   const [announcedTotal, setAnnouncedTotal] = useState(loading ? undefined : total);
   useEffect(() => {
     if (loading) return;
@@ -53,6 +63,12 @@ export function Toolbar({ total, loading, t, onOpenVideo, videosOnly, onToggleVi
         {announcedTotal === undefined ? null : `${announcedTotal.toLocaleString()} ${t(videosOnly ? "videoFiles" : "mediaFiles")}`}
       </span>
       <MetadataFilterBar
+        beforeRating={
+          <button className="icon-button tag-presence-filter" title={t(label)} aria-label={t(label)}
+            aria-pressed={tagPresence !== "all"} onClick={() => useWorkspaceStore.setState({ tagPresence: next })}>
+            <TagIcon size={15} />
+          </button>
+        }
         filters={{ minimumRating: minimumRating ?? null, colorLabels, pickLabels }}
         onChange={(filters) => useWorkspaceStore.setState({
           ...filters, minimumRating: filters.minimumRating ?? undefined,

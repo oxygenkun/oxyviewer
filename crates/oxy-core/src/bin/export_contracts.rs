@@ -163,6 +163,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::TagBrowsePage>(&mut types, &cfg);
     register::<oxy_core::contracts::TagScanStatus>(&mut types, &cfg);
     register::<oxy_core::contracts::TagMatchMode>(&mut types, &cfg);
+    register::<oxy_core::contracts::TagPresence>(&mut types, &cfg);
     register::<oxy_core::contracts::TagSyncStatus>(&mut types, &cfg);
     register::<oxy_core::contracts::UpdateStatus>(&mut types, &cfg);
     for (name, value) in [

@@ -138,7 +138,7 @@ impl Snapshot {
     ) -> Option<Page<AssetSummary>> {
         if query.kind.is_some()
             || query.search.as_ref().is_some_and(|s| !s.is_empty())
-            || !query.tag_ids.is_empty()
+            || query.filters_tags()
             || query.person_tuple_filter.is_some()
             || query.needs_metadata_enrichment()
         {

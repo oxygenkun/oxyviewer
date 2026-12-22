@@ -16,6 +16,7 @@ interface MetadataFilterBarProps {
   filters: AssetMarkingFilters;
   onChange: (filters: AssetMarkingFilters) => void;
   t: (key: MessageKey) => string;
+  beforeRating?: ReactNode;
   children?: ReactNode;
 }
 
@@ -23,12 +24,13 @@ function toggle(labels: string[], label: string): string[] {
   return labels.includes(label) ? labels.filter((entry) => entry !== label) : [...labels, label];
 }
 
-export function MetadataFilterBar({ filters, onChange, t, children }: MetadataFilterBarProps) {
+export function MetadataFilterBar({ filters, onChange, t, beforeRating, children }: MetadataFilterBarProps) {
   const { minimumRating, colorLabels: selectedColorLabels, pickLabels: selectedPickLabels } = filters;
   return (
     <div className="filterbar">
       <div className="filterbar__controls">
         <div className="filterbar__metadata-filters">
+          {beforeRating}
           <div className="filterbar__rating" role="group" aria-label={t("ratingFilter")}>
             {ratings.map((rating) => {
               const active = (minimumRating ?? 0) >= rating;

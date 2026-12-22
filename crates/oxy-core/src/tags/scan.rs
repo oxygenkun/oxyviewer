@@ -425,6 +425,61 @@ mod tests {
     }
 
     #[test]
+    fn tag_presence_filters_assigned_and_embedded_tags_before_paging() {
+        use crate::browse::types::TagPresence;
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().canonicalize().unwrap().join("photos");
+        std::fs::create_dir(&root).unwrap();
+        jpeg(&root.join("a.jpg"), "embedded");
+        for name in ["b.jpg", "c.jpg", "d.jpg"] {
+            image::RgbImage::new(6, 6).save(root.join(name)).unwrap();
+        }
+        let (app, events) = OxyApp::open(AppPaths {
+            data_dir: base.path().join("data"),
+            preview_dir: base.path().join("cache"),
+        })
+        .unwrap();
+        app.browse.library.add_root(&root).unwrap();
+        let session = app.files.restore_registered_folder(root.clone());
+        let tag = app.tags.create_custom_tag(None, "Trip").unwrap();
+        app.tags
+            .set_asset_tag(&[root.join("b.jpg")], tag.id, true)
+            .unwrap();
+        let list = |tag_presence, cursor, revision| {
+            let query = AssetQuery {
+                tag_presence,
+                page_size: Some(1),
+                ..Default::default()
+            };
+            app.browse
+                .list_assets(session.id.clone(), None, query, cursor, revision)
+                .unwrap()
+        };
+        assert_eq!(list(TagPresence::All, None, None).page.total, 4);
+        assert_eq!(list(TagPresence::Tagged, None, None).page.total, 1);
+        assert_eq!(list(TagPresence::Untagged, None, None).page.total, 3);
+        app.tag_scan.start(Some(root)).unwrap();
+        wait_until(|| !app.tag_scan.status().running);
+        assert!(
+            events
+                .try_iter()
+                .any(|event| matches!(event, CoreEvent::TagAssignmentsScanned))
+        );
+        for (mode, names) in [
+            (TagPresence::Tagged, ["a.jpg", "b.jpg"]),
+            (TagPresence::Untagged, ["c.jpg", "d.jpg"]),
+        ] {
+            let first = list(mode, None, None);
+            assert_eq!(first.page.total, 2);
+            assert_eq!(first.page.items[0].name, names[0]);
+            let second = list(mode, first.page.next_cursor, first.snapshot_revision);
+            assert_eq!(second.page.items[0].name, names[1]);
+            assert!(second.page.next_cursor.is_none());
+        }
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
     fn cancelling_a_deferred_warm_does_not_need_the_library_reader() {
         let base = tempfile::tempdir().unwrap();
         let root = base.path().canonicalize().unwrap().join("photos");

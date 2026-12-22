@@ -9,7 +9,7 @@ pub(crate) mod schema;
 pub mod types;
 pub mod xmp_sync;
 
-use crate::browse::types::{AssetQuery, AssetSummary, TagMatchMode};
+use crate::browse::types::{AssetQuery, AssetSummary, TagMatchMode, TagPresence};
 use crate::storage::{Store, StoreError};
 use crate::tags::types::{
     AssetTagAssignment, AssetTagAssignmentsByPath, CustomTag, CustomTagId, TagDeleteImpact,
@@ -68,7 +68,18 @@ impl Tags {
         )?)
     }
 
-    /// Match explicit assignments against selected subtrees in one SQLite read.
+    /// Match embedded observations to the listing by size and modification time.
+    pub fn embedded_tag_versions(
+        &self,
+        paths: &[PathBuf],
+    ) -> Result<HashMap<PathBuf, (u64, u64)>, TagError> {
+        Ok(repo::embedded_tag_versions(
+            &self.store.read(),
+            &serde_json::to_string(paths)?,
+        )?)
+    }
+
+    /// Match selected subtrees or filter by the presence of any known tag.
     /// Only the supplied directory snapshot participates; no index or metadata
     /// is needed.
     pub fn filter_assets_by_tags(
@@ -76,12 +87,37 @@ impl Tags {
         assets: &[AssetSummary],
         query: &AssetQuery,
     ) -> Result<Vec<AssetSummary>, TagError> {
-        if query.tag_ids.is_empty() {
+        if query.tag_presence == TagPresence::Untagged && !query.tag_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !query.filters_tags() {
             return Ok(assets.to_vec());
         }
-        let selected = serde_json::to_string(&query.tag_ids)?;
         let paths =
             serde_json::to_string(&assets.iter().map(|asset| &asset.path).collect::<Vec<_>>())?;
+        // Matching a specific tag already implies that the asset is tagged.
+        if query.tag_ids.is_empty() {
+            let want_tagged = query.tag_presence == TagPresence::Tagged;
+            let (tagged, embedded) = {
+                let mut connection = self.store.read();
+                let tx = connection.transaction().map_err(StoreError::from)?;
+                (
+                    repo::tagged_paths(&tx, &paths)?,
+                    repo::embedded_tag_versions(&tx, &paths)?,
+                )
+            };
+            return Ok(assets
+                .iter()
+                .filter(|asset| {
+                    let has_tag = tagged.contains(asset.path.to_string_lossy().as_ref())
+                        || embedded.get(&asset.path)
+                            == Some(&(asset.size_bytes, asset.modified_at_ms));
+                    has_tag == want_tagged
+                })
+                .cloned()
+                .collect());
+        }
+        let selected = serde_json::to_string(&query.tag_ids)?;
         let matches = crate::tags::repo::assets_matching_tags(
             &self.store.read(),
             &selected,

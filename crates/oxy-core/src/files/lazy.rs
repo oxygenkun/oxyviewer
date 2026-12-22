@@ -40,7 +40,7 @@ impl NameListing {
         query.sort == AssetSort::Name
             && query.search.as_ref().is_none_or(String::is_empty)
             && query.kind.is_none()
-            && query.tag_ids.is_empty()
+            && !query.filters_tags()
             && query.person_tuple_filter.is_none()
             && !query.needs_metadata_enrichment()
     }

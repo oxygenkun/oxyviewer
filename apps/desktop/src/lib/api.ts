@@ -308,6 +308,12 @@ export async function listAssets(
       return new Set(root ? demoTags.filter((tag) => tag.id === id || tag.path.startsWith(`${root.path}|`)).map((tag) => tag.id) : []);
     });
     const filtered = [...demoAssets]
+      .filter((asset) => {
+        if (!query.tagPresence || query.tagPresence === "all") return true;
+        const embedded = demoTagObserved.has(asset.path) ? demoEmbeddedKeywords(asset) : undefined;
+        const tagged = Boolean(demoAssetTags.get(asset.path)?.size || embedded?.flat.length || embedded?.hierarchical.length);
+        return tagged === (query.tagPresence === "tagged");
+      })
       .filter((asset) => !tagGroups.length || (query.tagMatch === "any"
         ? tagGroups.some((group) => [...demoEffectiveTagIds(asset.path)].some((id) => group.has(id)))
         : tagGroups.every((group) => [...demoEffectiveTagIds(asset.path)].some((id) => group.has(id)))))
@@ -628,8 +634,7 @@ export async function setMediaSelection(path?: string): Promise<void> {
 
 export async function getAssetDetails(asset: AssetSummary): Promise<AssetDetails> {
   if (!isTauri()) {
-    demoTagObserved.add(asset.path);
-    const embedded = demoEmbeddedKeywords(asset);
+    const embedded = observeDemoKeywords(asset);
     return {
       asset,
       width: 6_240,
@@ -728,7 +733,10 @@ export async function onMetadataProjectionUpdated(
 }
 
 export async function onAssetTagsUpdated(callback: (path: string | null) => void): Promise<UnlistenFn> {
-  if (!isTauri()) return () => {};
+  if (!isTauri()) {
+    demoTagListeners.add(callback);
+    return () => { demoTagListeners.delete(callback); };
+  }
   return listen<string | null>("asset-tags-updated", (event) => callback(event.payload));
 }
 
@@ -1504,6 +1512,19 @@ export async function mapFolderMigrationSelection(id: string, paths: string[]): 
 // The browser fixture follows the same revision and directory rules as native
 // tag browsing. Native queries only use committed data.
 const demoTagObserved = new Set<string>();
+const demoTagListeners = new Set<(path: string | null) => void>();
+
+function observeDemoKeywords(asset: AssetSummary) {
+  const embedded = demoEmbeddedKeywords(asset);
+  if (!demoTagObserved.has(asset.path)) {
+    demoTagObserved.add(asset.path);
+    if (embedded.flat.length || embedded.hierarchical.length) {
+      for (const listener of demoTagListeners) listener(asset.path);
+    }
+  }
+  return embedded;
+}
+
 let demoTagScan: TagScanStatus = { running: false, paused: false, cancelled: false, readingEmbedded: false, processed: 0, failed: 0 };
 const demoTagScanListeners = new Set<(status: TagScanStatus) => void>();
 let demoTagScanTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1657,7 +1678,7 @@ export async function startTagScan(root: string | null): Promise<void> {
     const asset = demoTagScan.cancelled ? undefined : assets[demoTagScan.processed];
     if (asset) {
       demoTagScan.processed++;
-      if (demoTagScan.readingEmbedded) demoTagObserved.add(asset.path);
+      if (demoTagScan.readingEmbedded) observeDemoKeywords(asset);
     } else if (!demoTagScan.cancelled && !demoTagScan.readingEmbedded) {
       demoTagScan.readingEmbedded = true;
       demoTagScan.processed = 0;
@@ -1696,7 +1717,7 @@ export async function setTagScanPaused(paused: boolean): Promise<void> {
 export async function warmTagDirectory(root: string, directory: string, snapshotRevision: number): Promise<void> {
   if (isTauri()) return invoke("warm_tag_directory", { root, directory, snapshotRevision });
   for (const asset of demoAssets) {
-    if (asset.path === `${directory}/${asset.name}`) demoTagObserved.add(asset.path);
+    if (asset.path === `${directory}/${asset.name}`) observeDemoKeywords(asset);
   }
 }
 

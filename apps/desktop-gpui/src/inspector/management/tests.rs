@@ -37,6 +37,43 @@ fn committed_tag_updates_frozen_targets_and_filmstrip_without_reloading_details(
 }
 
 #[test]
+fn tag_presence_cycles_and_tracks_summaries_and_committed_tags() {
+    let mut session = Session::default();
+    session.add(
+        ["a.jpg", "b.jpg", "c.jpg", "d.jpg", "e.mov"]
+            .map(PathBuf::from)
+            .to_vec(),
+    );
+    assert_eq!(session.filters.tag_presence, TagPresence::All);
+    session.filters.cycle_tag_presence();
+    session.filter(String::new());
+    assert_eq!(session.filters.tag_presence, TagPresence::Tagged);
+    assert!(session.visible.is_empty());
+    for i in 0..4 {
+        session.marks[i].embedded_tags = Some(i == 1);
+        session.marks[i].rating = if i == 2 { 1 } else { 4 };
+        session.refresh_match(i);
+    }
+    assert_eq!(session.visible, [1]);
+    session.filters.cycle_tag_presence();
+    session.filter(String::new());
+    assert_eq!(session.filters.tag_presence, TagPresence::Untagged);
+    assert_eq!(session.visible, [0, 2, 3, 4]);
+    session.filters.minimum = 3;
+    session.filter(String::new());
+    assert_eq!(session.visible, [0, 3]);
+    Management::default().committed_tag(&mut session, vec![0], 7, true);
+    assert_eq!(session.visible, [3]);
+    session.filters.cycle_tag_presence();
+    session.filter(String::new());
+    assert_eq!(session.filters.tag_presence, TagPresence::All);
+    assert_eq!(session.visible, [0, 1, 3]);
+    session.filters.cycle_tag_presence();
+    session.filter(String::new());
+    assert_eq!(session.visible, [0, 1]);
+}
+
+#[test]
 fn nested_tag_edits_and_deletion_respect_preview() {
     let dir = tempfile::tempdir().unwrap();
     let (app, _events) = OxyApp::open(Profile::under(dir.path()).paths()).unwrap();
@@ -229,6 +266,7 @@ fn combined_filter_tracks_revisions_without_changing_selection() {
     s.selected = s.add(vec!["a.jpg".into(), "b.jpg".into(), "a.png".into()]);
     s.filters = Filters {
         videos_only: false,
+        tag_presence: TagPresence::All,
         any: false,
         minimum: 3,
         picks: vec![PickLabel::Accepted, PickLabel::Pending],

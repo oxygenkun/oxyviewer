@@ -248,6 +248,13 @@ impl Layout {
             "No applications yet. Add one to open originals from the photo menu." => {
                 "尚未添加应用。添加后可从照片右键菜单打开原件。"
             }
+            "Any tag status · Click to show tagged items" => "标签不限 · 点击仅显示有标签资源",
+            "Tagged only · Click to show untagged items" => {
+                "仅显示有标签资源 · 点击仅显示无标签资源"
+            }
+            "Untagged only · Click to clear the tag filter" => {
+                "仅显示无标签资源 · 点击取消标签过滤"
+            }
             "Filter by flag" => "按旗标筛选",
             "Filter by color label" => "按颜色标签筛选",
             "Color label" => "颜色标签",
