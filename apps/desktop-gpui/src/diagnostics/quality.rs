@@ -1126,7 +1126,7 @@ fn workspace() -> Result<(), String> {
                 cx.advance_clock(Duration::from_millis(100));
                 cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
                     .map_err(|e| e.to_string())?;
-                if cx.update(|cx| model.read(cx).folder_search.first_path().is_some()) {
+                if cx.update(|cx| model.read(cx).folder_search.first_ready_path().is_some()) {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
@@ -1147,14 +1147,39 @@ fn workspace() -> Result<(), String> {
                 model.update(cx, |v, cx| {
                     v.refresh_folder_search(cx);
                     assert_eq!(
-                        v.folder_search.first_path(),
+                        v.folder_search.first_ready_path(),
                         Some(root.join("Trips/Heath").as_path())
                     );
                 });
             });
             capture(&mut cx, "folder-result")?;
+            // Navigate to the match, then its parent in the same filtered tree.
+            let editor = cx.update(|cx| model.read(cx).folder_search.input.clone().unwrap());
+            for (y, directory) in [(189., "Trips/Heath"), (159., "Trips")] {
+                click(&mut cx, 108., y)?;
+                wait(&mut cx, "filtered folder navigation", |v| !v.library.busy)?;
+                cx.update(|cx| {
+                    let v = model.read(cx);
+                    assert_eq!(v.library.directory.as_ref(), Some(&root.join(directory)));
+                    assert_eq!(v.folder_search.input.as_ref(), Some(&editor));
+                    assert_eq!(v.folder_search.query, "Heath");
+                    assert_eq!(
+                        v.folder_search.first_ready_path(),
+                        Some(root.join("Trips/Heath").as_path())
+                    );
+                });
+            }
             press(&mut cx, "escape")?;
-            cx.update(|cx| assert!(model.read(cx).folder_search.input.is_none()));
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    assert!(v.folder_search.input.is_none());
+                    assert!(v.folder_search.query.is_empty());
+                    v.browse(Operation::Open(root.clone()), cx);
+                });
+            });
+            wait(&mut cx, "return to imported grid", |v| {
+                !v.library.busy && v.grid.images.values().flatten().count() == 2
+            })?;
             cx.update_window(win.into(), |_, window, cx| {
                 model.update(cx, |v, cx| {
                     v.run(&crate::shell::actions::Command::DismissImports, window, cx);

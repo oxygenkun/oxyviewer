@@ -245,7 +245,10 @@ function SearchDirectoryNode({
         </button>
         <FolderNameButton
           className="tree-row__main"
-          onClick={() => onNavigate(session, node.entry.path)}
+          onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            onNavigate(session, node.entry.path);
+          }}
           title={node.entry.path}
         >
           {isActive ? <FolderOpen size={15} /> : <Folder size={15} />}
@@ -622,6 +625,19 @@ export function Sidebar({
     setSearch("");
     setDebouncedSearch("");
   };
+  const handleFolderSearchKey = (event: React.KeyboardEvent) => {
+    if (!searchOpen || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" && !contextMenu && !sortMenuOpen) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSearch();
+    } else if (event.key === "Enter" && event.target === searchInputRef.current) {
+      event.preventDefault();
+      event.stopPropagation();
+      // Follow the displayed order after sorting and collapsing branches.
+      folderTreeRef.current?.querySelector<HTMLButtonElement>(".tree-row--match .tree-row__main")?.click();
+    }
+  };
   const revealCurrentFolder = () => {
     if (!activeSession || !currentPath) return;
     if (searchOpen) closeSearch();
@@ -796,7 +812,8 @@ export function Sidebar({
         }}
       /> : null}
 
-      <div hidden={tagsMode} className={`sidebar__section sidebar__folders ${peopleMode && !peopleFoldersOpen ? "person-folders-collapsed" : ""}`}>
+      <div hidden={tagsMode} className={`sidebar__section sidebar__folders ${peopleMode && !peopleFoldersOpen ? "person-folders-collapsed" : ""}`}
+        onKeyDown={handleFolderSearchKey}>
         <div className="sidebar__heading">
           {peopleMode ? <button className="person-folder-toggle" onClick={() => setPeopleFoldersOpen((value) => !value)}>{peopleFoldersOpen ? "▾" : "▸"} {t("folders")} · {currentPath?.split(/[\\/]/).at(-1) ?? "—"}</button> : <span>{t("folders")}</span>}
           <div className="sidebar__heading-actions">
@@ -850,17 +867,12 @@ export function Sidebar({
               ref={searchInputRef}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") closeSearch();
-              }}
               placeholder={t("searchFolderNames")}
               aria-label={t("searchFolderNames")}
             />
-            {search ? (
-              <button onClick={() => setSearch("")} title={t("clearFolderSearch")}>
-                <X size={12} />
-              </button>
-            ) : null}
+            <button onClick={closeSearch} title={t("closeFolderSearch")}>
+              <X size={12} />
+            </button>
           </label>
         ) : null}
 

@@ -169,9 +169,8 @@ impl Viewer {
                 if revision == self.folder_search.revision
                     && let Some((root, dir)) = self.folder_search.matches.get(i)
                 {
-                    let operation = Operation::Resume(root.to_owned(), dir.to_owned());
-                    self.folder_search.close();
-                    self.browse(operation, cx);
+                    self.browse(Operation::Resume(root.to_owned(), dir.to_owned()), cx);
+                    window.focus(&self.focus, cx);
                 }
             }
         }

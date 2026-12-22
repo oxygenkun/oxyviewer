@@ -143,7 +143,11 @@ impl Search {
     }
 
     #[cfg(feature = "quality-check")]
-    pub(crate) fn first_path(&self) -> Option<&Path> {
+    pub(crate) fn first_ready_path(&self) -> Option<&Path> {
+        // The indexing label shifts the rows targeted by pointer tests.
+        if self.label().is_some() {
+            return None;
+        }
         self.matches
             .get(self.matches.first_hit?)
             .map(|(_, path)| path)

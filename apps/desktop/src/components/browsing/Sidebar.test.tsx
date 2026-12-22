@@ -20,6 +20,7 @@ const session: FolderSession = {
 };
 const other = { ...session, id: "other", rootPath: "/other", displayName: "other" };
 const retrySearch = vi.fn<(session: FolderSession) => Promise<void>>();
+const navigate = vi.fn();
 let client: QueryClient;
 let root: Root;
 let host: HTMLDivElement;
@@ -50,14 +51,14 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(loading: boolean, active = session) {
+async function show(loading: boolean, active = session, currentPath = active.rootPath) {
   const noop = vi.fn();
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <Sidebar mode="browse" tagPanel={null} sessions={[session, other]} activeSession={active}
-        currentPath={active.rootPath} rootPageLoading={loading} onModeChange={noop}
+        currentPath={currentPath} rootPageLoading={loading} onModeChange={noop}
         onRetryRoot={noop} onRemoveRoot={noop} onRelocateRoot={noop} onOpen={noop}
-        onNavigate={noop} onRemove={noop} onTrashFolder={noop} onCopyFolderPath={noop}
+        onNavigate={navigate} onRemove={noop} onTrashFolder={noop} onCopyFolderPath={noop}
         onOpenInFileManager={noop} onRefresh={noop} onRetrySearch={retrySearch} isRefreshing={false} onSettings={noop}
         folderSort="import" onFolderSortChange={noop} folderDragEnabled={false}
         onFolderDragEnabledChange={noop} onReorderFolders={noop} t={key => key} />
@@ -94,6 +95,52 @@ async function startSearch() {
   await act(async () => vi.advanceTimersByTimeAsync(180));
   await frame();
 }
+
+async function press(key: string, isComposing = false) {
+  await act(async () => {
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", {
+      key, isComposing, bubbles: true, cancelable: true,
+    }));
+  });
+}
+
+it("keeps the filtered tree across clicks and Enter until Escape on a result", async () => {
+  vi.mocked(searchDirectories)
+    .mockResolvedValueOnce(result("complete", "Trip B", "Trip A"))
+    .mockResolvedValueOnce(result("complete"));
+  await startSearch();
+  const input = host.querySelector("input")!;
+  const matches = host.querySelectorAll<HTMLButtonElement>(".tree-row--match .tree-row__main");
+  await act(async () => matches[1].click());
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(session, "/photos/Trip B");
+  await show(false, session, "/photos/Trip B");
+  expect(host.querySelector(".tree-row--active")?.textContent).toBe("Trip B");
+  expect(host.querySelector("input")).toBe(input);
+  expect(input.value).toBe("trip");
+  input.focus();
+  await press("Enter", true);
+  expect(navigate).toHaveBeenCalledTimes(1);
+  await press("Enter");
+  expect(navigate).toHaveBeenLastCalledWith(session, "/photos/Trip A");
+  await show(false, session, "/photos/Trip A");
+  expect(document.activeElement).toBe(matches[0]);
+  expect(host.querySelectorAll(".tree-row--match")).toHaveLength(2);
+  expect(input.value).toBe("trip");
+  await press("Escape");
+  expect(host.querySelector("input")).toBeNull();
+  expect(host.querySelector(".folder-search__results")).toBeNull();
+});
+
+it("ignores Enter while the new query is pending and closes search with the X button", async () => {
+  vi.mocked(searchDirectories).mockResolvedValue(result("complete", "Trip A"));
+  await startSearch();
+  await typeSearch("different");
+  await press("Enter");
+  expect(navigate).not.toHaveBeenCalled();
+  await act(async () => host.querySelector<HTMLButtonElement>('[title="closeFolderSearch"]')!.click());
+  expect(host.querySelector("input")).toBeNull();
+  expect(host.querySelector(".folder-search__results")).toBeNull();
+});
 
 it("shows partial results while another root is pending and only polls the unfinished index", async () => {
   let complete!: (value: DirectorySearchResult) => void;
