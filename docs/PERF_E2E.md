@@ -193,6 +193,11 @@ node tests/perf/perf-e2e.mjs --scenario cold-preview-arw --runs 5 --verbose
 node tests/perf/perf-e2e.mjs --folder /path/to/arw-folder --select-name DSC09999.ARW \
   --scroll-end --cold-cache --runs 1 --verbose
 
+# 先生成或复用十万项夹具，再独立测量首屏后跳到最后一张图
+node tests/perf/perf-e2e.mjs --scenario folder-open-100k --runs 3
+node tests/perf/perf-e2e.mjs --folder "$PWD/tests/perf/generated/folder-open-100k-100000" \
+  --select-name IMG_100000.png --scroll-end --cold-cache --runs 3 --verbose
+
 # 重建基线（换参考机或有意的性能变化后）
 node tests/perf/perf-e2e.mjs --update-baseline
 ```

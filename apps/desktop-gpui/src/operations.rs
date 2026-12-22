@@ -316,7 +316,7 @@ impl Viewer {
                 }
                 _ => Default::default(),
             };
-            for i in 0..self.session.len() {
+            for i in self.session.indices() {
                 if self.session.retired(i) {
                     continue;
                 }

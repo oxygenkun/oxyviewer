@@ -515,9 +515,9 @@ impl Viewer {
         let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
         let filtering = self.session.filters != Filters::default();
         let limit = if filtering {
-            self.session.len()
+            self.session.prefix()
         } else {
-            self.grid.images.len()
+            self.grid.images.len().min(self.session.prefix())
         };
         let (mut requests, priority) = state.summary_batch(visible, limit, filtering);
         while requests.len() < 64
@@ -1159,7 +1159,7 @@ impl Viewer {
                             if view.session.filters.tags.is_empty() {
                                 view.session.filters.any = false;
                             }
-                            for m in &mut view.session.marks {
+                            for m in view.session.marks.iter_mut() {
                                 m.tags.retain(|id| ids.contains(id));
                             }
                             view.session.filter(view.session.query.clone());

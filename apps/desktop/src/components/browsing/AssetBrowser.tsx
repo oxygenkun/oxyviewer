@@ -8,6 +8,7 @@ import {
   virtualAssetCount,
 } from "@/lib/assets/assetViewPosition";
 import { requestMetadata, startAssetDrag } from "@/lib/api";
+import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { useAssetDrag } from "@/lib/hooks/useAssetDrag";
 import type { MessageKey } from "@/lib/i18n";
 import { useExternalAppSettings } from "@/lib/media/externalApps";
@@ -46,6 +47,7 @@ interface AssetBrowserProps {
   gridPosition?: GridPosition;
   heldIndex?: number;
   assets: AssetSummary[];
+  viewport?: ViewportAssets;
   heldAsset?: AssetSummary;
   loupeStatusTarget?: HTMLElement | null;
   restoringActiveId?: string;
@@ -228,6 +230,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
       <Loupe
         sessionId={props.sessionId}
         assets={props.assets}
+        viewport={props.viewport}
         heldAsset={props.heldAsset}
         heldIndex={props.heldIndex}
         statusTarget={props.loupeStatusTarget}
@@ -296,6 +299,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
 
 function VirtualGrid({
   assets,
+  viewport,
   folders = NO_FOLDERS,
   onOpenFolder,
   locatedPhoto,
@@ -342,13 +346,16 @@ function VirtualGrid({
   const handleSelect = useCallback((id: string, additive: boolean, range: boolean) => {
     setFolderFocus(undefined);
     if (gridPosition) gridPosition.focus = id;
-    if (range) selectRange(gridAssetIds, id, additive);
+    if (range && viewport) viewport.range(id, additive);
+    else if (range) selectRange(gridAssetIds, id, additive);
     else select(id, additive);
-  }, [gridAssetIds, gridPosition, select, selectRange]);
+  }, [gridAssetIds, gridPosition, select, selectRange, viewport]);
   const focusPhoto = useCallback((id: string) => {
     setFolderFocus(undefined);
     if (gridPosition) gridPosition.focus = id;
   }, [gridPosition]);
+  const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : gridAssets[index], [viewport, gridAssets]);
+  const findAsset = useCallback((id?: string) => viewport ? viewport.indexOf(id) : activeAssetIndex(gridAssets, id), [viewport, gridAssets]);
   const usesPortraitThumbnails = thumbnailOrientation === "portrait";
   const rowHeight = usesPortraitThumbnails ? 274 : 194;
   const columns = Math.max(2, Math.floor(width / (usesPortraitThumbnails ? 150 : 190)));
@@ -358,18 +365,20 @@ function VirtualGrid({
   const rowCount = gridRowCount(assetCount, columns);
   const loadedRowCount = gridRowCount(loadedCount, columns);
   const restoreActiveId = useRef(locatedPhoto ? undefined : activeId).current;
-  const restoreAssetIndex = activeAssetIndex(gridAssets, restoreActiveId);
+  const restoreAssetIndex = findAsset(restoreActiveId);
   const restoreRowIndex = restoreAssetIndex === undefined
     ? undefined
     : gridRowForAsset(restoreAssetIndex + folders.length, columns);
-  const locatedIndex = activeAssetIndex(gridAssets, locatedPhoto?.id);
+  const locatedIndex = findAsset(locatedPhoto?.id);
   const locatedRow = locatedIndex === undefined ? undefined : gridRowForAsset(locatedIndex + folders.length, columns);
   const locatedGroup = locatedPhoto && byMember.get(locatedPhoto.path)?.representative;
   const collapsedLocatedGroup = locatedGroup && locatedGroup !== locatedPhoto?.path && !expanded.has(locatedGroup)
     ? locatedGroup : undefined;
   const restoreApplied = useRef(false);
+  const pagingByViewport = Boolean(viewport);
   const virtualizer = useVirtualizer({
     count: rowCount,
+    initialOffset: gridPosition?.scrollTop ?? 0,
     getScrollElement: () => parentRef.current,
     estimateSize: () => rowHeight,
     overscan: 6,
@@ -382,9 +391,9 @@ function VirtualGrid({
     const element = parentRef.current;
     if (!gridPosition || !element || positionApplied.current) return;
     element.scrollTop = restoreScroll.current;
-    if (element.scrollTop < restoreScroll.current && hasNextPage) return;
+    if (!pagingByViewport && element.scrollTop < restoreScroll.current && hasNextPage) return;
     positionApplied.current = true;
-  }, [gridPosition, hasNextPage, assetCount]);
+  }, [gridPosition, hasNextPage, assetCount, pagingByViewport]);
   const collapsingRepresentativeRef = useRef<string | undefined>(undefined);
   const toggleBurst = useCallback((representative: string) => {
     if (expanded.has(representative)) {
@@ -407,10 +416,10 @@ function VirtualGrid({
     const visible = isVisible(row.start, row.end, parentRef.current);
     const distance = Math.abs((row.start + row.end) / 2 - viewportCenter);
     return Array.from({ length: columns }, (_, columnIndex) => {
-      const asset = gridAssets[row.index * columns + columnIndex - folders.length];
+      const asset = getAsset(row.index * columns + columnIndex - folders.length);
       return asset ? { asset, visible, distance: distance + columnIndex } : undefined;
     }).filter((candidate) => candidate !== undefined);
-  }), [gridAssets, columns, folders.length, rows, viewportCenter]);
+  }), [getAsset, columns, folders.length, rows, viewportCenter]);
   const viewportIntents = useMemo(
     () => viewportPreviewIntents(scheduleCandidates, selectedAsset),
     [scheduleCandidates, selectedAsset],
@@ -459,6 +468,17 @@ function VirtualGrid({
     // Center the photo restored from the folder exactly once. Later column
     // changes belong to the current selection, not to the restored one.
     if (restoreApplied.current || restoreRowIndex === undefined) return;
+    if (pagingByViewport) {
+      // The virtualizer applies its initial offset while mounting. Reconcile
+      // a distant filmstrip selection once the grid has measured its columns.
+      const frame = requestAnimationFrame(() => {
+        restoreApplied.current = true;
+        if (!isVisible(restoreRowIndex * rowHeight, (restoreRowIndex + 1) * rowHeight, parentRef.current)) {
+          virtualizer.scrollToIndex(restoreRowIndex, { align: "center" });
+        }
+      });
+      return () => cancelAnimationFrame(frame);
+    }
     if (gridPosition && restoreScroll.current > 0 &&
       isVisible(restoreRowIndex * rowHeight, (restoreRowIndex + 1) * rowHeight, parentRef.current)) {
       restoreApplied.current = true;
@@ -466,7 +486,7 @@ function VirtualGrid({
     }
     restoreApplied.current = true;
     virtualizer.scrollToIndex(restoreRowIndex, { align: "center" });
-  }, [gridPosition, restoreRowIndex, rowHeight, virtualizer]);
+  }, [gridPosition, pagingByViewport, restoreRowIndex, rowHeight, virtualizer]);
 
   useLayoutEffect(() => {
     if (!locatedPhoto) return;
@@ -508,28 +528,35 @@ function VirtualGrid({
     // Columns and row height both change with the orientation, so re-measure
     // before scrolling the active photo back inside the viewport.
     virtualizer.measure();
-    const activeIndex = activeAssetIndex(gridAssets, activeId);
+    const activeIndex = findAsset(activeId);
     if (activeIndex === undefined) return;
     virtualizer.scrollToIndex(gridRowForAsset(activeIndex + folders.length, columns), { align: "auto" });
   });
 
   useEffect(() => {
     const last = rows.at(-1);
+    if (viewport && rows.length && last) {
+      if (!restoreApplied.current && restoreRowIndex !== undefined &&
+          !isVisible(restoreRowIndex * rowHeight, (restoreRowIndex + 1) * rowHeight, parentRef.current)) return;
+      const center = Math.floor(viewportCenter / rowHeight) * columns + Math.floor(columns / 2);
+      viewport.request(rows[0].index * columns, (last.index + 1) * columns - 1, center);
+      return;
+    }
     if (last && last.index >= loadedRowCount - 2 && hasNextPage && !isFetchingNextPage) {
       fetchNextPage();
     }
-  }, [fetchNextPage, hasNextPage, isFetchingNextPage, loadedRowCount, rows]);
+  }, [fetchNextPage, hasNextPage, isFetchingNextPage, loadedRowCount, rows, columns, rowHeight, viewportCenter, viewport, restoreRowIndex]);
 
   useMarkingShortcuts(gridAssets, keyboardSuppressed || Boolean(folderFocus));
 
   const stepSelection = useCallback((delta: number) => {
     const folderIndex = folderFocus ? folders.findIndex((folder) => folder.path === folderFocus) : -1;
-    const currentPhoto = activeAssetIndex(gridAssets, activeId);
+    const currentPhoto = findAsset(activeId);
     const currentIndex = folderIndex >= 0 ? folderIndex : currentPhoto === undefined ? -1 : folders.length + currentPhoto;
     const nextIndex = currentIndex < 0 ? 0 : currentIndex + delta;
     if (nextIndex < 0) return;
     const folder = folders[nextIndex];
-    const asset = gridAssets[nextIndex - folders.length];
+    const asset = getAsset(nextIndex - folders.length);
     if (folder || asset) {
       if (asset) {
         setFolderFocus(undefined);
@@ -537,7 +564,7 @@ function VirtualGrid({
       } else {
         setFolderFocus(folder.path);
       }
-      const key = folder ? `folder:${folder.path}` : asset.id;
+      const key = asset ? asset.id : `folder:${folder.path}`;
       if (gridPosition) gridPosition.focus = key;
       if (onOpenFolder) {
         const button = parentRef.current?.querySelector<HTMLButtonElement>(`[data-grid-key="${CSS.escape(key)}"]`);
@@ -545,10 +572,13 @@ function VirtualGrid({
         else restoreFocus.current = key;
       }
       virtualizer.scrollToIndex(gridRowForAsset(nextIndex, columns), { align: "auto" });
-    } else if (delta > 0 && hasNextPage && !isFetchingNextPage) {
+    } else if (viewport && nextIndex < total) {
+      viewport.step(nextIndex);
+      virtualizer.scrollToIndex(gridRowForAsset(nextIndex, columns), { align: "auto" });
+    } else if (!viewport && delta > 0 && hasNextPage && !isFetchingNextPage) {
       fetchNextPage();
     }
-  }, [activeId, gridAssets, columns, fetchNextPage, folderFocus, folders, gridPosition, hasNextPage, isFetchingNextPage, onOpenFolder, select, virtualizer]);
+  }, [activeId, findAsset, getAsset, total, viewport, columns, fetchNextPage, folderFocus, folders, gridPosition, hasNextPage, isFetchingNextPage, onOpenFolder, select, virtualizer]);
 
   useEffect(() => {
     if (keyboardSuppressed) return;
@@ -636,7 +666,7 @@ function VirtualGrid({
                     <span className="asset-card__meta">{t("tagFolderCount").replace("{count}", folder.count.toLocaleString())}</span>
                   </button>;
                 }
-                const asset = gridAssets[assetIndex - folders.length];
+                const asset = getAsset(assetIndex - folders.length);
                 const priority = isVisible(row.start, row.end, parentRef.current)
                   ? "visible"
                   : "nearby";

@@ -71,19 +71,25 @@ impl Viewer {
                     },
                 );
         }
-        let count =
-            if self.catalog.active || (!self.session.filtered() && self.library.next.is_some()) {
-                self.library
-                    .total
-                    .saturating_sub(self.session.len() - self.session.visible.len())
-                    .max(self.session.visible.len())
-            } else {
-                self.session.visible.len()
-            };
-        let pos = self
-            .session
-            .position()
-            .map_or_else(|| "—".to_string(), |i| (i + 1).to_string());
+        let count = if self.catalog.active
+            || (!self.session.filtered()
+                && (self.library.next.is_some()
+                    || self.library.paging
+                    || self.library.failed.is_some()))
+        {
+            self.library
+                .total
+                .saturating_sub(self.session.len() - self.session.visible.len())
+                .max(self.session.visible.len())
+        } else {
+            self.session.visible.len()
+        };
+        let pos = if self.snapshot_grid() {
+            self.session.selected
+        } else {
+            self.session.position()
+        }
+        .map_or_else(|| "—".to_string(), |i| (i + 1).to_string());
         let path = self.grid.active_photo(&self.session).or_else(|| {
             if self.catalog.active {
                 self.catalog.directory()

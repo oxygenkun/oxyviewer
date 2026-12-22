@@ -1,0 +1,195 @@
+//! Prioritize the first missing viewport page without losing the prefix cursor.
+use super::Cursor;
+use crate::workspace::{
+    Session,
+    slots::{FIRST_PAGE, NEXT_PAGE},
+};
+use std::ops::Range;
+
+impl Cursor {
+    fn prioritize(&mut self, viewport: Range<usize>, session: &Session) {
+        let start = self.offset.max(viewport.start);
+        if self.revision.is_none() || start < FIRST_PAGE || start >= viewport.end {
+            return;
+        }
+        let page = FIRST_PAGE + (start - FIRST_PAGE) / NEXT_PAGE * NEXT_PAGE;
+        if let Some(offset) = (page..viewport.end)
+            .step_by(NEXT_PAGE)
+            .find(|&i| !session.loaded(i))
+        {
+            self.offset = offset;
+        }
+    }
+
+    pub(super) fn resume(mut self, session: &Session, total: usize) -> Option<Self> {
+        self.offset = session.prefix();
+        (self.offset < total).then_some(self)
+    }
+}
+
+impl crate::Viewer {
+    // Only an unfiltered folder maps grid positions directly to Core offsets.
+    // Compact filtered, grouped and tag grids continue to page in order.
+    pub(crate) fn snapshot_grid(&self) -> bool {
+        self.library.snapshot_revision.is_some()
+            && self.library.total > self.session.len()
+            && !self.catalog.active
+            && !self.session.filtered()
+            && self.session.len() == self.session.visible.len()
+            && !self.session.bursts.enabled
+            && self.grid.folders.is_empty()
+            && self.library.restore.is_none()
+            && self.library.pending_paths.is_empty()
+            && self.grid.migrated.empty()
+            && (self.library.next.is_some() || self.library.paging || self.library.failed.is_some())
+    }
+
+    pub(crate) fn next_folder_page(&mut self) -> Option<Cursor> {
+        let prioritize = self.grid.shown && self.snapshot_grid();
+        let mut next = self.library.next.take()?;
+        if prioritize {
+            next.prioritize(self.grid.viewport.clone(), &self.session);
+        }
+        Some(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::profile::Profile,
+        browsing::{
+            grid::Grid,
+            library::{Operation, page},
+        },
+        workspace::Layout,
+    };
+    use oxy_core::{
+        OxyApp,
+        contracts::{AssetKind, AssetSort, AssetSummary, PreviewPriority, SortDirection},
+    };
+    use std::{path::Path, time::Duration};
+
+    fn photos(start: usize, count: usize) -> Vec<AssetSummary> {
+        (start..start + count)
+            .map(|index| {
+                let name = format!("IMG_{index:06}.JPG");
+                AssetSummary {
+                    id: name.clone(),
+                    path: name.clone().into(),
+                    name,
+                    extension: "jpg".into(),
+                    kind: AssetKind::Jpeg,
+                    size_bytes: 10,
+                    modified_at_ms: 0,
+                    has_sidecar: false,
+                    rating: None,
+                    pick_label: None,
+                    color_label: None,
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn distant_page_keeps_selection_and_metadata_at_absolute_indices() {
+        let mut session = Session::default();
+        session.insert_page(0, photos(0, FIRST_PAGE));
+        let mut page = Cursor {
+            session: "session".into(),
+            directory: "photos".into(),
+            offset: FIRST_PAGE,
+            revision: Some(7),
+            sort: AssetSort::Name,
+            direction: SortDirection::Ascending,
+        };
+        let viewport = 90_000..90_024;
+        page.prioritize(viewport.clone(), &session);
+        let start = page.offset;
+        assert_eq!(start, 89_728);
+        assert_eq!(page.revision, Some(7));
+        session.insert_page(start, photos(start, NEXT_PAGE));
+        assert_eq!(session.len(), FIRST_PAGE + NEXT_PAGE);
+        assert_eq!(session.prefix(), FIRST_PAGE);
+        assert!(!session.loaded(FIRST_PAGE));
+        let visible = session.snapshot_range(viewport.clone());
+        assert_eq!(
+            &session.tiles()[visible.clone()],
+            viewport.clone().collect::<Vec<_>>()
+        );
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            grid.thumbnails
+                .next(session.tiles(), visible, 4, session.prefix(), |_| false),
+            Some((90_000, PreviewPriority::Visible))
+        );
+        grid.select(session.tiles(), 90_000, false, false);
+        grid.images.insert(90_000, None);
+        session.selected = Some(90_000);
+        session.marks[90_000].rating = 5;
+        session.marks[90_000].tags.push(7);
+        let path = Path::new("IMG_090000.JPG");
+        assert_eq!(grid.targets(&session), [path.to_owned()]);
+        let mut next = page.resume(&session, 100_000).unwrap();
+        next.prioritize(viewport, &session);
+        assert_eq!(next.offset, FIRST_PAGE);
+        session.insert_page(next.offset, photos(next.offset, NEXT_PAGE));
+        assert_eq!(session.current(), Some(path));
+        assert_eq!(session.index(path), Some(90_000));
+        assert_eq!(session.marks[90_000].rating, 5);
+        assert!(grid.summary(&session).assigned(7));
+        assert!(grid.images.contains_key(&90_000));
+        assert_eq!(grid.targets(&session), [path.to_owned()]);
+        assert_eq!(session.neighbor(1), Some(90_001));
+        session.selected = Some(start);
+        assert_eq!(session.neighbor(-1), None);
+        session.filter("g_090000.j".into());
+        assert_eq!(session.tiles(), [90_000]);
+        session.filter(String::new());
+        assert!(session.visible.is_sorted());
+        assert_eq!(session.indices().collect::<Vec<_>>(), session.visible);
+        next.prioritize(start + NEXT_PAGE - 1..start + NEXT_PAGE + 1, &session);
+        assert_eq!(next.offset, start + NEXT_PAGE);
+    }
+
+    #[test]
+    fn pinned_last_page_does_not_finish_before_the_gap_is_filled() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().canonicalize().unwrap().join("photos");
+        std::fs::create_dir(&folder).unwrap();
+        let last = FIRST_PAGE + NEXT_PAGE;
+        let total = last + 3;
+        for i in 0..total {
+            std::fs::write(folder.join(format!("IMG_{i:04}.jpg")), []).unwrap();
+        }
+        let profile = Profile::under(dir.path());
+        let (app, _) = OxyApp::open(profile.paths()).unwrap();
+        let layout = Layout::default();
+        let first = page(&app, Operation::Open(folder), FIRST_PAGE, layout).unwrap();
+        let mut session = Session::default();
+        session.insert_page(0, first.items);
+        let mut cursor = first.next.unwrap();
+        cursor.prioritize(last + 1..total, &session);
+        assert_eq!(cursor.offset, last);
+        let mut changed = layout;
+        changed.direction = SortDirection::Descending;
+        let tail = page(&app, Operation::More(cursor.clone()), NEXT_PAGE, changed).unwrap();
+        assert_eq!(first.snapshot_revision, tail.snapshot_revision);
+        assert!(tail.next.is_none());
+        assert_eq!(tail.items[1].name, "IMG_0641.jpg");
+        session.insert_page(cursor.offset, tail.items);
+        let next = cursor.resume(&session, total).unwrap();
+        assert_eq!(next.offset, FIRST_PAGE);
+        let middle = page(&app, Operation::More(next.clone()), NEXT_PAGE, layout).unwrap();
+        assert_eq!(middle.next.unwrap().offset, last);
+        session.insert_page(next.offset, middle.items);
+        assert!(next.resume(&session, total).is_none());
+        assert_eq!(session.prefix(), total);
+        assert_eq!(session.visible, (0..total).collect::<Vec<_>>());
+        assert!(app.shutdown(Duration::from_secs(4)));
+    }
+}

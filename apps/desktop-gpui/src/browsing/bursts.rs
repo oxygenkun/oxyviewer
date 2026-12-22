@@ -50,7 +50,7 @@ impl Bursts {
         Some((first, count, self.expanded.contains(&first)))
     }
 
-    fn rebuild(&mut self, visible: &[usize]) {
+    pub(crate) fn rebuild(&mut self, visible: &[usize]) {
         self.tiles.clear();
         if !self.members.is_empty() {
             self.tiles.extend(visible.iter().copied().filter(|i| {
@@ -118,16 +118,23 @@ impl Session {
 
 impl Viewer {
     pub fn schedule_bursts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prefix = self.session.prefix();
         let state = &mut self.session.bursts;
         if !state.enabled
             || state.busy
             || self.catalog.active
-            || state.scanned >= self.session.visible.len()
+            || self
+                .session
+                .visible
+                .get(state.scanned)
+                .is_none_or(|&i| i >= prefix)
         {
             return;
         }
         state.busy = true;
         cx.on_next_frame(window, |view, _, cx| {
+            // A distant page is not adjacent to the loaded prefix.
+            let prefix = view.session.prefix();
             let state = &mut view.session.bursts;
             if !state.enabled || view.catalog.active || view.closing.is_some() {
                 state.busy = false;
@@ -136,7 +143,7 @@ impl Viewer {
             let generation = state.generation;
             let epoch = view.grid.epoch;
             let end = (state.scanned + if state.scanned == 0 { 24 } else { 64 })
-                .min(view.session.visible.len());
+                .min(view.session.visible.partition_point(|&i| i < prefix));
             // Core caches parsed frames but needs the prefix for runs spanning pages.
             let paths: Vec<_> = view.session.visible[..end]
                 .iter()

@@ -1,4 +1,6 @@
 //! UI-only session. No catalog scanning or persistent library changes.
+pub(crate) mod slots;
+use slots::Slots;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -88,10 +90,11 @@ pub struct Session {
     pub indexed: bool,
     pub(crate) bursts: crate::browsing::bursts::Bursts,
     pub revision: usize,
-    files: Vec<Arc<Path>>,
+    files: Slots<Arc<Path>>,
+    prefix: usize,
     by_path: HashMap<Arc<Path>, usize>,
-    names: Vec<String>,
-    pub marks: Vec<Marks>,
+    names: Slots<String>,
+    pub marks: Slots<Marks>,
     pub filters: Filters,
     pub parents: HashMap<i64, i64>,
     pub hidden: std::collections::HashSet<PathBuf>,
@@ -112,8 +115,23 @@ pub fn name(path: &Path) -> String {
 
 impl Session {
     pub fn len(&self) -> usize {
-        self.files.len()
+        self.by_path.len() + self.retired.len()
     }
+
+    // Background cursors traverse only the known contiguous prefix. Visible
+    // requests carry actual snapshot indices and can run ahead of this limit.
+    pub fn prefix(&self) -> usize {
+        self.prefix
+    }
+
+    pub fn loaded(&self, i: usize) -> bool {
+        self.files.contains(i)
+    }
+
+    pub fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        self.files.indices()
+    }
+
     pub fn index(&self, path: &Path) -> Option<usize> {
         self.by_path.get(path).copied()
     }
@@ -185,8 +203,27 @@ impl Session {
     }
 
     pub fn push_asset(&mut self, asset: AssetSummary) {
+        self.insert_asset(self.len(), asset);
+    }
+
+    pub fn insert_page(&mut self, start: usize, assets: Vec<AssetSummary>) {
+        let previous = self.visible.len();
+        for (offset, asset) in assets.into_iter().enumerate() {
+            self.insert_asset(start + offset, asset);
+        }
+        // Merge one sorted run, rather than shifting the far rows per item.
+        let added = self.visible.len() - previous;
+        if added > 0 && previous > 0 && self.visible[previous - 1] > start {
+            let position = self.visible[..previous].partition_point(|i| *i < start);
+            self.visible[position..].rotate_right(added);
+            self.bursts.rebuild(&self.visible);
+        }
+    }
+
+    fn insert_asset(&mut self, index: usize, asset: AssetSummary) {
         let file = Some(FileInfo::from(&asset));
-        self.push(
+        self.insert(
+            index,
             asset.path,
             Marks {
                 file,
@@ -199,15 +236,24 @@ impl Session {
     }
 
     pub fn push(&mut self, path: PathBuf, marks: Marks) {
+        self.insert(self.len(), path, marks);
+    }
+
+    fn insert(&mut self, index: usize, path: PathBuf, marks: Marks) {
         if self.by_path.contains_key(path.as_path()) {
             return;
         }
-        let index = self.files.len();
         let path: Arc<Path> = path.into();
-        self.names.push(name(&path).to_lowercase());
+        self.names.push_at(index, name(&path).to_lowercase());
         self.by_path.insert(Arc::clone(&path), index);
-        self.files.push(path);
-        self.marks.push(marks);
+        self.files.push_at(index, path);
+        self.marks.push_at(index, marks);
+        if self.prefix == index {
+            self.prefix += 1;
+            while self.prefix < self.len() && self.loaded(self.prefix) {
+                self.prefix += 1;
+            }
+        }
         if self.matches(index) {
             self.visible.push(index);
             self.bursts.append(index);
@@ -234,7 +280,7 @@ impl Session {
         self.needle = crate::browsing::search::split(&query).0.to_lowercase();
         self.query = query;
         self.bursts.invalidate();
-        self.visible = (0..self.len()).filter(|&i| self.matches(i)).collect();
+        self.visible = self.indices().filter(|&i| self.matches(i)).collect();
     }
 
     pub fn refresh_match(&mut self, i: usize) {
@@ -298,11 +344,23 @@ impl Session {
             .collect()
     }
 
+    pub fn snapshot_range(&self, viewport: std::ops::Range<usize>) -> std::ops::Range<usize> {
+        self.visible.partition_point(|&i| i < viewport.start)
+            ..self.visible.partition_point(|&i| i < viewport.end)
+    }
+
     pub fn neighbor(&self, delta: isize) -> Option<usize> {
         let Some(pos) = self.position() else {
             return self.visible.first().copied();
         };
-        self.visible.get(pos.checked_add_signed(delta)?).copied()
+        let target = *self.visible.get(pos.checked_add_signed(delta)?)?;
+        if self.prefix < self.len()
+            && !self.filtered()
+            && self.selected?.checked_add_signed(delta) != Some(target)
+        {
+            return None;
+        }
+        Some(target)
     }
 }
 
