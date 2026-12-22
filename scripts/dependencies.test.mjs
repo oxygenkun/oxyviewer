@@ -123,6 +123,10 @@ test("rejects dirty submodules and clean checkouts at a different commit", (t) =
   git(path, "add", "extra.cpp");
   git(path, "commit", "-qm", "change");
   assert.throws(() => checkSubmodules(root), /git submodule update/);
+  git(root, "add", "3rdpart/libraw");
+  checkSubmodules(root);
+  git(root, "reset", "-q", "HEAD", "--", "3rdpart/libraw");
+  assert.throws(() => checkSubmodules(root), /git submodule update/);
 });
 
 test("Windows keeps a pinned VCPKG_ROOT and only falls back to a matching local revision", () => {

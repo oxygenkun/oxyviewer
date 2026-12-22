@@ -90,7 +90,8 @@ native dependencies unless the contribution specifically requires it.
 
 After setup or switching branches, run `pnpm deps:check`. The Tauri and GPUI
 build and development commands run the same check. It verifies the Rust tools,
-the locked Cargo graph and the clean submodule commits recorded in HEAD. It
+the locked Cargo graph and the clean submodule commits recorded in the Git index. This
+includes staged version changes before commit. It
 also prepares and verifies the macOS/Linux native prefixes, or checks the
 Windows vcpkg checkout, installed versions, triplet and decoder feature.
 The first run can download locked crates and rebuild native libraries.

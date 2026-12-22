@@ -8,7 +8,7 @@ each component retains the upstream build system appropriate to its artifact.
 | --- | --- | --- |
 | drag 2.1.1 + GTK 0.19 support | [Upstream commit 27a96eb](https://github.com/crabnebula-dev/drag-rs/commit/27a96ebe53cc60e1717c0e5f1e4c8f73133f30c9) pinned in the desktop Cargo.toml and Cargo.lock | AppKit and GTK file drag. Tauri 2.13 requires the same GTK 0.19 bindings. Windows uses the application's OLE adapter. |
 | LibRaw 0.22.3 | `3rdpart/libraw` Git submodule | Static library linked into OxyViewer |
-| libjpeg-turbo 3.2.1 | `3rdpart/libjpeg-turbo` Git submodule | Static JPEG library. On MSVC, `WITH_CRT_DLL` follows the Rust target's C runtime selection so the library and its wrappers use the same CRT. |
+| libjpeg-turbo 3.2.2 | `3rdpart/libjpeg-turbo` Git submodule | Static JPEG library. On MSVC, `WITH_CRT_DLL` follows the Rust target's C runtime selection so the library and its wrappers use the same CRT. |
 | libheif 1.23.7 | URL and SHA-256 in `3rdpart/libheif/source.json`, built with the pinned FFmpeg decoder on macOS/Linux; the vcpkg curated registry at revision `b7231dbf6f3963041f39f89a6fe3765528c5e3b3` (libde265 1.1.3 decoder) on Windows | Static native library linked through `libheif-rs` |
 | [libmpv](video/README.md) | Client API 2.x. Windows archive and checksum in `video/prepare.mjs`. macOS records the build host libraries. Linux uses the distribution runtime. | Separate video helper, with provenance in `licenses/video/runtime.json` |
 | FFmpeg 9.1 | URL and SHA-256 in `3rdpart/ffmpeg/source.json` | Standalone `oxy-ffmpeg` and `oxy-ffprobe` sidecars, plus the static prefix that libheif links on macOS/Linux |

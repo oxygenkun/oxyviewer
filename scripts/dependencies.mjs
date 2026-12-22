@@ -19,7 +19,9 @@ function expect(label, actual, expected) {
 
 export function checkSubmodules(cwd = root) {
   for (const path of ["3rdpart/libjpeg-turbo", "3rdpart/libraw"]) {
-    const expected = run("git", ["-C", cwd, "rev-parse", `HEAD:${path}`]);
+    // Use the gitlink that git submodule update checks out. This also
+    // checks an intentional, staged dependency bump before its commit.
+    const expected = run("git", ["-C", cwd, "rev-parse", `:${path}`]);
     const git = (...args) => run("git", ["-C", join(cwd, path), ...args]);
     expect(`${path} (run git submodule update --init --recursive)`, git("rev-parse", "HEAD"), expected);
     if (git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none")) {
