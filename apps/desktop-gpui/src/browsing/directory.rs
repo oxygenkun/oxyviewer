@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
-    menu::DropdownMenu,
+    menu::{ContextMenuExt, DropdownMenu},
 };
 
 mod search;
@@ -224,13 +224,14 @@ impl Viewer {
                         range
                             .filter_map(|i| {
                                 let (root, path) = view.folder_search.matches.get(i)?;
-                                let full = path.to_string_lossy().into_owned();
-                                let enabled = view.library.can_navigate();
+                                let id = gpui::SharedString::from(format!(
+                                    "result:{}:{}",
+                                    root.display(),
+                                    path.display()
+                                ));
+                                let enabled = view.can_load() && view.library.can_navigate();
                                 let (control, label) = super::folders::folder_button(
-                                    gpui::SharedString::from(format!(
-                                        "result:{}:{full}",
-                                        root.display()
-                                    )),
+                                    id.clone(),
                                     path,
                                     Command::Folder(Folder::Match(view.folder_search.revision, i)),
                                     enabled,
@@ -246,6 +247,7 @@ impl Viewer {
                                     .is_some_and(|selected| selected == path);
                                 Some(
                                     tree_row(depth, selected, enabled, cx.theme())
+                                        .id(id)
                                         .child(tree_disclosure(None, false, cx.theme()))
                                         .child(tree_button(
                                             control,
@@ -253,6 +255,11 @@ impl Viewer {
                                             gpui_kit::assets::IconName::Folder,
                                             label,
                                             cx.theme(),
+                                        ))
+                                        .context_menu(view.directory_menu(
+                                            root.to_owned(),
+                                            path.to_owned(),
+                                            cx,
                                         )),
                                 )
                             })
