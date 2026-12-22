@@ -59,6 +59,7 @@ fn main_window(window: &WebviewWindow) -> Result<(), String> {
 pub(crate) async fn open_video(
     window: WebviewWindow,
     host: State<'_, VideoHost>,
+    state: State<'_, crate::state::AppState>,
     launch_only: bool,
 ) -> Result<Option<u32>, String> {
     main_window(&window)?;
@@ -88,7 +89,13 @@ pub(crate) async fn open_video(
         .map_err(|e| e.to_string())??
     };
     let Some(path) = path else { return Ok(None) };
-    Ok(host.install(id, VideoSession::open(path).map_err(|e| e.to_string())?))
+    if host.sequence.load(Ordering::Relaxed) != id {
+        return Ok(None);
+    }
+    Ok(host.install(
+        id,
+        VideoSession::open(&state.runtime, path).map_err(|e| e.to_string())?,
+    ))
 }
 
 #[tauri::command]
@@ -114,7 +121,7 @@ pub(crate) async fn open_gallery_video(
     }
     Ok(host.install(
         id,
-        VideoSession::open_observed(source).map_err(|e| e.to_string())?,
+        VideoSession::open_observed(&state.runtime, source).map_err(|e| e.to_string())?,
     ))
 }
 

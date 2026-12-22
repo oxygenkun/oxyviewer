@@ -96,12 +96,8 @@ impl CoreRuntime {
         }
     }
 
-    pub fn spawn_named(
-        &self,
-        name: String,
-        work: impl FnOnce() + Send + 'static,
-    ) -> io::Result<()> {
-        let mut state = self
+    fn accepting_workers(&self) -> io::Result<std::sync::MutexGuard<'_, Workers>> {
+        let state = self
             .inner
             .state
             .lock()
@@ -112,6 +108,22 @@ impl CoreRuntime {
                 "application is shutting down",
             ));
         }
+        Ok(state)
+    }
+
+    /// Keep shutdown pending while a native worker still owns its callback,
+    /// even after the controller has stopped waiting for that worker.
+    pub(crate) fn track_native_work(&self) -> io::Result<impl Send + use<>> {
+        self.accepting_workers()?.active += 1;
+        Ok(RunningWorker(Arc::clone(&self.inner)))
+    }
+
+    pub fn spawn_named(
+        &self,
+        name: String,
+        work: impl FnOnce() + Send + 'static,
+    ) -> io::Result<()> {
+        let mut state = self.accepting_workers()?;
         state.active += 1;
         state.starting += 1;
         state.threads.retain(|thread| !thread.is_finished());

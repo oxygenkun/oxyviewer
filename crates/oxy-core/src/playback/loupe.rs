@@ -1,18 +1,19 @@
 //! One explicitly opened local video. The host holds the session and the
 //! worker owns the decoder, including its bounded shutdown on cancellation.
 use super::{Playback, VideoAction, VideoState};
+use crate::runtime::CoreRuntime;
 use oxy_media::video::{OutputTarget, Presentation, Status, Transfer};
 use parking_lot::Mutex;
 use std::{
     io,
     path::PathBuf,
     sync::{Arc, Weak, mpsc},
-    thread,
     time::Duration,
 };
 
 pub struct VideoSession {
     pub presentation: Arc<Presentation>,
+    runtime: CoreRuntime,
     state: Arc<Mutex<Result<SessionState, String>>>,
     actions: mpsc::SyncSender<VideoAction>,
 }
@@ -59,16 +60,18 @@ enum Input {
 }
 
 impl VideoSession {
-    pub fn open(path: PathBuf) -> io::Result<Self> {
-        Self::start(path, Input::Picked)
+    pub fn open(runtime: &CoreRuntime, path: PathBuf) -> io::Result<Self> {
+        Self::start(runtime, path, Input::Picked)
     }
     pub fn open_gallery(
+        runtime: &CoreRuntime,
         path: PathBuf,
         root: PathBuf,
         bytes: u64,
         modified: u64,
     ) -> io::Result<Self> {
         Self::start(
+            runtime,
             path,
             Input::Gallery {
                 root,
@@ -77,10 +80,17 @@ impl VideoSession {
             },
         )
     }
-    pub fn open_observed(source: crate::files::FileObservation) -> io::Result<Self> {
-        Self::start(source.canonical_path.clone(), Input::Observed(source))
+    pub fn open_observed(
+        runtime: &CoreRuntime,
+        source: crate::files::FileObservation,
+    ) -> io::Result<Self> {
+        Self::start(
+            runtime,
+            source.canonical_path.clone(),
+            Input::Observed(source),
+        )
     }
-    fn start(path: PathBuf, source: Input) -> io::Result<Self> {
+    fn start(runtime: &CoreRuntime, path: PathBuf, source: Input) -> io::Result<Self> {
         let presentation = Arc::new(Presentation::new()?);
         let target = Arc::downgrade(&presentation);
         let state = Arc::new(Mutex::new(Ok(SessionState {
@@ -95,17 +105,17 @@ impl VideoSession {
                 ..Default::default()
             },
         })));
-        let latest = state.clone();
+        let latest = Arc::clone(&state);
         let (actions, rx) = mpsc::sync_channel(16);
-        thread::Builder::new()
-            .name("loupe-video".into())
-            .spawn(move || {
-                if let Err(error) = run(path, source, target, &latest, rx) {
-                    *latest.lock() = Err(error);
-                }
-            })?;
+        let worker = runtime.clone();
+        runtime.spawn_named("loupe-video".into(), move || {
+            if let Err(error) = run(&worker, path, source, target, &latest, rx) {
+                *latest.lock() = Err(error);
+            }
+        })?;
         Ok(Self {
             presentation,
+            runtime: runtime.clone(),
             state,
             actions,
         })
@@ -118,6 +128,9 @@ impl VideoSession {
             .map_err(Clone::clone)
     }
     pub fn control(&self, action: VideoAction) -> Result<(), String> {
+        if self.runtime.is_stopping() {
+            return Err("Video session closed".into());
+        }
         // Serialize acceptance with frame publication. The worker forwards
         // each accepted seek to Playback in FIFO order, one generation each.
         let mut latest = self.state.lock();
@@ -135,12 +148,17 @@ impl VideoSession {
 }
 
 fn run(
+    runtime: &CoreRuntime,
     path: PathBuf,
     source: Input,
     target: Weak<Presentation>,
     latest: &Mutex<Result<SessionState, String>>,
     rx: mpsc::Receiver<VideoAction>,
 ) -> Result<(), String> {
+    let cancelled = || runtime.is_stopping() || target.strong_count() == 0;
+    if cancelled() {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     let output = OutputTarget::Surface;
     #[cfg(not(target_os = "macos"))]
@@ -157,32 +175,36 @@ fn run(
                 return Err("Video stage unavailable".into());
             }
             drop(view);
-            thread::sleep(Duration::from_millis(10));
+            if runtime.wait_for_stop(Duration::from_millis(10)) {
+                return Ok(());
+            }
         }
     };
-    let player = match source {
-        Input::Observed(source) => Playback::from_source(&source, output),
+    let source = match source {
+        Input::Observed(source) => source,
         Input::Gallery {
             root,
             bytes,
             modified,
-        } => {
-            let source = crate::files::checked_video_source(&root, &path, bytes, modified)
-                .map_err(|e| e.to_string())?;
-            Playback::from_source(&source, output)
-        }
-        Input::Picked => Playback::start(&path, output),
+        } => crate::files::checked_video_source(&root, &path, bytes, modified)
+            .map_err(|e| e.to_string())?,
+        Input::Picked => crate::files::video_source(&path).map_err(|e| e.to_string())?,
+    };
+    if cancelled() {
+        return Ok(());
     }
-    .map_err(|e| e.to_string())?;
-    loop {
-        if target.strong_count() == 0 {
-            break;
-        }
+    let player =
+        Playback::from_source(&source, output, Some(runtime)).map_err(|e| e.to_string())?;
+    while !cancelled() {
         #[cfg(not(target_os = "macos"))]
         if let Some(view) = target.upgrade() {
             view.window()?;
         }
-        match rx.recv_timeout(Duration::from_millis(5)) {
+        let action = rx.recv_timeout(Duration::from_millis(5));
+        if cancelled() {
+            break;
+        }
+        match action {
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Ok(action) => {
@@ -221,6 +243,43 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_rejects_new_video_controllers() {
+        let runtime = CoreRuntime::default();
+        runtime.stop();
+        let result = VideoSession::open(&runtime, "clip.mp4".into());
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(runtime.active_workers(), 0);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn shutdown_interrupts_the_wait_for_an_unmounted_stage() {
+        let runtime = CoreRuntime::default();
+        let session = VideoSession::open(&runtime, "clip.mp4".into()).unwrap();
+        assert_eq!(runtime.active_workers(), 1);
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+        assert!(session.control(VideoAction::Pause(false)).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a macOS GPU, libmpv and OXY_VIDEO_FIXTURE"]
+    fn shutdown_stops_playback_while_the_host_retains_the_session() {
+        let runtime = CoreRuntime::default();
+        let path = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+        let session = VideoSession::open(&runtime, path.into()).unwrap();
+        let started = std::time::Instant::now();
+        while session.state().unwrap().width == 0 {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(runtime.active_workers(), 2);
+        assert!(runtime.shutdown(Duration::from_secs(2)));
+        assert_eq!(runtime.active_workers(), 0);
+        assert!(session.control(VideoAction::Pause(false)).is_err());
+    }
 
     #[test]
     fn seek_target_survives_previous_frames_until_matching_playback() {

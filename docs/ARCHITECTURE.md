@@ -120,6 +120,7 @@ Command 等待系统的 drop/cancel 完成（Windows 为同步返回，macOS/GTK
 | core::app | OxyApp 装配、路径、命名跨功能 workflows |
 | core::runtime / jobs | worker 准入、停止、事件、优先级与 foreground gate |
 | core::browse | BrowseService、分页、条件组合、目录快照与排序索引、目录树调度、跨根标签查询 |
+| core::playback | VideoSession、播放控制、定位代次与播放状态 |
 | core::files | 路径/会话安全、文件发现、FileService 与操作恢复 |
 | core::library | LibraryService、用户根目录、索引政策和调度 |
 | core::tags | 词汇、层级、独立赋值来源、内嵌关键词观察、后台扫描、持久 XMP 镜像 |
@@ -138,7 +139,8 @@ Command 等待系统的 drop/cancel 完成（Windows 为同步返回，macOS/GTK
 `OxyApp::open(AppPaths)` 打开一个 Store，装配共享功能服务与资源状态。Tauri setup
 只取得平台路径、接入事件和注册窗口。Headless 宿主使用相同 core 服务。
 
-CoreRuntime 登记分析、文件、编辑、提供者和队列 worker。停止拒绝新工作/事件、取消
+CoreRuntime 登记分析、文件、编辑、提供者和队列 worker，也跟踪两个宿主的播放控制线程
+和原生解码回调的生命周期。停止拒绝新工作/事件、取消
 协作任务、释放等待者、唤醒 gates，并等待退出；目录快照另有明确排空/join 机制。
 已经进入不可中断 native 调用的工作自行展开，截止时间到达返回超时，不假称退出。
 详见[核心归属与生命周期](architecture/11-core-ownership.md)。

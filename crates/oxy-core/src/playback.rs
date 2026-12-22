@@ -1,5 +1,5 @@
 //! Local single-file playback. No database, index or photo jobs.
-use crate::files;
+use crate::{files, runtime::CoreRuntime};
 use oxy_media::video::{Control, Decoder, OutputTarget, Packet};
 use parking_lot::Mutex;
 use std::{
@@ -19,6 +19,19 @@ struct Latest {
 }
 
 impl Latest {
+    fn publisher(
+        latest: Arc<Mutex<Self>>,
+        runtime: Option<&CoreRuntime>,
+    ) -> io::Result<impl FnMut(io::Result<Packet>) + Send + use<>> {
+        let native = runtime.map(CoreRuntime::track_native_work).transpose()?;
+        Ok(move |result| {
+            // The decoder owns this callback until libmpv and the renderer
+            // unwind, including when Decoder::drop reaches its timeout.
+            let _keep_alive = &native;
+            latest.lock().publish(result);
+        })
+    }
+
     fn publish(&mut self, result: io::Result<Packet>) {
         match result {
             Ok(frame) if frame.status.generation == self.generation => {
@@ -56,17 +69,19 @@ impl Playback {
     }
     fn start(clip: &Path, target: OutputTarget) -> io::Result<Self> {
         let source = files::video_source(clip)?;
-        Self::from_source(&source, target)
+        Self::from_source(&source, target, None)
     }
 
-    fn from_source(source: &files::FileObservation, target: OutputTarget) -> io::Result<Self> {
+    fn from_source(
+        source: &files::FileObservation,
+        target: OutputTarget,
+        runtime: Option<&CoreRuntime>,
+    ) -> io::Result<Self> {
         let latest = Arc::new(Mutex::new(Latest::default()));
-        let state = Arc::clone(&latest);
+        let publish = Latest::publisher(Arc::clone(&latest), runtime)?;
         let (commands, rx) = mpsc::sync_channel(16);
         let started = Instant::now();
-        let decoder = Decoder::start(source, rx, target, move |result| {
-            state.lock().publish(result);
-        })?;
+        let decoder = Decoder::start(source, rx, target, publish)?;
         Ok(Self {
             commands,
             latest,
@@ -127,6 +142,17 @@ impl Drop for Playback {
 mod tests {
     use super::*;
     use oxy_media::video::Status;
+
+    #[test]
+    fn shutdown_waits_for_decoder_callback_even_after_controller_exit() {
+        let runtime = CoreRuntime::default();
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let callback = Latest::publisher(Arc::clone(&latest), Some(&runtime)).unwrap();
+        assert!(!runtime.shutdown(std::time::Duration::ZERO));
+        assert!(Latest::publisher(latest, Some(&runtime)).is_err());
+        drop(callback);
+        assert!(runtime.shutdown(std::time::Duration::ZERO));
+    }
 
     #[test]
     fn old_frames_cannot_replace_a_seek_result() {
