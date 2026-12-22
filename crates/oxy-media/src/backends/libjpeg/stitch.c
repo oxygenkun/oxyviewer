@@ -131,6 +131,57 @@ static uint64_t oxy_coeff_bytes(oxy_state *s, uint32_t w, uint32_t h, int mh, in
     for (int c = 0; c < 3; c++) blocks += s->output.comp_info[c].h_samp_factor * s->output.comp_info[c].v_samp_factor;
     return mcus * blocks * sizeof(JBLOCK);
 }
+static void oxy_prepare_output(oxy_state *s) {
+    s->progress.state = s; s->progress.base.progress_monitor = oxy_progress_check;
+    s->output.err = jpeg_std_error(&s->out_error.base);
+    s->out_error.state = s;
+    s->out_error.base.error_exit = oxy_error_exit;
+    s->out_error.base.emit_message = oxy_emit;
+    jpeg_create_compress(&s->output);
+    s->output.progress = &s->progress.base;
+    s->destination.state = s;
+    s->destination.base.init_destination = oxy_destination_init;
+    s->destination.base.empty_output_buffer = oxy_destination_empty;
+    s->destination.base.term_destination = oxy_destination_finish;
+    s->output.dest = &s->destination.base;
+}
+
+/* Encode an already assembled RGB canvas without a second full-size copy.
+   Keep the same 4:4:4 sampling and quality as the HEIF pixel fallback. */
+int oxy_libjpeg_encode_cache_rgb(const unsigned char *rgb, size_t length,
+                    uint32_t width, uint32_t height, void *context,
+                    oxy_cancel cancel, oxy_write write, char *message, size_t message_size) {
+    if (!rgb || !width || !height || width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
+        (uint64_t)width * height * 3 != length) return 4;
+    oxy_state *s = (oxy_state *)calloc(1, sizeof(*s));
+    if (!s) return 3;
+    s->context = context; s->cancelled = cancel; s->write = write;
+    s->message = message; s->message_size = message_size;
+    if (setjmp(s->jump)) {
+        int status = s->status;
+        if (s->output.mem) jpeg_destroy_compress(&s->output);
+        free(s); return status;
+    }
+    oxy_check(s);
+    oxy_prepare_output(s);
+    j_compress_ptr out = &s->output;
+    out->image_width = width; out->image_height = height;
+    out->input_components = 3; out->in_color_space = JCS_RGB;
+    jpeg_set_defaults(out);
+    jpeg_set_quality(out, 95, TRUE);
+    for (int c = 0; c < out->num_components; c++) {
+        out->comp_info[c].h_samp_factor = out->comp_info[c].v_samp_factor = 1;
+    }
+    jpeg_start_compress(out, TRUE);
+    while (out->next_scanline < height) {
+        JSAMPROW row = (JSAMPROW)(rgb + (size_t)out->next_scanline * width * 3);
+        if (jpeg_write_scanlines(out, &row, 1) != 1) oxy_fail(s, 3, "JPEG scanline write failed");
+    }
+    jpeg_finish_compress(out);
+    jpeg_destroy_compress(out);
+    free(s); return 0;
+}
+
 /* Status: 0 success, 1 unsupported (safe fallback), 2 cancelled,
    3 I/O/allocation failure, 4 corrupt/incomplete input (never publish). */
 int oxy_libjpeg_stitch_coefficients(const oxy_tile *tiles, size_t count, uint32_t width, uint32_t height,
@@ -140,7 +191,6 @@ int oxy_libjpeg_stitch_coefficients(const oxy_tile *tiles, size_t count, uint32_
     if (!s) return 3;
     s->context = context; s->cancelled = cancel; s->write = write;
     s->message = message; s->message_size = message_size;
-    s->progress.state = s; s->progress.base.progress_monitor = oxy_progress_check;
     /* All mutable cleanup state lives on the heap, avoiding setjmp-clobbered locals. */
     if (setjmp(s->jump)) {
         int status = s->status;
@@ -150,12 +200,7 @@ int oxy_libjpeg_stitch_coefficients(const oxy_tile *tiles, size_t count, uint32_
     }
     if (!tiles || !count || count > 256 || !width || !height || width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION)
         oxy_fail(s, 1, "invalid JPEG canvas/tile count");
-    s->output.err = jpeg_std_error(&s->out_error.base);
-    s->out_error.state = s;
-    s->out_error.base.error_exit = oxy_error_exit;
-    s->out_error.base.emit_message = oxy_emit;
-    jpeg_create_compress(&s->output);
-    s->output.progress = &s->progress.base;
+    oxy_prepare_output(s);
     oxy_open(s, &tiles[0]);
     jpeg_copy_critical_parameters(&s->input, &s->output);
     jpeg_destroy_decompress(&s->input);
@@ -188,11 +233,6 @@ int oxy_libjpeg_stitch_coefficients(const oxy_tile *tiles, size_t count, uint32_
     stats->coefficient_bytes = oxy_coeff_bytes(s, width, height, mh, mv) + max_input;
     if (stats->coefficient_bytes + 8 * 1024 * 1024 > memory_budget)
         oxy_fail(s, 1, "JPEG coefficient memory budget exceeded");
-    s->destination.state = s;
-    s->destination.base.init_destination = oxy_destination_init;
-    s->destination.base.empty_output_buffer = oxy_destination_empty;
-    s->destination.base.term_destination = oxy_destination_finish;
-    s->output.dest = &s->destination.base;
     jvirt_barray_ptr dst[3];
     for (int c = 0; c < 3; c++) {
         int hs = s->output.comp_info[c].h_samp_factor, vs = s->output.comp_info[c].v_samp_factor;

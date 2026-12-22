@@ -2,11 +2,11 @@
 use super::{HeifTileData, tile_cache::PositionedTile};
 use crate::{
     MediaError,
-    backends::libjpeg::stitch::{JpegTile, StitchOutcome, stitch_coefficients},
+    backends::libjpeg::stitch::{JpegTile, StitchOutcome, encode_cache_rgb, stitch_coefficients},
+    cache::{ArtifactPresentation, CacheColorState},
     media_source::PixelDimensions,
 };
 use std::{
-    fs::File,
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -40,7 +40,9 @@ pub(super) fn write_tiles(
     else {
         return Ok(false);
     };
-    let mut file = File::create(destination)?;
+    // The pixel fallback publishes with no-clobber semantics. Never leave an
+    // empty or partial coefficient file at its destination on rejection.
+    let mut file = tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(Path::new(".")))?;
     match stitch_coefficients(
         PixelDimensions { width, height },
         &inputs,
@@ -49,6 +51,7 @@ pub(super) fn write_tiles(
         &|| cancel.load(Ordering::Acquire),
     )? {
         StitchOutcome::Stitched(stats) => {
+            file.persist_noclobber(destination).map_err(|e| e.error)?;
             eprintln!("HEIF DCT cache: {stats:?}");
             Ok(true)
         }
@@ -57,6 +60,27 @@ pub(super) fn write_tiles(
             Ok(false)
         }
     }
+}
+
+/// The foreground already decoded these tiles. Keep the cache encoder on
+/// that exact canvas and stop between scanlines when the selection changes.
+pub(super) fn write_pixel_fallback(
+    image: &image::DynamicImage,
+    destination: &Path,
+    presentation: ArtifactPresentation,
+    cancel: &AtomicBool,
+) -> Result<(), MediaError> {
+    if presentation.color == CacheColorState::EmbeddedOrUnknown
+        && let Some(rgb) = image.as_rgb8()
+    {
+        let mut file =
+            tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(Path::new(".")))?;
+        encode_cache_rgb(rgb, &mut file, &|| cancel.load(Ordering::Acquire))?;
+        file.as_file().sync_all()?;
+        file.persist_noclobber(destination).map_err(|e| e.error)?;
+        return Ok(());
+    }
+    crate::pipeline::heif::artifact::write_session_jpeg(image, destination, presentation)
 }
 
 #[cfg(test)]
@@ -96,9 +120,10 @@ mod tests {
             tile(16, 0, 13, 16, 90),
             tile(0, 16, 16, 11, 90),
         ];
-        let out = tempfile::NamedTempFile::new().unwrap();
-        assert!(write_tiles(29, 27, &tiles, out.path(), &AtomicBool::new(false)).unwrap());
-        let actual = image::ImageReader::open(out.path())
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("stitched.jpg");
+        assert!(write_tiles(29, 27, &tiles, &out, &AtomicBool::new(false)).unwrap());
+        let actual = image::ImageReader::open(&out)
             .unwrap()
             .with_guessed_format()
             .unwrap()
@@ -148,7 +173,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             tiles.reverse();
-            let path = directory.path().join("stitched.jpg");
+            let path = directory.path().join(format!("stitched-{sharpen}.jpg"));
             assert!(
                 write_tiles(
                     dimensions.width,
@@ -176,6 +201,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn incompatible_quantization_leaves_the_output_for_pixel_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("display.jpg");
+        let tiles = [tile(0, 0, 16, 16, 90), tile(16, 0, 16, 16, 80)];
+        let cancel = AtomicBool::new(false);
+        assert!(!write_tiles(32, 16, &tiles, &out, &cancel).unwrap());
+        assert!(!out.exists());
+        let image = super::super::tile_cache::assemble(32, 16, &tiles, &cancel).unwrap();
+        write_pixel_fallback(
+            &image,
+            &out,
+            crate::pipeline::heif::artifact::backend_presentation(
+                crate::pipeline::heif::planner::HeifBackend::Ffmpeg,
+            ),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(image::image_dimensions(&out).unwrap(), (32, 16));
     }
 
     #[test]

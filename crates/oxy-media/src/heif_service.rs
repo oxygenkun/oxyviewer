@@ -415,10 +415,11 @@ impl HeifDecodeService {
                                 &cache_tiles,
                                 &cancelled,
                             )?;
-                            crate::pipeline::heif::artifact::write_session_jpeg(
+                            dct_cache::write_pixel_fallback(
                                 &image,
                                 destination,
                                 presentation,
+                                &cancelled,
                             )?;
                             let mut operations = Vec::new();
                             if cache_tiles
