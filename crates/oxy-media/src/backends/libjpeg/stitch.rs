@@ -36,6 +36,17 @@ pub(crate) struct StitchStats {
     coefficient_bytes: u64,
 }
 unsafe extern "C" {
+    fn oxy_libjpeg_encode_cache_rgb(
+        rgb: *const u8,
+        length: usize,
+        width: u32,
+        height: u32,
+        context: *mut c_void,
+        cancelled: extern "C" fn(*mut c_void) -> i32,
+        write: extern "C" fn(*mut c_void, *const u8, usize) -> i32,
+        message: *mut c_char,
+        message_size: usize,
+    ) -> i32;
     fn oxy_libjpeg_stitch_coefficients(
         tiles: *const InputTile,
         count: usize,
@@ -77,6 +88,46 @@ extern "C" fn write(context: *mut c_void, bytes: *const u8, length: usize) -> i3
             context.error = Some(error);
             1
         }
+    }
+}
+
+pub(crate) fn encode_cache_rgb(
+    image: &image::RgbImage,
+    output: &mut dyn Write,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), MediaError> {
+    let mut context = Context {
+        output,
+        cancelled: cancel,
+        error: None,
+    };
+    let mut message = [0 as c_char; 256];
+    // SAFETY: libjpeg reads the borrowed RGB rows synchronously. The C adapter
+    // checks the length and contains longjmps. Both callbacks contain unwinds.
+    let status = unsafe {
+        oxy_libjpeg_encode_cache_rgb(
+            image.as_ptr(),
+            image.len(),
+            image.width(),
+            image.height(),
+            (&mut context as *mut Context<'_>).cast(),
+            cancelled,
+            write,
+            message.as_mut_ptr(),
+            message.len(),
+        )
+    };
+    match status {
+        0 => Ok(()),
+        2 => Err(MediaError::Cancelled),
+        _ => Err(context.error.map_or_else(
+            || {
+                // SAFETY: the adapter writes at most the buffer length including NUL.
+                let reason = unsafe { CStr::from_ptr(message.as_ptr()) }.to_string_lossy();
+                MediaError::CacheArtifact(format!("JPEG RGB encoding failed ({status}): {reason}"))
+            },
+            MediaError::from,
+        )),
     }
 }
 
@@ -151,6 +202,34 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn pixel_fallback_preserves_color_and_propagates_cancellation_and_io() {
+        let image = image::RgbImage::from_pixel(123, 75, image::Rgb([29, 85, 194]));
+        let mut bytes = Vec::new();
+        encode_cache_rgb(&image, &mut bytes, &|| false).unwrap();
+        let actual = image::load_from_memory(&bytes).unwrap().into_rgb8();
+        assert_eq!(actual.dimensions(), image.dimensions());
+        assert!(
+            image
+                .iter()
+                .zip(actual.iter())
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+        assert!(matches!(
+            encode_cache_rgb(&image, &mut FailingWriter, &|| false),
+            Err(MediaError::Io(_))
+        ));
+        let polls = Cell::new(0);
+        assert!(matches!(
+            encode_cache_rgb(&image, &mut Vec::new(), &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > 2
+            }),
+            Err(MediaError::Cancelled)
+        ));
+        assert!(encode_cache_rgb(&image::RgbImage::new(0, 1), &mut Vec::new(), &|| false).is_err());
     }
 
     #[test]

@@ -326,7 +326,12 @@ tile copies 和 Canvas backing store 会继续增加峰值。当前开始新 ses
 session 的 RGBA backend 仍可能同时持有完整图和所有瓦片。缓存编码在串行 HEIF cache-write lane
 中执行。Windows FFmpeg 的兼容 JPEG tiles 直接做 DCT 系数拼接，保留完整输出和最大单 tile 的
 量化系数，按这两部分加 8 MiB 余量检查 256 MiB 预算；33 MP 样本的系数部分约 219.6 MiB。
-不兼容输入才回退到像素组装，其画布另有 256 MiB 上限。进行并发或预加载优化前仍须测量峰值 RSS。
+超过预算或不兼容的输入回退到像素组装，保留按每像素 4 字节计算的 256 MiB 上限。
+纯 JPEG 瓦片只分配 RGB 画布，5344 × 9504 的画布从约 194 MiB 降到 145 MiB。
+无 sRGB 转换声明的 RGB 画布用固定的 libjpeg-turbo 按行编码为质量 95 的 4:4:4 JPEG，
+复用拼接器的取消和写入错误处理。含 RGBA 的会话继续在组装时保留透明度，
+已转换的 sRGB 内容沿用原有 profile 写入路径。DCT 拼接写独立临时文件，成功后才写入发布路径，
+避免回退时的空文件挡住像素编码器的无覆盖写入。进行并发或预加载优化前仍须测量峰值 RSS。
 
 ## 12. 本章检查点
 

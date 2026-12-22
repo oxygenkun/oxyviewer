@@ -3,7 +3,7 @@
 
 use super::{HeifTile, HeifTileData};
 use crate::MediaError;
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, RgbImage, RgbaImage};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_ASSEMBLY_BYTES: u64 = 256 * 1024 * 1024;
@@ -65,14 +65,18 @@ pub(super) fn assemble(
             "HEIF cache tiles do not cover native display detail",
         ));
     }
+    // Unsupported DCT stitching is common for large cameras. Preserve the
+    // pixel cap above, but avoid adding a redundant alpha plane to JPEGs.
+    let opaque = tiles
+        .iter()
+        .all(|entry| matches!(entry.tile.payload, HeifTileData::Jpeg(_)));
+    let channels = if opaque { 3 } else { 4 };
     let mut storage = Vec::new();
-    let length = (pixels * 4) as usize;
+    let length = pixels as usize * channels;
     storage
         .try_reserve_exact(length)
         .map_err(|_| invalid("cannot allocate HEIF tile assembly buffer"))?;
     storage.resize(length, 0);
-    let mut image = RgbaImage::from_raw(width, height, storage)
-        .ok_or_else(|| invalid("invalid HEIF assembly dimensions"))?;
     for PositionedTile { x, y, tile } in tiles {
         check_cancelled()?;
         let decoded;
@@ -85,24 +89,33 @@ pub(super) fn assemble(
                 if reader.into_dimensions()? != (tile.width, tile.height) {
                     return Err(invalid("JPEG tile dimensions differ from its publication"));
                 }
-                decoded = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?
-                    .into_rgba8();
-                (tile.width as usize * 4, decoded.as_raw().as_slice())
+                let image = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)?;
+                decoded = if opaque {
+                    image.into_rgb8().into_raw()
+                } else {
+                    image.into_rgba8().into_raw()
+                };
+                (tile.width as usize * channels, decoded.as_slice())
             }
             HeifTileData::Rgba { stride, bytes } => (*stride as usize, bytes.as_ref()),
         };
-        let row_bytes = tile.width as usize * 4;
+        let row_bytes = tile.width as usize * channels;
         if stride < row_bytes || stride.checked_mul(tile.height as usize) != Some(bytes.len()) {
-            return Err(invalid("invalid RGBA tile stride or length"));
+            return Err(invalid("invalid pixel tile stride or length"));
         }
         for row in 0..tile.height as usize {
             check_cancelled()?;
-            let destination = ((*y as usize + row) * width as usize + *x as usize) * 4;
-            image.as_mut()[destination..destination + row_bytes]
+            let destination = ((*y as usize + row) * width as usize + *x as usize) * channels;
+            storage[destination..destination + row_bytes]
                 .copy_from_slice(&bytes[row * stride..row * stride + row_bytes]);
         }
     }
-    Ok(DynamicImage::ImageRgba8(image))
+    if opaque {
+        RgbImage::from_raw(width, height, storage).map(DynamicImage::ImageRgb8)
+    } else {
+        RgbaImage::from_raw(width, height, storage).map(DynamicImage::ImageRgba8)
+    }
+    .ok_or_else(|| invalid("invalid HEIF assembly dimensions"))
 }
 
 #[cfg(test)]
@@ -154,12 +167,9 @@ mod tests {
                 payload: HeifTileData::Jpeg(Arc::from(jpeg)),
             },
         }];
-        assert_eq!(
-            assemble(8, 8, &tiles, &AtomicBool::new(false))
-                .unwrap()
-                .into_rgba8(),
-            expected
-        );
+        let frame = assemble(8, 8, &tiles, &AtomicBool::new(false)).unwrap();
+        assert!(frame.as_rgb8().is_some());
+        assert_eq!(frame.into_rgba8(), expected);
         assert!(assemble(8, 8, &tiles, &AtomicBool::new(true)).is_err());
     }
 
