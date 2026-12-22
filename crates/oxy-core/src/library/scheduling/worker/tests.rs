@@ -22,7 +22,8 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
     let second = base.join("second");
     fs::create_dir(&first).unwrap();
     fs::create_dir_all(second.join("needle")).unwrap();
-    let count = INDEX_WRITE_BATCH_SIZE + 1;
+    fs::write(second.join("needle/target.jpg"), b"target").unwrap();
+    let count = INDEX_WRITE_BATCH_SIZE * 3 + 1;
     for n in 0..count {
         fs::write(first.join(format!("{n}.jpg")), b"photo").unwrap();
     }
@@ -50,7 +51,7 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
     let mut interrupted = false;
     let checkpoint = || {
         if interrupted {
-            return;
+            return false;
         }
         let committed: usize = queue
             .library
@@ -62,7 +63,7 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
             )
             .unwrap();
         if committed == 0 {
-            return;
+            return false;
         }
         assert!(committed < count);
         interrupted = true;
@@ -70,7 +71,7 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
         // now see different files, so the final count proves resumption.
         fs::write(first.join("arrived-late.jpg"), b"late").unwrap();
         queue.schedule(app.clone(), second.clone());
-        worker.checkpoint(&gate);
+        assert!(worker.checkpoint(&gate));
         assert!(
             matches!(events.try_recv(), Ok(CoreEvent::LibraryDirectoriesIndexed(update)) if update.root_path == second)
         );
@@ -88,6 +89,7 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
                 .is_none()
         );
         assert!(queue.library.index_gate.try_lock().is_none());
+        true
     };
     let step = queue
         .library
@@ -100,12 +102,9 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
         )
         .unwrap();
     assert!(interrupted);
-    let AssetStep::Complete(stats) = step else {
-        panic!("interrupted root did not complete");
-    };
-    assert_eq!(stats.asset_count, count);
-    drop(plan);
-    worker.finish(turn, Ok(Outcome::Complete(stats)));
+    assert!(matches!(step, AssetStep::More));
+    assert!(plan.has_buffered_directory());
+    worker.finish(turn, Ok(Outcome::Ready(plan)));
     drop(gate);
     while let Some(turn) = queue.next() {
         worker.run_turn(turn);
@@ -118,7 +117,25 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
         })
         .collect::<Vec<_>>();
     assert_eq!(queue.asset_search_state(&first), (None, false));
-    assert_eq!(completed, [first, second]);
+    assert_eq!(
+        queue
+            .library
+            .completed_index_stats(&first)
+            .unwrap()
+            .unwrap()
+            .asset_count,
+        count
+    );
+    assert_eq!(
+        queue
+            .library
+            .completed_index_stats(&second)
+            .unwrap()
+            .unwrap()
+            .asset_count,
+        1
+    );
+    assert_eq!(completed, [second, first]);
 }
 
 #[test]
@@ -168,8 +185,12 @@ fn directory_turns_rotate_even_when_another_root_fails() {
 #[test]
 fn migration_between_turns_discards_the_stale_asset_plan() {
     let temp = tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
-    let queue = manual_queue(&[&root]);
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("A");
+    let second = base.join("B");
+    fill_directory(&root, INDEX_WRITE_BATCH_SIZE + 1);
+    fs::create_dir(&second).unwrap();
+    let queue = manual_queue(&[&root, &second]);
     let (app, events) = CoreRuntime::channel();
     let mut worker = Worker {
         queue: &queue,
@@ -177,12 +198,18 @@ fn migration_between_turns_discards_the_stale_asset_plan() {
         plans: HashMap::new(),
     };
     queue.schedule(app.clone(), root.clone());
-    worker.run_turn(queue.next().unwrap());
+    queue.schedule(app.clone(), second);
+    // Discover A, write its first slice, then finish the small root.
+    for _ in 0..3 {
+        worker.run_turn(queue.next().unwrap());
+    }
+    assert!(worker.plans[&root].has_buffered_directory());
     let before = queue.asset_search_state(&root).0.unwrap();
     {
         let _cutover = queue.library.index_gate.lock();
         forget_directory_completion(&queue.library.write(), &root).unwrap();
         fs::create_dir(root.join("moved")).unwrap();
+        fs::rename(root.join("00000.jpg"), root.join("moved/photo.jpg")).unwrap();
         queue.files.invalidate_directory(&root);
     }
     // The migration's own enqueue can coalesce with an earlier plan.
@@ -195,10 +222,17 @@ fn migration_between_turns_discards_the_stale_asset_plan() {
         worker.run_turn(turn);
     }
     assert_eq!(queue.search(&root, "moved").unwrap().matches.len(), 1);
+    let moved = queue
+        .library
+        .list_assets(&root, &root.join("moved"), &Default::default(), 0)
+        .unwrap()
+        .unwrap();
+    assert_eq!(moved.total, 1);
+    assert_eq!(moved.items[0].name, "photo.jpg");
     assert_eq!(
         events
             .try_iter()
-            .filter(|e| matches!(e, CoreEvent::LibraryIndexed(_)))
+            .filter(|e| matches!(e, CoreEvent::LibraryIndexed(update) if update.root_path == root && update.asset_count == INDEX_WRITE_BATCH_SIZE + 1))
             .count(),
         1
     );
@@ -260,4 +294,166 @@ fn shutdown_can_stop_an_index_worker_waiting_for_cutover() {
     assert!(matches!(events.try_recv(), Ok(CoreEvent::Shutdown)));
     assert!(events.try_recv().is_err());
     assert_eq!(queue.asset_search_state(&root), (None, false));
+}
+
+fn fill_directory(root: &Path, count: usize) {
+    fs::create_dir_all(root).unwrap();
+    for index in 0..count {
+        fs::File::create(root.join(format!("{index:05}.jpg"))).unwrap();
+    }
+}
+
+#[test]
+fn single_root_writes_every_slice_in_one_turn() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let count = INDEX_WRITE_BATCH_SIZE * 2 + 1;
+    fill_directory(&root, count);
+    let queue = manual_queue(&[&root]);
+    let (app, _) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    queue.schedule(app.clone(), root.clone());
+    worker.run_turn(queue.next().unwrap());
+    worker.run_turn(queue.next().unwrap());
+    assert!(queue.next().is_none());
+    assert!(worker.plans.is_empty());
+    assert_eq!(
+        queue
+            .library
+            .completed_index_stats(&root)
+            .unwrap()
+            .unwrap()
+            .asset_count,
+        count
+    );
+}
+
+#[test]
+fn large_roots_alternate_commits_and_a_third_waits_for_a_free_slot() {
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let roots = ["A", "B", "C"].map(|name| base.join(name));
+    let count = INDEX_WRITE_BATCH_SIZE * 3 + 1;
+    for root in &roots {
+        fill_directory(root, count);
+    }
+    let queue = manual_queue(&[&roots[0], &roots[1], &roots[2]]);
+    let (app, events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    for root in &roots {
+        queue.schedule(app.clone(), root.clone());
+    }
+    worker.run_turn(queue.next().unwrap());
+    let mut turns = Vec::new();
+    while let Some(turn) = queue.next() {
+        let root = turn.root.clone();
+        let previous = worker.plans[&root].progress().asset_count;
+        worker.run_turn(turn);
+        turns.push(root.clone());
+        assert!(
+            worker
+                .plans
+                .values()
+                .filter(|plan| plan.has_buffered_directory())
+                .count()
+                <= 2
+        );
+        if let Some(plan) = worker.plans.get(&root) {
+            let written = plan.progress().asset_count - previous;
+            assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&written));
+        }
+    }
+    for (index, root) in turns.iter().take(6).enumerate() {
+        assert_eq!(root, &roots[index % 2]);
+    }
+    assert!(turns.len() >= 7);
+    let mut completed = events
+        .try_iter()
+        .filter_map(|event| match event {
+            CoreEvent::LibraryIndexed(update) => {
+                assert_eq!(update.asset_count, count);
+                Some(update.root_path)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    completed.sort();
+    assert_eq!(completed, roots);
+}
+
+#[test]
+fn refresh_replaces_a_partially_written_plan_while_the_other_root_continues() {
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let a = base.join("A");
+    let b = base.join("B");
+    let count = INDEX_WRITE_BATCH_SIZE * 2 + 1;
+    fill_directory(&a, count);
+    fill_directory(&b, count);
+    let queue = manual_queue(&[&a, &b]);
+    let (app, events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    queue.schedule(app.clone(), a.clone());
+    queue.schedule(app.clone(), b.clone());
+    for _ in 0..3 {
+        worker.run_turn(queue.next().unwrap());
+    }
+    assert!(worker.plans[&a].has_buffered_directory());
+    assert!(worker.plans[&b].has_buffered_directory());
+    let a_scan = queue.asset_search_state(&a).0.unwrap();
+    let b_scan = queue.asset_search_state(&b).0.unwrap();
+    fs::write(a.join("after-refresh.jpg"), b"late").unwrap();
+    fs::write(b.join("other-late.jpg"), b"late").unwrap();
+    queue.refresh(app.clone(), &a).unwrap();
+    assert_eq!(queue.asset_search_state(&a), (None, true));
+    assert_eq!(queue.asset_search_state(&b), (Some(b_scan), true));
+    let mut saw_new_plan = false;
+    while let Some(turn) = queue.next() {
+        worker.run_turn(turn);
+        if let Some(scan) = queue.asset_search_state(&a).0 {
+            assert_ne!(scan, a_scan);
+            saw_new_plan = true;
+        }
+        if let Some(scan) = queue.asset_search_state(&b).0 {
+            assert_eq!(scan, b_scan);
+        }
+    }
+    assert!(saw_new_plan);
+    assert_eq!(
+        queue
+            .library
+            .completed_index_stats(&a)
+            .unwrap()
+            .unwrap()
+            .asset_count,
+        count + 1
+    );
+    assert_eq!(
+        queue
+            .library
+            .completed_index_stats(&b)
+            .unwrap()
+            .unwrap()
+            .asset_count,
+        count
+    );
+    assert_eq!(
+        events
+            .try_iter()
+            .filter(|e| matches!(e, CoreEvent::LibraryIndexed(_)))
+            .count(),
+        2
+    );
 }

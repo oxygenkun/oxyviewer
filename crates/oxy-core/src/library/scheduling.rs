@@ -51,6 +51,7 @@ struct Active {
     root: PathBuf,
     cancelled: Arc<AtomicBool>,
     progress: Option<IndexProgress>,
+    buffered: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
