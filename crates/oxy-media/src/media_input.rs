@@ -23,6 +23,7 @@ struct Mapping {
     source: FileObservation,
     file: SiftFile,
     tags: OnceLock<Result<Vec<Tag>, String>>,
+    raw_dimensions: Mutex<Option<crate::ImageDimensions>>,
 }
 
 /// Retains a lazily opened media input across consumers of one selection.
@@ -78,6 +79,25 @@ impl MediaInput {
         Self::open_in(path, MediaReadScope::acquire(path))
     }
 
+    /// Validate the actual mapping used by the decoder, rather than opening
+    /// the path once for validation and again for the bytes.
+    pub(crate) fn open_for_revision(
+        path: &Path,
+        expected: &crate::SourceRevision,
+    ) -> Result<Self, crate::MediaError> {
+        let input = Self::open(path)?;
+        let observed = &input.mapping.source;
+        if observed.canonical_path != expected.canonical_path
+            || observed.file_identity != expected.file_identity
+            || observed.size_bytes != expected.size_bytes
+            || observed.modified != expected.modified
+            || observed.revision_id() != expected.revision_id
+        {
+            return Err(crate::MediaError::StaleSourceRevision);
+        }
+        Ok(input)
+    }
+
     pub(crate) fn open_if_active(path: &Path) -> Option<io::Result<Self>> {
         MediaReadScope::existing(path).map(|scope| Self::open_in(path, scope))
     }
@@ -99,6 +119,7 @@ impl MediaInput {
                     source,
                     file,
                     tags: OnceLock::new(),
+                    raw_dimensions: Mutex::new(None),
                 });
                 *slot = Some(Arc::clone(&mapping));
                 mapping
@@ -116,6 +137,18 @@ impl MediaInput {
 
     pub(crate) fn reader(&self) -> io::Cursor<&[u8]> {
         io::Cursor::new(self.bytes())
+    }
+
+    /// Metadata and full viewing share the same LibRaw probe for this
+    /// mapping. Other paths and readers of its bytes never wait on it.
+    pub(crate) fn raw_dimensions(&self) -> Result<crate::ImageDimensions, String> {
+        let mut dimensions = self.mapping.raw_dimensions.lock().unwrap();
+        if let Some(size) = *dimensions {
+            return Ok(size);
+        }
+        let size = crate::backends::libraw::buffer_dimensions(self.bytes())?;
+        *dimensions = Some(size);
+        Ok(size)
     }
 
     pub(crate) fn tags(&self) -> Result<&[Tag], crate::metadata::MetadataReadError> {
@@ -184,7 +217,9 @@ mod tests {
         let path = dir.path().join("same.arw");
         let replacement = dir.path().join("replacement.arw");
         fs::write(&path, b"first version").unwrap();
-        let first = MediaInput::open(&path).unwrap();
+        let original = crate::SourceRevision::observe(&path).unwrap();
+        let first = MediaInput::open_for_revision(&path, &original).unwrap();
+        *first.mapping.raw_dimensions.lock().unwrap() = Some((4000, 3000).into());
         let modified = fs::metadata(&path).unwrap().modified().unwrap();
         fs::write(&replacement, b"other version").unwrap();
         fs::File::options()
@@ -194,7 +229,13 @@ mod tests {
             .set_modified(modified)
             .unwrap();
         fs::rename(&replacement, &path).unwrap();
+        assert!(matches!(
+            MediaInput::open_for_revision(&path, &original),
+            Err(crate::MediaError::StaleSourceRevision)
+        ));
         let next = MediaInput::open(&path).unwrap();
+        assert!(next.mapping.raw_dimensions.lock().unwrap().is_none());
+        assert_eq!(first.raw_dimensions().unwrap(), (4000, 3000).into());
         assert_eq!(next._scope.content_opens(), 2);
         assert_eq!(first.bytes(), b"first version");
         assert_eq!(next.bytes(), b"other version");
@@ -217,6 +258,8 @@ mod tests {
         let (dimensions, document) = read_with_dimensions(&path, AssetKind::Raw);
         let document = document.unwrap();
         let mapping = selected.0.mapping.lock().unwrap().clone().unwrap();
+        let probed = mapping.raw_dimensions.lock().unwrap().unwrap();
+        assert_eq!(crate::pipeline::raw::dimensions(&path).unwrap(), probed);
         let (thumbnail, size) = crate::backends::libraw::embedded(&path, 512).unwrap();
         drop(thumbnail);
         let (_, reference) = crate::backends::libraw::embedded(&path, 0).unwrap();

@@ -26,21 +26,20 @@ pub(crate) fn thumbnail(
     priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
-    let source = SourceRevision::observe(path)?;
-    let artifacts = ArtifactCache::for_source_revision(source.clone(), cache_dir)?;
+    let artifacts = ArtifactCache::new(path, cache_dir)?;
     let request = planner::thumbnail_request(&artifacts);
-    if let Some(result) = artifacts.lookup(&request, level)? {
-        return Ok(result);
-    }
+    let source = &request.source_revision;
+    // coordinate_work already checks the active and disk caches before
+    // joining a producer, then checks again after acquiring the file lock.
     artifacts.coordinate_work(
         &request,
         level,
         JPEG_THUMBNAIL,
         || cancellation.is_cancelled(),
         |generation| {
-            check_source(path, &source, cancellation)?;
+            super::input::check_cancelled(cancellation)?;
             let started = Instant::now();
-            let input = crate::media_input::MediaInput::open(path)?;
+            let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
             let mut reader = BufReader::with_capacity(
                 jpeg::HEADER_BUFFER,
                 jpeg::TrackedReader::new(input.reader()),
@@ -52,7 +51,7 @@ pub(crate) fn thumbnail(
                 MediaError::CacheArtifact("JPEG has no bounded SOF dimensions".into())
             })?;
             if planner::can_deliver_original(&primary, length) {
-                check_source(path, &source, cancellation)?;
+                check_source(path, source, cancellation)?;
                 return register_original_resource(
                     path,
                     crate::media_source::preview_result(
@@ -62,7 +61,7 @@ pub(crate) fn thumbnail(
                     )?,
                 );
             }
-            let candidates = probe_candidates(&mut reader, &primary, path, &source, cancellation)?;
+            let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
             for (range, candidate) in planner::plan_embedded_candidates(&primary, candidates) {
                 let conversion = plan_conversion(
                     candidate
@@ -83,7 +82,7 @@ pub(crate) fn thumbnail(
                 // budget even though no second buffer or file read is needed.
                 reader.get_mut().bytes += range.length;
                 reader.get_mut().calls += 1;
-                check_source(path, &source, cancellation)?;
+                check_source(path, source, cancellation)?;
                 match normalize(
                     bytes,
                     &primary,
@@ -126,7 +125,7 @@ pub(crate) fn thumbnail(
             let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
                 cancellation.is_cancelled()
             })?;
-            check_source(path, &source, cancellation)?;
+            check_source(path, source, cancellation)?;
             reader.get_mut().bytes += length;
             reader.get_mut().calls += 1;
             let EncodedJpegThumbnail {
@@ -259,8 +258,8 @@ pub(crate) fn decode_pixels(
     request: crate::MediaRequest,
     cancellation: &CancellationToken,
 ) -> Result<super::input::MediaPixels, MediaError> {
-    check_source(path, source, cancellation)?;
-    let input = crate::media_input::MediaInput::open(path)?;
+    super::input::check_cancelled(cancellation)?;
+    let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
     let mut reader = BufReader::with_capacity(
         jpeg::HEADER_BUFFER,
         jpeg::TrackedReader::new(input.reader()),

@@ -50,15 +50,25 @@ pub(crate) fn plan_decode(
     }
 }
 
-extern "C" fn cancelled(context: *mut c_void) -> c_int {
-    // SAFETY: decode_scaled holds this token borrowed throughout the synchronous C call.
-    i32::from(unsafe { &*context.cast::<CancellationToken>() }.is_cancelled())
+extern "C" fn cancelled<F: Fn() -> bool>(context: *mut c_void) -> c_int {
+    // SAFETY: decode_cancellable borrows this exact F throughout the synchronous
+    // call. A panicking poll must stop the decoder without unwinding through C.
+    let poll = unsafe { &*context.cast::<F>() };
+    i32::from(std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).unwrap_or(true))
 }
 
 pub(crate) fn decode_scaled(
     bytes: &[u8],
     plan: DecodePlan,
     cancellation: &CancellationToken,
+) -> Result<DynamicImage, MediaError> {
+    decode_cancellable(bytes, plan, &|| cancellation.is_cancelled())
+}
+
+pub(crate) fn decode_cancellable<F: Fn() -> bool>(
+    bytes: &[u8],
+    plan: DecodePlan,
+    cancellation: &F,
 ) -> Result<DynamicImage, MediaError> {
     let DecodePlan {
         source: dimensions,
@@ -77,7 +87,7 @@ pub(crate) fn decode_scaled(
     let mut output = vec![0; capacity];
     let mut message = [0_u8; 256];
     let (mut width, mut height) = (0, 0);
-    // SAFETY: buffers and token outlive the call; C bounds-checks output before
+    // SAFETY: buffers and poll outlive the call; C bounds-checks output before
     // writing. Callbacks cannot unwind; libjpeg longjmps remain inside C.
     let status = unsafe {
         oxy_libjpeg_decode_scaled(
@@ -91,7 +101,7 @@ pub(crate) fn decode_scaled(
             &mut width,
             &mut height,
             std::ptr::from_ref(cancellation).cast_mut().cast(),
-            cancelled,
+            cancelled::<F>,
             message.as_mut_ptr().cast(),
             message.len(),
         )

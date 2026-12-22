@@ -41,7 +41,13 @@ const FAILED_EMBEDDED_CAPACITY: usize = 256;
 static FAILED_EMBEDDED_REVISIONS: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 
 pub(crate) fn dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
-    libraw::dimensions(path).map_err(|message| MediaError::LibRaw {
+    let dimensions = match crate::media_input::MediaInput::open_if_active(path) {
+        Some(input) => input
+            .map_err(|error| error.to_string())
+            .and_then(|input| input.raw_dimensions()),
+        None => libraw::dimensions(path),
+    };
+    dimensions.map_err(|message| MediaError::LibRaw {
         path: path.to_owned(),
         message,
     })
