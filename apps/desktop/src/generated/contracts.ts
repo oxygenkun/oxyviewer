@@ -94,7 +94,12 @@ faceBox: [number, number, number, number] | null,
  * Values may extend outside 0..1 when the detector predicts past an edge.
  */
 faceLandmarks: [[number, number], [number, number], [number, number], [number, number], [number, number]] | null, bodyBox: [number, number, number, number] | null, faceScore: number | null, bodyScore: number | null, associationScore: number | null, };
-export type DirectoryBrowseProgress = { sessionId: string, directory: string, stage: string, source: string, discoveredCount: number, elapsedMs: number, cacheMs: number, resolveMs: number, enumerationMs: number, attributesMs: number, snapshotSerializeMs: number, snapshotPersistMs: number, sortMs: number, error: string | null, };
+export type DirectoryBrowseProgress = { sessionId: string, directory: string, stage: string,
+/**
+ * On a changed listing, identify the old page that needs refreshing.
+ * Zero is the initial revision restored from disk.
+ */
+replacedSnapshotRevision?: number, source: string, discoveredCount: number, elapsedMs: number, cacheMs: number, resolveMs: number, enumerationMs: number, attributesMs: number, snapshotSerializeMs: number, snapshotPersistMs: number, sortMs: number, error: string | null, };
 export type DirectorySearchMatch = { directory: DirectorySummary, ancestors: Array<DirectorySummary>, };
 export type DirectorySummary = { path: string, name: string, hasChildren: boolean, };
 export type DirectoryTreeNode = { entry: DirectorySummary, expanded: boolean,

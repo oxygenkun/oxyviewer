@@ -92,7 +92,9 @@ impl Selection {
                 }
                 CoreEvent::DirectoryTreeUpdated(tree) => inbox.tree(tree),
                 CoreEvent::DirectoryBrowseProgress(progress) if progress.stage == "updated" => {
-                    inbox.directory_updated(progress.session_id, progress.directory);
+                    if let Some(revision) = progress.replaced_snapshot_revision {
+                        inbox.directory_updated(progress.session_id, progress.directory, revision);
+                    }
                 }
                 CoreEvent::ImageProjectionUpdated(value) => {
                     let slot = self.0.lock().unwrap();

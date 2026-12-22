@@ -70,7 +70,6 @@ impl PageJob {
 
 pub struct Page {
     activation: Option<oxy_core::browse::PreparedMediaDirectory>,
-    from_snapshot: bool,
     total: usize,
     snapshot_revision: Option<u64>,
     permanent: bool,
@@ -84,8 +83,8 @@ pub struct Page {
 
 #[derive(Default)]
 pub struct Library {
-    pub(crate) updated: std::collections::BTreeSet<(String, PathBuf)>,
-    pub(crate) from_snapshot: bool,
+    pub(crate) updated: std::collections::BTreeSet<(String, PathBuf, u64)>,
+    pub(crate) snapshot_revision: Option<u64>,
     pub total: usize,
     pub permanent: bool,
     pub failed: Option<Cursor>,
@@ -130,13 +129,15 @@ impl Library {
             return None;
         }
         let updates = std::mem::take(&mut self.updated);
-        if !self.from_snapshot {
-            return None;
-        }
-        updates.into_iter().find_map(|(session, directory)| {
-            (Some(&session) == self.session.as_ref() && Some(&directory) == self.directory.as_ref())
-                .then_some(Operation::Revalidated(session, directory))
-        })
+        let revision = self.snapshot_revision?;
+        let (session, directory, _) =
+            updates.into_iter().find(|(session, directory, replaced)| {
+                *replaced == revision
+                    && Some(session) == self.session.as_ref()
+                    && Some(directory) == self.directory.as_ref()
+            })?;
+        self.snapshot_revision = None;
+        Some(Operation::Revalidated(session, directory))
     }
 }
 
@@ -214,7 +215,6 @@ pub fn page(
             == oxy_core::contracts::FileDeletionMode::Permanent;
     Ok(Page {
         activation,
-        from_snapshot: result.progress.source == "snapshot",
         total: result.page.total,
         snapshot_revision: result.snapshot_revision,
         root,
@@ -356,7 +356,7 @@ impl crate::Viewer {
                             view.layout.guide = view.layout.guide.imported();
                         }
                         if !more {
-                            view.library.from_snapshot = page.from_snapshot;
+                            view.library.snapshot_revision = page.snapshot_revision;
                             let filters = std::mem::take(&mut view.session.filters);
                             let query = std::mem::take(&mut view.session.query);
                             let shown = view.grid.shown;
@@ -590,7 +590,8 @@ mod tests {
         }
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
         let first = page(&app, open(), 1, Default::default()).unwrap();
-        assert!(first.from_snapshot && first.items.is_empty());
+        assert_eq!(first.snapshot_revision, Some(0));
+        assert!(first.items.is_empty());
         let mut library = Library {
             busy: true,
             ..Default::default()
@@ -600,9 +601,12 @@ mod tests {
                 events.recv_timeout(Duration::from_secs(5)).unwrap()
                 && progress.stage == "updated"
             {
-                library
-                    .updated
-                    .insert((progress.session_id, progress.directory));
+                assert_eq!(progress.replaced_snapshot_revision, first.snapshot_revision);
+                library.updated.insert((
+                    progress.session_id,
+                    progress.directory,
+                    progress.replaced_snapshot_revision.unwrap(),
+                ));
                 break;
             }
         }
@@ -610,10 +614,10 @@ mod tests {
         assert!(library.take_update().is_none());
         library.session = Some(first.session);
         library.directory = Some(first.directory);
-        library.from_snapshot = first.from_snapshot;
+        library.snapshot_revision = first.snapshot_revision;
         library.busy = false;
         let updated = page(&app, library.take_update().unwrap(), 1, Default::default()).unwrap();
-        assert!(!updated.from_snapshot);
+        assert_ne!(updated.snapshot_revision, first.snapshot_revision);
         assert_eq!(updated.total, 2);
         assert_eq!(updated.items[0].kind, oxy_core::contracts::AssetKind::Video);
         assert!(library.take_update().is_none());
@@ -633,14 +637,26 @@ mod tests {
         let mut library = Library {
             session: Some("current".into()),
             directory: Some("clips".into()),
-            from_snapshot: true,
+            snapshot_revision: Some(7),
             ..Default::default()
         };
-        library.updated.insert(("previous".into(), "clips".into()));
-        library.updated.insert(("current".into(), "other".into()));
+        library
+            .updated
+            .insert(("previous".into(), "clips".into(), 7));
+        library
+            .updated
+            .insert(("current".into(), "other".into(), 7));
+        library
+            .updated
+            .insert(("current".into(), "clips".into(), 6));
         assert!(library.take_update().is_none());
-        library.from_snapshot = false;
-        library.updated.insert(("current".into(), "clips".into()));
+        let matching = ("current".into(), "clips".into(), 7);
+        library.updated.insert(matching.clone());
+        assert!(matches!(
+            library.take_update(),
+            Some(Operation::Revalidated(..))
+        ));
+        library.updated.insert(matching);
         assert!(library.take_update().is_none());
     }
 

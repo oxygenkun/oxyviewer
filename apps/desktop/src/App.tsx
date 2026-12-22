@@ -67,7 +67,7 @@ import {
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { recordBrowseTiming } from "@/lib/diagnostics/browseDiagnostics";
 import { firstBrowseCursor, nextBrowseCursor } from "@/lib/browse/browsePagination";
-import { removeAssetFromInfiniteData } from "@/lib/browse/assetQueryCache";
+import { directoryRefreshes, removeAssetFromInfiniteData } from "@/lib/browse/assetQueryCache";
 import { useBackgroundAssetPagination } from "@/lib/hooks/useBackgroundAssetPagination";
 import { useStartupUpdateCheck } from "@/lib/hooks/useReleaseUpdates";
 import { useSidecarMetadata } from "@/lib/hooks/useSidecarMetadata";
@@ -290,18 +290,19 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
+    const refreshes = directoryRefreshes(queryClient);
     void onDirectoryBrowseProgress((progress) => {
+      if (disposed) return;
       recordBrowseTiming("native-browse", { ...progress });
+      if (progress.stage === "updated") {
+        refreshes.accept(progress);
+        return;
+      }
       if (progress.sessionId === browseTarget.current.sessionId && progress.directory === browseTarget.current.directory) {
         setBrowseProgress(progress);
       }
-      if (progress.stage === "updated") {
-        for (const key of ["assets", "preload-assets", "progressive-metadata-assets"]) {
-          void queryClient.invalidateQueries({ queryKey: [key, progress.sessionId, progress.directory] });
-        }
-      }
     }).then((dispose) => { if (disposed) dispose(); else unlisten = dispose; });
-    return () => { disposed = true; unlisten?.(); };
+    return () => { disposed = true; refreshes.dispose(); unlisten?.(); };
   }, [queryClient]);
 
   useEffect(() => {

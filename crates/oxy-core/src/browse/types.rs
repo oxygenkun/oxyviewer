@@ -173,6 +173,11 @@ pub struct DirectoryBrowseProgress {
     pub session_id: String,
     pub directory: PathBuf,
     pub stage: String,
+    /// On a changed listing, identify the old page that needs refreshing.
+    /// Zero is the initial revision restored from disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "contracts", ts(optional))]
+    pub replaced_snapshot_revision: Option<u64>,
     pub source: String,
     pub discovered_count: usize,
     pub elapsed_ms: u64,
