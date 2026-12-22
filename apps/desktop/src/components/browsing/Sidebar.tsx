@@ -66,6 +66,7 @@ interface SidebarProps {
   onRelocateRoot: (plan: RootRelocationPlan) => Promise<void>;
   activeSession?: FolderSession;
   currentPath?: string;
+  rootPageLoading: boolean;
   onOpen: () => void;
   onNavigate: (session: FolderSession, path: string) => void;
   onRemove: (session: FolderSession) => void;
@@ -297,6 +298,7 @@ export function Sidebar({
   onRetryRoot, onRemoveRoot, onRelocateRoot,
   activeSession,
   currentPath,
+  rootPageLoading,
   revealRequest,
   onOpen,
   onNavigate,
@@ -424,6 +426,7 @@ export function Sidebar({
     path: string,
     expanded: boolean,
   ) => {
+    if (path === session.rootPath) initializedTreeSessionsRef.current.add(session.id);
     void queryClient.cancelQueries({ queryKey: ["directory-tree", session.id] })
       .then(() => setDirectoryExpanded(session.id, path, expanded))
       .then(syncDirectoryTree)
@@ -494,17 +497,30 @@ export function Sidebar({
     activeTreeQuery?.data, changeDirectoryExpansion, revealNonce, peopleMode, peopleFoldersOpen]);
 
   useEffect(() => {
-    if (!activeSession || !activeTreeQuery?.isFetched) return;
+    if (tagsMode || !activeSession || !activeTreeQuery?.isFetched) return;
     if (initializedTreeSessionsRef.current.has(activeSession.id)) return;
-    initializedTreeSessionsRef.current.add(activeSession.id);
-    if (!activeTreeQuery.data?.root.expanded) {
-      changeDirectoryExpansion(activeSession, activeSession.rootPath, true);
+    if (activeTreeQuery.data?.root.expanded) {
+      initializedTreeSessionsRef.current.add(activeSession.id);
+      return;
     }
+    // Auto-expansion issues a second enumeration of the root for subfolders.
+    // Let the grid paint first. Explicit actions above can still take precedence.
+    if (rootPageLoading) return;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        if (!initializedTreeSessionsRef.current.has(activeSession.id)) {
+          changeDirectoryExpansion(activeSession, activeSession.rootPath, true);
+        }
+      });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [
     activeSession,
     activeTreeQuery?.data?.root.expanded,
     activeTreeQuery?.isFetched,
     changeDirectoryExpansion,
+    rootPageLoading,
+    tagsMode,
   ]);
 
   useEffect(() => {
@@ -569,6 +585,7 @@ export function Sidebar({
   };
   const collapseAllFolders = () => {
     revealSelectionRef.current = undefined;
+    if (activeSession) initializedTreeSessionsRef.current.add(activeSession.id);
     for (const session of sessions) {
       void queryClient.cancelQueries({ queryKey: ["directory-tree", session.id] })
         .then(() => collapseDirectoryTree(session.id))
