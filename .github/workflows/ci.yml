@@ -278,14 +278,18 @@ jobs:
           case "$RUNNER_OS" in
             macOS)
               package="$PWD/target/release/bundle/macos/OxyViewer.app/Contents"
+              app="$package/MacOS/oxyviewer"
               runtime="$package/Frameworks" ;;
             Windows)
+              app="$(cygpath -w "$PORTABLE_ROOT/OxyViewer.exe")"
               runtime="$(cygpath -w "$PORTABLE_ROOT/video")" ;;
             Linux)
+              app="$RUNNER_TEMP/oxy-deb/usr/bin/oxyviewer"
               runtime="$RUNNER_TEMP/oxy-deb/usr/lib/oxyviewer/video"
               export GDK_BACKEND=x11
               runner=(xvfb-run -a) ;;
           esac
+          "${runner[@]}" node tests/perf/perf-e2e.mjs --scenario video-playback --app "$app"
           export OXY_VIDEO_RUNTIME="$runtime"
           "${runner[@]}" cargo test --locked -p oxy-media --lib video::runtime_tests -- --ignored --test-threads=1 --nocapture
       - name: Upload macOS DMG

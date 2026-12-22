@@ -149,7 +149,7 @@ import { browserPreloadQueue, orderedPriorityWeight } from "@/lib/preview/previe
 import { acceptImageProjection } from "@/lib/projection/imageProjection";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 import { acceptMetadataProjection } from "@/lib/projection/metadataProjection";
-import { perfMark } from "@/lib/diagnostics/perfProbe";
+import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
 import { recordBrowseTiming } from "@/lib/diagnostics/browseDiagnostics";
 import { beginPreviewDebug } from "@/lib/diagnostics/previewDebug";
 import { sharedThumbnailRequests } from "@/lib/preview/sharedThumbnailRequests";
@@ -1699,8 +1699,12 @@ export async function openGalleryVideo(sessionId: string, asset: AssetSummary): 
 }
 export async function updateVideo(id: number, action?: VideoAction, rect?: number[], controls?: number[]): Promise<VideoState> {
   if (!nativeVideoSupported()) throw Error("Native video unavailable");
-  return invoke("update_video", { id, action, rect, controls });
+  const state = await invoke<VideoState>("update_video", { id, action, rect, controls });
+  if (!action && isPerfActive()) perfMark("video:poll", { id, ...state });
+  return state;
 }
 export async function closeVideo(id: number): Promise<void> {
-  if (nativeVideoSupported()) await invoke("close_video", { id });
+  if (!nativeVideoSupported()) return;
+  await invoke("close_video", { id });
+  perfMark("video:released", { id });
 }

@@ -2,7 +2,7 @@
 
 播放与封面已按照 [ADR 0011](../adr/0011-in-process-video.md) 改为进程内动态加载。
 macOS 保留 OpenGL、IOSurface 和 Core Animation，Windows 使用应用提供的 D3D11
-纹理。参见[实测记录](../research/2026-12-22-in-process-video.md)。
+纹理。参见[实测记录](../research/2026-12-22-in-process-video.md)和[安装包播放检查](../PERF_E2E.md)。
 下文关于辅助进程、跨进程传帧和系统 libmpv 的方案仅保留为历史记录。
 
 2026-12-20 · macOS 已接入 Tauri 和 GPUI 正式 Loupe，支持显式打开一个本地视频。

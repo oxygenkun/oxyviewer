@@ -104,6 +104,12 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" \
   cargo test --locked -p oxy-media --lib video:: -- --include-ignored --skip video::apple --test-threads=1
 ```
 
+CI runs `pnpm perf:e2e --scenario video-playback --app <executable>`
+against the macOS application, extracted Windows portable ZIP and extracted
+Linux deb. The [WebView harness](../../docs/PERF_E2E.md) opens a generated
+clip in the gallery and checks native session progress, pause, seek, resume
+and release. On headless Linux set `GDK_BACKEND=x11` and use `xvfb-run -a`.
+
 Use [the release probes](../../CONTRIBUTING.md#experimental-video-playback)
 for real footage, HDR ramps, high resolutions and seek measurements. Only
 unit tests and integration builds with `oxy-media/video-probes` accept
