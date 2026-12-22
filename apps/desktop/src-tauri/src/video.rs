@@ -94,7 +94,8 @@ pub(crate) async fn open_video(
     }
     Ok(host.install(
         id,
-        VideoSession::open(&state.runtime, path).map_err(|e| e.to_string())?,
+        VideoSession::open(&state.runtime, &state.video_preferences, path)
+            .map_err(|e| e.to_string())?,
     ))
 }
 
@@ -121,7 +122,8 @@ pub(crate) async fn open_gallery_video(
     }
     Ok(host.install(
         id,
-        VideoSession::open_observed(&state.runtime, source).map_err(|e| e.to_string())?,
+        VideoSession::open_observed(&state.runtime, &state.video_preferences, source)
+            .map_err(|e| e.to_string())?,
     ))
 }
 

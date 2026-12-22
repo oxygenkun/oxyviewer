@@ -76,7 +76,6 @@ pub(crate) struct Player {
     volume: Entity<SliderState>,
     controls_focus: gpui::FocusHandle,
     controls: Controls,
-    audio: Audio,
     gallery: Option<Gallery>,
     error: Option<String>,
     layout: Layout,
@@ -86,31 +85,6 @@ struct Gallery {
     width: f32,
     previous: bool,
     next: bool,
-}
-
-// Keep the last audible level per clip. Zero mutes without overwriting it.
-struct Audio {
-    level: u8,
-    muted: bool,
-}
-
-impl Audio {
-    fn audible(&self) -> u8 {
-        if self.muted { 0 } else { self.level }
-    }
-
-    fn set(&mut self, value: u8) -> impl Iterator<Item = VideoAction> + use<> {
-        let volume = (value > 0 && value != self.level).then(|| {
-            self.level = value;
-            VideoAction::Volume(value)
-        });
-        let mute = (self.muted != (value == 0)).then(|| {
-            self.muted = value == 0;
-            VideoAction::Mute(self.muted)
-        });
-        // Lower the volume before enabling audio on a newly opened clip.
-        volume.into_iter().chain(mute)
-    }
 }
 
 impl Viewer {
@@ -151,12 +125,17 @@ impl Viewer {
             .session
             .selected
             .and_then(|i| self.session.marks[i].file);
-        let runtime = &self.services.core.runtime;
+        let core = &self.services.core;
         let session = match (gallery, self.library.directory.as_ref(), file) {
-            (true, Some(root), Some(file)) => {
-                VideoSession::open_gallery(runtime, path, root.clone(), file.bytes, file.modified)
-            }
-            _ => VideoSession::open(runtime, path),
+            (true, Some(root), Some(file)) => VideoSession::open_gallery(
+                &core.runtime,
+                &core.video_preferences,
+                path,
+                root.clone(),
+                file.bytes,
+                file.modified,
+            ),
+            _ => VideoSession::open(&core.runtime, &core.video_preferences, path),
         };
         self.gallery_video = gallery && session.is_ok();
         match session {
@@ -275,10 +254,6 @@ impl Player {
                 adjusting_volume: false,
                 seeking: false,
             },
-            audio: Audio {
-                level: 100,
-                muted: true,
-            },
             gallery: None,
             error: None,
         }
@@ -299,16 +274,18 @@ impl Player {
     }
     fn set_volume(&mut self, value: u8, cx: &mut Context<Self>) {
         self.controls.wake(cx);
-        for action in self.audio.set(value) {
-            self.send(action);
+        let audio = self.state.audio.with_volume(value);
+        if audio != self.state.audio {
+            self.send(VideoAction::Audio(audio));
+            self.state.audio = audio;
         }
         cx.notify();
     }
     pub(crate) fn toggle_mute(&mut self, cx: &mut Context<Self>) {
         if self.state.width > 0 {
             self.set_volume(
-                if self.audio.muted {
-                    self.audio.level
+                if self.state.audio.muted {
+                    self.state.audio.level
                 } else {
                     0
                 },
@@ -378,7 +355,7 @@ impl Render for Player {
         }
         let s = &self.state;
         let l = self.layout;
-        let volume = self.audio.audible();
+        let volume = self.state.audio.audible();
         if self.volume.read(cx).value().end() != f32::from(volume) {
             self.volume.update(cx, |slider, cx| {
                 slider.set_value(f32::from(volume), window, cx);
@@ -591,7 +568,11 @@ impl Render for Player {
             .child(
                 button(
                     "video-mute",
-                    l.text(if self.audio.muted { "Unmute" } else { "Mute" }),
+                    l.text(if self.state.audio.muted {
+                        "Unmute"
+                    } else {
+                        "Mute"
+                    }),
                     Command::MuteVideo,
                     ready,
                 )
@@ -701,29 +682,6 @@ mod tests {
         controls.seeking = false;
         controls.adjusting_volume = true;
         assert!(controls.visible(true, false));
-    }
-
-    #[test]
-    fn muted_drag_sets_level_before_unmuting_and_zero_preserves_it() {
-        let mut audio = Audio {
-            level: 100,
-            muted: true,
-        };
-        assert_eq!(audio.audible(), 0);
-        let actions = audio.set(27).collect::<Vec<_>>();
-        assert!(matches!(
-            actions.as_slice(),
-            [VideoAction::Volume(27), VideoAction::Mute(false)]
-        ));
-        assert_eq!(audio.audible(), 27);
-        assert_eq!(audio.set(27).count(), 0);
-        assert!(matches!(audio.set(0).next(), Some(VideoAction::Mute(true))));
-        assert_eq!(audio.audible(), 0);
-        assert!(matches!(
-            audio.set(audio.level).next(),
-            Some(VideoAction::Mute(false))
-        ));
-        assert_eq!(audio.audible(), 27);
     }
 
     #[test]

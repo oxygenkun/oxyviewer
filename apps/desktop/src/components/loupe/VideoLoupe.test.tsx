@@ -13,6 +13,7 @@ const ended: VideoState = {
   name: "local.mkv", width: 3840, height: 2160,
   positionMs: 4900, durationMs: 5000, hardware: true, hdr: true,
   muted: true, paused: true, ended: true,
+  audio: { level: 100, muted: true },
 };
 let root: Root;
 let container: HTMLDivElement;
@@ -106,23 +107,40 @@ function changeRange(slider: HTMLInputElement, value: number) {
   slider.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
-it("sets a safe level before unmuting and restores it with the button or M", async () => {
+it("sends volume and mute together and restores the level with the button or M", async () => {
   await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
   const slider = container.querySelector<HTMLInputElement>('[aria-label="videoVolume"]')!;
   expect(slider.value).toBe("0");
   await act(async () => changeRange(slider, 35));
-  expect(vi.mocked(updateVideo).mock.calls.slice(-2)).toEqual([[7, { volume: 35 }], [7, { mute: false }]]);
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { audio: { level: 35, muted: false } });
   expect(slider.getAttribute("aria-valuetext")).toBe("35%");
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="videoMute"]')!.click());
-  expect(updateVideo).toHaveBeenLastCalledWith(7, { mute: true });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { audio: { level: 35, muted: true } });
   expect(slider.value).toBe("0");
   await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" })); });
-  expect(updateVideo).toHaveBeenLastCalledWith(7, { mute: false });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { audio: { level: 35, muted: false } });
   expect(slider.value).toBe("35");
   await act(async () => changeRange(slider, 0));
-  expect(updateVideo).toHaveBeenLastCalledWith(7, { mute: true });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { audio: { level: 35, muted: true } });
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="videoUnmute"]')!.click());
   expect(slider.value).toBe("35");
+});
+
+it("uses the saved level on new clips even when decoder mute status lags", async () => {
+  vi.mocked(updateVideo).mockResolvedValue({ ...ended, audio: { level: 24, muted: false } });
+  await act(async () => root.render(<VideoLoupe key={7} videoId={7} t={key => key} onBack={back} />));
+  const slider = () => container.querySelector<HTMLInputElement>('[aria-label="videoVolume"]')!;
+  expect(slider().value).toBe("24");
+  expect(updateVideo).toHaveBeenCalledOnce();
+  await act(async () => changeRange(slider(), 0));
+  await idle(200);
+  expect(slider().value).toBe("0");
+  vi.mocked(updateVideo).mockResolvedValue({ ...ended, audio: { level: 24, muted: true } });
+  await act(async () => root.render(<VideoLoupe key={8} videoId={8} t={key => key} onBack={back} />));
+  expect(slider().value).toBe("0");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" })); });
+  expect(updateVideo).toHaveBeenLastCalledWith(8, { audio: { level: 24, muted: false } });
+  expect(slider().value).toBe("24");
 });
 
 it("coalesces rapid drag updates while waiting for the native volume change", async () => {
@@ -139,7 +157,7 @@ it("coalesces rapid drag updates while waiting for the native volume change", as
   expect(updateVideo).toHaveBeenCalledTimes(2);
   await act(async () => accept(ended));
   expect(vi.mocked(updateVideo).mock.calls.slice(1)).toEqual([
-    [7, { volume: 10 }], [7, { volume: 60 }], [7, { mute: false }],
+    [7, { audio: { level: 10, muted: false } }], [7, { audio: { level: 60, muted: false } }],
   ]);
 });
 

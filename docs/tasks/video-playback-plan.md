@@ -10,7 +10,7 @@ macOS 保留 OpenGL、IOSurface 和 Core Animation，Windows 使用应用提供�
 已实现图库混排、静态封面、视频筛选、只读检查器和打包流程。macOS 已实测，Windows D3D11
 与 Linux X11 EGL 已接入。Ubuntu 24.04 已验证 X11 软件渲染，Windows 和 Linux
 桌面安装包仍需目标系统实测。以下为原始设计，包含尚未实施的设想。
-当前双击进入 Loupe 即静音播放。
+双击进入 Loupe 时首次默认静音，之后沿用上次音量和静音状态。
 现有行为以[格式支持](../FORMAT_SUPPORT.md)、[预览管线](../architecture/03-preview-pipeline.md)
 和[性能不变量](../PERFORMANCE_INVARIANTS.md)为准。
 
