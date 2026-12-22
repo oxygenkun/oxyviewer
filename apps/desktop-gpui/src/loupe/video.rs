@@ -146,11 +146,12 @@ impl Viewer {
             .session
             .selected
             .and_then(|i| self.session.marks[i].file);
+        let runtime = &self.services.core.runtime;
         let session = match (gallery, self.library.directory.as_ref(), file) {
             (true, Some(root), Some(file)) => {
-                VideoSession::open_gallery(path, root.clone(), file.bytes, file.modified)
+                VideoSession::open_gallery(runtime, path, root.clone(), file.bytes, file.modified)
             }
-            _ => VideoSession::open(path),
+            _ => VideoSession::open(runtime, path),
         };
         self.gallery_video = gallery && session.is_ok();
         match session {

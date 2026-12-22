@@ -332,6 +332,7 @@ pub fn run() {
                 for window in app.webview_windows().values() {
                     let _ = window.hide();
                 }
+                app.state::<video::VideoHost>().clear();
                 let core = app.state::<AppState>();
                 if !core.shutdown(std::time::Duration::from_secs(5)) {
                     eprintln!("native work did not unwind before the shutdown deadline");
