@@ -5,7 +5,7 @@ qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-22 snapshot paging and desktop workers](2026-12-22-snapshot-paging.md)
-  compares repeated page reads, first-page timing, HIF scrolling and shutdown.
+  compares repeated page reads, cold directory enumeration, first-page timing, HIF scrolling and shutdown.
 - [2026-12-22 in-process video](2026-12-22-in-process-video.md) covers libmpv
   0.42.0, macOS playback and seeking, Linux EGL and Windows verification limits.
 - [2026-12-20 macOS video Loupe](2026-12-20-video-loupe.md) covers IOSurface

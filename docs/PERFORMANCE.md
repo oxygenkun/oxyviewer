@@ -17,7 +17,10 @@ end-to-end regression harness that enforces these budgets is described in
 For unfiltered folders, each immutable snapshot retains one sorted index.
 Measure repeated page reads separately from directory enumeration and the
 first visible page. The [paging probe](architecture/02-folder-browsing.md#6-查询排序与-cursor-分页)
-compares cached reads with sorting the same snapshot again.
+compares cached reads with sorting the same snapshot again. For the
+[cold enumeration measurements](research/2026-12-22-snapshot-paging.md#第三轮目录枚举),
+report the first run and the slowest run alongside medians. Clearing the app
+profile leaves the OS filesystem cache in place.
 
 GPUI has a separate [Release measurement and GPU readback procedure](research/2026-12-14-gpui-quality.md).
 Frame callbacks measure application progress. GPU readback checks the rendered
