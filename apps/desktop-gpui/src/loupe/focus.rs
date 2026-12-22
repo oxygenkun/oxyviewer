@@ -21,9 +21,11 @@ pub fn regions(focus: &FocusInfo, display: (u32, u32), full: Option<(u32, u32)>)
     let mut w = sw;
     let mut h = sh;
     if ((sw / sh) / aspect - 1.).abs() > 0.005 {
-        let expand = full.is_some_and(|(w, h)| {
-            w > 0 && h > 0 && (aspect / (w as f32 / h as f32) - 1.).abs() <= 0.005
-        });
+        let expand = full
+            .map(|size| super::geometry::oriented(size, display))
+            .is_some_and(|(w, h)| {
+                w > 0 && h > 0 && (aspect / (w as f32 / h as f32) - 1.).abs() <= 0.005
+            });
         if (sw / sh > aspect) == expand {
             h = sw / aspect;
         } else {
@@ -57,6 +59,25 @@ pub fn regions(focus: &FocusInfo, display: (u32, u32), full: Option<(u32, u32)>)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn portrait_crop_expands_in_upright_sensor_coordinates() {
+        let f = FocusInfo {
+            coordinate_width: 3375,
+            coordinate_height: 6000,
+            regions: vec![oxy_media::types::FocusRegion {
+                center_x: 0,
+                center_y: 3000,
+                width: Some(40),
+                height: Some(40),
+            }],
+        };
+        for full in [(6000, 4000), (4000, 6000)] {
+            let r = regions(&f, (4000, 6000), Some(full));
+            assert!((r[0].x + r[0].w / 2. - 0.078125).abs() < 0.0001);
+            assert!((r[0].y + r[0].h / 2. - 0.5).abs() < 0.0001);
+        }
+    }
+
     #[test]
     fn cropped_preview_hides_outer_points_and_full_sensor_restores_them() {
         let f = FocusInfo {

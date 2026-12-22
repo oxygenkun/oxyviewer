@@ -12,6 +12,8 @@ mod backends;
 #[cfg(feature = "bench-tools")]
 pub mod benchmark;
 mod cache;
+mod candidates;
+pub use candidates::preview_aspect_matches;
 mod decode_control;
 mod delivery;
 mod error;
@@ -24,7 +26,7 @@ mod pipeline;
 mod policy;
 mod presentation;
 mod preview_pixels;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use preview_pixels::embedded_heif_base;
 pub use preview_pixels::{
     copy_rgba_tile, full_artifact_pixels, full_pixels, full_pixels_cancellable, into_bgra_frame,

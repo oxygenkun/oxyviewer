@@ -130,15 +130,70 @@ Zoom steps entered before the first drawable are relative to Fit. A selection
 change resets that intent and rejects late results from both requests.
 The preview-only probe still measures the stable decoded preview. In a full
 HEIF run, Core admits both requests together. On macOS, GPUI and Tauri reuse a
-grid thumbnail and request the embedded Sony HIF image (up to 1664 px) alongside
+grid thumbnail and request an associated HEIF image (up to 2048 px) alongside
 Full. On a direct open, Core also requests a thumbnail until the first successful
 embedded decode. After that it requests a missing thumbnail only if the embedded
 read fails. The temporary base never satisfies a 4096 px Preview. Neighbor reads
 only predecode matching HEIF cache entries. The HEIF probe records cold and
 warm selections separately in each run.
+On Windows, GPUI uses its preview worker to decode a matching HEIF
+medium item alongside Full. A missing or unusable item or failed Full triggers
+the regular Preview path. Report the base raster size with frame timings
+because the embedded image and the 4096 px Preview provide different detail.
 Measure from selection through full delivery and keep those timings separate
 from older runs that started after preview. See the [HEIF window and service
 measurements](research/2026-12-15-gpui-heif.md).
+
+Windows GPUI Release on 2026-12-22 used `pnpm gpui:perf heif 2 tests/fixtures/DSC00449.HIF`
+with sharpening both on and off. Each process opened the same local file twice
+with a temporary profile. The OS file cache was left intact. Baseline ranges
+cover one run per setting, updated ranges cover two. Times are application
+frame callbacks in milliseconds, measured from selection.
+
+| Layer | Cold | Warm |
+| --- | ---: | ---: |
+| Previous 2731 × 4096 preview | 1365–1531 | 341–404 |
+| Embedded 1080 × 1616 base | 138–146 | 124–132 |
+| Previous 4672 × 7008 full image | 1400–1566 | 765–1126 |
+| Updated 4672 × 7008 full image | 666–719 | 346–368 |
+
+The base met the 800 ms cold and 150 ms warm preview budgets on this file.
+The full image still took longer than 150 ms when warm. With the SHIF brand
+removed from a test copy, the regular preview took 1488 ms cold. This sample
+does not establish latency for other cameras, network volumes or physical display.
+
+An additional Windows Release check used three local 5344 × 9504 portrait
+HIFs in the same order with a fresh profile per executable. These 16:9
+captures contain a padded 160 × 120 JPEG and a 1920 × 1080 associated image.
+The old 1664 px limit skipped that image. The previous 2303 × 4096 preview
+arrived in 1445–1466 ms. The 1080 × 1920 base took 139–166 ms and Full took
+826–986 ms (previously 1480–1501 ms). The small grid image can appear earlier
+and is excluded from these timings. These are single-pass ranges, with the OS
+cache intact and concurrent build activity.
+
+The standard `pnpm gpui:perf heif 1 <file>` run used a two-second dwell.
+Ranges below cover plain and sharpened output, one cold/warm pair each.
+
+| Upright canvas | Cold base | Warm base | Cold Full | Cached Full |
+| --- | ---: | ---: | ---: | ---: |
+| 5344 × 9504 | 143–155 ms | 128–136 ms | 730–749 ms | 531–540 ms |
+| 4672 × 7008 | 127–139 ms | 125–130 ms | 665–675 ms | 332–345 ms |
+
+Both base sizes met the cold and warm preview budgets. The larger canvas
+exceeded the 256 MiB coefficient limit. In a separate unsharpened trial its
+pixel fallback took 595 ms to assemble and encode with libjpeg-turbo, down
+from 1857 ms with the previous pixel encoder. Both canvas sizes hit the Full
+cache on the second selection and drained all leases and reads. An 80-item
+HIF scroll run measured 7.34 ms p95 and 7.53 ms maximum with zero errors or
+duplicate requests.
+
+A separate two-pass GPUI full-view loop opened six local files in sequence.
+Both HIFs used the temporary base (125–133 ms). The two JPEGs took 583–778 ms,
+CR3 took 395–416 ms and ARW took 376–383 ms to deliver a 4096 px preview.
+All 12 selections delivered Full with at most one shared media open each.
+The repeat JPEG and RAW previews exceeded 150 ms, with most time spent
+preparing pixels. A second loop through six files does not guarantee a warm
+decoded image. The HEIF base timings do not apply to these other paths.
 
 The GPUI filmstrip uses Kit's horizontal virtual list. It reuses item sizes
 until the item count, orientation or height (84–300 px) changes and feeds the

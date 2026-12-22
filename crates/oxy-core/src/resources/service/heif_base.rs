@@ -91,7 +91,7 @@ impl HeifBases {
     }
 }
 
-struct Selection {
+pub(super) struct Selection {
     service: Arc<ResourceService>,
     request_id: String,
     path: PathBuf,
@@ -104,19 +104,16 @@ struct Selection {
 
 impl ResourceService {
     /// Register after capturing the Full selection and before dispatching it.
-    /// Only selected macOS images use ImageIO's embedded-only thumbnail path.
-    pub fn start_heif_bases(
+    pub(super) fn register_heif_base(
         self: &Arc<Self>,
         prepared: &PreparedHeifFull,
-        has_thumbnail: bool,
         receive: Receive,
-    ) {
-        if !cfg!(target_os = "macos")
-            || prepared.input.priority != PreviewPriority::Loupe
+    ) -> Option<Arc<Selection>> {
+        if prepared.input.priority != PreviewPriority::Loupe
             || AssetKind::from_path(&prepared.input.path) != Some(AssetKind::Heif)
             || self.runtime.is_stopping()
         {
-            return;
+            return None;
         }
         let bases = &self.heif_bases;
         let request_id = prepared.input.request_id.clone();
@@ -129,22 +126,38 @@ impl ResourceService {
                 .queue
                 .full_selection_current(prepared.selection, generation)
             {
-                return;
+                return None;
             }
             if let Some((_, old)) = active.replace((request_id.clone(), token.clone())) {
                 old.cancel();
             }
         }
-        let selection = Arc::new(Selection {
+        Some(Arc::new(Selection {
             service: Arc::clone(self),
             request_id,
             path: prepared.input.path.clone(),
             epoch: prepared.selection,
             generation,
-            token: token.clone(),
+            token,
             receive,
             upgraded: AtomicBool::new(false),
-        });
+        }))
+    }
+
+    pub fn start_heif_bases(
+        self: &Arc<Self>,
+        prepared: &PreparedHeifFull,
+        has_thumbnail: bool,
+        receive: Receive,
+    ) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let Some(selection) = self.register_heif_base(prepared, receive) else {
+            return;
+        };
+        let bases = &self.heif_bases;
+        let token = selection.token.clone();
         let quick = needs_thumbnail(has_thumbnail, bases.warmed.load(Ordering::Acquire));
         if quick {
             selection.thumbnail();
@@ -173,7 +186,7 @@ fn needs_thumbnail(available: bool, warmed: bool) -> bool {
 }
 
 impl Selection {
-    fn cancelled(&self) -> bool {
+    pub(super) fn cancelled(&self) -> bool {
         self.token.is_cancelled()
             || self.service.runtime.is_stopping()
             || !self
@@ -214,8 +227,8 @@ impl Selection {
         true
     }
 
-    fn medium(&self) -> bool {
-        #[cfg(target_os = "macos")]
+    pub(super) fn medium(&self) -> bool {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if !self.cancelled() {
             let started = Instant::now();
             if let Ok(source) = SourceRevision::observe(&self.path)
@@ -284,7 +297,6 @@ impl Selection {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn delayed_registration_cannot_cancel_the_new_selection() {
         use crate::{AppPaths, OxyApp, resources::service::HeifFullInput};
@@ -308,13 +320,14 @@ mod tests {
         };
         let old = prepare("old");
         let current = prepare("current");
-        service.start_heif_bases(&current, true, Arc::new(|_| {}));
-        let token = service.heif_bases.active.lock().as_ref().unwrap().1.clone();
-        service.start_heif_bases(&old, true, Arc::new(|_| {}));
+        let selection = service
+            .register_heif_base(&current, Arc::new(|_| {}))
+            .unwrap();
+        assert!(service.register_heif_base(&old, Arc::new(|_| {})).is_none());
         service.heif_bases.cancel("old");
-        assert!(!token.is_cancelled());
+        assert!(!selection.cancelled());
         service.heif_bases.cancel("current");
-        assert!(token.is_cancelled());
+        assert!(selection.cancelled());
         assert!(app.shutdown(Duration::from_secs(5)));
     }
 

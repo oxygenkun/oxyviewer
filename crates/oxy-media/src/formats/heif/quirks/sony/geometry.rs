@@ -1,130 +1,6 @@
-//! Bounded primary-item geometry and conservative Sony JPEG padding detection.
-
+//! Conservative pixel validation for the Sony sidebar JPEG rule.
 use crate::types::{PreviewContentRect, PreviewDisplaySize, PreviewGeometry};
 use image::{DynamicImage, GenericImageView};
-
-struct BoxView<'a> {
-    kind: &'a [u8],
-    body: &'a [u8],
-}
-
-fn boxes(mut bytes: &[u8]) -> Option<Vec<BoxView<'_>>> {
-    let mut result = Vec::new();
-    while !bytes.is_empty() {
-        let kind = bytes.get(4..8)?;
-        let size = number(bytes, 0, 4)?;
-        let (size, header) = match size {
-            0 => (bytes.len(), 8),
-            1 => (usize::try_from(number(bytes, 8, 8)?).ok()?, 16),
-            size => (usize::try_from(size).ok()?, 8),
-        };
-        result.push(BoxView {
-            kind,
-            body: bytes.get(header..size)?,
-        });
-        bytes = bytes.get(size..)?;
-    }
-    Some(result)
-}
-
-fn number(bytes: &[u8], start: usize, len: usize) -> Option<u64> {
-    bytes
-        .get(start..start.checked_add(len)?)?
-        .iter()
-        .try_fold(0_u64, |n, b| n.checked_mul(256)?.checked_add(u64::from(*b)))
-}
-
-/// Only consume a complete top-level meta box. The following mdat can extend
-/// beyond the bounded prefix and must not force reading image payloads.
-pub(super) fn primary(bytes: &[u8]) -> Option<(PreviewDisplaySize, u8)> {
-    let mut offset = 0;
-    let meta = loop {
-        let size = number(bytes, offset, 4)?;
-        let (size, header) = if size == 1 {
-            (usize::try_from(number(bytes, offset + 8, 8)?).ok()?, 16)
-        } else {
-            (usize::try_from(size).ok()?, 8)
-        };
-        if size < header {
-            return None;
-        }
-        let end = offset.checked_add(size)?;
-        let data = bytes.get(offset + header..end)?;
-        if bytes.get(offset + 4..offset + 8)? == b"meta" {
-            break data;
-        }
-        offset = end;
-    };
-    let children = boxes(meta.get(4..)?)?;
-    let pitm = children.iter().find(|b| b.kind == b"pitm")?.body;
-    let id = number(
-        pitm,
-        4,
-        match *pitm.first()? {
-            0 => 2,
-            1 => 4,
-            _ => return None,
-        },
-    )?;
-    let iprp = boxes(children.iter().find(|b| b.kind == b"iprp")?.body)?;
-    let properties = boxes(iprp.iter().find(|b| b.kind == b"ipco")?.body)?;
-    let mut associations = Vec::new();
-    for ipma in iprp.iter().filter(|b| b.kind == b"ipma") {
-        let data = ipma.body;
-        let version = *data.first()?;
-        if version > 1 {
-            return None;
-        }
-        let flags = number(data, 1, 3)?;
-        if flags > 1 {
-            return None;
-        }
-        let wide = flags == 1;
-        let mut cursor = 8;
-        let entries = number(data, 4, 4)?;
-        for _ in 0..entries {
-            let id_size = if version == 0 { 2 } else { 4 };
-            let item = number(data, cursor, id_size)?;
-            cursor += id_size;
-            let count = *data.get(cursor)?;
-            cursor += 1;
-            for _ in 0..count {
-                let len = if wide { 2 } else { 1 };
-                let index = number(data, cursor, len)? & if wide { 0x7fff } else { 0x7f };
-                cursor += len;
-                if item == id && index != 0 {
-                    associations.push(properties.get(usize::try_from(index - 1).ok()?)?);
-                }
-            }
-        }
-    }
-    let mut dimensions = None;
-    let mut rotation = None;
-    for property in associations {
-        match property.kind {
-            b"ispe" => {
-                if dimensions.is_some() || property.body.len() != 12 {
-                    return None;
-                }
-                dimensions = Some(PreviewDisplaySize {
-                    width: u32::try_from(number(property.body, 4, 4)?).ok()?,
-                    height: u32::try_from(number(property.body, 8, 4)?).ok()?,
-                });
-            }
-            b"irot" => {
-                if rotation.is_some() || property.body.len() != 1 || property.body[0] > 3 {
-                    return None;
-                }
-                rotation = Some(property.body[0]);
-            }
-            // These transforms require additional coordinate handling.
-            b"imir" | b"clap" => return None,
-            _ => {}
-        }
-    }
-    let dimensions = dimensions?;
-    (dimensions.width > 0 && dimensions.height > 0).then_some((dimensions, rotation.unwrap_or(0)))
-}
 
 pub(super) fn detect(
     image: &DynamicImage,
@@ -132,73 +8,50 @@ pub(super) fn detect(
     turn: u8,
 ) -> Option<PreviewGeometry> {
     let (width, height) = image.dimensions();
-    // The validated SHIF fast origin is a landscape 160x120 JPEG.
-    // Other layouts stay on the existing path until real samples establish them.
-    if (width, height) != (160, 120) || size.width < size.height {
-        return None;
-    }
-    let mut rect = PreviewContentRect {
-        x: 0,
-        y: 0,
-        width,
-        height,
-    };
-    if u64::from(width) * u64::from(size.height) > u64::from(height) * u64::from(size.width) {
-        rect.width =
-            u32::try_from(u64::from(height) * u64::from(size.width) / u64::from(size.height))
-                .ok()?
-                & !1;
-        rect.x = (width - rect.width) / 2;
-    } else {
-        rect.height =
-            u32::try_from(u64::from(width) * u64::from(size.height) / u64::from(size.width))
-                .ok()?
-                & !1;
-        rect.y = (height - rect.height) / 2;
-    }
-    if rect.width < 32 || rect.height < 32 {
+    // Layout eligibility comes from the rule table. This function verifies
+    // the inferred content rectangle against the actual JPEG pixels.
+    if size.height == 0
+        || size.width < size.height
+        || !width.is_multiple_of(2)
+        || !height.is_multiple_of(2)
+    {
         return None;
     }
     let rgb = image.to_rgb8();
-    let line = |vertical: bool, position: u32| {
-        let length = if vertical { height } else { width };
-        let mut sum = 0_u64;
-        let mut peak = 0;
-        for index in 0..length {
-            let pixel = if vertical {
-                rgb.get_pixel(position, index)
-            } else {
-                rgb.get_pixel(index, position)
-            };
-            for channel in pixel.0 {
-                sum += u64::from(channel);
-                peak = peak.max(channel);
-            }
-        }
-        (sum as f64 / f64::from(length * 3), peak)
+    let vertical =
+        u64::from(width) * u64::from(size.height) > u64::from(height) * u64::from(size.width);
+    let (edge, short, long) = if vertical {
+        (height, size.width, size.height)
+    } else {
+        (width, size.height, size.width)
     };
-    // Validate every inferred padding line, plus a visible transition on both
-    // content edges. Ambiguous dark scenes are intentionally left untouched.
-    for (vertical, start, end, limit) in [
-        (true, rect.x, rect.x + rect.width, width),
-        (false, rect.y, rect.y + rect.height, height),
-    ] {
-        if start == 0 && end == limit {
-            continue;
-        }
-        for position in (0..start).chain(end..limit) {
-            let (mean, peak) = line(vertical, position);
-            if mean > 5.0 || peak > 24 {
-                return None;
+    // Sensor crop sizes can fall just short of a nominal aspect. For
+    // 9504x5344 the sidebar extent is 89.97 rows, not 88. Check the
+    // nearest even size first, retaining the previous truncated size
+    // only when the actual edge transitions confirm that layout.
+    let floor = u32::try_from(u64::from(edge) * u64::from(short) / u64::from(long)).ok()?;
+    let nearest = (floor + 1) & !1;
+    let mut rect = std::iter::once(nearest)
+        .chain((nearest > floor).then_some(floor & !1))
+        .filter(|&extent| extent >= 32)
+        .map(|extent| {
+            if vertical {
+                PreviewContentRect {
+                    x: (width - extent) / 2,
+                    y: 0,
+                    width: extent,
+                    height,
+                }
+            } else {
+                PreviewContentRect {
+                    x: 0,
+                    y: (height - extent) / 2,
+                    width,
+                    height: extent,
+                }
             }
-        }
-        for position in [start, end - 1] {
-            let (mean, peak) = line(vertical, position);
-            if mean < 12.0 || peak < 32 {
-                return None;
-            }
-        }
-    }
+        })
+        .find(|&rect| confirmed_padding(&rgb, rect))?;
     let display_size = match turn {
         0 => size,
         1 => {
@@ -238,72 +91,62 @@ pub(super) fn detect(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn atom(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
-        let mut bytes = u32::try_from(body.len() + 8)
-            .unwrap()
-            .to_be_bytes()
-            .to_vec();
-        bytes.extend_from_slice(kind);
-        bytes.extend_from_slice(body);
-        bytes
-    }
-
-    fn dimensions(width: u32, height: u32) -> Vec<u8> {
-        let mut body = vec![0; 4];
-        body.extend_from_slice(&width.to_be_bytes());
-        body.extend_from_slice(&height.to_be_bytes());
-        atom(b"ispe", &body)
-    }
-
-    #[test]
-    fn primary_uses_associations_instead_of_largest_size_or_first_rotation() {
-        let properties = [
-            dimensions(9999, 9999),
-            atom(b"irot", &[1]),
-            dimensions(7008, 4672),
-            atom(b"irot", &[3]),
-        ]
-        .concat();
-        // Primary item 7 references only properties 3 and 4. Cover both the
-        // short and wide forms of item IDs and property associations.
-        for wide in [false, true] {
-            let pitm = if wide {
-                vec![1, 0, 0, 0, 0, 0, 0, 7]
+fn confirmed_padding(rgb: &image::RgbImage, rect: PreviewContentRect) -> bool {
+    let (width, height) = rgb.dimensions();
+    let line = |vertical: bool, position: u32| {
+        let length = if vertical { height } else { width };
+        let mut sum = 0_u64;
+        let mut peak = 0;
+        for index in 0..length {
+            let pixel = if vertical {
+                rgb.get_pixel(position, index)
             } else {
-                vec![0, 0, 0, 0, 0, 7]
+                rgb.get_pixel(index, position)
             };
-            let mut ipma = vec![u8::from(wide), 0, 0, u8::from(wide), 0, 0, 0, 1];
-            ipma.extend_from_slice(if wide { &[0, 0, 0, 7] } else { &[0, 7] });
-            ipma.push(2);
-            ipma.extend_from_slice(if wide {
-                &[0x80, 3, 0x80, 4]
-            } else {
-                &[0x83, 0x84]
-            });
-            let iprp = atom(
-                b"iprp",
-                &[atom(b"ipco", &properties), atom(b"ipma", &ipma)].concat(),
-            );
-            let bytes = atom(b"meta", &[vec![0; 4], atom(b"pitm", &pitm), iprp].concat());
-            assert_eq!(
-                primary(&bytes),
-                Some((
-                    PreviewDisplaySize {
-                        width: 7008,
-                        height: 4672
-                    },
-                    3
-                ))
-            );
-            for end in 0..bytes.len() {
-                assert!(primary(&bytes[..end]).is_none());
+            for channel in pixel.0 {
+                sum += u64::from(channel);
+                peak = peak.max(channel);
+            }
+        }
+        (sum as f64 / f64::from(length * 3), peak)
+    };
+    // Validate every inferred padding line, plus a visible transition on both
+    // content edges. Ambiguous dark scenes are intentionally left untouched.
+    for (vertical, start, end, limit) in [
+        (true, rect.x, rect.x + rect.width, width),
+        (false, rect.y, rect.y + rect.height, height),
+    ] {
+        if start == 0 && end == limit {
+            continue;
+        }
+        for (padding, edge, inner) in [(0..start, start, start + 1), (end..limit, end - 1, end - 2)]
+        {
+            let mut brightest = 0.0_f64;
+            for position in padding {
+                let (mean, peak) = line(vertical, position);
+                if mean > 5.0 || peak > 24 {
+                    return false;
+                }
+                brightest = brightest.max(mean);
+            }
+            let (mean, peak) = line(vertical, edge);
+            // A dark stage may never reach the daylight threshold. Require a
+            // sustained step above the whole padding band, on both sides.
+            if (mean < 12.0 || peak < 32)
+                && (mean < brightest + 3.0 || line(vertical, inner).0 < brightest + 3.0)
+            {
+                return false;
             }
         }
     }
+
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats::heif::geometry::Metadata;
 
     #[test]
     fn recognizes_square_and_wide_padding_but_rejects_nonblack_edges() {
@@ -345,6 +188,93 @@ mod tests {
             altered.put_pixel(0, 0, image::Rgb([90, 90, 90]));
             assert!(detect(&DynamicImage::ImageRgb8(altered), size, 0).is_none());
         }
+    }
+
+    #[test]
+    fn dark_portrait_keeps_the_camera_crop_only_with_two_confirmed_edges() {
+        let size = PreviewDisplaySize {
+            width: 7008,
+            height: 3942,
+        };
+        let photo = |start| {
+            DynamicImage::ImageRgb8(image::RgbImage::from_fn(160, 120, |x, y| {
+                image::Rgb(if (start..105).contains(&y) {
+                    if (65..95).contains(&x) && (40..80).contains(&y) {
+                        [180; 3]
+                    } else {
+                        [8, 6, 10]
+                    }
+                } else {
+                    [1; 3]
+                })
+            }))
+        };
+        for turn in [1, 3] {
+            let geometry = detect(&photo(15), size, turn).unwrap();
+            assert_eq!(
+                geometry.content_rect,
+                PreviewContentRect {
+                    x: 15,
+                    y: 0,
+                    width: 90,
+                    height: 160
+                }
+            );
+            assert_eq!(
+                geometry.display_size,
+                PreviewDisplaySize {
+                    width: 3942,
+                    height: 7008
+                }
+            );
+            assert!(detect(&photo(16), size, turn).is_none());
+        }
+    }
+
+    #[test]
+    fn nearest_even_height_survives_sensor_rounding_and_requires_real_padding() {
+        let photo = |padding| {
+            DynamicImage::ImageRgb8(image::RgbImage::from_fn(160, 120, |_, y| {
+                image::Rgb(if (padding..120 - padding).contains(&y) {
+                    [18; 3]
+                } else {
+                    [1; 3]
+                })
+            }))
+        };
+        for height in [5343, 5344, 5345, 5346, 5347] {
+            let size = PreviewDisplaySize {
+                width: 9504,
+                height,
+            };
+            for turn in [1, 3] {
+                let geometry = detect(&photo(15), size, turn).unwrap();
+                assert_eq!(
+                    geometry.display_size,
+                    PreviewDisplaySize {
+                        width: height,
+                        height: 9504
+                    }
+                );
+                assert_eq!(
+                    geometry.content_rect,
+                    PreviewContentRect {
+                        x: 15,
+                        y: 0,
+                        width: 90,
+                        height: 160
+                    }
+                );
+                assert!(detect(&photo(14), size, turn).is_none());
+            }
+        }
+        // Retain a camera that actually wrote the smaller, truncated raster.
+        let size = PreviewDisplaySize {
+            width: 9504,
+            height: 5344,
+        };
+        assert_eq!(detect(&photo(16), size, 0).unwrap().content_rect.height, 88);
+        assert!(detect(&photo(17), size, 0).is_none());
     }
 
     #[test]
@@ -409,9 +339,12 @@ mod tests {
             return;
         };
         let bytes = std::fs::read(path).unwrap();
-        let (size, turn) = primary(&bytes[..256 * 1024]).unwrap();
+        let (size, turn) = Metadata::parse(&bytes[..256 * 1024])
+            .unwrap()
+            .primary()
+            .unwrap();
         assert_eq!((size.width, size.height, turn), (7008, 4672, 3));
-        assert!(primary(&bytes[..1000]).is_none());
+        assert!(Metadata::parse(&bytes[..1000]).is_none());
         let image = image::load_from_memory(&bytes[155648..155648 + 8294]).unwrap();
         let result = detect(&image, size, turn).unwrap();
         assert_eq!(

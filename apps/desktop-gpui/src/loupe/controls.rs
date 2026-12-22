@@ -362,11 +362,16 @@ impl Viewer {
         )
     }
 
-    pub(super) fn navigator(&self, dims: (f32, f32), cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn navigator(
+        &self,
+        dims: (f32, f32),
+        frame: super::Frame,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         if !self.zoom || self.layout.navigator_hidden {
             return None;
         }
-        let image = self.loupe_image()?;
+        let image = frame.image?;
         let (vw, vh) = self.loupe.viewport;
         if (dims.0 <= vw && dims.1 <= vh) || vh < 200. {
             return None;
@@ -378,12 +383,14 @@ impl Viewer {
         let (x, cw) = navigator_axis(nw, vw, self.loupe.offset.0, unit);
         let (y, ch) = navigator_axis(nh, vh, self.loupe.offset.1, unit);
         let theme = cx.theme();
+        let fit = super::geometry::base_fit(&image, frame.size);
+        use gpui::StyledImage;
         let thumbnail = div()
             .relative()
             .w(px(nw))
             .h(px(nh))
             .overflow_hidden()
-            .child(img(image).size_full().rounded(px(2.)))
+            .child(img(image).size_full().object_fit(fit).rounded(px(2.)))
             .child(
                 div()
                     .absolute()

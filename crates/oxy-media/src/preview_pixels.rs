@@ -6,36 +6,120 @@ use std::io::Cursor;
 
 /// Transient, orientation-applied Loupe base. Never satisfies a 4096 Preview
 /// request and never causes a second primary-image decode.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn embedded_heif_base(
     path: &std::path::Path,
     cancelled: impl Fn() -> bool,
 ) -> Result<Option<(RgbaImage, crate::ImageDimensions)>, MediaError> {
-    use crate::backends::{apple_image_io, libheif};
+    use crate::backends::libheif;
+    use crate::candidates::trace;
     use crate::decode_control::{DecodePriority, acquire_decode};
     use crate::types::RenderLevel;
-    if cancelled() || !crate::formats::heif::quirks::sony::is_shif(path) {
+    if cancelled() {
         return Ok(None);
     }
     let _permit = acquire_decode(RenderLevel::Preview, DecodePriority::Foreground, &cancelled)?;
-    let size = libheif::dimensions(path)?;
+    let items = libheif::embedded::items(path, None)?;
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let image = apple_image_io::embedded_thumbnail(path, 1664)?;
-    if cancelled() {
-        return Err(MediaError::Cancelled);
+    #[cfg(target_os = "windows")]
+    for item in items {
+        match crate::backends::ffmpeg_heif::decode_embedded(path, item, &cancelled) {
+            Ok(image) if !cancelled() => return Ok(Some((image, item.primary))),
+            Ok(_) | Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            Err(_) => trace(format_args!(
+                "heif item={} fallback=embedded-decode-or-extent",
+                item.id
+            )),
+        }
     }
-    Ok(matches_embedded(image.dimensions(), size).then_some((image, size)))
+    #[cfg(target_os = "macos")]
+    {
+        // ImageIO exposes no item selector. Require a single matching item
+        // and verify the oriented raster before publishing its pixels.
+        let [item] = items.as_slice() else {
+            trace(format_args!("heif fallback=no-unique-imageio-item"));
+            return Ok(None);
+        };
+        let image = crate::backends::apple_image_io::embedded_thumbnail(
+            path,
+            crate::candidates::LOUPE_EDGE,
+        )?;
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if image.dimensions() == (item.upright.width, item.upright.height) {
+            trace(format_args!(
+                "heif rule=associated backend=imageio item={} upright={}x{}",
+                item.id, item.upright.width, item.upright.height
+            ));
+            return Ok(Some((image, item.primary)));
+        }
+        trace(format_args!(
+            "heif item={} fallback=imageio-extent",
+            item.id
+        ));
+    }
+    Ok(None)
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn matches_embedded((w, h): (u32, u32), size: crate::ImageDimensions) -> bool {
-    // Sony stores a slightly different aspect (1616x1080 versus 7008x4672).
-    // Reject small sidebar JPEGs, rotated and differently cropped frames.
-    let a = u64::from(w) * u64::from(size.height);
-    let b = u64::from(h) * u64::from(size.width);
-    w.max(h) > 512 && w.max(h) <= 1664 && a.min(b) > 0 && a.abs_diff(b) <= a.max(b) / 100
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn sony_base_decodes_only_the_upright_medium_item() {
+    let Some(path) = crate::sony_hif_fixture() else {
+        return;
+    };
+    if crate::backends::ffmpeg_heif::capability().is_err() {
+        return;
+    }
+    let (pixels, size) = embedded_heif_base(&path, || false).unwrap().unwrap();
+    assert_eq!(pixels.dimensions(), (1080, 1616));
+    assert_eq!(size, (4672, 7008).into());
+    assert!(embedded_heif_base(&path, || true).unwrap().is_none());
+}
+
+#[cfg(all(test, target_os = "windows"))]
+#[test]
+fn generic_heif_uses_the_associated_item_without_assuming_camera_padding() {
+    use crate::backends::{ffmpeg_heif, libheif};
+    let Some(source) = crate::sony_hif_fixture() else {
+        return;
+    };
+    if ffmpeg_heif::capability().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("generic.heif");
+    let mut bytes = std::fs::read(source).unwrap();
+    assert_eq!(&bytes[36..40], b"SHIF");
+    bytes[36..40].copy_from_slice(b"zzzz");
+    std::fs::write(&path, &bytes).unwrap();
+    let items = libheif::embedded::items(&path, None).unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(items[0].padding.is_none());
+    assert!(matches!(
+        ffmpeg_heif::decode_embedded(&path, items[0], &|| true),
+        Err(MediaError::Cancelled)
+    ));
+    // Without evidence for a camera-specific crop the decoder must not
+    // squeeze or truncate a larger-than-declared frame.
+    assert!(embedded_heif_base(&path, || false).unwrap().is_none());
+
+    // Simulate an ordinary HEIF whose medium ispe covers the whole coded
+    // frame. Match the primary grid and ispe to its aspect, retaining irot.
+    assert_eq!(&bytes[929..937], b"\0\0\x1b\x60\0\0\x12\x40");
+    assert_eq!(&bytes[1293..1301], b"\0\0\x06\x50\0\0\x04\x38");
+    assert_eq!(&bytes[1774..1778], b"\x1b\x60\x12\x40");
+    bytes[933..937].copy_from_slice(&4584_u32.to_be_bytes());
+    bytes[1293..1297].copy_from_slice(&1664_u32.to_be_bytes());
+    bytes[1297..1301].copy_from_slice(&1088_u32.to_be_bytes());
+    bytes[1776..1778].copy_from_slice(&4584_u16.to_be_bytes());
+    let aligned = dir.path().join("aligned.heif");
+    std::fs::write(&aligned, bytes).unwrap();
+    let (pixels, size) = embedded_heif_base(&aligned, || false).unwrap().unwrap();
+    assert_eq!(pixels.dimensions(), (1088, 1664));
+    assert_eq!(size, (4584, 7008).into());
 }
 
 /// Decode one leased preview off the UI thread. Keep a single texture below
@@ -309,11 +393,15 @@ mod tests {
 
     #[test]
     fn medium_base_requires_matching_display_geometry() {
-        let size = (4672, 7008).into();
-        assert!(matches_embedded((1080, 1616), size));
+        let policy = crate::candidates::CandidatePolicy::loupe((4672, 7008).into());
+        assert!(policy.accepts((1080, 1616).into()));
         for wrong in [(1616, 1080), (107, 160), (1080, 1440), (0, 0), (2000, 3000)] {
-            assert!(!matches_embedded(wrong, size));
+            assert!(!policy.accepts(wrong.into()));
         }
+        // A 16:9 capture has a larger associated preview than the 3:2 sample.
+        let wide = crate::candidates::CandidatePolicy::loupe((5344, 9504).into());
+        assert!(wide.accepts((1080, 1920).into()));
+        assert!(!wide.accepts((1080, 1616).into()));
     }
 
     #[test]

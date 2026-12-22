@@ -78,7 +78,9 @@ fn run_cancellable_with_progress(
     errors.take(64 * 1024).read_to_end(&mut stderr)?;
     output.rewind()?;
     let mut stdout = Vec::new();
-    output.take(16 * 1024 * 1024).read_to_end(&mut stdout)?;
+    output
+        .take(16 * 1024 * 1024 + 54)
+        .read_to_end(&mut stdout)?;
     Ok(std::process::Output {
         status,
         stdout,
@@ -117,14 +119,6 @@ struct TileGrid {
     height: u32,
     rotation: i32,
     tiles: Vec<Tile>,
-    previews: Vec<PreviewStream>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PreviewStream {
-    index: u64,
-    encoded_dimensions: crate::types::EncodedDimensions,
-    exif_orientation: u8,
 }
 
 #[derive(Debug)]
@@ -291,7 +285,7 @@ pub fn decode_full_rgba8(
     let mut image = RgbaImage::new(display_size.width, display_size.height);
     for (tile, output_path) in grid.tiles.iter().zip(&output_paths) {
         let (_, x, y, width, height) = oriented_tile(&grid, tile)?;
-        copy_bmp_tile(&mut image, output_path, x, y, width, height)?;
+        copy_bmp_tile(&mut image, &fs::read(output_path)?, x, y, width, height)?;
     }
     drop(output_dir);
     Ok(DynamicImage::ImageRgba8(image))
@@ -380,25 +374,99 @@ fn decode_tile_bitmaps(
     Ok((output_dir, output_paths))
 }
 
+// Only known coding-padding layouts permit cropping before rotation.
+// Other items must already match their declared dimensions after irot.
+fn embedded_filter(item: super::libheif::embedded::Item) -> Result<String, MediaError> {
+    let ImageDimensions {
+        width: w,
+        height: h,
+    } = item.upright;
+    let mut filters = Vec::new();
+    if item.padding.is_some() {
+        let (width, height) = if item.turn.is_multiple_of(2) {
+            (w, h)
+        } else {
+            (h, w)
+        };
+        filters.push(format!("crop={width}:{height}:0:0"));
+    }
+    match item.turn {
+        0 => {}
+        1 => filters.push("transpose=cclock".into()),
+        2 => filters.push("hflip,vflip".into()),
+        3 => filters.push("transpose=clock".into()),
+        _ => return Err(MediaError::InvalidMediaRequest),
+    }
+    Ok(filters.join(","))
+}
+
+pub(crate) fn decode_embedded(
+    path: &Path,
+    item: super::libheif::embedded::Item,
+    cancelled: &impl Fn() -> bool,
+) -> Result<RgbaImage, MediaError> {
+    let ImageDimensions {
+        width: w,
+        height: h,
+    } = item.upright;
+    let filter = embedded_filter(item)?;
+    let mut command = media_command(&COMMANDS.0);
+    command
+        .args(["-v", "error", "-threads", "2", "-noautorotate", "-i"])
+        .arg(path)
+        .args(["-map", &format!("0:i:{}", item.id), "-frames:v", "1"]);
+    if !filter.is_empty() {
+        command.args(["-vf", &filter]);
+    }
+    let output = run_cancellable(
+        command.args([
+            "-pix_fmt",
+            "bgra",
+            "-c:v",
+            "bmp",
+            "-f",
+            "image2pipe",
+            "pipe:1",
+        ]),
+        cancelled,
+    )?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    if !output.status.success() {
+        return Err(native_error(String::from_utf8_lossy(&output.stderr)));
+    }
+    let mut pixels = RgbaImage::new(w, h);
+    copy_bmp_tile(&mut pixels, &output.stdout, 0, 0, w, h)?;
+    crate::candidates::trace(format_args!(
+        "heif rule={} backend=ffmpeg item={} upright={}x{} turn={}",
+        item.padding.unwrap_or("associated"),
+        item.id,
+        w,
+        h,
+        item.turn
+    ));
+    Ok(pixels)
+}
+
 fn copy_bmp_tile(
     destination: &mut RgbaImage,
-    path: &Path,
+    bmp: &[u8],
     x: u32,
     y: u32,
     width: u32,
     height: u32,
 ) -> Result<(), MediaError> {
-    let bmp = fs::read(path)?;
     if bmp.get(0..2) != Some(b"BM") || bmp.len() < 54 {
         return Err(native_error("FFmpeg tile output is not a BMP image"));
     }
-    let data_offset = bmp_u32(&bmp, 10)? as usize;
-    let bmp_width = bmp_i32(&bmp, 18)?;
-    let signed_height = bmp_i32(&bmp, 22)?;
+    let data_offset = bmp_u32(bmp, 10)? as usize;
+    let bmp_width = bmp_i32(bmp, 18)?;
+    let signed_height = bmp_i32(bmp, 22)?;
     if bmp_width <= 0
         || signed_height == 0
-        || bmp_u16(&bmp, 28)? != 32
-        || bmp_u32(&bmp, 30)? != 0
+        || bmp_u16(bmp, 28)? != 32
+        || bmp_u32(bmp, 30)? != 0
         || u32::try_from(bmp_width).ok() != Some(width)
         || signed_height.unsigned_abs() != height
     {
@@ -556,24 +624,30 @@ pub(crate) fn decode_frame(
     cancelled: &impl Fn() -> bool,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
     let grid = cached_grid_cancellable(path, cancelled)?;
-    if let Some(stream) = select_preview(&grid, request) {
-        match decode_preview_stream(path, &grid, stream, request.max_size, cancelled) {
-            Ok(decoded) if request.accepts(&decoded.facts) => return Ok(decoded),
-            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
-            _ => {} // A failed auxiliary does not imply a failed primary.
+    if request.max_size <= crate::candidates::LOUPE_EDGE
+        && let Ok(items) = super::libheif::embedded::items(path, Some(request))
+    {
+        for item in items {
+            if item.primary != grid_display_dimensions(&grid).0 {
+                continue;
+            }
+            match decode_embedded(path, item, cancelled) {
+                Ok(image) => {
+                    if let Some(decoded) =
+                        item.preview(DynamicImage::ImageRgba8(image), request, "FFmpeg")
+                    {
+                        return Ok(decoded);
+                    }
+                }
+                Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+                Err(_) => crate::candidates::trace(format_args!(
+                    "heif item={} fallback=ffmpeg-decode",
+                    item.id
+                )),
+            }
         }
     }
     decode_scaled_primary(path, &grid, request.max_size, cancelled)
-}
-
-fn preview_facts(grid: &TileGrid, stream: &PreviewStream) -> crate::types::ArtifactFacts {
-    crate::media_source::source_facts(
-        crate::types::ImageOrigin::EmbeddedPreview,
-        format!("ffmpeg-stream:{}", stream.index),
-        stream.encoded_dimensions,
-        stream.exif_orientation,
-        grid_display_dimensions(grid),
-    )
 }
 
 fn grid_display_dimensions(grid: &TileGrid) -> crate::types::DisplayDimensions {
@@ -584,45 +658,6 @@ fn grid_display_dimensions(grid: &TileGrid) -> crate::types::DisplayDimensions {
             1
         },
     )
-}
-
-fn select_preview(
-    grid: &TileGrid,
-    request: crate::request::MediaRequest,
-) -> Option<&PreviewStream> {
-    grid.previews
-        .iter()
-        .filter(|stream| {
-            stream
-                .encoded_dimensions
-                .0
-                .width
-                .max(stream.encoded_dimensions.0.height)
-                >= request.max_size
-        })
-        .filter(|stream| {
-            let mut facts = preview_facts(grid, stream);
-            let size = facts.display_dimensions.0;
-            let scale = f64::from(request.max_size) / f64::from(size.width.max(size.height));
-            // Conservative floor matches FFmpeg's aspect-preserving preview scale.
-            facts.resize(crate::types::DisplayDimensions(
-                (
-                    (f64::from(size.width) * scale).floor().max(1.0) as u32,
-                    (f64::from(size.height) * scale).floor().max(1.0) as u32,
-                )
-                    .into(),
-            ));
-            facts.encoded_dimensions = crate::types::EncodedDimensions(facts.display_dimensions.0);
-            facts.exif_orientation = 1;
-            request.accepts(&facts)
-        })
-        .min_by_key(|stream| {
-            stream
-                .encoded_dimensions
-                .0
-                .width
-                .max(stream.encoded_dimensions.0.height)
-        })
 }
 
 fn decode_scaled_primary(
@@ -675,7 +710,7 @@ fn decode_scaled_primary(
         return Err(MediaError::Cancelled);
     }
     let mut pixels = RgbaImage::new(width, height);
-    copy_bmp_tile(&mut pixels, &bitmap, 0, 0, width, height)?;
+    copy_bmp_tile(&mut pixels, &fs::read(&bitmap)?, 0, 0, width, height)?;
     let facts = crate::media_source::decoded_facts(
         crate::types::ImageOrigin::PrimaryImage,
         "primary".into(),
@@ -688,70 +723,6 @@ fn decode_scaled_primary(
         image: DynamicImage::ImageRgba8(pixels),
         facts,
     })
-}
-
-fn decode_preview_stream(
-    path: &Path,
-    grid: &TileGrid,
-    stream: &PreviewStream,
-    max_size: u32,
-    cancelled: &impl Fn() -> bool,
-) -> Result<crate::media_source::DecodedImage, MediaError> {
-    let map = format!("0:{}", stream.index);
-    let scale = format!("scale={max_size}:{max_size}:force_original_aspect_ratio=decrease");
-    let output = run_cancellable(
-        media_command(&COMMANDS.0)
-            .args(["-v", "error", "-i"])
-            .arg(path)
-            .args([
-                "-map",
-                &map,
-                "-frames:v",
-                "1",
-                "-vf",
-                &scale,
-                "-q:v",
-                "2",
-                "-c:v",
-                "mjpeg",
-                "-f",
-                "image2pipe",
-                "pipe:1",
-            ])
-            .stdin(Stdio::null()),
-        cancelled,
-    )?;
-    if !output.status.success() {
-        return Err(native_error(format!(
-            "preview decode failed with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let image = image::load_from_memory(&output.stdout)
-        .map_err(|error| native_error(format!("decode ffmpeg preview bitmap: {error}")))?;
-    let mut facts = preview_facts(grid, stream);
-    facts.processing.push(crate::types::ImageOperation::Decode {
-        backend: "FFmpeg".into(),
-    });
-    if stream.exif_orientation != 1 {
-        facts.processing.push(crate::types::ImageOperation::Orient {
-            exif: stream.exif_orientation,
-        });
-    }
-    facts.resize(crate::types::DisplayDimensions(
-        (image.width(), image.height()).into(),
-    ));
-    facts.encoded_dimensions = crate::types::EncodedDimensions(facts.display_dimensions.0);
-    facts.exif_orientation = 1;
-    facts.processing.push(crate::types::ImageOperation::Encode {
-        format: "jpeg".into(),
-    });
-    facts.processing.push(crate::types::ImageOperation::Decode {
-        backend: "image".into(),
-    });
-    facts.byte_integrity = crate::types::ByteIntegrity::Reencoded;
-    Ok(crate::media_source::DecodedImage { image, facts })
 }
 
 fn command_supports(
@@ -959,33 +930,6 @@ fn parse_grid(json: &[u8]) -> Result<TileGrid, MediaError> {
             })
         })
         .collect::<Result<Vec<_>, MediaError>>()?;
-    let tile_indices = tiles
-        .iter()
-        .map(|tile| tile.stream_index)
-        .collect::<std::collections::HashSet<_>>();
-    let previews = root["streams"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|stream| stream["codec_type"].as_str() == Some("video"))
-        .filter_map(|stream| {
-            let index = stream["index"].as_u64()?;
-            let width = stream["width"].as_u64()?.try_into().ok()?;
-            let height = stream["height"].as_u64()?.try_into().ok()?;
-            (!tile_indices.contains(&index)).then_some(PreviewStream {
-                index,
-                encoded_dimensions: crate::types::EncodedDimensions((width, height).into()),
-                exif_orientation: match rotation_from_side_data(stream).unwrap_or(0).rem_euclid(360)
-                {
-                    0 => 1,
-                    90 => 8,
-                    180 => 3,
-                    270 => 6,
-                    _ => return None,
-                },
-            })
-        })
-        .collect();
     // The display transform belongs to the primary Tile Grid component. An
     // auxiliary preview often repeats it, but that is not guaranteed and some
     // cameras give the preview a different transform. Prefer the component so
@@ -1012,7 +956,6 @@ fn parse_grid(json: &[u8]) -> Result<TileGrid, MediaError> {
         height,
         rotation,
         tiles,
-        previews,
     })
 }
 
@@ -1311,34 +1254,28 @@ mod tests {
     }"#;
 
     #[test]
-    fn preview_selection_checks_requested_sampling_before_decode() {
-        let grid = parse_grid(GRID_JSON).unwrap();
-        let request =
-            crate::request::MediaRequest::full_frame(grid_display_dimensions(&grid).0, 1600);
-        // Long edge alone passes, but the scaled short edge is only 1046.
-        assert!(select_preview(&grid, request).is_none());
-        let display = crate::request::MediaRequest {
-            detail: crate::DetailRequirement::Display {
-                min_long_edge: 1600,
-            },
-            ..request
+    fn crop_requires_a_matching_compatibility_rule_and_precedes_rotation() {
+        let mut item = crate::backends::libheif::embedded::Item {
+            id: 8,
+            upright: (1080, 1616).into(),
+            primary: (4672, 7008).into(),
+            turn: 3,
+            padding: None,
         };
-        assert_eq!(select_preview(&grid, display).unwrap().index, 6);
-        let mut grid = grid;
-        grid.previews[0].encoded_dimensions = crate::types::EncodedDimensions((1800, 1200).into());
-        assert_eq!(select_preview(&grid, request).unwrap().index, 6);
-        let native = crate::request::MediaRequest {
-            detail: crate::DetailRequirement::NativeDetail,
-            ..request
-        };
-        assert!(select_preview(&grid, native).is_none());
+        assert_eq!(embedded_filter(item).unwrap(), "transpose=clock");
+        item.padding = Some("sony-shif-hevc-ispe");
+        assert_eq!(
+            embedded_filter(item).unwrap(),
+            "crop=1616:1080:0:0,transpose=clock"
+        );
+        item.turn = 4;
+        assert!(embedded_filter(item).is_err());
     }
 
     #[test]
     fn parses_grid_and_builds_dynamic_rotated_filter() {
         let grid = parse_grid(GRID_JSON).unwrap();
         assert_eq!(grid.tiles.len(), 2);
-        assert_eq!(grid.previews.len(), 1);
         assert_eq!(grid.rotation, -90);
         let (filter, width, height) = filter_for_grid(
             &grid,

@@ -148,11 +148,27 @@ fn execute(
             system::preview(path, cache_dir, level, allow_interim, cancellation)
         }
     }?;
-    if level == RenderLevel::Thumbnail && matches!(kind, AssetKind::Heif | AssetKind::Tiff) {
-        super::thumbnail::ensure_thumbnail_delivery(path, cache_dir, result, priority, cancellation)
-    } else {
-        Ok(result)
-    }
+    let result =
+        if level == RenderLevel::Thumbnail && matches!(kind, AssetKind::Heif | AssetKind::Tiff) {
+            super::thumbnail::ensure_thumbnail_delivery(
+                path,
+                cache_dir,
+                result,
+                priority,
+                cancellation,
+            )?
+        } else {
+            result
+        };
+    crate::candidates::trace(format_args!(
+        "format={kind:?} level={level:?} source={:?} pixels={}x{} geometry={:?} quality={:?}",
+        result.image_facts.as_ref().map(|facts| facts.source.origin),
+        result.width,
+        result.height,
+        result.geometry,
+        result.satisfaction
+    ));
+    Ok(result)
 }
 
 pub(crate) fn prepare_pixels(

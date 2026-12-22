@@ -289,7 +289,7 @@ mod tests {
         let all = start.elapsed();
         assert_eq!(tiles.iter().map(|t| t.w * t.h).sum::<u32>(), 4672 * 7008);
         let photo = display.base.recv_blocking().unwrap().unwrap();
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             let logical = Some((4672, 7008).into());
             let grid = crate::browsing::grid::thumbnail(
                 &services.core,
@@ -308,6 +308,8 @@ mod tests {
             }
             assert_eq!(sizes.last(), Some(&(1080, 1616)), "{sizes:?}");
             println!("base sizes={sizes:?}");
+        }
+        if cfg!(target_os = "macos") {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../tests/fixtures/DSC00511.HIF")
                 .canonicalize()
