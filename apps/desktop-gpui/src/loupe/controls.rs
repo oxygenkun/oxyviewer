@@ -600,7 +600,12 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        let len = self.session.visible.len();
+        let snapshot = self.snapshot_grid();
+        let len = if snapshot {
+            self.library.total
+        } else {
+            self.session.visible.len()
+        };
         let snap = |value| f32::from(window.pixel_snap(px(value)));
         let geometry = StripGeometry {
             viewport: snap(width),
@@ -608,7 +613,12 @@ impl Viewer {
             gap: snap(5.),
             inset: snap(9.),
         };
-        let position = self.session.position().unwrap_or_default();
+        let position = if snapshot {
+            self.session.selected
+        } else {
+            self.session.position()
+        }
+        .unwrap_or_default();
         let state = window.use_keyed_state(("filmstrip", self.grid.epoch), cx, |_, _| {
             Filmstrip::default()
         });
@@ -616,21 +626,27 @@ impl Viewer {
             let range = strip.layout(geometry, position, len);
             (strip.scroll.clone(), range)
         });
-        self.grid.visible = range.clone();
+        self.photo_viewport(range.clone());
         self.pump(cx);
         self.summaries(cx);
         let track = div()
             .relative()
             .w(px(geometry.content_width(len)))
             .h_full()
-            .children(range.map(|index| {
-                let i = self.session.visible[index];
-                div()
-                    .absolute()
-                    .left(px(geometry.left(index)))
-                    .top(px(STRIP_INSET))
-                    .w(px(geometry.edge))
-                    .child(self.film_thumbnail(i, geometry.edge, height, cx))
+            .children(range.filter_map(|index| {
+                let i = if snapshot {
+                    self.session.loaded(index).then_some(index)?
+                } else {
+                    self.session.visible[index]
+                };
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(geometry.left(index)))
+                        .top(px(STRIP_INSET))
+                        .w(px(geometry.edge))
+                        .child(self.film_thumbnail(i, geometry.edge, height, cx)),
+                )
             }));
         let mut list = div()
             .id("film-photos")

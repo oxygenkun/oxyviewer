@@ -263,6 +263,9 @@ impl Viewer {
 
     pub fn run(&mut self, cmd: &Command, window: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
+        if !matches!(cmd, Move(..) | Previous | Next) {
+            self.grid.pending_step = None;
+        }
         let route = video_route(*cmd, self.gallery_video);
         if self.gallery_video && route == VideoRoute::Leave {
             self.leave_video(window, cx);
@@ -272,9 +275,14 @@ impl Viewer {
         {
             match cmd {
                 Previous | Next | Select(_) if self.gallery_video => {
+                    let delta = if *cmd == Previous { -1 } else { 1 };
                     let next = match cmd {
                         Select(i) => self.session.visible.contains(i).then_some(*i),
-                        _ => self.session.neighbor(if *cmd == Previous { -1 } else { 1 }),
+                        _ if self.step_snapshot(delta, false, cx) => {
+                            window.focus(&self.focus, cx);
+                            return;
+                        }
+                        _ => self.session.neighbor(delta),
                     };
                     if let Some(index) = next
                         && Some(index) != self.session.selected
@@ -513,6 +521,10 @@ impl Viewer {
                 } else {
                     step
                 };
+                if self.step_snapshot(delta, extend, cx) {
+                    window.focus(&self.focus, cx);
+                    return;
+                }
                 let folders = self.grid.folders.len();
                 let current = self
                     .grid
@@ -535,7 +547,10 @@ impl Viewer {
                 }
             }
             Previous | Next if self.can_load() => {
-                if let Some(index) = self.session.neighbor(if *cmd == Previous { -1 } else { 1 }) {
+                let delta = if *cmd == Previous { -1 } else { 1 };
+                if !self.step_snapshot(delta, false, cx)
+                    && let Some(index) = self.session.neighbor(delta)
+                {
                     self.grid.select(&self.session.visible, index, false, false);
                     self.load(index, cx);
                 }
@@ -653,6 +668,7 @@ impl Viewer {
     }
 
     pub fn filter(&mut self, text: String) {
+        self.grid.pending_step = None;
         self.management.search.cursor = None;
         self.management.search.pending_token = None;
         self.session.filter(text);

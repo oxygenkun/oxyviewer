@@ -501,8 +501,16 @@ impl Viewer {
             .min((height - min_stage).max(84.));
         let area_h = (height - if show_strip { strip_height } else { 0. }).max(1.);
         let stage = if let Some(video) = &self.video {
-            let previous = self.session.neighbor(-1).is_some();
-            let next = self.session.neighbor(1).is_some();
+            let (previous, next) = if self.snapshot_grid()
+                && let Some(index) = self.session.selected
+            {
+                (index > 0, index + 1 < self.library.total)
+            } else {
+                (
+                    self.session.neighbor(-1).is_some(),
+                    self.session.neighbor(1).is_some(),
+                )
+            };
             video.update(cx, |player, _| player.gallery(width, previous, next));
             div().flex_1().min_h_0().child(video.clone())
         } else {

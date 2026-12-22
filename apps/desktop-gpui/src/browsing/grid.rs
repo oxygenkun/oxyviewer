@@ -53,6 +53,7 @@ pub struct Grid {
     // Snapshot slots can include gaps. Scheduler ranges index the dense
     // list of loaded, visible photos, never placeholder cards.
     pub(crate) viewport: Range<usize>,
+    pub(crate) pending_step: Option<super::library::PendingStep>,
     pub visible: Range<usize>,
     pub requests: usize,
     pub max_rows: usize,
@@ -140,6 +141,7 @@ impl Grid {
         self.reveal_slot(self.folders.len() + pos);
     }
     pub fn select(&mut self, visible: &[usize], index: usize, extend: bool, toggle: bool) {
+        self.pending_step = None;
         self.focused_folder = None;
         self.summary.take();
         self.migrated = Default::default();
@@ -263,6 +265,7 @@ impl Viewer {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.grid.pending_step = None;
         self.management.picker = None;
         self.management.tag_hint = None;
         self.grid
@@ -389,6 +392,15 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn photo_viewport(&mut self, viewport: Range<usize>) {
+        self.grid.viewport = viewport.clone();
+        self.grid.visible = if self.snapshot_grid() {
+            self.session.snapshot_range(viewport)
+        } else {
+            viewport
+        };
+    }
+
     pub fn grid_view(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
         let (cols, h) = geometry(width, self.grid.size, self.layout.portrait);
         if self.grid.columns != cols {
@@ -460,12 +472,7 @@ impl Viewer {
                     let folders = view.grid.folders.len();
                     let slots = folders + count;
                     let viewport = view.grid.visible_photos(range.clone(), count);
-                    view.grid.viewport = viewport.clone();
-                    view.grid.visible = if snapshot {
-                        view.session.snapshot_range(viewport)
-                    } else {
-                        viewport
-                    };
+                    view.photo_viewport(viewport);
                     view.grid.max_rows = view.grid.max_rows.max(range.len());
                     view.pump(cx);
                     view.summaries(cx);
