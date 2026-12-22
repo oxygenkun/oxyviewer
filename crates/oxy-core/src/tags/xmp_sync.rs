@@ -122,7 +122,12 @@ impl TagXmpSync {
                 break;
             }
             let _cutover = self.files.migration_cutover.read();
-            if let Err(error) = sync_path(&self.tags, &self.files, &self.metadata, &path) {
+            if let Err(error) = sync_path(&self.tags, &self.files, &self.metadata, &path, || {
+                self.runtime.is_stopping()
+            }) {
+                if self.runtime.is_stopping() {
+                    break;
+                }
                 self.tags
                     .fail_tag_xmp_sync(&path, &error)
                     .map_err(|db_error| db_error.to_string())?;
@@ -137,14 +142,19 @@ fn sync_path(
     files: &FsCatalog,
     metadata: &MetadataFacade,
     path: &std::path::Path,
+    cancelled: impl Fn() -> bool,
 ) -> Result<(), String> {
     let asset = files.get_asset(path).map_err(|error| error.to_string())?;
-    let current = metadata
-        .read_metadata(path, asset.kind)
+    let mut edit = metadata
+        .edit_sidecar(&asset.path, cancelled)
         .map_err(|error| error.to_string())?;
-    let payload = tags
-        .tag_xmp_payload(path)
-        .map_err(|error| error.to_string())?;
+    let Some(payload) = tags
+        .pending_payload(path)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(());
+    };
+    let current = edit.current().map_err(|error| error.to_string())?;
     let subjects = merge_managed_values(
         current.keywords,
         &payload.previous_subjects,
@@ -155,19 +165,15 @@ fn sync_path(
         &payload.previous_hierarchical,
         &payload.hierarchical,
     );
-    metadata
-        .patch_metadata(
-            path,
-            asset.kind,
-            &MetadataPatch {
-                keywords: Some(subjects),
-                hierarchical_keywords: Some(hierarchical),
-                ..MetadataPatch::default()
-            },
-        )
-        .map_err(|error| error.to_string())?;
+    edit.patch(&MetadataPatch {
+        keywords: Some(subjects),
+        hierarchical_keywords: Some(hierarchical),
+        ..MetadataPatch::default()
+    })
+    .map_err(|error| error.to_string())?;
     tags.complete_tag_xmp_sync(path, &payload.subjects, &payload.hierarchical)
         .map_err(|error| error.to_string())?;
+    drop(edit);
     if let Some(parent) = path.parent() {
         files.invalidate_directory(parent);
     }
@@ -289,11 +295,11 @@ mod tests {
             if manual {
                 tags.set_asset_tag(std::slice::from_ref(&path), tag.id, true)
                     .unwrap();
-                sync_path(&tags, &files, &metadata, &path).unwrap();
+                sync_path(&tags, &files, &metadata, &path, || false).unwrap();
             }
             tags.set_asset_tag(std::slice::from_ref(&path), tag.id, false)
                 .unwrap();
-            sync_path(&tags, &files, &metadata, &path).unwrap();
+            sync_path(&tags, &files, &metadata, &path, || false).unwrap();
             let current = metadata.read_metadata(&path, AssetKind::Heif).unwrap();
             assert_eq!(current.keywords, ["Other"]);
             assert_eq!(current.hierarchical_keywords, ["Other"]);
@@ -308,6 +314,62 @@ mod tests {
             assert!(tags.pending_tag_sync_paths().unwrap().is_empty());
             assert_eq!(std::fs::read(&path).unwrap(), b"camera image bytes");
         }
+    }
+
+    #[test]
+    fn waiting_mirror_reads_the_committed_rating_and_shared_sidecar_keywords() {
+        use super::*;
+        use crate::metadata::{provider::ProviderManager, read_sidecar};
+        use std::{fs, sync::mpsc, time::Duration};
+
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("pair.arw");
+        let jpeg = dir.path().join("pair.jpg");
+        fs::write(&raw, b"raw").unwrap();
+        fs::write(&jpeg, b"jpeg").unwrap();
+        let data = dir.path().join("profile");
+        let editor = ProviderManager::load(data.clone()).facade();
+        let mirror = ProviderManager::load(data).facade();
+        let files = FsCatalog::default();
+        let tags = Tags::new(Arc::new(crate::storage::Store::in_memory().unwrap()));
+        let tag = tags.create_custom_tag(None, "Nature").unwrap();
+        tags.set_asset_tag(std::slice::from_ref(&jpeg), tag.id, true)
+            .unwrap();
+
+        let edit = editor.edit_sidecar(&raw, || false).unwrap();
+        let (started, waiting) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                sync_path(&tags, &files, &mirror, &jpeg, || {
+                    let _ = started.send(());
+                    false
+                })
+            });
+            // The second cancellation check happens while waiting on the
+            // occupied stripe. No sleeps or scheduler timing assumptions.
+            for _ in 0..2 {
+                waiting.recv_timeout(Duration::from_secs(3)).unwrap();
+            }
+            assert!(!worker.is_finished());
+            edit.patch(&MetadataPatch {
+                rating: Some(Some(5)),
+                keywords: Some(vec!["External".into()]),
+                ..Default::default()
+            })
+            .unwrap();
+            drop(edit);
+            worker.join().unwrap().unwrap();
+        });
+
+        let result = read_sidecar(&raw).unwrap();
+        assert_eq!(result.rating, Some(5));
+        assert_eq!(result.keywords, ["External", "Nature"]);
+        assert!(tags.pending_tag_sync_paths().unwrap().is_empty());
+        // A stale queue listing from a second host must not rewrite the file.
+        let path = crate::files::sidecar_path(&jpeg);
+        fs::write(&path, "externally edited").unwrap();
+        sync_path(&tags, &files, &mirror, &jpeg, || false).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "externally edited");
     }
 
     #[test]

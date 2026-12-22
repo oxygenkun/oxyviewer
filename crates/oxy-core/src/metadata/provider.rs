@@ -46,10 +46,9 @@ impl ProviderManager {
         let user = read_config(&data_dir).and_then(|config| config.user_executable);
         let managed = managed_executable(&data_dir).filter(|path| path.is_file());
         let configured = user.filter(|path| path.is_file()).or(managed);
-        Self {
-            data_dir,
-            facade: crate::metadata::MetadataFacade::new(configured),
-        }
+        let mut facade = crate::metadata::MetadataFacade::new(configured);
+        facade.sidecar_locks = Some(data_dir.join("xmp-locks").into());
+        Self { data_dir, facade }
     }
 
     pub fn facade(&self) -> crate::metadata::MetadataFacade {

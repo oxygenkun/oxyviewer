@@ -282,15 +282,33 @@ impl Tags {
     }
 
     pub fn tag_xmp_payload(&self, path: &Path) -> Result<TagXmpPayload, TagError> {
-        let connection = self.store.read();
+        let mut reader = self.store.read();
+        let snapshot = reader.transaction().map_err(StoreError::from)?;
+        Self::read_payload(&snapshot, path)
+    }
+
+    fn pending_payload(&self, path: &Path) -> Result<Option<TagXmpPayload>, TagError> {
+        let mut reader = self.store.read();
+        let snapshot = reader.transaction().map_err(StoreError::from)?;
+        // A second host may have finished this entry while we waited for the XMP.
+        if !repo::has_pending_sync(&snapshot, &path.to_string_lossy())? {
+            return Ok(None);
+        }
+        Self::read_payload(&snapshot, path).map(Some)
+    }
+
+    fn read_payload(
+        connection: &crate::storage::Transaction<'_>,
+        path: &Path,
+    ) -> Result<TagXmpPayload, TagError> {
         let asset_path = path.to_string_lossy();
-        let tags = crate::tags::repo::assigned_tag_paths(&connection, &asset_path)?;
+        let tags = crate::tags::repo::assigned_tag_paths(connection, &asset_path)?;
         let subjects = tags
             .iter()
             .filter_map(|value| value.rsplit('|').next().map(str::to_owned))
             .collect::<Vec<_>>();
         let (previous_subjects, previous_hierarchical) =
-            crate::tags::repo::xmp_state(&connection, &asset_path)?.map_or_else(
+            crate::tags::repo::xmp_state(connection, &asset_path)?.map_or_else(
                 || Ok((Vec::new(), Vec::new())),
                 |(subjects, hierarchical)| {
                     Ok::<_, serde_json::Error>((
@@ -313,7 +331,8 @@ impl Tags {
         subjects: &[String],
         hierarchical: &[String],
     ) -> Result<(), TagError> {
-        let connection = self.store.write();
+        let mut writer = self.store.write();
+        let connection = writer.transaction().map_err(StoreError::from)?;
         let asset_path = path.to_string_lossy();
         crate::tags::repo::put_xmp_state(
             &connection,
@@ -329,6 +348,7 @@ impl Tags {
         if subjects == current_subjects && hierarchical == current_hierarchical {
             crate::tags::repo::delete_sync_entry(&connection, &asset_path)?;
         }
+        connection.commit().map_err(StoreError::from)?;
         Ok(())
     }
 

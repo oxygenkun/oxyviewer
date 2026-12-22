@@ -3,6 +3,7 @@ mod embedded_batch;
 mod exiftool_session;
 pub mod provider;
 mod service;
+mod sidecar;
 pub mod types;
 use crate::files::sidecar_path;
 use crate::resources::types::{MetadataProjection, ResourceLoadStatus};
@@ -53,6 +54,10 @@ pub enum MetadataError {
     InvalidRating(u8),
     #[error("metadata sidecar was not found for {0}")]
     SidecarUnavailable(PathBuf),
+    #[error("XMP changed during editing: {0}")]
+    SidecarChanged(PathBuf),
+    #[error("metadata edit cancelled")]
+    EditCancelled,
     #[error("metadata read failed: {0}")]
     Read(String),
     #[error(transparent)]
@@ -65,6 +70,7 @@ pub enum MetadataError {
 #[derive(Debug, Clone, Default)]
 pub struct MetadataFacade {
     exiftool: Arc<RwLock<Option<PathBuf>>>,
+    sidecar_locks: Option<Arc<PathBuf>>,
     summary_cache: Arc<RwLock<HashMap<PathBuf, CachedSummaryMetadata>>>,
     next_observation: Arc<AtomicU64>,
     next_state_revision: Arc<AtomicU64>,
@@ -219,6 +225,7 @@ impl MetadataFacade {
     pub fn new(exiftool: Option<PathBuf>) -> Self {
         Self {
             exiftool: Arc::new(RwLock::new(exiftool)),
+            sidecar_locks: None,
             summary_cache: Arc::new(RwLock::new(HashMap::new())),
             next_observation: Arc::new(AtomicU64::new(1)),
             next_state_revision: Arc::new(AtomicU64::new(1)),
@@ -582,15 +589,10 @@ impl MetadataFacade {
     pub fn patch_metadata(
         &self,
         path: &Path,
-        kind: AssetKind,
+        _kind: AssetKind,
         patch: &crate::metadata::types::MetadataPatch,
     ) -> Result<PathBuf, MetadataError> {
-        let sidecar = patch_metadata_to_sidecar(path, kind, patch)?;
-        self.summary_cache
-            .write()
-            .expect("metadata summary cache lock poisoned")
-            .remove(path);
-        Ok(sidecar)
+        self.edit_sidecar(path, || false)?.patch(patch)
     }
 
     pub fn sync_metadata_to_embedded(&self, path: &Path) -> Result<PathBuf, MetadataError> {
@@ -780,7 +782,6 @@ pub fn patch_metadata_to_sidecar(
     _kind: AssetKind,
     patch: &crate::metadata::types::MetadataPatch,
 ) -> Result<PathBuf, MetadataError> {
-    validate_patch(patch)?;
     patch_sidecar(path, patch)
 }
 
@@ -1053,18 +1054,15 @@ fn patch_sidecar(
     asset_path: &Path,
     patch: &crate::metadata::types::MetadataPatch,
 ) -> Result<PathBuf, MetadataError> {
-    if oxy_media::video::is_video_candidate(asset_path) {
-        return Err(MetadataError::VideoReadOnly);
-    }
-    let destination = sidecar_path(asset_path);
-    let mut xml = if destination.is_file() {
-        fs::read_to_string(&destination)?
-    } else {
-        let embedded = NativeMetadataReader
-            .read(asset_path, None)
-            .map_or_default(|document| document.editable);
-        serialize_xmp(&embedded)
-    };
+    MetadataFacade::default()
+        .edit_sidecar(asset_path, || false)?
+        .patch(patch)
+}
+
+fn patch_xml(
+    mut xml: String,
+    patch: &crate::metadata::types::MetadataPatch,
+) -> Result<String, MetadataError> {
     if let Some(value) = patch.rating {
         xml = set_xmp_attribute(
             &xml,
@@ -1116,11 +1114,14 @@ fn patch_sidecar(
             values,
         )?;
     }
-    write_sidecar_atomically(&destination, &xml)?;
-    Ok(destination)
+    Ok(xml)
 }
 
-fn write_sidecar_atomically(destination: &Path, xml: &str) -> Result<(), MetadataError> {
+fn write_sidecar_atomically(
+    destination: &Path,
+    xml: &str,
+    original: Option<&[u8]>,
+) -> Result<(), MetadataError> {
     let parent = destination.parent().unwrap_or_else(|| Path::new("."));
     let mut builder = tempfile::Builder::new();
     builder.prefix(".oxyviewer-xmp-").suffix(".tmp");
@@ -1131,9 +1132,17 @@ fn write_sidecar_atomically(destination: &Path, xml: &str) -> Result<(), Metadat
     ));
     let mut temporary = builder.tempfile_in(parent)?;
     temporary.write_all(xml.as_bytes())?;
-    temporary
-        .persist(destination)
-        .map_err(|error| MetadataError::Io(error.error))?;
+    if let Some(original) = original {
+        // Catch external writers that do not participate in our lock protocol.
+        // Re-check bytes even when the replacement has the same size and mtime.
+        if fs::read(destination)? != original {
+            return Err(MetadataError::SidecarChanged(destination.to_owned()));
+        }
+        temporary.persist(destination)
+    } else {
+        temporary.persist_noclobber(destination)
+    }
+    .map_err(|error| MetadataError::Io(error.error))?;
     Ok(())
 }
 
@@ -1303,13 +1312,9 @@ pub fn write_sidecar(
     asset_path: &Path,
     metadata: &EditableMetadata,
 ) -> Result<PathBuf, MetadataError> {
-    if oxy_media::video::is_video_candidate(asset_path) {
-        return Err(MetadataError::VideoReadOnly);
-    }
-    let destination = sidecar_path(asset_path);
-    let xml = serialize_xmp(metadata);
-    write_sidecar_atomically(&destination, &xml)?;
-    Ok(destination)
+    MetadataFacade::default()
+        .edit_sidecar(asset_path, || false)?
+        .write(&serialize_xmp(metadata))
 }
 
 fn serialize_xmp(metadata: &EditableMetadata) -> String {
@@ -2202,7 +2207,7 @@ mod tests {
         let destination = directory.path().join("photo.xmp");
         fs::write(&destination, "old XMP").unwrap();
 
-        write_sidecar_atomically(&destination, "new XMP").unwrap();
+        write_sidecar_atomically(&destination, "new XMP", Some(b"old XMP")).unwrap();
 
         assert_eq!(fs::read_to_string(&destination).unwrap(), "new XMP");
         let names = fs::read_dir(directory.path())
