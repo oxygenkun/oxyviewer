@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { CircleAlert, Folder, FolderTree, HardDrive, LoaderCircle } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { listCustomTags } from "@/lib/api";
 import { splitTagInput } from "@/lib/assets/tagSearch";
 import type { MessageKey } from "@/lib/i18n";
@@ -24,6 +24,7 @@ interface TagSearchFieldProps<Id extends TagId> {
   match: TagMatchMode;
   options?: readonly { id: Id; path: string }[];
   onSearch: (search: string) => void;
+  onCommit?: () => void;
   onSelect: (tags: Id[]) => void;
   onMatch: (match: TagMatchMode) => void;
   onClear: () => void;
@@ -35,6 +36,30 @@ interface TagSearchFieldProps<Id extends TagId> {
 
 export function WorkspaceSearch({ t }: { t: Translate }) {
   const { searchScope, sidebarMode, search, setSearch, tagIds, setTagIds, tagMatch, setTagMatch, clearSearch, searchReset } = useWorkspaceStore();
+  // Only cross-directory searches scan an entire root. Keep the loaded
+  // folder immediate, and coalesce remote work without delaying # completion.
+  const batchEdits = sidebarMode === "browse" && searchScope !== "folder";
+  const [edit, setEdit] = useState<{ value: string; base: string; reset: number }>();
+  const pending = batchEdits && edit && edit.base === search && edit.reset === searchReset ? edit : undefined;
+  if (edit && !pending) setEdit(undefined);
+  const commit = () => {
+    if (pending) setSearch(pending.value);
+  };
+  useLayoutEffect(() => {
+    if (!pending) return;
+    const timer = window.setTimeout(() => setSearch(pending.value), 150);
+    return () => window.clearTimeout(timer);
+  }, [pending, setSearch]);
+
+  const editFilename = (value: string) => {
+    if (value === (pending?.value ?? search)) return;
+    if (!batchEdits || !value.trim() || value === search) {
+      setEdit(undefined);
+      if (value !== search) setSearch(value);
+    } else {
+      setEdit({ value, base: search, reset: searchReset });
+    }
+  };
   const tags = useQuery({ queryKey: ["custom-tags"], queryFn: listCustomTags });
   useEffect(() => {
     if (!tags.isSuccess || !tags.data) return;
@@ -43,17 +68,19 @@ export function WorkspaceSearch({ t }: { t: Translate }) {
     if (valid.length !== tagIds.length) setTagIds(valid);
   }, [tags.data, tags.isSuccess, tagIds, setTagIds]);
 
-  return <TagSearchField search={search} reset={searchReset} selected={tagIds} match={tagMatch}
-    options={tags.data} onSearch={setSearch} onSelect={setTagIds} onMatch={setTagMatch}
+  return <TagSearchField search={pending?.value ?? search} reset={searchReset} selected={tagIds} match={tagMatch}
+    options={tags.data} onSearch={editFilename} onCommit={commit}
+    onSelect={(ids) => { commit(); setTagIds(ids); }}
+    onMatch={(mode) => { commit(); setTagMatch(mode); }}
     onClear={clearSearch} t={t}
     scope={sidebarMode === "browse" ? searchScope : undefined}
-    onScope={(scope) => useWorkspaceStore.setState({ searchScope: scope })}
+    onScope={(scope) => { commit(); useWorkspaceStore.setState({ searchScope: scope }); }}
     error={tags.isError ? <div role="status">{t("searchTagsUnavailable")}
       <Button size="small" onClick={() => void tags.refetch()}>{t("retry")}</Button></div> : undefined} />;
 }
 
 export function TagSearchField<Id extends TagId>({
-  search, reset, selected, match, options, onSearch, onSelect, onMatch, onClear, error, scope, onScope, t,
+  search, reset, selected, match, options, onSearch, onCommit, onSelect, onMatch, onClear, error, scope, onScope, t,
 }: TagSearchFieldProps<Id>) {
   const [draft, setDraft] = useState({ text: search, search, reset });
   const [recent, setRecent] = useState<Id[]>([]);
@@ -75,6 +102,7 @@ export function TagSearchField<Id extends TagId>({
 
   const activeScope = scope && scope !== "folder" ? scopes[scope] : undefined;
   return <SearchField value={text} label={t("searchFilenameTags")} clearLabel={t("clearSearchTags")}
+    onCommit={onCommit}
     context={activeScope && { label: t(activeScope.label), icon: <activeScope.icon size={13} aria-hidden="true" /> }}
     onChange={(value) => {
       const filename = splitTagInput(value).filename;

@@ -333,6 +333,25 @@
   white-space: nowrap;
 }
 .asset-card__meta { display: flex; align-items: center; gap: 5px; margin: 0 2px; color: var(--faint); font: var(--font-size-small) var(--font-mono); }
+.asset-card:has(.asset-card__source) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+
+  /* At enlarged text sizes, fit the image into the remaining row space. */
+  & .asset-card__name,
+  & .asset-card__meta { flex: none; line-height: 1.25; }
+}
+.asset-card__source {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  /* Clip ancestors first. The inner bdi preserves the folder's own reading order. */
+  direction: rtl;
+}
+.asset-card__source ~ * { flex-shrink: 0; }
 .asset-metadata-badges { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font: var(--font-size-small) var(--font-mono); white-space: nowrap; }
 .asset-rating-badge { display: inline-flex; align-items: center; gap: 2px; color: var(--rating); }
 .asset-rating-badge svg { fill: currentColor;  }

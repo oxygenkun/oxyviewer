@@ -193,6 +193,10 @@ the current rating or filter value.
   cross-folder scope visible when the popup closes. Show index progress in the
   empty workspace until the first match arrives, then above the status bar so
   the first row of photos stays visible. Preserve partial matches on failure.
+- For cross-folder results, keep the filename and show its relative folder
+  alongside the existing badges. Truncate long paths from the ancestor end.
+  Fit both lines inside the normal grid row at enlarged text sizes. Offer
+  in-app navigation beside the file manager action in the existing menu.
 - Keep independent content scrolling and the existing virtual thumbnail geometry.
 - Show the current photo path on the left of the workspace status bar. Place
   Loupe preview quality and decode progress immediately after the file name.

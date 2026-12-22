@@ -26,6 +26,7 @@ interface AssetMenuProps extends MenuProps {
   onCopy: (asset: AssetSummary, relative: boolean) => void;
   onReveal: (path: string) => void;
   onLocateInBrowse?: (asset: AssetSummary) => void;
+  locateLabel?: string;
   onTrash: (asset: AssetSummary) => void;
 }
 
@@ -138,7 +139,7 @@ export function AssetContextMenu(props: AssetMenuProps | FolderMenuProps) {
         <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onCopy(props.target.asset, false))}><Copy size={13} />{t("copyAbsolutePath")}</button>
         {props.onLocateInBrowse ? <button role="menuitem" onPointerEnter={closeSubmenu}
           onClick={() => run(() => props.onLocateInBrowse?.(props.target.asset))}>
-          <LocateFixed size={13} />{t("locateInBrowse")}
+          <LocateFixed size={13} />{props.locateLabel ?? t("locateInBrowse")}
         </button> : null}
         <button role="menuitem" onPointerEnter={closeSubmenu} onClick={() => run(() => props.onReveal(props.target.asset.path))}><FolderOpen size={13} />{t(managerLabels[platformFileManager()])}</button>
         <div role="separator" />

@@ -10,6 +10,7 @@ export interface SearchToken {
 interface SearchFieldProps {
   value: string;
   onChange: (value: string) => void;
+  onCommit?: () => void;
   label: string;
   clearLabel: string;
   context?: { label: string; icon: ReactNode };
@@ -27,7 +28,7 @@ interface SearchFieldProps {
 
 /** Query intent belongs to the caller; composition, focus and highlighting stay local. */
 export function SearchField({
-  value, onChange, label, clearLabel, tokens = [], tokensLabel, onRemoveToken, onClear,
+  value, onChange, onCommit, label, clearLabel, tokens = [], tokensLabel, onRemoveToken, onClear,
   suggestions, suggestionsLabel, onSelectSuggestion, panelContent, emptyMessage, context,
 }: SearchFieldProps) {
   const inputRef = useRef<HTMLInputElement>(null);
@@ -68,6 +69,7 @@ export function SearchField({
   return (
     <div className="search-field" onBlur={(event) => {
       if (!event.currentTarget.contains(event.relatedTarget)) {
+        if (!composing.current) onCommit?.();
         setOpen(false);
         setPendingToken(null);
       }
@@ -140,6 +142,12 @@ export function SearchField({
           } else if (event.key === "Enter" && expanded && activeIndex >= 0) {
             event.preventDefault();
             selectSuggestion(suggestions![activeIndex].id);
+          } else if (event.key === "Enter" && onCommit) {
+            event.preventDefault();
+            event.stopPropagation();
+            onCommit();
+            setOpen(false);
+            setPendingToken(null);
           } else setPendingToken(null);
         }}
       />

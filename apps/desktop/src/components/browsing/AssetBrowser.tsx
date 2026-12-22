@@ -25,6 +25,8 @@ import {
 import { useOrientationRetention } from "@/lib/hooks/useOrientationRetention";
 import { useWorkspaceStore } from "@/store";
 import { burstAdjustedTotal, useBurstGroups } from "@/lib/browse/burstGroups";
+import { folderName } from "@/lib/browse/folderImport";
+import { parentFolderPath, relativeFolderPath } from "@/lib/browse/folderPaths";
 import type { AssetSummary, BurstGroup, FileDeletionMode, TagBrowseFolder, ViewMode } from "@/types";
 import { AssetMetadataBadges } from "@/components/common/AssetMetadataBadges";
 import { Loupe } from "@/components/loupe/Loupe";
@@ -39,6 +41,7 @@ const NO_FOLDERS: TagBrowseFolder[] = [];
 
 interface AssetBrowserProps {
   sessionId?: string;
+  searchBasePath?: string;
   folders?: TagBrowseFolder[];
   onOpenFolder?: (folder: TagBrowseFolder) => void;
   onLocateInBrowse?: (target: AssetSummary | TagBrowseFolder) => void;
@@ -66,6 +69,7 @@ interface AssetBrowserProps {
 
 interface AssetCardProps {
   asset: AssetSummary;
+  searchBasePath?: string;
   resourcesEnabled: boolean;
   priority: "nearby" | "visible";
   rank: number;
@@ -87,8 +91,14 @@ interface AssetCardProps {
   onToggleBurst?: (representative: string) => void;
 }
 
+function sourceFolder(base: string, path: string) {
+  const relative = relativeFolderPath(base, parentFolderPath(path));
+  return relative === "." ? folderName(base) || base : relative;
+}
+
 const AssetCard = memo(function AssetCard({
   asset,
+  searchBasePath,
   resourcesEnabled,
   priority,
   rank,
@@ -163,7 +173,9 @@ const AssetCard = memo(function AssetCard({
       ) : null}
       <span className="asset-card__name">{asset.name}</span>
       <span className="asset-card__meta">
-        {asset.extension}
+        {searchBasePath ? (
+          <span className="asset-card__source"><bdi>{sourceFolder(searchBasePath, asset.path)}</bdi></span>
+        ) : asset.extension}
         {showMetadata ? <AssetMetadataBadges asset={asset} /> : null}
         {asset.hasSidecar ? <i title="XMP sidecar" /> : null}
       </span>
@@ -287,6 +299,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
         onSettings={() => openSettings("externalApps")}
         onCopy={props.onCopyAssetPath}
         onReveal={props.onOpenInFileManager}
+        locateLabel={props.searchBasePath ? props.t("browseContainingFolder") : undefined}
         onLocateInBrowse={props.onLocateInBrowse}
         selectionCount={useWorkspaceStore.getState().selectedIds.length}
         readOnly={props.assets.some(asset => asset.kind === "video" && useWorkspaceStore.getState().selectedIds.includes(asset.id))}
@@ -300,6 +313,7 @@ export function AssetBrowser(props: AssetBrowserProps) {
 function VirtualGrid({
   assets,
   viewport,
+  searchBasePath,
   folders = NO_FOLDERS,
   onOpenFolder,
   locatedPhoto,
@@ -678,6 +692,7 @@ function VirtualGrid({
                   <AssetCard
                     key={asset.id}
                     asset={asset}
+                    searchBasePath={searchBasePath}
                     priority={priority}
                     rank={rank}
                     selected={selectedIds.includes(asset.id)}
