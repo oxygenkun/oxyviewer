@@ -1,10 +1,11 @@
 //! One explicitly opened local video. The host holds the session and the
 //! worker owns the decoder, including its bounded shutdown on cancellation.
-use super::{Playback, VideoAction, VideoState};
+use super::{Latest, Playback, VideoAction, VideoState};
 use crate::runtime::CoreRuntime;
-use oxy_media::video::{OutputTarget, Presentation, Status, Transfer};
+use oxy_media::video::{Control, OutputTarget, Presentation, Status, Transfer};
 use parking_lot::Mutex;
 use std::{
+    collections::VecDeque,
     io,
     path::PathBuf,
     sync::{Arc, Weak, mpsc},
@@ -15,16 +16,73 @@ pub struct VideoSession {
     pub presentation: Arc<Presentation>,
     runtime: CoreRuntime,
     state: Arc<Mutex<Result<SessionState, String>>>,
-    actions: mpsc::SyncSender<VideoAction>,
+    wake: mpsc::SyncSender<()>,
 }
 
 #[derive(Default)]
 struct SessionState {
     video: VideoState,
     generation: u64,
+    pending: VecDeque<Control>,
 }
 
 impl SessionState {
+    fn queue(&mut self, action: VideoAction) {
+        let command = match action {
+            VideoAction::Pause(value) => Control::Pause(value),
+            VideoAction::Mute(value) => Control::Mute(value),
+            VideoAction::Volume(value) => Control::Volume(value.min(100)),
+            VideoAction::Seek(ms) => {
+                self.seek(ms);
+                Control::Seek {
+                    generation: self.generation,
+                    ms,
+                }
+            }
+        };
+        // Only unsent targets are replaceable. Each kind occupies at most
+        // one slot. A volume drag must never unmute at the old level.
+        self.pending
+            .retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&command));
+        if matches!(command, Control::Volume(_))
+            && let Some(index) = self
+                .pending
+                .iter()
+                .position(|c| matches!(c, Control::Mute(false)))
+        {
+            self.pending.insert(index, command);
+        } else {
+            self.pending.push_back(command);
+        }
+    }
+
+    fn flush(
+        &mut self,
+        commands: &mpsc::SyncSender<Control>,
+        latest: &Mutex<Latest>,
+    ) -> Result<(), String> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let mut latest = latest.lock();
+        while let Some(command) = self.pending.pop_front() {
+            match latest.try_send(commands, command) {
+                Ok(()) => {}
+                Err(mpsc::TrySendError::Full(command)) => {
+                    self.pending.push_front(command);
+                    break;
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    return Err(latest
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| "Video control unavailable".into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn seek(&mut self, ms: u64) {
         self.generation += 1;
         self.video.position_ms = ms.min(self.video.duration_ms);
@@ -94,7 +152,6 @@ impl VideoSession {
         let presentation = Arc::new(Presentation::new()?);
         let target = Arc::downgrade(&presentation);
         let state = Arc::new(Mutex::new(Ok(SessionState {
-            generation: 0,
             video: VideoState {
                 name: path
                     .file_name()
@@ -104,9 +161,10 @@ impl VideoSession {
                 muted: true,
                 ..Default::default()
             },
+            ..Default::default()
         })));
         let latest = Arc::clone(&state);
-        let (actions, rx) = mpsc::sync_channel(16);
+        let (wake, rx) = mpsc::sync_channel(1);
         let worker = runtime.clone();
         runtime.spawn_named("loupe-video".into(), move || {
             if let Err(error) = run(&worker, path, source, target, &latest, rx) {
@@ -117,7 +175,7 @@ impl VideoSession {
             presentation,
             runtime: runtime.clone(),
             state,
-            actions,
+            wake,
         })
     }
     pub fn state(&self) -> Result<VideoState, String> {
@@ -131,16 +189,16 @@ impl VideoSession {
         if self.runtime.is_stopping() {
             return Err("Video session closed".into());
         }
-        // Serialize acceptance with frame publication. The worker forwards
-        // each accepted seek to Playback in FIFO order, one generation each.
+        // A pending wake already covers this update. The worker reads the
+        // targets under this same lock after receiving it.
         let mut latest = self.state.lock();
         let state = latest.as_mut().map_err(|e| e.clone())?;
-        self.actions
-            .try_send(action)
-            .map_err(|_| "Video control unavailable".to_string())?;
-        if let VideoAction::Seek(ms) = action {
-            state.seek(ms);
-            #[cfg(target_os = "macos")]
+        if let Err(mpsc::TrySendError::Disconnected(())) = self.wake.try_send(()) {
+            return Err("Video control unavailable".into());
+        }
+        state.queue(action);
+        #[cfg(target_os = "macos")]
+        if matches!(action, VideoAction::Seek(_)) {
             self.presentation.seek(state.generation);
         }
         Ok(())
@@ -153,7 +211,7 @@ fn run(
     source: Input,
     target: Weak<Presentation>,
     latest: &Mutex<Result<SessionState, String>>,
-    rx: mpsc::Receiver<VideoAction>,
+    rx: mpsc::Receiver<()>,
 ) -> Result<(), String> {
     let cancelled = || runtime.is_stopping() || target.strong_count() == 0;
     if cancelled() {
@@ -200,25 +258,18 @@ fn run(
         if let Some(view) = target.upgrade() {
             view.window()?;
         }
-        let action = rx.recv_timeout(Duration::from_millis(5));
-        if cancelled() {
+        if matches!(
+            rx.recv_timeout(Duration::from_millis(5)),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        ) || cancelled()
+        {
             break;
         }
-        match action {
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Ok(action) => {
-                let accepted = match action {
-                    VideoAction::Pause(value) => player.pause(value),
-                    VideoAction::Mute(value) => player.mute(value),
-                    VideoAction::Volume(value) => player.volume(value),
-                    VideoAction::Seek(ms) => player.seek(ms).is_some(),
-                };
-                if !accepted {
-                    return Err("Video command queue full".into());
-                }
-            }
-        }
+        latest
+            .lock()
+            .as_mut()
+            .map_err(|e| e.clone())?
+            .flush(&player.commands, &player.latest)?;
         if let Some(frame) = player.take()? {
             let s = frame.status;
             if !latest.lock().as_mut().is_ok_and(|state| state.publish(s)) {
@@ -245,6 +296,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saturated_queues_keep_latest_seek_and_set_volume_before_unmuting() {
+        let (wake, rx) = mpsc::sync_channel(1);
+        let session = VideoSession {
+            presentation: Arc::new(Presentation::new().unwrap()),
+            runtime: CoreRuntime::default(),
+            state: Arc::new(Mutex::new(Ok(SessionState {
+                video: VideoState {
+                    duration_ms: 20_000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }))),
+            wake,
+        };
+        session.control(VideoAction::Volume(90)).unwrap();
+        session.control(VideoAction::Mute(false)).unwrap();
+        for ms in 1..=10_000 {
+            session
+                .control(VideoAction::Volume((ms % 100 + 1) as u8))
+                .unwrap();
+            session.control(VideoAction::Seek(ms)).unwrap();
+        }
+        session.control(VideoAction::Pause(true)).unwrap();
+        assert_eq!(rx.try_iter().count(), 1);
+        assert_eq!(session.state().unwrap().position_ms, 10_000);
+
+        let (commands, input) = mpsc::sync_channel(1);
+        let latest = Mutex::new(Latest::default());
+        let mut guard = session.state.lock();
+        let state = guard.as_mut().unwrap();
+        assert_eq!(state.pending.len(), 4);
+        state.flush(&commands, &latest).unwrap();
+        assert!(matches!(input.try_recv(), Ok(Control::Volume(1))));
+        state.flush(&commands, &latest).unwrap();
+        assert_eq!(latest.lock().generation, 0);
+        assert!(matches!(input.try_recv(), Ok(Control::Mute(false))));
+        state.queue(VideoAction::Seek(12_000));
+        assert!(!state.publish(Status {
+            generation: 10_000,
+            ..Default::default()
+        }));
+        state.flush(&commands, &latest).unwrap();
+        assert!(matches!(input.try_recv(), Ok(Control::Pause(true))));
+        state.flush(&commands, &latest).unwrap();
+        assert!(matches!(
+            input.try_recv(),
+            Ok(Control::Seek {
+                generation: 10_001,
+                ms: 12_000
+            })
+        ));
+        assert_eq!(latest.lock().generation, 10_001);
+        assert!(state.pending.is_empty());
+        drop(input);
+        state.queue(VideoAction::Pause(false));
+        assert!(state.flush(&commands, &latest).is_err());
+    }
+
+    #[test]
     fn shutdown_rejects_new_video_controllers() {
         let runtime = CoreRuntime::default();
         runtime.stop();
@@ -261,6 +371,32 @@ mod tests {
         assert_eq!(runtime.active_workers(), 1);
         assert!(runtime.shutdown(Duration::from_secs(2)));
         assert!(session.control(VideoAction::Pause(false)).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a macOS GPU, libmpv and OXY_VIDEO_FIXTURE longer than 2s"]
+    fn rapid_controls_during_open_deliver_the_last_target() {
+        let runtime = CoreRuntime::default();
+        let path = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+        let session = VideoSession::open(&runtime, path.into()).unwrap();
+        session.control(VideoAction::Pause(true)).unwrap();
+        for ms in 1..=1500 {
+            session
+                .control(VideoAction::Volume((ms % 100) as u8))
+                .unwrap();
+            session.control(VideoAction::Seek(ms)).unwrap();
+        }
+        let started = std::time::Instant::now();
+        loop {
+            let state = session.state().unwrap();
+            if state.paused && state.position_ms.abs_diff(1500) <= 100 {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{state:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(runtime.shutdown(Duration::from_secs(2)));
     }
 
     #[cfg(target_os = "macos")]
