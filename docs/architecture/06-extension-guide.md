@@ -28,8 +28,8 @@ Tauri command 不持有队列实现、不排序组合多功能过滤、不决定
 3. Repo 只拥有语句，schema 声明表与 user/cache/marker；不要让 storage 判断业务。
 4. 增加完整服务入口，阻塞/CPU 工作放到受控 worker，明确停止/取消/迟到处理。
 5. 增加 thin Tauri wrapper 和 generate_handler 注册；事件/协议由 adapter 处理。
-6. 扩展 contracts 显式 exporter，运行 pnpm contracts:generate/check。
-7. 更新 api.ts 和 browser demo；前端派生类型引用生成 DTO，不手写第二套 IPC 定义。
+6. 在 contracts 注册新增 DTO，运行 `pnpm contracts:generate` 和 `pnpm contracts:check` 更新并校验 DTO 与命令签名。
+7. 在 api.ts 通过 `lib/desktopInvoke.ts` 调用命令，同步 browser demo，运行 `pnpm check`。
 8. 添加有价值的行为/集成测试，运行 CONTRIBUTING 的适用矩阵。
 
 图片字节不能通过 JSON IPC。使用路径、自定义协议、稳定 artifact 和 media leases。

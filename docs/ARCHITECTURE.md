@@ -187,8 +187,9 @@ registry 与 lease。取消、同源合并、提级保留等待者和迟到结�
 ## 契约和扩展
 
 对外 serde 类型定义在真实拥有方，应用类型由 contracts 显式导出。固定版本 ts-rs
-生成 TypeScript；`pnpm contracts:check` 检查漂移。Frontend API 和 browser demo 维护
-同一命令语义，界面派生模型继续在前端定义。
+生成 `contracts.ts`。桌面端从 Tauri 注册表和 Rust 签名生成 `commands.ts`。
+`pnpm contracts:check` 检查两份文件是否过期，`pnpm check` 校验调用端。
+Frontend API 和 browser demo 维护同一命令语义，界面派生模型继续在前端定义。
 
 新增标签规则通常修改 tags 和其测试；人物算法修改 people；格式/解码修改 media/parser。
 新增契约才扩展 exporter 和桌面适配。模块可见性、命名工作流、行为测试与源码审计替代

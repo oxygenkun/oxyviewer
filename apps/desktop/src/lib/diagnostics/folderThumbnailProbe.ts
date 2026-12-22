@@ -1,9 +1,9 @@
 import { getMediaResourceStats } from "@/lib/api";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "../desktopInvoke";
 import { getFolderThumbnail, getFolderThumbnailStats } from "@/lib/cache/folderThumbnailCache";
 import { perfMark, perfSnapshot } from "./perfProbe";
 import { useWorkspaceStore } from "@/store";
-import type { AssetSummary, DebugQueueSnapshot } from "@/types";
+import type { AssetSummary } from "@/types";
 
 /** Explicit isolated desktop scenario; default retains the 1,100-file stress case. */
 export async function runFolderThumbnailProbe(assets: () => AssetSummary[], signal: AbortSignal, expectedAssets = 1100): Promise<void> {
@@ -20,7 +20,7 @@ export async function runFolderThumbnailProbe(assets: () => AssetSummary[], sign
     while (sampling && !signal.aborted) {
       const requestedAt = performance.now();
       try {
-        const snapshot = await invoke<DebugQueueSnapshot>("get_debug_queue_snapshot");
+        const snapshot = await invoke("get_debug_queue_snapshot");
         perfMark("folder-thumbnails:queue-snapshot", {
           elapsedMs: performance.now() - requestedAt,
           workerWaitMicros: snapshot.workerWaitMicros,

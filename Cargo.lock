@@ -6318,12 +6318,14 @@ name = "oxyviewer"
 version = "0.2.3"
 dependencies = [
  "drag",
+ "heck 0.5.0",
  "objc2-app-kit 0.3.2",
  "oxy-core",
  "oxy-media",
  "raw-window-handle",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
