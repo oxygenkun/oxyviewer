@@ -14,6 +14,11 @@ end-to-end regression harness that enforces these budgets is described in
 | Search/filter response over loaded page | Under one animation frame |
 | Main-thread scroll work | No long task above 50 ms |
 
+For unfiltered folders, each immutable snapshot retains one sorted index.
+Measure repeated page reads separately from directory enumeration and the
+first visible page. The [paging probe](architecture/02-folder-browsing.md#6-查询排序与-cursor-分页)
+compares cached reads with sorting the same snapshot again.
+
 GPUI has a separate [Release measurement and GPU readback procedure](research/2026-12-14-gpui-quality.md).
 Frame callbacks measure application progress. GPU readback checks the rendered
 pixels at simulated device scales. Neither measures physical display latency.

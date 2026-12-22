@@ -211,35 +211,40 @@ impl BrowseService {
             progress.stage = "sorting".into();
             let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
             let sort_started = Instant::now();
-            // A metadata filter cannot be answered from the cheap directory scan:
-            // flags reach the summary only through the sidecar/XMP enrichment pass.
-            let tagged_assets = if query.tag_ids.is_empty() {
-                None
+            let offset = cursor.unwrap_or(0);
+            let page = if let Some(page) = read.snapshot.unfiltered_page(&query, offset) {
+                page
             } else {
-                Some(
-                    tags.filter_assets_by_tags(&read.assets, &query)
-                        .map_err(|error| error.to_string())?,
-                )
-            };
-            let candidates = tagged_assets.as_deref().unwrap_or(&read.assets);
-            let tuple_assets = query
-                .person_tuple_filter
-                .as_ref()
-                .map(|filter| people.filter_assets_by_tuple(&directory, candidates, filter))
-                .transpose()
-                .map_err(|error| error.to_string())?;
-            let candidates = tuple_assets.as_deref().unwrap_or(candidates);
-            let page = if query.needs_metadata_enrichment() {
-                let mut assets = candidates.to_vec();
-                metadata
-                    .enrich_summaries(&mut assets)
+                // A metadata filter cannot be answered from the cheap directory scan:
+                // flags reach the summary only through the sidecar/XMP enrichment pass.
+                let tagged_assets = if query.tag_ids.is_empty() {
+                    None
+                } else {
+                    Some(
+                        tags.filter_assets_by_tags(&read.snapshot.assets, &query)
+                            .map_err(|error| error.to_string())?,
+                    )
+                };
+                let candidates = tagged_assets.as_deref().unwrap_or(&read.snapshot.assets);
+                let tuple_assets = query
+                    .person_tuple_filter
+                    .as_ref()
+                    .map(|filter| people.filter_assets_by_tuple(&directory, candidates, filter))
+                    .transpose()
                     .map_err(|error| error.to_string())?;
-                crate::files::page_assets(&assets, &query, cursor.unwrap_or(0))
-            } else {
-                crate::files::page_assets(candidates, &query, cursor.unwrap_or(0))
+                let candidates = tuple_assets.as_deref().unwrap_or(candidates);
+                if query.needs_metadata_enrichment() {
+                    let mut assets = candidates.to_vec();
+                    metadata
+                        .enrich_summaries(&mut assets)
+                        .map_err(|error| error.to_string())?;
+                    crate::files::page_assets(&assets, &query, offset)
+                } else {
+                    crate::files::page_assets(candidates, &query, offset)
+                }
             };
             progress.sort_ms = sort_started.elapsed().as_millis() as u64;
-            progress.discovered_count = read.assets.len();
+            progress.discovered_count = read.snapshot.assets.len();
             progress.stage = if read.error.is_some() {
                 "stale"
             } else {

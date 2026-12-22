@@ -21,8 +21,11 @@ pub(crate) enum BrowseError {
     Filesystem(#[from] crate::files::FsError),
 }
 
-use crate::browse::{repo, types::AssetSummary};
-use crate::files::{FsError, TagDirectoryEntries};
+use crate::browse::{
+    repo,
+    types::{AssetQuery, AssetSummary, Page},
+};
+use crate::files::{AssetOrder, FsError, TagDirectoryEntries};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
@@ -79,7 +82,7 @@ struct PersistenceItem {
 
 #[derive(Default)]
 struct SnapshotState {
-    assets: Option<Arc<Vec<AssetSummary>>>,
+    current: Option<Arc<Snapshot>>,
     epoch: u64,
     loaded: bool,
     validated: bool,
@@ -87,12 +90,54 @@ struct SnapshotState {
     validating: bool,
     error: Option<String>,
     revision: u64,
-    previous: Option<(u64, Arc<Vec<AssetSummary>>)>,
+    previous: Option<(u64, Arc<Snapshot>)>,
     persistence_error: Option<String>,
 }
 
+pub(super) struct Snapshot {
+    pub(super) assets: Arc<Vec<AssetSummary>>,
+    order: Mutex<Option<Arc<AssetOrder>>>,
+}
+
+impl Snapshot {
+    fn shared(assets: Arc<Vec<AssetSummary>>) -> Arc<Self> {
+        Arc::new(Self {
+            assets,
+            order: Mutex::default(),
+        })
+    }
+
+    /// Each immutable snapshot owns one lazy order. Only readers sorting that
+    /// snapshot wait for it, never the slot, persistence worker or other folders.
+    pub(super) fn unfiltered_page(
+        &self,
+        query: &AssetQuery,
+        offset: usize,
+    ) -> Option<Page<AssetSummary>> {
+        if query.kind.is_some()
+            || query.search.as_ref().is_some_and(|s| !s.is_empty())
+            || !query.tag_ids.is_empty()
+            || query.person_tuple_filter.is_some()
+            || query.needs_metadata_enrichment()
+        {
+            return None;
+        }
+        let order = {
+            let mut cached = self.order.lock();
+            if cached
+                .as_ref()
+                .is_some_and(|order| order.sort != query.sort)
+            {
+                *cached = None;
+            }
+            Arc::clone(cached.get_or_insert_with(|| Arc::new(AssetOrder::new(&self.assets, query))))
+        };
+        Some(order.page(&self.assets, query, offset))
+    }
+}
+
 pub struct DirectoryRead {
-    pub assets: Arc<Vec<AssetSummary>>,
+    pub(super) snapshot: Arc<Snapshot>,
     pub source: &'static str,
     pub needs_validation: bool,
     pub epoch: u64,
@@ -191,7 +236,12 @@ impl DirectorySnapshots {
             .cloned()?;
         let state = slot.state.lock();
         (state.validated && state.validated_at.is_some_and(|at| at >= not_older_than))
-            .then(|| state.assets.clone())
+            .then(|| {
+                state
+                    .current
+                    .as_ref()
+                    .map(|snapshot| Arc::clone(&snapshot.assets))
+            })
             .flatten()
     }
 }
@@ -225,9 +275,9 @@ fn persist_pending_snapshots(connection: &Mutex<Connection>, slot: &Slot) {
             if state.epoch != item.epoch
                 || state.revision != item.revision
                 || state
-                    .assets
+                    .current
                     .as_ref()
-                    .is_none_or(|assets| !Arc::ptr_eq(assets, &item.assets))
+                    .is_none_or(|snapshot| !Arc::ptr_eq(&snapshot.assets, &item.assets))
             {
                 continue;
             }
@@ -316,18 +366,18 @@ impl BrowseSnapshots {
         {
             let mut state = slot.state.lock();
             if let Some(revision) = revision {
-                let assets = if revision == state.revision {
-                    state.assets.clone()
+                let snapshot = if revision == state.revision {
+                    state.current.clone()
                 } else {
                     state
                         .previous
                         .as_ref()
                         .filter(|(old, _)| *old == revision)
-                        .map(|(_, assets)| assets.clone())
+                        .map(|(_, snapshot)| Arc::clone(snapshot))
                 };
-                return assets
-                    .map(|assets| DirectoryRead {
-                        assets,
+                return snapshot
+                    .map(|snapshot| DirectoryRead {
+                        snapshot,
                         source: "memory",
                         needs_validation: false,
                         epoch: state.epoch,
@@ -342,33 +392,34 @@ impl BrowseSnapshots {
                 let json = repo::load_snapshot(&self.store.read(), root, directory)?;
                 let has_snapshot_record =
                     json.is_some() || self.has_ancestor_snapshot_tombstone(root, directory)?;
-                state.assets = json
+                state.current = json
                     .and_then(|json| serde_json::from_str(&json).ok())
-                    .map(Arc::new);
+                    .map(|assets| Snapshot::shared(Arc::new(assets)));
                 // Reuse a current completed index when no snapshot or explicit
                 // invalidation record exists; this keeps an offline open cheap.
-                if state.assets.is_none() && !has_snapshot_record {
+                if state.current.is_none() && !has_snapshot_record {
                     let mut reader = self.store.read();
                     let transaction = reader.transaction()?;
                     if crate::library::repo::index::has_completed_index(
                         &transaction,
                         &root.to_string_lossy(),
                     )? {
-                        state.assets =
-                            Some(Arc::new(crate::library::repo::index::directory_assets(
+                        state.current = Some(Snapshot::shared(Arc::new(
+                            crate::library::repo::index::directory_assets(
                                 &transaction,
                                 root,
                                 directory,
-                            )?));
+                            )?,
+                        )));
                     }
                 }
                 state.loaded = true;
             }
-            if let Some(assets) = state.assets.clone() {
+            if let Some(snapshot) = state.current.clone() {
                 let needs_validation = !state.validated && !state.validating;
                 state.validating |= needs_validation;
                 return Ok(DirectoryRead {
-                    assets,
+                    snapshot,
                     source: if state.validated {
                         "memory"
                     } else {
@@ -387,9 +438,9 @@ impl BrowseSnapshots {
         // Another foreground consumer may have filled the slot while waiting.
         let epoch = {
             let state = slot.state.lock();
-            if let Some(assets) = state.assets.clone() {
+            if let Some(snapshot) = state.current.clone() {
                 return Ok(DirectoryRead {
-                    assets,
+                    snapshot,
                     source: "memory",
                     needs_validation: false,
                     epoch: state.epoch,
@@ -407,15 +458,13 @@ impl BrowseSnapshots {
             return Err(BrowseError::StaleDirectorySnapshot);
         }
         let state = slot.state.lock();
-        if state
-            .assets
+        let snapshot = state
+            .current
             .as_ref()
-            .is_none_or(|current| !Arc::ptr_eq(current, &assets))
-        {
-            return Err(BrowseError::StaleDirectorySnapshot);
-        }
+            .filter(|current| Arc::ptr_eq(&current.assets, &assets))
+            .ok_or(BrowseError::StaleDirectorySnapshot)?;
         Ok(DirectoryRead {
-            assets,
+            snapshot: Arc::clone(snapshot),
             source: "filesystem",
             needs_validation: false,
             epoch,
@@ -468,9 +517,12 @@ impl BrowseSnapshots {
                     enqueue_ms: 0,
                 });
             }
-            state.previous = state.assets.take().map(|assets| (state.revision, assets));
+            state.previous = state
+                .current
+                .take()
+                .map(|snapshot| (state.revision, snapshot));
             state.revision += 1;
-            state.assets = Some(assets.clone());
+            state.current = Some(Snapshot::shared(Arc::clone(&assets)));
             state.loaded = true;
             state.validated = true;
             state.validated_at = Some(Instant::now());
@@ -519,7 +571,7 @@ impl BrowseSnapshots {
             if state.epoch != epoch {
                 return Ok(Validation::Superseded);
             }
-            state.assets.clone()
+            state.current.clone()
         };
         let result = self
             .scan_browse_directory(root, directory, |progress| {
@@ -529,7 +581,7 @@ impl BrowseSnapshots {
             .and_then(|assets| {
                 // Compare outside the slot lock. Even an unchanged listing can
                 // come from the root index and still need its own disk snapshot.
-                let unchanged = previous.as_ref() == Some(&assets);
+                let unchanged = previous.as_ref().is_some_and(|old| old.assets == assets);
                 let publish = self.publish_directory(root, directory, &slot, epoch, assets)?;
                 Ok(if !publish.published {
                     Validation::Superseded
@@ -559,7 +611,7 @@ impl BrowseSnapshots {
             .directory_slot(root, directory)?
             .state
             .lock()
-            .assets
+            .current
             .is_some()
         {
             return Ok(true);
@@ -595,7 +647,7 @@ impl BrowseSnapshots {
         for state in &mut states {
             state.epoch += 1;
             state.revision += 1;
-            state.assets = None;
+            state.current = None;
             state.previous = None;
             state.loaded = true;
             state.validated = false;
@@ -642,7 +694,7 @@ impl BrowseSnapshots {
             .collect::<Vec<_>>();
         for state in &mut states {
             state.epoch += 1;
-            state.assets = None;
+            state.current = None;
             state.previous = None;
             state.revision += 1;
             state.loaded = true;
@@ -684,8 +736,9 @@ impl BrowseSnapshots {
             .ok()?
             .state
             .lock()
-            .assets
-            .clone()
+            .current
+            .as_ref()
+            .map(|snapshot| Arc::clone(&snapshot.assets))
     }
 
     pub(crate) fn scan_tag_directory(
@@ -743,8 +796,8 @@ impl BrowseSnapshots {
         repo::store_tag_compact_child(&tx, root, directory, compact_child)?;
         tx.commit()?;
         let mut state = slot.state.lock();
-        state.previous = state.assets.take().map(|old| (state.revision, old));
-        state.assets = Some(Arc::clone(&assets));
+        state.previous = state.current.take().map(|old| (state.revision, old));
+        state.current = Some(Snapshot::shared(Arc::clone(&assets)));
         state.revision += 1;
         state.epoch += 1;
         state.loaded = true;
@@ -944,7 +997,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert!(Arc::ptr_eq(&read.assets, &assets));
+        assert!(Arc::ptr_eq(&read.snapshot.assets, &assets));
         assert_eq!(read.source, "memory");
         assert!(read.error.is_none());
     }
@@ -966,7 +1019,7 @@ mod tests {
         let assets = Arc::new(crate::files::scan_index_assets(&root).unwrap());
         {
             let mut state = slot.state.lock();
-            state.assets = Some(assets.clone());
+            state.current = Some(Snapshot::shared(Arc::clone(&assets)));
             state.epoch = 2;
             state.revision = 2;
         }
@@ -1010,7 +1063,7 @@ mod tests {
         let library = Library::open(&database).unwrap();
         let slot = library.snapshots.directory_slot(&root, &root).unwrap();
         let mut state = slot.state.lock();
-        state.assets = Some(latest_assets.clone());
+        state.current = Some(Snapshot::shared(Arc::clone(&latest_assets)));
         state.loaded = true;
         state.validated = true;
         state.revision = 2;
@@ -1051,7 +1104,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| panic!("must restore the queued snapshot"))
             .unwrap();
-        assert_eq!(cached.assets.len(), 2);
+        assert_eq!(cached.snapshot.assets.len(), 2);
         assert_eq!(cached.source, "snapshot");
     }
 
@@ -1079,7 +1132,10 @@ mod tests {
             .snapshots
             .browse_directory(&root, &child, |_| panic!("must not scan the volume"))
             .unwrap();
-        assert_eq!(cached.assets.as_ref(), first.assets.as_ref());
+        assert_eq!(
+            cached.snapshot.assets.as_ref(),
+            first.snapshot.assets.as_ref()
+        );
         assert!(cached.needs_validation);
         assert!(
             library
@@ -1091,7 +1147,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &child, |_| {})
             .unwrap();
-        assert_eq!(retained.assets.len(), 1);
+        assert_eq!(retained.snapshot.assets.len(), 1);
         assert!(retained.error.is_some());
         assert!(!retained.needs_validation);
     }
@@ -1112,7 +1168,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| panic!("empty is cached"))
             .unwrap();
-        assert!(read.assets.is_empty());
+        assert!(read.snapshot.assets.is_empty());
         assert_eq!(read.source, "snapshot");
         assert_eq!(
             library
@@ -1143,7 +1199,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert_eq!(read.assets[0].name, "old.jpg");
+        assert_eq!(read.snapshot.assets[0].name, "old.jpg");
         assert_eq!(
             library
                 .snapshots
@@ -1155,9 +1211,9 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert_eq!(updated.assets.len(), 1);
-        assert_eq!(updated.assets[0].name, "new.jpg");
-        assert!(updated.assets[0].has_sidecar);
+        assert_eq!(updated.snapshot.assets.len(), 1);
+        assert_eq!(updated.snapshot.assets[0].name, "new.jpg");
+        assert!(updated.snapshot.assets[0].has_sidecar);
         assert!(!updated.needs_validation);
     }
 
@@ -1243,7 +1299,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| panic!("reuse existing index"))
             .unwrap();
-        assert_eq!(read.assets.len(), 1);
+        assert_eq!(read.snapshot.assets.len(), 1);
         library
             .snapshots
             .invalidate_directory_snapshots(&root)
@@ -1255,7 +1311,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert!(read.assets.is_empty());
+        assert!(read.snapshot.assets.is_empty());
         assert_eq!(read.source, "filesystem");
     }
 
@@ -1297,8 +1353,8 @@ mod tests {
             .browse_directory(&root, &nested, |_| {})
             .unwrap();
         assert_eq!(read.source, "filesystem");
-        assert_eq!(read.assets.len(), 1);
-        assert_eq!(read.assets[0].name, "current.jpg");
+        assert_eq!(read.snapshot.assets.len(), 1);
+        assert_eq!(read.snapshot.assets[0].name, "current.jpg");
     }
 
     #[test]
@@ -1313,6 +1369,7 @@ mod tests {
                 .snapshots
                 .browse_directory(&root, &root, |_| {})
                 .unwrap()
+                .snapshot
                 .assets
                 .is_empty()
         );
@@ -1380,6 +1437,109 @@ mod tests {
     }
 
     #[test]
+    fn unfiltered_pages_reuse_one_order_across_sizes_and_directions() {
+        use crate::browse::types::{AssetSort, SortDirection};
+        let volume = tempdir().unwrap();
+        let root = volume.path().canonicalize().unwrap();
+        for (name, bytes) in [("A.jpg", 3), ("c.png", 2), ("b.jpg", 2)] {
+            fs::write(root.join(name), vec![0; bytes]).unwrap();
+        }
+        let library = Library::in_memory().unwrap();
+        let read = library
+            .snapshots
+            .browse_directory(&root, &root, |_| {})
+            .unwrap();
+        let snapshot = &read.snapshot;
+        let order = || Arc::clone(snapshot.order.lock().as_ref().unwrap());
+        let mut query = AssetQuery {
+            page_size: Some(1),
+            ..Default::default()
+        };
+        let first = snapshot.unfiltered_page(&query, 0).unwrap();
+        assert_eq!(first.total, 3);
+        assert_eq!(first.items[0].name, "A.jpg");
+        let names = order();
+        query.page_size = Some(2);
+        query.direction = SortDirection::Descending;
+        let page = snapshot
+            .unfiltered_page(&query, first.next_cursor.unwrap())
+            .unwrap();
+        assert_eq!(page.items[0].name, "b.jpg");
+        assert_eq!(page.items[1].name, "A.jpg");
+        assert!(page.next_cursor.is_none());
+        assert!(
+            snapshot
+                .unfiltered_page(&query, usize::MAX)
+                .unwrap()
+                .items
+                .is_empty()
+        );
+        assert!(Arc::ptr_eq(&names, &order()));
+
+        query.sort = AssetSort::Size;
+        let page = snapshot.unfiltered_page(&query, 0).unwrap();
+        assert_eq!(page.items[0].name, "A.jpg");
+        assert_eq!(page.items[1].name, "c.png");
+        let sizes = order();
+        assert!(!Arc::ptr_eq(&names, &sizes));
+        query.search = Some("b".into());
+        assert!(snapshot.unfiltered_page(&query, 0).is_none());
+        query.search = None;
+        query.minimum_rating = Some(1);
+        assert!(snapshot.unfiltered_page(&query, 0).is_none());
+        assert!(Arc::ptr_eq(&sizes, &order()));
+    }
+
+    #[test]
+    #[ignore = "set OXY_BROWSE_FIXTURE to a real photo directory and run in release mode"]
+    fn measure_snapshot_paging() {
+        let root = PathBuf::from(std::env::var_os("OXY_BROWSE_FIXTURE").unwrap())
+            .canonicalize()
+            .unwrap();
+        let library = Library::in_memory().unwrap();
+        let query = AssetQuery {
+            page_size: Some(250),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let read = library
+            .snapshots
+            .browse_directory(&root, &root, |_| {})
+            .unwrap();
+        let scan = start.elapsed();
+        let start = Instant::now();
+        let first = read.snapshot.unfiltered_page(&query, 0).unwrap();
+        let first_page = start.elapsed();
+        let mut cursor = first.next_cursor;
+        let mut count = first.items.len();
+        let mut sample = 0;
+        let mut uncached = Duration::ZERO;
+        let mut cached = Duration::ZERO;
+        let mut remaining = Duration::ZERO;
+        while let Some(offset) = cursor {
+            let start = Instant::now();
+            let page = read.snapshot.unfiltered_page(&query, offset).unwrap();
+            let elapsed = start.elapsed();
+            remaining += elapsed;
+            if sample < 20 {
+                let start = Instant::now();
+                let reference = crate::files::page_assets(&read.snapshot.assets, &query, offset);
+                uncached += start.elapsed();
+                cached += elapsed;
+                sample += 1;
+                assert_eq!(page.items, reference.items);
+                assert_eq!(page.next_cursor, reference.next_cursor);
+            }
+            count += page.items.len();
+            cursor = page.next_cursor;
+        }
+        assert_eq!(count, first.total);
+        eprintln!(
+            "assets={count} scan={scan:?} first_page={first_page:?} sample_pages={sample} uncached={uncached:?} cached={cached:?} all_following_pages={remaining:?}"
+        );
+    }
+
+    #[test]
     fn paging_keeps_the_previous_snapshot_when_validation_inserts_an_earlier_file() {
         let cache = tempdir().unwrap();
         let volume = tempdir().unwrap();
@@ -1403,7 +1563,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            crate::files::page_assets(&original.assets, &query, 0).items[0].name,
+            original.snapshot.unfiltered_page(&query, 0).unwrap().items[0].name,
             "b.jpg"
         );
         fs::write(root.join("a.jpg"), "new").unwrap();
@@ -1415,8 +1575,9 @@ mod tests {
             .snapshots
             .browse_directory_revision(&root, &root, Some(original.revision), |_| {})
             .unwrap();
+        assert!(Arc::ptr_eq(&original.snapshot, &next.snapshot));
         assert_eq!(
-            crate::files::page_assets(&next.assets, &query, 1).items[0].name,
+            next.snapshot.unfiltered_page(&query, 1).unwrap().items[0].name,
             "c.jpg"
         );
         let latest = library
@@ -1424,8 +1585,9 @@ mod tests {
             .browse_directory(&root, &root, |_| {})
             .unwrap();
         assert_ne!(latest.revision, original.revision);
+        assert!(!Arc::ptr_eq(&original.snapshot, &latest.snapshot));
         assert_eq!(
-            crate::files::page_assets(&latest.assets, &query, 0).items[0].name,
+            latest.snapshot.unfiltered_page(&query, 0).unwrap().items[0].name,
             "a.jpg"
         );
         library
