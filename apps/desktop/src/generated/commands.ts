@@ -77,6 +77,7 @@ export type DesktopCommands = {
   request_metadata: (args: { paths: Array<string>, priority: Native.MetadataRequestPriority }) => Array<Native.MetadataProjection>;
   restore_folder_migration_source: (args: { id: string }) => Native.FolderMigrationStatus;
   retry_raw_full: (args: { path: string }) => void;
+  retry_search_index: (args: { sessionId: string }) => void;
   retry_tag_xmp_sync: () => void;
   review_person_tuples: (args: { input: Native.ReviewPersonTuples }) => number;
   save_global_person: (args: { input: Native.SaveGlobalPerson }) => Native.GlobalPerson;

@@ -9,7 +9,7 @@ import { resolvePersonFolder } from "@/lib/browse/openPersonFolder";
 import { GlobalPeopleContext, useGlobalPeople } from "@/components/people/GlobalPeopleContext";
 import type { PersonTupleFilter } from "@/types";
 import type { RootRelocationPlan } from "@/types";
-import { useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { Aperture, CircleAlert, FolderPlus, Layers2, RectangleHorizontal, RectangleVertical, SearchX } from "lucide-react";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { AssetBrowser, type GridPosition } from "@/components/browsing/AssetBrowser";
@@ -54,6 +54,7 @@ import {
   onMetadataProjectionUpdated,
   onAssetTagsUpdated,
   refreshDirectory,
+  retrySearchIndex,
   requestMetadata,
   removeLibraryRoot,
   restoreFolderMigrationSource,
@@ -355,30 +356,39 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     if (!tagsMode && activeSession && currentPath) notifyActiveDirectory(activeSession, currentPath);
   }, [activeSession?.id, currentPath, notifyActiveDirectory, tagsMode]);
 
+  // An index event may precede publication of its session in open-folders.
+  // Match by registered root without disturbing folder snapshots or previews.
+  const invalidateSearch = useCallback((rootPath: string, includePhotos: boolean) => Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: ["directory-search"],
+      predicate: query => query.meta?.rootPath === rootPath,
+    }),
+    includePhotos && queryClient.invalidateQueries({
+      queryKey: ["assets"],
+      predicate: query => query.meta?.searchRoot === rootPath,
+    }),
+  ]), [queryClient]);
+  const retrySearch = useCallback(async (session: FolderSession) => {
+    await retrySearchIndex(session.id);
+    await invalidateSearch(session.rootPath, true);
+  }, [invalidateSearch]);
+  const searchRetry = useMutation({
+    mutationKey: ["retry-search", activeSession?.id],
+    mutationFn: retrySearch,
+  });
   useEffect(() => {
     const listeners: (() => void)[] = [];
     let disposed = false;
-    const invalidateSearch = ({ rootPath }: { rootPath: string }) => {
-      // An event can arrive before the open-folders query publishes a new session.
-      void queryClient.invalidateQueries({
-        queryKey: ["directory-search"],
-        predicate: query => query.meta?.rootPath === rootPath,
-      });
-    };
     const subscriptions = [
-      onLibraryDirectoryIndexUpdated(invalidateSearch),
+      onLibraryDirectoryIndexUpdated(({ rootPath }) => { void invalidateSearch(rootPath, false); }),
       onLibraryDirectoryIndexFailed((update) => {
         const message = translate(useWorkspaceStore.getState().locale, "importIndexFailed");
         setFolderImport(state => applyIndexFailed(state, update.rootPath, message));
-        invalidateSearch(update);
+        void invalidateSearch(update.rootPath, true);
       }),
       onLibraryIndexUpdated((update) => {
         setFolderImport(state => applyIndexCompleted(state, update));
-        void queryClient.invalidateQueries({
-          queryKey: ["assets"],
-          predicate: query => query.meta?.searchRoot === update.rootPath,
-        });
-        invalidateSearch(update);
+        void invalidateSearch(update.rootPath, true);
       }),
     ];
     for (const subscription of subscriptions) {
@@ -391,7 +401,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       disposed = true;
       listeners.forEach(dispose => dispose());
     };
-  }, [queryClient]);
+  }, [invalidateSearch]);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
@@ -1465,8 +1475,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     ? resultsLoaded && (!progressivelyFilterMetadata || assets.length > 0) &&
       <SearchFeedback empty={emptySearch} message={String(assetsError)} onRetry={retryAssets} t={t} />
     : partialSearch && activeSession && <SearchFeedback empty={emptySearch}
-        message={t(searchStatus === "failed" ? "searchIncomplete" : emptySearch ? "searchIndexing" : "searchPartial")}
-        onRetry={searchStatus === "failed" ? handleRefresh : undefined} retrying={isRefreshing} t={t} />;
+        message={searchStatus === "failed"
+          ? [t("searchIncomplete"), searchRetry.error && String(searchRetry.error)].filter(Boolean).join(" · ")
+          : t(emptySearch ? "searchIndexing" : "searchPartial")}
+        onRetry={searchStatus === "failed" ? () => searchRetry.mutate(activeSession) : undefined}
+        retrying={searchRetry.isPending || isRefreshing} t={t} />;
   const peopleLibraryOpen = peopleMode && globalPeople.surface === "library";
   const emptyLibrary = sessions.length === 0 && folderRestoreStates.length === 0;
   let guideStep: GuideStep | undefined;
@@ -1531,7 +1544,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         onMigrateFolder={isTauri() ? (session, entry) => void chooseMigrationDestination(session, entry) : undefined}
         migrationBusy={migrationBusy}
         onRefresh={handleRefresh}
-        onRetrySearch={refreshSession}
+        onRetrySearch={retrySearch}
         isRefreshing={isRefreshing || restoringFolders}
         onSettings={toggleSettings}
         folderSort={folderSort}

@@ -99,6 +99,17 @@ pub(crate) async fn search_directories(
 }
 
 #[tauri::command]
+pub(crate) async fn retry_search_index(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let browse = state.browse.clone();
+    tauri::async_runtime::spawn_blocking(move || browse.retry_search_index(session_id))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 pub(crate) async fn refresh_directory(
     session_id: String,
     directory: Option<PathBuf>,

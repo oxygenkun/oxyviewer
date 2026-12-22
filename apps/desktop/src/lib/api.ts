@@ -501,6 +501,14 @@ export async function searchDirectories(
   return invoke("search_directories", { sessionId, search });
 }
 
+export async function retrySearchIndex(sessionId: string): Promise<void> {
+  if (!isTauri()) {
+    if (!demoDirectoryTrees.has(sessionId)) throw new Error(`Unknown folder session: ${sessionId}`);
+    return;
+  }
+  await invoke("retry_search_index", { sessionId });
+}
+
 export async function refreshDirectory(
   sessionId: string,
   directory: string,
