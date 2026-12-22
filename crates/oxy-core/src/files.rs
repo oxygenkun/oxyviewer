@@ -907,58 +907,84 @@ pub fn page_assets(
     query: &AssetQuery,
     offset: usize,
 ) -> Page<AssetSummary> {
-    let search = query.search.as_deref().map(str::to_lowercase);
-    let mut items = Vec::new();
-    for summary in assets {
-        if query.kind.is_some_and(|kind| kind != summary.kind) {
-            continue;
-        }
-        if search
-            .as_ref()
-            .is_some_and(|needle| !summary.name.to_lowercase().contains(needle))
-        {
-            continue;
-        }
-        if !query.matches_markings(summary) {
-            continue;
-        }
-        items.push(summary);
-    }
+    AssetOrder::new(assets, query).page(assets, query, offset)
+}
 
-    if matches!(query.sort, AssetSort::Name) {
-        let mut keyed = items
-            .into_iter()
-            .map(|summary| (summary.name.to_ascii_lowercase(), summary))
-            .collect::<Vec<_>>();
-        keyed.sort_unstable_by(|(left_key, left), (right_key, right)| {
-            left_key
-                .cmp(right_key)
-                .then_with(|| left.name.cmp(&right.name))
+/// Positions in one immutable candidate list. Direction and page boundaries
+/// apply only at read time, so a reverse scan can reuse the same order.
+pub(crate) struct AssetOrder {
+    pub(crate) sort: AssetSort,
+    indices: Box<[usize]>,
+}
+
+impl AssetOrder {
+    pub(crate) fn new(assets: &[AssetSummary], query: &AssetQuery) -> Self {
+        let search = query
+            .search
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_lowercase);
+        let matches = assets.iter().enumerate().filter_map(|(index, summary)| {
+            if query.kind.is_some_and(|kind| kind != summary.kind)
+                || search
+                    .as_ref()
+                    .is_some_and(|needle| !summary.name.to_lowercase().contains(needle))
+                || !query.matches_markings(summary)
+            {
+                return None;
+            }
+            Some(index)
         });
-        items = keyed.into_iter().map(|(_, summary)| summary).collect();
-    } else {
-        items.sort_unstable_by(|left, right| compare_assets(left, right, query.sort));
-    }
-    if matches!(query.direction, SortDirection::Descending) {
-        items.reverse();
+        let indices = if matches!(query.sort, AssetSort::Name) {
+            let mut keyed = matches
+                .map(|index| (assets[index].name.to_ascii_lowercase(), index))
+                .collect::<Vec<_>>();
+            keyed.sort_unstable_by(|(left_key, left), (right_key, right)| {
+                left_key
+                    .cmp(right_key)
+                    .then_with(|| assets[*left].name.cmp(&assets[*right].name))
+            });
+            keyed.into_iter().map(|(_, index)| index).collect()
+        } else {
+            let mut indices = matches.collect::<Vec<_>>();
+            indices.sort_unstable_by(|&left, &right| {
+                compare_assets(&assets[left], &assets[right], query.sort)
+            });
+            indices.into_boxed_slice()
+        };
+        Self {
+            sort: query.sort,
+            indices,
+        }
     }
 
-    let total = items.len();
-    let page_size = query
-        .page_size
-        .unwrap_or(DEFAULT_PAGE_SIZE)
-        .clamp(1, MAX_PAGE_SIZE);
-    let end = offset.saturating_add(page_size).min(total);
-    let page_items = if offset < total {
-        items.drain(offset..end).cloned().collect()
-    } else {
-        Vec::new()
-    };
+    pub(crate) fn page(
+        &self,
+        assets: &[AssetSummary],
+        query: &AssetQuery,
+        offset: usize,
+    ) -> Page<AssetSummary> {
+        let total = self.indices.len();
+        let page_size = query
+            .page_size
+            .unwrap_or(DEFAULT_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+        let end = offset.saturating_add(page_size).min(total);
+        let items = (offset..end)
+            .map(|position| {
+                let rank = match query.direction {
+                    SortDirection::Ascending => position,
+                    SortDirection::Descending => total - 1 - position,
+                };
+                assets[self.indices[rank]].clone()
+            })
+            .collect();
 
-    Page {
-        items: page_items,
-        next_cursor: (end < total).then_some(end),
-        total,
+        Page {
+            items,
+            next_cursor: (end < total).then_some(end),
+            total,
+        }
     }
 }
 
