@@ -25,7 +25,7 @@ use crate::browse::{
     repo,
     types::{AssetQuery, AssetSummary, Page},
 };
-use crate::files::{AssetOrder, FsCatalog, FsError, ScanContext, TagDirectoryEntries};
+use crate::files::{AssetOrder, FsCatalog, FsError, NameListing, ScanContext, TagDirectoryEntries};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
@@ -33,6 +33,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, SyncSender},
     },
     time::{Duration, Instant},
@@ -62,6 +63,8 @@ enum PersistenceMessage {
 struct Slot {
     state: Mutex<SnapshotState>,
     scan: Mutex<()>,
+    completed: parking_lot::Condvar,
+    foreground_waiting: AtomicUsize,
     persistence: Mutex<PendingPersistence>,
     persistence_fence: Mutex<()>,
 }
@@ -94,17 +97,36 @@ struct SnapshotState {
     persistence_error: Option<String>,
 }
 
+enum Contents {
+    Names(NameListing),
+    Full(Arc<Vec<AssetSummary>>),
+}
+
 pub(super) struct Snapshot {
-    pub(super) assets: Arc<Vec<AssetSummary>>,
+    contents: Contents,
     order: Mutex<Option<Arc<AssetOrder>>>,
 }
 
 impl Snapshot {
     fn shared(assets: Arc<Vec<AssetSummary>>) -> Arc<Self> {
         Arc::new(Self {
-            assets,
+            contents: Contents::Full(assets),
             order: Mutex::default(),
         })
+    }
+
+    pub(super) fn assets(&self) -> Option<&Arc<Vec<AssetSummary>>> {
+        match &self.contents {
+            Contents::Full(assets) => Some(assets),
+            Contents::Names(_) => None,
+        }
+    }
+
+    pub(super) fn names(&self) -> Option<&NameListing> {
+        match &self.contents {
+            Contents::Names(names) => Some(names),
+            Contents::Full(_) => None,
+        }
     }
 
     /// Each immutable snapshot owns one lazy order. Only readers sorting that
@@ -122,6 +144,7 @@ impl Snapshot {
         {
             return None;
         }
+        let assets = self.assets()?;
         let order = {
             let mut cached = self.order.lock();
             if cached
@@ -130,9 +153,9 @@ impl Snapshot {
             {
                 *cached = None;
             }
-            Arc::clone(cached.get_or_insert_with(|| Arc::new(AssetOrder::new(&self.assets, query))))
+            Arc::clone(cached.get_or_insert_with(|| Arc::new(AssetOrder::new(assets, query))))
         };
-        Some(order.page(&self.assets, query, offset))
+        Some(order.page(assets, query, offset))
     }
 }
 
@@ -240,7 +263,7 @@ impl DirectorySnapshots {
                 state
                     .current
                     .as_ref()
-                    .map(|snapshot| Arc::clone(&snapshot.assets))
+                    .and_then(|snapshot| snapshot.assets().cloned())
             })
             .flatten()
     }
@@ -277,7 +300,8 @@ fn persist_pending_snapshots(connection: &Mutex<Connection>, slot: &Slot) {
                 || state
                     .current
                     .as_ref()
-                    .is_none_or(|snapshot| !Arc::ptr_eq(&snapshot.assets, &item.assets))
+                    .and_then(|snapshot| snapshot.assets())
+                    .is_none_or(|assets| !Arc::ptr_eq(assets, &item.assets))
             {
                 continue;
             }
@@ -352,7 +376,7 @@ impl BrowseSnapshots {
         directory: &Path,
         report: impl FnMut(crate::files::ScanProgress),
     ) -> Result<DirectoryRead, BrowseError> {
-        self.browse_directory_revision(root, directory, None, &FsCatalog::default(), report)
+        self.browse_directory_revision(root, directory, None, &FsCatalog::default(), false, report)
     }
 
     pub(crate) fn browse_directory_revision(
@@ -361,7 +385,8 @@ impl BrowseSnapshots {
         directory: &Path,
         revision: Option<u64>,
         catalog: &FsCatalog,
-        report: impl FnMut(crate::files::ScanProgress),
+        allow_names: bool,
+        mut report: impl FnMut(crate::files::ScanProgress),
     ) -> Result<DirectoryRead, BrowseError> {
         let slot = self.directory_slot(root, directory)?;
         {
@@ -377,6 +402,7 @@ impl BrowseSnapshots {
                         .map(|(_, snapshot)| Arc::clone(snapshot))
                 };
                 return snapshot
+                    .filter(|snapshot| allow_names || snapshot.assets().is_some())
                     .map(|snapshot| DirectoryRead {
                         snapshot,
                         source: "memory",
@@ -416,16 +442,18 @@ impl BrowseSnapshots {
                 }
                 state.loaded = true;
             }
-            if let Some(snapshot) = state.current.clone() {
+            if let Some(snapshot) = state.current.clone()
+                && (allow_names || snapshot.assets().is_some())
+            {
                 let needs_validation = !state.validated && !state.validating;
                 state.validating |= needs_validation;
                 return Ok(DirectoryRead {
-                    snapshot,
-                    source: if state.validated {
+                    source: if state.validated || snapshot.names().is_some() {
                         "memory"
                     } else {
                         "snapshot"
                     },
+                    snapshot,
                     needs_validation,
                     epoch: state.epoch,
                     error: state.error.clone(),
@@ -435,11 +463,15 @@ impl BrowseSnapshots {
                 });
             }
         }
+        slot.foreground_waiting.fetch_add(1, Ordering::AcqRel);
         let _scan = slot.scan.lock();
+        slot.foreground_waiting.fetch_sub(1, Ordering::AcqRel);
         // Another foreground consumer may have filled the slot while waiting.
         let epoch = {
             let state = slot.state.lock();
-            if let Some(snapshot) = state.current.clone() {
+            if let Some(snapshot) = state.current.clone()
+                && (allow_names || snapshot.assets().is_some())
+            {
                 return Ok(DirectoryRead {
                     snapshot,
                     source: "memory",
@@ -454,6 +486,12 @@ impl BrowseSnapshots {
             state.epoch
         };
         let mut children = ScanContext::begin(catalog);
+        if allow_names && deferred::prefer_names(directory) {
+            let read =
+                self.try_name_listing(root, directory, &slot, epoch, &mut children, &mut report)?;
+            children.publish(catalog, directory);
+            return Ok(read);
+        }
         let assets = self.scan_browse_directory(root, directory, &mut children, report)?;
         let publish = self.publish_directory(root, directory, &slot, epoch, assets.clone())?;
         if !publish.published {
@@ -463,7 +501,7 @@ impl BrowseSnapshots {
         let snapshot = state
             .current
             .as_ref()
-            .filter(|current| Arc::ptr_eq(&current.assets, &assets))
+            .filter(|current| current.assets().is_some_and(|v| Arc::ptr_eq(v, &assets)))
             .ok_or(BrowseError::StaleDirectorySnapshot)?;
         let snapshot = Arc::clone(snapshot);
         let revision = state.revision;
@@ -507,7 +545,7 @@ impl BrowseSnapshots {
                 scan.resolve_ms = resolve_ms;
                 report(scan);
             },
-            || false,
+            || self.foreground.is_stopped(),
             children,
         )?))
     }
@@ -520,6 +558,29 @@ impl BrowseSnapshots {
         epoch: u64,
         assets: Arc<Vec<AssetSummary>>,
     ) -> Result<SnapshotPublish, BrowseError> {
+        // Membership and all page attributes already returned to a host must
+        // agree before a full scan can take over the same revision.
+        let previous = {
+            let state = slot.state.lock();
+            if state.epoch != epoch {
+                return Ok(SnapshotPublish {
+                    published: false,
+                    enqueue_ms: 0,
+                });
+            }
+            state.current.clone()
+        };
+        let same_listing = previous
+            .as_ref()
+            .and_then(|old| old.names())
+            .is_some_and(|names| names.reconcile(Arc::clone(&assets)));
+        let next = Snapshot::shared(Arc::clone(&assets));
+        if same_listing {
+            *next.order.lock() = previous
+                .as_ref()
+                .and_then(|s| s.names())
+                .and_then(NameListing::reconciled_order);
+        }
         let fence = slot.persistence_fence.lock();
         let revision = {
             let mut state = slot.state.lock();
@@ -529,12 +590,15 @@ impl BrowseSnapshots {
                     enqueue_ms: 0,
                 });
             }
-            state.previous = state
-                .current
-                .take()
-                .map(|snapshot| (state.revision, snapshot));
-            state.revision += 1;
-            state.current = Some(Snapshot::shared(Arc::clone(&assets)));
+            if !same_listing {
+                state.previous = state
+                    .current
+                    .take()
+                    .filter(|snapshot| snapshot.assets().is_some())
+                    .map(|snapshot| (state.revision, snapshot));
+                state.revision += 1;
+            }
+            state.current = Some(next);
             state.loaded = true;
             state.validated = true;
             state.validated_at = Some(Instant::now());
@@ -544,6 +608,7 @@ impl BrowseSnapshots {
             state.revision
         };
         drop(fence);
+        slot.completed.notify_all();
         let enqueue_started = std::time::Instant::now();
         if let Err(error) = self.directory_snapshots.enqueue(
             slot.clone(),
@@ -593,7 +658,9 @@ impl BrowseSnapshots {
             .and_then(|assets| {
                 // Compare outside the slot lock. Even an unchanged listing can
                 // come from the root index and still need its own disk snapshot.
-                let unchanged = previous.as_ref().is_some_and(|old| old.assets == assets);
+                let unchanged = previous
+                    .as_ref()
+                    .is_some_and(|old| old.assets() == Some(&assets));
                 let publish = self.publish_directory(root, directory, &slot, epoch, assets)?;
                 Ok(if !publish.published {
                     Validation::Superseded
@@ -666,6 +733,9 @@ impl BrowseSnapshots {
             state.validating = false;
             state.error = None;
         }
+        for slot in &matching {
+            slot.completed.notify_all();
+        }
         operation(&mut self.store.write())
     }
 
@@ -714,6 +784,9 @@ impl BrowseSnapshots {
             state.validating = false;
             state.error = None;
         }
+        for slot in &matching {
+            slot.completed.notify_all();
+        }
         let mut connection = self.store.write();
         let mut paths = repo::paths(&connection)?;
         paths.extend(slots.keys().cloned());
@@ -738,6 +811,8 @@ impl BrowseSnapshots {
     }
 }
 
+mod deferred;
+
 impl BrowseSnapshots {
     pub(crate) fn tag_warm_assets(
         &self,
@@ -750,7 +825,7 @@ impl BrowseSnapshots {
             .lock()
             .current
             .as_ref()
-            .map(|snapshot| Arc::clone(&snapshot.assets))
+            .and_then(|snapshot| snapshot.assets().cloned())
     }
 
     pub(crate) fn scan_tag_directory(
@@ -808,7 +883,11 @@ impl BrowseSnapshots {
         repo::store_tag_compact_child(&tx, root, directory, compact_child)?;
         tx.commit()?;
         let mut state = slot.state.lock();
-        state.previous = state.current.take().map(|old| (state.revision, old));
+        state.previous = state
+            .current
+            .take()
+            .filter(|old| old.assets().is_some())
+            .map(|old| (state.revision, old));
         state.current = Some(Snapshot::shared(Arc::clone(&assets)));
         state.revision += 1;
         state.epoch += 1;
@@ -818,6 +897,7 @@ impl BrowseSnapshots {
         state.validated_at = Some(Instant::now());
         state.error = None;
         state.persistence_error = None;
+        slot.completed.notify_all();
         Ok(Some(TagDirectoryScan { assets, children }))
     }
 
@@ -950,9 +1030,9 @@ mod tests {
         fs::write(root.join("a.jpg"), b"photo").unwrap();
         let read = library
             .snapshots
-            .browse_directory_revision(&root, &root, None, &catalog, |_| {})
+            .browse_directory_revision(&root, &root, None, &catalog, false, |_| {})
             .unwrap();
-        assert_eq!(read.snapshot.assets.len(), 1);
+        assert_eq!(read.snapshot.assets().unwrap().len(), 1);
         let children = catalog
             .scan_index_directories_cached(&root, || panic!("second enumeration"))
             .unwrap();
@@ -967,7 +1047,7 @@ mod tests {
         // A memory hit is not proof of the current set of child directories.
         library
             .snapshots
-            .browse_directory_revision(&root, &root, None, &catalog, |_| {})
+            .browse_directory_revision(&root, &root, None, &catalog, false, |_| {})
             .unwrap();
         fs::create_dir(root.join("later")).unwrap();
         assert_eq!(
@@ -1046,7 +1126,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert!(Arc::ptr_eq(&read.snapshot.assets, &assets));
+        assert!(Arc::ptr_eq(read.snapshot.assets().unwrap(), &assets));
         assert_eq!(read.source, "memory");
         assert!(read.error.is_none());
     }
@@ -1153,7 +1233,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| panic!("must restore the queued snapshot"))
             .unwrap();
-        assert_eq!(cached.snapshot.assets.len(), 2);
+        assert_eq!(cached.snapshot.assets().unwrap().len(), 2);
         assert_eq!(cached.source, "snapshot");
     }
 
@@ -1182,8 +1262,8 @@ mod tests {
             .browse_directory(&root, &child, |_| panic!("must not scan the volume"))
             .unwrap();
         assert_eq!(
-            cached.snapshot.assets.as_ref(),
-            first.snapshot.assets.as_ref()
+            cached.snapshot.assets().unwrap().as_ref(),
+            first.snapshot.assets().unwrap().as_ref()
         );
         assert!(cached.needs_validation);
         assert!(
@@ -1196,7 +1276,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &child, |_| {})
             .unwrap();
-        assert_eq!(retained.snapshot.assets.len(), 1);
+        assert_eq!(retained.snapshot.assets().unwrap().len(), 1);
         assert!(retained.error.is_some());
         assert!(!retained.needs_validation);
     }
@@ -1217,7 +1297,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| panic!("empty is cached"))
             .unwrap();
-        assert!(read.snapshot.assets.is_empty());
+        assert!(read.snapshot.assets().unwrap().is_empty());
         assert_eq!(read.source, "snapshot");
         assert_eq!(
             library
@@ -1248,7 +1328,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert_eq!(read.snapshot.assets[0].name, "old.jpg");
+        assert_eq!(read.snapshot.assets().unwrap()[0].name, "old.jpg");
         assert_eq!(
             library
                 .snapshots
@@ -1260,9 +1340,9 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert_eq!(updated.snapshot.assets.len(), 1);
-        assert_eq!(updated.snapshot.assets[0].name, "new.jpg");
-        assert!(updated.snapshot.assets[0].has_sidecar);
+        assert_eq!(updated.snapshot.assets().unwrap().len(), 1);
+        assert_eq!(updated.snapshot.assets().unwrap()[0].name, "new.jpg");
+        assert!(updated.snapshot.assets().unwrap()[0].has_sidecar);
         assert!(!updated.needs_validation);
     }
 
@@ -1348,7 +1428,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| panic!("reuse existing index"))
             .unwrap();
-        assert_eq!(read.snapshot.assets.len(), 1);
+        assert_eq!(read.snapshot.assets().unwrap().len(), 1);
         library
             .snapshots
             .invalidate_directory_snapshots(&root)
@@ -1360,7 +1440,7 @@ mod tests {
             .snapshots
             .browse_directory(&root, &root, |_| {})
             .unwrap();
-        assert!(read.snapshot.assets.is_empty());
+        assert!(read.snapshot.assets().unwrap().is_empty());
         assert_eq!(read.source, "filesystem");
     }
 
@@ -1402,8 +1482,8 @@ mod tests {
             .browse_directory(&root, &nested, |_| {})
             .unwrap();
         assert_eq!(read.source, "filesystem");
-        assert_eq!(read.snapshot.assets.len(), 1);
-        assert_eq!(read.snapshot.assets[0].name, "current.jpg");
+        assert_eq!(read.snapshot.assets().unwrap().len(), 1);
+        assert_eq!(read.snapshot.assets().unwrap()[0].name, "current.jpg");
     }
 
     #[test]
@@ -1419,7 +1499,8 @@ mod tests {
                 .browse_directory(&root, &root, |_| {})
                 .unwrap()
                 .snapshot
-                .assets
+                .assets()
+                .unwrap()
                 .is_empty()
         );
         assert!(library.root_needs_index(&root).unwrap());
@@ -1572,7 +1653,8 @@ mod tests {
             remaining += elapsed;
             if sample < 20 {
                 let start = Instant::now();
-                let reference = crate::files::page_assets(&read.snapshot.assets, &query, offset);
+                let reference =
+                    crate::files::page_assets(read.snapshot.assets().unwrap(), &query, offset);
                 uncached += start.elapsed();
                 cached += elapsed;
                 sample += 1;
@@ -1627,6 +1709,7 @@ mod tests {
                 &root,
                 Some(original.revision),
                 &FsCatalog::default(),
+                false,
                 |_| {},
             )
             .unwrap();
@@ -1655,6 +1738,7 @@ mod tests {
                 &root,
                 Some(original.revision),
                 &FsCatalog::default(),
+                false,
                 |_| {}
             ),
             Err(BrowseError::StaleDirectorySnapshot)

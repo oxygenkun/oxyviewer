@@ -1,5 +1,5 @@
 //! Folder browsing and application query/invalidation coordination.
-use crate::browse::snapshots::Validation;
+use crate::browse::snapshots::{BrowseError, Validation};
 use crate::browse::types::{
     AssetQuery, BrowsePage, DirectoryBrowseProgress, DirectorySearchMatch, DirectoryTreeSnapshot,
     FolderSession,
@@ -141,7 +141,13 @@ impl BrowseService {
         let tags = self.tags.clone();
         let people = self.people.clone();
         {
-            let _foreground = library.foreground.enter();
+            let allow_names = crate::files::NameListing::supports(&query);
+            let offset = cursor.unwrap_or(0);
+            let _foreground = if offset > 0 && snapshot_revision.is_some() && allow_names {
+                library.foreground.enter_continuation()
+            } else {
+                library.foreground.enter()
+            };
             let started = Instant::now();
             let root = files
                 .session_root(&session_id)
@@ -177,55 +183,102 @@ impl BrowseService {
             }
             let mut last_report = Instant::now();
             let mut scanning = false;
-            let read = snapshots
-                .browse_directory_revision(&root, &directory, snapshot_revision, &files, |scan| {
-                    if !scanning {
-                        progress.cache_ms = started.elapsed().as_millis() as u64;
-                        scanning = true;
-                    }
-                    progress.stage = if scan.resolving {
-                        "resolving"
-                    } else if scan.reading_attributes {
-                        "attributes"
-                    } else {
-                        "enumerating"
-                    }
-                    .into();
-                    progress.discovered_count = scan.discovered_count;
-                    progress.enumeration_ms = scan.enumeration_ms;
-                    progress.resolve_ms = scan.resolve_ms;
-                    progress.attributes_ms = scan.attributes_ms;
-                    progress.elapsed_ms = started.elapsed().as_millis() as u64;
-                    if last_report.elapsed() >= Duration::from_millis(100) {
-                        let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
-                        last_report = Instant::now();
-                    }
-                })
+            let mut enumeration_end = Instant::now();
+            let mut report = |scan: crate::files::ScanProgress| {
+                enumeration_end = Instant::now();
+                if !scanning {
+                    progress.cache_ms = started.elapsed().as_millis() as u64;
+                    scanning = true;
+                }
+                progress.stage = if scan.resolving {
+                    "resolving"
+                } else if scan.reading_attributes {
+                    "attributes"
+                } else {
+                    "enumerating"
+                }
+                .into();
+                progress.discovered_count = scan.discovered_count;
+                progress.enumeration_ms = scan.enumeration_ms;
+                progress.resolve_ms = scan.resolve_ms;
+                progress.attributes_ms = scan.attributes_ms;
+                progress.elapsed_ms = started.elapsed().as_millis() as u64;
+                if last_report.elapsed() >= Duration::from_millis(100) {
+                    let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
+                    last_report = Instant::now();
+                }
+            };
+            let mut read = snapshots
+                .browse_directory_revision(
+                    &root,
+                    &directory,
+                    snapshot_revision,
+                    &files,
+                    allow_names,
+                    &mut report,
+                )
                 .map_err(|error| error.to_string())?;
+            let lookup_ms = started.elapsed().as_millis() as u64;
+            let mut name_page = None;
+            if read.snapshot.names().is_some() {
+                let started = Instant::now();
+                match snapshots.listing_page(&root, &directory, &read, &query, offset) {
+                    Ok(page) => name_page = Some((page, started, started.elapsed())),
+                    // A file vanished between enumeration and the first page.
+                    // Retry once with the complete scanner before pinning a cursor.
+                    Err(BrowseError::Filesystem(crate::files::FsError::Io(error)))
+                        if read.needs_validation
+                            && error.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        read = snapshots
+                            .browse_directory_revision(
+                                &root,
+                                &directory,
+                                None,
+                                &files,
+                                false,
+                                &mut report,
+                            )
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Err(error) => return Err(error.to_string()),
+                }
+            }
             if !scanning {
-                progress.cache_ms = started.elapsed().as_millis() as u64;
+                progress.cache_ms = lookup_ms;
             }
             progress.snapshot_serialize_ms = read.snapshot_serialize_ms;
             progress.snapshot_persist_ms = read.snapshot_persist_ms;
             progress.source = read.source.into();
-            progress.stage = "sorting".into();
-            let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
+            let deferred = name_page.is_some();
+            if !deferred {
+                progress.stage = "sorting".into();
+                let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
+            }
             let sort_started = Instant::now();
-            let offset = cursor.unwrap_or(0);
-            let page = if let Some(page) = read.snapshot.unfiltered_page(&query, offset) {
+            let page = if let Some((page, attributes_start, elapsed)) = name_page {
+                if scanning {
+                    progress.sort_ms =
+                        attributes_start.duration_since(enumeration_end).as_millis() as u64;
+                }
+                progress.discovered_count = page.total;
+                progress.attributes_ms = elapsed.as_millis() as u64;
+                page
+            } else if let Some(page) = read.snapshot.unfiltered_page(&query, offset) {
                 page
             } else {
                 // A metadata filter cannot be answered from the cheap directory scan:
                 // flags reach the summary only through the sidecar/XMP enrichment pass.
+                let assets = read.snapshot.assets().expect("complete snapshot");
                 let tagged_assets = if query.tag_ids.is_empty() {
                     None
                 } else {
                     Some(
-                        tags.filter_assets_by_tags(&read.snapshot.assets, &query)
+                        tags.filter_assets_by_tags(assets, &query)
                             .map_err(|error| error.to_string())?,
                     )
                 };
-                let candidates = tagged_assets.as_deref().unwrap_or(&read.snapshot.assets);
+                let candidates = tagged_assets.as_deref().unwrap_or(assets);
                 let tuple_assets = query
                     .person_tuple_filter
                     .as_ref()
@@ -243,8 +296,10 @@ impl BrowseService {
                     crate::files::page_assets(candidates, &query, offset)
                 }
             };
-            progress.sort_ms = sort_started.elapsed().as_millis() as u64;
-            progress.discovered_count = read.snapshot.assets.len();
+            if let Some(assets) = read.snapshot.assets() {
+                progress.sort_ms = sort_started.elapsed().as_millis() as u64;
+                progress.discovered_count = assets.len();
+            }
             progress.stage = if read.error.is_some() {
                 "stale"
             } else {
@@ -256,10 +311,13 @@ impl BrowseService {
             let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
             if read.needs_validation {
                 let mut background = progress.clone();
-                let _ = app.clone().spawn_blocking(move || {
+                let fallback_root = root.clone();
+                let scheduled = app.clone().spawn_blocking(move || {
                     let started = Instant::now();
                     let mut last_report = Instant::now();
-                    let result =
+                    let result = if deferred {
+                        snapshots.complete_listing(&root, &directory, read.epoch, read.revision)
+                    } else {
                         snapshots.revalidate_directory(&root, &directory, read.epoch, |scan| {
                             background.stage = "validating".into();
                             background.discovered_count = scan.discovered_count;
@@ -272,7 +330,8 @@ impl BrowseService {
                                 ));
                                 last_report = Instant::now();
                             }
-                        });
+                        })
+                    };
                     background.elapsed_ms = started.elapsed().as_millis() as u64;
                     match result {
                         Ok(Validation::Updated) => {
@@ -288,6 +347,14 @@ impl BrowseService {
                     }
                     let _ = app.publish(CoreEvent::DirectoryBrowseProgress(background));
                 });
+                if deferred && scheduled.is_err() {
+                    self.snapshots.discard_listing(
+                        &fallback_root,
+                        &progress.directory,
+                        read.epoch,
+                        read.revision,
+                    );
+                }
             }
             Ok(BrowsePage {
                 page,
@@ -594,6 +661,61 @@ mod tests {
         assert_eq!(second.page.items[0].name, "b.jpg");
         assert!(second.page.next_cursor.is_none());
         assert!(app.shutdown(Duration::from_secs(2)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn large_name_page_finishes_in_background_without_moving_the_cursor() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("photos");
+        std::fs::create_dir(&root).unwrap();
+        let source = root.join("0000.jpg");
+        photo(&source);
+        for index in 1..4096 {
+            std::fs::hard_link(&source, root.join(format!("{index:04}.jpg"))).unwrap();
+        }
+        // Some filesystems supply no useful directory size hint.
+        if root.metadata().unwrap().len() < 128 * 1024 {
+            return;
+        }
+        let app = host(dir.path());
+        let browse = &app.browse;
+        let session = browse.open_folder(root.clone()).unwrap();
+        let query = AssetQuery {
+            page_size: Some(2),
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let guard = browse.library.foreground.enter();
+        let first = browse
+            .list_assets(session.id.clone(), None, query.clone(), None, None)
+            .unwrap();
+        assert_eq!(first.page.total, 4096);
+        assert!(browse.snapshots.tag_warm_assets(&root, &root).is_none());
+        drop(guard);
+        browse
+            .snapshots
+            .wait_for_listing(&root, &root, || start.elapsed() > Duration::from_secs(10));
+        assert_eq!(
+            browse
+                .snapshots
+                .validated_directory_assets(&root, &root, start)
+                .unwrap()
+                .len(),
+            4096
+        );
+        let next = browse
+            .list_assets(
+                session.id,
+                None,
+                query,
+                first.page.next_cursor,
+                first.snapshot_revision,
+            )
+            .unwrap();
+        assert_eq!(next.page.items[0].name, "0002.jpg");
+        assert_eq!(next.snapshot_revision, first.snapshot_revision);
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

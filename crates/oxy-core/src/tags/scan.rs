@@ -189,10 +189,14 @@ impl TagScanService {
                     state.pending.is_some() || state.active.is_none()
                 }
             };
-            if let (Some(assets), Ok(revision)) = (
-                self.snapshots.tag_warm_assets(root, directory),
-                self.collector.roots_revision(),
-            ) {
+            // The first page may precede the full listing. Wait without a
+            // warm-queue or database lock so navigation can supersede us.
+            self.foreground.wait_for_background_or_cancel(&cancelled);
+            self.snapshots.wait_for_listing(root, directory, cancelled);
+            if !cancelled()
+                && let Some(assets) = self.snapshots.tag_warm_assets(root, directory)
+                && let Ok(revision) = self.collector.roots_revision()
+            {
                 self.collect_directory(
                     &assets,
                     EmbeddedInput::Deferred,
@@ -418,6 +422,37 @@ mod tests {
             assert!(Instant::now() < deadline, "tag scan timed out");
             std::thread::sleep(Duration::from_millis(15));
         }
+    }
+
+    #[test]
+    fn cancelling_a_deferred_warm_does_not_need_the_library_reader() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().canonicalize().unwrap().join("photos");
+        std::fs::create_dir(&root).unwrap();
+        jpeg(&root.join("photo.jpg"), "embedded");
+        let (app, _) = OxyApp::open(AppPaths {
+            data_dir: base.path().join("data"),
+            preview_dir: base.path().join("cache"),
+        })
+        .unwrap();
+        app.browse.library.add_root(&root).unwrap();
+        let session = app.files.restore_registered_folder(root.clone());
+        let page = app
+            .browse
+            .list_assets(session.id, None, AssetQuery::default(), None, None)
+            .unwrap();
+        let foreground = app.browse.library.foreground.enter();
+        let reader = app.browse.library.read_connection();
+        app.tag_scan
+            .warm(root.clone(), root, page.snapshot_revision.unwrap())
+            .unwrap();
+        wait_until(|| app.tag_scan.warm.lock().active.is_some());
+        app.tag_scan.stop_warming();
+        wait_until(|| !app.tag_scan.warm.lock().running);
+        assert!(app.tag_scan.warm.lock().last.is_none());
+        drop(reader);
+        drop(foreground);
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]
