@@ -5,6 +5,8 @@ use lcms2::{Flags, Intent, PixelFormat, Profile, Transform};
 use std::io::Cursor;
 
 mod jpeg;
+mod packed;
+pub use packed::PackedPreview;
 
 const PREVIEW_EDGE: u32 = 4096;
 
@@ -310,38 +312,46 @@ fn fit_image(
     }
     // Display size defines aspect, not the amount of detail in a small embed.
     let edge = image.width().max(image.height()).min(limit);
-    let scale = f64::from(edge) / f64::from(width.max(height));
-    let scaled = |side| (f64::from(side) * scale).round().max(1.) as u32;
-    let (w, h) = (scaled(width), scaled(height));
+    let (w, h) = fit_extent(width, height, edge);
     if u64::from(w) * u64::from(h) > 64 * 1024 * 1024 {
         return Err(MediaError::InvalidMediaRequest);
     }
     if (w, h) != (image.width(), image.height()) {
         image = match image {
-            DynamicImage::ImageRgb8(rgb) => {
-                use fast_image_resize::{PixelType, ResizeAlg, ResizeOptions, Resizer, images};
-                let input =
-                    images::ImageRef::new(rgb.width(), rgb.height(), rgb.as_raw(), PixelType::U8x3)
-                        .map_err(|_| MediaError::InvalidMediaRequest)?;
-                let mut output = images::Image::new(w, h, PixelType::U8x3);
-                Resizer::new()
-                    .resize(
-                        &input,
-                        &mut output,
-                        &ResizeOptions::new().resize_alg(ResizeAlg::Convolution(
-                            fast_image_resize::FilterType::Bilinear,
-                        )),
-                    )
-                    .map_err(|e| MediaError::CacheArtifact(e.to_string()))?;
-                DynamicImage::ImageRgb8(
-                    image::RgbImage::from_raw(w, h, output.into_vec())
-                        .ok_or(MediaError::InvalidMediaRequest)?,
-                )
-            }
+            DynamicImage::ImageRgb8(rgb) => DynamicImage::ImageRgb8(resize_rgb(
+                &rgb,
+                w,
+                h,
+                fast_image_resize::ResizeOptions::new(),
+            )?),
             other => other.resize_exact(w, h, FilterType::Triangle),
         };
     }
     Ok(image)
+}
+
+fn fit_extent(width: u32, height: u32, edge: u32) -> (u32, u32) {
+    let scale = f64::from(edge) / f64::from(width.max(height));
+    let scaled = |side| (f64::from(side) * scale).round().max(1.) as u32;
+    (scaled(width), scaled(height))
+}
+
+fn resize_rgb(
+    rgb: &image::RgbImage,
+    width: u32,
+    height: u32,
+    options: fast_image_resize::ResizeOptions,
+) -> Result<image::RgbImage, MediaError> {
+    use fast_image_resize::{PixelType, ResizeAlg, Resizer, images};
+    let input = images::ImageRef::new(rgb.width(), rgb.height(), rgb.as_raw(), PixelType::U8x3)
+        .map_err(|_| MediaError::InvalidMediaRequest)?;
+    let mut output = images::Image::new(width, height, PixelType::U8x3);
+    let algorithm = ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear);
+    Resizer::new()
+        .resize(&input, &mut output, &options.resize_alg(algorithm))
+        .map_err(|e| MediaError::CacheArtifact(e.to_string()))?;
+    image::RgbImage::from_raw(width, height, output.into_vec())
+        .ok_or(MediaError::InvalidMediaRequest)
 }
 
 /// Native window upload order. Keep channel conversion in the optimized

@@ -198,23 +198,33 @@ decoded image. The HEIF base timings do not apply to these other paths.
 **Repeated JPEG and RAW selections in GPUI**
 
 The foreground preview and directional predecode share a 256 MiB CPU pixel
-budget. Up to four recently viewed JPEG or RAW previews have priority. At
-4096 × 2731, four BGRA buffers use about 171 MiB. The displayed image,
-temporary buffers, Full tiles and GPU textures have separate lifetimes.
+budget. Foreground JPEG and RAW previews have priority. Opaque frames retain
+three bytes per pixel in BGR order. Frames with any transparency retain all
+four channels. Seven 4096 × 2731 frames plus a 1920 × 1280 frame use about
+231 MiB when opaque. The cache holds at most 16 entries. The displayed
+image, temporary buffers, Full tiles and GPU textures have separate lifetimes.
 Grid thumbnails are independent.
+
+Hits move to the front. When the budget is exhausted, a new preview normally
+replaces the fourth most recently used item, keeping the latest four together
+while older entries survive a long forward scan. Every 32nd eviction instead
+retires the oldest entry. The number of hits depends on frame sizes and order.
 
 Each selection still goes through Core admission and a live resource lease.
 GPUI compares the path, source and policy revision, projection generation,
 candidate, processing history and geometry. A matching file lease is checked
 again before reuse. A hit skips materializing the encoded payload and creates
-a new drawable from the saved BGRA frame. Resource IDs can change on restore.
+a new drawable after restoring its exact BGRA pixels. Resource IDs can change on restore.
 The preview cache keeps no native lease, source mapping or GPUI texture.
 Clearing the cache or switching folders fences pending writes. Full delivery
 retains its own native-detail and camera-crop requirements.
 
 On a miss, uncropped RGB JPEG previews, including embedded RAW JPEGs, use
 the pinned libjpeg-turbo decoder at full sampling. Resize before applying
-EXIF orientation and retain the ICC conversion. Cropped previews keep
+EXIF orientation and retain the ICC conversion. On systems with at least
+four logical processors, a large RGB resize may use one additional thread.
+Both halves read the same source across the split at the midpoint of the
+4096 px axis. A busy helper slot uses the serial filter. Cropped previews keep
 orientation before crop. A decoder rejection falls back to the portable
 decoder. Metadata and RAW rendering share a successful dimension probe only
 while the same selected file mapping is alive.
@@ -222,10 +232,11 @@ while the same selected file mapping is alive.
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits
 for Full and metadata before advancing. For JPEG and RAW the Full timer
-begins after the base, unlike the parallel HEIF timer. A longer forward
-sequence can evict all four previews before the next pass.
+begins after the base, unlike the parallel HEIF timer. For sensor development,
+`full_decode_ms` and `full_encode_ms` measure the successful backend.
+`backend_total_ms` also includes preceding failed attempts and publication.
 
-**Windows Release, SMB NAS, 2026-12-22**
+**Initial four-entry cache, Windows Release, SMB NAS, 2026-12-22**
 
 Each version ran three isolated sessions, each with three passes over a
 Sony JPEG/ARW pair and a Panasonic JPEG/RW2 pair in that order. The last
@@ -250,6 +261,45 @@ build. Every run delivered Full and metadata and drained all read and UI
 leases. OS and SMB caches were left intact, and concurrent builds caused
 variable load. These samples measure application callbacks. Physical
 presentation latency and cold network performance were not measured.
+
+**Under cache pressure, Windows Release, SMB NAS, 2026-12-22**
+
+The comparison starts from the four-entry build above. Two isolated runs
+per version read JPEG/ARW and JPEG/RW2 pairs from the same share. The second
+comparison reversed the build order. Eight files ran twice per session.
+Twelve files ran for two passes in one session and three in the other.
+The table pools revisits after the first pass and reports median
+`frame_proxy_ms`. The eight-file set now fits. The twelve-file set still
+exceeds the 256 MiB pixel budget.
+
+| Sequence | Revisits per build | Before (ms) | After (ms) | Reused | After under 150 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eight files | 16 | 655 | 70 | 15 | 13 |
+| Twelve files, JPEG | 18 | 894 | 106 | 10 | 10 |
+| Twelve files, RAW | 18 | 375 | 63 | 14 | 14 |
+| Twelve files, combined | 36 | 594 | 70 | 24 | 24 |
+
+The twelve-file third pass retained six hits. For the 12 selections that
+still missed across both runs, matching the same file and pass in the old
+build gave 708 ms before and 607 ms after. The optimized twelve-file p95
+was 813 ms. Two eight-file hits took 1.51 and 2.21 s, including 1.44 and
+2.15 s in Core. First-pass medians were 535 to 622 ms for eight files and
+683 to 653 ms for twelve. OS and SMB caches remained populated and builds
+ran concurrently. All 186 selections delivered Full and metadata with at
+most one shared media open per selection. Every run drained its leases.
+
+Two RW2 files required sensor development at 4008 × 6008. Counting only
+first selections in each fresh profile, including one standalone run per
+version, the median Full callback after preview fell from 9666 to 4381 ms
+(seven observations per build). The new median LibRaw decode took 3059 ms
+and the median JPEG encode took 220 ms. ARW selections in these loops used
+the camera JPEG. These timings do not measure physical display latency.
+
+For a same-source comparison set `OXY_RAW_FIXTURE` to a RAW file and run
+`cargo test --locked -p oxy-media --lib full_sensor_and_jpeg_match_the_reference_pipeline -- --ignored --nocapture`.
+On one of the RW2 files, the developed raster matched the stock LibRaw
+output byte for byte. Decoding the old and new quality-95 JPEGs yielded
+mean absolute RGB differences of 0.65, 0.55 and 0.71 on the 0–255 scale.
 
 The GPUI filmstrip uses Kit's horizontal virtual list. It reuses item sizes
 until the item count, orientation or height (84–300 px) changes and feeds the

@@ -57,14 +57,14 @@ pub fn load(
         let began = Instant::now();
         lease.validate_current().map_err(|e| e.to_string())?;
         check()?;
-        let image = Arc::new(RenderImage::new([preview.frame.clone()]));
+        let pixels = preview.pixels.unpack();
         check()?;
         if recent.current() {
             return Ok(Photo {
-                size: preview.frame.buffer().dimensions(),
+                size: pixels.dimensions(),
                 display_size,
                 bytes: preview.source_bytes,
-                image,
+                image: Arc::new(RenderImage::new([image::Frame::new(pixels)])),
                 ready,
                 pixels: began.elapsed(),
                 reused: true,

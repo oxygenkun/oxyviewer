@@ -29,8 +29,8 @@ mod preview_pixels;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use preview_pixels::embedded_heif_base;
 pub use preview_pixels::{
-    copy_rgba_tile, full_artifact_pixels, full_pixels, full_pixels_cancellable, into_bgra_frame,
-    preview_pixels, preview_pixels_cancellable, tile_pixels,
+    PackedPreview, copy_rgba_tile, full_artifact_pixels, full_pixels, full_pixels_cancellable,
+    into_bgra_frame, preview_pixels, preview_pixels_cancellable, tile_pixels,
 };
 mod media_input;
 mod publication;
