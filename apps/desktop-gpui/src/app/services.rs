@@ -481,7 +481,7 @@ impl Services {
     }
 
     pub fn cancel(&self) {
-        self.warm.begin(&[]);
+        self.warm.clear();
         let previous = self.selected.0.lock().unwrap().take();
         if let Some(active) = previous {
             if let Some((path, key)) = active.neighbor {
@@ -511,6 +511,7 @@ impl Services {
     pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
         self.selected.replace(&self.core, request.clone(), None);
         let (result, base) = async_channel::bounded(3);
+        let recent = self.warm.select();
         let frames = result.clone();
         let selection = self.selected.clone();
         let app = Arc::clone(&self.core);
@@ -525,8 +526,9 @@ impl Services {
                 active.request.level = request.level;
                 active.images = Some(tx);
             }
-            let photo = prepared
-                .and_then(|input| preview::load(&app, &images, &request, &selection, input));
+            let photo = prepared.and_then(|input| {
+                preview::load(&app, &images, &request, &selection, input, recent)
+            });
             let mut slot = selection.0.lock().unwrap();
             if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
                 active.images = None;
@@ -556,6 +558,7 @@ impl Services {
                         bytes: frame.source_bytes,
                         ready: frame.elapsed,
                         pixels: started.elapsed(),
+                        reused: false,
                     }));
                 },
                 move |delivery| job.is_some_and(|job| job.present(&app, &selected, delivery)),

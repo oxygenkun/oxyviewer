@@ -97,6 +97,19 @@ pub struct ResourceReadLease {
     _lease: ResourceLease,
 }
 
+impl ResourceReadLease {
+    /// Recheck a file-backed resource on a worker before reusing decoded
+    /// pixels. Encoded payloads are immutable for the lifetime of the lease.
+    pub fn validate_current(&self) -> Result<(), MediaError> {
+        if let Some(expected) = &self.file_revision
+            && SourceRevision::observe(&expected.canonical_path)? != *expected
+        {
+            return Err(MediaError::StaleSourceRevision);
+        }
+        Ok(())
+    }
+}
+
 pub struct ResourceLease {
     registry: Arc<RegistryInner>,
     token: u64,
@@ -353,7 +366,10 @@ impl ResourceRegistry {
 
     pub fn resolve(&self, resource_id: &str) -> Option<ResourceReadLease> {
         let (media_type, dimensions, origin, payload, file_revision, lease) =
-            self.inner.resolve(resource_id)?;
+            self.inner.resolve(resource_id, |expected| {
+                SourceRevision::observe(&expected.canonical_path)
+                    .is_ok_and(|actual| actual == *expected)
+            })?;
         Some(ResourceReadLease {
             media_type,
             dimensions,
@@ -389,7 +405,14 @@ impl ResourceRegistry {
         let byte_size = match &resource.payload {
             ResourcePayload::Encoded(bytes) => bytes.len(),
             ResourcePayload::File(path) => {
-                usize::try_from(fs::metadata(path)?.len()).map_err(|_| {
+                // resolve already validated the registered file identity.
+                // Reserve its exact size without another network round trip.
+                let expected = resource
+                    .file_revision
+                    .as_ref()
+                    .filter(|revision| revision.canonical_path == *path)
+                    .ok_or(MediaError::StaleSourceRevision)?;
+                usize::try_from(expected.size_bytes).map_err(|_| {
                     budget_error(
                         "materialized bytes",
                         self.inner.materialized_bytes.load(Ordering::Acquire),
@@ -415,7 +438,13 @@ impl ResourceRegistry {
                 } else {
                     let mut file = fs::File::open(path)?;
                     let mut bytes = vec![0; byte_size];
-                    file.read_exact(&mut bytes)?;
+                    if let Err(error) = file.read_exact(&mut bytes) {
+                        return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                            MediaError::StaleSourceRevision
+                        } else {
+                            error.into()
+                        });
+                    }
                     if file.read(&mut [0])? != 0 {
                         return Err(MediaError::StaleSourceRevision);
                     }
@@ -423,12 +452,7 @@ impl ResourceRegistry {
                 }
             }
         };
-        if let Some(expected) = &resource.file_revision {
-            let actual = SourceRevision::observe(&expected.canonical_path)?;
-            if actual != *expected {
-                return Err(MediaError::StaleSourceRevision);
-            }
-        }
+        resource.validate_current()?;
         Ok(bytes)
     }
 
@@ -727,6 +751,7 @@ impl RegistryInner {
     fn resolve(
         self: &Arc<Self>,
         id: &str,
+        mut validate: impl FnMut(&SourceRevision) -> bool,
     ) -> Option<(
         String,
         PixelDimensions,
@@ -739,18 +764,24 @@ impl RegistryInner {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let immutable = state
-            .entries
-            .get(id)?
-            .file_revision
-            .as_ref()
-            .is_none_or(|expected| {
-                SourceRevision::observe(&expected.canonical_path)
-                    .is_ok_and(|actual| actual == *expected)
-            });
-        if !immutable {
-            remove_entry(&mut state, id);
-            return None;
+        // Validating a file can block on a network volume. Leave unrelated
+        // resources available, and never apply a stale outcome to a staged
+        // resource that transitioned to its managed file in the meantime.
+        while let Some(expected) = state.entries.get(id)?.file_revision.clone() {
+            drop(state);
+            let valid = validate(&expected);
+            state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state.entries.get(id)?.file_revision.as_ref() != Some(&expected) {
+                continue;
+            }
+            if !valid {
+                remove_entry(&mut state, id);
+                return None;
+            }
+            break;
         }
         let entry = state.entries.get(id)?;
         let resolved = (
@@ -1587,6 +1618,49 @@ mod tests {
     }
 
     #[test]
+    fn slow_file_validation_rechecks_a_concurrent_managed_transition_without_holding_the_registry()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let source = source(directory.path());
+        let managed = directory.path().join("managed.jpg");
+        fs::copy(&source.canonical_path, &managed).unwrap();
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(2, 1024));
+        let handle = registry
+            .register_file(
+                &source.canonical_path,
+                "image/jpeg",
+                (16, 8).into(),
+                ImageOrigin::PrimaryImage,
+            )
+            .unwrap();
+        let id = handle.descriptor.resource_id.clone();
+        drop(handle);
+        let mut checks = 0;
+        let resolved = registry
+            .inner
+            .resolve(&id, |expected| {
+                assert!(registry.inner.state.try_lock().is_ok());
+                checks += 1;
+                if checks == 1 {
+                    assert_eq!(expected, &source);
+                    assert!(
+                        registry
+                            .transition_to_managed_file(&id, &managed, &mut None)
+                            .unwrap()
+                    );
+                    return false;
+                }
+                assert_eq!(expected.canonical_path, managed.canonicalize().unwrap());
+                true
+            })
+            .unwrap();
+        assert_eq!(checks, 2);
+        assert!(
+            matches!(resolved.3, ResourcePayload::File(path) if path == managed.canonicalize().unwrap())
+        );
+    }
+
+    #[test]
     fn file_resource_never_serves_replacement_bytes_under_the_same_id() {
         let directory = tempfile::tempdir().unwrap();
         let source = source(directory.path());
@@ -1602,7 +1676,18 @@ mod tests {
                 ImageOrigin::PrimaryImage,
             )
             .unwrap();
+        let read = registry.resolve(&handle.descriptor.resource_id).unwrap();
+        read.validate_current().unwrap();
         fs::write(&source.canonical_path, b"replacement").unwrap();
+        assert!(matches!(
+            read.validate_current(),
+            Err(MediaError::StaleSourceRevision)
+        ));
+        assert!(matches!(
+            registry.materialize(&read),
+            Err(MediaError::StaleSourceRevision)
+        ));
+        drop(read);
         assert!(registry.resolve(&handle.descriptor.resource_id).is_none());
         assert!(!registry.contains(&handle.descriptor.resource_id));
     }

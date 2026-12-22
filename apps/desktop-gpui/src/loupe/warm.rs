@@ -1,5 +1,6 @@
-//! CPU pixels only, never resource leases or GPUI textures. A foreground hit
-//! still needs the current core projection and exactly matching encoded input.
+//! Selected previews and prefetched full images share one CPU pixel budget.
+//! Neither retains resource leases, GPUI drawables or textures.
+pub(crate) mod recent;
 use image::RgbaImage;
 use oxy_core::contracts::PreviewGeometry;
 use sha2::{Digest, Sha256};
@@ -19,6 +20,7 @@ struct State {
     hits: usize,
     generation: u64,
     entries: Vec<Entry>,
+    recent: recent::Recent,
 }
 struct Entry {
     path: PathBuf,
@@ -26,7 +28,29 @@ struct Entry {
     digest: [u8; 32],
     pixels: RgbaImage,
 }
+
+impl State {
+    fn remaining(&self) -> usize {
+        LIMIT
+            - self.recent.bytes()
+            - self
+                .entries
+                .iter()
+                .map(|e| e.pixels.as_raw().len())
+                .sum::<usize>()
+    }
+}
+
 impl Warm {
+    pub fn clear(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.generation += 1;
+        let entries = std::mem::take(&mut state.entries);
+        let recent = state.recent.clear();
+        drop(state);
+        drop((entries, recent));
+    }
+
     // Limit the retained set to the current direction, preserving overlap as
     // the viewer advances. Generation protects against a clear during decode.
     pub fn begin(&self, paths: &[PathBuf]) -> u64 {
@@ -47,14 +71,8 @@ impl Warm {
 
     pub fn fits(&self, generation: u64, width: u32, height: u32) -> bool {
         let state = self.0.lock().unwrap();
-        let available = LIMIT
-            - state
-                .entries
-                .iter()
-                .map(|e| e.pixels.as_raw().len())
-                .sum::<usize>();
         state.generation == generation
-            && u64::from(width) * u64::from(height) <= available as u64 / 4
+            && u64::from(width) * u64::from(height) <= state.remaining() as u64 / 4
     }
 
     pub fn put(
@@ -70,12 +88,7 @@ impl Warm {
         if state.generation != generation || state.entries.len() >= 20 {
             return;
         }
-        let used = state
-            .entries
-            .iter()
-            .map(|e| e.pixels.as_raw().len())
-            .sum::<usize>();
-        if pixels.as_raw().len() <= LIMIT - used {
+        if pixels.as_raw().len() <= state.remaining() {
             state.entries.push(Entry {
                 path,
                 digest,
@@ -148,11 +161,14 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(10));
         }
-        services
-            .preview(Request::new(2, raw))
-            .recv_blocking()
-            .unwrap()
-            .unwrap();
+        for id in [2, 3] {
+            let photo = services
+                .preview(Request::new(id, raw.clone()))
+                .recv_blocking()
+                .unwrap()
+                .unwrap();
+            assert_eq!(photo.reused, id == 3);
+        }
         let rx = services.full();
         let mut count = 0;
         loop {

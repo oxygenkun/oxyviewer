@@ -1,4 +1,5 @@
 use crate::app::services::{Request, Selection};
+use crate::loupe::warm::recent;
 use gpui::RenderImage;
 use image::RgbaImage;
 use oxy_core::{OxyApp, contracts::ImageProjection, resources::service::PreparedPreview};
@@ -14,6 +15,7 @@ pub struct Photo {
     pub bytes: u64,
     pub ready: Duration,
     pub pixels: Duration,
+    pub reused: bool,
 }
 
 pub fn load(
@@ -22,6 +24,7 @@ pub fn load(
     request: &Request,
     selection: &Selection,
     prepared: PreparedPreview,
+    recent: recent::Selection,
 ) -> Result<Photo, String> {
     let check = || {
         if selection.current(request.id) && !app.runtime.is_stopping() {
@@ -30,11 +33,6 @@ pub fn load(
             Err("Selection superseded")
         }
     };
-    check()?;
-    let asset = app
-        .files
-        .get_asset(&request.path)
-        .map_err(|e| e.to_string())?;
     check()?;
     let started = Instant::now();
     let projection = app
@@ -53,6 +51,31 @@ pub fn load(
     registry.release(key);
     let lease = lease.ok_or("Preview expired")?;
     check()?;
+    let display_size = oxy_core::resources::service::HeifBase::preview_display_size(result);
+    let identity = recent::Identity::from_projection(&projection);
+    if let Some(preview) = identity.as_ref().and_then(|key| recent.get(key)) {
+        let began = Instant::now();
+        lease.validate_current().map_err(|e| e.to_string())?;
+        check()?;
+        let image = Arc::new(RenderImage::new([preview.frame.clone()]));
+        check()?;
+        if recent.current() {
+            return Ok(Photo {
+                size: preview.frame.buffer().dimensions(),
+                display_size,
+                bytes: preview.source_bytes,
+                image,
+                ready,
+                pixels: began.elapsed(),
+                reused: true,
+            });
+        }
+    }
+    let asset = app
+        .files
+        .get_asset(&request.path)
+        .map_err(|e| e.to_string())?;
+    check()?;
     let bytes = registry.materialize(&lease).map_err(|e| e.to_string())?;
     drop(lease);
     check()?;
@@ -61,14 +84,21 @@ pub fn load(
         !selection.current(request.id) || app.runtime.is_stopping()
     })
     .map_err(|e| e.to_string())?;
+    drop(bytes);
+    check()?;
+    let frame = oxy_media::into_bgra_frame(pixels);
+    if let Some(key) = identity {
+        recent.remember(key, &frame, asset.size_bytes);
+    }
     check()?;
     Ok(Photo {
-        size: pixels.dimensions(),
-        display_size: oxy_core::resources::service::HeifBase::preview_display_size(result),
+        size: frame.buffer().dimensions(),
+        display_size,
         bytes: asset.size_bytes,
-        image: drawable(pixels),
+        image: Arc::new(RenderImage::new([frame])),
         ready,
         pixels: began.elapsed(),
+        reused: false,
     })
 }
 
@@ -104,22 +134,48 @@ mod tests {
         let app = Arc::new(app);
         let (updates, _) = async_channel::bounded(1);
         let services = Services::start(Arc::clone(&app), events, updates).unwrap();
-        for id in 0..3 {
+        for id in 0..4 {
+            if id == 3 {
+                services.warm.clear();
+            }
             let photo = services
-                .preview(Request::new(id, path.clone()))
+                .open(
+                    Request::new(id, path.clone()),
+                    (id == 1).then(Default::default),
+                )
+                .base
                 .recv_blocking()
                 .unwrap()
                 .unwrap();
             assert_eq!(photo.size, (800, 600));
+            assert_eq!(photo.reused, matches!(id, 1 | 2));
             let bytes = photo.image.as_bytes(0).unwrap();
             assert!(bytes[2] > bytes[1] && bytes[1] > bytes[0]);
             let stats = app.media_resources.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+            let previous = Arc::downgrade(&photo.image);
+            drop(photo);
+            assert!(previous.upgrade().is_none());
+            // An empty directional window is common at the end of a folder.
+            services.warm.begin(&[]);
         }
+        services.select_grid(Request::new(4, dir.path().join("other.jpg")));
+        image::RgbImage::from_pixel(160, 240, image::Rgb([30, 100, 230]))
+            .save(&path)
+            .unwrap();
+        let changed = services
+            .preview(Request::new(5, path.clone()))
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        assert!(!changed.reused);
+        assert_eq!(changed.size, (160, 240));
+        let bytes = changed.image.as_bytes(0).unwrap();
+        assert!(bytes[0] > bytes[1] && bytes[1] > bytes[2]);
         assert!(app.shutdown(Duration::from_secs(3)));
         assert!(
             services
-                .preview(Request::new(4, path))
+                .preview(Request::new(6, path))
                 .recv_blocking()
                 .is_err()
         );
