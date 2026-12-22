@@ -9,7 +9,7 @@
   },
   "scripts": {
     "deps:check": "node scripts/dependencies.mjs",
-    "deps:test": "node --test scripts/dependencies.test.mjs",
+    "deps:test": "node --test scripts/dependencies.test.mjs scripts/clear-build-cache.test.mjs",
     "contracts:generate": "node scripts/contracts.mjs generate",
     "contracts:check": "node scripts/contracts.mjs check",
     "ffmpeg:prepare": "node 3rdpart/ffmpeg/prepare.mjs",
@@ -19,6 +19,7 @@
     "icons": "pnpm --filter @oxyviewer/desktop icons",
     "dev": "pnpm --filter @oxyviewer/desktop dev",
     "video:prepare": "node 3rdpart/video/prepare.mjs",
+    "cache:clear": "node scripts/clear-build-cache.mjs",
     "gpui:prepare": "node scripts/gpui-prepare.mjs",
     "gpui:dev": "node scripts/gpui.mjs dev",
     "gpui:build": "node scripts/gpui.mjs build",

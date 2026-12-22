@@ -110,6 +110,28 @@ For direct Cargo builds, run `pnpm deps:check` first and use
 scripts. The pins cover application dependencies. The OS SDK, C/C++ compiler
 and platform development packages still come from the build host.
 
+### Clearing build caches
+
+Stop active builds and development servers first. From the repository root,
+preview the cleanup and choose the default or extended scope.
+
+```bash
+pnpm cache:clear --dry-run  # Preview the default cleanup
+pnpm cache:clear            # Clear project build caches
+pnpm cache:clear --native   # Also clear native dependency caches
+```
+
+The default removes Cargo intermediates in `target/debug` and
+`target/release`, the local Node compile cache, Vite and Vitest caches,
+TypeScript build state and the desktop `dist` output. It keeps application executables,
+release bundles, test profiles, installed packages, `build/vcpkg` and
+OxyViewer's application data. External Cargo target directories are untouched.
+
+Add `--native` to also remove `target/ffmpeg`, `target/libheif`, `target/native`
+and `target/video-runtime`. The next native build may need to download and
+rebuild these dependencies. Combine either mode with `--dry-run` to list
+existing targets without removing them.
+
 ## Running OxyViewer
 
 Run the browser-only frontend during UI development:
