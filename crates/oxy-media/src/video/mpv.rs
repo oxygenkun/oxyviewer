@@ -192,7 +192,7 @@ fn checked(code: i32, name: &CStr) -> io::Result<()> {
 }
 
 impl Mpv {
-    pub fn new(file: Option<std::fs::File>) -> io::Result<Self> {
+    pub fn new(file: Option<super::input::Stream>) -> io::Result<Self> {
         let api = api()?;
         // SAFETY: obtain a fresh, exclusively owned core for this file.
         let ctx = NonNull::new(unsafe { (api.create)() })
