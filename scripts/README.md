@@ -18,6 +18,7 @@ scenario and the code that runs it stay together.
 | `browser/` | Pasted into a browser or WebView page | not runnable by Node |
 | `contracts.mjs` | Node invoking the Rust DTO and Tauri signature generators | `pnpm contracts:generate` / `pnpm contracts:check` |
 | `dependencies.mjs` | Node verifying the toolchain, lockfile, submodules and native libraries | `pnpm deps:check` / `pnpm native:prepare` |
+| `clear-build-cache.mjs` | Node clearing project build caches and optional native dependency caches | [`pnpm cache:clear`](../CONTRIBUTING.md#clearing-build-caches) |
 | `generate-icons.mjs` | Node generating the source PNG for the shared GPUI and Tauri icons, followed by `tauri icon` | `pnpm icons` |
 | `gpui-prepare.mjs` | Node preparing development submodules and the debug video runtime | `pnpm gpui:prepare` / `pnpm gpui:dev` |
 | `gpui.mjs` | Node running GPUI with the verified native dependencies | `pnpm gpui:dev` / `pnpm gpui:build` / `pnpm gpui:quality` |
