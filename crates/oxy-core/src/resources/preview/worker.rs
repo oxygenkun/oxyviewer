@@ -1,0 +1,474 @@
+//! Run native sessions and preview requests, including interim upgrades and
+//! persistence callbacks. Only moving work between pending and active and
+//! collecting its consumers requires the queue lock.
+use super::{
+    PreviewScheduleKey, RenderQueue, RequestKey, SessionWork, Waiter, WorkRequest, WorkState,
+    priority_from_position,
+    projection::{ProjectionSourceRevision, ProjectionUpdate},
+};
+use crate::{
+    events::CoreEvent,
+    jobs::{CancellationToken, SchedulePosition},
+    resources::types::{ImageProjection, ResourceLoadStatus},
+    runtime::CoreRuntime,
+};
+use oxy_media::types::{MediaPersistence, MediaSatisfaction, PreviewPriority, RenderLevel};
+use std::sync::{Arc, Mutex, mpsc::Receiver};
+
+enum WorkerTask {
+    Preview(RequestKey, Arc<Mutex<WorkRequest>>, SchedulePosition),
+    Session(SessionWork),
+}
+
+impl WorkState {
+    fn start_task(&mut self) -> Option<WorkerTask> {
+        if let Some(session) = self.sessions.pop_front() {
+            self.active_sessions.insert(
+                session.id.clone(),
+                (session.path.clone(), session.cancellation.clone()),
+            );
+            Some(WorkerTask::Session(session))
+        } else {
+            self.pending.pop().map(|(key, request, position)| {
+                let schedule_key = PreviewScheduleKey {
+                    path: key.source_revision.path.clone(),
+                    level: key.source_revision.level,
+                };
+                if let Some(keys) = self.pending_keys.get_mut(&schedule_key) {
+                    keys.remove(&key);
+                    if keys.is_empty() {
+                        self.pending_keys.remove(&schedule_key);
+                    }
+                }
+                let mut request = request;
+                request.started_tier = position.tier;
+                let request = Arc::new(Mutex::new(request));
+                self.active.insert(key.clone(), Arc::clone(&request));
+                WorkerTask::Preview(key, request, position)
+            })
+        }
+    }
+
+    // A promotion can install a replacement with the exact same key while
+    // the old decoder unwinds. Only the worker owning this slot may remove it.
+    fn finish_preview(
+        &mut self,
+        key: &RequestKey,
+        request: &Arc<Mutex<WorkRequest>>,
+    ) -> Vec<Waiter> {
+        let waiters = std::mem::take(
+            &mut request
+                .lock()
+                .expect("active preview request lock poisoned")
+                .waiters,
+        );
+        if self
+            .active
+            .get(key)
+            .is_some_and(|active| Arc::ptr_eq(active, request))
+        {
+            self.active.remove(key);
+        }
+        for waiter in &waiters {
+            let changes = self.schedule.release_scope(&waiter.id);
+            self.apply_schedule_changes(changes);
+        }
+        waiters
+    }
+}
+
+impl RenderQueue {
+    pub(super) fn worker_count(&self) -> usize {
+        if self.lane == RenderLevel::Full {
+            crate::jobs::loupe_worker_count()
+        } else {
+            crate::jobs::image_worker_count()
+        }
+    }
+
+    pub(super) fn spawn_worker(&self, app: CoreRuntime, worker_index: usize) {
+        let queue = self.clone();
+        app.clone()
+            .spawn_named(format!("oxy-{:?}-{worker_index}", self.lane), move || {
+                loop {
+                    let request = {
+                        let mut pending = queue.work.0.lock().expect("preview queue lock poisoned");
+                        while pending.pending.is_empty()
+                            && pending.sessions.is_empty()
+                            && !app.is_stopping()
+                        {
+                            pending = queue
+                                .work
+                                .1
+                                .wait(pending)
+                                .expect("preview queue lock poisoned");
+                        }
+                        if app.is_stopping() {
+                            return;
+                        }
+                        pending.start_task()
+                    };
+                    match request {
+                        Some(WorkerTask::Session(session)) => queue.run_session(session),
+                        Some(WorkerTask::Preview(key, request, position)) => {
+                            queue.run_preview(&app, key, request, position);
+                        }
+                        None => continue,
+                    }
+                }
+            })
+            .expect("failed to start image projection worker");
+    }
+
+    fn run_session(&self, session: SessionWork) {
+        let _foreground = self.library.foreground.enter();
+        let id = session.id;
+        if !session.cancellation.is_cancelled() {
+            // A failed adapter must not permanently remove a full worker.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                (session.run)(session.cancellation);
+            }));
+        }
+        self.work
+            .0
+            .lock()
+            .expect("preview queue lock poisoned")
+            .active_sessions
+            .remove(&id);
+        self.work.1.notify_all();
+    }
+
+    fn run_preview(
+        &self,
+        app: &CoreRuntime,
+        key: RequestKey,
+        request: Arc<Mutex<WorkRequest>>,
+        position: SchedulePosition,
+    ) {
+        let _foreground = (position.tier <= 1).then(|| self.library.foreground.enter());
+        let (source_revision, valid_at, cancellation) = {
+            let request = request
+                .lock()
+                .expect("active preview request lock poisoned");
+            (
+                request.source_revision.clone(),
+                request.valid_at,
+                request.cancellation.clone(),
+            )
+        };
+        let (result, completions) = match oxy_media::preview_for_app_with_completion(
+            &source_revision.path,
+            &source_revision.preview_dir,
+            source_revision.level,
+            priority_from_position(position),
+            source_revision.kind,
+            &cancellation,
+        ) {
+            Ok(preview) => (Ok(preview.result), preview.completions),
+            Err(error) => (Err(error.to_string()), Vec::new()),
+        };
+        let projection = if cancellation.is_cancelled() {
+            // Another consumer can own the same immutable resource.
+            // Leave its lease intact; unclaimed publication grace expires.
+            Err("preview request cancelled".to_owned())
+        } else {
+            match &result {
+                Ok(result) => self.transition(ProjectionUpdate {
+                    source_revision: source_revision.clone(),
+                    valid_at,
+                    status: ResourceLoadStatus::Ready,
+                    result: Some(result.clone()),
+                    error: None,
+                }),
+                Err(error) => self.transition(ProjectionUpdate {
+                    source_revision: source_revision.clone(),
+                    valid_at,
+                    status: ResourceLoadStatus::Error,
+                    result: None,
+                    error: Some(error.clone()),
+                }),
+            }
+        };
+        let (projection, accepted) = match projection {
+            Ok(projection)
+                if projection.status == ResourceLoadStatus::Ready
+                    && projection.result.is_some() =>
+            {
+                (Some(projection.clone()), Ok(projection))
+            }
+            Ok(projection) => (
+                Some(projection),
+                Err(result
+                    .as_ref()
+                    .err()
+                    .cloned()
+                    .unwrap_or_else(|| "image request was superseded".to_owned())),
+            ),
+            Err(error) => (None, Err(error)),
+        };
+        if let Some(projection) =
+            projection.filter(|projection| projection.error.as_deref() != Some("invalidated"))
+        {
+            let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(projection)));
+        }
+        for completion in completions {
+            self.spawn_persistence_completion(
+                app.clone(),
+                source_revision.clone(),
+                valid_at,
+                completion,
+            );
+        }
+        let is_interim = !cancellation.is_cancelled()
+            && result
+                .as_ref()
+                .is_ok_and(|result| result.satisfaction == Some(MediaSatisfaction::Interim));
+        if is_interim {
+            // Keep the request active after the displayable Interim
+            // reply. Its subscribers and cancellation token continue
+            // to own the no-Interim upgrade and its queue priority.
+            let mut active = request
+                .lock()
+                .expect("active preview request lock poisoned");
+            for waiter in &mut active.waiters {
+                if !waiter.interim_delivered {
+                    let _ = waiter.sender.send(accepted.clone());
+                    waiter.interim_delivered = true;
+                }
+            }
+            drop(active);
+        }
+        let final_accepted = if is_interim {
+            match self.run_interim_upgrade(
+                app,
+                &source_revision,
+                valid_at,
+                priority_from_position(position),
+                &cancellation,
+            ) {
+                Ok(Some(projection)) => Ok(projection),
+                Ok(None) => accepted,
+                Err(error) => Err(error),
+            }
+        } else {
+            accepted
+        };
+        let waiters = self
+            .work
+            .0
+            .lock()
+            .expect("preview queue lock poisoned")
+            .finish_preview(&key, &request);
+        for waiter in waiters {
+            if !waiter.interim_delivered {
+                let _ = waiter.sender.send(final_accepted.clone());
+            }
+        }
+        self.work.1.notify_all();
+    }
+
+    fn run_interim_upgrade(
+        &self,
+        app: &CoreRuntime,
+        source_revision: &ProjectionSourceRevision,
+        valid_at: u64,
+        priority: PreviewPriority,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<ImageProjection>, String> {
+        // Thumbnail Interim is the terminal display contract: this level has no
+        // native upgrade phase, and the frontend settles it as displayable.
+        if source_revision.level == RenderLevel::Thumbnail || cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        let upgrade = match oxy_media::preview_for_app_upgrade(
+            &source_revision.path,
+            &source_revision.preview_dir,
+            source_revision.level,
+            priority,
+            source_revision.kind,
+            cancellation,
+        ) {
+            Ok(upgrade) => upgrade,
+            Err(_) if cancellation.is_cancelled() => return Ok(None),
+            Err(error) => {
+                let message = error.to_string();
+                let projection = self.transition_interim_upgrade_error(
+                    source_revision,
+                    valid_at,
+                    message.clone(),
+                )?;
+                let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(projection)));
+                return Err(message);
+            }
+        };
+        if cancellation.is_cancelled() {
+            return Ok(None);
+        }
+        if upgrade.result.satisfaction != Some(MediaSatisfaction::Satisfied) {
+            let message = "preview upgrade did not produce a satisfied artifact".to_owned();
+            let projection =
+                self.transition_interim_upgrade_error(source_revision, valid_at, message.clone())?;
+            let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(projection)));
+            return Err(message);
+        }
+        let resource_id = upgrade
+            .result
+            .resource
+            .as_ref()
+            .map(|resource| resource.resource_id.clone());
+        let projection = self.transition(ProjectionUpdate {
+            source_revision: source_revision.clone(),
+            valid_at,
+            status: ResourceLoadStatus::Ready,
+            result: Some(upgrade.result),
+            error: None,
+        });
+        let projection = projection?;
+        let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(
+            projection.clone(),
+        )));
+        for completion in upgrade.completions {
+            if resource_id.is_some() {
+                self.spawn_persistence_completion(
+                    app.clone(),
+                    source_revision.clone(),
+                    valid_at,
+                    completion,
+                );
+            }
+        }
+        Ok(Some(projection))
+    }
+
+    fn spawn_persistence_completion(
+        &self,
+        app: CoreRuntime,
+        source_revision: ProjectionSourceRevision,
+        valid_at: u64,
+        completion: Receiver<oxy_media::PersistenceCompletion>,
+    ) {
+        let queue = self.clone();
+        let _ = app.clone().spawn_blocking(move || {
+            let Ok(completion) = completion.recv() else {
+                return;
+            };
+            let (resource_id, managed_path, persistence) = match completion {
+                oxy_media::PersistenceCompletion::Persisted { resource_id, path } => {
+                    (resource_id, Some(path), MediaPersistence::Persisted)
+                }
+                oxy_media::PersistenceCompletion::Failed { resource_id, .. } => {
+                    (resource_id, None, MediaPersistence::Skipped)
+                }
+            };
+            let current = queue
+                .projections
+                .read()
+                .expect("image projection lock poisoned")
+                .get(&(source_revision.path.clone(), source_revision.level))
+                .filter(|projection| {
+                    projection.source_revision == source_revision.token()
+                        && projection.valid_at == valid_at
+                        && projection.result.as_ref().and_then(|result| {
+                            result
+                                .resource
+                                .as_ref()
+                                .map(|resource| &resource.resource_id)
+                        }) == Some(&resource_id)
+                })
+                .cloned();
+            let Some(current) = current else {
+                return;
+            };
+            let Some(mut result) = current.result else {
+                return;
+            };
+            if let Some(managed_path) = managed_path {
+                result.path = managed_path.clone();
+                queue.cache.schedule_prune(Some(managed_path));
+            }
+            result.persistence = Some(persistence);
+            if let Ok(projection) = queue.transition(ProjectionUpdate {
+                source_revision,
+                valid_at,
+                status: ResourceLoadStatus::Ready,
+                result: Some(result),
+                error: None,
+            }) {
+                let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(projection)));
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{PreviewRequest, tests::thumbnail_queue};
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn finishing_a_replaced_decode_preserves_its_successor_and_both_waiters() {
+        let directory = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(directory.path());
+        let app = CoreRuntime::default();
+        let path = directory.path().join("shared.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let request = |id: &str, priority| {
+            queue
+                .request(
+                    &app,
+                    PreviewRequest {
+                        selection: None,
+                        request_id: id.into(),
+                        path: path.clone(),
+                        preview_dir: directory.path().join("previews"),
+                        level: RenderLevel::Thumbnail,
+                        priority,
+                        rank: 0,
+                    },
+                )
+                .unwrap()
+        };
+
+        // Drive the same handoff used by the worker loop without racing a
+        // decoder thread. The promoted request has the same key, a new validAt
+        // and ownership of both consumer channels.
+        let start = || {
+            let mut work = queue.work.0.lock().unwrap();
+            let Some(WorkerTask::Preview(key, active, position)) = work.start_task() else {
+                panic!("expected pending thumbnail");
+            };
+            assert!(work.pending_keys.is_empty());
+            (key, active, position)
+        };
+        let (initial, nearby) = request("nearby", PreviewPriority::Nearby);
+        let (old_key, old, _) = start();
+        let (promoted, selected) = request("selected", PreviewPriority::Loupe);
+        let (key, replacement, position) = start();
+        assert_eq!(key, old_key);
+        assert!(promoted.valid_at > initial.valid_at);
+        assert!(old.lock().unwrap().cancellation.is_cancelled());
+        {
+            let mut work = queue.work.0.lock().unwrap();
+            assert!(work.finish_preview(&old_key, &old).is_empty());
+            assert!(Arc::ptr_eq(&work.active[&key], &replacement));
+        }
+        queue.run_preview(&app, key, replacement, position);
+        for receiver in [nearby, selected] {
+            let reply = receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.status, ResourceLoadStatus::Ready);
+            assert_eq!(reply.valid_at, promoted.valid_at);
+        }
+        let (cached, _) = request("cached", PreviewPriority::Visible);
+        assert_eq!(cached.valid_at, promoted.valid_at);
+        assert_eq!(cached.status, ResourceLoadStatus::Ready);
+        let resource = cached.result.unwrap().resource.unwrap();
+        oxy_media::shared_resource_registry().release(&resource.resource_id);
+        let snapshot = queue.debug_snapshot().unwrap();
+        assert!(snapshot.active.is_empty() && snapshot.pending.is_empty());
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+}
