@@ -1455,6 +1455,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         onRelocateRoot={handleRelocateRoot}
         activeSession={activeSession}
         currentPath={currentPath}
+        rootPageLoading={currentPath === activeRootPath &&
+          (progressivelyFilterMetadata ? progressiveMetadataQuery : assetsQuery).isLoading}
         onOpen={handleOpen}
         onNavigate={(session, path) => { handleNavigate(session, path); if (peopleMode) globalPeople.setSurface("folder"); }}
         onRemove={handleRemove}
