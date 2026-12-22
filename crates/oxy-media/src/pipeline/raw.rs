@@ -526,13 +526,15 @@ fn render_developed(
 ) -> Result<PreviewResult, MediaError> {
     let quality = if level == RenderLevel::Full { 95 } else { 90 };
     let mut errors = initial_error.into_iter().collect::<Vec<_>>();
+    let started = std::time::Instant::now();
     for backend in plan_backends(level) {
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
         let destination = artifacts.temporary_output(".jpg")?;
         let mut completed_facts = None;
-        let started = std::time::Instant::now();
+        let mut decode_ms = None;
+        let mut encode_ms = None;
         let result = match backend {
             #[cfg(target_os = "macos")]
             RawBackend::AppleCoreImage => {
@@ -542,13 +544,21 @@ fn render_developed(
             RawBackend::AppleImageIo => {
                 apple_image_io::render_jpeg(path, &destination, max_size, quality)
             }
-            #[cfg(target_os = "windows")]
-            RawBackend::WindowsWic => decode_backend(path, backend, max_size, cancellation)
-                .and_then(|decoded| encode_developed(decoded, &destination, quality, cancellation))
-                .map(|facts| completed_facts = Some(facts)),
-            RawBackend::LibRawDevelopment => decode_backend(path, backend, max_size, cancellation)
-                .and_then(|decoded| encode_developed(decoded, &destination, quality, cancellation))
-                .map(|facts| completed_facts = Some(facts)),
+            _ => {
+                let decoding = std::time::Instant::now();
+                decode_backend(path, backend, max_size, cancellation).and_then(|decoded| {
+                    decode_ms = Some(decoding.elapsed().as_millis() as u64);
+                    let encoding = std::time::Instant::now();
+                    completed_facts = Some(encode_developed(
+                        decoded,
+                        &destination,
+                        quality,
+                        cancellation,
+                    )?);
+                    encode_ms = Some(encoding.elapsed().as_millis() as u64);
+                    Ok(())
+                })
+            }
         };
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
@@ -629,6 +639,10 @@ fn render_developed(
                 )?;
                 result.diagnostics = Some(crate::types::PreviewDiagnostics {
                     backend: Some(format!("{backend:?}")),
+                    decode_ms,
+                    encode_ms,
+                    // Include unsuccessful attempts in total, but keep the
+                    // successful backend's decode and encode phases separate.
                     total_ms: Some(started.elapsed().as_millis() as u64),
                     fallback_reason: (!errors.is_empty()).then(|| errors.join("; ")),
                     ..Default::default()
@@ -656,7 +670,13 @@ fn encode_developed(
         return Err(MediaError::Cancelled);
     }
     // Preserve decoder pixels. Display sharpening was validated only for Sony HIF.
-    write_jpeg_atomically(&decoded.image, destination, quality, RAW_DEVELOPED_JPEG)?;
+    crate::cache::write_jpeg_atomically_cancelled(
+        &decoded.image,
+        destination,
+        quality,
+        RAW_DEVELOPED_JPEG,
+        || cancellation.is_cancelled(),
+    )?;
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }

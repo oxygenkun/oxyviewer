@@ -37,6 +37,7 @@ struct LibRawProcessedImage {
 
 unsafe extern "C" {
     fn libraw_init(flags: c_uint) -> *mut LibRawData;
+    fn oxy_libraw_init_full(flags: c_uint) -> *mut LibRawData;
     fn libraw_close(raw: *mut LibRawData);
     fn libraw_open_buffer(raw: *mut LibRawData, bytes: *const c_void, len: usize) -> c_int;
     fn libraw_unpack(raw: *mut LibRawData) -> c_int;
@@ -191,7 +192,7 @@ fn developed_preview(
         return Err("RAW development cancelled".into());
     }
     let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
-    let raw = Processor::open_cancellable(input.bytes(), Some(cancellation))?;
+    let raw = Processor::open_cancellable(input.bytes(), Some(cancellation), full)?;
     unsafe {
         if full {
             oxy_libraw_configure_full(raw.inner);
@@ -240,8 +241,15 @@ impl<'c> Processor<'c> {
         })
     }
 
-    fn new() -> Result<Self, String> {
-        let inner = unsafe { libraw_init(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK) };
+    fn new(full: bool) -> Result<Self, String> {
+        let init = if full {
+            oxy_libraw_init_full
+        } else {
+            libraw_init
+        };
+        // SAFETY: both constructors allocate a LibRaw processor owned by
+        // this handle. libraw_close uses its virtual destructor.
+        let inner = unsafe { init(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK) };
         if inner.is_null() {
             return Err("initialization failed".into());
         }
@@ -252,14 +260,15 @@ impl<'c> Processor<'c> {
     }
 
     fn open_buffer(bytes: &'c [u8]) -> Result<Self, String> {
-        Self::open_cancellable(bytes, None)
+        Self::open_cancellable(bytes, None, false)
     }
 
     fn open_cancellable(
         bytes: &'c [u8],
         cancellation: Option<&'c crate::control::CancellationToken>,
+        full: bool,
     ) -> Result<Self, String> {
-        let processor = Self::new()?;
+        let processor = Self::new(full)?;
         if let Some(cancellation) = cancellation {
             // LibRaw only invokes this callback synchronously during operations.
             // Callers keep the borrowed token alive through Processor::drop.
@@ -369,8 +378,101 @@ fn check(code: c_int) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod cancellation_tests {
+mod tests {
     use super::*;
+
+    unsafe extern "C" {
+        fn oxy_libraw_check_vng(
+            pixels: *mut [u16; 4],
+            width: u16,
+            height: u16,
+            filters: u32,
+            reference: i32,
+        ) -> i32;
+    }
+
+    #[test]
+    fn four_channel_bayer_matches_libraw_across_bands_and_at_borders() {
+        let check = |pixels: &mut [[u16; 4]], w: u16, h: u16, filters, reference| {
+            assert_eq!(pixels.len(), usize::from(w) * usize::from(h));
+            // SAFETY: the aligned slice covers every pixel. Both synchronous
+            // processors release their borrow before returning.
+            unsafe { oxy_libraw_check_vng(pixels.as_mut_ptr(), w, h, filters, reference) }
+        };
+        for (w, h) in [(8u16, 8u16), (61, 261), (82, 519)] {
+            for layout in [0xe4u32, 0x1b, 0xb4, 0x4b] {
+                let mut seed = 0x3967_218c_u32;
+                let mut pixels = vec![[0u16; 4]; usize::from(w) * usize::from(h)];
+                for row in pixels.chunks_mut(usize::from(w)).skip(8) {
+                    for pixel in row {
+                        for channel in pixel {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            *channel = (seed >> 16) as u16;
+                        }
+                    }
+                }
+                let filters = layout * 0x01010101;
+                let mut reference = pixels.clone();
+                assert_eq!(check(&mut reference, w, h, filters, 1), 1);
+                assert_eq!(check(&mut pixels, w, h, filters, 0), 1);
+                assert_eq!(pixels, reference);
+            }
+        }
+        for filters in [0, 9, 0x94949494, 0xe4e41be4] {
+            let mut pixels = [[42; 4]; 64];
+            assert_eq!(check(&mut pixels, 8, 8, filters, 0), 0);
+            assert_eq!(pixels, [[42; 4]; 64]);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires OXY_RAW_FIXTURE for full sensor development"]
+    fn full_sensor_and_jpeg_match_the_reference_pipeline() {
+        let path = std::path::PathBuf::from(std::env::var_os("OXY_RAW_FIXTURE").unwrap());
+        let input = crate::media_input::MediaInput::open(&path).unwrap();
+        let reference = {
+            let raw = Processor::open_buffer(input.bytes()).unwrap();
+            // SAFETY: this processor owns the borrowed mapping until the
+            // synchronous reference development completes.
+            unsafe {
+                oxy_libraw_configure_full(raw.inner);
+                check(libraw_unpack(raw.inner)).unwrap();
+                check(libraw_dcraw_process(raw.inner)).unwrap();
+            }
+            ProcessedImage::developed(&raw).unwrap().decode().unwrap()
+        };
+        let current = developed(&path, None, &Default::default()).unwrap().image;
+        assert_eq!(current.color(), reference.color());
+        assert_eq!(current.as_bytes().len(), reference.as_bytes().len());
+        assert!(current.as_bytes() == reference.as_bytes());
+        let mut previous = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut previous, 95)
+            .encode_image(&reference)
+            .unwrap();
+        drop(reference);
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("developed.jpg");
+        crate::cache::write_jpeg_atomically(
+            &current,
+            &out,
+            95,
+            crate::presentation::RAW_DEVELOPED_JPEG,
+        )
+        .unwrap();
+        drop(current);
+        let before = image::load_from_memory(&previous).unwrap().into_rgb8();
+        let after = image::open(&out).unwrap().into_rgb8();
+        assert_eq!(before.dimensions(), after.dimensions());
+        let mut sums = [0_u64; 3];
+        for (a, b) in before.pixels().zip(after.pixels()) {
+            for (i, sum) in sums.iter_mut().enumerate() {
+                *sum += u64::from(a[i].abs_diff(b[i]));
+            }
+        }
+        let means = sums.map(|sum| sum as f64 / before.pixels().len() as f64);
+        println!("Developed sensor pixels identical, JPEG mean absolute RGB delta {means:?}");
+        assert!(means.iter().all(|&mean| mean <= 3.));
+    }
 
     #[test]
     fn progress_callback_observes_cancellation_and_prevents_new_development() {

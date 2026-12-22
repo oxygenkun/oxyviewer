@@ -12,13 +12,13 @@ use windows::{
         Foundation::GENERIC_READ,
         Graphics::Imaging::{
             GUID_WICPixelFormat24bppRGB, IWICBitmapCodecInfo, IWICBitmapDecoderInfo,
-            IWICBitmapFrameDecode, IWICDevelopRaw, WICAsShotParameterSet,
+            IWICBitmapFrameDecode, IWICDevelopRaw, IWICMetadataQueryReader, WICAsShotParameterSet,
             WICComponentEnumerateRefresh, WICDecodeMetadataCacheOnDemand, WICDecoder,
             WICRawRenderModeBestQuality,
         },
         System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear, PropVariantToUInt32},
     },
-    core::{GUID, Interface, PCWSTR},
+    core::{GUID, Interface, PCWSTR, w},
 };
 
 const MICROSOFT_RAW: GUID = GUID::from_u128(0x41945702_8302_44a6_9445_ac98e8afa086);
@@ -103,18 +103,39 @@ pub(crate) fn codecs() -> Result<Vec<RawSystemCodec>, MediaError> {
     Ok(codecs)
 }
 
-fn metadata(frame: &IWICBitmapFrameDecode, query: &str) -> Option<u32> {
-    let reader = unsafe { frame.GetMetadataQueryReader() }.ok()?;
-    let query = query.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
+fn metadata(reader: Option<&IWICMetadataQueryReader>, query: PCWSTR) -> Option<u32> {
+    let reader = reader?;
     let mut value = PROPVARIANT::default();
-    let result = unsafe { reader.GetMetadataByName(PCWSTR(query.as_ptr()), &mut value) }
+    let result = unsafe { reader.GetMetadataByName(query, &mut value) }
         .and_then(|()| unsafe { PropVariantToUInt32(&value) })
         .ok();
     let _ = unsafe { PropVariantClear(&mut value) };
     result
 }
 
-fn open(path: &Path) -> Result<IWICBitmapFrameDecode, MediaError> {
+fn require_microsoft_srgb(color_space: Option<u32>) -> Result<(), MediaError> {
+    if color_space != Some(1) {
+        return Err(MediaError::Color(
+            "system RAW frame has no verified sRGB output; using built-in development".into(),
+        ));
+    }
+    Ok(())
+}
+
+struct RawFrame {
+    frame: IWICBitmapFrameDecode,
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+}
+
+impl RawFrame {
+    fn display(&self) -> DisplayDimensions {
+        EncodedDimensions((self.width, self.height).into()).to_display(self.orientation.to_exif())
+    }
+}
+
+fn open(path: &Path) -> Result<RawFrame, MediaError> {
     let factory = factory()?;
     let path = wide_path(path);
     let decoder = unsafe {
@@ -140,56 +161,38 @@ fn open(path: &Path) -> Result<IWICBitmapFrameDecode, MediaError> {
         let srgb = unsafe { factory.CreateColorContext() }.map_err(wic_error)?;
         unsafe { srgb.InitializeFromExifColorSpace(1) }.map_err(wic_error)?;
         unsafe { raw.SetDestinationColorContext(&srgb) }.map_err(wic_error)?;
-    } else if metadata(&frame, "/ifd/exif/{ushort=40961}") != Some(1) {
-        return Err(MediaError::Color(
-            "system RAW frame has no verified sRGB output; using built-in development".into(),
-        ));
     }
-    Ok(frame)
-}
-
-fn frame_dimensions(frame: &IWICBitmapFrameDecode) -> Result<(u32, u32, Orientation), MediaError> {
+    // Query the actual codec frame once. A camera tag from a separate
+    // parser cannot certify the color space produced by this decoder.
+    let reader = unsafe { frame.GetMetadataQueryReader() }.ok();
+    if id == MICROSOFT_RAW {
+        require_microsoft_srgb(metadata(reader.as_ref(), w!("/ifd/exif/{ushort=40961}")))?;
+    }
     let mut width = 0;
     let mut height = 0;
     unsafe { frame.GetSize(&mut width, &mut height) }.map_err(wic_error)?;
-    let orientation = metadata(frame, "/ifd/{ushort=274}")
+    let orientation = metadata(reader.as_ref(), w!("/ifd/{ushort=274}"))
         .and_then(|value| u8::try_from(value).ok())
         .and_then(Orientation::from_exif)
         .ok_or_else(|| native_error("RAW display orientation is unavailable"))?;
     if width == 0 || height == 0 {
         return Err(native_error("RAW frame is empty"));
     }
-    Ok((width, height, orientation))
+    Ok(RawFrame {
+        frame,
+        width,
+        height,
+        orientation,
+    })
 }
 
 pub(crate) fn dimensions(path: &Path) -> Result<crate::ImageDimensions, MediaError> {
     let _apartment = ComApartment::enter();
-    let frame = open(path)?;
-    let (width, height, orientation) = frame_dimensions(&frame)?;
-    Ok(EncodedDimensions((width, height).into())
-        .to_display(orientation.to_exif())
-        .0)
+    Ok(open(path)?.display().0)
 }
 
-pub(crate) fn decode(
-    path: &Path,
-    cancellation: &CancellationToken,
-) -> Result<DecodedImage, MediaError> {
-    if cancellation.is_cancelled() {
-        return Err(MediaError::Cancelled);
-    }
-    let _apartment = ComApartment::enter();
-    let frame = open(path)?;
-    let (width, height, orientation) = frame_dimensions(&frame)?;
-    let display = EncodedDimensions((width, height).into()).to_display(orientation.to_exif());
-    if let Ok(reference) = crate::backends::libraw::dimensions(path)
-        && !native_extent_matches(display.0, reference)
-    {
-        return Err(native_error(
-            "system RAW frame does not cover native sensor detail",
-        ));
-    }
-    if unsafe { frame.GetPixelFormat() }.map_err(wic_error)? != GUID_WICPixelFormat24bppRGB {
+fn rgb_layout(format: GUID, width: u32, height: u32) -> Result<(u32, usize), MediaError> {
+    if format != GUID_WICPixelFormat24bppRGB {
         return Err(native_error(
             "system RAW full requires a qualified RGB24 frame",
         ));
@@ -201,6 +204,43 @@ pub(crate) fn decode(
         .checked_mul(height as usize)
         .filter(|size| *size <= 1024 * 1024 * 1024)
         .ok_or_else(|| native_error("RAW frame exceeds pixel memory budget"))?;
+    Ok((stride, bytes))
+}
+
+pub(crate) fn decode(
+    path: &Path,
+    cancellation: &CancellationToken,
+) -> Result<DecodedImage, MediaError> {
+    if cancellation.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let _apartment = ComApartment::enter();
+    let opened = open(path)?;
+    if cancellation.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let display = opened.display();
+    let RawFrame {
+        frame,
+        width,
+        height,
+        orientation,
+    } = opened;
+    let format = unsafe { frame.GetPixelFormat() }.map_err(wic_error)?;
+    let (stride, bytes) = rgb_layout(format, width, height)?;
+    // Only an otherwise viable frame needs the sensor check. Revalidate the
+    // mapping and reuse this selection's successful LibRaw dimensions probe.
+    if let Ok(input) = crate::media_input::MediaInput::open(path)
+        && let Ok(reference) = input.raw_dimensions()
+        && !native_extent_matches(display.0, reference)
+    {
+        return Err(native_error(
+            "system RAW frame does not cover native sensor detail",
+        ));
+    }
+    if cancellation.is_cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let mut pixels = Vec::new();
     pixels
         .try_reserve_exact(bytes)
@@ -269,6 +309,26 @@ fn native_extent_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn microsoft_frame_requires_explicit_srgb() {
+        assert!(require_microsoft_srgb(Some(1)).is_ok());
+        for color in [None, Some(0), Some(2), Some(0xffff)] {
+            assert!(matches!(
+                require_microsoft_srgb(color),
+                Err(MediaError::Color(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_formats_and_oversized_frames_before_sensor_probe() {
+        let rgb = GUID_WICPixelFormat24bppRGB;
+        assert_eq!(rgb_layout(rgb, 4008, 6008).unwrap(), (12024, 12024 * 6008));
+        assert!(rgb_layout(GUID::from_u128(0), 4008, 6008).is_err());
+        assert!(rgb_layout(rgb, u32::MAX, 1).is_err());
+        assert!(rgb_layout(rgb, 20000, 20000).is_err());
+    }
+
     #[test]
     fn rejects_preview_or_upscaled_extents_but_accepts_rotation_and_active_area() {
         let reference = (4688, 7028).into();

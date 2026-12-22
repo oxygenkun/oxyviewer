@@ -7,6 +7,7 @@ fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let libraw_dir = manifest_dir.join("../../3rdpart/libraw");
     let wrapper = manifest_dir.join("src/backends/libraw/wrapper.cpp");
+    let bayer = manifest_dir.join("src/backends/libraw/bayer.cpp");
 
     track_native_archives(&manifest_dir);
     build_apple_media(&manifest_dir);
@@ -21,6 +22,7 @@ fn main() {
     build_libjpeg(&manifest_dir);
 
     println!("cargo:rerun-if-changed={}", wrapper.display());
+    println!("cargo:rerun-if-changed={}", bayer.display());
     println!(
         "cargo:rerun-if-changed={}",
         libraw_dir.join("libraw").display()
@@ -46,7 +48,11 @@ fn main() {
         .flag_if_supported("-Wno-unused-result")
         .flag_if_supported("-Wno-format-overflow")
         .flag_if_supported("-Wno-format-truncation")
-        .file(wrapper);
+        .file(wrapper)
+        .file(bayer);
+    if build.get_compiler().is_like_msvc() {
+        build.flag("/EHsc");
+    }
 
     add_cpp_sources(&mut build, &libraw_dir.join("src"));
     build.compile("oxy_libraw");
