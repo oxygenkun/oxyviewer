@@ -248,3 +248,56 @@ it("opens a mixed gallery video once, steps to a photo, and filters videos witho
     vi.useRealTimers();
   }
 });
+
+it("shows index progress instead of a false empty result and keeps partial hits available for retry", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const directory = "/demo/Field Notes";
+  const photo: AssetSummary = { id: "img", name: "coast.jpg", path: directory + "/Trips/coast.jpg",
+    extension: "jpg", kind: "jpeg", sizeBytes: 10, modifiedAtMs: 1, hasSidecar: false };
+  let status: "indexing" | "failed" | "complete" = "indexing";
+  let matches: AssetSummary[] = [];
+  vi.mocked(listLibraryRoots).mockResolvedValue([directory]);
+  vi.mocked(listAssets).mockImplementation(async (_session, _directory, query) =>
+    query.search === "coast" ? { items: matches, total: matches.length, searchStatus: status } : { items: [], total: 0 });
+  saveFolderOnboarding("done");
+  const original = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ locale: "en", view: "grid", search: "coast", searchScope: "subtree" });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flush = () => act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const refresh = async () => {
+    await act(async () => { await client.invalidateQueries({ queryKey: ["assets"] }); });
+    await flush();
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>));
+    await flush();
+    await flush();
+    expect(host.querySelector(".workspace-empty")?.textContent).toContain("Matches will appear");
+    expect(host.querySelector(".no-results")).toBeNull();
+    matches = [photo];
+    await refresh();
+    expect(host.querySelector(".search-feedback--row")?.textContent).toContain("partial results");
+    expect(host.querySelector(".asset-scroll")).toBeTruthy();
+    status = "failed";
+    await refresh();
+    expect(host.querySelector(".asset-scroll")).toBeTruthy();
+    expect(host.querySelector(".search-feedback button")?.textContent).toBe("Retry");
+    status = "complete";
+    matches = [];
+    await refresh();
+    expect(host.querySelector(".search-feedback")).toBeNull();
+    expect(host.querySelector(".workspace-empty")?.textContent).toContain("No photos match");
+    expect(host.querySelector(".workspace-empty button")?.textContent).toBe("Clear search and tags");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    client.clear();
+    useWorkspaceStore.setState(original);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

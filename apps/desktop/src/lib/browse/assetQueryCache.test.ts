@@ -36,6 +36,20 @@ describe("directoryRefreshes", () => {
     }
   });
 
+  it("uses the underlying directory revision to refresh a pinned search", () => {
+    const client = new QueryClient();
+    const refreshes = directoryRefreshes(client);
+    const key = ["assets", "session", "/photos", { search: "test" }];
+    try {
+      client.setQueryData(key, { pages: [{ ...page(2 ** 52), directoryRevision: 0 }] });
+      refreshes.accept(update);
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+    } finally {
+      refreshes.dispose();
+      client.clear();
+    }
+  });
+
   it("invalidates only matching snapshot pages across the three browse caches", () => {
     const client = new QueryClient();
     const refreshes = directoryRefreshes(client);

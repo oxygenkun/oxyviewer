@@ -1036,6 +1036,7 @@ impl AssetOrder {
                 left_key
                     .cmp(right_key)
                     .then_with(|| assets[*left].name.cmp(&assets[*right].name))
+                    .then_with(|| assets[*left].path.cmp(&assets[*right].path))
             });
             keyed.into_iter().map(|(_, index)| index).collect()
         } else {
@@ -1413,7 +1414,9 @@ fn compare_assets(left: &AssetSummary, right: &AssetSummary, sort: AssetSort) ->
         AssetSort::Size => left.size_bytes.cmp(&right.size_bytes),
         AssetSort::Kind => format!("{:?}", left.kind).cmp(&format!("{:?}", right.kind)),
     };
-    ordering.then_with(|| left.name.cmp(&right.name))
+    ordering
+        .then_with(|| left.name.cmp(&right.name))
+        .then_with(|| left.path.cmp(&right.path))
 }
 
 fn rename_asset(source: &Path, new_name: &str) -> Result<FileOperationResult, FsError> {

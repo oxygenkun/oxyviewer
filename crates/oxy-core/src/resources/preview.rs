@@ -124,7 +124,7 @@ struct WorkState {
     pending_keys: HashMap<PreviewScheduleKey, HashSet<RequestKey>>,
     active: HashMap<RequestKey, Arc<Mutex<WorkRequest>>>,
     schedule: ScopedIntentScheduler<PreviewScheduleKey, String>,
-    active_directory: Option<PathBuf>,
+    active_directory: Option<crate::resources::MediaScope>,
     cancelled_before_admission: VecDeque<(String, Instant)>,
 }
 
@@ -164,8 +164,8 @@ impl WorkState {
         cross_folder
             || self
                 .active_directory
-                .as_deref()
-                .is_none_or(|directory| path.parent() == Some(directory))
+                .as_ref()
+                .is_none_or(|directory| directory.contains(path))
     }
     fn select_full(&mut self, path: &std::path::Path) -> u64 {
         if let Some((current, epoch)) = &self.selection
@@ -281,8 +281,8 @@ impl WorkState {
     ) -> bool {
         let same_directory = self
             .active_directory
-            .as_deref()
-            .is_some_and(|directory| identity.path.parent() == Some(directory));
+            .as_ref()
+            .is_some_and(|directory| directory.contains(&identity.path));
         let mut retained = self
             .active
             .values()
@@ -514,7 +514,10 @@ impl PreviewQueue {
         self.queue(key.level).release_schedule(scope_id, epoch, key)
     }
 
-    pub fn clear_pending_outside_directory(&self, directory: &std::path::Path) -> usize {
+    pub(crate) fn clear_pending_outside_directory(
+        &self,
+        directory: &crate::resources::MediaScope,
+    ) -> usize {
         self.thumbnail.clear_pending_outside_directory(directory)
             + self.loupe.clear_pending_outside_directory(directory)
     }
@@ -738,24 +741,27 @@ impl RenderQueue {
 
     /// Drops work that has not started for assets outside the directory the
     /// user is currently viewing and cancels active work outside it.
-    pub fn clear_pending_outside_directory(&self, directory: &std::path::Path) -> usize {
+    pub(crate) fn clear_pending_outside_directory(
+        &self,
+        directory: &crate::resources::MediaScope,
+    ) -> usize {
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         work.active_directory = Some(directory.to_owned());
         work.sessions.retain(|session| {
-            if session.path.parent() == Some(directory) {
+            if directory.contains(&session.path) {
                 return true;
             }
             session.cancellation.cancel();
             false
         });
         for (path, cancellation) in work.active_sessions.values() {
-            if path.parent() != Some(directory) {
+            if !directory.contains(path) {
                 cancellation.cancel();
             }
         }
         let removed = work
             .pending
-            .remove_if(|key, _| key.source_revision.path.parent() != Some(directory));
+            .remove_if(|key, _| !directory.contains(&key.source_revision.path));
         for (key, request, _) in &removed {
             let schedule_key = PreviewScheduleKey {
                 path: key.source_revision.path.clone(),
@@ -773,7 +779,7 @@ impl RenderQueue {
             }
         }
         for (key, request) in &work.active {
-            if key.source_revision.path.parent() != Some(directory) {
+            if !directory.contains(&key.source_revision.path) {
                 request
                     .lock()
                     .expect("active preview request lock poisoned")
@@ -1092,7 +1098,10 @@ mod tests {
         let token = request.cancellation.clone();
         {
             let mut work = queue.work.0.lock().unwrap();
-            work.active_directory = Some(directory.path().join("current"));
+            work.active_directory = Some(crate::resources::MediaScope {
+                base: directory.path().join("current"),
+                recursive: false,
+            });
             assert!(!work.accepts_directory(&key.source_revision.path, false));
             assert!(work.accepts_directory(&key.source_revision.path, true));
             work.active
@@ -1267,7 +1276,10 @@ mod tests {
     fn retains_only_a_bounded_number_of_started_thumbnails_and_reuses_them() {
         let directory = tempfile::tempdir().unwrap();
         let mut work = WorkState {
-            active_directory: Some(directory.path().to_owned()),
+            active_directory: Some(crate::resources::MediaScope {
+                base: directory.path().to_owned(),
+                recursive: false,
+            }),
             ..Default::default()
         };
         let mut keys = Vec::new();
@@ -1318,10 +1330,13 @@ mod tests {
                 thumbnail_work(directory.path(), "image.hif", PreviewPriority::Visible);
             let token = request.cancellation.clone();
             let mut work = WorkState {
-                active_directory: Some(if same_directory {
-                    directory.path().to_owned()
-                } else {
-                    directory.path().join("other")
+                active_directory: Some(crate::resources::MediaScope {
+                    recursive: false,
+                    base: if same_directory {
+                        directory.path().to_owned()
+                    } else {
+                        directory.path().join("other")
+                    },
                 }),
                 ..Default::default()
             };
@@ -1340,7 +1355,10 @@ mod tests {
             thumbnail_work(directory.path(), "pending.hif", PreviewPriority::Visible);
         {
             let mut work = queue.work.0.lock().unwrap();
-            work.active_directory = Some(directory.path().to_owned());
+            work.active_directory = Some(crate::resources::MediaScope {
+                base: directory.path().to_owned(),
+                recursive: false,
+            });
             work.pending_keys
                 .insert(schedule_key(&key), HashSet::from([key.clone()]));
             work.pending.push(
@@ -1388,7 +1406,10 @@ mod tests {
             .unwrap()
             .active
             .insert(key, Arc::new(Mutex::new(request)));
-        queue.clear_pending_outside_directory(&directory.path().join("other"));
+        queue.clear_pending_outside_directory(&crate::resources::MediaScope {
+            base: directory.path().join("other"),
+            recursive: false,
+        });
         assert!(token.is_cancelled());
     }
 

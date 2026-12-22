@@ -63,9 +63,10 @@
   transition: color var(--transition-control), background-color var(--transition-control), border-color var(--transition-control);
 }
 .search-field:focus-within { border-color: var(--accent); box-shadow: var(--focus-ring); }
-.search-field input { min-width: 0; flex: 1; border: 0; outline: 0; color: var(--text); background: transparent; font-size: 0.6875rem; }
+.search-field input { min-width: 0; min-height: 0; flex: 1; padding: 0; border: 0; outline: 0; box-shadow: none; color: var(--text); background: transparent; font-size: 0.6875rem; }
+.search-field input:placeholder-shown { text-overflow: ellipsis; }
 .search-field input::placeholder { color: var(--faint); }
-.search-field button { display: grid; place-items: center; padding: 2px; border-radius: 3px; color: var(--muted); background: transparent; }
+.search-field > button { display: grid; place-items: center; padding: 2px; border-radius: 3px; color: var(--muted); background: transparent; }
 .search-field kbd {
   padding: 2px 5px;
   border: 1px solid var(--line);
@@ -76,18 +77,116 @@
 }
 
 .search-field > svg, .search-field > button, .search-field > kbd { flex-shrink: 0; }
-.search-field button { min-width: 24px; min-height: 24px; }
+.search-field > button { min-width: 24px; min-height: 24px; }
 .search-field button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .search-field .search-field__token { display: flex; gap: var(--space-1); max-width: 130px; border: 1px solid var(--line); background: var(--panel); }
 .search-field__token span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.search-field__suggestions { position: absolute; z-index: 20; top: calc(100% + 5px); left: 0; right: 0; max-height: 240px; overflow: auto; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface-input); box-shadow: 0 8px 20px #0008; }
-.search-field__suggestions [role="option"] { min-height: 24px; padding: 4px 8px; cursor: pointer; }
-.search-field__suggestions [aria-selected="true"] { outline: 1px solid var(--faint); outline-offset: -1px; background: var(--panel); }
+.search-field__context {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  gap: var(--space-1);
+  padding: 2px 5px;
+  border-radius: var(--radius-control);
+  color: var(--accent);
+  background: var(--surface-selected);
+  font-size: var(--font-size-small);
+  white-space: nowrap;
+}
+.search-field__suggestions {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + var(--space-2));
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  min-width: min(15rem + 100px, 100cqi - 20px);
+  max-height: min(320px, 100vh - 100px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-vibrancy);
+  -webkit-backdrop-filter: var(--vibrancy-filter);
+  backdrop-filter: var(--vibrancy-filter);
+  box-shadow: var(--popover-shadow);
+}
+.search-field__mode {
+  display: flex;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--surface-input);
+}
+.search-field__mode .ui-button {
+  flex: 1 0 auto;
+  padding: 3px var(--space-2);
+  gap: var(--space-1);
+}
+.search-field__mode .ui-button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--surface-selected);
+  border-color: var(--line-selected);
+}
+.search-field__mode + .search-field__mode,
+.search-field__selected { margin-top: var(--space-2); }
+.search-field__selected { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.search-field__selected button {
+  max-width: 100%;
+  gap: var(--space-1);
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: inherit;
+}
+.search-field__hint, .search-field__heading { padding: var(--space-3) var(--space-2) 2px; }
+.search-field__hint [role="status"] { display: flex; align-items: center; justify-content: space-between; }
+.search-field__suggestions [role="option"] {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  font-size: var(--font-size-body);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  color: var(--text);
+}
+.search-field__suggestions [role="option"] svg { flex: none; color: var(--muted); }
+.search-field__suggestions [aria-selected="true"] { background: var(--surface-selected); }
+.search-field__suggestions [aria-selected="true"] svg { color: var(--accent); }
+.workspace:has(> .search-feedback--row) {
+  grid-template-rows: 52px 44px minmax(0, 1fr) auto 28px;
+}
+.search-feedback {
+  color: var(--text);
+  font-size: var(--font-size-small);
+  overflow-wrap: anywhere;
+}
+.search-feedback--row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-1) var(--space-4);
+  min-height: 34px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-input);
+}
+.search-feedback--row span { max-height: 3em; overflow: auto; }
+.search-feedback--row button { flex: none; }
+.workspace .search-spinner, .folder-search__state .search-spinner { flex: none; color: var(--accent); }
+.workspace .search-warning, .folder-search__state .search-warning { flex: none; color: var(--warning); }
+@container (max-width: 35rem) {
+  .search-field__context span { display: none; }
+  .search-field__mode .ui-button { padding-inline: 2px; }
+}
+@container (max-width: calc(15rem + 100px)) {
+  .search-field__mode { flex-direction: column; }
+  .search-field__mode .ui-button { justify-content: flex-start; padding-inline: var(--space-3); }
+}
 @media (max-width: 900px) { .search-field kbd { display: none; } }
-.search-field__selected { display: flex; flex-wrap: wrap; gap: var(--space-1); padding: 4px; }
-.search-field__selected button { display: flex; gap: var(--space-1); text-align: left; overflow-wrap: anywhere; border: 1px solid var(--line); }
-.search-field__mode { display: flex; gap: var(--space-2); padding: 4px; }
-.search-field__mode [aria-pressed="true"] { outline: 1px solid currentColor; background: var(--panel); }
 .search-query-error { position: absolute; top: 96px; left: 0; right: 0; z-index: 10; padding: 8px; background: var(--panel); color: var(--danger-text); }
 @media (max-width: 900px) { .search-field > .search-field__token { max-width: 65px; } }
 .search-field > button.is-pending { outline: 2px solid var(--accent); }

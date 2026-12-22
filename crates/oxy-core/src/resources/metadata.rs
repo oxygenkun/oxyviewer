@@ -50,7 +50,7 @@ struct WorkState {
     stopping: bool,
     pending: CoalescingPriorityQueue<RequestKey, Request, MetadataRequestPriority>,
     active: HashMap<RequestKey, Arc<Mutex<Request>>>,
-    active_directory: Option<PathBuf>,
+    active_directory: Option<crate::resources::MediaScope>,
 }
 
 #[derive(Default)]
@@ -326,11 +326,14 @@ impl MetadataQueue {
     /// Drops work that has not started for assets outside the directory the
     /// user is currently viewing. Active reads are allowed to finish so cache
     /// and projection transitions remain consistent.
-    pub fn clear_pending_outside_directory(&self, directory: &std::path::Path) -> usize {
+    pub(crate) fn clear_pending_outside_directory(
+        &self,
+        directory: &crate::resources::MediaScope,
+    ) -> usize {
         let mut work = self.work.0.lock().expect("metadata queue lock poisoned");
         work.active_directory = Some(directory.to_owned());
         work.pending
-            .remove_if(|key, _| key.path.parent() != Some(directory))
+            .remove_if(|key, _| !directory.contains(&key.path))
             .len()
     }
 
@@ -444,8 +447,8 @@ impl MetadataQueue {
         }
         if work
             .active_directory
-            .as_deref()
-            .is_some_and(|directory| key.path.parent() != Some(directory))
+            .as_ref()
+            .is_some_and(|directory| !directory.contains(&key.path))
         {
             return Err("metadata request left the active directory".into());
         }
@@ -511,8 +514,8 @@ impl MetadataQueue {
             || !self.is_current(&key)
             || work
                 .active_directory
-                .as_deref()
-                .is_some_and(|directory| key.path.parent() != Some(directory))
+                .as_ref()
+                .is_some_and(|directory| !directory.contains(&key.path))
         {
             return Err("metadata request invalidated during admission".into());
         }

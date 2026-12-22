@@ -9,7 +9,7 @@ export function directoryRefreshes(client: QueryClient) {
 
   function refresh(query: Query, revisions: Set<number>) {
     const data = query.state.data as InfiniteData<Page<AssetSummary>> | undefined;
-    const revision = data?.pages[0]?.snapshotRevision;
+    const revision = data?.pages[0]?.directoryRevision ?? data?.pages[0]?.snapshotRevision;
     if (revision == null || !revisions.has(revision) || query.state.isInvalidated) return;
     void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
   }

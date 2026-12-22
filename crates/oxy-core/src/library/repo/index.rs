@@ -129,6 +129,41 @@ pub(crate) fn directory_assets(
         .collect::<Result<_, _>>()
 }
 
+/// Stream borrowed paths first so a selective substring search does not allocate
+/// a full AssetSummary for every row in the library.
+pub(crate) fn matching_assets(
+    connection: &Connection,
+    root: &Path,
+    current: &Path,
+    scan_id: Option<i64>,
+    kind: Option<AssetKind>,
+    mut matches: impl FnMut(&Path) -> bool,
+) -> rusqlite::Result<Vec<AssetSummary>> {
+    let mut statement = connection.prepare(
+        "SELECT id,path,name,extension,kind,size_bytes,modified_at_ms,has_sidecar
+           FROM indexed_assets
+          WHERE root_path=?1 AND parent_path<>?2
+            AND (?3 IS NULL OR scan_id=?3) AND (?4 IS NULL OR kind=?4)",
+    )?;
+    let mut rows = statement.query(params![
+        root.to_string_lossy(),
+        current.to_string_lossy(),
+        scan_id,
+        kind.map(kind_name),
+    ])?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next()? {
+        if matches(Path::new(
+            row.get_ref("path")?
+                .as_str()
+                .map_err(|_| rusqlite::Error::InvalidQuery)?,
+        )) {
+            result.push(asset_from_row(row)?);
+        }
+    }
+    Ok(result)
+}
+
 pub(crate) fn has_completed_index(
     connection: &Connection,
     root: &str,

@@ -189,6 +189,10 @@ the current rating or filter value.
 - Center the search field in the 52px toolbar, with the sidebar toggle on the
   left and view controls on the right. At the 600px content breakpoint the
   search field hides the shortcut hint. Show the photo count in the status bar.
+- Use compact button groups for search scope and tag matching. Keep the active
+  cross-folder scope visible when the popup closes. Show index progress in the
+  empty workspace until the first match arrives, then above the status bar so
+  the first row of photos stays visible. Preserve partial matches on failure.
 - Keep independent content scrolling and the existing virtual thumbnail geometry.
 - Show the current photo path on the left of the workspace status bar. Place
   Loupe preview quality and decode progress immediately after the file name.

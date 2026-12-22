@@ -108,10 +108,22 @@ pub enum TagMatchMode {
     Any,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum AssetSearchScope {
+    #[default]
+    Folder,
+    Subtree,
+    Root,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct AssetQuery {
+    #[serde(default)]
+    pub search_scope: AssetSearchScope,
     pub person_tuple_filter: Option<PersonTupleFilter>,
     #[serde(default)]
     pub tag_ids: Vec<CustomTagId>,
@@ -168,7 +180,7 @@ pub enum AssetSort {
     Kind,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum SortDirection {
@@ -219,6 +231,10 @@ pub struct BrowsePage {
     pub page: Page<AssetSummary>,
     pub progress: DirectoryBrowseProgress,
     pub snapshot_revision: Option<u64>,
+    /// The underlying directory for validation and sidecar warming. A filtered
+    /// page has its own independent snapshot_revision for continuation.
+    pub directory_revision: u64,
+    pub search_status: Option<DirectorySearchStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

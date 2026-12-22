@@ -1,8 +1,8 @@
 //! Folder browsing and application query/invalidation coordination.
 use crate::browse::snapshots::{BrowseError, Validation};
 use crate::browse::types::{
-    AssetQuery, BrowsePage, DirectoryBrowseProgress, DirectorySearchResult, DirectoryTreeSnapshot,
-    FolderSession,
+    AssetQuery, AssetSearchScope, BrowsePage, DirectoryBrowseProgress, DirectorySearchResult,
+    DirectoryTreeSnapshot, FolderSession,
 };
 use crate::resources::{metadata::MetadataQueue, preview::PreviewQueue};
 use crate::{browse::tree_queue::DirectoryTreeQueue, library::scheduling::LibraryIndexQueue};
@@ -23,6 +23,7 @@ use std::{
 
 /// A validated media location. Dropping an obsolete page leaves both queues alone.
 pub struct PreparedMediaDirectory {
+    scope: crate::resources::MediaScope,
     directory: PathBuf,
     metadata: MetadataQueue,
     previews: PreviewQueue,
@@ -32,10 +33,8 @@ pub struct PreparedMediaDirectory {
 impl PreparedMediaDirectory {
     /// Apply only after the caller accepts the page's navigation generation.
     pub fn activate(self) {
-        self.metadata
-            .clear_pending_outside_directory(&self.directory);
-        self.previews
-            .clear_pending_outside_directory(&self.directory);
+        self.metadata.clear_pending_outside_directory(&self.scope);
+        self.previews.clear_pending_outside_directory(&self.scope);
         if let Some((tree, session)) = self.tree {
             tree.set_active(session, self.directory);
         }
@@ -43,6 +42,7 @@ impl PreparedMediaDirectory {
 }
 
 pub struct BrowseService {
+    pub(crate) searches: super::search::Searches,
     pub(crate) tag_browser: super::tag_browser::TagBrowser,
     pub(crate) files: Arc<FsCatalog>,
     pub(crate) library: Arc<Library>,
@@ -135,15 +135,12 @@ impl BrowseService {
         }
         let app = self.runtime.clone();
         let files = self.files.clone();
-        let metadata = self.metadata.clone();
         let library = self.library.clone();
         let snapshots = self.snapshots.clone();
-        let tags = self.tags.clone();
-        let people = self.people.clone();
         {
             let allow_names = crate::files::NameListing::supports(&query);
             let offset = cursor.unwrap_or(0);
-            let _foreground = if offset > 0 && snapshot_revision.is_some() && allow_names {
+            let _foreground = if offset > 0 && snapshot_revision.is_some() {
                 library.foreground.enter_continuation()
             } else {
                 library.foreground.enter()
@@ -160,27 +157,25 @@ impl BrowseService {
                 ..Default::default()
             };
             let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
-            // Preserve existing library-wide search semantics. Ordinary browsing
-            // uses independent snapshots even during an incomplete root index.
-            if query.person_tuple_filter.is_none()
-                && query
-                    .search
-                    .as_ref()
-                    .is_some_and(|search| !search.is_empty())
-                && let Some(page) = library
-                    .list_assets(&root, &directory, &query, cursor.unwrap_or(0))
-                    .map_err(|error| error.to_string())?
-            {
-                progress.source = "index".into();
-                progress.stage = "ready".into();
-                progress.cache_ms = started.elapsed().as_millis() as u64;
-                progress.elapsed_ms = progress.cache_ms;
-                return Ok(BrowsePage {
-                    page,
-                    progress,
-                    snapshot_revision: None,
-                });
-            }
+            let filtered = query.search.as_ref().is_some_and(|s| !s.is_empty())
+                || query.kind.is_some()
+                || query.needs_metadata_enrichment()
+                || !query.tag_ids.is_empty()
+                || query.person_tuple_filter.is_some();
+            let pinned = if filtered {
+                snapshot_revision
+                    .map(|revision| {
+                        self.searches
+                            .pinned(&progress.session_id, &directory, &query, revision)
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
+            let directory_revision = pinned
+                .as_ref()
+                .map(|view| view.directory_revision)
+                .or(snapshot_revision);
             let mut last_report = Instant::now();
             let mut scanning = false;
             let mut enumeration_end = Instant::now();
@@ -212,7 +207,7 @@ impl BrowseService {
                 .browse_directory_revision(
                     &root,
                     &directory,
-                    snapshot_revision,
+                    directory_revision,
                     &files,
                     allow_names,
                     &mut report,
@@ -256,6 +251,7 @@ impl BrowseService {
                 let _ = app.publish(CoreEvent::DirectoryBrowseProgress(progress.clone()));
             }
             let sort_started = Instant::now();
+            let mut search = pinned;
             let page = if let Some((page, attributes_start, elapsed)) = name_page {
                 if scanning {
                     progress.sort_ms =
@@ -267,34 +263,20 @@ impl BrowseService {
             } else if let Some(page) = read.snapshot.unfiltered_page(&query, offset) {
                 page
             } else {
-                // A metadata filter cannot be answered from the cheap directory scan:
-                // flags reach the summary only through the sidecar/XMP enrichment pass.
-                let assets = read.snapshot.assets().expect("complete snapshot");
-                let tagged_assets = if query.tag_ids.is_empty() {
-                    None
-                } else {
-                    Some(
-                        tags.filter_assets_by_tags(assets, &query)
-                            .map_err(|error| error.to_string())?,
-                    )
+                let view = match search.take() {
+                    Some(view) => view,
+                    None => self.search_assets(
+                        &progress.session_id,
+                        &root,
+                        &directory,
+                        &query,
+                        read.revision,
+                        read.snapshot.assets().expect("complete snapshot"),
+                    )?,
                 };
-                let candidates = tagged_assets.as_deref().unwrap_or(assets);
-                let tuple_assets = query
-                    .person_tuple_filter
-                    .as_ref()
-                    .map(|filter| people.filter_assets_by_tuple(&directory, candidates, filter))
-                    .transpose()
-                    .map_err(|error| error.to_string())?;
-                let candidates = tuple_assets.as_deref().unwrap_or(candidates);
-                if query.needs_metadata_enrichment() {
-                    let mut assets = candidates.to_vec();
-                    metadata
-                        .enrich_summaries(&mut assets)
-                        .map_err(|error| error.to_string())?;
-                    crate::files::page_assets(&assets, &query, offset)
-                } else {
-                    crate::files::page_assets(candidates, &query, offset)
-                }
+                let page = view.page(offset);
+                search = Some(view);
+                page
             };
             if let Some(assets) = read.snapshot.assets() {
                 progress.sort_ms = sort_started.elapsed().as_millis() as u64;
@@ -359,7 +341,9 @@ impl BrowseService {
             Ok(BrowsePage {
                 page,
                 progress,
-                snapshot_revision: Some(read.revision),
+                snapshot_revision: Some(search.as_ref().map_or(read.revision, |v| v.revision)),
+                directory_revision: read.revision,
+                search_status: search.map(|view| view.status),
             })
         }
     }
@@ -420,6 +404,24 @@ impl BrowseService {
     ) -> Result<(), String> {
         self.prepare_active_directory(session_id, directory)?
             .activate();
+        Ok(())
+    }
+
+    pub fn set_search_directory(
+        &self,
+        session_id: String,
+        directory: PathBuf,
+        scope: AssetSearchScope,
+    ) -> Result<(), String> {
+        let mut prepared = self.prepare_active_directory(session_id.clone(), directory)?;
+        if scope == AssetSearchScope::Root {
+            prepared.scope.base = self
+                .files
+                .session_root(&session_id)
+                .map_err(|e| e.to_string())?;
+        }
+        prepared.scope.recursive = scope != AssetSearchScope::Folder;
+        prepared.activate();
         Ok(())
     }
 
@@ -499,6 +501,10 @@ impl BrowseService {
 
     fn media_directory(&self, directory: PathBuf) -> PreparedMediaDirectory {
         PreparedMediaDirectory {
+            scope: crate::resources::MediaScope {
+                base: directory.clone(),
+                recursive: false,
+            },
             directory,
             metadata: self.metadata_queue.clone(),
             previews: self.preview_queue.clone(),
@@ -569,6 +575,8 @@ impl BrowseService {
 mod tests {
     use super::*;
     use crate::{AppPaths, OxyApp};
+
+    mod search;
 
     fn host(directory: &std::path::Path) -> OxyApp {
         OxyApp::open(AppPaths {

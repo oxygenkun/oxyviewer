@@ -8,8 +8,8 @@ import { useWorkspaceStore } from "@/store";
 
 it("combines filename, subtree AND/OR and paging in the browser demo", async () => {
   const query = { sort: "name" as const, direction: "ascending" as const, pageSize: 250 };
-  // Use the demo's global filename search to discover its stable fixture paths.
-  const all = await listAssets("demo", "/demo", { ...query, search: "." });
+  // Use the demo's root filename search to discover its stable fixture paths.
+  const all = await listAssets("demo", "/demo", { ...query, searchScope: "root", search: "." });
   expect(all.items.length).toBeGreaterThan(1);
   const [a, b] = all.items;
   const directory = a.path.slice(0, a.path.lastIndexOf("/"));

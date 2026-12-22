@@ -4,6 +4,8 @@
 //! Deleting every row here only costs a re-scan; no user-owned fact is stored
 //! in these tables.
 
+mod stages;
+
 use crate::browse::types::{
     AssetQuery, AssetSummary, DirectorySearchMatch, DirectorySummary, Page,
 };
@@ -16,6 +18,7 @@ use crate::library::{
     MAX_PAGE_SIZE,
 };
 use parking_lot::MutexGuard;
+pub(super) use stages::{AssetPlan, AssetStep};
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashSet, hash_map::Entry},
@@ -220,32 +223,35 @@ impl Library {
         mut scan_directories: impl FnMut(&Path) -> Result<Vec<DirectorySummary>, FsError>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Option<IndexStats>, LibraryError> {
-        if cancelled() || self.foreground.is_stopped() {
+        let Some(reservation) = self.reserve_index(root, &cancelled)? else {
             return Ok(None);
-        }
-        let root = root
-            .canonicalize()
-            .map_err(|error| LibraryError::IndexDirectory {
-                path: root.to_owned(),
-                source: error.into(),
-            })?;
-        let invalidated = Arc::new(AtomicBool::new(false));
-        {
-            let mut active = self.indexing_roots.lock();
-            let Entry::Vacant(entry) = active.entry(root.clone()) else {
-                return Ok(None);
-            };
-            entry.insert(Arc::clone(&invalidated));
-        }
-        let cancelled = || invalidated.load(AtomicOrdering::Acquire) || cancelled();
-        let result = self.index_root_inner(
-            &root,
+        };
+        let Some(gate) = self.lock_index(&|| cancelled() || reservation.invalidated()) else {
+            return Ok(None);
+        };
+        let Some(mut plan) = self.discover_directories(
+            &gate,
+            reservation,
             &mut report_progress,
             &mut scan_directories,
             &cancelled,
-        );
-        self.indexing_roots.lock().remove(&root);
-        result
+        )?
+        else {
+            return Ok(None);
+        };
+        loop {
+            match self.index_asset_directory(
+                &gate,
+                &mut plan,
+                &mut report_progress,
+                || {},
+                &cancelled,
+            )? {
+                AssetStep::More => {}
+                AssetStep::Complete(stats) => return Ok(Some(stats)),
+                AssetStep::Cancelled | AssetStep::Rediscover => return Ok(None),
+            }
+        }
     }
 
     pub fn list_assets(
@@ -368,173 +374,6 @@ impl Library {
         Ok(())
     }
 
-    fn index_root_inner(
-        &self,
-        root: &Path,
-        report_progress: &mut impl FnMut(IndexProgress),
-        scan_directories: &mut impl FnMut(&Path) -> Result<Vec<DirectorySummary>, FsError>,
-        cancelled: &impl Fn() -> bool,
-    ) -> Result<Option<IndexStats>, LibraryError> {
-        let stopped = || cancelled() || self.foreground.is_stopped();
-        let _gate = loop {
-            if stopped() {
-                return Ok(None);
-            }
-            if let Some(guard) = self.index_gate.try_lock_for(Duration::from_millis(30)) {
-                break guard;
-            }
-        };
-        let index_started = Instant::now();
-        let Some(scan_id) = self.begin_scan(root, &stopped)? else {
-            return Ok(None);
-        };
-        let mut queue = DirectoryPriorityQueue::new(root.to_owned());
-        let mut discovered_directories = Vec::new();
-        let mut directory_count = 0;
-
-        // Finish the tree before doing any asset work. A failed branch must
-        // not hide readable siblings, nor allow cleanup of unvisited rows.
-        while let Some((directory, depth)) = queue.pop_next() {
-            if stopped() {
-                return Ok(None);
-            }
-            let progress = IndexProgress {
-                scan_id,
-                root_path: root.to_owned(),
-                current_directory: directory.clone(),
-                pending_directory_count: queue.pending.len(),
-                asset_count: 0,
-                directory_count,
-                stage: IndexStage::Directories,
-            };
-            report_progress(progress.clone());
-            self.foreground.wait_for_background_or_cancel(cancelled);
-            if stopped() || !self.contains_root(root)? {
-                return Ok(None);
-            }
-            let directories = match scan_directories(&directory) {
-                Ok(directories) => directories,
-                Err(FsError::Cancelled) => return Ok(None),
-                Err(source) => {
-                    let error = LibraryError::IndexDirectory {
-                        path: directory,
-                        source,
-                    };
-                    if depth == 0 {
-                        return Err(error);
-                    }
-                    queue.first_error.get_or_insert(error);
-                    continue;
-                }
-            };
-            let children = queue.enqueue_children(depth, directories, &stopped);
-            if stopped()
-                || !self.write_directory_index_batch(
-                    root,
-                    &directory,
-                    scan_id,
-                    &children,
-                    &stopped,
-                    |committed| {
-                        report_progress(IndexProgress {
-                            pending_directory_count: queue.pending.len(),
-                            directory_count: directory_count + committed,
-                            ..progress.clone()
-                        });
-                    },
-                )?
-            {
-                return Ok(None);
-            }
-            directory_count += children.len();
-            discovered_directories.push(directory);
-        }
-        if stopped() {
-            return Ok(None);
-        }
-        if let Some(error) = queue.first_error {
-            return Err(error);
-        }
-        drop(queue);
-        if !self.finish_directory_index(root, scan_id, directory_count, &stopped)? {
-            return Ok(None);
-        }
-
-        let mut first_error = None;
-        let mut asset_count = 0;
-        for (index, directory) in discovered_directories.iter().enumerate() {
-            if stopped() {
-                return Ok(None);
-            }
-            let progress = IndexProgress {
-                scan_id,
-                root_path: root.to_owned(),
-                current_directory: directory.clone(),
-                pending_directory_count: discovered_directories.len() - index,
-                asset_count,
-                directory_count,
-                stage: IndexStage::Assets,
-            };
-            report_progress(progress.clone());
-            self.foreground.wait_for_background_or_cancel(cancelled);
-            // A foreground listing can first appear while the worker yields.
-            self.snapshots.wait_for_listing(root, directory, cancelled);
-            if stopped() || !self.contains_root(root)? {
-                return Ok(None);
-            }
-            let assets = if let Some(assets) =
-                self.snapshots
-                    .validated_directory_assets(root, directory, index_started)
-            {
-                assets
-            } else {
-                match crate::files::scan_assets_with_progress_and_cancel(
-                    directory,
-                    |_| self.foreground.wait_for_background_or_cancel(cancelled),
-                    stopped,
-                ) {
-                    Ok(assets) => Arc::new(assets),
-                    Err(FsError::Cancelled) => return Ok(None),
-                    Err(source) => {
-                        let error = LibraryError::IndexDirectory {
-                            path: directory.clone(),
-                            source,
-                        };
-                        if directory == root {
-                            return Err(error);
-                        }
-                        first_error.get_or_insert(error);
-                        continue;
-                    }
-                }
-            };
-            if stopped()
-                || !self.write_asset_index_batch(root, directory, scan_id, &assets, &stopped)?
-            {
-                return Ok(None);
-            }
-            asset_count += assets.len();
-            report_progress(IndexProgress {
-                pending_directory_count: progress.pending_directory_count - 1,
-                asset_count,
-                ..progress
-            });
-        }
-        if stopped() {
-            return Ok(None);
-        }
-        if let Some(error) = first_error {
-            return Err(error);
-        }
-        if !self.finish_index(root, scan_id, asset_count, directory_count, &stopped)? {
-            return Ok(None);
-        }
-        Ok(Some(IndexStats {
-            asset_count,
-            directory_count,
-        }))
-    }
-
     /// Check after taking the writer so refresh cannot race a queued commit.
     /// Check again before committing so cancellation during cleanup rolls back
     /// both the old-row deletions and the completion marker.
@@ -604,13 +443,14 @@ impl Library {
         Ok(true)
     }
 
-    pub(crate) fn write_asset_index_batch(
+    fn write_asset_slices(
         &self,
         root: &Path,
         parent: &Path,
         scan_id: i64,
         assets: &[AssetSummary],
         cancelled: &impl Fn() -> bool,
+        mut checkpoint: impl FnMut(),
     ) -> Result<bool, LibraryError> {
         let mut offset = 0;
         while offset < assets.len() {
@@ -636,6 +476,7 @@ impl Library {
             else {
                 return Ok(false);
             };
+            checkpoint();
         }
         Ok(true)
     }
@@ -704,6 +545,20 @@ fn directory_ancestors(root: &Path, directory: &Path) -> Vec<DirectorySummary> {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+impl Library {
+    pub(crate) fn write_asset_index_batch(
+        &self,
+        root: &Path,
+        parent: &Path,
+        scan_id: i64,
+        assets: &[AssetSummary],
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<bool, LibraryError> {
+        self.write_asset_slices(root, parent, scan_id, assets, cancelled, || {})
+    }
 }
 
 #[cfg(test)]
