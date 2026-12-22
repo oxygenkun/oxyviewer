@@ -234,7 +234,10 @@ impl MetadataService {
                 match &edit {
                     Edit::Patch(patch) => {
                         self.metadata
-                            .patch_metadata(&asset.path, asset.kind, patch)
+                            .edit_sidecar(&asset.path, || {
+                                self.runtime.is_stopping() || ticket.is_cancelled()
+                            })
+                            .and_then(|edit| edit.patch(patch))
                             .map_err(|error| error.to_string())?;
                     }
                 }
