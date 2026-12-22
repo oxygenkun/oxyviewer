@@ -178,7 +178,7 @@ impl BrowseService {
             let mut last_report = Instant::now();
             let mut scanning = false;
             let read = snapshots
-                .browse_directory_revision(&root, &directory, snapshot_revision, |scan| {
+                .browse_directory_revision(&root, &directory, snapshot_revision, &files, |scan| {
                     if !scanning {
                         progress.cache_ms = started.elapsed().as_millis() as u64;
                         scanning = true;

@@ -25,7 +25,7 @@ use crate::browse::{
     repo,
     types::{AssetQuery, AssetSummary, Page},
 };
-use crate::files::{AssetOrder, FsError, TagDirectoryEntries};
+use crate::files::{AssetOrder, FsCatalog, FsError, ScanContext, TagDirectoryEntries};
 use parking_lot::Mutex;
 use rusqlite::Connection;
 use std::{
@@ -352,7 +352,7 @@ impl BrowseSnapshots {
         directory: &Path,
         report: impl FnMut(crate::files::ScanProgress),
     ) -> Result<DirectoryRead, BrowseError> {
-        self.browse_directory_revision(root, directory, None, report)
+        self.browse_directory_revision(root, directory, None, &FsCatalog::default(), report)
     }
 
     pub(crate) fn browse_directory_revision(
@@ -360,6 +360,7 @@ impl BrowseSnapshots {
         root: &Path,
         directory: &Path,
         revision: Option<u64>,
+        catalog: &FsCatalog,
         report: impl FnMut(crate::files::ScanProgress),
     ) -> Result<DirectoryRead, BrowseError> {
         let slot = self.directory_slot(root, directory)?;
@@ -452,7 +453,8 @@ impl BrowseSnapshots {
             }
             state.epoch
         };
-        let assets = self.scan_browse_directory(root, directory, report)?;
+        let mut children = ScanContext::begin(catalog);
+        let assets = self.scan_browse_directory(root, directory, &mut children, report)?;
         let publish = self.publish_directory(root, directory, &slot, epoch, assets.clone())?;
         if !publish.published {
             return Err(BrowseError::StaleDirectorySnapshot);
@@ -463,13 +465,17 @@ impl BrowseSnapshots {
             .as_ref()
             .filter(|current| Arc::ptr_eq(&current.assets, &assets))
             .ok_or(BrowseError::StaleDirectorySnapshot)?;
+        let snapshot = Arc::clone(snapshot);
+        let revision = state.revision;
+        drop(state);
+        children.publish(catalog, directory);
         Ok(DirectoryRead {
-            snapshot: Arc::clone(snapshot),
+            snapshot,
             source: "filesystem",
             needs_validation: false,
             epoch,
             error: None,
-            revision: state.revision,
+            revision,
             snapshot_serialize_ms: 0,
             snapshot_persist_ms: publish.enqueue_ms,
         })
@@ -479,6 +485,7 @@ impl BrowseSnapshots {
         &self,
         root: &Path,
         directory: &Path,
+        children: &mut ScanContext,
         mut report: impl FnMut(crate::files::ScanProgress),
     ) -> Result<Arc<Vec<AssetSummary>>, BrowseError> {
         report(crate::files::ScanProgress {
@@ -491,12 +498,17 @@ impl BrowseSnapshots {
         if !resolved.starts_with(root) {
             return Err(crate::files::FsError::OutsideSessionRoot(resolved).into());
         }
-        Ok(Arc::new(crate::files::scan_assets_with_progress(
+        if directory != resolved {
+            children.discard();
+        }
+        Ok(Arc::new(crate::files::scan_assets_with_context(
             directory,
             |mut scan| {
                 scan.resolve_ms = resolve_ms;
                 report(scan);
             },
+            || false,
+            children,
         )?))
     }
 
@@ -574,7 +586,7 @@ impl BrowseSnapshots {
             state.current.clone()
         };
         let result = self
-            .scan_browse_directory(root, directory, |progress| {
+            .scan_browse_directory(root, directory, &mut ScanContext::Background, |progress| {
                 self.foreground.wait_for_background();
                 report(progress);
             })
@@ -926,6 +938,43 @@ mod tests {
         thread,
     };
     use tempfile::tempdir;
+
+    #[test]
+    fn cold_listing_supplies_tree_and_index_without_a_second_enumeration() {
+        let volume = tempdir().unwrap();
+        let root = volume.path().canonicalize().unwrap();
+        let library = Library::in_memory().unwrap();
+        let catalog = FsCatalog::default();
+        let session = catalog.open_folder(&root).unwrap();
+        fs::create_dir(root.join("album")).unwrap();
+        fs::write(root.join("a.jpg"), b"photo").unwrap();
+        let read = library
+            .snapshots
+            .browse_directory_revision(&root, &root, None, &catalog, |_| {})
+            .unwrap();
+        assert_eq!(read.snapshot.assets.len(), 1);
+        let children = catalog
+            .scan_index_directories_cached(&root, || panic!("second enumeration"))
+            .unwrap();
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].name, "album");
+        catalog
+            .set_directory_expanded(&session.id, &root, true)
+            .unwrap();
+        let tree = catalog.load_directory_children(&session.id, &root).unwrap();
+        assert_eq!(tree.root.children.unwrap()[0].entry, children[0]);
+        catalog.invalidate_directory(&root);
+        // A memory hit is not proof of the current set of child directories.
+        library
+            .snapshots
+            .browse_directory_revision(&root, &root, None, &catalog, |_| {})
+            .unwrap();
+        fs::create_dir(root.join("later")).unwrap();
+        assert_eq!(
+            catalog.list_directories(&session.id, None).unwrap().len(),
+            2
+        );
+    }
 
     #[test]
     fn memory_snapshot_reads_do_not_wait_for_background_sqlite_persistence() {
@@ -1573,7 +1622,13 @@ mod tests {
             .unwrap();
         let next = library
             .snapshots
-            .browse_directory_revision(&root, &root, Some(original.revision), |_| {})
+            .browse_directory_revision(
+                &root,
+                &root,
+                Some(original.revision),
+                &FsCatalog::default(),
+                |_| {},
+            )
             .unwrap();
         assert!(Arc::ptr_eq(&original.snapshot, &next.snapshot));
         assert_eq!(
@@ -1599,6 +1654,7 @@ mod tests {
                 &root,
                 &root,
                 Some(original.revision),
+                &FsCatalog::default(),
                 |_| {}
             ),
             Err(BrowseError::StaleDirectorySnapshot)
