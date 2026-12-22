@@ -182,7 +182,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const [browsePhotoLocation, setBrowsePhotoLocation] = useState<{
     sessionId: string; directory: string; photo: AssetSummary;
   }>();
-  const tagLocateRequest = useRef(0);
+  const locateRequest = useRef(0);
   const [tupleSelections, setTupleSelections] = useState<Record<string, PersonTupleFilter | undefined>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [noticeExpanded, setNoticeExpanded] = useState(false);
@@ -284,7 +284,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const currentPath = activeSession
     ? workspace.currentDirectories[activeSession.rootPath] ?? activeSession.rootPath
     : undefined;
-  const activeScope = sidebarMode === "browse" && (search.trim() || tagIds.length) ? searchScope : "folder";
+  const filename = search.trim();
+  const searching = Boolean(filename || tagIds.length);
+  const activeScope = sidebarMode === "browse" && searching ? searchScope : "folder";
   const waitingForBrowseMedia = !tagsMode && Boolean(activeSession && currentPath && (
     mediaDirectoryNotice?.startsWith("tags\0") ||
     activeScope !== "folder" && mediaDirectoryNotice !== `${activeSession.id}\0${currentPath}\0${activeScope}`
@@ -470,7 +472,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const query = useMemo<AssetQuery>(() => ({
     ...(videosOnly ? { kind: "video" as const } : {}),
     personTupleFilter: tupleFilter,
-    search: search.trim() || undefined,
+    search: filename || undefined,
     searchScope: activeScope,
     tagIds: tagIds.length ? tagIds : undefined,
     tagMatch,
@@ -480,13 +482,13 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     sort,
     direction,
     pageSize: 250,
-  }), [tupleFilter, videosOnly, colorLabels, direction, minimumRating, pickLabels, search, activeScope, sort, tagIds, tagMatch]);
+  }), [tupleFilter, videosOnly, colorLabels, direction, minimumRating, pickLabels, filename, activeScope, sort, tagIds, tagMatch]);
   const metadataFiltersActive = Boolean(minimumRating || colorLabels.length || pickLabels.length);
   if (metadataFiltersActive && activeId) filteredFocusRef.current = activeId;
   const filteredFocusRestoreId = metadataFiltersActive ? undefined : filteredFocusRef.current;
-  const progressivelyFilterMetadata = Boolean(!tupleFilter && !search && !tagIds.length && (minimumRating || colorLabels.length || pickLabels.length));
+  const progressivelyFilterMetadata = Boolean(!tupleFilter && !searching && (minimumRating || colorLabels.length || pickLabels.length));
   const metadataRecords = useMetadataProjectionStore((state) => progressivelyFilterMetadata ? state.records : NO_METADATA_RECORDS);
-  const shouldPreloadFilteredAssets = Boolean(videosOnly || tagIds.length || search || minimumRating || colorLabels.length || pickLabels.length);
+  const shouldPreloadFilteredAssets = Boolean(videosOnly || searching || minimumRating || colorLabels.length || pickLabels.length);
   const preloadQuery = useMemo<AssetQuery>(() => ({
     sort: "name",
     direction: "ascending",
@@ -582,7 +584,6 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   });
   const cheapAssets = viewport?.loaded ?? sequentialAssets;
   const tagBrowse = useTagBrowse({ enabled: tagsMode, activeId, inLoupe: view === "loupe", hiddenPaths: deletion.hiddenPaths });
-  useEffect(() => () => { tagLocateRequest.current += 1; }, [tagsMode, tagBrowse.scope]);
   const tagRoot = tagBrowse.root;
   const tagDirectory = tagBrowse.directory;
   const tagSession = sessions.find((session) => session.rootPath === tagRoot);
@@ -604,6 +605,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   useEffect(activateTagMedia, [activateTagMedia]);
   const openTagFolder = useCallback((folder: { path: string; root: string }) => tagBrowse.show(folder), [tagBrowse.show]);
   const gridScope = tagsMode ? `tags:${tagBrowse.scope}` : `browse:${resultScope}`;
+  useLayoutEffect(() => () => { locateRequest.current += 1; }, [gridScope, sidebarMode]);
   const gridPosition = useMemo(() => {
     const saved = gridPositions.current.get(gridScope) ?? { scrollTop: 0 };
     gridPositions.current.delete(gridScope);
@@ -978,19 +980,27 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     }));
   }, [clearSelection, notifyActiveDirectory]);
 
-  const locateTagResult = async (target: AssetSummary | TagBrowseFolder) => {
+  const locateResult = async (target: AssetSummary | TagBrowseFolder) => {
     const photo = "id" in target ? target : undefined;
     const directory = photo ? parentFolderPath(photo.path) : target.path;
-    const rootPath = tagBrowse.tree?.roots.filter((root) => isSameOrDescendantPath(root, directory))
-      .sort((left, right) => right.length - left.length)[0];
-    const request = ++tagLocateRequest.current;
-    const isCurrent = () => request === tagLocateRequest.current && useWorkspaceStore.getState().sidebarMode === "tags";
+    // Scoped results belong to their original session, even for nested roots.
+    const rootPath = tagsMode
+      ? tagBrowse.tree?.roots.filter((root) => isSameOrDescendantPath(root, directory))
+        .sort((left, right) => right.length - left.length)[0]
+      : activeRootPath;
+    const request = ++locateRequest.current;
+    const selection = useWorkspaceStore.getState().selectedIds;
+    const isCurrent = () => {
+      const state = useWorkspaceStore.getState();
+      return request === locateRequest.current && state.sidebarMode === sidebarMode && selection === state.selectedIds;
+    };
     try {
-      if (!rootPath) throw new Error(t("folderUnavailable"));
+      if (!rootPath || !isSameOrDescendantPath(rootPath, directory)) throw new Error(t("folderUnavailable"));
       await checkLibraryRoot(directory);
       if (!isCurrent()) return;
       let session = queryClient.getQueryData<FolderSession[]>(["open-folders"])
         ?.find((candidate) => candidate.rootPath === rootPath);
+      if (!tagsMode && (!session || session.id !== activeSession?.id)) return;
       if (!session) {
         const roots = await listLibraryRoots();
         if (!isCurrent()) return;
@@ -1588,7 +1598,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               assets={tagBrowse.assets}
               folders={tagBrowse.folders}
               onOpenFolder={openTagFolder}
-              onLocateInBrowse={(target) => void locateTagResult(target)}
+              onLocateInBrowse={locateResult}
               heldAsset={tagBrowse.held?.asset}
               heldIndex={tagBrowse.held?.index}
               gridPosition={gridPosition}
@@ -1631,8 +1641,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
             </>}
           </div>
         ) : waitingForBrowseMedia || assetsLoading && !resultData && !retainingReview ? (
-          <div className="workspace-loading" role="status"><Aperture size={24} aria-hidden="true" /> {t(readingFilterMetadata ? "readingFilterMetadata" : "scanningFolder")} {currentPath?.split(/[\\/]/).pop() || activeSession.displayName}…
-            {currentBrowseProgress && <span>{t("browseDiscovered")} {currentBrowseProgress.discoveredCount.toLocaleString()} {t("mediaFiles")}</span>}
+          <div className="workspace-loading" role="status"><Aperture size={24} aria-hidden="true" />
+            {searching ? t("searchingMedia") : <>{t(readingFilterMetadata ? "readingFilterMetadata" : "scanningFolder")} {currentPath?.split(/[\\/]/).pop() || activeSession.displayName}…</>}
+            {!searching && currentBrowseProgress && <span>{t("browseDiscovered")} {currentBrowseProgress.discoveredCount.toLocaleString()} {t("mediaFiles")}</span>}
           </div>
         ) : assetsError && (!resultsLoaded || progressivelyFilterMetadata && assets.length === 0) ? (
           <div className="workspace-error is-selectable">
@@ -1643,7 +1654,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
               : <button onClick={handleOpen}><FolderPlus size={15} />{t("openFolder")}</button>}
           </div>
         ) : emptySearch && searchFeedback ? searchFeedback
-        : emptySearch && !assetsQuery.isFetching && !assetsError && (tupleFilter || search || tagIds.length) ? (
+        : emptySearch && !assetsQuery.isFetching && !assetsError && (tupleFilter || searching) ? (
           <div className="workspace-empty">
             <SearchX size={28} strokeWidth={1.5} aria-hidden="true" />
             <strong>{t("noSearchResults")}</strong>
@@ -1654,6 +1665,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         ) : (
           <AssetBrowser
             sessionId={activeSession.id}
+            searchBasePath={activeScope === "root" ? activeRootPath : activeScope === "subtree" ? currentPath : undefined}
+            onLocateInBrowse={activeScope !== "folder" ? locateResult : undefined}
             assets={displayedAssets}
             viewport={display.viewport}
             gridPosition={gridPosition}

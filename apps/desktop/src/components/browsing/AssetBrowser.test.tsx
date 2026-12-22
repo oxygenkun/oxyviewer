@@ -97,11 +97,13 @@ const render = async (
   renderedAssets = assets,
   heldAsset?: AssetSummary,
   isFetchingNextPage = false,
+  searchBasePath?: string,
 ) => {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <AssetBrowser
         assets={renderedAssets}
+        searchBasePath={searchBasePath}
         heldAsset={heldAsset}
         total={renderedAssets.length}
         hasNextPage={false}
@@ -142,6 +144,7 @@ beforeEach(() => {
     view: "grid",
     thumbnailOrientation: "landscape",
     burstGroupingEnabled: true,
+    gridMetadataVisible: true,
     activeId: undefined,
     selectedIds: [],
     settingsOpen: false,
@@ -180,6 +183,38 @@ it("shows the pagination status outside the scrollable grid while loading", asyn
 
   await render("grid", firstPage);
   expect(host.querySelector(".loading-more")).toBeNull();
+});
+
+it("distinguishes same-name results in the existing metadata line only for cross-folder searches", async () => {
+  const photos = ["/photos", "/photos/旅行/海边", "/photos/Trips/Coast"].map((folder, i) => ({
+    ...asset(i), name: "same.jpg", path: `${folder}/same.jpg`, hasSidecar: true, rating: 3,
+  }));
+  await render("grid", photos, undefined, false, "/photos");
+  const cards = [...host.querySelectorAll<HTMLButtonElement>(".asset-card")];
+  expect(cards.map(card => card.querySelector(".asset-card__name")?.textContent)).toEqual(photos.map(item => item.name));
+  expect(cards.map(card => card.querySelector(".asset-card__meta .asset-card__source")?.textContent))
+    .toEqual(["photos", "旅行/海边", "Trips/Coast"]);
+  expect(cards.map(card => card.title)).toEqual(photos.map(item => item.path));
+  expect(cards[0].querySelector(".asset-rating-badge")?.textContent).toBe("3");
+  expect(cards[0].querySelector('[title="XMP sidecar"]')).not.toBeNull();
+  expect(virtual.options.estimateSize(0)).toBe(194);
+  await switchOrientation("portrait");
+  expect(virtual.options.estimateSize(0)).toBe(274);
+  await act(async () => useWorkspaceStore.setState({ gridMetadataVisible: false }));
+  expect(cards[0].querySelector(".asset-rating-badge")).toBeNull();
+  expect(cards[0].querySelector(".asset-card__source")?.textContent).toBe("photos");
+  await render("grid", photos);
+  expect(host.querySelector(".asset-card__source")).toBeNull();
+  expect(host.querySelector(".asset-card__meta")?.textContent).toContain("jpg");
+});
+
+it("matches Windows folders by path component and leaves sibling prefixes intact", async () => {
+  const photos = ["c:\\Photos\\旅行\\海边", "C:\\Photos-Old\\Coast"].map((folder, i) => ({
+    ...asset(i), path: `${folder}\\a${i}.jpg`,
+  }));
+  await render("grid", photos, undefined, false, "C:\\Photos\\");
+  expect([...host.querySelectorAll(".asset-card__source")].map(source => source.textContent))
+    .toEqual(["旅行\\海边", "C:\\Photos-Old\\Coast"]);
 });
 
 it("drags the selected original files in grid order without collapsing selection", async () => {

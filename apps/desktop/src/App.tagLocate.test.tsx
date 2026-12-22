@@ -4,13 +4,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { addLibraryRoot, getPersonTupleAsset, listAssets, listLibraryRoots, patchMetadata, removeLibraryRoot, startTagScan } from "@/lib/api";
+import { addLibraryRoot, checkLibraryRoot, getPersonTupleAsset, listAssets, listLibraryRoots, patchMetadata, removeLibraryRoot, startTagScan } from "@/lib/api";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "@/store";
 
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/api")>(),
   listAssets: vi.fn(),
+  checkLibraryRoot: vi.fn(async () => undefined),
   preloadAssetThumbnail: vi.fn(async () => undefined),
 }));
 vi.mock("@/components/browsing/Thumbnail", () => ({ Thumbnail: () => null }));
@@ -137,6 +138,62 @@ it("filters tagged photos in the workspace and locates a match on a later Browse
     await patchMetadata([photo.path], { pickLabel: null });
     await removeLibraryRoot(library);
     useWorkspaceStore.setState(initialState);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it("locates a scoped result in its original folder and ignores a late availability check", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  vi.stubGlobal("CSS", { escape: (value: string) => value });
+  const library = "/demo/Field Notes";
+  const directory = library + "/Trips/Coast";
+  const photo = await getPersonTupleAsset(directory + "/proof-select.jpg");
+  await addLibraryRoot(library);
+  saveFolderOnboarding("done");
+  const original = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ sidebarMode: "browse", search: "proof", searchScope: "root",
+    locale: "en", view: "grid", activeId: undefined, selectedIds: [] });
+  vi.mocked(listAssets).mockImplementation(async (_id, path, query) =>
+    query.search || path === directory ? { items: [photo], total: 1 } : { items: [], total: 0 });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(100); });
+  const card = () => host.querySelector<HTMLButtonElement>('.asset-card')!;
+  const locate = async () => {
+    await act(async () => card().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })));
+    const command = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find(button => button.textContent === "Browse Containing Folder")!;
+    await act(async () => command.click());
+  };
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>));
+    await advance();
+    await advance();
+    expect(card().querySelector(".asset-card__source")?.textContent).toBe("Trips/Coast");
+    let finish!: () => void;
+    vi.mocked(checkLibraryRoot).mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    await locate();
+    await act(async () => useWorkspaceStore.getState().setSearch("select"));
+    await advance();
+    await act(async () => finish());
+    expect(useWorkspaceStore.getState().search).toBe("select");
+    await locate();
+    await advance();
+    await advance();
+    expect(useWorkspaceStore.getState()).toMatchObject({ search: "", activeId: photo.id, selectedIds: [photo.id] });
+    expect(host.querySelector(".folder-root .tree-row--active")?.textContent).toContain("Coast");
+    expect(card().querySelector(".asset-card__source")).toBeNull();
+    expect(document.activeElement?.getAttribute("title")).toBe(photo.path);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    client.clear();
+    await removeLibraryRoot(library);
+    useWorkspaceStore.setState(original);
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }

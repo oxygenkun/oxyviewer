@@ -71,3 +71,66 @@ it("returns focus on Escape and keeps the active scope visible only in browsing"
   expect(input.hasAttribute("aria-description")).toBe(false);
   expect(host.textContent).not.toContain("searchSubtree");
 });
+
+async function typeSearch(text: string) {
+  const input = host.querySelector("input")!;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  return input;
+}
+
+it("keeps rapid filename edits local, commits only the last one and submits immediately with Enter", async () => {
+  await act(async () => useWorkspaceStore.setState({ searchScope: "subtree" }));
+  vi.useFakeTimers();
+  const changes: string[] = [];
+  const stop = useWorkspaceStore.subscribe(({ search }, previous) => {
+    if (search !== previous.search) changes.push(search);
+  });
+  try {
+    for (const text of ["c", "co", "coa", "coast"]) {
+      expect((await typeSearch(text)).value).toBe(text);
+      await act(async () => vi.advanceTimersByTimeAsync(50));
+    }
+    expect(changes).toEqual([]);
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(changes).toEqual(["coast"]);
+    const input = await typeSearch("coastline");
+    await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(changes).toEqual(["coast", "coastline"]);
+    await typeSearch("");
+    expect(useWorkspaceStore.getState().search).toBe("");
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
+it("commits the draft on scope change and never revives it after clear or tag completion", async () => {
+  vi.useFakeTimers();
+  try {
+    await typeSearch("local");
+    expect(useWorkspaceStore.getState().search).toBe("local");
+    await act(async () => useWorkspaceStore.setState({ searchScope: "root" }));
+    await typeSearch("coast");
+    const scope = host.querySelectorAll<HTMLButtonElement>('[aria-label="searchScope"] button')[1];
+    await act(async () => scope.click());
+    expect(useWorkspaceStore.getState()).toMatchObject({ search: "coast", searchScope: "subtree" });
+    await typeSearch("obsolete");
+    await act(async () => useWorkspaceStore.getState().clearSearch());
+    await act(async () => vi.advanceTimersByTimeAsync(300));
+    expect(useWorkspaceStore.getState().search).toBe("");
+    const input = await typeSearch("portrait #fam");
+    await act(async () => host.querySelector<HTMLElement>('[role="option"]')!.click());
+    expect(input.value).toBe("portrait");
+    expect(useWorkspaceStore.getState()).toMatchObject({ search: "portrait", tagIds: [1] });
+    await typeSearch("sunset");
+    await act(async () => input.blur());
+    expect(useWorkspaceStore.getState().search).toBe("sunset");
+  } finally {
+    vi.useRealTimers();
+  }
+});
