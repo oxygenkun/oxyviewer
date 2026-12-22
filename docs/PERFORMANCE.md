@@ -22,6 +22,14 @@ compares cached reads with sorting the same snapshot again. For the
 report the first run and the slowest run alongside medians. Clearing the app
 profile leaves the OS filesystem cache in place.
 
+For [on-demand attributes](research/2026-12-22-snapshot-paging.md#第四轮按页加载属性),
+record the first page with an empty application profile and separately after
+remounting the test volume. Check membership, page size and snapshot source.
+Name enumeration and global sorting still precede the first page. Attribute
+timing covers the requested page on this path. Full macOS scans include bulk
+attribute reads in enumeration. Background completion and persistence finish
+later and are outside the first-frame measurement.
+
 GPUI has a separate [Release measurement and GPU readback procedure](research/2026-12-14-gpui-quality.md).
 Frame callbacks measure application progress. GPU readback checks the rendered
 pixels at simulated device scales. Neither measures physical display latency.

@@ -360,13 +360,17 @@ impl Library {
                 directory_count,
                 stage: IndexStage::Assets,
             });
+            self.foreground.wait_for_background();
+            // The foreground listing may only have been installed while we
+            // yielded. Wait before falling back to another directory scan.
+            self.snapshots
+                .wait_for_listing(root, directory, || self.foreground.is_stopped());
             if self.foreground.is_stopped() || !self.contains_root(root)? {
                 return Ok(IndexStats {
                     asset_count,
                     directory_count,
                 });
             }
-            self.foreground.wait_for_background();
             let assets = if let Some(assets) =
                 self.snapshots
                     .validated_directory_assets(root, directory, index_started)
@@ -562,6 +566,28 @@ fn directory_ancestors(root: &Path, directory: &Path) -> Vec<DirectorySummary> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn rebuilding_does_not_reuse_a_listing_from_before_this_generation() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let library = Library::in_memory().unwrap();
+        library.add_root(&root).unwrap();
+        std::fs::write(root.join("before.jpg"), b"photo").unwrap();
+        library
+            .snapshots
+            .browse_directory(&root, &root, |_| {})
+            .unwrap();
+        std::fs::rename(root.join("before.jpg"), root.join("after.jpg")).unwrap();
+
+        library.index_root(&root).unwrap();
+        let page = library
+            .list_assets(&root, &root, &AssetQuery::default(), 0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.total, 1);
+        assert_eq!(page.items[0].name, "after.jpg");
+    }
 
     #[test]
     fn directory_priority_queue_visits_all_siblings_before_descendants() {

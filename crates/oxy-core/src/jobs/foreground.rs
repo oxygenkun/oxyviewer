@@ -29,7 +29,20 @@ impl Default for ForegroundGate {
 impl ForegroundGate {
     pub fn enter(&self) -> ForegroundGuard<'_> {
         self.state.lock().active += 1;
-        ForegroundGuard(self)
+        ForegroundGuard {
+            gate: self,
+            extend_quiet_period: true,
+        }
+    }
+
+    /// Protect page reads without restarting the first page's quiet period.
+    /// Automatic paging can otherwise keep background work idle indefinitely.
+    pub(crate) fn enter_continuation(&self) -> ForegroundGuard<'_> {
+        self.state.lock().active += 1;
+        ForegroundGuard {
+            gate: self,
+            extend_quiet_period: false,
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -81,20 +94,48 @@ impl ForegroundGate {
     }
 }
 
-pub struct ForegroundGuard<'a>(&'a ForegroundGate);
+pub struct ForegroundGuard<'a> {
+    gate: &'a ForegroundGate,
+    extend_quiet_period: bool,
+}
 
 impl Drop for ForegroundGuard<'_> {
     fn drop(&mut self) {
-        let mut state = self.0.state.lock();
+        let mut state = self.gate.state.lock();
         state.active -= 1;
-        state.quiet_after = Instant::now() + Duration::from_millis(300);
-        self.0.changed.notify_all();
+        if self.extend_quiet_period {
+            state.quiet_after = Instant::now() + Duration::from_millis(300);
+        }
+        self.gate.changed.notify_all();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuation_blocks_only_while_reading_and_preserves_the_first_page_deadline() {
+        let gate = ForegroundGate::default();
+        let first = gate.enter_continuation();
+        let second = gate.enter_continuation();
+        drop(first);
+        assert!(gate.is_busy());
+        drop(second);
+        assert!(!gate.is_busy());
+
+        let page = gate.enter_continuation();
+        let started = Instant::now();
+        drop(gate.enter());
+        let deadline = gate.state.lock().quiet_after;
+        assert!(deadline >= started + Duration::from_millis(300));
+        drop(page);
+        for _ in 0..400 {
+            drop(gate.enter_continuation());
+        }
+        assert_eq!(gate.state.lock().quiet_after, deadline);
+    }
+
     #[test]
     fn background_waits_for_all_foreground_consumers() {
         let gate = ForegroundGate::default();

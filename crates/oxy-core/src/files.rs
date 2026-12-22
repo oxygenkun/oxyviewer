@@ -33,7 +33,9 @@ mod bulk_attributes;
 pub mod drag;
 pub mod external_apps;
 mod identity;
+mod lazy;
 mod scan_context;
+pub(crate) use lazy::NameListing;
 pub(crate) use scan_context::ScanContext;
 pub(crate) mod migration;
 
@@ -990,6 +992,24 @@ pub(crate) struct AssetOrder {
     indices: Box<[usize]>,
 }
 
+fn page_positions(
+    total: usize,
+    query: &AssetQuery,
+    offset: usize,
+) -> (impl Iterator<Item = usize> + Clone, Option<usize>) {
+    let size = query
+        .page_size
+        .unwrap_or(DEFAULT_PAGE_SIZE)
+        .clamp(1, MAX_PAGE_SIZE);
+    let end = offset.saturating_add(size).min(total);
+    let direction = query.direction;
+    let positions = (offset..end).map(move |position| match direction {
+        SortDirection::Ascending => position,
+        SortDirection::Descending => total - 1 - position,
+    });
+    (positions, (end < total).then_some(end))
+}
+
 impl AssetOrder {
     pub(crate) fn new(assets: &[AssetSummary], query: &AssetQuery) -> Self {
         let search = query
@@ -1038,24 +1058,14 @@ impl AssetOrder {
         offset: usize,
     ) -> Page<AssetSummary> {
         let total = self.indices.len();
-        let page_size = query
-            .page_size
-            .unwrap_or(DEFAULT_PAGE_SIZE)
-            .clamp(1, MAX_PAGE_SIZE);
-        let end = offset.saturating_add(page_size).min(total);
-        let items = (offset..end)
-            .map(|position| {
-                let rank = match query.direction {
-                    SortDirection::Ascending => position,
-                    SortDirection::Descending => total - 1 - position,
-                };
-                assets[self.indices[rank]].clone()
-            })
+        let (positions, next_cursor) = page_positions(total, query, offset);
+        let items = positions
+            .map(|rank| assets[self.indices[rank]].clone())
             .collect();
 
         Page {
             items,
-            next_cursor: (end < total).then_some(end),
+            next_cursor,
             total,
         }
     }
