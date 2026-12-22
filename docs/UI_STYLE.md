@@ -118,8 +118,12 @@ the preferred panel widths when space returns. A persistent profile also
 restores panel widths and visibility across launches. Grid and Loupe share
 the same selection and inspector. The 52px toolbar centers search between
 equal side slots. A separate 44px row holds rating, color, flag and sort
-controls. Both the image viewport and pointer zoom use the combined 96px
-header offset. The 28px status bar shows selection and thumbnail controls.
+controls. In folder browsing, the button left of the stars cycles through
+all items, tagged items and untagged items. Its icon changes from a single
+tag to stacked tags to a tag with a cross. Known manual, person, sidecar
+and embedded tags count. Other filters stay in effect. Tag browsing only
+lists tagged items.
+Both the image viewport and pointer zoom use the combined 96px header offset. The 28px status bar shows selection and thumbnail controls.
 Default landscape and portrait rows are 194px and 274px tall. The Loupe
 filmstrip reserves 116px when visible. Inspector edits apply to the visible
 selection in Grid and to one photo in Loupe. File actions use a scrollable

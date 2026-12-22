@@ -620,4 +620,5 @@
   padding: 3px 6px; border-radius: 5px; background: rgb(0 0 0 / 72%);
   color: white; font-size: 10px; font-weight: 600; pointer-events: none;
 }
+.filterbar .tag-presence-filter[aria-pressed="true"],
 .filterbar .video-filter[aria-pressed="true"] { background: var(--accent); color: var(--bg); }

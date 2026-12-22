@@ -7,7 +7,9 @@ use std::{
     sync::Arc,
 };
 
-use oxy_core::contracts::{AssetSummary, MetadataProjection, PickLabel, ResourceLoadStatus};
+use oxy_core::contracts::{
+    AssetSummary, MetadataProjection, PickLabel, ResourceLoadStatus, TagPresence,
+};
 
 #[derive(Clone, Copy)]
 pub struct FileInfo {
@@ -33,6 +35,8 @@ pub struct Marks {
     pub pick: Option<PickLabel>,
     pub color: Option<String>,
     pub tags: Vec<i64>,
+    // None until the assignment and embedded keyword batch has returned.
+    pub embedded_tags: Option<bool>,
     pub revision: u64,
 }
 
@@ -40,6 +44,7 @@ pub struct Marks {
 pub struct Filters {
     pub any: bool,
     pub minimum: u8,
+    pub tag_presence: TagPresence,
     pub videos_only: bool,
     pub picks: Vec<PickLabel>,
     pub colors: Vec<&'static str>,
@@ -48,6 +53,14 @@ pub struct Filters {
 }
 
 impl Filters {
+    pub fn cycle_tag_presence(&mut self) {
+        self.tag_presence = match self.tag_presence {
+            TagPresence::All => TagPresence::Tagged,
+            TagPresence::Tagged => TagPresence::Untagged,
+            TagPresence::Untagged => TagPresence::All,
+        };
+    }
+
     fn accepts(&self, marks: &Marks, file: &str, parents: &HashMap<i64, i64>) -> bool {
         let has = |id: &i64| {
             marks.tags.iter().any(|tag| {
@@ -65,6 +78,15 @@ impl Filters {
             })
         };
         (!self.videos_only || oxy_media::video::is_video_candidate(Path::new(file)))
+            && match self.tag_presence {
+                TagPresence::All => true,
+                TagPresence::Tagged => !marks.tags.is_empty() || marks.embedded_tags == Some(true),
+                TagPresence::Untagged => {
+                    marks.tags.is_empty()
+                        && (marks.embedded_tags == Some(false)
+                            || oxy_media::video::is_video_candidate(Path::new(file)))
+                }
+            }
             && marks.rating >= self.minimum
             && (self.picks.is_empty() || marks.pick.is_some_and(|p| self.picks.contains(&p)))
             && (self.colors.is_empty()

@@ -176,7 +176,7 @@ impl BrowseService {
                 status = Status::Indexing;
             }
         }
-        if !query.tag_ids.is_empty() {
+        if query.filters_tags() {
             items = self
                 .tags
                 .filter_assets_by_tags(&items, query)

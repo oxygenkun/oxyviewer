@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import {
   addLibraryRoot, createCustomTag, deleteCustomTag, getTagBrowsePage, getTagBrowseTree, listAssets,
-  listCustomTags, removeLibraryRoot, setAssetCustomTag, updateCustomTag,
+  getAssetDetails, listCustomTags, onAssetTagsUpdated, removeLibraryRoot, setAssetCustomTag, updateCustomTag,
 } from "@/lib/api";
 import { useWorkspaceStore } from "@/store";
 
@@ -18,6 +18,11 @@ it("combines filename, subtree AND/OR and paging in the browser demo", async () 
   const other = await createCustomTag(undefined, "Search test other");
   await setAssetCustomTag([a.path], child.id, true);
   await setAssetCustomTag([a.path, b.path], other.id, true);
+  const scoped = { ...query, searchScope: "root", search: "." } as const;
+  const tagged = await listAssets("demo", "/demo", { ...scoped, tagPresence: "tagged" });
+  expect(tagged.items).toEqual([a, b]);
+  const untagged = await listAssets("demo", "/demo", { ...scoped, tagPresence: "untagged" });
+  expect(untagged.items).toEqual(all.items.slice(2));
   const selected = await listAssets("demo", directory, { ...query, tagIds: [parent.id, other.id] });
   expect(selected.items.map((asset) => asset.id)).toEqual([a.id]);
   expect((await listAssets("demo", directory, { ...query, tagIds: [parent.id], search: "does-not-exist" })).total).toBe(0);
@@ -54,6 +59,26 @@ it("only lists roots with matching photos on the tag tree home page", async () =
     await deleteCustomTag(tag.id);
     await removeLibraryRoot(empty);
     await removeLibraryRoot(root);
+  }
+});
+
+it("filters newly observed embedded keywords once and preserves rating filters", async () => {
+  const root = "/demo/Field Notes";
+  const query = { sort: "name", direction: "ascending", pageSize: 250, minimumRating: 3 } as const;
+  const before = await listAssets("demo", root, query);
+  const photo = before.items.find(asset => asset.kind === "heif")!;
+  const updates: (string | null)[] = [];
+  const unsubscribe = await onAssetTagsUpdated(path => updates.push(path));
+  try {
+    await getAssetDetails(photo);
+    await getAssetDetails(photo);
+    expect(updates).toEqual([photo.path]);
+    expect((await listAssets("demo", root, { ...query, tagPresence: "tagged" })).items).toEqual([photo]);
+    const after = await listAssets("demo", root, { ...query, tagPresence: "untagged" });
+    expect(after.items).toEqual(before.items.filter(asset => asset.id !== photo.id));
+    expect((await listAssets("demo", root, query)).items).toEqual(before.items);
+  } finally {
+    unsubscribe();
   }
 });
 

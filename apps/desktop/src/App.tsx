@@ -199,7 +199,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const {
     peopleModuleVisible, sidebarMode, setSidebarMode, setView,
     view, thumbnailOrientation, burstGroupingEnabled, activeId, selectedIds, inspectorOpen, leftPanelOpen, settingsOpen, locale,
-    search, searchScope, tagIds, tagMatch, clearSearch, minimumRating, colorLabels, pickLabels, sort, direction, clearSelection, select, setThumbnailOrientation, restoreThumbnailOrientation, forgetThumbnailOrientation, toggleBurstGrouping, toggleSettings,
+    search, searchScope, tagIds, tagMatch, clearSearch, tagPresence, minimumRating, colorLabels, pickLabels, sort, direction, clearSelection, select, setThumbnailOrientation, restoreThumbnailOrientation, forgetThumbnailOrientation, toggleBurstGrouping, toggleSettings,
     leftPanelWidth, inspectorWidth, setLeftPanelWidth, setInspectorWidth, uiFontScale,
   } = useWorkspaceStore();
   const peopleMode = sidebarMode === "people";
@@ -476,19 +476,20 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     searchScope: activeScope,
     tagIds: tagIds.length ? tagIds : undefined,
     tagMatch,
+    tagPresence,
     minimumRating,
     colorLabels: colorLabels.length ? colorLabels : undefined,
     pickLabels: pickLabels.length ? pickLabels : undefined,
     sort,
     direction,
     pageSize: 250,
-  }), [tupleFilter, videosOnly, colorLabels, direction, minimumRating, pickLabels, filename, activeScope, sort, tagIds, tagMatch]);
-  const metadataFiltersActive = Boolean(minimumRating || colorLabels.length || pickLabels.length);
+  }), [tupleFilter, videosOnly, tagPresence, colorLabels, direction, minimumRating, pickLabels, filename, activeScope, sort, tagIds, tagMatch]);
+  const metadataFiltersActive = Boolean(tagPresence !== "all" || minimumRating || colorLabels.length || pickLabels.length);
   if (metadataFiltersActive && activeId) filteredFocusRef.current = activeId;
   const filteredFocusRestoreId = metadataFiltersActive ? undefined : filteredFocusRef.current;
   const progressivelyFilterMetadata = Boolean(!tupleFilter && !searching && (minimumRating || colorLabels.length || pickLabels.length));
   const metadataRecords = useMetadataProjectionStore((state) => progressivelyFilterMetadata ? state.records : NO_METADATA_RECORDS);
-  const shouldPreloadFilteredAssets = Boolean(videosOnly || searching || minimumRating || colorLabels.length || pickLabels.length);
+  const shouldPreloadFilteredAssets = Boolean(videosOnly || searching || metadataFiltersActive);
   const preloadQuery = useMemo<AssetQuery>(() => ({
     sort: "name",
     direction: "ascending",
@@ -496,8 +497,9 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }), []);
   const progressiveMetadataBatchQuery = useMemo<AssetQuery>(() => ({
     ...preloadQuery,
+    tagPresence,
     pageSize: 32,
-  }), [preloadQuery]);
+  }), [preloadQuery, tagPresence]);
 
   const assetsQuery = useInfiniteQuery({
     queryKey: ["assets", activeSession?.id, currentPath, query],
@@ -532,7 +534,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     staleTime: Infinity,
   });
   const progressiveMetadataQuery = useInfiniteQuery({
-    queryKey: ["progressive-metadata-assets", activeSession?.id, currentPath],
+    queryKey: ["progressive-metadata-assets", activeSession?.id, currentPath, progressiveMetadataBatchQuery],
+    gcTime: tagPresence !== "all" ? 0 : undefined,
     queryFn: async ({ pageParam }) => {
       const page = await listAssets(
         activeSession!.id,
@@ -648,6 +651,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [assets, cheapAssets, preloadAssetsQuery.data, progressiveMetadataQuery.data, progressivelyFilterMetadata]);
   const sidecarSnapshotRevision = firstPage?.directoryRevision
     ?? firstPage?.snapshotRevision
+    ?? progressiveMetadataQuery.data?.pages[0]?.directoryRevision
     ?? progressiveMetadataQuery.data?.pages[0]?.snapshotRevision
     ?? preloadAssetsQuery.data?.pages[0]?.snapshotRevision;
   useSidecarMetadata(JSON.stringify([activeSession?.id, currentPath, sidecarSnapshotRevision]), preloadCandidates, !tagsMode && !waitingForBrowseMedia);
@@ -1019,7 +1023,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       clearSearch();
       if (photo) {
         filteredFocusRef.current = undefined;
-        useWorkspaceStore.setState({ minimumRating: undefined, colorLabels: [], pickLabels: [] });
+        useWorkspaceStore.setState({ tagPresence: "all", minimumRating: undefined, colorLabels: [], pickLabels: [] });
         select(photo.id);
         setBrowsePhotoLocation({ sessionId: session.id, directory, photo });
       }
@@ -1626,7 +1630,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
           setView("grid");
           if (!videosOnly) {
             setTupleFilter(undefined);
-            useWorkspaceStore.setState({ minimumRating: undefined, colorLabels: [], pickLabels: [], tagIds: [] });
+            useWorkspaceStore.setState({ tagPresence: "all", minimumRating: undefined, colorLabels: [], pickLabels: [], tagIds: [] });
           }
         }} onOpenVideo={nativeVideoSupported() ? () => void chooseVideo() : undefined} total={total} loading={assetsLoading || assetsQuery.isFetching || !activeSession && restoringFolders} t={t} />
         {!activeSession ? (

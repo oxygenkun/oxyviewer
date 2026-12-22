@@ -8,10 +8,12 @@ it("refreshes imported tag vocabulary, affected assignments and tag filters only
     ["custom-tags"], ["tag-sync-status"],
     ["asset-tag-assignments", ["/photos/a.HIF", "/photos/b.HIF"]],
     ["assets", "session", "/photos", { tagIds: [1] }],
+    ["assets", "session", "/photos", { tagPresence: "tagged" }],
+    ["progressive-metadata-assets", "session", "/photos", { tagPresence: "untagged" }],
   ];
   const unchanged = [
     ["asset-tag-assignments", ["/photos/b.HIF"]],
-    ["assets", "session", "/photos", { minimumRating: 3 }],
+    ["assets", "session", "/photos", { minimumRating: 3, tagPresence: "all" }],
     ["asset-details", "a"], ["preload-assets", "session", "/photos"],
   ];
   for (const key of [...changed, ...unchanged]) client.setQueryData(key, []);

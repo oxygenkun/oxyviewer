@@ -44,6 +44,7 @@ import {
 import type {
   AssetSort,
   AssetSearchScope,
+  TagPresence,
   NavigatorPosition,
   SortDirection,
   ThumbnailOrientation,
@@ -97,6 +98,7 @@ interface WorkspaceState {
   setTagMatch: (mode: "all" | "any") => void;
   clearSearch: () => void;
   searchReset: number;
+  tagPresence: TagPresence;
   minimumRating?: number;
   colorLabels: string[];
   pickLabels: string[];
@@ -204,6 +206,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setTagMatch: (tagMatch) => set({ tagMatch }),
   searchReset: 0,
   clearSearch: () => set((state) => ({ search: "", tagIds: [], searchReset: state.searchReset + 1 })),
+  tagPresence: "all",
   colorLabels: [],
   pickLabels: [],
   sort: "name",

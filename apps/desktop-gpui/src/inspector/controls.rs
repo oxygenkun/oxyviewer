@@ -15,7 +15,7 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     scroll::ScrollableElement,
 };
-use oxy_core::contracts::PickLabel;
+use oxy_core::contracts::{PickLabel, TagPresence};
 
 impl Viewer {
     pub(crate) fn markings(&self, filter: bool, theme: &Theme) -> Div {
@@ -137,6 +137,32 @@ impl Viewer {
             return row()
                 .flex_none()
                 .gap(px(10.))
+                .when(!self.catalog.active, |r| {
+                    let (glyph, label) = match f.tag_presence {
+                        TagPresence::All => {
+                            (IconName::Tag, "Any tag status · Click to show tagged items")
+                        }
+                        TagPresence::Tagged => {
+                            (IconName::Tags, "Tagged only · Click to show untagged items")
+                        }
+                        TagPresence::Untagged => (
+                            IconName::TagX,
+                            "Untagged only · Click to clear the tag filter",
+                        ),
+                    };
+                    let active = f.tag_presence != TagPresence::All;
+                    r.child(
+                        button(
+                            "tag-presence-filter",
+                            self.layout.text(label),
+                            Command::Edit(Manage::Filter(Filter::CycleTagPresence)),
+                            true,
+                        )
+                        .toggled(active)
+                        .when(active, |b| b.text_color(theme.primary))
+                        .child(icon(glyph, 15.)),
+                    )
+                })
                 .child(ratings)
                 .child(colors)
                 .child(flags);

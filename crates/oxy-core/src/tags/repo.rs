@@ -471,6 +471,35 @@ pub fn assigned_tag_ids(
     Ok(rows)
 }
 
+pub(crate) fn tagged_paths(
+    connection: &Connection,
+    paths_json: &str,
+) -> Result<HashSet<String>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT value FROM json_each(?1) AS paths
+         WHERE EXISTS (SELECT 1 FROM asset_tags WHERE asset_path = paths.value)",
+    )?;
+    Ok(statement
+        .query_map([paths_json], |row| row.get(0))?
+        .collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn embedded_tag_versions(
+    connection: &Connection,
+    paths_json: &str,
+) -> Result<HashMap<std::path::PathBuf, (u64, u64)>, StoreError> {
+    let mut statement = connection.prepare(
+        "SELECT asset_path, source_size, source_modified FROM tag_observations
+         WHERE asset_path IN (SELECT value FROM json_each(?1))
+         AND (keywords != '[]' OR hierarchical != '[]')",
+    )?;
+    Ok(statement
+        .query_map([paths_json], |row| {
+            Ok((row.get::<_, String>(0)?.into(), (row.get(1)?, row.get(2)?)))
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
 /// Assets carrying every selected tag or a descendant, or any of them.
 ///
 /// `any` selects the match mode; the selected ids and the candidate paths are

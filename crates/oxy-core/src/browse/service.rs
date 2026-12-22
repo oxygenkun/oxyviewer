@@ -160,7 +160,7 @@ impl BrowseService {
             let filtered = query.search.as_ref().is_some_and(|s| !s.is_empty())
                 || query.kind.is_some()
                 || query.needs_metadata_enrichment()
-                || !query.tag_ids.is_empty()
+                || query.filters_tags()
                 || query.person_tuple_filter.is_some();
             let pinned = if filtered {
                 snapshot_revision

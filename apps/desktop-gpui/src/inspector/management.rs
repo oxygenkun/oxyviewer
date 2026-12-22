@@ -5,7 +5,7 @@ use oxy_core::{
     OxyApp,
     contracts::{
         CustomTag, EditableMetadata, MetadataPatch, MetadataProjection, MetadataRequestPriority,
-        PickLabel,
+        PickLabel, TagPresence,
     },
 };
 use std::{
@@ -267,6 +267,7 @@ impl Field {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Filter {
     Minimum(u8),
+    CycleTagPresence,
     Pick(PickLabel),
     Color(&'static str),
     Tag(i64),
@@ -594,7 +595,10 @@ impl Viewer {
             let tags = app
                 .tags
                 .asset_tag_assignments_by_path(&paths)
-                .and_then(|rows| app.tags.custom_tags().map(|all| (all, rows)))
+                .and_then(|rows| {
+                    let embedded = app.tags.embedded_tag_versions(&paths)?;
+                    Ok((app.tags.custom_tags()?, rows, embedded))
+                })
                 .map_err(|e| e.to_string());
             let _ = tx.try_send((tags, failure, failed, projections));
         };
@@ -618,7 +622,7 @@ impl Viewer {
                 }
                 view.management.reading = false;
                 match result {
-                    Ok((Ok((all, rows)), failure, failed, projections)) => {
+                    Ok((Ok((all, rows, embedded)), failure, failed, projections)) => {
                         view.management.failed.extend(failed);
                         for p in projections {
                             if p.status == oxy_core::contracts::ResourceLoadStatus::Error
@@ -673,8 +677,16 @@ impl Viewer {
                             if let Some(i) = view.session.index(&row.path) {
                                 let tags: Vec<_> =
                                     row.assignments.into_iter().map(|a| a.tag.id).collect();
-                                if tags != view.session.marks[i].tags {
-                                    view.session.marks[i].tags = tags;
+                                let marks = &mut view.session.marks[i];
+                                let has_embedded = embedded.get(&row.path).is_some_and(|version| {
+                                    marks.file.is_none_or(|f| (f.bytes, f.modified) == *version)
+                                });
+                                let previous = marks.embedded_tags.replace(has_embedded);
+                                if tags != marks.tags
+                                    || (view.session.filters.tag_presence != TagPresence::All
+                                        && previous != Some(has_embedded))
+                                {
+                                    marks.tags = tags;
                                     view.session.refresh_match(i);
                                 }
                             }
@@ -715,6 +727,7 @@ impl Viewer {
                     ..Default::default()
                 };
             }
+            Filter::CycleTagPresence => f.cycle_tag_presence(),
             Filter::Minimum(n) => f.minimum = if f.minimum == n { 0 } else { n },
             Filter::Pick(p) => toggle(&mut f.picks, p),
             Filter::Color(c) => toggle(&mut f.colors, c),

@@ -26,11 +26,9 @@ pub(crate) fn commit(
 ) -> Result<ObservationOutcome, TagError> {
     let transaction = connection.transaction().map_err(StoreError::from)?;
     let roots = crate::library::repo::list_roots(&transaction)?;
+    let (before, current_roots) = repo::tag_revisions(&transaction).map_err(StoreError::from)?;
     if cancelled()
-        || repo::tag_revisions(&transaction)
-            .map_err(StoreError::from)?
-            .1
-            != roots_revision
+        || current_roots != roots_revision
         || !roots.iter().any(|root| {
             asset.path.starts_with(Path::new(root))
                 && source.canonical_path.starts_with(Path::new(root))
@@ -44,6 +42,11 @@ pub(crate) fn commit(
     }
     if let Some(embedded) = embedded {
         observations::store_embedded(&transaction, asset, source, &embedded.editable)?;
+        // The browse trigger ignores repeated reads and empty keyword sets.
+        outcome.assignments_changed = repo::tag_revisions(&transaction)
+            .map_err(StoreError::from)?
+            .0
+            != before;
         embedded_metadata::store(&transaction, &asset.path, source.revision(), embedded)?;
     }
     if let Some(xmp) = xmp
@@ -58,7 +61,7 @@ pub(crate) fn commit(
         )?
     {
         observations::store_sidecar(&transaction, asset, xmp.version).map_err(StoreError::from)?;
-        outcome.assignments_changed = result.changed;
+        outcome.assignments_changed |= result.changed;
         outcome.mirror_pending = result.mirror_pending;
     }
     if cancelled() {

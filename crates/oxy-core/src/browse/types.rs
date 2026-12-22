@@ -111,6 +111,16 @@ pub enum TagMatchMode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+pub enum TagPresence {
+    #[default]
+    All,
+    Tagged,
+    Untagged,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
 pub enum AssetSearchScope {
     #[default]
     Folder,
@@ -128,6 +138,8 @@ pub struct AssetQuery {
     #[serde(default)]
     pub tag_ids: Vec<CustomTagId>,
     #[serde(default)]
+    pub tag_presence: TagPresence,
+    #[serde(default)]
     pub tag_match: TagMatchMode,
     pub search: Option<String>,
     pub kind: Option<AssetKind>,
@@ -142,6 +154,10 @@ pub struct AssetQuery {
 }
 
 impl AssetQuery {
+    pub(crate) fn filters_tags(&self) -> bool {
+        self.tag_presence != TagPresence::All || !self.tag_ids.is_empty()
+    }
+
     pub(crate) fn matches_markings(&self, asset: &AssetSummary) -> bool {
         self.minimum_rating
             .is_none_or(|minimum| asset.rating.unwrap_or_default() >= minimum)

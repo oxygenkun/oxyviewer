@@ -1,4 +1,5 @@
 import type { QueryClient } from "@tanstack/react-query";
+import type { AssetQuery } from "@/types";
 import { getAssetTagAssignmentsByPath, setAssetCustomTag } from "@/lib/api";
 
 // Serialize manual edits and shortcut toggles, including across view changes.
@@ -20,9 +21,9 @@ export async function refreshImportedTagQueries(queryClient: QueryClient, paths:
       if (kind === "asset-tag-assignments") {
         return Array.isArray(targets) && (paths.has("") || targets.some((path) => paths.has(path)));
       }
-      if (kind === "assets") {
-        const query = queryKey[3] as { tagIds?: number[] } | undefined;
-        return Boolean(query?.tagIds?.length);
+      if (kind === "assets" || kind === "progressive-metadata-assets") {
+        const query = queryKey[3] as AssetQuery | undefined;
+        return (query?.tagPresence ?? "all") !== "all" || Boolean(query?.tagIds?.length);
       }
       return false;
     },
