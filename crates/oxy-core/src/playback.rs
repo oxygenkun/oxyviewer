@@ -1,6 +1,6 @@
 //! Local single-file playback. No database, index or photo jobs.
 use crate::files;
-use oxy_media::video::{Control, OutputTarget, Packet, Process};
+use oxy_media::video::{Control, Decoder, OutputTarget, Packet};
 use parking_lot::Mutex;
 use std::{
     io,
@@ -26,7 +26,7 @@ impl Latest {
                 self.skipped += usize::from(self.frame.replace(frame).is_some());
             }
             Ok(_) => {}
-            Err(error) => self.error = Some(format!("Video helper stopped: {error}")),
+            Err(error) => self.error = Some(format!("Video playback stopped: {error}")),
         }
     }
 }
@@ -35,53 +35,42 @@ impl Latest {
 pub struct Playback {
     commands: mpsc::SyncSender<Control>,
     latest: Arc<Mutex<Latest>>,
-    _process: Process,
+    _decoder: Decoder,
     started: Instant,
 }
 
 impl Playback {
-    /// Cargo puts the two standalone example hosts in <profile>/examples.
     pub fn from_example_args() -> io::Result<Self> {
         let clip = std::env::args_os()
             .nth(1)
             .ok_or_else(|| io::Error::other("expected a clip path"))?;
-        let program = std::env::current_exe()?;
-        let profile = program
-            .parent()
-            .and_then(Path::parent)
-            .ok_or_else(|| io::Error::other("missing profile directory"))?;
-        let helper = profile.join(format!("oxy-video{}", std::env::consts::EXE_SUFFIX));
-        Self::open(&helper, Path::new(&clip))
+        Self::open(Path::new(&clip))
     }
 
-    pub fn open(helper: &Path, clip: &Path) -> io::Result<Self> {
-        Self::start(helper, clip, OutputTarget::Pixels)
+    pub fn open(clip: &Path) -> io::Result<Self> {
+        Self::start(clip, OutputTarget::Pixels)
     }
     #[cfg(target_os = "macos")]
-    pub fn open_native(helper: &Path, clip: &Path) -> io::Result<Self> {
-        Self::start(helper, clip, OutputTarget::Surface)
+    pub fn open_native(clip: &Path) -> io::Result<Self> {
+        Self::start(clip, OutputTarget::Surface)
     }
-    fn start(helper: &Path, clip: &Path, target: OutputTarget) -> io::Result<Self> {
+    fn start(clip: &Path, target: OutputTarget) -> io::Result<Self> {
         let source = files::video_source(clip)?;
-        Self::from_source(helper, &source, target)
+        Self::from_source(&source, target)
     }
 
-    fn from_source(
-        helper: &Path,
-        source: &files::FileObservation,
-        target: OutputTarget,
-    ) -> io::Result<Self> {
+    fn from_source(source: &files::FileObservation, target: OutputTarget) -> io::Result<Self> {
         let latest = Arc::new(Mutex::new(Latest::default()));
         let state = Arc::clone(&latest);
         let (commands, rx) = mpsc::sync_channel(16);
         let started = Instant::now();
-        let process = Process::start(helper, source, rx, target, move |result| {
+        let decoder = Decoder::start(source, rx, target, move |result| {
             state.lock().publish(result);
         })?;
         Ok(Self {
             commands,
             latest,
-            _process: process,
+            _decoder: decoder,
             started,
         })
     }

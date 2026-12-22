@@ -430,7 +430,7 @@ impl Layout {
             "Open video…" => "打开视频…",
             "Opening video…" => "正在打开视频…",
             "Video unavailable" => "无法播放视频",
-            "Missing oxy-video helper" => "缺少 oxy-video 播放组件",
+            "Video playback stopped: Missing libmpv runtime" => "缺少 libmpv 播放组件",
             "Play" => "播放",
             "Replay" => "重播",
             "Back" => "返回",

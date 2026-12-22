@@ -1,15 +1,15 @@
-//! libmpv2 7 exposes OpenGL only. Keep software render parameters and
-//! callbacks here, bound to one thread and a borrowed live Mpv.
+//! The update callback only signals the owning render thread.
+use super::{
+    Layout, OutputTarget,
+    mpv::{self as sys, Mpv},
+};
 use image::{ImageBuffer, Rgba, imageops};
-use libmpv2::Mpv;
-use libmpv2_sys as sys;
-use oxy_media::video::Layout;
 use std::{ffi::c_void, marker::PhantomData, ptr, sync::mpsc::SyncSender};
 
-type Param = sys::mpv_render_param;
+type Param = sys::Param;
 
-pub(super) fn param(type_: sys::mpv_render_param_type, data: *mut c_void) -> Param {
-    Param { type_, data }
+pub(super) fn param(kind: i32, data: *mut c_void) -> Param {
+    Param { kind, data }
 }
 
 unsafe extern "C" fn wake(data: *mut c_void) {
@@ -18,8 +18,8 @@ unsafe extern "C" fn wake(data: *mut c_void) {
 }
 
 pub struct Renderer<'a> {
-    pub ctx: *mut sys::mpv_render_context,
-    #[cfg(target_os = "macos")]
+    pub ctx: *mut c_void,
+    api: &'static sys::Api,
     pub gpu: Option<super::gpu::Gpu>,
     scratch: Vec<u8>,
     _wake: Box<SyncSender<()>>,
@@ -27,50 +27,71 @@ pub struct Renderer<'a> {
 }
 
 impl<'a> Renderer<'a> {
-    pub fn new(player: &'a Mpv, signal: SyncSender<()>) -> Result<Self, String> {
+    pub fn new(
+        player: &'a Mpv,
+        signal: SyncSender<()>,
+        target: &OutputTarget,
+    ) -> Result<Self, String> {
         let mut ctx = ptr::null_mut();
         let mut params = [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
-                c"sw".as_ptr().cast_mut().cast(),
-            ),
+            param(sys::API_TYPE, c"sw".as_ptr().cast_mut().cast()),
             param(0, ptr::null_mut()),
         ];
         #[cfg(target_os = "macos")]
-        let gpu = super::gpu::Gpu::new()?;
-        #[cfg(target_os = "macos")]
-        let mut init = sys::mpv_opengl_init_params {
-            get_proc_address: Some(super::gpu::oxy_video_proc),
+        let gpu = matches!(target, OutputTarget::Surface)
+            .then(super::gpu::Gpu::new)
+            .transpose()?;
+        #[cfg(target_os = "linux")]
+        let mut gpu = match target {
+            OutputTarget::Window(id) => Some(super::gpu::Gpu::new(id.id())?),
+            _ => None,
+        };
+        #[cfg(windows)]
+        let gpu = match target {
+            OutputTarget::Window(stage) => Some(super::gpu::Gpu::new(stage.clone())?),
+            _ => None,
+        };
+        #[cfg(not(windows))]
+        let mut init = sys::GlInit {
+            get_proc_address: super::gpu::oxy_video_proc,
             get_proc_address_ctx: ptr::null_mut(),
         };
-        #[cfg(target_os = "macos")]
-        let mut gl_params = [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_API_TYPE,
-                c"opengl".as_ptr().cast_mut().cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_OPENGL_INIT_PARAMS,
-                ptr::from_mut(&mut init).cast(),
-            ),
+        #[cfg(not(windows))]
+        let mut native_params = [
+            param(sys::API_TYPE, c"opengl".as_ptr().cast_mut().cast()),
+            param(sys::OPENGL_INIT_PARAMS, ptr::from_mut(&mut init).cast()),
+            #[cfg(target_os = "linux")]
+            gpu.as_mut()
+                .map_or_else(|| param(0, ptr::null_mut()), super::gpu::Gpu::drm_param),
+            param(0, ptr::null_mut()),
+        ];
+        #[cfg(windows)]
+        let mut init = gpu
+            .as_ref()
+            .map_or(ptr::null_mut(), super::gpu::Gpu::device);
+        #[cfg(windows)]
+        let mut native_params = [
+            param(sys::API_TYPE, c"d3d11".as_ptr().cast_mut().cast()),
+            // mpv_d3d11_init_params is a single ID3D11Device pointer.
+            param(21, ptr::from_mut(&mut init).cast()),
             param(0, ptr::null_mut()),
         ];
         let args = params.as_mut_ptr();
-        #[cfg(target_os = "macos")]
         let args = if gpu.is_some() {
-            gl_params.as_mut_ptr()
+            native_params.as_mut_ptr()
         } else {
             args
         };
         // SAFETY: player lives through Drop, the terminated array is read during the call.
-        let result = unsafe { sys::mpv_render_context_create(&mut ctx, player.ctx.as_ptr(), args) };
+        let result =
+            unsafe { (player.api.render_context_create)(&mut ctx, player.ctx.as_ptr(), args) };
         if result < 0 {
             return Err(format!("mpv render context: {result}"));
         }
         let signal = Box::new(signal);
         // SAFETY: stable boxed address, shared only as &SyncSender by the callback.
         unsafe {
-            sys::mpv_render_context_set_update_callback(
+            (player.api.render_context_set_update_callback)(
                 ctx,
                 Some(wake),
                 ptr::from_ref(&*signal).cast_mut().cast(),
@@ -78,7 +99,7 @@ impl<'a> Renderer<'a> {
         }
         Ok(Self {
             ctx,
-            #[cfg(target_os = "macos")]
+            api: player.api,
             gpu,
             scratch: Vec::new(),
             _wake: signal,
@@ -88,21 +109,18 @@ impl<'a> Renderer<'a> {
 
     pub fn changed(&mut self) -> bool {
         // SAFETY: all render API calls are serialized on this thread.
-        unsafe { sys::mpv_render_context_update(self.ctx) & 1 != 0 }
+        unsafe { (self.api.render_context_update)(self.ctx) & 1 != 0 }
     }
 
     pub fn skip(&mut self) {
         let mut skip = 1_i32;
         let mut params = [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SKIP_RENDERING,
-                ptr::from_mut(&mut skip).cast(),
-            ),
+            param(sys::SKIP_RENDERING, ptr::from_mut(&mut skip).cast()),
             param(0, ptr::null_mut()),
         ];
         // SAFETY: synchronous update without an output surface during seek.
         unsafe {
-            sys::mpv_render_context_render(self.ctx, params.as_mut_ptr());
+            (self.api.render_context_render)(self.ctx, params.as_mut_ptr());
         }
     }
 
@@ -131,26 +149,14 @@ impl<'a> Renderer<'a> {
         let start = storage.as_ptr().align_offset(64);
         let pixels = &mut storage[start..start + bytes];
         let mut params = [
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_SIZE,
-                size.as_mut_ptr().cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_STRIDE,
-                ptr::from_mut(&mut stride).cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_FORMAT,
-                c"bgr0".as_ptr().cast_mut().cast(),
-            ),
-            param(
-                sys::mpv_render_param_type_MPV_RENDER_PARAM_SW_POINTER,
-                pixels.as_mut_ptr().cast(),
-            ),
+            param(sys::SW_SIZE, size.as_mut_ptr().cast()),
+            param(sys::SW_STRIDE, ptr::from_mut(&mut stride).cast()),
+            param(sys::SW_FORMAT, c"bgr0".as_ptr().cast_mut().cast()),
+            param(sys::SW_POINTER, pixels.as_mut_ptr().cast()),
             param(0, ptr::null_mut()),
         ];
         // SAFETY: stride * height bytes are writable for this synchronous render.
-        let code = unsafe { sys::mpv_render_context_render(self.ctx, params.as_mut_ptr()) };
+        let code = unsafe { (self.api.render_context_render)(self.ctx, params.as_mut_ptr()) };
         if code < 0 {
             return Err(format!("mpv render: {code}"));
         }
@@ -182,8 +188,8 @@ impl Drop for Renderer<'_> {
     fn drop(&mut self) {
         // SAFETY: last use of the unique context, callback data is still live.
         unsafe {
-            sys::mpv_render_context_set_update_callback(self.ctx, None, ptr::null_mut());
-            sys::mpv_render_context_free(self.ctx);
+            (self.api.render_context_set_update_callback)(self.ctx, None, ptr::null_mut());
+            (self.api.render_context_free)(self.ctx);
         }
     }
 }

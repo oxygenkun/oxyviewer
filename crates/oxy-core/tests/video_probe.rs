@@ -20,7 +20,7 @@ fn rejects_directories_and_photo_files_before_launch() {
         "https://example.invalid/video.mkv".into(),
         r"\\server\video.mp4".into(),
     ] {
-        let error = Playback::open(Path::new("no-helper"), &path).err().unwrap();
+        let error = Playback::open(&path).err().unwrap();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 }
@@ -55,11 +55,10 @@ fn receive(player: &Playback, accept: impl Fn(Status) -> bool) -> Packet {
 }
 
 #[test]
-#[ignore = "requires the separately built oxy-video and a moving video fixture"]
+#[ignore = "requires libmpv and a moving video fixture"]
 fn real_playback() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
-    let player = Playback::open(Path::new(&helper), Path::new(&clip)).unwrap();
+    let player = Playback::open(Path::new(&clip)).unwrap();
     let first = receive(&player, |_| true);
     eprintln!(
         "first packet: {} ms, {:?}",
@@ -99,9 +98,8 @@ fn real_playback() {
 }
 
 #[test]
-#[ignore = "requires the separately built oxy-video and a local video fixture"]
+#[ignore = "requires libmpv and a local video fixture"]
 fn rejects_disguised_playlist() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let clip = std::env::var("OXY_VIDEO_FIXTURE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("list.MP4");
@@ -118,7 +116,7 @@ fn rejects_disguised_playlist() {
         ),
     ] {
         fs::write(&path, playlist).unwrap();
-        expect_rejection(Path::new(&helper), &path);
+        expect_rejection(&path);
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
@@ -127,8 +125,8 @@ fn rejects_disguised_playlist() {
     }
 }
 
-fn expect_rejection(helper: &Path, path: &Path) {
-    let player = Playback::open(helper, path).unwrap();
+fn expect_rejection(path: &Path) {
+    let player = Playback::open(path).unwrap();
     let start = Instant::now();
     loop {
         match player.take() {
@@ -143,14 +141,13 @@ fn expect_rejection(helper: &Path, path: &Path) {
 }
 
 #[test]
-#[ignore = "30 fresh processes, requires oxy-video and a local seekable video longer than 3s"]
+#[ignore = "30 fresh players, requires libmpv and a local seekable video longer than 3s"]
 fn packet_latency() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
     let mut samples = [[Duration::ZERO; 30]; 3];
     for round in 0..30 {
         let start = Instant::now();
-        let player = Playback::open(Path::new(&helper), Path::new(&clip)).unwrap();
+        let player = Playback::open(Path::new(&clip)).unwrap();
         let first = receive(&player, |_| true);
         samples[0][round] = start.elapsed();
         assert!(first.status.duration > 3000);
@@ -174,19 +171,18 @@ fn packet_latency() {
 }
 
 #[test]
-#[ignore = "requires oxy-video and tests/perf/video-fixtures.sh output"]
+#[ignore = "requires libmpv and tests/perf/video-fixtures.sh output"]
 fn native_matrix() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let root = std::path::PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURES").unwrap());
     let dir = tempfile::tempdir().unwrap();
     for name in ["clip", "clip.unknown", "clip.mp4"] {
         let path = dir.path().join(name);
         fs::copy(root.join("av1.webm"), &path).unwrap();
-        let player = Playback::open(Path::new(&helper), &path).unwrap();
+        let player = Playback::open(&path).unwrap();
         assert_eq!(receive(&player, |_| true).status.layout.width, 1280);
     }
     {
-        let player = Playback::open(Path::new(&helper), &root.join("resize.ts")).unwrap();
+        let player = Playback::open(&root.join("resize.ts")).unwrap();
         receive(&player, |s| (s.layout.width, s.layout.height) == (640, 360));
         receive(&player, |s| {
             (s.layout.width, s.layout.height) == (1280, 720)
@@ -203,7 +199,7 @@ fn native_matrix() {
         ("smpte2084.mp4", 1920, 1080, Transfer::Pq),
         ("arib-std-b67.mp4", 1920, 1080, Transfer::Hlg),
     ] {
-        let player = Playback::open(Path::new(&helper), &root.join(file)).unwrap();
+        let player = Playback::open(&root.join(file)).unwrap();
         let mut pictures = 0;
         let mut last = Vec::new();
         loop {
@@ -249,15 +245,13 @@ fn native_matrix() {
 }
 
 #[test]
-#[ignore = "requires the separately built oxy-video and a seekable local video longer than 3s"]
+#[ignore = "requires libmpv and a seekable local video longer than 3s"]
 fn replacement_does_not_redirect_a_live_stream() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("selected.unknown");
     fs::copy(clip, &path).unwrap();
-    let source = oxy_media::source::observe_file(&path).unwrap();
-    let player = Playback::open(Path::new(&helper), &path).unwrap();
+    let player = Playback::open(&path).unwrap();
     let first = receive(&player, |_| true).status;
     fs::rename(&path, dir.path().join("original")).unwrap();
     fs::write(&path, b"replacement").unwrap();
@@ -266,31 +260,21 @@ fn replacement_does_not_redirect_a_live_stream() {
     assert_eq!(after.layout, first.layout);
     assert_eq!(after.duration, first.duration);
     drop(player);
-
-    let rejected = std::process::Command::new(helper)
-        .arg(&source.canonical_path)
-        .arg(source.revision_id())
-        .output()
-        .unwrap();
-    assert!(!rejected.status.success());
-    assert!(rejected.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("source changed"));
 }
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "requires a macOS GPU, oxy-video and a moving local fixture"]
+#[ignore = "requires a macOS GPU, libmpv and a moving local fixture"]
 fn compare_video_paths() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
-    let (helper, clip) = (Path::new(&helper), Path::new(&clip));
+    let clip = Path::new(&clip);
     let mut layout = None;
     for native in [false, true] {
         let start = Instant::now();
         let player = if native {
-            Playback::open_native(helper, clip)
+            Playback::open_native(clip)
         } else {
-            Playback::open(helper, clip)
+            Playback::open(clip)
         }
         .unwrap();
         let mut bytes = 0_u64;
@@ -342,11 +326,10 @@ fn compare_video_paths() {
 
 #[cfg(target_os = "macos")]
 #[test]
-#[ignore = "requires a macOS GPU, oxy-video and a moving clip longer than 3s"]
+#[ignore = "requires a macOS GPU, libmpv and a moving clip longer than 3s"]
 fn native_playing_seeks() {
-    let helper = std::env::var_os("OXY_VIDEO_HELPER").unwrap();
     let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
-    let player = Playback::open_native(Path::new(&helper), Path::new(&clip)).unwrap();
+    let player = Playback::open_native(Path::new(&clip)).unwrap();
     let next = |generation, min_position| {
         let start = Instant::now();
         loop {

@@ -1,46 +1,110 @@
 # Video runtime
 
-For [local development](../../CONTRIBUTING.md#experimental-video-playback),
-the GPUI and Tauri launch scripts prepare the matching Cargo profile and
-check `oxy-video --check-runtime` before starting the host. For direct Cargo
-builds, run `pnpm video:prepare` or `pnpm video:prepare --release`. The helper
-must be beside the host executable. The viewer never searches the media
-directory or PATH for a missing helper.
+Both desktop hosts load the packaged libmpv client API 2.6 in process for
+local playback and static posters. The [decision](../../docs/adr/0011-in-process-video.md)
+describes resource ownership and failure isolation.
 
-The Tauri packaging wrapper builds the locked Rust helper with the
-`video-helper` feature in a separate Cargo invocation. The main executable
-does not link libmpv. The [preparation script](prepare.mjs) stages a private
-copy under `target/video-runtime`. It preserves the photo FFmpeg inputs.
+## Build
 
-| Platform | Build host | Package and rendering |
-| --- | --- | --- |
-| macOS | Native architecture, Homebrew mpv with libmpv client API 2.x, pkg-config, dylibbundler, Xcode command line tools | The app contains `Contents/MacOS/oxy-video-player` and its shared library closure in Frameworks. OpenGL renders into shared IOSurfaces. |
-| Windows x64 | MSVC, Visual Studio C++ tools, curl.exe and tar.exe | The script checks the pinned [mpv development archive](https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210), creates an MSVC import library from the DLL exports, and ships the DLL and its required [Vulkan loader](https://vulkan.lunarg.com/sdk/home/) beside the helper for NSIS and portable ZIP. D3D11 presents into a child HWND. |
-| Linux | Ubuntu 24.04 with libmpv-dev and pkg-config | DEB declares libmpv2. Treat libmpv2 as a host prerequisite for AppImage too. Rendering uses EGL in a child X11 window, including XWayland. |
+Run `pnpm video:prepare` for debug or `pnpm video:prepare --release` for a
+release Cargo host. The Tauri and GPUI wrappers prepare the matching profile
+for local playback. Missing optional tools can leave a photo-only build.
+Packaging requires a successful build on the target OS and architecture.
+Use the repository toolchain, C/C++ build tools, curl, tar, pkg-config, make,
+Meson, Ninja and NASM on x86. The [CI workflow](../../.github/workflows/ci.yml)
+lists the full host setup.
 
-The Windows package includes reference mpv license files from mpv 0.41.0
-under [mpv](mpv/). macOS copies installed formula notices and SBOMs where
-available. The manifest in `licenses/video/runtime.json` records the version
-and staged hashes before final signing. macOS and Linux use build-host
-packages, so those dependencies are not byte-for-byte pinned. Archive the
-exact sources, build configuration, licenses and notices of the actual
-runtime and its dependencies for redistribution review. The reference
-license files alone do not document every dependency in the Windows build.
-Review the [upstream copyright file](https://github.com/mpv-player/mpv/blob/master/Copyright)
-before distribution, including commercial distributions.
+- On macOS install Xcode command line tools and run
+  `brew install pkg-config meson ninja libass dav1d dylibbundler`.
+- On Ubuntu 24.04 install `meson ninja-build libass-dev
+  libdav1d-dev libasound2-dev libpulse-dev libva-dev
+  libdrm-dev libdisplay-info-dev libffmpeg-nvenc-dev zlib1g-dev
+  libegl1-mesa-dev libx11-dev patchelf`. For headless checks add
+  `libgl1-mesa-dri xvfb xauth`.
+- On Windows x64 use the MSVC Rust host and MSYS2 UCRT64 for the shared
+  libraries. Install `make diffutils nasm` and the UCRT64 packages for gcc,
+  pkgconf, meson, ninja, libass, dav1d, shaderc,
+  spirv-cross and zlib. Set `OXY_FFMPEG_BASH` if the MSYS2 bash path differs
+  from `C:/msys64/usr/bin/bash.exe`.
 
-For ad-hoc macOS builds the video executable retains its own ad-hoc signature
-because there is no Team ID for library validation. The main executable and
-photo tools retain Tauri's hardened runtime. Developer ID builds should use
-the same identity for the helper and its libraries. Signing with a Developer
-ID and notarization require separate verification.
+[build.mjs](build.mjs) checks the archive hashes for [mpv 0.42.0](source.json),
+[FFmpeg 9.1](../ffmpeg/source.json) and [libplacebo 7.387.0](placebo.json).
+The last pin includes fast_float 8.0.2 and the build tools Jinja2 3.1.6
+and MarkupSafe 3.0.3. [build.sh](build.sh) creates a
+private prefix and verifies the six FFmpeg libraries selected by pkg-config.
+FFmpeg disables GPL, nonfree, version3, network, encoders and muxers. This
+build is independent of the [photo pipeline](../../docs/FFMPEG_PACKAGING.md).
+mpv uses `-Dgpl=false`, no command-line player and no built-in X11 output.
+Lua, JavaScript and C plugins are compiled out. This also removes built-in
+scripts that could invoke a JIT in the hardened macOS process. The player
+disables external references, playlists, side files and user configuration.
 
-Run `node 3rdpart/video/verify.mjs <app-or-extracted-package>` on the target OS.
-The verifier starts the packaged helper with `--check-runtime` and checks
-the version and native dependencies. The CI fixture test takes the absolute
-path of the packaged helper in `OXY_VIDEO_HELPER` and runs
-`cargo test --locked -p oxy-media --lib video::runtime_tests -- --ignored --test-threads=1`.
-It generates a local clip with a Unicode name, reads one bounded poster and,
-on Windows or X11, checks the embedded video clock while the pipe carries
-no pixels. Linux CI uses Xvfb. This smoke test cannot assess physical display
-latency, HDR monitor output or hardware decoding on a particular GPU.
+This build leaves Vulkan disabled. The host uses the OpenGL or D3D11
+render API, and libplacebo provides color processing. Enabling Vulkan
+would require additional dependencies and a separate presentation path
+to benefit playback. This choice is independent of the GPL switch.
+On macOS, `patch` applies the upstream [CAMetalLayer build fix](https://github.com/mpv-player/mpv/commit/f32e7ef1e8cd31378a3fb171ed1fa887f8df501f)
+and [opacity correction](https://github.com/mpv-player/mpv/commit/7f505de186ddcaeff6dabf48db79c9b8f8adc309)
+to the Swift view.
+
+Set `OXY_VIDEO_JOBS` to adjust build parallelism (default 4). The cache
+under `target/video-runtime/runtime` verifies the host, recipe and staged
+file hashes. Remove this generated directory to rebuild after changing
+system dependencies. The local host uses `video/` next to the executable.
+Production builds never look up libmpv in PATH, a user's media folder or
+a test environment variable.
+
+## Packages and replacement
+
+Use `pnpm tauri build` to stage the libraries and notices in the installer.
+
+| Host | Library location and presentation |
+| --- | --- |
+| macOS | `Contents/Frameworks/libmpv.2.dylib` and its private dependencies using `@loader_path`. OpenGL, IOSurface and VideoToolbox. |
+| Windows x64 | `video/libmpv-2.dll` beside the application directory's other resources, including its UCRT64 import closure. D3D11 textures, DirectComposition and WASAPI. |
+| Ubuntu 24.04 | `usr/lib/oxyviewer/video/libmpv.so.2` with private FFmpeg and libplacebo libraries and an `$ORIGIN` search path. System libass, dav1d, EGL, audio and driver libraries are required, including for extracted AppImages. X11 or XWayland only. |
+
+To replace a library, rebuild from matching sources with the same client
+ABI and LGPL configuration, close the app and install the replacement and
+its dependencies at the paths above. Re-sign modified macOS bundles and
+their libraries. Ad-hoc signing uses `video-adhoc.plist` to allow libraries
+without a Team ID while retaining hardened runtime. This exception also
+applies to the ad-hoc signed photo tools in the bundle. With
+`APPLE_SIGNING_IDENTITY` set to a Developer ID, sign the app and libraries
+with the same team. Verify notarization separately.
+
+The package includes the recipe, generated configuration, upstream license
+files and a manifest of staged hashes and dependency versions under
+`licenses/video`. Final macOS signing changes binary hashes. CI attaches
+matching mpv, FFmpeg, libplacebo and fast_float sources to releases.
+For bundled FreeType we include the [FTL text](FTL.TXT) from
+[FreeType 2.14.3](https://github.com/freetype/freetype/blob/VER-2-14-3/docs/FTL.TXT).
+The staging step also supplies LGPL 2.1 texts for libintl and GLib when
+the package manager omits them. Host packages can vary between builds.
+Review the [upstream terms](mpv/Copyright),
+the actual transitive libraries, their notices and corresponding source
+requirements before distributing each build, including commercial builds.
+
+## Verification
+
+Run `node 3rdpart/video/verify.mjs <app-or-extracted-package>` on the target
+OS. The verifier checks the manifest, configuration, licenses and package
+layout. It rejects unlisted libraries in the video library directory and
+runs the packaged host with `--check-video-runtime` without opening UI or a
+database. On macOS also run `node scripts/release/verify-macos-signatures.mjs
+<app-or-dmg>`. For a DMG this checks the signature and runs the video
+verifier directly on the read-only mounted application.
+
+For a local smoke test with generated Y4M files, run the following after
+preparing the release profile. On Linux prefix Cargo with `xvfb-run -a` for
+a headless session.
+
+```sh
+OXY_VIDEO_RUNTIME="$PWD/target/release/video" \
+  cargo test --locked -p oxy-media --lib video:: -- --include-ignored --skip video::apple --test-threads=1
+```
+
+Use [the release probes](../../CONTRIBUTING.md#experimental-video-playback)
+for real footage, HDR ramps, high resolutions and seek measurements. Only
+unit tests and integration builds with `oxy-media/video-probes` accept
+`OXY_VIDEO_RUNTIME`. Never enable that feature for distribution.

@@ -13,9 +13,11 @@ license and copyright notice in binary distributions.
 
 | Component | Purpose | Intended integration |
 | --- | --- | --- |
-| [libmpv2 7.0.1 and libmpv2-sys 4.0.1](https://github.com/kohsine/libmpv2-rs) | Rust bindings used by the separate video helper | Both crates declare LGPL-2.1. |
-| [Vulkan Runtime 1.4.321.0](https://vulkan.lunarg.com/sdk/home/) | Windows x64 loader required by libmpv | The Windows package includes the upstream notice in `licenses/video/VulkanRT-License.txt`. |
-| [mpv](https://github.com/mpv-player/mpv) and its codec libraries | The video helper dynamically loads the packaged runtime on macOS and Windows, and the system runtime on Linux | See [mpv copyright and build options](https://github.com/mpv-player/mpv/blob/master/Copyright), the distribution's `licenses/video` directory and the [packaging notes](3rdpart/video/README.md). The photo FFmpeg build configuration does not apply to this runtime. |
+| [libloading 0.8.9](https://github.com/nagisa/rust_libloading) | Loads the private libmpv client API | ISC |
+| [mpv 0.42.0](https://github.com/mpv-player/mpv/blob/v0.42.0/Copyright) | In-process playback and posters | Shared libmpv built with `-Dgpl=false` (LGPL-2.1-or-later configuration). See `licenses/video/mpv` for upstream terms and configuration. The matching source is attached to the release. The macOS build includes [upstream Swift fixes](3rdpart/video/mac-no-vulkan.patch). |
+| [libplacebo 7.387.0](3rdpart/video/placebo.json) | Shared color processing library for libmpv | LGPL-2.1-or-later. See `licenses/video/libplacebo/LICENSE`. |
+| [fast_float 8.0.2](https://github.com/fastfloat/fast_float/tree/v8.0.2) | Headers for libplacebo | MIT. See `licenses/video/libplacebo/fast_float-LICENSE-MIT`. |
+| FFmpeg 9.1 (video) | Separate shared decoder libraries for libmpv on all three platforms | LGPL-2.1-or-later configuration, GPL, nonfree and version3 disabled. See `licenses/video/ffmpeg`, the [build recipe](3rdpart/video/README.md) and `licenses/video/runtime.json` for dependency information. |
 | GPUI and gpui_platform 0.3.0 | Experimental GPUI viewer only | [Apache-2.0](https://github.com/zed-industries/gpui/blob/main/LICENSE-APACHE). Include the license and any applicable notices when distributing this binary. No example fonts or example artwork are imported. |
 | [GPUI Kit](https://github.com/longbridge/gpui-kit), GPUI Base, GPUI Component and GPUI Kit Assets 1.0.0 | Controls, text editing, themes and assets for the experimental GPUI viewer | Apache-2.0. Include the license and applicable notices with the GPUI binary. |
 | Lucide 1.43.0 | SVG glyphs embedded by GPUI Kit Assets | ISC and MIT. Retain the [upstream icon notices](apps/desktop-gpui/LICENSE-LUCIDE) with the GPUI binary. |
@@ -37,12 +39,21 @@ license and copyright notice in binary distributions.
 OxyViewer does not link Exiv2 because the product must retain the option of
 closed-source commercial distribution.
 
+The video runtime may include FreeType, GNU libintl and GLib through
+libass. Portions of this software are copyright © 1996–2026 The FreeType
+Project (https://freetype.org). All rights reserved. We use the
+[FreeType License](3rdpart/video/FTL.TXT). The GNU gettext runtime library
+[libintl](https://www.gnu.org/software/gettext/) and GLib use LGPL-2.1-or-later.
+The gettext package's GPL notice also covers tools outside this runtime.
+See `licenses/video/runtime.json` for the packaged files and
+`licenses/video` for license texts and recorded dependency versions.
+
 This software uses FFmpeg under the GNU Lesser General Public License version
 2.1 or later. Build instructions and the pinned source manifest accompany the
 application in its `licenses/ffmpeg` resources. The exact corresponding FFmpeg
 source archive is a separate asset on the matching GitHub Release. See
 [`docs/FFMPEG_PACKAGING.md`](docs/FFMPEG_PACKAGING.md) for the pinned source and
-distribution procedure. On Windows FFmpeg is linked only into the standalone
+distribution procedure. For photo processing on Windows, FFmpeg is linked only into the standalone
 `oxy-ffmpeg` / `oxy-ffprobe` programs. On macOS and Linux the pinned libheif
 FFmpeg decoder links the same LGPL-2.1-or-later libraries into the OxyViewer
 application, so those packages must keep the FFmpeg relink material and

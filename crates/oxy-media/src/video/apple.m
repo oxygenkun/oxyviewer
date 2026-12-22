@@ -1,5 +1,4 @@
-// The helper owns CGL and writes directly into private shareable surfaces.
-// Only send rights move across the process boundary. Never use global IDs.
+// The render thread writes three reusable, privately leased IOSurfaces.
 #define GL_SILENCE_DEPRECATION
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -7,66 +6,7 @@
 #import <OpenGL/gl3.h>
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/CGLIOSurface.h>
-#include <mach/mach.h>
-#include <servers/bootstrap.h>
 #include <dlfcn.h>
-
-typedef struct {
-    mach_msg_header_t header;
-    mach_msg_body_t body;
-    mach_msg_port_descriptor_t surface;
-} FrameMessage;
-
-mach_port_t oxy_video_listen(char *name) {
-    @autoreleasepool {
-        snprintf(name, 128, "app.oxyviewer.video.%s", NSUUID.UUID.UUIDString.UTF8String);
-        mach_port_t port = MACH_PORT_NULL;
-        if (mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port)) return 0;
-        if (mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) ||
-            bootstrap_register(bootstrap_port, name, port)) {
-            mach_port_destroy(mach_task_self(), port);
-            return 0;
-        }
-        return port;
-    }
-}
-
-void oxy_video_close(mach_port_t port, const char *name) {
-    (void)bootstrap_register(bootstrap_port, (char *)name, MACH_PORT_NULL);
-    mach_port_destroy(mach_task_self(), port);
-}
-
-IOSurfaceRef oxy_video_receive(mach_port_t port, int pid, uint32_t w, uint32_t h) {
-    struct {
-        FrameMessage message;
-        mach_msg_audit_trailer_t trailer;
-    } packet = {0};
-    FrameMessage *m = &packet.message;
-    mach_msg_option_t options = MACH_RCV_MSG | MACH_RCV_TIMEOUT |
-        MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
-        MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
-    if (mach_msg(&m->header, options, 0, sizeof(packet), port, 500, MACH_PORT_NULL)) return NULL;
-    IOSurfaceRef surface = NULL;
-    if (m->header.msgh_size == sizeof(*m) &&
-        (m->header.msgh_bits & MACH_MSGH_BITS_COMPLEX) && m->body.msgh_descriptor_count == 1 &&
-        m->surface.type == MACH_MSG_PORT_DESCRIPTOR && m->surface.disposition == MACH_MSG_TYPE_PORT_SEND &&
-        packet.trailer.msgh_trailer_size >= sizeof(mach_msg_audit_trailer_t) &&
-        packet.trailer.msgh_audit.val[5] == (uint32_t)pid) {
-        surface = IOSurfaceLookupFromMachPort(m->surface.name);
-        if (surface) {
-            if (IOSurfaceGetWidth(surface) != w || IOSurfaceGetHeight(surface) != h ||
-                IOSurfaceGetPixelFormat(surface) != 'BGRA') {
-                CFRelease(surface);
-                surface = NULL;
-            } else {
-                // Take a local lease before destroying the in-flight port lease.
-                IOSurfaceIncrementUseCount(surface);
-            }
-        }
-    }
-    mach_msg_destroy(&m->header);
-    return surface;
-}
 
 void oxy_video_release(IOSurfaceRef surface) {
     IOSurfaceDecrementUseCount(surface);
@@ -76,7 +16,6 @@ void oxy_video_release(IOSurfaceRef surface) {
 enum { SlotCount = 3 };
 typedef struct {
     CGLContextObj context;
-    mach_port_t sink;
     GLuint fbo;
     GLuint texture[SlotCount];
     IOSurfaceRef slot[SlotCount];
@@ -91,11 +30,10 @@ void oxy_video_free(Renderer *r) {
         CGLSetCurrentContext(NULL);
         CGLReleaseContext(r->context);
     }
-    if (r->sink) mach_port_deallocate(mach_task_self(), r->sink);
     free(r);
 }
 
-Renderer *oxy_video_gl(const char *name) {
+Renderer *oxy_video_gl(void) {
     CGLPixelFormatAttribute attrs[] = {
         kCGLPFAOpenGLProfile, (CGLPixelFormatAttribute)kCGLOGLPVersion_3_2_Core,
         kCGLPFAAccelerated, kCGLPFAAllowOfflineRenderers, 0
@@ -107,8 +45,7 @@ Renderer *oxy_video_gl(const char *name) {
     if (!r) { CGLReleasePixelFormat(format); return NULL; }
     CGLError result = CGLCreateContext(format, NULL, &r->context);
     CGLReleasePixelFormat(format);
-    if (result || CGLSetCurrentContext(r->context) ||
-        bootstrap_look_up(bootstrap_port, name, &r->sink)) {
+    if (result || CGLSetCurrentContext(r->context)) {
         oxy_video_free(r);
         return NULL;
     }
@@ -150,25 +87,12 @@ int oxy_video_target(Renderer *r, uint32_t w, uint32_t h) {
     }
 }
 
-bool oxy_video_send(Renderer *r) {
-    // The compositor uses a different API and process. Ensure its first
-    // read cannot race the final draw. No glReadPixels or CPU copy.
+IOSurfaceRef oxy_video_lease(Renderer *r) {
     glFinish();
-    mach_port_t port = IOSurfaceCreateMachPort(r->slot[r->current]);
-    if (!port) return false;
-    FrameMessage msg = {
-        .header = {
-            .msgh_bits = MACH_MSGH_BITS_COMPLEX | MACH_MSGH_BITS(MACH_MSG_TYPE_COPY_SEND, 0),
-            .msgh_size = sizeof(FrameMessage),
-            .msgh_remote_port = r->sink,
-        },
-        .body.msgh_descriptor_count = 1,
-        .surface = {.name=port, .disposition=MACH_MSG_TYPE_COPY_SEND, .type=MACH_MSG_PORT_DESCRIPTOR},
-    };
-    kern_return_t result = mach_msg(&msg.header, MACH_SEND_MSG | MACH_SEND_TIMEOUT,
-        sizeof(msg), 0, MACH_PORT_NULL, 250, MACH_PORT_NULL);
-    mach_port_deallocate(mach_task_self(), port);
-    return result == KERN_SUCCESS;
+    IOSurfaceRef surface = r->slot[r->current];
+    CFRetain(surface);
+    IOSurfaceIncrementUseCount(surface);
+    return surface;
 }
 
 // A transparent, non-interactive sibling of the host canvas. Only the movie
@@ -183,6 +107,7 @@ bool oxy_video_send(Renderer *r) {
 @property(nonatomic,strong) OxyVideoView *view;
 @property(nonatomic,strong) CALayer *picture;
 @property(nonatomic) NSRect bounds;
+@property(nonatomic) CGRect controls;
 @property(nonatomic,assign) IOSurfaceRef displayed;
 @property(nonatomic) CGFloat aspect;
 @property(atomic) uint64_t generation;
@@ -206,7 +131,7 @@ void *oxy_video_presentation(void) {
     return (__bridge_retained void *)[OxyPresentation new];
 }
 
-void oxy_video_attach(void *handle, void *native, double x, double y, double w, double h, bool windowRect) {
+void oxy_video_attach(void *handle, void *native, double x, double y, double w, double h, bool windowRect, const double controls[4], double radius) {
     NSCAssert(NSThread.isMainThread, @"Attach must run on the UI thread");
     OxyPresentation *p = (__bridge OxyPresentation *)handle;
     if (p.closed) return;
@@ -229,6 +154,26 @@ void oxy_video_attach(void *handle, void *native, double x, double y, double w, 
     else if (!source.isFlipped) rect.origin.y = NSHeight(source.bounds) - NSMaxY(rect);
     p.bounds = NSIntersectionRect([parent convertRect:rect fromView:source],parent.bounds);
     [p layout];
+
+    // The native sibling sits above both GPUI and WKWebView. Cut out just
+    // the host toolbar, keeping the picture's destination constant.
+    CGRect bar = CGRectMake(controls[0], h - controls[1] - controls[3], controls[2], controls[3]);
+    if (CGRectIsEmpty(bar)) {
+        p.view.layer.mask = nil;
+        p.controls = CGRectZero;
+    } else if (!CGRectEqualToRect(p.controls, bar) ||
+               !CGRectEqualToRect(p.view.layer.mask.frame, p.view.bounds)) {
+        p.controls = bar;
+        CAShapeLayer *mask = [CAShapeLayer layer];
+        mask.frame = p.view.bounds;
+        mask.fillRule = kCAFillRuleEvenOdd;
+        CGMutablePathRef path = CGPathCreateMutable();
+        CGPathAddRect(path, NULL, mask.bounds);
+        CGPathAddRoundedRect(path, NULL, bar, radius, radius);
+        mask.path = path;
+        CGPathRelease(path);
+        p.view.layer.mask = mask;
+    }
     [CATransaction commit];
 }
 

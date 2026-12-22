@@ -4,21 +4,23 @@ Tauri and GPUI list [video candidates](../crates/oxy-media/src/video/extensions.
 alongside photos, with silent static posters and a video filter. The dedicated
 [video picker](../CONTRIBUTING.md#experimental-video-playback) also accepts
 unknown suffixes. On Windows, posters and playback support files on accessible
-UNC shares, including canonical `\\?\UNC\` paths. The helper verifies the
+UNC shares, including canonical `\\?\UNC\` paths. The media worker verifies the
 opened file and supplies a read-only stream to libmpv for content probing.
 Media URLs, external references, scripts, playlists and companion files
 remain disabled. Video entries are read-only. They do not participate in photo
 marking, XMP edits or face analysis. A same-stem photo retains its sidecar.
 
-On Windows, the embedded player uses the host window's DPI settings from
-startup. Playback allows up to 30 seconds for the first frame on a UNC
+On Windows, libmpv renders to a D3D11 texture. DirectComposition places
+it over the host window with a transparent cutout for the controls.
+Playback allows up to 30 seconds for the first frame on a UNC
 share. Local opening and seeking retain the 10-second limit. Poster requests
 still time out after 8 seconds and leaving the player cancels playback.
 
-The [video runtime](../3rdpart/video/README.md) is packaged for macOS and
-Windows. Linux needs libmpv and an X11 or XWayland window. Native Wayland
+The [video runtime](../3rdpart/video/README.md) loads private LGPL builds of libmpv 0.42.0,
+libplacebo and FFmpeg
+in process on macOS, Windows and Linux. Linux needs EGL and an X11 or XWayland window. Native Wayland
 embedding is unavailable. The verified desktop is Apple silicon macOS.
-Ubuntu 24.04 arm64 passed the helper and X11 stage tests using Mesa software
+Ubuntu 24.04 arm64 passed the poster and X11/EGL stage tests using Mesa software
 rendering under Xvfb. Windows and Linux desktop installers and hardware
 acceleration still require target-host verification.
 
@@ -26,7 +28,7 @@ The GPU path preserves the oriented raster and display aspect ratio.
 It maps tagged PQ and HLG to 8-bit sRGB for SDR presentation. It does not
 drive an HDR display in extended range. Limits include 16,384 pixels per
 edge, 256 MiB per BGRA frame and the local GPU and decoder capabilities.
-See the [tested matrix](research/2026-12-20-video-loupe.md) for 4K60 and 8K.
+See the [tested matrix](research/2026-12-22-in-process-video.md) for 4K60 and 8K.
 
 | Format | Discovery | Preview | Metadata read | Metadata write |
 | --- | --- | --- | --- | --- |

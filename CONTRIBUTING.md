@@ -21,6 +21,8 @@ You will need:
 - Rust 1.100.1 with `rustfmt` and `clippy` (edition 2024). Run `rustup show`
   from the repository root to install the toolchain in `rust-toolchain.toml`.
 - The platform prerequisites required by Tauri 2
+- On Linux, EGL and X11 development headers for the embedded video stage
+  (`libegl1-mesa-dev libx11-dev` on Ubuntu)
 - CMake and a C/C++ compiler for the linked native media libraries
 - `pkg-config` on macOS and Linux (`brew install pkg-config` or the
   distribution package); `libheif-sys` locates the pinned libheif through it
@@ -52,8 +54,7 @@ git -C $env:VCPKG_ROOT switch --detach $pin.revision
 On Windows, `pnpm tauri`, `pnpm gpui:dev`, `pnpm gpui:build` and
 `pnpm gpui:quality` use `VCPKG_ROOT` when its revision matches the pin.
 If it is unset, unavailable or at a different revision, these commands can
-use the pinned checkout in `build/vcpkg` for that invocation, including any
-video helper build. Package and feature checks still apply. For standalone
+use the pinned checkout in `build/vcpkg` for that invocation. Package and feature checks still apply. For standalone
 `pnpm deps:check` and direct Cargo commands, set `VCPKG_ROOT` to the pinned
 checkout in each new shell.
 After switching roots,
@@ -304,16 +305,15 @@ For an unregistered suffix use the Browse film button or File → Open video…
 in GPUI. This opens a single local clip outside the library.
 
 `pnpm gpui:dev`, `pnpm gpui:build`, `pnpm tauri dev` and `pnpm tauri build --no-bundle`
-prepare and check `oxy-video` beside the host in the matching Cargo profile.
-On macOS and Linux install pkg-config and libmpv with client API 2.x.
-Without these, local builds warn and remain usable for photos. Windows x64
-prepares the pinned DLLs. For direct Cargo runs, use `pnpm video:prepare`
-first (add `--release` for a release host). Restart the viewer and reopen the
-clip after installing the helper to retry any failed poster. The macOS path
-requires OpenGL. Linux embedding uses X11 or XWayland. Windows uses D3D11.
+prepare private LGPL video libraries beside the host in the matching Cargo
+profile. See the [build prerequisites](3rdpart/video/README.md). For direct
+Cargo runs use `pnpm video:prepare` first (add `--release` for a release host).
+Restart the viewer after installing the runtime. Photo browsing works without
+libmpv. macOS uses OpenGL, Linux uses EGL with X11 or XWayland, and Windows
+uses the libmpv 0.42.0 D3D11 render API and DirectComposition.
 For distribution use `pnpm tauri build`, which prepares the runtime and
 notices. See [package prerequisites and checks](3rdpart/video/README.md)
-and the [GPU measurements](docs/research/2026-12-20-video-loupe.md).
+and the [GPU measurements](docs/research/2026-12-22-in-process-video.md).
 
 ```sh
 pnpm deps:check
@@ -325,15 +325,15 @@ cargo run --locked --release -p oxyviewer --features tauri/custom-protocol -- --
 ```
 
 For a playback regression test, choose a moving clip longer than three
-seconds with a known duration. The test exercises the native helper without
+seconds with a known duration. The test exercises the in-process decoder without
 opening a window. On macOS it compares pixel payloads and time to first packet for both paths.
 The `native_playing_seeks` probe also measures 30 individual seeks and 30
 bursts during playback. It checks the final generation, position and continued
 playback. These measurements exclude compositor and display latency.
 
 ```sh
-OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURE=/path/to/clip.mp4 \
-  cargo test --locked --release -p oxy-core --test video_probe -- --include-ignored --skip native_matrix --test-threads=1 --nocapture
+OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE=/path/to/clip.mp4 \
+  cargo test --locked --release -p oxy-core --features oxy-media/video-probes --test video_probe -- --include-ignored --skip native_matrix --test-threads=1 --nocapture
 ```
 
 To generate a separate local matrix, use a development FFmpeg with libx264,
@@ -344,9 +344,9 @@ SDR, PQ and HLG ramps using test-only readback. Hardware decoding is optional.
 
 ```sh
 bash tests/perf/video-fixtures.sh target/video-fixtures
-OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURES="$PWD/target/video-fixtures" \
-  cargo test --locked --release -p oxy-core --test video_probe native_matrix -- --ignored --nocapture
-OXY_VIDEO_HELPER="$PWD/target/release/oxy-video" OXY_VIDEO_FIXTURES="$PWD/target/video-fixtures" \
+OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURES="$PWD/target/video-fixtures" \
+  cargo test --locked --release -p oxy-core --features oxy-media/video-probes --test video_probe native_matrix -- --ignored --nocapture
+OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURES="$PWD/target/video-fixtures" \
   cargo test --locked --release -p oxy-media --lib video::apple -- --ignored --test-threads=1 --nocapture
 ```
 
@@ -485,7 +485,7 @@ Push a semantic version tag such as `v0.1.0` to run the complete release
 pipeline. After all checks and platform builds succeed, CI creates or updates
 the matching GitHub Release and attaches the macOS DMG, multilingual Windows
 NSIS EXE, Windows portable ZIP, Linux DEB, Linux AppImage, and the corresponding
-FFmpeg source archive.
+FFmpeg, mpv, libplacebo and fast_float source archives.
 The NSIS installer follows the operating-system language for English and
 Simplified Chinese. Published filenames include the target platform; the Windows
 installer is named `OxyViewer_<version>_Windows_x64.exe` without the bundler's

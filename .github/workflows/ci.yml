@@ -50,7 +50,7 @@ jobs:
           # owns the reusable Rust caches.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Linux system dependencies
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libegl1-mesa-dev libx11-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
@@ -123,17 +123,21 @@ jobs:
         if: runner.arch == 'X64' && runner.os != 'Linux'
       - name: Linux system dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libmpv-dev xvfb xauth libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
+        run: sudo apt-get update && sudo apt-get install -y meson ninja-build libass-dev libdav1d-dev libasound2-dev libpulse-dev libgl1-mesa-dri libva-dev libdrm-dev libdisplay-info-dev libffmpeg-nvenc-dev zlib1g-dev xvfb xauth libegl1-mesa-dev libx11-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf nasm cmake pkg-config
       - name: macOS native build tools
         if: runner.os == 'macOS'
-        run: brew install pkg-config mpv dylibbundler
-      - name: Windows FFmpeg build tools
+        run: brew install pkg-config meson ninja libass dav1d dylibbundler
+      - name: Windows photo and video build tools
         if: runner.os == 'Windows'
         id: msys2
         uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          install: make diffutils nasm mingw-w64-ucrt-x86_64-gcc
+          install: >-
+            make diffutils nasm mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-libass mingw-w64-ucrt-x86_64-dav1d
+            mingw-w64-ucrt-x86_64-shaderc mingw-w64-ucrt-x86_64-spirv-cross mingw-w64-ucrt-x86_64-zlib
       - name: Configure Windows FFmpeg shell
         if: runner.os == 'Windows'
         shell: pwsh
@@ -249,6 +253,7 @@ jobs:
           target/release/bundle/macos/OxyViewer.app
           target/release/bundle/dmg/*.dmg
       - name: Build and verify Windows portable ZIP
+        id: portable
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/release/package-windows-portable.ps1
@@ -266,14 +271,22 @@ jobs:
           node "$GITHUB_WORKSPACE/3rdpart/video/verify.mjs" squashfs-root
       - name: Exercise bundled video poster and embedded playback
         shell: bash
+        env:
+          PORTABLE_ROOT: ${{ steps.portable.outputs.root }}
         run: |
-          case "$RUNNER_OS" in
-            macOS) export OXY_VIDEO_HELPER="$PWD/target/release/bundle/macos/OxyViewer.app/Contents/MacOS/oxy-video-player" ;;
-            Windows) export OXY_VIDEO_HELPER="$(cygpath -w "$PWD/target/release/oxy-video.exe")" ;;
-            Linux) export OXY_VIDEO_HELPER="$RUNNER_TEMP/oxy-deb/usr/bin/oxy-video" ;;
-          esac
           runner=()
-          if [[ "$RUNNER_OS" == Linux ]]; then runner=(xvfb-run -a); fi
+          case "$RUNNER_OS" in
+            macOS)
+              package="$PWD/target/release/bundle/macos/OxyViewer.app/Contents"
+              runtime="$package/Frameworks" ;;
+            Windows)
+              runtime="$(cygpath -w "$PORTABLE_ROOT/video")" ;;
+            Linux)
+              runtime="$RUNNER_TEMP/oxy-deb/usr/lib/oxyviewer/video"
+              export GDK_BACKEND=x11
+              runner=(xvfb-run -a) ;;
+          esac
+          export OXY_VIDEO_RUNTIME="$runtime"
           "${runner[@]}" cargo test --locked -p oxy-media --lib video::runtime_tests -- --ignored --test-threads=1 --nocapture
       - name: Upload macOS DMG
         if: runner.os == 'macOS'
@@ -310,7 +323,7 @@ jobs:
           name: OxyViewer-Linux-${{ runner.arch }}-AppImage
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           path: target/release/bundle/appimage/*.AppImage
-      - name: Stage corresponding FFmpeg source
+      - name: Stage corresponding video and photo sources
         if: runner.os == 'Linux'
         shell: bash
         run: |
@@ -326,13 +339,25 @@ jobs:
           release_source="target/release/bundle/source/OxyViewer_${app_version}_FFmpeg_${ffmpeg_version}_source.tar.xz"
           cp "${source_archives[0]}" "$release_source"
           node 3rdpart/ffmpeg/prepare.mjs --verify-source "$release_source"
-      - name: Upload corresponding FFmpeg source
+          mpv_version=$(node -p "require('./3rdpart/video/source.json').version")
+          mpv_source="target/video-runtime/mpv-${mpv_version}.tar.gz"
+          echo "$(node -p "require('./3rdpart/video/source.json').sha256")  $mpv_source" | sha256sum -c -
+          cp "$mpv_source" "target/release/bundle/source/OxyViewer_${app_version}_mpv_${mpv_version}_source.tar.gz"
+          for library in libplacebo fast_float; do
+            pin="require('./3rdpart/video/placebo.json')"
+            if [ "$library" = fast_float ]; then pin="$pin.submodules.fast_float"; fi
+            version=$(node -p "$pin.version")
+            archive="target/video-runtime/${library}-${version}.tar.gz"
+            echo "$(node -p "$pin.sha256")  $archive" | sha256sum -c -
+            cp "$archive" "target/release/bundle/source/OxyViewer_${app_version}_${library}_${version}_source.tar.gz"
+          done
+      - name: Upload corresponding video and photo sources
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
-          name: OxyViewer-FFmpeg-Source
+          name: OxyViewer-Media-Sources
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
-          path: target/release/bundle/source/*.tar.xz
+          path: target/release/bundle/source/*.tar.*
 
   release:
     name: Publish GitHub Release
@@ -366,6 +391,12 @@ jobs:
               echo "Expected one .$extension installer, found ${#installers[@]}" >&2
               exit 1
             fi
+          done
+          mpv_sources=(release-assets/*_mpv_*_source.tar.gz)
+          test "${#mpv_sources[@]}" -eq 1
+          for library in libplacebo fast_float; do
+            archives=(release-assets/*_${library}_*_source.tar.gz)
+            test "${#archives[@]}" -eq 1
           done
           sources=(release-assets/*.tar.xz)
           if [ "${#sources[@]}" -ne 1 ]; then
@@ -408,7 +439,7 @@ jobs:
         shell: bash
         run: |
           shopt -s nullglob
-          assets=(release-assets/*.dmg release-assets/*.exe release-assets/*.zip release-assets/*.deb release-assets/*.AppImage release-assets/*.tar.xz)
+          assets=(release-assets/*.dmg release-assets/*.exe release-assets/*.zip release-assets/*.deb release-assets/*.AppImage release-assets/*.tar.xz release-assets/*.tar.gz)
           if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$GITHUB_REF_NAME" \
               --title "OxyViewer $GITHUB_REF_NAME" \

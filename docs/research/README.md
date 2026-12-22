@@ -4,6 +4,8 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-22 in-process video](2026-12-22-in-process-video.md) covers libmpv
+  0.42.0, macOS playback and seeking, Linux EGL and Windows verification limits.
 - [2026-12-20 macOS video Loupe](2026-12-20-video-loupe.md) covers IOSurface
   delivery, SDR tone mapping, the two desktop windows and release checks.
 - [2026-12-19 native video](2026-12-19-native-video.md) covers content probing,

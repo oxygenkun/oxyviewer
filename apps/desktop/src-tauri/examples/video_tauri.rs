@@ -1,12 +1,41 @@
 //! Standalone WebView2/WKWebView/WebKitGTK transport probe. No app profile,
 //! invoke handler, filesystem URL or production capabilities.
 use oxy_core::playback::Playback;
-use oxy_media::video::HEADER_BYTES;
+use oxy_media::video::{Status, Transfer};
 use std::sync::Arc;
 use tauri::{
     WebviewUrl, WebviewWindowBuilder,
     http::{Method, Response},
 };
+
+// Only this WebGL example needs a wire representation.
+fn encode(status: Status, pixels: &[u8]) -> Vec<u8> {
+    const HEADER_BYTES: usize = 44;
+    let size = pixels.len();
+    let flags = u8::from(status.paused)
+        | (u8::from(status.muted) << 1)
+        | (u8::from(status.ended) << 2)
+        | (u8::from(status.hardware) << 3)
+        | match status.transfer {
+            Transfer::Other => 0,
+            Transfer::Pq => 16,
+            Transfer::Hlg => 32,
+        };
+    let mut header = [0; HEADER_BYTES];
+    header[..3].copy_from_slice(b"OV2");
+    header[3] = flags;
+    header[4..8].copy_from_slice(&(size as u32).to_le_bytes());
+    header[8..16].copy_from_slice(&status.generation.to_le_bytes());
+    header[16..24].copy_from_slice(&status.position.to_le_bytes());
+    header[24..32].copy_from_slice(&status.duration.to_le_bytes());
+    header[32..36].copy_from_slice(&status.layout.width.to_le_bytes());
+    header[36..40].copy_from_slice(&status.layout.height.to_le_bytes());
+    header[40..44].copy_from_slice(&status.layout.aspect.to_le_bytes());
+    let mut bytes = Vec::with_capacity(HEADER_BYTES + size);
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(pixels);
+    bytes
+}
 
 fn reply(code: u16, body: Vec<u8>) -> Response<Vec<u8>> {
     Response::builder()
@@ -26,14 +55,7 @@ fn request(player: &Playback, method: &Method, path: &str) -> Response<Vec<u8>> 
     }
     if method == Method::GET && path == "/frame" {
         return match player.take() {
-            Ok(Some(packet)) => {
-                let mut bytes = Vec::with_capacity(packet.pixels.len() + HEADER_BYTES);
-                packet
-                    .status
-                    .write_frame(&mut bytes, &packet.pixels)
-                    .unwrap();
-                reply(200, bytes)
-            }
+            Ok(Some(packet)) => reply(200, encode(packet.status, &packet.pixels)),
             Ok(None) => reply(204, vec![]),
             Err(error) => reply(500, error.into_bytes()),
         };

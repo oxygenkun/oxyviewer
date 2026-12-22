@@ -62,6 +62,63 @@ impl Child {
         Ok(Self { id, display })
     }
 
+    pub(super) fn clip(
+        &self,
+        rect: Rect,
+        controls: Option<Rect>,
+        radius: i32,
+    ) -> Result<(), String> {
+        let id = self.id.get();
+        let shape = |operation, rectangles: &[Rectangle]| {
+            self.display
+                .shape_rectangles(
+                    operation,
+                    SK::BOUNDING,
+                    ClipOrdering::UNSORTED,
+                    id,
+                    0,
+                    0,
+                    rectangles,
+                )
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        };
+        shape(
+            SO::SET,
+            &[Rectangle {
+                x: 0,
+                y: 0,
+                width: rect.width as u16,
+                height: rect.height as u16,
+            }],
+        )?;
+        if let Some(bar) = controls {
+            let r = radius.min(bar.height / 2).min(bar.width / 2);
+            let mut cut = vec![Rectangle {
+                x: bar.x as i16,
+                y: (bar.y + r) as i16,
+                width: bar.width as u16,
+                height: (bar.height - 2 * r) as u16,
+            }];
+            // X Shape takes a union of rectangles. Only the rounded ends
+            // need single-pixel rows, regardless of the picture resolution.
+            for row in 0..r {
+                let dy = f64::from(r - row) - 0.5;
+                let inset = r - (f64::from(r * r) - dy * dy).sqrt().round() as i32;
+                for y in [bar.y + row, bar.y + bar.height - row - 1] {
+                    cut.push(Rectangle {
+                        x: (bar.x + inset) as i16,
+                        y: y as i16,
+                        width: (bar.width - 2 * inset) as u16,
+                        height: 1,
+                    });
+                }
+            }
+            shape(SO::SUBTRACT, &cut)?;
+        }
+        self.display.flush().map_err(|e| e.to_string())
+    }
+
     pub(super) fn place(&self, rect: Rect) -> Result<(), String> {
         self.resize(rect).map_err(|e| e.to_string())
     }

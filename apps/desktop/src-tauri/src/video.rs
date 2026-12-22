@@ -1,5 +1,5 @@
 //! Only the main window may display a video. The webview can request a
-//! system picker, never supply a path, helper command or native handle.
+//! system picker, never supply a path or native handle.
 use oxy_core::{
     contracts::{VideoAction, VideoState},
     playback::VideoSession,
@@ -125,6 +125,7 @@ pub(crate) fn update_video(
     id: u32,
     action: Option<VideoAction>,
     rect: Option<[f64; 4]>,
+    controls: Option<[f64; 4]>,
 ) -> Result<VideoState, String> {
     main_window(&window)?;
     let player = host.session(id)?;
@@ -142,7 +143,12 @@ pub(crate) fn update_video(
                     if let Some(surface) = surface.upgrade()
                         && let Ok(handle) = owner.window_handle()
                     {
-                        surface.attach(handle.as_raw(), [x, height - bottom - h, w, h], scale);
+                        surface.attach(
+                            handle.as_raw(),
+                            [x, height - bottom - h, w, h],
+                            scale,
+                            controls,
+                        );
                     }
                 })
                 .map_err(|e| e.to_string())?;
@@ -152,7 +158,7 @@ pub(crate) fn update_video(
             .with_webview(move |view| {
                 if let Some(surface) = surface.upgrade() {
                     // SAFETY: Tauri calls with a live WKWebView on the main thread.
-                    unsafe { surface.attach_window_rect(view.inner().cast(), rect) }
+                    unsafe { surface.attach_window_rect(view.inner().cast(), rect, controls) }
                 }
             })
             .map_err(|e| e.to_string())?;

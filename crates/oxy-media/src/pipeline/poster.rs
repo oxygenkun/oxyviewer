@@ -1,5 +1,5 @@
 //! Static video posters share thumbnail cache generations and delivery leases.
-//! Only cache misses start a muted, paused, bounded-size helper.
+//! Only cache misses start a muted, paused, bounded-size decoder.
 use super::artifact::{ArtifactCache, ArtifactEncoding};
 use crate::{
     MediaError, SourceRevision,
@@ -9,7 +9,7 @@ use crate::{
         SharpeningState,
     },
     control::CancellationToken,
-    decode_control::{self, DecodePriority},
+    decode_control::DecodePriority,
     delivery::THUMBNAIL_EDGE,
     policy::VIDEO_POSTER,
     types::{
@@ -49,9 +49,7 @@ pub(super) fn thumbnail(
     let cancelled = || cancellation.is_cancelled();
     let level = RenderLevel::Thumbnail;
     artifacts.coordinate_work(&request, level, VIDEO_POSTER, cancelled, |generation| {
-        let _permit = decode_control::acquire_poster(priority, &cancelled)?;
-        let helper = crate::video::helper_path()?;
-        let frame = crate::video::poster(&helper, &source, cancelled)?;
+        let frame = crate::video::poster(&source, priority, cancelled)?;
         if cancelled() {
             return Err(MediaError::Cancelled);
         }

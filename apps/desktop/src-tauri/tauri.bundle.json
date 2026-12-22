@@ -10,6 +10,8 @@
       "../../../LICENSE-COMMERCIAL.md": "licenses/OxyViewer/LICENSE-COMMERCIAL.md",
       "../../../THIRD_PARTY_NOTICES.md": "licenses/OxyViewer/THIRD_PARTY_NOTICES.md",
       "../../../3rdpart/drag/LICENSE_MIT": "licenses/drag/LICENSE_MIT",
+      "../../../3rdpart/libjpeg-turbo/LICENSE.md": "licenses/libjpeg-turbo/LICENSE.md",
+      "../../../3rdpart/libjpeg-turbo/README.ijg": "licenses/libjpeg-turbo/README.ijg",
       "resources/ffmpeg/COPYING.LGPLv2.1": "licenses/ffmpeg/COPYING.LGPLv2.1",
       "resources/ffmpeg/LICENSE.md": "licenses/ffmpeg/LICENSE.md",
       "resources/ffmpeg/README.md": "licenses/ffmpeg/README.md",

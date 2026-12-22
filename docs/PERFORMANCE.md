@@ -19,8 +19,8 @@ Frame callbacks measure application progress. GPU readback checks the rendered
 pixels at simulated device scales. Neither measures physical display latency.
 
 For video seeking, use the [native playback probes](../CONTRIBUTING.md#experimental-video-playback)
-with a release helper. The timeline reflects the accepted target immediately.
-The helper coalesces pending seeks and can replace an in-progress seek after
+with a release host and the packaged libraries. The timeline reflects the accepted target immediately.
+The playback worker coalesces pending seeks and can replace an in-progress seek after
 libmpv signals its start. Only a restart for the new timeline can resume frame
 delivery. Measure from the last request to the first matching surface, then
 check that playback advances. The [video target](tasks/video-playback-plan.md)
@@ -1258,7 +1258,7 @@ None when disabled. Cache hits do not apply sharpening again.
 After tile publication, foreground admission is released and completion is emitted.
 A cancellable dwell and independent cache lane admit assembly of the actual display
 tiles; Arc references avoid copying their compressed payloads. Compatible JPEG tiles
-now use statically linked libjpeg-turbo 3.2.1 coefficient stitching with fixed Huffman
+now use statically linked libjpeg-turbo 3.2.2 coefficient stitching with fixed Huffman
 tables. Output plus largest input coefficient arrays and 8 MiB headroom must fit
 256 MiB. Unsupported formats use the background pixel fallback (256 MiB canvas);
 corrupt/incomplete inputs fail without publication. Neither path reopens HIF for a
