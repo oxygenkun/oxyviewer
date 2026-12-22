@@ -47,6 +47,7 @@ import {
   onDirectoryTreeUpdated,
   onDirectoryBrowseProgress,
   onLibraryDirectoryIndexUpdated,
+  onLibraryDirectoryIndexFailed,
   onLibraryIndexUpdated,
   onImageProjectionUpdated,
   onMetadataProjectionUpdated,
@@ -79,6 +80,7 @@ import {
   applyEntryRetried,
   attachImportRoot,
   applyIndexCompleted,
+  applyIndexFailed,
   beginFolderImport,
   dismissFolderImport,
   failFolderImport,
@@ -346,34 +348,37 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   }, [activeSession?.id, currentPath, notifyActiveDirectory, tagsMode]);
 
   useEffect(() => {
-    let unlisten: (() => void) | undefined;
+    const listeners: (() => void)[] = [];
     let disposed = false;
-    void onLibraryDirectoryIndexUpdated(() => {
-      void queryClient.invalidateQueries({ queryKey: ["directory-search"] });
-    }).then((dispose) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    });
-    return () => {
-      disposed = true;
-      unlisten?.();
+    const invalidateSearch = ({ rootPath }: { rootPath: string }) => {
+      // An event can arrive before the open-folders query publishes a new session.
+      void queryClient.invalidateQueries({
+        queryKey: ["directory-search"],
+        predicate: query => query.meta?.rootPath === rootPath,
+      });
     };
-  }, [queryClient]);
-
-  useEffect(() => {
-    let unlisten: (() => void) | undefined;
-    let disposed = false;
-    void onLibraryIndexUpdated((update) => {
-      setFolderImport((state) => applyIndexCompleted(state, update));
-      void queryClient.invalidateQueries({ queryKey: ["assets"] });
-      void queryClient.invalidateQueries({ queryKey: ["directory-search"] });
-    }).then((dispose) => {
-      if (disposed) dispose();
-      else unlisten = dispose;
-    });
+    const subscriptions = [
+      onLibraryDirectoryIndexUpdated(invalidateSearch),
+      onLibraryDirectoryIndexFailed((update) => {
+        const message = translate(useWorkspaceStore.getState().locale, "importIndexFailed");
+        setFolderImport(state => applyIndexFailed(state, update.rootPath, message));
+        invalidateSearch(update);
+      }),
+      onLibraryIndexUpdated((update) => {
+        setFolderImport(state => applyIndexCompleted(state, update));
+        void queryClient.invalidateQueries({ queryKey: ["assets"] });
+        invalidateSearch(update);
+      }),
+    ];
+    for (const subscription of subscriptions) {
+      void subscription.then(dispose => {
+        if (disposed) dispose();
+        else listeners.push(dispose);
+      });
+    }
     return () => {
       disposed = true;
-      unlisten?.();
+      listeners.forEach(dispose => dispose());
     };
   }, [queryClient]);
 
@@ -808,8 +813,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
    * safe. This variant throws so a multi-folder import can report per-root
    * failures instead of collapsing them into one error banner.
    */
-  const registerRoot = useCallback(async (path: string, activate: boolean) => {
+  const registerRoot = useCallback(async (path: string, activate: boolean, onOpened?: (root: string) => void) => {
     const opened = await openFolder(path);
+    // Registration can publish an index outcome before its IPC response arrives.
+    onOpened?.(opened.rootPath);
     if (!perfScenario) await addLibraryRoot(opened.rootPath);
     queryClient.setQueryData<FolderSession[]>(["open-folders"], (current = []) => {
       const existing = current.find((item) => item.rootPath === opened.rootPath);
@@ -854,11 +861,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     let firstRoot: string | undefined;
     for (const [index, path] of paths.entries()) {
       try {
-        const opened = await registerRoot(path, firstRoot === undefined);
+        const opened = await registerRoot(path, firstRoot === undefined, root =>
+          setFolderImport(state => attachImportRoot(state, index, root)));
         if (!firstRoot) continueAfterImport();
         firstRoot ??= opened.rootPath;
-        // The row is keyed by the canonical root the backend returned.
-        setFolderImport((state) => attachImportRoot(state, index, opened.rootPath));
         setFolderImport((state) => applyEntryOpened(state, opened.rootPath));
         // The browser demo has no background indexer or event stream, so an
         // imported folder is settled here instead of leaving the row spinning.
@@ -880,8 +886,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
 
   const retryFolderImport = useCallback(async (path: string) => {
     try {
-      const opened = await registerRoot(path, false);
-      setFolderImport((state) => applyEntryRetried(state, opened.rootPath));
+      const opened = await registerRoot(path, false, root =>
+        setFolderImport(state => applyEntryRetried(state, root)));
+      if (!isTauri()) {
+        setFolderImport(state => applyIndexCompleted(state, { rootPath: opened.rootPath, assetCount: 0, directoryCount: 0 }));
+      }
       continueAfterImport();
     } catch (cause) {
       setFolderImport((state) => applyEntryFailure(state, path, String(cause)));
@@ -1237,6 +1246,29 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     }
   }, [queryClient]);
 
+  const refreshSession = useCallback(async (session: FolderSession, directory = session.rootPath) => {
+    await Promise.all([
+      queryClient.cancelQueries({ queryKey: ["assets", session.id, directory] }),
+      queryClient.cancelQueries({ queryKey: ["preload-assets", session.id, directory] }),
+      queryClient.cancelQueries({ queryKey: ["progressive-metadata-assets", session.id, directory] }),
+      queryClient.cancelQueries({ queryKey: ["directory-tree", session.id] }),
+    ]);
+    const tree = await refreshDirectory(session.id, directory);
+    queryClient.setQueryData<DirectoryTreeSnapshot>(
+      ["directory-tree", session.id],
+      (current) => acceptDirectoryTreeSnapshot(current, tree),
+    );
+    invalidateMetadataDirectory(directory);
+    invalidateImageDirectory(directory);
+    queryClient.removeQueries({ queryKey: ["asset-render"] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["assets", session.id, directory] }),
+      queryClient.invalidateQueries({ queryKey: ["preload-assets", session.id, directory] }),
+      queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets", session.id, directory] }),
+      queryClient.invalidateQueries({ queryKey: ["directory-search", session.id] }),
+    ]);
+  }, [queryClient]);
+
   const handleRefresh = useCallback(async () => {
     if (isRefreshing || restoringFolders) return;
     setError(undefined);
@@ -1260,32 +1292,13 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       const refreshedSession = queryClient.getQueryData<FolderSession[]>(["open-folders"])
         ?.find(session => session.rootPath === activeSession.rootPath);
       if (!refreshedSession) return;
-      await Promise.all([
-        queryClient.cancelQueries({ queryKey: ["assets", refreshedSession.id, currentPath] }),
-        queryClient.cancelQueries({ queryKey: ["preload-assets", refreshedSession.id, currentPath] }),
-        queryClient.cancelQueries({ queryKey: ["progressive-metadata-assets", refreshedSession.id, currentPath] }),
-        queryClient.cancelQueries({ queryKey: ["directory-tree", refreshedSession.id] }),
-      ]);
-      const tree = await refreshDirectory(refreshedSession.id, currentPath);
-      queryClient.setQueryData<DirectoryTreeSnapshot>(
-        ["directory-tree", refreshedSession.id],
-        (current) => acceptDirectoryTreeSnapshot(current, tree),
-      );
-      invalidateMetadataDirectory(currentPath);
-      invalidateImageDirectory(currentPath);
-      queryClient.removeQueries({ queryKey: ["asset-render"] });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["assets", refreshedSession.id, currentPath] }),
-        queryClient.invalidateQueries({ queryKey: ["preload-assets", refreshedSession.id, currentPath] }),
-        queryClient.invalidateQueries({ queryKey: ["progressive-metadata-assets", refreshedSession.id, currentPath] }),
-        queryClient.invalidateQueries({ queryKey: ["directory-search", refreshedSession.id] }),
-      ]);
+      await refreshSession(refreshedSession, currentPath);
     } catch (cause) {
       setError(String(cause));
     } finally {
       setIsRefreshing(false);
     }
-  }, [activeSession, currentPath, isRefreshing, restoringFolders, sessions, folderRestoreStates, workspace.activeRoot, queryClient]);
+  }, [activeSession, currentPath, isRefreshing, restoringFolders, sessions, folderRestoreStates, workspace.activeRoot, queryClient, refreshSession]);
 
   const handleTrashAssets = useCallback(async (targets: AssetSummary[], context?: { session?: FolderSession; directory?: string }) => {
     if (!targets.length) return;
@@ -1466,6 +1479,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         onMigrateFolder={isTauri() ? (session, entry) => void chooseMigrationDestination(session, entry) : undefined}
         migrationBusy={migrationBusy}
         onRefresh={handleRefresh}
+        onRetrySearch={refreshSession}
         isRefreshing={isRefreshing || restoringFolders}
         onSettings={toggleSettings}
         folderSort={folderSort}

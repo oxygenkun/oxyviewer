@@ -204,6 +204,13 @@
   font-size: var(--font-size-small);
   line-height: 1.45;
 }
+.folder-search__failure {
+  color: var(--text);
+  overflow-wrap: anywhere;
+
+  & span { flex: 1; }
+  & small { display: block; color: var(--muted); }
+}
 .tree-row__toggle {
   display: grid;
   flex: 0 0 19px;

@@ -1,5 +1,5 @@
 //! Batch edits go through core. Keep the target fixed even if selection moves.
-use crate::{Viewer, workspace::Filters};
+use crate::{Viewer, shell::drag::IndexOutcome, workspace::Filters};
 use gpui::{Context, PromptLevel, Window};
 use oxy_core::{
     OxyApp,
@@ -19,7 +19,7 @@ struct Changes {
     trees: HashMap<String, oxy_core::contracts::DirectoryTreeSnapshot>,
     updated: BTreeSet<(String, PathBuf, u64)>,
     indexed: bool,
-    completed: HashMap<PathBuf, usize>,
+    completed: HashMap<PathBuf, IndexOutcome>,
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
     scanned: bool,
     sync: Option<oxy_core::contracts::EmbeddedSyncProgress>,
@@ -65,11 +65,11 @@ impl Inbox {
         drop(changes);
         self.progress();
     }
-    pub fn indexed(&self, completed: Option<(PathBuf, usize)>) {
+    pub fn indexed(&self, completed: Option<(PathBuf, IndexOutcome)>) {
         let mut pending = self.pending.lock().unwrap();
         pending.indexed = true;
-        if let Some((path, count)) = completed {
-            pending.completed.insert(path, count);
+        if let Some((path, outcome)) = completed {
+            pending.completed.insert(path, outcome);
         }
         drop(pending);
         self.progress();
@@ -456,8 +456,8 @@ impl Viewer {
         if !changes.completed.is_empty() && self.imports.record(changes.completed) {
             self.finish_import(cx);
         }
-        if changes.indexed && !self.folder_search.query.is_empty() {
-            self.search_folders(self.folder_search.query.clone(), cx);
+        if changes.indexed {
+            self.refresh_folder_search(cx);
         }
         if changes.scanned {
             self.management.tags_loaded = false;
@@ -1123,7 +1123,7 @@ impl Viewer {
                         view.refresh_picker();
                     }
                     Ok((Some(roots), _, _)) => {
-                        view.library.roots = roots;
+                        view.set_library_roots(roots, cx);
                         if let Some(root) = &removed {
                             view.history.forget(root);
                             view.roots.forget(root);

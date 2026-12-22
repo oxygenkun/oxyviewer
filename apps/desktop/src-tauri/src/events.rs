@@ -62,6 +62,9 @@ pub(crate) fn forward(app: AppHandle, events: Receiver<CoreEvent>) {
                     CoreEvent::LibraryDirectoriesIndexed(value) => {
                         let _ = app.emit("library-directory-index-updated", value);
                     }
+                    CoreEvent::LibraryDirectoryIndexFailed(value) => {
+                        let _ = app.emit("library-directory-index-failed", value);
+                    }
                     CoreEvent::LibraryIndexed(value) => {
                         let _ = app.emit("library-index-updated", value);
                     }

@@ -346,7 +346,7 @@ impl Viewer {
                         v.operations.notice = Some(format!("Check files before retrying · {e}"));
                     }
                     Ok(roots) => {
-                        v.library.roots = roots;
+                        v.set_library_roots(roots, cx);
                         if remove {
                             v.history.forget(&root);
                         }

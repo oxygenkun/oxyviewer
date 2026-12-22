@@ -160,6 +160,21 @@ export function applyIndexCompleted(
   return matched ? { ...state, entries } : state;
 }
 
+/** A background scan failure only belongs to an import still awaiting this root. */
+export function applyIndexFailed(
+  state: FolderImportState,
+  rootPath: string,
+  error: string,
+): FolderImportState {
+  let matched = false;
+  const entries = state.entries.map((entry) => {
+    if (!WORKING_STAGES.includes(entry.stage) || (entry.rootPath ?? entry.droppedPath) !== rootPath) return entry;
+    matched = true;
+    return { ...entry, stage: "failed" as const, error };
+  });
+  return matched ? { ...state, entries } : state;
+}
+
 export function dismissFolderImport(): FolderImportState {
   return IDLE_FOLDER_IMPORT;
 }

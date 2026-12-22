@@ -125,6 +125,7 @@ impl Layout {
             "Drag to reorder folders" => "允许拖动文件夹排序",
             "Searching…" => "正在搜索…",
             "Indexing…" => "正在建立索引…",
+            "Folder indexing failed" => "文件夹索引失败",
             "No matching folders" => "没有匹配的文件夹",
             "Group bursts" => "连拍分组",
             "Expand burst" => "展开连拍",

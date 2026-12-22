@@ -1,4 +1,4 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueries, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   ChevronDown,
   ChevronRight,
@@ -39,7 +39,8 @@ import type { SidebarMode } from "@/store";
 import type { MessageKey } from "@/lib/i18n";
 import type { FolderRestoreState } from "@/lib/browse/folderRestoration";
 import { isSameOrDescendantPath, platformFileManager } from "@/lib/browse/folderPaths";
-import type { DirectorySummary, DirectoryTreeNode, DirectoryTreeSnapshot, FolderSession } from "@/types";
+import type { DirectorySearchResult, DirectorySummary, DirectoryTreeNode, DirectoryTreeSnapshot, FolderSession } from "@/types";
+import { Button } from "@/components/ui/Button";
 import { ConfirmTrashDialog } from "@/components/overlay/ConfirmTrashDialog";
 import { FolderMetadataSyncDialog } from "@/components/overlay/FolderMetadataSyncDialog";
 import { useFolderMetadataSync } from "@/lib/hooks/useFolderMetadataSync";
@@ -76,6 +77,7 @@ interface SidebarProps {
   onMigrateFolder?: (session: FolderSession, entry: DirectorySummary) => void;
   migrationBusy?: boolean;
   onRefresh: () => void;
+  onRetrySearch: (session: FolderSession) => Promise<void>;
   isRefreshing: boolean;
   onSettings: () => void;
   folderSort: FolderSort;
@@ -284,6 +286,42 @@ function HighlightedDirectoryName({ name, search }: { name: string; search: stri
   );
 }
 
+function FolderSearchRoot({
+  session, query, search, currentPath, onNavigate, onContextMenu, onRetrySearch, t,
+}: Pick<SidebarProps, "onNavigate" | "currentPath" | "onRetrySearch" | "t"> & {
+  session: FolderSession;
+  query: UseQueryResult<DirectorySearchResult>;
+  search: string;
+  onContextMenu: DirectoryNodeProps["onContextMenu"];
+}) {
+  const matches = query.data?.matches;
+  const tree = useMemo(() => matches?.length ? buildDirectorySearchTree(
+    { path: session.rootPath, name: session.displayName, hasChildren: true },
+    matches,
+  ) : undefined, [matches, session.displayName, session.rootPath]);
+  const indexFailed = query.data?.status === "failed";
+  const retry = useMutation({
+    mutationFn: async () => {
+      if (indexFailed) await onRetrySearch(session);
+      else await query.refetch();
+    },
+  });
+  const error = retry.error ?? query.error ?? query.data?.error;
+  return <>
+    {tree && <SearchDirectoryNode session={session} node={tree} currentPath={currentPath}
+      depth={0} search={search} onNavigate={onNavigate} onContextMenu={onContextMenu} />}
+    {(indexFailed || query.isError) && (
+      <div className="folder-search__state folder-search__failure" title={session.rootPath}>
+        <span>{session.displayName} · {t(indexFailed ? "folderIndexFailed" : "folderSearchFailed")}
+          {error && <small>{String(error)}</small>}
+        </span>
+        <Button size="small" loading={retry.isPending} disabled={query.isFetching}
+          aria-label={`${t("retry")} · ${session.rootPath}`} onClick={() => retry.mutate()}>{t("retry")}</Button>
+      </div>
+    )}
+  </>;
+}
+
 export function Sidebar({
   globalPeoplePanel,
   globalPeopleCount,
@@ -309,6 +347,7 @@ export function Sidebar({
   onMigrateFolder,
   migrationBusy,
   onRefresh,
+  onRetrySearch,
   isRefreshing,
   onSettings,
   folderSort,
@@ -389,12 +428,21 @@ export function Sidebar({
   const dragOrderRef = useRef<string[] | undefined>(undefined);
   const dragPointerIdRef = useRef<number | undefined>(undefined);
   const normalizedSearch = debouncedSearch.trim();
-  const searchActive = searchOpen && search.trim().length > 0;
+  const searchActive = !tagsMode && (!peopleMode || peopleFoldersOpen) && searchOpen && search.trim().length > 0;
+  const waitingForDebounce = searchActive && search.trim() !== normalizedSearch;
   const searchQueries = useQueries({
-    queries: sessions.map((session) => ({
+    queries: !searchActive || waitingForDebounce ? [] : sessions.map((session) => queryOptions({
       queryKey: ["directory-search", session.id, normalizedSearch],
-      queryFn: () => searchDirectories(session.id, normalizedSearch),
-      enabled: !tagsMode && searchOpen && normalizedSearch.length > 0,
+      meta: { rootPath: session.rootPath },
+      queryFn: async ({ signal }) => {
+        const result = await searchDirectories(session.id, normalizedSearch);
+        // Native IPC cannot be interrupted. Discard results after the query loses its observer.
+        signal.throwIfAborted();
+        return result;
+      },
+      refetchInterval: ({ state }) =>
+        state.status === "success" && state.data?.status === "indexing" ? 1000 : false,
+      retry: false,
       staleTime: Infinity,
     })),
   });
@@ -593,10 +641,10 @@ export function Sidebar({
         .catch(() => queryClient.invalidateQueries({ queryKey: ["directory-tree", session.id] }));
     }
   };
-  const waitingForDebounce = searchActive && search.trim() !== normalizedSearch;
   const searchLoading = waitingForDebounce || searchQueries.some((query) => query.isLoading);
-  const indexing = normalizedSearch.length > 0 && searchQueries.some((query) => query.data === null);
-  const resultCount = searchQueries.reduce((total, query) => total + (query.data?.length ?? 0), 0);
+  const indexing = searchQueries.some((query) => !query.isError && query.data?.status === "indexing");
+  const noMatches = searchQueries.every((query) => query.data?.status === "complete"
+    && !query.isError && !query.data.matches.length);
   const displayedSessions = useMemo(() => {
     if (!dragOrder) return sessions;
     const sessionsByPath = new Map(sessions.map((session) => [session.rootPath, session]));
@@ -821,37 +869,20 @@ export function Sidebar({
               onRetry={onRetryRoot} onRemove={onRemoveRoot} onRelocate={onRelocateRoot} t={t} />) : null}
           {searchActive ? (
             <div className="folder-search__results" aria-live="polite">
+              {searchQueries.map((query, index) => {
+                const session = sessions[index];
+                return <FolderSearchRoot key={session.id} session={session} query={query}
+                  currentPath={activeSession?.id === session.id ? currentPath : undefined}
+                  search={normalizedSearch} onNavigate={onNavigate} onContextMenu={showFolderContextMenu}
+                  onRetrySearch={onRetrySearch} t={t} />;
+              })}
               {searchLoading ? (
                 <div className="folder-search__state"><LoaderCircle className="tree-row__loader" size={13} />{t("searchingFolders")}</div>
-              ) : indexing && resultCount === 0 ? (
+              ) : indexing ? (
                 <div className="folder-search__state">{t("folderIndexing")}</div>
-              ) : resultCount === 0 ? (
+              ) : noMatches ? (
                 <div className="folder-search__state">{t("noMatchingFolders")}</div>
-              ) : (
-                <>
-                  {sessions.map((session, index) => {
-                    const matches = searchQueries[index]?.data ?? [];
-                    if (matches.length === 0) return null;
-                    const tree = buildDirectorySearchTree(
-                      { path: session.rootPath, name: session.displayName, hasChildren: true },
-                      matches,
-                    );
-                    return (
-                      <SearchDirectoryNode
-                        key={`${normalizedSearch}:${session.rootPath}`}
-                        session={session}
-                        node={tree}
-                        currentPath={activeSession?.rootPath === session.rootPath ? currentPath : undefined}
-                        depth={0}
-                        search={normalizedSearch}
-                        onNavigate={onNavigate}
-                        onContextMenu={showFolderContextMenu}
-                      />
-                    );
-                  })}
-                  {indexing ? <div className="folder-search__state">{t("folderIndexing")}</div> : null}
-                </>
-              )}
+              ) : null}
             </div>
           ) : folderRows.map((session) => {
             if ("status" in session) return <UnavailableFolder key={session.rootPath} path={session.rootPath} error={session.error} restoring={session.status === "restoring" || session.checking}

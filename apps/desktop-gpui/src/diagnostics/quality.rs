@@ -992,7 +992,7 @@ fn workspace() -> Result<(), String> {
         }
         if stage == "import" {
             let root = profile.paths().data_dir.join("photos");
-            std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(root.join("Trips/Heath")).map_err(|e| e.to_string())?;
             let root = root.canonicalize().map_err(|e| e.to_string())?;
             for asset in ["DSC00449.HIF", "DSC00529.ARW"] {
                 std::fs::copy(file.with_file_name(asset), root.join(asset))
@@ -1027,6 +1027,49 @@ fn workspace() -> Result<(), String> {
                 assert_eq!(tree.viewport_bounds().origin.y, px(106. + 2. + 29. + 7.));
             });
             capture(&mut cx, "folder-search")?;
+            win.update(&mut cx, |_, window, cx| {
+                use gpui::EntityInputHandler;
+                let input = model.read(cx).folder_search.input.clone().unwrap();
+                input.update(cx, |s, cx| {
+                    s.replace_text_in_range(None, "Heath", window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            // Drive virtual time through the input debounce and any index poll.
+            // The real core worker can finish either side of the first search.
+            let deadline = std::time::Instant::now() + Duration::from_secs(12);
+            loop {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_millis(100));
+                cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
+                    .map_err(|e| e.to_string())?;
+                if cx.update(|cx| model.read(cx).folder_search.first_path().is_some()) {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    capture(&mut cx, "folder-timeout")?;
+                    return Err(cx.update(|cx| {
+                        let v = model.read(cx);
+                        format!(
+                            "Folder search timed out for {:?} in {:?}, error {:?}",
+                            v.folder_search.query,
+                            v.library.roots,
+                            v.folder_search.error()
+                        )
+                    }));
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.refresh_folder_search(cx);
+                    assert_eq!(
+                        v.folder_search.first_path(),
+                        Some(root.join("Trips/Heath").as_path())
+                    );
+                });
+            });
+            capture(&mut cx, "folder-result")?;
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(model.read(cx).folder_search.input.is_none()));
             cx.update_window(win.into(), |_, window, cx| {

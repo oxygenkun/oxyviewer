@@ -247,7 +247,11 @@ impl Viewer {
                     )
                 })
                 .when_some(
-                    self.library.notice.as_ref().or(failed_root.as_ref()),
+                    self.folder_search
+                        .error()
+                        .map(|e| l.text(e))
+                        .or(self.library.notice.as_deref())
+                        .or(failed_root.as_deref()),
                     |d, message| {
                         d.child(
                             div()
@@ -257,7 +261,7 @@ impl Viewer {
                                 .max_h(px(48.))
                                 .px_2()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(message.clone()),
+                                .child(message.to_owned()),
                         )
                     },
                 );

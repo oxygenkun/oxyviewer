@@ -324,7 +324,7 @@ impl Viewer {
                             if let Some(data) = &mut view.settings.data {
                                 data.roots.clone_from(&roots);
                             }
-                            view.library.roots = roots;
+                            view.set_library_roots(roots, cx);
                             if let Some(directory) = view
                                 .library
                                 .directory

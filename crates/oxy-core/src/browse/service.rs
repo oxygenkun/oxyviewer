@@ -1,7 +1,7 @@
 //! Folder browsing and application query/invalidation coordination.
 use crate::browse::snapshots::{BrowseError, Validation};
 use crate::browse::types::{
-    AssetQuery, BrowsePage, DirectoryBrowseProgress, DirectorySearchMatch, DirectoryTreeSnapshot,
+    AssetQuery, BrowsePage, DirectoryBrowseProgress, DirectorySearchResult, DirectoryTreeSnapshot,
     FolderSession,
 };
 use crate::resources::{metadata::MetadataQueue, preview::PreviewQueue};
@@ -510,18 +510,17 @@ impl BrowseService {
         &self,
         session_id: String,
         search: String,
-    ) -> Result<Option<Vec<DirectorySearchMatch>>, String> {
+    ) -> Result<DirectorySearchResult, String> {
         if self.runtime.is_stopping() {
             return Err("application is shutting down".into());
         }
         let files = self.files.clone();
-        let library = self.library.clone();
         {
             let root = files
                 .session_root(&session_id)
                 .map_err(|error| error.to_string())?;
-            library
-                .search_directories(&root, &search)
+            self.library_index_queue
+                .search(&root, &search)
                 .map_err(|error| error.to_string())
         }
     }
@@ -557,11 +556,9 @@ impl BrowseService {
         self.metadata_queue
             .invalidate_directory(&resolved_directory);
         self.preview_queue.invalidate_directory(&resolved_directory);
-        self.library
-            .invalidate_index(&root)
-            .map_err(|error| error.to_string())?;
         self.library_index_queue
-            .schedule(self.runtime.clone(), root.clone());
+            .refresh(self.runtime.clone(), &root)
+            .map_err(|error| error.to_string())?;
         self.directory_tree_queue
             .enqueue(tree.session_id.clone(), root);
         Ok(tree)

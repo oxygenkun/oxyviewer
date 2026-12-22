@@ -101,6 +101,8 @@ export type DirectoryBrowseProgress = { sessionId: string, directory: string, st
  */
 replacedSnapshotRevision?: number, source: string, discoveredCount: number, elapsedMs: number, cacheMs: number, resolveMs: number, enumerationMs: number, attributesMs: number, snapshotSerializeMs: number, snapshotPersistMs: number, sortMs: number, error: string | null, };
 export type DirectorySearchMatch = { directory: DirectorySummary, ancestors: Array<DirectorySummary>, };
+export type DirectorySearchResult = { matches: Array<DirectorySearchMatch>, status: DirectorySearchStatus, error: string | null, };
+export type DirectorySearchStatus = "indexing" | "complete" | "failed";
 export type DirectorySummary = { path: string, name: string, hasChildren: boolean, };
 export type DirectoryTreeNode = { entry: DirectorySummary, expanded: boolean,
 /**

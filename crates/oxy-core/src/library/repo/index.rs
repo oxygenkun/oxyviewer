@@ -1,5 +1,6 @@
 //! Statements and prepared batches for the rebuildable library index.
 use crate::browse::types::{AssetSort, AssetSummary, DirectorySummary, SortDirection};
+use crate::library::IndexStats;
 use oxy_media::types::AssetKind;
 use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 use std::path::{Path, PathBuf};
@@ -272,14 +273,37 @@ pub(crate) fn list_directories(
     Ok(directories)
 }
 
+pub(crate) fn completed_index_stats(
+    connection: &Connection,
+    root: &str,
+) -> Result<Option<IndexStats>, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT assets.asset_count, assets.directory_count
+             FROM indexed_roots AS assets
+             JOIN indexed_directory_roots AS directories USING (root_path)
+             WHERE assets.root_path = ?1",
+            params![root],
+            |row| {
+                Ok(IndexStats {
+                    asset_count: row.get("asset_count")?,
+                    directory_count: row.get("directory_count")?,
+                })
+            },
+        )
+        .optional()
+}
+
 pub(crate) fn search_directories(
     connection: &Connection,
     root_text: &str,
     search: &str,
+    scan_id: Option<i64>,
 ) -> Result<Vec<DirectorySummary>, rusqlite::Error> {
     let mut statement = connection.prepare(
         "SELECT path, name, has_children FROM indexed_directories
-             WHERE root_path = ?1 AND name LIKE '%' || ?2 || '%' COLLATE NOCASE
+             WHERE root_path = ?1 AND (?3 IS NULL OR scan_id = ?3)
+               AND name LIKE '%' || ?2 || '%' COLLATE NOCASE
              ORDER BY
                CASE
                  WHEN name = ?2 COLLATE NOCASE THEN 0
@@ -290,7 +314,7 @@ pub(crate) fn search_directories(
                path DESC",
     )?;
     let directories = statement
-        .query_map(params![root_text, search], |row| {
+        .query_map(params![root_text, search, scan_id], |row| {
             Ok(DirectorySummary {
                 path: PathBuf::from(row.get::<_, String>("path")?),
                 name: row.get("name")?,
@@ -389,12 +413,13 @@ pub(crate) fn forget_old_directories(
     Ok(())
 }
 
-pub(crate) fn advance_scan_id(connection: &Connection) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        "UPDATE library_index_sequence SET next_scan_id = next_scan_id + 1 WHERE id = 1",
+pub(crate) fn next_scan_id(connection: &Connection) -> Result<i64, rusqlite::Error> {
+    connection.query_row(
+        "UPDATE library_index_sequence SET next_scan_id = next_scan_id + 1 WHERE id = 1
+         RETURNING next_scan_id - 1 AS scan_id",
         [],
-    )?;
-    Ok(())
+        |row| row.get("scan_id"),
+    )
 }
 
 pub(crate) fn update_directory_status(
@@ -438,15 +463,6 @@ pub(crate) fn forget_asset_completion(
         params![root.to_string_lossy()],
     )?;
     Ok(())
-}
-
-pub(crate) fn read_scan_id(connection: &Connection) -> Result<i64, rusqlite::Error> {
-    let scan_id = connection.query_row(
-        "SELECT next_scan_id FROM library_index_sequence WHERE id = 1",
-        [],
-        |row| row.get("next_scan_id"),
-    )?;
-    Ok(scan_id)
 }
 
 pub(crate) fn directory_insert(
