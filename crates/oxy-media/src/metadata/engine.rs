@@ -106,9 +106,7 @@ pub fn read_with_dimensions(
     use crate::types::AssetKind;
     let heif = (kind == AssetKind::Heif).then(|| heif_info(input.bytes()));
     let dimensions = match kind {
-        AssetKind::Raw => crate::backends::libraw::buffer_dimensions(input.bytes())
-            .ok()
-            .map(|d| (d.width, d.height)),
+        AssetKind::Raw => input.raw_dimensions().ok().map(|d| (d.width, d.height)),
         AssetKind::Heif => heif.as_ref().and_then(|info| info.dimensions),
         _ => image::ImageReader::new(input.reader())
             .with_guessed_format()

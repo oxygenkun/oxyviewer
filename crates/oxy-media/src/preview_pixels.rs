@@ -4,6 +4,10 @@ use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, imageops::Filter
 use lcms2::{Flags, Intent, PixelFormat, Profile, Transform};
 use std::io::Cursor;
 
+mod jpeg;
+
+const PREVIEW_EDGE: u32 = 4096;
+
 /// Transient, orientation-applied Loupe base. Never satisfies a 4096 Preview
 /// request and never causes a second primary-image decode.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -137,7 +141,7 @@ pub fn preview_pixels_cancellable(
     geometry: Option<PreviewGeometry>,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, 4096, cancelled)
+    pixels(bytes, geometry, PREVIEW_EDGE, cancelled)
 }
 
 /// Native loupe: retain source pixels within the decoder allocation budget.
@@ -205,7 +209,13 @@ fn pixels(
     edge: u32,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let jpeg_preview = edge == PREVIEW_EDGE
+        && geometry.is_none()
+        && reader.format() == Some(image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(256 * 1024 * 1024);
     limits.max_image_width = Some(16_384);
@@ -220,15 +230,21 @@ fn pixels(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    if cancelled() {
-        return Err(MediaError::Cancelled);
-    }
-    image.apply_orientation(orientation);
-    if cancelled() {
-        return Err(MediaError::Cancelled);
-    }
-    let mut pixels = fit(image, geometry, edge)?;
+    let mut pixels = if jpeg_preview && decoder.color_type() == image::ColorType::Rgb8 {
+        jpeg::preview(bytes, decoder, orientation, &cancelled)?
+    } else {
+        // Content rectangles are in upright coordinates. Keep their original
+        // orientation-before-crop order, as well as the complete Full path.
+        let mut image = DynamicImage::from_decoder(decoder)?;
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        image.apply_orientation(orientation);
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        fit(image, geometry, edge)?
+    };
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -247,15 +263,26 @@ fn pixels(
         )
         .map_err(|e| MediaError::Color(e.to_string()))?;
         transform.transform_in_place(pixels.as_mut());
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
     }
     Ok(pixels)
 }
 
 fn fit(
-    mut image: DynamicImage,
+    image: DynamicImage,
     geometry: Option<PreviewGeometry>,
     limit: u32,
 ) -> Result<RgbaImage, MediaError> {
+    Ok(fit_image(image, geometry, limit)?.into_rgba8())
+}
+
+fn fit_image(
+    mut image: DynamicImage,
+    geometry: Option<PreviewGeometry>,
+    limit: u32,
+) -> Result<DynamicImage, MediaError> {
     let (width, height) = if let Some(geometry) = geometry {
         let rect = geometry.content_rect;
         if rect.width == 0
@@ -314,7 +341,7 @@ fn fit(
             other => other.resize_exact(w, h, FilterType::Triangle),
         };
     }
-    Ok(image.into_rgba8())
+    Ok(image)
 }
 
 /// Native window upload order. Keep channel conversion in the optimized
@@ -526,11 +553,31 @@ mod tests {
                 oriented.dimensions(),
                 if code <= 4 { (16, 8) } else { (8, 16) }
             );
-            let pixel = oriented.get_pixel(0, 0);
+            let preview = preview_pixels(&bytes, None).unwrap();
+            assert_eq!(preview.dimensions(), oriented.dimensions());
+            for image in [&oriented, &preview] {
+                let pixel = image.get_pixel(0, 0);
+                assert_eq!(
+                    pixel[0] > pixel[2],
+                    matches!(code, 1 | 4 | 5 | 6),
+                    "orientation {code}"
+                );
+            }
+            let geometry = PreviewGeometry {
+                display_size: PreviewDisplaySize {
+                    width: 4,
+                    height: 3,
+                },
+                content_rect: PreviewContentRect {
+                    x: 2,
+                    y: 1,
+                    width: 4,
+                    height: 3,
+                },
+            };
             assert_eq!(
-                pixel[0] > pixel[2],
-                matches!(code, 1 | 4 | 5 | 6),
-                "orientation {code}"
+                preview_pixels(&bytes, Some(geometry)).unwrap(),
+                image::imageops::crop_imm(&oriented, 2, 1, 4, 3).to_image()
             );
         }
     }

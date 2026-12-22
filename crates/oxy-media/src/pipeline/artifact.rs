@@ -211,7 +211,10 @@ impl ArtifactEncoding {
 
 impl ArtifactCache {
     pub(crate) fn new(path: &Path, cache_dir: &Path) -> Result<Self, MediaError> {
-        Self::for_source_revision(SourceRevision::observe(path)?, cache_dir)
+        // A fresh observation already binds the canonical path, identity,
+        // length and timestamp to one handle. Don't reopen a network file
+        // just to repeat it. Externally supplied revisions still need proof.
+        Self::from_observed(SourceRevision::observe(path)?, cache_dir)
     }
 
     pub(crate) fn for_source_revision(
@@ -221,6 +224,10 @@ impl ArtifactCache {
         if SourceRevision::observe(&source.canonical_path)? != source {
             return Err(MediaError::StaleSourceRevision);
         }
+        Self::from_observed(source, cache_dir)
+    }
+
+    fn from_observed(source: SourceRevision, cache_dir: &Path) -> Result<Self, MediaError> {
         let async_publication = APP_PUBLICATION.with(Cell::get);
         let cache = DiskMediaCache::new(cache_dir, 256)?;
         let publisher = async_publication
@@ -1104,6 +1111,52 @@ mod tests {
             .write_to(&mut bytes, ImageFormat::Jpeg)
             .unwrap();
         Arc::from(bytes.into_inner())
+    }
+
+    #[test]
+    fn a_qualified_raw_hit_skips_container_reads_but_still_rejects_source_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("source.arw");
+        std::fs::write(&path, b"opaque source").unwrap();
+        let selected = crate::MediaReadScope::for_path(&path).unwrap();
+        let artifacts = ArtifactCache::new(&path, directory.path()).unwrap();
+        let size = (16, 8).into();
+        let frame = crate::MediaRequest::full_frame(size, 16);
+        let request = artifacts.request(
+            frame.detail,
+            ArtifactRequirement::AnyDisplay,
+            frame.presentation,
+            false,
+        );
+        artifacts
+            .publish(
+                jpeg(),
+                crate::media_source::test_facts(ImageOrigin::EmbeddedPreview, size, false),
+                applied_srgb(),
+                "camera".into(),
+                RenderLevel::Preview,
+                artifacts.cache.generation().unwrap(),
+                &request,
+            )
+            .unwrap();
+        let service = crate::pipeline::input::MediaService::new(directory.path()).unwrap();
+        let read = || {
+            service.prepare_pixels(
+                &path,
+                crate::types::AssetKind::Raw,
+                &artifacts.source,
+                frame,
+                &crate::control::CancellationToken::default(),
+            )
+        };
+        assert!(read().unwrap().cache_hit);
+        assert_eq!(selected.content_opens(), 0);
+        std::fs::write(&path, b"changed source").unwrap();
+        assert!(matches!(read(), Err(MediaError::StaleSourceRevision)));
+        assert!(matches!(
+            ArtifactCache::for_source_revision(artifacts.source.clone(), directory.path()),
+            Err(MediaError::StaleSourceRevision)
+        ));
     }
 
     #[test]

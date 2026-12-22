@@ -83,10 +83,6 @@ fn prepare(
         return Err(MediaError::StaleSourceRevision);
     }
     let _scope = crate::MediaReadScope::for_path(path);
-    let dimensions = crate::dimensions(path, kind)?;
-    let target = request
-        .max_size
-        .min(dimensions.width.max(dimensions.height));
     let mut input = None;
     // JPEG/raster originals already have a cheap, bounded path. Prefer their
     // original samples over lossy display-cache encodings.
@@ -100,17 +96,26 @@ fn prepare(
     }
     let mut input = match input {
         Some(input) => input,
-        None => super::dispatcher::prepare_pixels(
-            path,
-            kind,
-            expected,
-            dimensions,
-            crate::MediaRequest {
-                max_size: target,
-                ..request
-            },
-            cancellation,
-        )?,
+        None => {
+            // Qualified artifacts already carry their reference dimensions.
+            // Only source decoding needs the container probe for budgeting.
+            check_cancelled(cancellation)?;
+            let dimensions = crate::dimensions(path, kind)?;
+            let target = request
+                .max_size
+                .min(dimensions.width.max(dimensions.height));
+            super::dispatcher::prepare_pixels(
+                path,
+                kind,
+                expected,
+                dimensions,
+                crate::MediaRequest {
+                    max_size: target,
+                    ..request
+                },
+                cancellation,
+            )?
+        }
     };
     check_cancelled(cancellation)?;
     if SourceRevision::observe(path)? != *expected {
