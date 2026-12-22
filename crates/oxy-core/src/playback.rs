@@ -19,6 +19,23 @@ struct Latest {
 }
 
 impl Latest {
+    // Serialize seek admission with frame publication. A coalesced seek
+    // can jump directly to a later generation, but a full queue changes none.
+    fn try_send(
+        &mut self,
+        commands: &mpsc::SyncSender<Control>,
+        command: Control,
+    ) -> Result<(), mpsc::TrySendError<Control>> {
+        if let Control::Seek { generation, .. } = command {
+            commands.try_send(command)?;
+            self.generation = generation;
+            self.frame = None;
+            Ok(())
+        } else {
+            commands.try_send(command)
+        }
+    }
+
     fn publisher(
         latest: Arc<Mutex<Self>>,
         runtime: Option<&CoreRuntime>,
@@ -113,11 +130,9 @@ impl Playback {
     pub fn seek(&self, ms: u64) -> Option<u64> {
         let mut latest = self.latest.lock();
         let generation = latest.generation + 1;
-        self.commands
-            .try_send(Control::Seek { generation, ms })
+        latest
+            .try_send(&self.commands, Control::Seek { generation, ms })
             .ok()?;
-        latest.generation = generation;
-        latest.frame = None;
         Some(generation)
     }
 
