@@ -52,6 +52,17 @@ Full selection 在 blocking 派发前捕获；准备不读源文件。ResourceSe
 CoreEvent 携带 tile/status 数据，desktop 构造协议 URL；成功后只查缓存，不触发二次解码。
 RAW retry、schedule keys 和取消也由服务拥有。
 
+`resources::preview` 保留 `PreviewQueue` 入口、每条队列的状态、调度、取消与失效。
+三个私有子模块共用同一队列和投影表。
+
+- `admission` 按路径和级别串行准入，合并等待者，提级重启时转交订阅者。
+  I/O 后和回复前重新检查选择、目录、generation 和取消。
+- `projection` 计算源版本，校验内存及持久化命中，恢复 descriptor 和 lease，
+  按 validAt 与 stateRevision 发布投影。文件验证和 SQLite 操作在投影表锁外执行。
+- `worker` 在队列锁内将任务从 pending 移至 active，释放锁后执行解码、HEIF 会话、
+  临时结果升级及持久化回调。任务结束时核对 active 中的请求实例，旧任务不能移除
+  同键的替代请求。
+
 Media 拥有 SourceRevision、DecodeControl、native gates、表示规划、产物、registry
 与 lease。Native 元数据和 capture/focus 归一化在 media；应用侧 MetadataFacade
 负责观察版本、同名 sidecar 优先级、字段编辑和失效。重构保持队列算法、容量、优先级、
