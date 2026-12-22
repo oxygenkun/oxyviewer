@@ -106,6 +106,7 @@ impl Layout {
             "Sidecar overrides embedded metadata" => "侧车文件优先于内嵌元数据",
             "Embedded metadata" => "内嵌元数据",
             "Retry" => "重试",
+            "Offline" => "离线",
             "Apply limit" => "应用上限",
             "Cache limit must be a whole number from 1 to 500 GiB" => {
                 "缓存上限须为 1–500 GiB 的整数"

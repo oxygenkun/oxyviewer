@@ -98,6 +98,12 @@ impl Selection {
                     )));
                 }
                 CoreEvent::DirectoryTreeUpdated(tree) => inbox.tree(tree),
+                CoreEvent::DirectoryTreeLoadFailed {
+                    session_id,
+                    directory,
+                } => {
+                    inbox.tree_failed(session_id, directory);
+                }
                 CoreEvent::DirectoryBrowseProgress(progress) if progress.stage == "updated" => {
                     if let Some(revision) = progress.replaced_snapshot_revision {
                         inbox.directory_updated(progress.session_id, progress.directory, revision);

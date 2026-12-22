@@ -149,15 +149,7 @@ impl DirectoryTreeQueue {
                     .load_directory_children(&key.session_id, &key.directory)
                 {
                     Ok(snapshot) => publish(&queue.app, snapshot),
-                    Err(error) => {
-                        if let Ok(snapshot) = queue.files.directory_tree(&key.session_id) {
-                            publish(&queue.app, snapshot);
-                        }
-                        eprintln!(
-                            "directory tree load failed for {}: {error}",
-                            key.directory.display()
-                        );
-                    }
+                    Err(error) => queue.load_failed(&key, error),
                 }
                 let mut work = queue.work.0.lock().expect("directory tree queue poisoned");
                 if queue.app.is_stopping() {
@@ -206,6 +198,20 @@ impl DirectoryTreeQueue {
             pending,
             active,
         })
+    }
+
+    fn load_failed(&self, key: &RequestKey, error: impl std::fmt::Display) {
+        let _ = self.app.publish(CoreEvent::DirectoryTreeLoadFailed {
+            session_id: key.session_id.clone(),
+            directory: key.directory.clone(),
+        });
+        if let Ok(snapshot) = self.files.directory_tree(&key.session_id) {
+            publish(&self.app, snapshot);
+        }
+        eprintln!(
+            "directory tree load failed for {}: {error}",
+            key.directory.display()
+        );
     }
 
     fn spawn_worker(&self, app: CoreRuntime) {
@@ -261,15 +267,7 @@ impl DirectoryTreeQueue {
                                 last_publish = Instant::now();
                             }
                         }
-                        Err(error) => {
-                            if let Ok(snapshot) = queue.files.directory_tree(&key.session_id) {
-                                publish(&app, snapshot);
-                            }
-                            eprintln!(
-                                "directory tree load failed for {}: {error}",
-                                key.directory.display()
-                            );
-                        }
+                        Err(error) => queue.load_failed(&key, error),
                     }
                     queue
                         .work

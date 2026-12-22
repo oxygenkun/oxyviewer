@@ -415,11 +415,13 @@ impl Viewer {
             .unwrap_or(path);
         let mut entry = entry;
         if let Some(i) = row_id.root {
-            if self.roots.unavailable.contains_key(path) {
+            if self.roots.failure(path).is_some() {
+                let offline = self.layout.text("Offline");
+                entry = entry.child(nav_count(offline, cx.theme()).text_color(cx.theme().danger));
                 entry = entry.child(
                     button(
                         ("retry-root", i),
-                        self.layout.text("Retry"),
+                        format!("{offline} · {}", self.layout.text("Retry")),
                         Command::RetryRoot(i),
                         enabled,
                     )
