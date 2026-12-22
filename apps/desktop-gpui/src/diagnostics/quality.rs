@@ -1153,9 +1153,27 @@ fn workspace() -> Result<(), String> {
                 });
             });
             capture(&mut cx, "folder-result")?;
-            // Navigate to the match, then its parent in the same filtered tree.
+            // Copy each row's relative path before navigating to it. Neither the
+            // match nor its parent is the current directory when right-clicked.
             let editor = cx.update(|cx| model.read(cx).folder_search.input.clone().unwrap());
             for (y, directory) in [(189., "Trips/Heath"), (159., "Trips")] {
+                let current = cx.update(|cx| model.read(cx).library.directory.clone());
+                context_menu(&mut cx, 108., y)?;
+                press(&mut cx, "down")?;
+                press(&mut cx, "enter")?;
+                cx.update(|cx| {
+                    let copied = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .unwrap();
+                    assert_eq!(
+                        std::path::Path::new(&copied),
+                        std::path::Path::new(directory)
+                    );
+                    let v = model.read(cx);
+                    assert_eq!(v.library.directory, current);
+                    assert_eq!(v.folder_search.query, "Heath");
+                });
                 click(&mut cx, 108., y)?;
                 wait(&mut cx, "filtered folder navigation", |v| !v.library.busy)?;
                 cx.update(|cx| {
