@@ -1,6 +1,97 @@
-import { describe, expect, it } from "vitest";
+import { InfiniteQueryObserver, QueryClient } from "@tanstack/react-query";
+import { describe, expect, it, vi } from "vitest";
 import type { AssetSummary, Page } from "@/types";
-import { removeAssetFromInfiniteData } from "./assetQueryCache";
+import { directoryRefreshes, removeAssetFromInfiniteData } from "./assetQueryCache";
+
+describe("directoryRefreshes", () => {
+  const update = { sessionId: "session", directory: "/photos", replacedSnapshotRevision: 0 };
+  const page = (snapshotRevision: number | null) => ({ snapshotRevision, items: [], total: 0 });
+
+  it("refreshes once when validation finishes before revision zero is installed", async () => {
+    const client = new QueryClient();
+    const refreshes = directoryRefreshes(client);
+    let finish!: (value: ReturnType<typeof page>) => void;
+    const initial = new Promise<ReturnType<typeof page>>(resolve => { finish = resolve; });
+    const load = vi.fn(async () => page(1)).mockReturnValueOnce(initial);
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: ["assets", "session", "/photos", { sort: "name" }],
+      queryFn: load,
+      initialPageParam: 0,
+      getNextPageParam: () => undefined,
+      staleTime: Infinity,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      refreshes.accept(update);
+      refreshes.accept(update);
+      expect(load).toHaveBeenCalledTimes(1);
+      finish(page(0));
+      await vi.waitFor(() => expect(observer.getCurrentResult().data?.pages[0].snapshotRevision).toBe(1));
+      refreshes.accept(update);
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      refreshes.dispose();
+      client.clear();
+    }
+  });
+
+  it("invalidates only matching snapshot pages across the three browse caches", () => {
+    const client = new QueryClient();
+    const refreshes = directoryRefreshes(client);
+    const cases = [
+      { key: ["assets", "session", "/photos", { sort: "name" }], revision: 0, stale: true },
+      { key: ["preload-assets", "session", "/photos"], revision: 0, stale: true },
+      { key: ["progressive-metadata-assets", "session", "/photos"], revision: 0, stale: true },
+      { key: ["assets", "session", "/photos", { sort: "size" }], revision: 1, stale: false },
+      { key: ["assets", "session", "/photos", { search: "photo" }], revision: null, stale: false },
+      { key: ["assets", "session", "/other"], revision: 0, stale: false },
+      { key: ["assets", "other", "/photos"], revision: 0, stale: false },
+    ];
+    try {
+      for (const { key, revision } of cases) client.setQueryData(key, { pages: [page(revision)] });
+      refreshes.accept(update);
+      for (const { key, stale } of cases) expect(client.getQueryState(key)?.isInvalidated).toBe(stale);
+    } finally {
+      refreshes.dispose();
+      client.clear();
+    }
+  });
+
+  it("lets an in-flight continuation settle before refreshing from page one", async () => {
+    const client = new QueryClient();
+    const refreshes = directoryRefreshes(client);
+    let finish!: () => void;
+    const continuation = new Promise<void>(resolve => { finish = resolve; });
+    const offsets: number[] = [];
+    const observer = new InfiniteQueryObserver(client, {
+      queryKey: ["assets", "session", "/photos"],
+      initialPageParam: 0,
+      queryFn: async ({ pageParam }) => {
+        offsets.push(pageParam);
+        if (pageParam === 1) await continuation;
+        return { ...page(offsets.length < 3 ? 0 : 1), nextCursor: offsets.length === 1 ? 1 : null };
+      },
+      getNextPageParam: last => last.nextCursor,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    try {
+      await vi.waitFor(() => expect(observer.getCurrentResult().hasNextPage).toBe(true));
+      const loading = observer.fetchNextPage();
+      refreshes.accept(update);
+      expect(offsets).toEqual([0, 1]);
+      finish();
+      await loading;
+      await vi.waitFor(() => expect(observer.getCurrentResult().data?.pages[0].snapshotRevision).toBe(1));
+      expect(offsets).toEqual([0, 1, 0]);
+      expect(observer.getCurrentResult().data?.pages).toHaveLength(1);
+    } finally {
+      unsubscribe();
+      refreshes.dispose();
+      client.clear();
+    }
+  });
+});
 
 const asset = (id: string, path = `/photos/${id}.jpg`): AssetSummary => ({
   id,

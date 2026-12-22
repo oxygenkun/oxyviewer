@@ -17,7 +17,7 @@ use std::{
 #[derive(Default)]
 struct Changes {
     trees: HashMap<String, oxy_core::contracts::DirectoryTreeSnapshot>,
-    updated: BTreeSet<(String, PathBuf)>,
+    updated: BTreeSet<(String, PathBuf, u64)>,
     indexed: bool,
     completed: HashMap<PathBuf, usize>,
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
@@ -45,12 +45,12 @@ impl Inbox {
     pub fn progress(&self) {
         let _ = self.wake.try_send(());
     }
-    pub fn directory_updated(&self, session: String, directory: PathBuf) {
+    pub fn directory_updated(&self, session: String, directory: PathBuf, revision: u64) {
         self.pending
             .lock()
             .unwrap()
             .updated
-            .insert((session, directory));
+            .insert((session, directory, revision));
         self.progress();
     }
     pub fn tree(&self, tree: oxy_core::contracts::DirectoryTreeSnapshot) {

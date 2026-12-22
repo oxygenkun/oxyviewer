@@ -275,7 +275,10 @@ impl BrowseService {
                         });
                     background.elapsed_ms = started.elapsed().as_millis() as u64;
                     match result {
-                        Ok(Validation::Updated) => background.stage = "updated".into(),
+                        Ok(Validation::Updated) => {
+                            background.stage = "updated".into();
+                            background.replaced_snapshot_revision = Some(read.revision);
+                        }
                         Ok(Validation::Unchanged) => background.stage = "ready".into(),
                         Ok(Validation::Superseded) => return,
                         Err(error) => {
