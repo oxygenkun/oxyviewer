@@ -128,14 +128,15 @@ impl Render for Viewer {
                 .bg(cx.theme().background)
                 .into_any_element();
         }
-        if self.video.is_some() {
-            let size = window.viewport_size();
+        if let Some(player) = &self.video
+            && !self.gallery_video
+        {
             return div()
                 .size_full()
                 .track_focus(&self.focus)
                 .key_context("VideoLoupe")
                 .on_action(cx.listener(Self::run))
-                .child(self.loupe_view(size.width.into(), size.height.into(), window, cx))
+                .child(player.clone())
                 .into_any_element();
         }
         if !cx.has_active_drag() {
@@ -195,6 +196,8 @@ impl Render for Viewer {
                     || self.management.draft.is_some()
                 {
                     "Find"
+                } else if self.gallery_video {
+                    "VideoLoupe"
                 } else {
                     "Viewer"
                 },

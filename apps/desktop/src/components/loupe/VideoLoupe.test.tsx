@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useWorkspaceStore } from "@/store";
 import { VideoLoupe } from "./VideoLoupe";
 import { closeVideo, updateVideo } from "@/lib/api";
 import type { VideoState } from "@/generated/contracts";
@@ -19,6 +20,7 @@ const back = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
+  useWorkspaceStore.setState({ videoControlsAutoHide: true });
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -31,18 +33,19 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 it("attaches once, polls state only, and seeks before replay", async () => {
   await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
-  expect(updateVideo).toHaveBeenCalledWith(7, undefined, [0, window.innerHeight, 0, 0]);
+  expect(updateVideo).toHaveBeenCalledWith(7, undefined, [0, window.innerHeight, 0, 0], [0, 0, 0, 0]);
   expect(container.textContent).toContain("3840 × 2160");
   expect(container.textContent).toContain("HDR → SDR");
   expect(container.querySelector("video,canvas,img")).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, undefined);
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, undefined, undefined);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="videoReplay"]')!.click());
   expect(vi.mocked(updateVideo).mock.calls.slice(-2)).toEqual([[7, { seek: 0 }], [7, { pause: false }]]);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -96,4 +99,111 @@ it("cancels a pointer gesture without swallowing the next keyboard seek", async 
     slider.dispatchEvent(new Event("input", { bubbles: true }));
   });
   expect(updateVideo).toHaveBeenLastCalledWith(7, { seek: 2000 });
+});
+
+function changeRange(slider: HTMLInputElement, value: number) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+it("sets a safe level before unmuting and restores it with the button or M", async () => {
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const slider = container.querySelector<HTMLInputElement>('[aria-label="videoVolume"]')!;
+  expect(slider.value).toBe("0");
+  await act(async () => changeRange(slider, 35));
+  expect(vi.mocked(updateVideo).mock.calls.slice(-2)).toEqual([[7, { volume: 35 }], [7, { mute: false }]]);
+  expect(slider.getAttribute("aria-valuetext")).toBe("35%");
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="videoMute"]')!.click());
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { mute: true });
+  expect(slider.value).toBe("0");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyM" })); });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { mute: false });
+  expect(slider.value).toBe("35");
+  await act(async () => changeRange(slider, 0));
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { mute: true });
+  await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="videoUnmute"]')!.click());
+  expect(slider.value).toBe("35");
+});
+
+it("coalesces rapid drag updates while waiting for the native volume change", async () => {
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const slider = container.querySelector<HTMLInputElement>('[aria-label="videoVolume"]')!;
+  let accept!: (value: VideoState) => void;
+  vi.mocked(updateVideo).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+  await act(async () => {
+    changeRange(slider, 10);
+    changeRange(slider, 20);
+    changeRange(slider, 60);
+  });
+  expect(slider.value).toBe("60");
+  expect(updateVideo).toHaveBeenCalledTimes(2);
+  await act(async () => accept(ended));
+  expect(vi.mocked(updateVideo).mock.calls.slice(1)).toEqual([
+    [7, { volume: 10 }], [7, { volume: 60 }], [7, { mute: false }],
+  ]);
+});
+
+it("uses a single gallery stage and keeps transport actions available after a pause", async () => {
+  const step = vi.fn();
+  vi.mocked(updateVideo).mockResolvedValue({ ...ended, ended: false, durationMs: 3601000 });
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back}
+    onStep={step} canGoNext canGoBack={false} />));
+  expect(container.querySelector("header")).toBeNull();
+  expect(container.querySelector("time")?.textContent).toContain("1:00:01");
+  await act(async () => container.querySelector<HTMLElement>(".loupe__stage")!.click());
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { pause: false });
+  expect(container.querySelector<HTMLButtonElement>('[aria-label="videoPrevious"]')?.disabled).toBe(true);
+  container.querySelector<HTMLButtonElement>('[aria-label="videoNext"]')!.click();
+  expect(step).toHaveBeenCalledWith(1);
+});
+
+async function idle(ms: number) {
+  await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+}
+
+it("hides only the toolbar after idle and reveals it without resizing or seeking", async () => {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return this.matches("footer") ? new DOMRect(52, 370, 616, 78) : new DOMRect(40, 100, 640, 360);
+  });
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const stage = container.querySelector(".loupe__stage")!;
+  const controls = container.querySelector("footer")!;
+  const rect = [40, window.innerHeight - 460, 640, 360];
+  const move = () => act(async () => { stage.dispatchEvent(new PointerEvent("pointermove", { bubbles: true })); });
+  expect(updateVideo).toHaveBeenCalledWith(7, undefined, rect, [12, 270, 616, 78]);
+  await idle(2400);
+  await move();
+  await idle(2400);
+  expect(controls.dataset.visible).toBe("true");
+  await idle(100);
+  expect(controls.dataset.visible).toBe("false");
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, rect, undefined);
+  await move();
+  expect(controls.dataset.visible).toBe("true");
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, rect, [12, 270, 616, 78]);
+  expect(vi.mocked(updateVideo).mock.calls.every(([, action]) => !action)).toBe(true);
+});
+
+it("keeps controls available during drags, keyboard focus and when auto-hide is disabled", async () => {
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const controls = container.querySelector("footer")!;
+  const volume = controls.querySelector<HTMLInputElement>('[aria-label="videoVolume"]')!;
+  await act(async () => { volume.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 3 })); });
+  await idle(3000);
+  expect(controls.dataset.visible).toBe("true");
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 3 })); });
+  await idle(2500);
+  expect(controls.dataset.visible).toBe("false");
+  await act(async () => volume.focus());
+  await idle(3000);
+  expect(controls.dataset.visible).toBe("true");
+  await act(async () => volume.blur());
+  await idle(2500);
+  expect(controls.dataset.visible).toBe("false");
+  await act(async () => useWorkspaceStore.setState({ videoControlsAutoHide: false }));
+  await idle(5000);
+  expect(controls.dataset.visible).toBe("true");
+  await act(async () => useWorkspaceStore.setState({ videoControlsAutoHide: true }));
+  await idle(2500);
+  expect(controls.dataset.visible).toBe("false");
 });

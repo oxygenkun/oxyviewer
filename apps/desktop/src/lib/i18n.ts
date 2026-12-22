@@ -106,6 +106,8 @@ const messages = {
     videoMute: "静音",
     videoUnmute: "取消静音",
     videoVolume: "音量",
+    videoControlsAutoHide: "自动隐藏视频控制栏",
+    videoControlsHint: "鼠标静止 2.5 秒后隐藏控制栏，移动鼠标即可显示。",
 
     addLibrary: "加入图库",
     folders: "文件夹",
@@ -591,6 +593,8 @@ const messages = {
     videoMute: "Mute",
     videoUnmute: "Unmute",
     videoVolume: "Volume",
+    videoControlsAutoHide: "Auto-hide video controls",
+    videoControlsHint: "Hide controls after 2.5 seconds of inactivity. Move the pointer to show them again.",
 
     addLibrary: "Add to library",
     folders: "Folders",

@@ -20,6 +20,7 @@ import {
   normalizeFullPredecodeCount,
   loadLayoutSize,
   loadLoupeControlsAutoHide,
+  loadVideoControlsAutoHide,
   loadLoupeWheelZoom,
   loadLoupeZoomSensitivity,
   loadMetadataVisibility,
@@ -31,6 +32,7 @@ import {
   saveFocusAreasVisible,
   saveLayoutSize,
   saveLoupeControlsAutoHide,
+  saveVideoControlsAutoHide,
   saveLoupeWheelZoom,
   saveLoupeZoomSensitivity,
   saveMetadataVisibility,
@@ -77,6 +79,7 @@ interface WorkspaceState {
   gridMetadataVisible: boolean;
   loupeMetadataVisible: boolean;
   loupeControlsAutoHide: boolean;
+  videoControlsAutoHide: boolean;
   loupeWheelZoom: boolean;
   loupeZoomSensitivity: number;
   uiFontScale: UiFontScale;
@@ -123,6 +126,7 @@ interface WorkspaceState {
   setGridMetadataVisible: (visible: boolean) => void;
   setLoupeMetadataVisible: (visible: boolean) => void;
   setLoupeControlsAutoHide: (enabled: boolean) => void;
+  setVideoControlsAutoHide: (enabled: boolean) => void;
   setLoupeWheelZoom: (enabled: boolean) => void;
   setLoupeZoomSensitivity: (value: number) => void;
   setUiFontScale: (scale: UiFontScale) => void;
@@ -177,6 +181,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   gridMetadataVisible: loadMetadataVisibility("grid"),
   loupeMetadataVisible: loadMetadataVisibility("loupe"),
   loupeControlsAutoHide: loadLoupeControlsAutoHide(),
+  videoControlsAutoHide: loadVideoControlsAutoHide(),
   loupeWheelZoom: loadLoupeWheelZoom(),
   loupeZoomSensitivity: loadLoupeZoomSensitivity(),
   uiFontScale: loadUiFontScale(),
@@ -289,6 +294,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setLoupeControlsAutoHide: (loupeControlsAutoHide) => {
     saveLoupeControlsAutoHide(loupeControlsAutoHide);
     set({ loupeControlsAutoHide });
+  },
+  setVideoControlsAutoHide: (videoControlsAutoHide) => {
+    saveVideoControlsAutoHide(videoControlsAutoHide);
+    set({ videoControlsAutoHide });
   },
   setLoupeWheelZoom: (loupeWheelZoom) => {
     saveLoupeWheelZoom(loupeWheelZoom);

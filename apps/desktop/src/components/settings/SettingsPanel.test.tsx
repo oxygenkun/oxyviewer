@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { translate } from "@/lib/i18n";
-import { loadLoupeWheelZoom, loadLoupeZoomSensitivity, loadPeopleModuleVisible } from "@/lib/browse/workspacePersistence";
+import { loadLoupeWheelZoom, loadLoupeZoomSensitivity, loadPeopleModuleVisible, loadVideoControlsAutoHide } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "@/store";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -60,6 +60,7 @@ beforeEach(async () => {
     peopleModuleVisible: loadPeopleModuleVisible(),
     sidebarMode: "browse",
     loupeWheelZoom: loadLoupeWheelZoom(),
+    videoControlsAutoHide: loadVideoControlsAutoHide(),
   });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   host = document.createElement("div");
@@ -211,4 +212,17 @@ it("enables direct wheel zoom by default and persists changes from Display setti
   expect(toggle.getAttribute("aria-pressed")).toBe("true");
   expect(useWorkspaceStore.getState().loupeWheelZoom).toBe(true);
   expect(loadLoupeWheelZoom()).toBe(true);
+});
+
+it("persists auto-hide separately from the photo controls in Display settings", async () => {
+  await clickTab("显示");
+  const toggle = [...host.querySelectorAll<HTMLButtonElement>("button")]
+    .find((button) => button.textContent === "自动隐藏视频控制栏")!;
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  await act(async () => toggle.click());
+  expect(useWorkspaceStore.getState().videoControlsAutoHide).toBe(false);
+  expect(loadVideoControlsAutoHide()).toBe(false);
+  expect(loadLoupeWheelZoom()).toBe(true);
+  await act(async () => toggle.click());
+  expect(loadVideoControlsAutoHide()).toBe(true);
 });

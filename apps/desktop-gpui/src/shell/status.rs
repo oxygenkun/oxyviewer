@@ -155,7 +155,7 @@ impl Viewer {
             ("Loading full quality", theme.muted_foreground)
         };
         let selected = self.grid.target_count(&self.session);
-        let photos = if compact {
+        let position = if compact || self.gallery_video {
             format!("{pos}/{count}")
         } else if self.layout.chinese {
             format!("{pos} / {count} 张照片")
@@ -199,9 +199,9 @@ impl Viewer {
         )
         .when(self.imports.visible, |d| d.child(self.import_notice()))
         .when(!self.imports.visible, |d| d.child(div().flex_1()))
-        .child(div().flex_none().font_family(MONO).child(photos))
+        .child(div().flex_none().font_family(MONO).child(position))
         .when(
-            !self.catalog.active && !(compact && self.imports.visible),
+            !self.gallery_video && !self.catalog.active && !(compact && self.imports.visible),
             |r| r.child(self.grid_controls(theme)),
         )
         .when(!self.catalog.active && (!compact || selected > 1), |r| {
