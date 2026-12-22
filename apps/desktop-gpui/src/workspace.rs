@@ -327,6 +327,7 @@ pub struct Layout {
     pub focus_boxes: bool,
     pub wheel_zoom: bool,
     pub auto_hide: bool,
+    pub video_controls_auto_hide: bool,
     #[serde(skip)]
     pub navigator_hidden: bool,
     #[serde(skip)]
@@ -363,6 +364,7 @@ impl Default for Layout {
             wheel_zoom: true,
             sensitivity: 200,
             auto_hide: false,
+            video_controls_auto_hide: true,
             navigator_hidden: false,
             navigator_corner: Default::default(),
             filmstrip_height: crate::ui::theme::FILMSTRIP,
@@ -452,6 +454,20 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn video_controls_default_to_auto_hide_in_existing_workspaces() {
+        let mut layout: Layout = serde_json::from_str("{}").unwrap();
+        assert!(layout.video_controls_auto_hide);
+        layout.video_controls_auto_hide = false;
+        let saved = serde_json::to_value(layout).unwrap();
+        assert_eq!(saved["videoControlsAutoHide"], false);
+        assert!(
+            !serde_json::from_value::<Layout>(saved)
+                .unwrap()
+                .video_controls_auto_hide
+        );
+    }
+
     #[test]
     fn legacy_tile_setting_does_not_override_display_preferences() {
         let layout: Layout =

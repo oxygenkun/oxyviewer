@@ -1,5 +1,6 @@
-import { ChevronLeft, ChevronRight, ArrowLeft, Pause, Play, RotateCcw, Volume2, VolumeX } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ArrowLeft, Pause, Play, RotateCcw, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useWorkspaceStore } from "@/store";
 import { closeVideo, updateVideo } from "@/lib/api";
 import type { VideoAction, VideoState } from "@/generated/contracts";
 import type { MessageKey } from "@/lib/i18n";
@@ -15,22 +16,92 @@ export interface VideoLoupeProps {
   t: (key: MessageKey) => string;
 }
 
-const clock = (ms: number) => [Math.floor(ms / 60000), Math.floor(ms / 1000) % 60]
-  .map(n => String(n).padStart(2, "0")).join(":");
+function clock(ms: number) {
+  const minutes = Math.floor(ms / 60000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hours = minutes >= 60 ? Math.floor(minutes / 60) + ":" : "";
+  return hours + pad(minutes % 60) + ":" + pad(Math.floor(ms / 1000) % 60);
+}
+
+function fill(percent: number) {
+  return { "--fill": Math.min(100, percent) + "%" } as React.CSSProperties;
+}
+
+const CONTROLS_TIMEOUT = 2500;
+
+function useVideoControls(ready: boolean) {
+  const autoHide = useWorkspaceStore(state => state.videoControlsAutoHide);
+  const [idle, setIdle] = useState(false);
+  const timer = useRef<number>(undefined);
+  const pressed = useRef<number>(undefined);
+  const keyboardFocus = useRef(false);
+  const wake = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setIdle(false);
+    if (!autoHide || !ready) return;
+    timer.current = window.setTimeout(() => {
+      if (pressed.current == null && !keyboardFocus.current) setIdle(true);
+    }, CONTROLS_TIMEOUT);
+  }, [autoHide, ready]);
+
+  useEffect(() => {
+    wake();
+    function release(event: PointerEvent | FocusEvent) {
+      if (pressed.current == null || ("pointerId" in event && event.pointerId !== pressed.current)) return;
+      pressed.current = undefined;
+      wake();
+    }
+    window.addEventListener("pointerup", release, true);
+    window.addEventListener("pointercancel", release, true);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("pointerup", release, true);
+      window.removeEventListener("pointercancel", release, true);
+      window.removeEventListener("blur", release);
+      window.clearTimeout(timer.current);
+    };
+  }, [wake]);
+
+  return {
+    visible: !idle || !autoHide || !ready,
+    wake,
+    onPointerMove() {
+      keyboardFocus.current = false;
+      wake();
+    },
+    onPointerDownCapture(event: React.PointerEvent) {
+      keyboardFocus.current = false;
+      pressed.current = event.pointerId;
+      wake();
+    },
+    onFocusCapture() {
+      keyboardFocus.current = pressed.current == null;
+      wake();
+    },
+    onBlurCapture() {
+      keyboardFocus.current = false;
+      wake();
+    },
+  };
+}
 
 export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, blocked, onRetry }: VideoLoupeProps) {
   const stage = useRef<HTMLDivElement>(null);
+  const toolbar = useRef<HTMLElement>(null);
   const [state, setState] = useState<VideoState>();
   const [error, setError] = useState("");
   const [drag, setDrag] = useState<number>();
   const gesture = useRef<{ slider: HTMLInputElement; pointerId: number } | null>(null);
   const timeline = useRef({ pending: false });
-  const [volume, setVolume] = useState(100);
+  const [volume, setVolume] = useState(0);
+  const audio = useRef({ level: 100, muted: true, target: 0, busy: false });
+  const ready = !!state?.width && !error && !blocked;
+  const { visible, wake, ...activity } = useVideoControls(ready);
   const failed = useCallback((reason: unknown) => {
     setError(String(reason));
     void closeVideo(videoId).catch(() => {});
   }, [videoId]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (error || !stage.current) return;
     const element = stage.current;
     let active = true;
@@ -38,19 +109,25 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     let resized = true;
     const observer = new ResizeObserver(() => { resized = true; });
     observer.observe(element);
+    if (toolbar.current) observer.observe(toolbar.current);
     // Only status and occasional layout updates cross the WebView bridge.
     async function refresh() {
-      let rect;
+      let rect, controls;
       if (resized) {
         const { x, y, width, height } = element.getBoundingClientRect();
         // Anchor in window coordinates. WebKit can extend underneath
         // the title bar even when CSS starts below the safe area.
         rect = blocked ? [0, 0, 0, 0] : [x, window.innerHeight - y - height, width, height];
+        if (visible && !blocked && toolbar.current) {
+          const bar = toolbar.current.getBoundingClientRect();
+          // Only exclude the toolbar from the native child. Never resize the video.
+          controls = [bar.x - x, bar.y - y, bar.width, bar.height];
+        }
         resized = false;
       }
       try {
         const requested = timeline.current.pending ? null : timeline.current;
-        const next = await updateVideo(videoId, undefined, rect);
+        const next = await updateVideo(videoId, undefined, rect, controls);
         if (active) {
           if (requested === timeline.current) setState(next);
           timer = window.setTimeout(refresh, 100);
@@ -59,9 +136,31 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     }
     void refresh();
     return () => { active = false; observer.disconnect(); window.clearTimeout(timer); };
-  }, [videoId, failed, error, blocked]);
+  }, [videoId, failed, error, blocked, visible]);
 
   const send = (action: VideoAction) => updateVideo(videoId, action).catch(failed);
+  // Keep only the latest drag value while an IPC request is in flight.
+  // Zero mutes the clip without losing its last audible level.
+  const changeVolume = async (value: number) => {
+    if (!ready) return;
+    wake();
+    const sound = audio.current;
+    sound.target = value;
+    setVolume(value);
+    if (sound.busy) return;
+    sound.busy = true;
+    while (sound.target !== (sound.muted ? 0 : sound.level)) {
+      if (sound.target > 0 && sound.target !== sound.level) {
+        sound.level = sound.target;
+        if (!await send({ volume: sound.level })) break;
+      } else {
+        sound.muted = sound.target === 0;
+        if (!await send({ mute: sound.muted })) break;
+      }
+    }
+    sound.busy = false;
+  };
+  const toggleMute = () => changeVolume(audio.current.target ? 0 : audio.current.level);
   const seekTo = async (ms: number) => {
     // A poll started before release may still carry the old position.
     const request = { pending: true };
@@ -71,7 +170,8 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     request.pending = false;
   };
   const toggle = async () => {
-    if (!state) return;
+    if (!ready) return;
+    wake();
     if (state.ended) await seekTo(0);
     await send({ pause: !state.ended && !state.paused });
   };
@@ -80,7 +180,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
       if (blocked || event.isComposing || (event.target instanceof Element && event.target.closest("textarea,select,input:not([type=range]),[contenteditable=true],[role=dialog],[role=menu]"))) return;
       if (event.key === "Escape") onBack();
       else if (event.code === "KeyM" && !event.metaKey && !event.ctrlKey && !event.altKey) {
-        if (!event.repeat && state) void send({ mute: !state.muted });
+        if (!event.repeat) void toggleMute();
       }
       else if (event.code === "Space" && !(event.target instanceof HTMLButtonElement)) {
         if (!event.repeat) void toggle();
@@ -113,27 +213,21 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   });
   const duration = state?.durationMs ?? 0;
   const position = drag ?? (state?.ended ? duration : state?.positionMs ?? 0);
-  const toggleLabel = t(state?.ended ? "videoReplay" : state?.paused ? "videoPlay" : "videoPause");
-  const muteLabel = t(state?.muted ? "videoUnmute" : "videoMute");
-  return <section className="loupe loupe--video" aria-label={t("viewLoupe")}>
-    <header>
+  const toggleLabel = t(state?.ended ? "videoReplay" : !ready || state.paused ? "videoPlay" : "videoPause");
+  const muteLabel = t(volume ? "videoMute" : "videoUnmute");
+  const Speaker = volume === 0 ? VolumeX : volume < 50 ? Volume1 : Volume2;
+  const info = state?.width ? `${state.width} × ${state.height} · ${state.hardware ? "HW" : "SW"}${state.hdr ? " · HDR → SDR" : ""}` : "";
+  return <section className="loupe loupe--video" aria-label={t("viewLoupe")} {...activity}>
+    {!onStep && <header>
       <button className="icon-button" title={t("videoBack")} aria-label={t("videoBack")} onClick={onBack}><ArrowLeft size={18} /></button>
-      {onStep && <>
-        <button className="icon-button" title={t("videoPrevious")} aria-label={t("videoPrevious")} disabled={!canGoBack} onClick={() => onStep(-1)}><ChevronLeft size={17} /></button>
-        <button className="icon-button" title={t("videoNext")} aria-label={t("videoNext")} disabled={!canGoNext} onClick={() => onStep(1)}><ChevronRight size={17} /></button>
-      </>}
       <strong title={state?.name}>{state?.name}</strong>
-      {!!state?.width && <span>{state.width} × {state.height} · {state.hardware ? "HW" : "SW"}{state.hdr && " · HDR → SDR"}</span>}
-    </header>
-    <div className="loupe__stage" ref={stage} onClick={() => { if (state?.width && !error) void toggle(); }}>
+    </header>}
+    <div className="loupe__stage" ref={stage} data-ready={ready} onClick={toggle}>
       {error ? <span role="alert">{error} {onRetry && <button onClick={onRetry}>{t("videoRetry")}</button>}</span> : !state?.width ? t("videoOpening") : null}
     </div>
-    <footer>
-      <button className="icon-button" disabled={!state?.width || !!error} title={toggleLabel} aria-label={toggleLabel} onClick={toggle}>
-        {state?.ended ? <RotateCcw size={17} /> : state?.paused ? <Play size={17} /> : <Pause size={17} />}
-      </button>
-      <time>{clock(position)} / {clock(duration)}</time>
-      <input aria-label={t("videoSeek")} type="range" disabled={!duration || !!error} max={Math.max(0, duration - 1)}
+    <footer ref={toolbar} data-visible={visible}>
+      <input className="video-seek" aria-label={t("videoSeek")} aria-valuetext={clock(position)} type="range"
+        style={fill(duration ? 100 * position / duration : 0)} disabled={!ready || !duration} max={Math.max(0, duration - 1)}
         value={position} onChange={event => {
           const seek = Number(event.currentTarget.value);
           if (!gesture.current) void seekTo(seek);
@@ -143,10 +237,31 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
           gesture.current = { slider: event.currentTarget, pointerId: event.pointerId };
           setDrag(position);
         }} />
-      <button className="icon-button" aria-label={muteLabel} title={muteLabel} disabled={!state?.width || !!error}
-        onClick={() => void send({ mute: !state?.muted })}>{state?.muted ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>
-      <input aria-label={t("videoVolume")} type="range" value={volume} disabled={!!error}
-        onChange={event => { const value = Number(event.currentTarget.value); setVolume(value); void send({ volume: value }); }} />
+      <div className="video-controls">
+        <div className="video-time" title={info}>
+          <time>{clock(position)}<span> / {clock(duration)}</span></time>
+          <small>{info}</small>
+        </div>
+        <div className="video-transport">
+          {onStep && <button className="icon-button" title={t("videoPrevious")} aria-label={t("videoPrevious")}
+            disabled={blocked || !canGoBack} onClick={() => onStep(-1)}><SkipBack size={16} /></button>}
+          <button className="icon-button video-play" disabled={!ready} title={toggleLabel} aria-label={toggleLabel} onClick={toggle}>
+            {state?.ended ? <RotateCcw size={18} /> : !ready || state.paused
+              ? <Play size={18} fill="currentColor" /> : <Pause size={18} fill="currentColor" />}
+          </button>
+          {onStep && <button className="icon-button" title={t("videoNext")} aria-label={t("videoNext")}
+            disabled={blocked || !canGoNext} onClick={() => onStep(1)}><SkipForward size={16} /></button>}
+        </div>
+        <div className="video-audio">
+          <button className="icon-button" aria-label={muteLabel} title={muteLabel} disabled={!ready} onClick={toggleMute}>
+            <Speaker size={18} />
+          </button>
+          <input aria-label={t("videoVolume")} aria-valuetext={volume + "%"} type="range"
+            style={fill(volume)} value={volume} disabled={!ready}
+            onChange={event => void changeVolume(event.currentTarget.valueAsNumber)} />
+          <span aria-hidden="true">{volume}%</span>
+        </div>
+      </div>
     </footer>
   </section>;
 }

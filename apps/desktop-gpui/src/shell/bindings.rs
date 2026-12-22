@@ -274,7 +274,8 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.editing()
+        if self.video.is_some()
+            || self.editing()
             || self.management.picker.is_some()
             || self
                 .catalog

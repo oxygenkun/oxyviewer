@@ -224,6 +224,11 @@ it("opens a mixed gallery video once, steps to a photo, and filters videos witho
     expect(openGalleryVideo).toHaveBeenCalledOnce();
     expect(openGalleryVideo).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: video.id }));
     expect(host.querySelector(".loupe--video")?.textContent).toContain("3840 × 2160");
+    const handle = host.querySelector<HTMLElement>(".loupe--gallery-video .resize-handle--filmstrip")!;
+    const initialHeight = Number(handle.getAttribute("aria-valuenow"));
+    await act(async () => { handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });
+    expect(useWorkspaceStore.getState().filmstripHeight).toBe(initialHeight + 8);
+    expect(openGalleryVideo).toHaveBeenCalledOnce();
     await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight",code:"ArrowRight"})));
     await flush();
     expect(useWorkspaceStore.getState().activeId).toBe(photo.id);

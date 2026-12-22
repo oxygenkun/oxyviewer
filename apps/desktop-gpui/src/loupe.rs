@@ -1,4 +1,4 @@
-//! Single-photo viewport, progressive delivery and overlays.
+//! Shared Loupe stage, filmstrip, photo delivery and overlays.
 mod controls;
 pub(crate) mod video;
 use gpui_kit::component::ActiveTheme;
@@ -207,6 +207,8 @@ fn image_layer(
 
 impl Viewer {
     pub fn reset_loupe(&mut self, cx: &mut Context<Self>) {
+        self.video = None;
+        self.gallery_video = false;
         for tile in self.loupe.tiles.drain(..) {
             cx.drop_image(tile.image, None);
         }
@@ -485,24 +487,74 @@ impl Viewer {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(video) = &self.video {
-            let mut stage = div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .child(div().flex_1().min_h_0().child(video.clone()));
-            if self.gallery_video && self.session.visible.len() > 1 {
-                let strip_height = self.layout.filmstrip_height.min((height - 96.).max(84.));
-                stage = stage.child(self.filmstrip(width, strip_height, window, cx));
-            }
-            return stage;
-        }
+        let show_strip = self.session.visible.len() > 1 && (!self.smoke || self.full_smoke);
+        // Keep the floating controls inside the native stage even with a
+        // maximized filmstrip and large accessibility text.
+        let min_stage = if self.video.is_some() {
+            96. * (f32::from(self.layout.font_percent) / 100.).max(1.)
+        } else {
+            96.
+        };
+        let strip_height = self
+            .layout
+            .filmstrip_height
+            .min((height - min_stage).max(84.));
+        let area_h = (height - if show_strip { strip_height } else { 0. }).max(1.);
+        let stage = if let Some(video) = &self.video {
+            let previous = self.session.neighbor(-1).is_some();
+            let next = self.session.neighbor(1).is_some();
+            video.update(cx, |player, _| player.gallery(width, previous, next));
+            div().flex_1().min_h_0().child(video.clone())
+        } else {
+            self.photo_stage(width, area_h, window, cx)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(stage)
+            .when(show_strip, |d| {
+                let strip = self.filmstrip(width, strip_height, window, cx);
+                d.child(
+                    strip.child(
+                        gpui_kit::base::resize_handle("resize-filmstrip", gpui::Axis::Vertical)
+                            .on_drag(FilmstripResize, |_, _, _, cx| cx.new(|_| gpui::Empty))
+                            .tab_stop(true)
+                            .tab_index(0)
+                            .aria_label(self.layout.text("Resize filmstrip"))
+                            .on_double_click(cx.listener(|v, _, _, cx| {
+                                v.layout.adjust_size(None, "reset");
+                                cx.notify();
+                            }))
+                            .on_key_down(cx.listener(|v, e: &gpui::KeyDownEvent, _, cx| {
+                                if v.layout.adjust_size(None, &e.keystroke.key) {
+                                    cx.stop_propagation();
+                                    cx.notify();
+                                }
+                            })),
+                    ),
+                )
+                .on_drag_move(cx.listener(
+                    |view, event: &gpui::DragMoveEvent<FilmstripResize>, _, cx| {
+                        let next = f32::from(event.bounds.bottom() - event.event.position.y);
+                        view.layout.filmstrip_height = next.round().clamp(84., 300.);
+                        cx.notify();
+                    },
+                ))
+            })
+    }
+
+    fn photo_stage(
+        &mut self,
+        width: f32,
+        area_h: f32,
+        window: &mut gpui::Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         self.begin_full(cx);
         let scale = window.scale_factor();
         let invert_focus = window.modifiers().alt;
-        let show_strip = self.session.visible.len() > 1 && (!self.smoke || self.full_smoke);
-        let strip_height = self.layout.filmstrip_height.min((height - 96.).max(84.));
-        let area_h = (height - if show_strip { strip_height } else { 0. }).max(1.);
         let mut dimensions = None;
         let image = self.loupe_image();
         let size = self
@@ -604,91 +656,44 @@ impl Viewer {
             canvas.into_any_element()
         };
         div()
+            .relative()
             .flex()
             .flex_col()
-            .flex_1()
             .min_h_0()
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(canvas)
-                    .when(self.can_zoom(), |d| {
-                        d.when_some(
-                            dimensions.and_then(|dims| self.navigator(dims, cx)),
-                            ParentElement::child,
-                        )
-                        .child(self.zoom_controls(window, cx))
-                    })
-                    .when_some(
-                        self.session.selected.filter(|_| self.layout.loupe_metadata),
-                        |d, i| {
-                            let marks = &self.session.marks[i];
-                            d.when(
-                                marks.rating > 0 || marks.pick.is_some() || marks.color.is_some(),
-                                |d| {
-                                    d.child(
-                                        div()
-                                            .absolute()
-                                            .top(px(12.))
-                                            .left(px(14.))
-                                            .rounded(cx.theme().radius)
-                                            .px_2()
-                                            .py_1()
-                                            .bg(cx.theme().over_photo())
-                                            .border_1()
-                                            .border_color(cx.theme().border)
-                                            .child(badges(marks)),
-                                    )
-                                },
+            .flex_1()
+            .overflow_hidden()
+            .child(canvas)
+            .when(self.can_zoom(), |d| {
+                d.when_some(
+                    dimensions.and_then(|dims| self.navigator(dims, cx)),
+                    ParentElement::child,
+                )
+                .child(self.zoom_controls(window, cx))
+            })
+            .when_some(
+                self.session.selected.filter(|_| self.layout.loupe_metadata),
+                |d, i| {
+                    let marks = &self.session.marks[i];
+                    d.when(
+                        marks.rating > 0 || marks.pick.is_some() || marks.color.is_some(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .absolute()
+                                    .top(px(12.))
+                                    .left(px(14.))
+                                    .rounded(cx.theme().radius)
+                                    .px_2()
+                                    .py_1()
+                                    .bg(cx.theme().over_photo())
+                                    .border_1()
+                                    .border_color(cx.theme().border)
+                                    .child(badges(marks)),
                             )
                         },
-                    ),
-            )
-            .when(show_strip, |d| {
-                d.relative()
-                    .child(self.filmstrip(width, strip_height, window, cx))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom(px(strip_height))
-                            .w_full()
-                            .h_0()
-                            .child(
-                                gpui_kit::base::resize_handle(
-                                    "resize-filmstrip",
-                                    gpui::Axis::Vertical,
-                                )
-                                .on_drag(FilmstripResize, |_, _, _, cx| cx.new(|_| gpui::Empty))
-                                .tab_stop(true)
-                                .tab_index(0)
-                                .aria_label(self.layout.text("Resize filmstrip"))
-                                .on_double_click(cx.listener(|v, _, _, cx| {
-                                    v.layout.adjust_size(None, "reset");
-                                    cx.notify();
-                                }))
-                                .on_key_down(cx.listener(
-                                    |v, e: &gpui::KeyDownEvent, _, cx| {
-                                        if v.layout.adjust_size(None, &e.keystroke.key) {
-                                            cx.stop_propagation();
-                                            cx.notify();
-                                        }
-                                    },
-                                )),
-                            ),
                     )
-                    .on_drag_move(cx.listener(
-                        |view, event: &gpui::DragMoveEvent<FilmstripResize>, _, cx| {
-                            let next = f32::from(event.bounds.bottom() - event.event.position.y);
-                            view.layout.filmstrip_height = next.round().clamp(84., 300.);
-                            cx.notify();
-                        },
-                    ))
-            })
+                },
+            )
     }
 }
 

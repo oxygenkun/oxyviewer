@@ -67,6 +67,8 @@ export function SettingsPanel({ t, activeAsset, onResetFolderGuide }: SettingsPa
     gridMetadataVisible,
     locale,
     loupeMetadataVisible,
+    videoControlsAutoHide,
+    setVideoControlsAutoHide,
     loupeWheelZoom,
     loupeZoomSensitivity,
     peopleModuleVisible,
@@ -274,6 +276,15 @@ export function SettingsPanel({ t, activeAsset, onResetFolderGuide }: SettingsPa
                 {navigator.platform.startsWith("Mac") ? (
                   <p className="settings-panel__hint">{t("loupeThreeFingerDragHint")}</p>
                 ) : null}
+              </section>
+              <section className="settings-panel__section">
+                <div className="settings-panel__options">
+                  <Button aria-pressed={videoControlsAutoHide} className="settings-panel__option"
+                    onClick={() => setVideoControlsAutoHide(!videoControlsAutoHide)}>
+                    <span>{t("videoControlsAutoHide")}</span>{videoControlsAutoHide ? <Check size={14} /> : null}
+                  </Button>
+                </div>
+                <p className="settings-panel__hint">{t("videoControlsHint")}</p>
               </section>
               <section className="settings-panel__section">
                 <span className="settings-panel__label">{t("metadataDisplay")}</span>

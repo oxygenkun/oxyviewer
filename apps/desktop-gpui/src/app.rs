@@ -145,10 +145,6 @@ impl Viewer {
     }
 
     pub(crate) fn load(&mut self, index: usize, cx: &mut Context<Self>) {
-        {
-            self.video = None;
-            self.gallery_video = false;
-        }
         self.count += 1;
         let id = self.count;
         if self.library.restore.is_some() {

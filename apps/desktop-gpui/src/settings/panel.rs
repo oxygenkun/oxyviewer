@@ -116,6 +116,11 @@ impl Viewer {
                     ("Camera focus areas", layout.focus_boxes, Focus),
                     ("Show grid metadata", layout.grid_metadata, Grid),
                     ("Show loupe metadata", layout.loupe_metadata, Loupe),
+                    (
+                        "Auto-hide video controls",
+                        layout.video_controls_auto_hide,
+                        VideoControlsAutoHide,
+                    ),
                     ("Sony HIF sharpening", layout.sharpen, Sharpen),
                 ]
                 .map(|(key, on, op)| switch_row(key, layout.text(key), on, op)),

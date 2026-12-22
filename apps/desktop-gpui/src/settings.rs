@@ -37,6 +37,7 @@ pub enum Setting {
     Wheel,
     Focus,
     AutoHide,
+    VideoControlsAutoHide,
     Navigator,
     Corner(crate::loupe::Corner),
 
@@ -630,6 +631,9 @@ impl Viewer {
             Focus => layout.focus_boxes = !layout.focus_boxes,
             Wheel => layout.wheel_zoom = !layout.wheel_zoom,
             AutoHide => layout.auto_hide = !layout.auto_hide,
+            VideoControlsAutoHide => {
+                layout.video_controls_auto_hide = !layout.video_controls_auto_hide;
+            }
             Navigator => layout.navigator_hidden = !layout.navigator_hidden,
             Corner(corner) => layout.navigator_corner = corner,
             Sharpen => {

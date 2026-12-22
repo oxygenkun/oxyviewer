@@ -1697,9 +1697,9 @@ export async function openGalleryVideo(sessionId: string, asset: AssetSummary): 
   if (!nativeVideoSupported()) return null;
   return invoke("open_gallery_video", { sessionId, asset });
 }
-export async function updateVideo(id: number, action?: VideoAction, rect?: number[]): Promise<VideoState> {
+export async function updateVideo(id: number, action?: VideoAction, rect?: number[], controls?: number[]): Promise<VideoState> {
   if (!nativeVideoSupported()) throw Error("Native video unavailable");
-  return invoke("update_video", { id, action, rect });
+  return invoke("update_video", { id, action, rect, controls });
 }
 export async function closeVideo(id: number): Promise<void> {
   if (nativeVideoSupported()) await invoke("close_video", { id });

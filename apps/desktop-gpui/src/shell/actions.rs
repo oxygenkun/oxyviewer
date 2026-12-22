@@ -1,5 +1,5 @@
 //! The menu, keyboard and clickable controls use the same commands.
-use crate::{Viewer, inspector::management::Manage, workspace::Panel};
+use crate::{Viewer, inspector::management::Manage, loupe::video::Player, workspace::Panel};
 use gpui::{Action, App, Context, KeyBinding, Menu, MenuItem, ScrollStrategy, Window};
 use oxy_core::contracts::PickLabel;
 
@@ -96,6 +96,7 @@ pub fn install(cx: &mut App) {
             File(crate::operations::Action::Rename),
             Some("Viewer"),
         ),
+        KeyBinding::new("g", Grid, Some("VideoLoupe")),
         KeyBinding::new("m", MuteVideo, Some("VideoLoupe")),
         KeyBinding::new("space", ToggleVideo, Some("VideoLoupe")),
         KeyBinding::new("left", Previous, Some("VideoLoupe")),
@@ -177,6 +178,49 @@ pub fn menus(cx: &mut App, layout: crate::workspace::Layout) {
     ]);
 }
 
+// Native playback draws above the workspace. Leave it before changing results
+// or opening an overlay. Keep unrelated edits out of the player key context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VideoRoute {
+    Player,
+    Workspace,
+    Leave,
+}
+
+fn video_route(cmd: Command, gallery: bool) -> VideoRoute {
+    use Command::*;
+    if !gallery {
+        return VideoRoute::Player;
+    }
+    match cmd {
+        Toggle(_)
+        | Filters
+        | Shortcuts
+        | More
+        | ImportDetails
+        | DismissImports
+        | File(crate::operations::Action::StopSync) => VideoRoute::Workspace,
+        Open
+        | OpenVideo
+        | AddFolder
+        | Tree(..)
+        | OpenRoot(_)
+        | RetryRoot(_)
+        | RelinkRoot(_)
+        | Parked(..)
+        | Folder(_)
+        | Catalog(_)
+        | Find
+        | ClearFind
+        | SearchTag(_)
+        | Settings(_)
+        | Edit(Manage::Filter(_))
+        | File(crate::operations::Action::Refresh)
+        | RetryImports => VideoRoute::Leave,
+        _ => VideoRoute::Player,
+    }
+}
+
 impl Viewer {
     pub fn can_load(&self) -> bool {
         self.closing.is_none()
@@ -201,9 +245,31 @@ impl Viewer {
         }
     }
 
+    fn leave_video(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.video = None;
+        if self.gallery_video {
+            self.gallery_video = false;
+            self.grid.shown = true;
+            if let Some(pos) = self.session.tile_position() {
+                self.grid.reveal(pos);
+            }
+            if let Some(index) = self.session.selected {
+                self.load(index, cx);
+            }
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     pub fn run(&mut self, cmd: &Command, window: &mut Window, cx: &mut Context<Self>) {
         use Command::*;
-        if let Some(video) = &self.video {
+        let route = video_route(*cmd, self.gallery_video);
+        if self.gallery_video && route == VideoRoute::Leave {
+            self.leave_video(window, cx);
+        }
+        if let Some(video) = &self.video
+            && route == VideoRoute::Player
+        {
             match cmd {
                 Previous | Next | Select(_) if self.gallery_video => {
                     let next = match cmd {
@@ -218,29 +284,15 @@ impl Viewer {
                         window.focus(&self.focus, cx);
                     }
                 }
-                Escape | Grid => {
-                    self.video = None;
-                    if self.gallery_video {
-                        self.gallery_video = false;
-                        self.grid.shown = true;
-                        if let Some(pos) = self.session.tile_position() {
-                            self.grid.reveal(pos);
-                        }
-                        if let Some(index) = self.session.selected {
-                            self.load(index, cx);
-                        }
-                    }
-                    window.focus(&self.focus, cx);
-                    cx.notify();
-                }
-                MuteVideo => video.update(cx, |player, _| player.toggle_mute()),
-                ToggleVideo => video.update(cx, |player, _| player.toggle()),
+                Escape | Grid => self.leave_video(window, cx),
+                MuteVideo => video.update(cx, Player::toggle_mute),
+                ToggleVideo => video.update(cx, Player::toggle),
                 Close | Quit => {
                     self.video = None;
                     self.close_window(window, cx);
                 }
                 FullScreen => window.toggle_fullscreen(),
-                _ => {}
+                _ => return,
             }
             return;
         }
@@ -612,6 +664,33 @@ impl Viewer {
             self.scroll.scroll_to_item(row, ScrollStrategy::Center);
         } else if !self.session.visible.is_empty() {
             self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{inspector::management::Filter, operations::Action as FileAction};
+
+    #[test]
+    fn gallery_video_keeps_panel_controls_but_isolates_photo_commands() {
+        use Command::*;
+        for command in [Toggle(Panel::Inspector), Toggle(Panel::Sidebar), Filters] {
+            assert_eq!(video_route(command, true), VideoRoute::Workspace);
+            assert_eq!(video_route(command, false), VideoRoute::Player);
+        }
+        for command in [Find, Tree(0, false), Edit(Manage::Filter(Filter::Videos))] {
+            assert_eq!(video_route(command, true), VideoRoute::Leave);
+        }
+        for command in [
+            ToggleVideo,
+            Next,
+            Grid,
+            Edit(Manage::Rating(4)),
+            File(FileAction::Delete),
+        ] {
+            assert_eq!(video_route(command, true), VideoRoute::Player);
         }
     }
 }

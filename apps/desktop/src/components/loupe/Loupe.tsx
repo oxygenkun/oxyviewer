@@ -154,8 +154,29 @@ function GalleryLoupe(props: LoupeProps) {
   return <GalleryVideo key={`${props.sessionId}:${active.id}:${active.modifiedAtMs}:${active.sizeBytes}`} {...props} active={active} />;
 }
 
+function FilmstripResize({ targetRef, t }: { targetRef: React.RefObject<HTMLDivElement | null>; t: LoupeProps["t"] }) {
+  const filmstripHeight = useWorkspaceStore(state => state.filmstripHeight);
+  const setFilmstripHeight = useWorkspaceStore(state => state.setFilmstripHeight);
+  return (
+    <ResizeHandle
+      axis="y"
+      className="resize-handle--filmstrip"
+      cssVariable="--filmstrip-height"
+      defaultValue={LAYOUT_SIZE_LIMITS.filmstrip.defaultValue}
+      direction={-1}
+      label={t("resizeFilmstrip")}
+      max={LAYOUT_SIZE_LIMITS.filmstrip.max}
+      min={LAYOUT_SIZE_LIMITS.filmstrip.min}
+      onCommit={setFilmstripHeight}
+      targetRef={targetRef}
+      value={filmstripHeight}
+    />
+  );
+}
+
 function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
   const { active, sessionId, keyboardSuppressed, t } = props;
+  const loupeRef = useRef<HTMLDivElement>(null);
   const [session, setSession] = useState<number>();
   const [error, setError] = useState("");
   const [attempt, retry] = useState(0);
@@ -195,7 +216,7 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
     else if ("key" in event && event.key === "Escape") { event.preventDefault(); back(); }
   }), [blocked, shortcuts, step]);
   const index = props.assets.indexOf(active);
-  return <div className="loupe loupe--gallery-video" style={{ "--filmstrip-height": `${filmstripHeight}px` } as React.CSSProperties}>
+  return <div ref={loupeRef} className="loupe loupe--gallery-video" style={{ "--filmstrip-height": `${filmstripHeight}px` } as React.CSSProperties}>
     {session != null ? <VideoLoupe videoId={session} t={t} onBack={back}
       onStep={step} canGoBack={index > 0} canGoNext={index < props.assets.length - 1 || props.hasNextPage}
       blocked={blocked} onRetry={() => retry(v => v + 1)} /> :
@@ -203,6 +224,7 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
         {error ? <div role="alert">{error} <button onClick={() => retry(v => v + 1)}>{t("videoRetry")}</button>
           <button onClick={back}>{t("videoBack")}</button></div> : t("videoOpening")}
       </div>}
+    <FilmstripResize targetRef={loupeRef} t={t} />
     <Filmstrip active={active} assets={props.assets} nearbyPreviewAssets={[]} total={props.total}
       fetchNextPage={props.fetchNextPage} hasNextPage={props.hasNextPage} isFetchingNextPage={props.isFetchingNextPage}
       onAssetContextMenu={props.onAssetContextMenu} onAssetDrag={props.onAssetDrag} />
@@ -240,7 +262,6 @@ function PhotoLoupe({
   const setNavigatorPosition = useWorkspaceStore((state) => state.setNavigatorPosition);
   const setFocusAreasVisible = useWorkspaceStore((state) => state.setFocusAreasVisible);
   const setLoupeControlsAutoHide = useWorkspaceStore((state) => state.setLoupeControlsAutoHide);
-  const setFilmstripHeight = useWorkspaceStore((state) => state.setFilmstripHeight);
   const shortcuts = useWorkspaceStore((state) => state.shortcuts);
   const listedActive = assets.find((asset) => asset.id === activeId);
   const active = listedActive ?? (heldAsset?.id === activeId ? heldAsset : undefined) ?? assets[0];
@@ -825,19 +846,7 @@ function PhotoLoupe({
         </span>,
         statusTarget,
       ) : null}
-      <ResizeHandle
-        axis="y"
-        className="resize-handle--filmstrip"
-        cssVariable="--filmstrip-height"
-        defaultValue={LAYOUT_SIZE_LIMITS.filmstrip.defaultValue}
-        direction={-1}
-        label={t("resizeFilmstrip")}
-        max={LAYOUT_SIZE_LIMITS.filmstrip.max}
-        min={LAYOUT_SIZE_LIMITS.filmstrip.min}
-        onCommit={setFilmstripHeight}
-        targetRef={loupeRef}
-        value={filmstripHeight}
-      />
+      <FilmstripResize targetRef={loupeRef} t={t} />
       <LoupePredecoder key={decodeIdentity} assets={predecodeAssets} ready={fullyDecoded === decodeIdentity} displaySharpening={displaySharpening} />
       <Filmstrip active={active} assets={assets} nearbyPreviewAssets={nearbyPreviewAssets} total={total}
         fetchNextPage={fetchNextPage} hasNextPage={hasNextPage} isFetchingNextPage={isFetchingNextPage}
