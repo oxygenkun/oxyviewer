@@ -1,10 +1,11 @@
-//! A single worker rotates roots at directory boundaries. Enumeration and
-//! write checkpoints may run one pending discovery using the current migration
-//! guard. This preserves the open scan and bounds resident asset data to one
-//! directory even when several large roots are queued.
+//! One worker discovers roots between enumeration or write batches. Competing
+//! asset plans rotate after each commit, with at most two partially written
+//! directory listings retained across all roots.
 use super::*;
 use crate::library::index::{AssetPlan, AssetStep};
 use parking_lot::MutexGuard;
+
+const MAX_BUFFERED_DIRECTORIES: usize = 2;
 
 pub(super) struct Turn {
     root: PathBuf,
@@ -13,6 +14,18 @@ pub(super) struct Turn {
 }
 
 impl LibraryIndexWork {
+    fn next_assets(&mut self) -> Option<Active> {
+        // A third listing waits until one of the two existing readers has
+        // drained. Within each eligible set, preserve FIFO order.
+        if self.ready.len() > MAX_BUFFERED_DIRECTORIES
+            && self.ready.iter().filter(|item| item.buffered).count() >= MAX_BUFFERED_DIRECTORIES
+        {
+            let next = self.ready.iter().position(|item| item.buffered)?;
+            return self.ready.remove(next);
+        }
+        self.ready.pop_front()
+    }
+
     fn activate(&mut self, active: Active) -> Turn {
         let turn = Turn {
             root: active.root.clone(),
@@ -30,6 +43,7 @@ impl LibraryIndexWork {
             root,
             cancelled: Arc::new(AtomicBool::new(false)),
             progress: None,
+            buffered: false,
         })
     }
 }
@@ -37,7 +51,7 @@ impl LibraryIndexWork {
 impl LibraryIndexQueue {
     pub(super) fn next(&self) -> Option<Turn> {
         let mut work = self.work.lock();
-        if let Some(ready) = work.ready.pop_front() {
+        if let Some(ready) = work.next_assets() {
             return Some(work.activate(ready));
         }
         if let Some(root) = work.pending.pop_front() {
@@ -167,9 +181,11 @@ impl<'a> Worker<'a> {
         })
     }
 
-    fn checkpoint(&mut self, gate: &MutexGuard<'_, ()>) {
+    /// A true result lets the current writer yield after the committed
+    /// prefix. The normal single-root path samples the queue just once.
+    fn checkpoint(&mut self, gate: &MutexGuard<'_, ()>) -> bool {
         if self.app.is_stopping() {
-            return;
+            return false;
         }
         let turn = {
             let mut work = self.queue.work.lock();
@@ -178,23 +194,24 @@ impl<'a> Worker<'a> {
                 .as_ref()
                 .is_none_or(|a| a.cancelled.load(Ordering::Acquire))
             {
-                return;
+                return false;
             }
             let Some(root) = work.pending.pop_front() else {
-                return;
+                return !work.ready.is_empty();
             };
             work.interrupted = work.active.take();
             work.start_discovery(root)
         };
         let result = self.discover(&turn, gate);
         self.finish(turn, result);
+        !self.queue.work.lock().ready.is_empty()
     }
 
     fn finish(&mut self, turn: Turn, result: Result<Outcome<'a>, LibraryError>) {
         let root = turn.root;
         let progress = {
             let mut work = self.queue.work.lock();
-            let Some(active) = work.active.take() else {
+            let Some(mut active) = work.active.take() else {
                 return;
             };
             work.active = work.interrupted.take();
@@ -202,7 +219,8 @@ impl<'a> Worker<'a> {
                 return;
             }
             match &result {
-                Ok(Outcome::Ready(_)) => {
+                Ok(Outcome::Ready(plan)) => {
+                    active.buffered = plan.has_buffered_directory();
                     work.ready.push_back(active);
                     None
                 }

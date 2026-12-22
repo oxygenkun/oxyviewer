@@ -244,7 +244,7 @@ impl Library {
                 &gate,
                 &mut plan,
                 &mut report_progress,
-                || {},
+                || false,
                 &cancelled,
             )? {
                 AssetStep::More => {}
@@ -443,6 +443,8 @@ impl Library {
         Ok(true)
     }
 
+    /// Returns the committed prefix. With no competing roots, keep writing
+    /// from this slice without leaving the current turn or reacquiring its gate.
     fn write_asset_slices(
         &self,
         root: &Path,
@@ -450,8 +452,8 @@ impl Library {
         scan_id: i64,
         assets: &[AssetSummary],
         cancelled: &impl Fn() -> bool,
-        mut checkpoint: impl FnMut(),
-    ) -> Result<bool, LibraryError> {
+        mut checkpoint: impl FnMut() -> bool,
+    ) -> Result<Option<usize>, LibraryError> {
         let mut offset = 0;
         while offset < assets.len() {
             let batch = &assets[offset..assets.len().min(offset + INDEX_WRITE_BATCH_SIZE)];
@@ -474,11 +476,13 @@ impl Library {
                 Ok(())
             })?
             else {
-                return Ok(false);
+                return Ok(None);
             };
-            checkpoint();
+            if checkpoint() {
+                break;
+            }
         }
-        Ok(true)
+        Ok(Some(offset))
     }
 
     fn begin_scan(
@@ -557,7 +561,8 @@ impl Library {
         assets: &[AssetSummary],
         cancelled: &impl Fn() -> bool,
     ) -> Result<bool, LibraryError> {
-        self.write_asset_slices(root, parent, scan_id, assets, cancelled, || {})
+        self.write_asset_slices(root, parent, scan_id, assets, cancelled, || false)
+            .map(|written| written.is_some())
     }
 }
 

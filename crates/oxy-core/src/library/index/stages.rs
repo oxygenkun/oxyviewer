@@ -29,9 +29,21 @@ pub(in crate::library) struct AssetPlan<'a> {
     directories: VecDeque<PathBuf>,
     stats: IndexStats,
     first_error: Option<LibraryError>,
+    buffered: Option<BufferedDirectory>,
+}
+
+/// Exactly the summaries from the first read, even if the directory changes
+/// while another root runs. The prefix advances only after a successful commit.
+struct BufferedDirectory {
+    assets: Arc<Vec<AssetSummary>>,
+    committed: usize,
 }
 
 impl AssetPlan<'_> {
+    pub(in crate::library) fn has_buffered_directory(&self) -> bool {
+        self.buffered.is_some()
+    }
+
     pub(in crate::library) fn progress(&self) -> IndexProgress {
         let root = &self.reservation.root;
         IndexProgress {
@@ -192,6 +204,7 @@ impl Library {
                 directory_count,
             },
             first_error: None,
+            buffered: None,
         }))
     }
 
@@ -200,7 +213,7 @@ impl Library {
         _gate: &MutexGuard<'_, ()>,
         plan: &mut AssetPlan<'_>,
         mut report_progress: impl FnMut(IndexProgress),
-        mut checkpoint: impl FnMut(),
+        mut checkpoint: impl FnMut() -> bool,
         cancelled: &impl Fn() -> bool,
     ) -> Result<AssetStep, LibraryError> {
         let root = plan.reservation.root.as_path();
@@ -218,44 +231,60 @@ impl Library {
         let Some(directory) = plan.directories.pop_front() else {
             return Ok(AssetStep::Cancelled);
         };
-        report_progress(progress.clone());
-        checkpoint();
-        self.foreground.wait_for_background_or_cancel(&cancelled);
-        self.snapshots.wait_for_listing(root, &directory, cancelled);
-        if stopped() {
-            return Ok(AssetStep::Cancelled);
-        }
-        let assets = if let Some(assets) =
-            self.snapshots
-                .validated_directory_assets(root, &directory, plan.index_started)
-        {
-            Ok(assets)
+        let assets = if let Some(buffered) = plan.buffered.take() {
+            self.foreground.wait_for_background_or_cancel(&cancelled);
+            Ok(buffered)
         } else {
-            crate::files::scan_assets_with_progress_and_cancel(
-                &directory,
-                |_| {
-                    checkpoint();
-                    self.foreground.wait_for_background_or_cancel(&cancelled);
-                },
-                stopped,
-            )
-            .map(Arc::new)
+            report_progress(progress.clone());
+            checkpoint();
+            self.foreground.wait_for_background_or_cancel(&cancelled);
+            self.snapshots.wait_for_listing(root, &directory, cancelled);
+            if stopped() {
+                return Ok(AssetStep::Cancelled);
+            }
+            let listing = if let Some(assets) =
+                self.snapshots
+                    .validated_directory_assets(root, &directory, plan.index_started)
+            {
+                Ok(assets)
+            } else {
+                crate::files::scan_assets_with_progress_and_cancel(
+                    &directory,
+                    |_| {
+                        checkpoint();
+                        self.foreground.wait_for_background_or_cancel(&cancelled);
+                    },
+                    stopped,
+                )
+                .map(Arc::new)
+            };
+            listing.map(|assets| BufferedDirectory {
+                assets,
+                committed: 0,
+            })
         };
         match assets {
-            Ok(assets) => {
-                if stopped()
-                    || !self.write_asset_slices(
-                        root,
-                        &directory,
-                        plan.scan_id,
-                        &assets,
-                        &stopped,
-                        checkpoint,
-                    )?
-                {
+            Ok(mut buffered) => {
+                if stopped() {
                     return Ok(AssetStep::Cancelled);
                 }
-                plan.stats.asset_count += assets.len();
+                let Some(written) = self.write_asset_slices(
+                    root,
+                    &directory,
+                    plan.scan_id,
+                    &buffered.assets[buffered.committed..],
+                    &stopped,
+                    checkpoint,
+                )?
+                else {
+                    return Ok(AssetStep::Cancelled);
+                };
+                buffered.committed += written;
+                plan.stats.asset_count += written;
+                if buffered.committed < buffered.assets.len() {
+                    plan.directories.push_front(directory);
+                    plan.buffered = Some(buffered);
+                }
                 report_progress(IndexProgress {
                     pending_directory_count: plan.directories.len(),
                     asset_count: plan.stats.asset_count,
