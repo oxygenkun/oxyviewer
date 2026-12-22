@@ -195,6 +195,62 @@ The repeat JPEG and RAW previews exceeded 150 ms, with most time spent
 preparing pixels. A second loop through six files does not guarantee a warm
 decoded image. The HEIF base timings do not apply to these other paths.
 
+**Repeated JPEG and RAW selections in GPUI**
+
+The foreground preview and directional predecode share a 256 MiB CPU pixel
+budget. Up to four recently viewed JPEG or RAW previews have priority. At
+4096 × 2731, four BGRA buffers use about 171 MiB. The displayed image,
+temporary buffers, Full tiles and GPU textures have separate lifetimes.
+Grid thumbnails are independent.
+
+Each selection still goes through Core admission and a live resource lease.
+GPUI compares the path, source and policy revision, projection generation,
+candidate, processing history and geometry. A matching file lease is checked
+again before reuse. A hit skips materializing the encoded payload and creates
+a new drawable from the saved BGRA frame. Resource IDs can change on restore.
+The preview cache keeps no native lease, source mapping or GPUI texture.
+Clearing the cache or switching folders fences pending writes. Full delivery
+retains its own native-detail and camera-crop requirements.
+
+On a miss, uncropped RGB JPEG previews, including embedded RAW JPEGs, use
+the pinned libjpeg-turbo decoder at full sampling. Resize before applying
+EXIF orientation and retain the ICC conversion. Cropped previews keep
+orientation before crop. A decoder rejection falls back to the portable
+decoder. Metadata and RAW rendering share a successful dimension probe only
+while the same selected file mapping is alive.
+
+Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
+Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits
+for Full and metadata before advancing. For JPEG and RAW the Full timer
+begins after the base, unlike the parallel HEIF timer. A longer forward
+sequence can evict all four previews before the next pass.
+
+**Windows Release, SMB NAS, 2026-12-22**
+
+Each version ran three isolated sessions, each with three passes over a
+Sony JPEG/ARW pair and a Panasonic JPEG/RW2 pair in that order. The last
+session ran the optimized build first. A separate session per version
+used two passes over eight files from the same cameras. All files were
+read directly from the share. The table reports median GPUI preview frame
+proxy time in milliseconds, excluding the first pass of each session.
+
+| Sequence | Revisits per build | Before | After | Reused | After under 150 ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four files, JPEG | 12 | 1121 | 70 | 12 | 11 |
+| Four files, RAW | 12 | 844 | 59 | 11 | 10 |
+| Four files, combined | 24 | 1055 | 63 | 23 | 21 |
+| Eight files, combined | 8 | 894 | 619 | 0 | 1 |
+
+For the four-file loop, first-pass medians were 1198 and 769 ms. The
+optimized revisit p95 was 270 ms and the maximum was 431 ms. In the
+reversed run all eight revisits hit, with a median of 56 ms versus 719 ms.
+For the eight-file loop, first-pass medians were 855 and 990 ms. One RW2
+required 9.4 s of separate Full processing on first selection in the new
+build. Every run delivered Full and metadata and drained all read and UI
+leases. OS and SMB caches were left intact, and concurrent builds caused
+variable load. These samples measure application callbacks. Physical
+presentation latency and cold network performance were not measured.
+
 The GPUI filmstrip uses Kit's horizontal virtual list. It reuses item sizes
 until the item count, orientation or height (84–300 px) changes and feeds the
 rendered range into the grid thumbnail queue. Scrolling the strip leaves the

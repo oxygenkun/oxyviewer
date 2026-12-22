@@ -84,9 +84,10 @@ impl RenderQueue {
         source: &ProjectionSourceRevision,
     ) -> Result<Option<ImageProjection>, String> {
         let restore = |cached| {
-            let restored = self.restore_cached_projection(cached, &source.preview_dir)?;
+            let restored = self.restore_cached_projection(cached, source)?;
             Ok::<_, String>(
-                (projection_is_terminal(&restored)
+                (restored.source_revision == source.token()
+                    && projection_is_terminal(&restored)
                     && restored.result.as_ref().is_some_and(preview_result_is_live))
                 .then_some(restored),
             )
@@ -108,7 +109,20 @@ impl RenderQueue {
             .image_projection(&source.path, source.level, source.token())
             .map_err(|error| error.to_string())?
         {
-            Some(cached) => restore(cached),
+            Some(cached) => {
+                // SQLite may have blocked. Do not re-register an old result
+                // against a replacement that arrived during the lookup.
+                if ProjectionSourceRevision::observe(
+                    &source.path,
+                    &source.preview_dir,
+                    source.kind,
+                    source.level,
+                )? != *source
+                {
+                    return Err("image source changed during projection lookup".into());
+                }
+                restore(cached)
+            }
             None => Ok(None),
         }
     }
@@ -160,7 +174,7 @@ impl RenderQueue {
     fn restore_cached_projection(
         &self,
         cached: ImageProjection,
-        preview_dir: &std::path::Path,
+        source: &ProjectionSourceRevision,
     ) -> Result<ImageProjection, String> {
         let key = (cached.path.clone(), cached.level);
         // Source and artifact validation can involve filesystem I/O. Keep it
@@ -177,7 +191,7 @@ impl RenderQueue {
             .result
             .as_ref()
             .and_then(|result| result.resource.clone());
-        let mut restored = restore_projection_resource(cached, preview_dir)?;
+        let mut restored = restore_projection_resource(cached, source)?;
         let new_resource = restored
             .result
             .as_ref()
@@ -293,14 +307,13 @@ fn projection_is_terminal(projection: &ImageProjection) -> bool {
 
 fn restore_projection_resource(
     mut projection: ImageProjection,
-    preview_dir: &std::path::Path,
+    expected_revision: &ProjectionSourceRevision,
 ) -> Result<ImageProjection, String> {
-    let kind = AssetKind::from_path(&projection.path)
-        .ok_or_else(|| "unsupported image type".to_owned())?;
-    let expected_revision =
-        ProjectionSourceRevision::observe(&projection.path, preview_dir, kind, projection.level)?;
-    if projection.source_revision != expected_revision.token() {
-        return Ok(projection);
+    if projection.path != expected_revision.path
+        || projection.level != expected_revision.level
+        || projection.source_revision != expected_revision.token()
+    {
+        return Err("image projection no longer matches the selected source".into());
     }
     if projection.level == RenderLevel::Thumbnail
         && projection.result.as_ref().is_some_and(|result| {
@@ -352,8 +365,8 @@ fn restore_projection_resource(
         return Ok(projection);
     };
     let origin = facts.source.origin;
-    let disk_cache =
-        oxy_media::DiskMediaCache::new(preview_dir, 256).map_err(|error| error.to_string())?;
+    let disk_cache = oxy_media::DiskMediaCache::new(&expected_revision.preview_dir, 256)
+        .map_err(|error| error.to_string())?;
     let lease = if result.path.starts_with(disk_cache.root()) {
         let Some(lease) = disk_cache
             .validate_and_lease_path(&result.path, &expected_revision.media_revision, facts)
@@ -582,7 +595,7 @@ mod tests {
             }),
             error: None,
         };
-        let restored = restore_projection_resource(projection, directory.path()).unwrap();
+        let restored = restore_projection_resource(projection, &source_revision).unwrap();
         let result = restored.result.unwrap();
         assert!(result.resource.is_some());
         let diagnostics = result.diagnostics.unwrap();
@@ -662,13 +675,13 @@ mod tests {
         let mut oversized = accepted.clone();
         oversized.result.as_mut().unwrap().width = 7008;
         assert!(
-            restore_projection_resource(oversized, directory.path())
+            restore_projection_resource(oversized, &source_revision)
                 .unwrap()
                 .result
                 .is_none()
         );
         let restored = queue
-            .restore_cached_projection(accepted.clone(), directory.path())
+            .restore_cached_projection(accepted.clone(), &source_revision)
             .unwrap();
         assert!(restored.state_revision > accepted.state_revision);
         let resource = restored.result.as_ref().unwrap().resource.as_ref().unwrap();
@@ -692,7 +705,7 @@ mod tests {
             .unwrap();
         assert!(!registry.contains(&resource.resource_id));
         let replacement = queue
-            .restore_cached_projection(restored.clone(), directory.path())
+            .restore_cached_projection(restored.clone(), &source_revision)
             .unwrap();
         assert!(replacement.state_revision > restored.state_revision);
         assert_ne!(
@@ -701,12 +714,27 @@ mod tests {
         );
         // Replaying an older disk snapshot must preserve this newer descriptor.
         let replay = queue
-            .restore_cached_projection(accepted, directory.path())
+            .restore_cached_projection(accepted, &source_revision)
             .unwrap();
         assert_eq!(replay.state_revision, replacement.state_revision);
         assert_eq!(
             replay.result.unwrap().resource,
-            replacement.result.unwrap().resource
+            replacement.result.as_ref().unwrap().resource
+        );
+        // A descriptor can still be live when a later admission observes
+        // a different source under the same path.
+        std::fs::write(&source_revision.path, b"new source").unwrap();
+        let changed = ProjectionSourceRevision::observe(
+            &source_revision.path,
+            directory.path(),
+            AssetKind::Jpeg,
+            RenderLevel::Thumbnail,
+        )
+        .unwrap();
+        assert!(
+            queue
+                .restore_cached_projection(replacement, &changed)
+                .is_err()
         );
     }
 

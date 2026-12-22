@@ -41,13 +41,7 @@ impl RenderQueue {
         let generation = self.request_generation.load(Ordering::Relaxed);
         let kind = AssetKind::from_path(&request.path)
             .ok_or_else(|| "unsupported image type".to_owned())?;
-        let source_revision = ProjectionSourceRevision::observe(
-            &request.path,
-            &request.preview_dir,
-            kind,
-            request.level,
-        )?;
-        let identity = (source_revision.path.clone(), source_revision.level);
+        let identity = (request.path.clone(), request.level);
         let gate = {
             let mut work = self.work.0.lock().expect("preview queue lock poisoned");
             work.admitting.insert(request_id.clone());
@@ -56,7 +50,7 @@ impl RenderQueue {
         // Serialize admission for one image only. Filesystem and SQLite work
         // must never hold the global queue lock used by workers and snapshots.
         let admission = gate.lock().expect("preview admission lock poisoned");
-        let result = self.request_inner(app, request, generation, source_revision, cross_folder);
+        let result = self.request_inner(app, request, generation, kind, cross_folder);
         drop(admission);
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         work.admitting.remove(&request_id);
@@ -83,23 +77,30 @@ impl RenderQueue {
         app: &CoreRuntime,
         request: PreviewRequest,
         generation: u64,
-        source_revision: ProjectionSourceRevision,
+        kind: AssetKind,
         cross_folder: bool,
     ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
-        let PreviewRequest {
-            selection,
-            request_id,
-            path: _,
-            preview_dir: _,
-            level,
-            priority,
-            rank,
-        } = request;
         self.work
             .0
             .lock()
             .expect("preview queue lock poisoned")
-            .check_selection(selection)?;
+            .check_selection(request.selection)?;
+        // Observe after waiting for this path's gate, so a live projection
+        // can use a single current observation, even on a network volume.
+        let source_revision = ProjectionSourceRevision::observe(
+            &request.path,
+            &request.preview_dir,
+            kind,
+            request.level,
+        )?;
+        let PreviewRequest {
+            selection,
+            request_id,
+            level,
+            priority,
+            rank,
+            ..
+        } = request;
         let state_key = (source_revision.path.clone(), source_revision.level);
 
         if let Some(cached) = self.cached_projection(&state_key, &source_revision)? {

@@ -882,9 +882,15 @@ impl Viewer {
                     let _ = this.update(cx, |view, cx| {
                         view.picking = false;
                         if yes {
-                            view.services.warm.begin(&[]);
+                            let warm = view.services.warm.clone();
+                            warm.clear();
                             view.settings_job(
-                                |core| core.resource_service.clear_preview_cache().map(|_| ()),
+                                move |core| {
+                                    core.resource_service.clear_preview_cache()?;
+                                    // Fence decodes submitted while Core was clearing.
+                                    warm.clear();
+                                    Ok(())
+                                },
                                 cx,
                             );
                         }

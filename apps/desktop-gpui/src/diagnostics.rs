@@ -13,12 +13,13 @@ impl Viewer {
         let Some(photo) = &self.photo else { return };
         let (w, h) = photo.size;
         println!(
-            "sample={} pixels={w}x{h} scale={} core_ms={:.2} frame_proxy_ms={:.2} pixels_ms={:.2}",
+            "sample={} pixels={w}x{h} scale={} core_ms={:.2} frame_proxy_ms={:.2} pixels_ms={:.2} preview_reused={}",
             self.count,
             window.scale_factor(),
             photo.ready.as_secs_f64() * 1000.,
             started.elapsed().as_secs_f64() * 1000.,
-            photo.pixels.as_secs_f64() * 1000.
+            photo.pixels.as_secs_f64() * 1000.,
+            photo.reused
         );
         if self.smoke {
             if self.previous.upgrade().is_some() {
