@@ -4,6 +4,7 @@ use crate::workspace::{
     Session,
     slots::{FIRST_PAGE, NEXT_PAGE},
 };
+use gpui::Context;
 use std::ops::Range;
 
 impl Cursor {
@@ -27,12 +28,21 @@ impl Cursor {
     }
 }
 
+// Owned by the current grid epoch. A requested slot is never exposed as a
+// selection, file target or metadata key until its snapshot page is accepted.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingStep {
+    target: usize,
+    extend: bool,
+    selection: usize,
+    grid: bool,
+}
+
 impl crate::Viewer {
-    // Only an unfiltered folder maps grid positions directly to Core offsets.
-    // Compact filtered, grouped and tag grids continue to page in order.
-    pub(crate) fn snapshot_grid(&self) -> bool {
+    // Only an unfiltered folder maps grid and filmstrip positions directly to
+    // Core offsets. Filtered, grouped and tag grids keep their compact order.
+    fn snapshot_order(&self) -> bool {
         self.library.snapshot_revision.is_some()
-            && self.library.total > self.session.len()
             && !self.catalog.active
             && !self.session.filtered()
             && self.session.len() == self.session.visible.len()
@@ -41,16 +51,86 @@ impl crate::Viewer {
             && self.library.restore.is_none()
             && self.library.pending_paths.is_empty()
             && self.grid.migrated.empty()
+    }
+
+    pub(crate) fn snapshot_grid(&self) -> bool {
+        self.library.total > self.session.len()
             && (self.library.next.is_some() || self.library.paging || self.library.failed.is_some())
+            && self.snapshot_order()
+    }
+
+    fn pending_step(&self) -> Option<PendingStep> {
+        self.grid.pending_step.filter(|step| {
+            step.selection == self.count
+                && step.grid == self.grid.shown
+                && self.can_load()
+                && self.snapshot_order()
+        })
     }
 
     pub(crate) fn next_folder_page(&mut self) -> Option<Cursor> {
-        let prioritize = self.grid.shown && self.snapshot_grid();
+        let prioritize = self.snapshot_grid();
         let mut next = self.library.next.take()?;
         if prioritize {
-            next.prioritize(self.grid.viewport.clone(), &self.session);
+            let range = self.pending_step().map_or_else(
+                || self.grid.viewport.clone(),
+                |step| step.target..step.target + 1,
+            );
+            next.prioritize(range, &self.session);
         }
         Some(next)
+    }
+
+    // Repeated keys advance from the most recent intent. The existing page
+    // worker reads just the latest missing target after its current request.
+    pub(crate) fn step_snapshot(
+        &mut self,
+        delta: isize,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.snapshot_grid() {
+            return false;
+        }
+        let current = self
+            .pending_step()
+            .map(|s| s.target)
+            .or(self.session.selected);
+        let target = current.map_or(Some(self.grid.viewport.start), |i| {
+            i.checked_add_signed(delta)
+        });
+        if let Some(target) = target.filter(|&i| i < self.library.total) {
+            self.grid.pending_step = Some(PendingStep {
+                target,
+                extend,
+                selection: self.count,
+                grid: self.grid.shown,
+            });
+            self.finish_snapshot_step(cx);
+            cx.notify();
+        }
+        true
+    }
+
+    pub(super) fn finish_snapshot_step(&mut self, cx: &mut Context<Self>) {
+        let pending = self.pending_step();
+        self.grid.pending_step = None;
+        let Some(step) = pending else { return };
+        if !self.session.loaded(step.target) {
+            if self.library.failed.is_none() {
+                self.grid.pending_step = Some(step);
+            }
+            return;
+        }
+        if Some(step.target) == self.session.selected {
+            return;
+        }
+        self.grid
+            .select(&self.session.visible, step.target, step.extend, false);
+        self.load(step.target, cx);
+        if self.grid.shown {
+            self.grid.reveal(step.target);
+        }
     }
 }
 
@@ -147,6 +227,7 @@ mod tests {
         assert_eq!(session.neighbor(1), Some(90_001));
         session.selected = Some(start);
         assert_eq!(session.neighbor(-1), None);
+        assert!(session.detail_neighbors(false, true, 2).is_empty());
         session.filter("g_090000.j".into());
         assert_eq!(session.tiles(), [90_000]);
         session.filter(String::new());

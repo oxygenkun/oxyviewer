@@ -336,7 +336,7 @@ fn paging_folder(profile: &Profile) -> Result<std::path::PathBuf, String> {
         .save(&first)
         .map_err(|e| e.to_string())?;
     let bytes = std::fs::read(first).map_err(|e| e.to_string())?;
-    for i in 2..=1100 {
+    for i in 2..=2200 {
         std::fs::write(folder.join(format!("IMG_{i:06}.png")), &bytes)
             .map_err(|e| e.to_string())?;
     }
@@ -1445,6 +1445,70 @@ fn workspace() -> Result<(), String> {
                 assert_eq!(v.grid.targets(&v.session), [target_path]);
             });
             capture(&mut cx, "viewport-jump")?;
+
+            // Exercise the actual arrow bindings at three disjoint page edges.
+            // No simulated frame is delivered until the pending choice is checked.
+            use crate::{shell::actions::Command, workspace::slots::NEXT_PAGE};
+            let edge = FIRST_PAGE + (target - FIRST_PAGE) / NEXT_PAGE * NEXT_PAGE;
+            for step in 0..3 {
+                let first = edge - step * NEXT_PAGE;
+                let superseded = step == 2;
+                cx.update_window(win.into(), |_, window, cx| {
+                    model.update(cx, |v, cx| {
+                        v.run(&Command::Select(first), window, cx);
+                        if step == 1 {
+                            v.run(&Command::Loupe, window, cx);
+                        }
+                    });
+                    window.draw(cx).clear(cx);
+                    let v = model.read(cx);
+                    assert_eq!(v.grid.shown, step == 0);
+                    assert_eq!(v.session.selected, Some(first));
+                    assert!(!v.session.loaded(first - 1));
+                    assert!(v.grid.viewport.contains(&first));
+                    assert_eq!(v.session.tiles()[v.grid.visible.start], first);
+                })
+                .map_err(|e| e.to_string())?;
+                let started = std::time::Instant::now();
+                press(&mut cx, "left")?;
+                press(&mut cx, "left")?;
+                cx.update_window(win.into(), |_, window, cx| {
+                    let v = model.read(cx);
+                    assert!(v.grid.pending_step.is_some());
+                    assert_eq!(v.session.selected, Some(first));
+                    assert_eq!(
+                        v.grid.targets(&v.session),
+                        [v.session.path(first).to_owned()]
+                    );
+                    window.simulate_next_frame(cx);
+                    if superseded {
+                        model.update(cx, |v, cx| v.run(&Command::Select(first + 1), window, cx));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+                wait(&mut cx, "navigation across missing page", |v| {
+                    !v.library.busy
+                        && v.grid.pending_step.is_none()
+                        && v.session
+                            .selected
+                            .is_some_and(|i| v.grid.images.get(&i).is_some_and(Option::is_some))
+                })?;
+                let expected = if superseded { first + 1 } else { first - 2 };
+                cx.update(|cx| {
+                    let v = model.read(cx);
+                    assert!(v.session.loaded(first - 2));
+                    assert_eq!(v.session.selected, Some(expected));
+                    let path = folder.join(format!("IMG_{:06}.png", expected + 1));
+                    assert_eq!(v.grid.targets(&v.session), [path]);
+                    assert!(v.grid.viewport.contains(&expected));
+                    println!("page_step_ms={:.2} grid={} superseded={superseded} index={expected} loaded={}",
+                        started.elapsed().as_secs_f64() * 1000., v.grid.shown, v.session.len());
+                });
+                if step == 1 {
+                    capture(&mut cx, "filmstrip-page")?;
+                }
+            }
+            press(&mut cx, "escape")?;
         }
         if stage == "tag-filter" {
             use crate::browsing::library::Operation;

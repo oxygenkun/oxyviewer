@@ -7,6 +7,7 @@ use oxy_core::{
 use std::path::PathBuf;
 
 mod paging;
+pub(crate) use paging::PendingStep;
 
 #[derive(Clone)]
 pub struct Cursor {
@@ -329,6 +330,7 @@ impl crate::Viewer {
             self.library.pending_paths.clear();
         }
         if !more {
+            self.grid.pending_step = None;
             self.catalog.leave();
         }
         self.library.failed = None;
@@ -476,9 +478,12 @@ impl crate::Viewer {
                             } else {
                                 page.next
                             };
-                        if more && view.grid.shown && view.snapshot_grid() {
-                            view.grid.visible =
-                                view.session.snapshot_range(view.grid.viewport.clone());
+                        if more {
+                            if view.snapshot_grid() {
+                                view.grid.visible =
+                                    view.session.snapshot_range(view.grid.viewport.clone());
+                            }
+                            view.finish_snapshot_step(cx);
                         }
                         if view.library.next.is_none() {
                             view.grid.migrated = Selection::default();
@@ -525,6 +530,7 @@ impl crate::Viewer {
                         } else {
                             view.library.notice = Some(e);
                         }
+                        view.grid.pending_step = None;
                         view.library.failed = retry;
                     }
                 }

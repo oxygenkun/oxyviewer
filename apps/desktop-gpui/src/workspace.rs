@@ -339,8 +339,15 @@ impl Session {
         let Some(pos) = pos else { return Vec::new() };
         let direction = if backward { -1 } else { 1 };
         (1..=count.min(2))
-            .map_while(|step| order.get(pos.checked_add_signed(direction * step as isize)?))
-            .map(|&i| self.path(i).to_owned())
+            .map_while(|step| {
+                let delta = direction * step as isize;
+                if grid && self.bursts.enabled {
+                    order.get(pos.checked_add_signed(delta)?).copied()
+                } else {
+                    self.neighbor(delta)
+                }
+            })
+            .map(|i| self.path(i).to_owned())
             .collect()
     }
 
