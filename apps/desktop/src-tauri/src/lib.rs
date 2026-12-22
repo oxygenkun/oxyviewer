@@ -237,6 +237,7 @@ pub fn run() {
             collapse_directory_tree,
             set_active_directory,
             search_directories,
+            retry_search_index,
             refresh_directory,
             set_media_selection,
             get_asset_details,

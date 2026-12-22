@@ -531,6 +531,27 @@ impl BrowseService {
         }
     }
 
+    /// Retry only missing index work. A second click joins an active scan and
+    /// a late retry never invalidates a completed scan or a visible snapshot.
+    pub fn retry_search_index(&self, session_id: String) -> Result<(), String> {
+        if self.runtime.is_stopping() {
+            return Err("application is shutting down".into());
+        }
+        let root = self
+            .files
+            .session_root(&session_id)
+            .map_err(|error| error.to_string())?;
+        if self
+            .library
+            .root_needs_index(&root)
+            .map_err(|error| error.to_string())?
+        {
+            self.library_index_queue
+                .schedule(self.runtime.clone(), root);
+        }
+        Ok(())
+    }
+
     pub fn refresh_directory(
         &self,
         session_id: String,

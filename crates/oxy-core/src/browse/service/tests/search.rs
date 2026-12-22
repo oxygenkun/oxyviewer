@@ -172,3 +172,53 @@ fn scoped_search_intersects_tags_ratings_and_relative_paths_with_stable_ties() {
     browse.set_active_directory(session.id, trips).unwrap();
     assert!(app.shutdown(Duration::from_secs(3)));
 }
+
+#[test]
+fn retry_only_schedules_the_requested_incomplete_root_and_keeps_the_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let root = base.join("photos");
+    let other = base.join("other");
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    photo(&root.join("match.jpg"));
+    photo(&root.join("nested/match.jpg"));
+    let app = host(dir.path());
+    let browse = &app.browse;
+    let session = browse.open_folder(root.clone()).unwrap();
+    // Registered but idle, just as after a failed worker has left the queue.
+    browse.library.add_root(&root).unwrap();
+    browse.library.add_root(&other).unwrap();
+    let search = || {
+        browse
+            .list_assets(
+                session.id.clone(),
+                None,
+                named("match", Scope::Root),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let initial = search();
+    assert_eq!(initial.search_status, Some(Status::Failed));
+    assert_eq!(initial.page.total, 1);
+    assert!(browse.retry_search_index("unknown".into()).is_err());
+    let gate = browse.library.foreground.enter();
+    browse.retry_search_index(session.id.clone()).unwrap();
+    browse.retry_search_index(session.id.clone()).unwrap();
+    assert_eq!(search().search_status, Some(Status::Indexing));
+    drop(gate);
+    let start = Instant::now();
+    while browse.library.root_needs_index(&root).unwrap() {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    browse.retry_search_index(session.id.clone()).unwrap();
+    let complete = search();
+    assert_eq!(complete.directory_revision, initial.directory_revision);
+    assert_eq!(complete.page.total, 2);
+    assert_eq!(complete.search_status, Some(Status::Complete));
+    assert!(browse.library.root_needs_index(&other).unwrap());
+    assert!(app.shutdown(Duration::from_secs(3)));
+}

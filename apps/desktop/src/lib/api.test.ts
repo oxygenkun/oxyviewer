@@ -27,7 +27,7 @@ vi.mock("@/lib/diagnostics/previewDebug", () => ({
 
 import {
   deletePaths, generatedPreview, heifTileUrl, onLibraryDirectoryIndexFailed,
-  listAssets, searchDirectories, startAssetDrag, startHeifFull,
+  listAssets, retrySearchIndex, searchDirectories, startAssetDrag, startHeifFull,
 } from "./api";
 import {
   acceptImageProjection,
@@ -86,6 +86,12 @@ describe("folder search", () => {
     const payload = { rootPath: "/photos", assetCount: 3, directoryCount: 2 };
     dispatch({ payload });
     expect(callback).toHaveBeenCalledExactlyOnceWith(payload);
+  });
+
+  it("retries the index by session without a directory refresh", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    await retrySearchIndex("folder-7");
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("retry_search_index", { sessionId: "folder-7" });
   });
 });
 

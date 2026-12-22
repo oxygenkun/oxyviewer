@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { openGalleryVideo, closeVideo, updateVideo, listAssets, listLibraryRoots, requestMetadata, setMediaSelection } from "@/lib/api";
+import { openGalleryVideo, closeVideo, updateVideo, listAssets, listLibraryRoots, requestMetadata, retrySearchIndex, setMediaSelection } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
@@ -20,6 +20,7 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   listAssets: vi.fn(),
   setMediaSelection: vi.fn(async () => undefined),
   listLibraryRoots: vi.fn(),
+  retrySearchIndex: vi.fn(async () => undefined),
   requestMetadata: vi.fn(async () => []),
   preloadAssetThumbnail: vi.fn(async () => undefined),
 }));
@@ -286,9 +287,24 @@ it("shows index progress instead of a false empty result and keeps partial hits 
     await refresh();
     expect(host.querySelector(".asset-scroll")).toBeTruthy();
     expect(host.querySelector(".search-feedback button")?.textContent).toBe("Retry");
+    const rootsBefore = vi.mocked(listLibraryRoots).mock.calls.length;
+    const renderKey = ["asset-render", photo.id];
+    client.setQueryData(renderKey, "retained");
+    vi.mocked(retrySearchIndex).mockRejectedValueOnce("Volume unavailable");
+    const retry = async () => {
+      await act(async () => host.querySelector<HTMLButtonElement>(".search-feedback button")!.click());
+      await flush();
+    };
+    await retry();
+    expect(host.querySelector(".search-feedback")?.textContent).toContain("Volume unavailable");
+    expect(host.querySelector(".asset-scroll")).toBeTruthy();
     status = "complete";
     matches = [];
-    await refresh();
+    await retry();
+    expect(retrySearchIndex).toHaveBeenCalledTimes(2);
+    expect(retrySearchIndex).toHaveBeenLastCalledWith(vi.mocked(listAssets).mock.calls.at(-1)![0]);
+    expect(listLibraryRoots).toHaveBeenCalledTimes(rootsBefore);
+    expect(client.getQueryData(renderKey)).toBe("retained");
     expect(host.querySelector(".search-feedback")).toBeNull();
     expect(host.querySelector(".workspace-empty")?.textContent).toContain("No photos match");
     expect(host.querySelector(".workspace-empty button")?.textContent).toBe("Clear search and tags");
