@@ -85,7 +85,8 @@ export async function cancelPersonOperation(operationId: string): Promise<void> 
 }
 import { embeddedOnlyTagPaths, normalizeCustomTag } from "@/lib/assets/tagTree";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
-import { Channel, invoke } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
+import { invoke } from "./desktopInvoke";
 import type { HeifBaseReady } from "@/types";
 import { beginAssetDragSession } from "@/lib/assets/assetDragSession";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
@@ -100,7 +101,6 @@ import type {
   RawDecoderStatus,
   UpdateStatus,
   AssetDetails,
-  AssetDetailsResult,
   AssetKind,
   AssetQuery,
   AssetSummary,
@@ -287,7 +287,7 @@ export async function openFolder(path: string): Promise<FolderSession> {
     return session;
   }
   perfMark("folder:open-requested", { path });
-  const session = await invoke<FolderSession>("open_folder", { path });
+  const session = await invoke("open_folder", { path });
   perfMark("folder:open-returned", { sessionId: session.id });
   return session;
 }
@@ -334,7 +334,7 @@ export async function listAssets(
     };
   }
   const started = performance.now();
-  const page = await invoke<Page<AssetSummary>>("list_assets", {
+  const page = await invoke("list_assets", {
     sessionId,
     directory,
     query,
@@ -342,8 +342,8 @@ export async function listAssets(
     snapshotRevision,
   });
   if (!cursor) {
-    recordBrowseTiming("first-page-returned", { directory, ipcMs: performance.now() - started, ...page.progress });
-    perfMark("assets:first-page-returned", { directory, total: page.total, ipcMs: performance.now() - started, ...page.progress });
+    recordBrowseTiming("first-page-returned", { ipcMs: performance.now() - started, ...page.progress });
+    perfMark("assets:first-page-returned", { total: page.total, ipcMs: performance.now() - started, ...page.progress });
   }
   return page;
 }
@@ -406,7 +406,7 @@ export async function getDirectoryTree(session: FolderSession): Promise<Director
     const snapshot = demoDirectoryTrees.get(session.id) ?? createDemoTree(session);
     return cloneDemoTree(snapshot);
   }
-  return invoke<DirectoryTreeSnapshot>("get_directory_tree", { sessionId: session.id });
+  return invoke("get_directory_tree", { sessionId: session.id });
 }
 
 export async function setDirectoryExpanded(
@@ -429,7 +429,7 @@ export async function setDirectoryExpanded(
     snapshot.revision = ++demoTreeRevision;
     return cloneDemoTree(snapshot);
   }
-  return invoke<DirectoryTreeSnapshot>("set_directory_expanded", {
+  return invoke("set_directory_expanded", {
     sessionId,
     directory,
     expanded,
@@ -448,7 +448,7 @@ export async function collapseDirectoryTree(sessionId: string): Promise<Director
     snapshot.revision = ++demoTreeRevision;
     return cloneDemoTree(snapshot);
   }
-  return invoke<DirectoryTreeSnapshot>("collapse_directory_tree", { sessionId });
+  return invoke("collapse_directory_tree", { sessionId });
 }
 
 export async function setActiveDirectory(sessionId: string, directory: string): Promise<void> {
@@ -484,7 +484,7 @@ export async function searchDirectories(
         return { directory, ancestors };
       });
   }
-  return invoke<DirectorySearchMatch[] | null>("search_directories", { sessionId, search });
+  return invoke("search_directories", { sessionId, search });
 }
 
 export async function refreshDirectory(
@@ -504,7 +504,7 @@ export async function refreshDirectory(
     snapshot.revision = ++demoTreeRevision;
     return cloneDemoTree(snapshot);
   }
-  return invoke<DirectoryTreeSnapshot>("refresh_directory", { sessionId, directory });
+  return invoke("refresh_directory", { sessionId, directory });
 }
 
 export async function deletePaths(paths: string[], mode: FileDeletionMode): Promise<void> {
@@ -661,7 +661,7 @@ export async function getAssetDetails(asset: AssetSummary): Promise<AssetDetails
       } : undefined,
     };
   }
-  const result = await invoke<AssetDetailsResult>("get_asset_details", { path: asset.path });
+  const result = await invoke("get_asset_details", { path: asset.path });
   acceptMetadataProjection(result.metadataProjection);
   perfMark("metadata:details", { assetName: asset.name });
   return result.details;
@@ -683,7 +683,7 @@ export async function requestMetadata(
       pickLabel: asset.pickLabel ?? null,
     }));
   }
-  return invoke<MetadataProjection[]>("request_metadata", { paths, priority });
+  return invoke("request_metadata", { paths, priority });
 }
 
 /**
@@ -695,7 +695,7 @@ export async function requestMetadata(
 export async function scanBurstGroups(paths: string[]): Promise<BurstGroup[]> {
   // The browser demo has no maker notes to read.
   if (!isTauri() || !paths.length) return [];
-  return invoke<BurstGroup[]>("scan_burst_groups", { paths });
+  return invoke("scan_burst_groups", { paths });
 }
 
 export async function onMetadataProjectionUpdated(
@@ -742,7 +742,7 @@ export async function patchMetadata(paths: string[], patch: MetadataPatch): Prom
     }
     return "demo-metadata-job";
   }
-  return invoke<string>("patch_metadata", { paths, patch });
+  return invoke("patch_metadata", { paths, patch });
 }
 
 function refreshDemoTagPaths(): void {
@@ -756,7 +756,7 @@ function refreshDemoTagPaths(): void {
 
 export async function listCustomTags(): Promise<CustomTag[]> {
   if (!isTauri()) return demoTags.map((tag) => ({ ...tag }));
-  return (await invoke<CustomTag[]>("list_custom_tags")).map(normalizeCustomTag);
+  return (await invoke("list_custom_tags")).map(normalizeCustomTag);
 }
 
 function demoTagUsageCount(tagId: number): number {
@@ -776,7 +776,7 @@ export async function getAssetTagAssignments(paths: string[]): Promise<AssetTagA
       assetCount: paths.length,
     }));
   }
-  return (await invoke<AssetTagAssignment[]>("get_asset_tag_assignments", { paths }))
+  return (await invoke("get_asset_tag_assignments", { paths }))
     .map((assignment) => ({ ...assignment, tag: normalizeCustomTag(assignment.tag) }));
 }
 
@@ -792,7 +792,7 @@ export async function getAssetTagAssignmentsByPath(paths: string[]): Promise<Ass
     path,
     assignments: (await getAssetTagAssignments([path])).filter((assignment) => assignment.assignedCount > 0),
   })));
-  return (await invoke<AssetTagAssignmentsByPath[]>("get_asset_tag_assignments_by_path", { paths }))
+  return (await invoke("get_asset_tag_assignments_by_path", { paths }))
     .map((entry) => ({ ...entry, assignments: entry.assignments.map((assignment) => ({
       ...assignment, tag: normalizeCustomTag(assignment.tag),
     })) }));
@@ -806,7 +806,7 @@ export async function createCustomTag(parentId: number | undefined, name: string
     refreshDemoTagPaths();
     return { ...demoTags.find((item) => item.id === tag.id)! };
   }
-  return normalizeCustomTag(await invoke<CustomTag>("create_custom_tag", { parentId: parentId ?? null, name }));
+  return normalizeCustomTag(await invoke("create_custom_tag", { parentId: parentId ?? null, name }));
 }
 
 export async function updateCustomTag(
@@ -819,7 +819,7 @@ export async function updateCustomTag(
     refreshDemoTagPaths();
     return { ...demoTags.find((tag) => tag.id === id)! };
   }
-  return normalizeCustomTag(await invoke<CustomTag>("update_custom_tag", { id, parentId: parentId ?? null, name }));
+  return normalizeCustomTag(await invoke("update_custom_tag", { id, parentId: parentId ?? null, name }));
 }
 
 export async function getCustomTagDeleteImpact(id: number): Promise<TagDeleteImpact> {
@@ -838,7 +838,7 @@ export async function getCustomTagDeleteImpact(id: number): Promise<TagDeleteImp
     const assetCount = [...paths].filter(path => [...descendants].some(tagId => demoEffectiveTagIds(path).has(tagId))).length;
     return { tagCount: descendants.size, assetCount };
   }
-  return invoke<TagDeleteImpact>("get_custom_tag_delete_impact", { id });
+  return invoke("get_custom_tag_delete_impact", { id });
 }
 
 export async function deleteCustomTag(id: number): Promise<TagDeleteImpact> {
@@ -854,7 +854,7 @@ export async function deleteCustomTag(id: number): Promise<TagDeleteImpact> {
     for (const ids of demoAssetTags.values()) for (const tagId of remove) ids.delete(tagId);
     return impact;
   }
-  return invoke<TagDeleteImpact>("delete_custom_tag", { id });
+  return invoke("delete_custom_tag", { id });
 }
 
 export async function setAssetCustomTag(paths: string[], tagId: number, assigned: boolean): Promise<void> {
@@ -872,7 +872,7 @@ export async function setAssetCustomTag(paths: string[], tagId: number, assigned
 
 export async function getTagSyncStatus(): Promise<TagSyncStatus> {
   if (!isTauri()) return { pendingCount: 0, failedCount: 0, lastError: null };
-  return invoke<TagSyncStatus>("get_tag_sync_status");
+  return invoke("get_tag_sync_status");
 }
 
 export async function retryTagXmpSync(): Promise<void> {
@@ -891,14 +891,14 @@ export async function onEmbeddedSyncProgress(callback: (progress: EmbeddedSyncPr
 }
 
 export async function cancelMetadataSync(jobId: string): Promise<boolean> {
-  if (isTauri()) return invoke<boolean>("cancel_job", { jobId });
+  if (isTauri()) return invoke("cancel_job", { jobId });
   const job = demoEmbeddedJobs.get(jobId);
   if (job) job.cancelled = true;
   return Boolean(job);
 }
 
 export async function syncEmbeddedMetadataBatch(paths: string[], requestId: string): Promise<EmbeddedSyncResult> {
-  if (isTauri()) return invoke<EmbeddedSyncResult>("sync_metadata_to_embedded", { paths, requestId });
+  if (isTauri()) return invoke("sync_metadata_to_embedded", { paths, requestId });
   const unique = [...new Set(paths)];
   const jobId = `demo-embedded-${requestId}`;
   const job = { cancelled: false };
@@ -940,12 +940,12 @@ export async function syncMetadataToEmbedded(paths: string[]): Promise<string> {
 
 export async function getExiftoolStatus(): Promise<ExiftoolStatus> {
   if (!isTauri()) return { available: true, source: "path", version: "demo", executablePath: null, detail: null };
-  return invoke<ExiftoolStatus>("get_exiftool_status");
+  return invoke("get_exiftool_status");
 }
 
 export async function installExiftool(): Promise<ExiftoolStatus> {
   if (!isTauri()) return { available: true, source: "managed", version: "demo", executablePath: null, detail: null };
-  return invoke<ExiftoolStatus>("install_exiftool");
+  return invoke("install_exiftool");
 }
 
 export async function chooseAndConfigureExiftool(): Promise<ExiftoolStatus | null> {
@@ -956,7 +956,7 @@ export async function chooseAndConfigureExiftool(): Promise<ExiftoolStatus | nul
     title: "Select ExifTool executable",
   });
   if (typeof selection !== "string") return null;
-  return invoke<ExiftoolStatus>("configure_exiftool", { path: selection });
+  return invoke("configure_exiftool", { path: selection });
 }
 
 const demoRoots: string[] = __OXY_DEBUG__ && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("folderRecoveryDemo") ? ["/demo/Unavailable"] : [];
@@ -966,7 +966,7 @@ export async function addLibraryRoot(path: string): Promise<string[]> {
     if (!demoRoots.includes(path)) demoRoots.push(path);
     return [...demoRoots];
   }
-  return invoke<string[]>("add_library_root", { path });
+  return invoke("add_library_root", { path });
 }
 
 export async function removeLibraryRoot(path: string): Promise<string[]> {
@@ -975,12 +975,12 @@ export async function removeLibraryRoot(path: string): Promise<string[]> {
     if (index >= 0) demoRoots.splice(index, 1);
     return [...demoRoots];
   }
-  return invoke<string[]>("remove_library_root", { path });
+  return invoke("remove_library_root", { path });
 }
 
 export async function listLibraryRoots(): Promise<string[]> {
   if (!isTauri()) return [...demoRoots];
-  return invoke<string[]>("list_library_roots");
+  return invoke("list_library_roots");
 }
 
 export async function reorderLibraryRoots(paths: string[]): Promise<string[]> {
@@ -991,7 +991,7 @@ export async function reorderLibraryRoots(paths: string[]): Promise<string[]> {
     demoRoots.splice(0, demoRoots.length, ...paths);
     return [...demoRoots];
   }
-  return invoke<string[]>("reorder_library_roots", { paths });
+  return invoke("reorder_library_roots", { paths });
 }
 
 /**
@@ -1018,7 +1018,7 @@ let demoCacheSettings: CacheSettings = {
 
 export async function getCacheSettings(): Promise<CacheSettings> {
   if (!isTauri()) return demoCacheSettings;
-  return invoke<CacheSettings>("get_cache_settings");
+  return invoke("get_cache_settings");
 }
 
 export async function chooseCacheParent(): Promise<string | null> {
@@ -1048,7 +1048,7 @@ export async function updateCacheSettings(
     };
     return demoCacheSettings;
   }
-  return invoke<CacheSettings>("update_cache_settings", {
+  return invoke("update_cache_settings", {
     update: { customParent, maxSizeBytes },
   });
 }
@@ -1058,7 +1058,7 @@ export async function clearPreviewCache(): Promise<CacheSettings> {
     demoCacheSettings = { ...demoCacheSettings, usedSizeBytes: 0 };
     return demoCacheSettings;
   }
-  return invoke<CacheSettings>("clear_preview_cache");
+  return invoke("clear_preview_cache");
 }
 
 export async function getDebugQueueSnapshot(): Promise<DebugQueueSnapshot> {
@@ -1066,7 +1066,7 @@ export async function getDebugQueueSnapshot(): Promise<DebugQueueSnapshot> {
   if (!isTauri()) {
     return { capturedAtUnixMs: Date.now(), workerWaitMicros: 0, collectionMicros: 0, staleQueues: [], queues: [] };
   }
-  return invoke<DebugQueueSnapshot>("get_debug_queue_snapshot");
+  return invoke("get_debug_queue_snapshot");
 }
 
 export async function openDebugQueueWindow(): Promise<void> {
@@ -1132,7 +1132,7 @@ async function requestGeneratedPreview(
   debug?.start();
   perfMark("preview:queued", { assetName: asset.name, level, priority });
   const requestId = crypto.randomUUID();
-  const backendRequest = invoke<ImageProjection>("get_preview", {
+  const backendRequest = invoke("get_preview", {
     requestId,
     path: asset.path,
     level,
@@ -1200,7 +1200,7 @@ async function requestGeneratedPreview(
 
 export async function renewMediaResource(resourceId: string): Promise<boolean> {
   if (!isTauri()) return true;
-  return invoke<boolean>("renew_media_resource", { resourceId });
+  return invoke("renew_media_resource", { resourceId });
 }
 
 export async function releaseMediaResource(resourceId: string): Promise<void> {
@@ -1215,7 +1215,7 @@ export async function reconcilePreviewSchedule(
   omittedPolicy: PreviewOmittedPolicy,
 ): Promise<boolean> {
   if (!isTauri()) return true;
-  return invoke<boolean>("reconcile_preview_schedule", {
+  return invoke("reconcile_preview_schedule", {
     scopeId,
     epoch,
     intents,
@@ -1230,7 +1230,7 @@ export async function upsertPreviewSchedule(
   placement: SchedulePlacement,
 ): Promise<boolean> {
   if (!isTauri()) return true;
-  return invoke<boolean>("upsert_preview_schedule", {
+  return invoke("upsert_preview_schedule", {
     scopeId,
     epoch,
     path: intent.path,
@@ -1247,7 +1247,7 @@ export async function releasePreviewSchedule(
   level: RenderLevel,
 ): Promise<boolean> {
   if (!isTauri()) return true;
-  return invoke<boolean>("release_preview_schedule", { scopeId, epoch, path, level });
+  return invoke("release_preview_schedule", { scopeId, epoch, path, level });
 }
 
 /**
@@ -1310,7 +1310,7 @@ export async function startHeifFull(
   };
   signal?.addEventListener("abort", cancel, { once: true });
   try {
-    const presentation = await invoke<HeifFullPresentation>("start_heif_full", {
+    const presentation = await invoke("start_heif_full", {
       requestId, path, generation, displaySharpening, priority,
       ...(base && priority === "loupe" ? {
         base: [base.hasThumbnail, new Channel<HeifBaseReady>(base.receive)],
@@ -1342,17 +1342,17 @@ export async function startHeifFull(
 }
 
 export async function cancelHeifDecode(sessionId: string): Promise<boolean> {
-  return invoke<boolean>("cancel_heif_decode", { sessionId });
+  return invoke("cancel_heif_decode", { sessionId });
 }
 
 export async function getHeifCapabilities(): Promise<HeifCapabilities[]> {
   if (!isTauri()) return [];
-  return invoke<HeifCapabilities[]>("get_heif_capabilities");
+  return invoke("get_heif_capabilities");
 }
 
 export async function getRawDecoderStatus(path?: string, refresh = false): Promise<RawDecoderStatus> {
   if (!isTauri()) return { installAvailable: false, availability: "unsupportedPlatform", codecs: [], detail: null, attempt: null };
-  return invoke<RawDecoderStatus>("get_raw_decoder_status", { path: path ?? null, refresh });
+  return invoke("get_raw_decoder_status", { path: path ?? null, refresh });
 }
 
 export async function retryRawFull(path: string): Promise<void> {
@@ -1364,7 +1364,9 @@ export async function openRawDecoderInstallPage(web = false): Promise<"store" | 
     window.open("https://apps.microsoft.com/detail/9nctdw2w1bh8", "_blank", "noopener,noreferrer");
     return "web";
   }
-  return invoke("open_raw_decoder_install_page", { web });
+  const target = await invoke("open_raw_decoder_install_page", { web });
+  if (target !== "store" && target !== "web") throw new Error("Unexpected RAW decoder install target");
+  return target;
 }
 
 export function heifTileUrl(url: string): string {
@@ -1374,7 +1376,7 @@ export function heifTileUrl(url: string): string {
 /** Returns the E2E performance scenario injected by the runner, if any. */
 export async function getPerfScenario(): Promise<PerfScenario | undefined> {
   if (!isTauri()) return undefined;
-  return (await invoke<PerfScenario | null>("get_perf_scenario")) ?? undefined;
+  return (await invoke("get_perf_scenario")) ?? undefined;
 }
 
 /** Persists the performance report JSON via the backend. */
@@ -1400,7 +1402,7 @@ export async function getMediaResourceStats(): Promise<import("@/types").Resourc
  */
 export async function getAppInfo(): Promise<AppInfo> {
   if (!isTauri()) return demoAppInfo;
-  return invoke<AppInfo>("get_app_info");
+  return invoke("get_app_info");
 }
 
 /**
@@ -1418,7 +1420,7 @@ export async function checkForUpdates(): Promise<UpdateStatus> {
       releaseUrl: `${demoAppInfo.repositoryUrl}/releases`,
     };
   }
-  return invoke<UpdateStatus>("check_for_updates");
+  return invoke("check_for_updates");
 }
 
 /**
@@ -1518,7 +1520,7 @@ export async function getTagBrowseRevision(): Promise<string> {
 export async function getTagBrowseTree(): Promise<TagBrowseTree> {
   if (isTauri()) {
     perfMark("tags:tree-requested");
-    const tree = await invoke<TagBrowseTree>("tag_browse_tree");
+    const tree = await invoke("tag_browse_tree");
     perfMark("tags:tree-returned", { count: tree.count });
     return tree;
   }
@@ -1546,7 +1548,7 @@ export async function getTagBrowseTree(): Promise<TagBrowseTree> {
 export async function getTagBrowsePage(query: TagBrowseQuery, offset: number): Promise<TagBrowsePage> {
   if (isTauri()) {
     perfMark("tags:page-requested", { offset, home: query.directory === null });
-    const page = await invoke<TagBrowsePage>("tag_browse_page", { query, offset });
+    const page = await invoke("tag_browse_page", { query, offset });
     perfMark("tags:page-returned", { offset, home: query.directory === null, total: page.total });
     return page;
   }
@@ -1697,9 +1699,10 @@ export async function openGalleryVideo(sessionId: string, asset: AssetSummary): 
   if (!nativeVideoSupported()) return null;
   return invoke("open_gallery_video", { sessionId, asset });
 }
-export async function updateVideo(id: number, action?: VideoAction, rect?: number[], controls?: number[]): Promise<VideoState> {
+export type VideoRect = [number, number, number, number];
+export async function updateVideo(id: number, action?: VideoAction, rect?: VideoRect, controls?: VideoRect): Promise<VideoState> {
   if (!nativeVideoSupported()) throw Error("Native video unavailable");
-  const state = await invoke<VideoState>("update_video", { id, action, rect, controls });
+  const state = await invoke("update_video", { id, action, rect, controls });
   if (!action && isPerfActive()) perfMark("video:poll", { id, ...state });
   return state;
 }

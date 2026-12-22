@@ -1,7 +1,7 @@
 import { ArrowLeft, Pause, Play, RotateCcw, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "@/store";
-import { closeVideo, updateVideo } from "@/lib/api";
+import { closeVideo, updateVideo, type VideoRect } from "@/lib/api";
 import type { VideoAction, VideoState } from "@/generated/contracts";
 import type { MessageKey } from "@/lib/i18n";
 
@@ -112,7 +112,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     if (toolbar.current) observer.observe(toolbar.current);
     // Only status and occasional layout updates cross the WebView bridge.
     async function refresh() {
-      let rect, controls;
+      let rect: VideoRect | undefined, controls: VideoRect | undefined;
       if (resized) {
         const { x, y, width, height } = element.getBoundingClientRect();
         // Anchor in window coordinates. WebKit can extend underneath

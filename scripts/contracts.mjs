@@ -6,7 +6,11 @@ if (mode !== "generate" && mode !== "check") {
   throw new Error("Use contracts.mjs generate or check");
 }
 checkDependencies();
+const flags = mode === "check" ? ["--check"] : [];
 execFileSync("cargo", [
   "run", "--locked", "-p", "oxy-core", "--features", "contracts",
-  "--bin", "export-contracts", "--", ...(mode === "check" ? ["--check"] : []),
+  "--bin", "export-contracts", "--", ...flags,
+], { stdio: "inherit" });
+execFileSync("cargo", [
+  "run", "--locked", "-p", "oxyviewer", "--example", "export_commands", "--", ...flags,
 ], { stdio: "inherit" });

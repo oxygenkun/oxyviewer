@@ -49,7 +49,7 @@
 
 | 概念 | Rust 实现 | TypeScript 实现 |
 | --- | --- | --- |
-| IPC 契约 | `crates/oxy-core/src/contracts.rs` / feature types | `apps/desktop/src/generated/contracts.ts` / UI derived types |
+| IPC 契约 | `crates/oxy-core/src/contracts.rs` / feature types | `apps/desktop/src/generated/{contracts,commands}.ts` / UI derived types |
 | 文件夹会话 | `crates/oxy-core/src/files.rs` / browse | `apps/desktop/src/lib/api.ts` |
 | Command 实现/注册 | `apps/desktop/src-tauri/src/commands/*.rs` / `apps/desktop/src-tauri/src/lib.rs` | `invoke(...)` wrappers in `api.ts` |
 | 分页请求 | `FsCatalog::list_assets` | `useInfiniteQuery` in `App.tsx` |

@@ -73,8 +73,14 @@ Rust 通常使用 `snake_case`，TypeScript 通常使用 `camelCase`。两处转
   `rootPath`。
 
 公共 serde 结构由真实 feature/media 拥有，应用 contracts 显式导出。固定 ts-rs
-生成 `apps/desktop/src/generated/contracts.ts`，通过 `pnpm contracts:check` 检查漂移；
-`types.ts` 只定义界面派生模型。Command、api.ts 和 demo 仍需一起核对行为。
+生成 `apps/desktop/src/generated/contracts.ts`。`types.ts` 只定义界面派生模型。
+
+`pnpm contracts:generate` 还会运行桌面端的 `examples/export_commands.rs`，从
+`generate_handler!` 和 `#[tauri::command]` 函数生成同目录的 `commands.ts`。
+生成器跳过 Tauri 注入的状态与窗口参数，为其余参数生成 camelCase 字段，
+并从 `Result` 提取成功返回值。注册与实现不匹配、重复注册和未支持的命令属性会报错。
+`pnpm contracts:check` 检查两份文件，`pnpm check` 校验经 `lib/desktopInvoke.ts`
+发起的调用。事件、通道消息内容和 browser demo 的行为需要单独验证。
 
 ## 3. Tauri command 应该多薄
 
