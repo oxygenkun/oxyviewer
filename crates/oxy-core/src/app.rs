@@ -14,6 +14,7 @@ use crate::{
     library::{Library, LibraryService, scheduling::LibraryIndexQueue},
     metadata::{BurstScanner, MetadataService, provider::ProviderManager},
     people::{People, PersonService, execution::operations::PersonOperations},
+    playback::VideoPreferences,
     resources::{
         cache::CacheManager,
         diagnostics::{DebugSnapshotCache, QueueDiagnostics},
@@ -50,6 +51,7 @@ impl AppPaths {
 /// Every handle belongs to this application and shares one store and lifetime.
 pub struct OxyApp {
     pub runtime: CoreRuntime,
+    pub video_preferences: VideoPreferences,
     pub external_apps: Arc<ExternalAppManager>,
     pub files: Arc<FsCatalog>,
     pub file_service: Arc<FileService>,
@@ -94,6 +96,7 @@ impl OxyApp {
         let tags = Arc::new(Tags::new(store.clone()));
         let people = Arc::new(People::new(store.clone()));
         let person_model_dir = paths.data_dir.join("person-models");
+        let video_preferences = VideoPreferences::load(paths.data_dir.join("video-audio-v1.json"));
         let external_apps = Arc::new(ExternalAppManager::load(
             paths.data_dir.join("external-apps.json"),
         ));
@@ -233,6 +236,7 @@ impl OxyApp {
         Ok((
             Self {
                 runtime,
+                video_preferences,
                 external_apps,
                 files,
                 file_service,

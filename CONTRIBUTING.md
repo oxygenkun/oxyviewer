@@ -318,7 +318,7 @@ is a timing proxy. Actual GPU presentation and memory require separate checks.
 ### Experimental video playback
 
 The folder grid and filmstrip mix videos and photos. Double-click a video
-to play it muted in Loupe. The sidebar, inspector and resizable filmstrip
+to play it in Loupe. The sidebar, inspector and resizable filmstrip
 stay in place. Controls float over the bottom of the video. They hide after
 2.5 seconds of inactivity, including while paused. Move the pointer over the
 picture to bring them back. Turn off **Settings → Display → Auto-hide video
@@ -327,7 +327,10 @@ controls** to keep them visible.
 Click the picture or the center button, or press Space, to
 pause, resume or replay. Drag the timeline to seek. Raising the volume
 unmutes the clip. The speaker button and M restore the last nonzero level
-after muting. Each new clip starts muted. Left and Right or the buttons
+after muting. Playback starts muted on first use. Gallery and standalone
+videos remember the last volume and mute setting across restarts. Tauri
+and GPUI share these settings when using the same profile.
+Left and Right or the buttons
 beside Play step through the current results. Escape returns to the grid.
 For an unregistered suffix use the Browse film button or File → Open video…
 in GPUI. This opens a single local clip outside the library.

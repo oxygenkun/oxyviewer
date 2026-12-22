@@ -340,5 +340,14 @@ export type TagMatchMode = "all" | "any";
 export type TagScanStatus = { running: boolean, paused: boolean, cancelled: boolean, readingEmbedded: boolean, processed: number, failed: number, };
 export type TagSyncStatus = { pendingCount: number, failedCount: number, lastError: string | null, };
 export type UpdateStatus = { currentVersion: string, latestVersion: string, updateAvailable: boolean, releaseUrl: string, releaseName?: string | null, publishedAt?: string | null, };
-export type VideoAction = { "pause": boolean } | { "mute": boolean } | { "volume": number } | { "seek": number };
-export type VideoState = { name: string, width: number, height: number, positionMs: number, durationMs: number, hardware: boolean, hdr: boolean, muted: boolean, paused: boolean, ended: boolean, };
+export type VideoAction = { "pause": boolean } | { "audio": VideoAudio } | { "seek": number };
+export type VideoAudio = { level: number, muted: boolean, };
+export type VideoState = { name: string, width: number, height: number, positionMs: number, durationMs: number, hardware: boolean, hdr: boolean,
+/**
+ * Requested audio survives late decoder reports and includes the unmute level.
+ */
+audio: VideoAudio,
+/**
+ * Actual decoder status, which may lag behind the controls.
+ */
+muted: boolean, paused: boolean, ended: boolean, };

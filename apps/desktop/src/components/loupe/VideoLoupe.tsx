@@ -2,7 +2,7 @@ import { ArrowLeft, Pause, Play, RotateCcw, SkipBack, SkipForward, Volume1, Volu
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "@/store";
 import { closeVideo, updateVideo, type VideoRect } from "@/lib/api";
-import type { VideoAction, VideoState } from "@/generated/contracts";
+import type { VideoAction, VideoAudio, VideoState } from "@/generated/contracts";
 import type { MessageKey } from "@/lib/i18n";
 
 export interface VideoLoupeProps {
@@ -93,8 +93,10 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   const [drag, setDrag] = useState<number>();
   const gesture = useRef<{ slider: HTMLInputElement; pointerId: number } | null>(null);
   const timeline = useRef({ pending: false });
-  const [volume, setVolume] = useState(0);
-  const audio = useRef({ level: 100, muted: true, target: 0, busy: false });
+  const [requestedAudio, setRequestedAudio] = useState<VideoAudio>();
+  const audio = requestedAudio ?? state?.audio;
+  const volume = audio && !audio.muted ? audio.level : 0;
+  const pendingAudio = useRef<VideoAudio | undefined>(undefined);
   const ready = !!state?.width && !error && !blocked;
   const { visible, wake, ...activity } = useVideoControls(ready);
   const failed = useCallback((reason: unknown) => {
@@ -139,28 +141,25 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   }, [videoId, failed, error, blocked, visible]);
 
   const send = (action: VideoAction) => updateVideo(videoId, action).catch(failed);
-  // Keep only the latest drag value while an IPC request is in flight.
-  // Zero mutes the clip without losing its last audible level.
+  // Send the level and mute state together, retaining only the latest drag target.
   const changeVolume = async (value: number) => {
-    if (!ready) return;
+    if (!ready || !audio) return;
     wake();
-    const sound = audio.current;
-    sound.target = value;
-    setVolume(value);
-    if (sound.busy) return;
-    sound.busy = true;
-    while (sound.target !== (sound.muted ? 0 : sound.level)) {
-      if (sound.target > 0 && sound.target !== sound.level) {
-        sound.level = sound.target;
-        if (!await send({ volume: sound.level })) break;
-      } else {
-        sound.muted = sound.target === 0;
-        if (!await send({ mute: sound.muted })) break;
-      }
+    const pending = pendingAudio.current;
+    const target = { level: value || (pending ?? audio).level, muted: value === 0 };
+    setRequestedAudio(target);
+    pendingAudio.current = target;
+    if (pending) return;
+    while (pendingAudio.current) {
+      const sent: VideoAudio = pendingAudio.current;
+      if (!await send({ audio: sent }) || sent === pendingAudio.current) break;
     }
-    sound.busy = false;
+    pendingAudio.current = undefined;
   };
-  const toggleMute = () => changeVolume(audio.current.target ? 0 : audio.current.level);
+  const toggleMute = () => {
+    const current = pendingAudio.current ?? audio;
+    if (current) void changeVolume(current.muted ? current.level : 0);
+  };
   const seekTo = async (ms: number) => {
     // A poll started before release may still carry the old position.
     const request = { pending: true };

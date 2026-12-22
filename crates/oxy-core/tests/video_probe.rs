@@ -399,6 +399,7 @@ fn native_gallery_switch() {
         let started = Instant::now();
         let session = VideoSession::open_gallery(
             &runtime,
+            &Default::default(),
             path.clone(),
             path.parent().unwrap().into(),
             source.size_bytes,

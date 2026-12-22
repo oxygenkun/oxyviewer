@@ -192,6 +192,8 @@ mod tests {
     }
 }
 
+mod audio;
+pub use audio::{VideoAudio, VideoPreferences};
 mod loupe;
 pub use loupe::VideoSession;
 
@@ -206,6 +208,9 @@ pub struct VideoState {
     pub duration_ms: u64,
     pub hardware: bool,
     pub hdr: bool,
+    /// Requested audio survives late decoder reports and includes the unmute level.
+    pub audio: VideoAudio,
+    /// Actual decoder status, which may lag behind the controls.
     pub muted: bool,
     pub paused: bool,
     pub ended: bool,
@@ -216,7 +221,6 @@ pub struct VideoState {
 #[serde(rename_all = "camelCase")]
 pub enum VideoAction {
     Pause(bool),
-    Mute(bool),
-    Volume(u8),
+    Audio(VideoAudio),
     Seek(u64),
 }
