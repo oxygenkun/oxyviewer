@@ -372,10 +372,6 @@ fn heif_without_identified_fast_representation_uses_semantic_preview_size() {
             || thumbnail_facts
                 .source
                 .candidate_id
-                .starts_with("ffmpeg-stream:")
-            || thumbnail_facts
-                .source
-                .candidate_id
                 .starts_with("heif-thumbnail-item:")
     );
     assert!(

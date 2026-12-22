@@ -180,6 +180,14 @@ pub enum Satisfaction {
 /// Matches real artifact capabilities. Semantic render levels are deliberately
 /// absent: callers translate them into format-aware requirements once.
 pub fn satisfies(artifact: &MediaArtifact, request: &CacheRequest) -> Option<Satisfaction> {
+    // Legacy HEIF stream selection did not prove a thumbnail association.
+    // Keep unrelated artifacts (especially costly full decodes) reusable.
+    let source = &artifact.facts.source;
+    if source.origin == ImageOrigin::EmbeddedPreview
+        && source.candidate_id.starts_with("ffmpeg-stream:")
+    {
+        return None;
+    }
     // Current preview requests cover the complete reference image, never a crop/tile.
     if !artifact.facts.is_consistent()
         || !artifact.facts.detail.covers_reference()
@@ -282,6 +290,22 @@ mod tests {
             policy_revision: MEDIA_CACHE_POLICY_REVISION,
             allow_interim: true,
         }
+    }
+
+    #[test]
+    fn legacy_unassociated_streams_cannot_supply_interim_pixels() {
+        let mut image = artifact(ImageOrigin::EmbeddedPreview, (640, 480).into());
+        let query = request(
+            &image,
+            DetailRequirement::MinimumDimensions {
+                min_long_edge: 1024,
+                min_short_edge: 768,
+            },
+        );
+        image.facts.source.candidate_id = "ffmpeg-stream:1".into();
+        assert_eq!(satisfies(&image, &query), None);
+        image.facts.source.candidate_id = "heif-thumbnail-item:11".into();
+        assert_eq!(satisfies(&image, &query), Some(Satisfaction::Interim));
     }
 
     #[test]

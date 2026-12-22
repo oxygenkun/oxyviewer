@@ -6,6 +6,7 @@ use crate::{
         ArtifactRequirement, CacheRequest, ColorRequirement, DetailRequirement,
         OrientationRequirement, PresentationRequirement, SharpeningState,
     },
+    candidates::CandidatePolicy,
     delivery::{Delivery, THUMBNAIL_EDGE, THUMBNAIL_LIMITS},
     formats::jpeg::Header,
     pipeline::artifact::ArtifactCache,
@@ -64,18 +65,18 @@ pub(super) fn plan_candidates(
     mut candidates: Vec<(JpegRange, Header)>,
     request: crate::MediaRequest,
 ) -> Vec<(JpegRange, Header)> {
-    candidates.retain(|(_, candidate)| embedded_is_eligible_for(primary, candidate, request));
-    candidates.sort_by_key(|(range, candidate)| {
+    let Some(source) = primary.encoded_dimensions else {
+        return Vec::new();
+    };
+    // Parent and child share orientation after validation, so the same
+    // transform would apply to both encoded extents.
+    candidates.retain(|(_, candidate)| compatible_mpf(primary, candidate, request));
+    CandidatePolicy::mpf(source.0).rank(&mut candidates, |(range, candidate)| {
         let dimensions = candidate
             .encoded_dimensions
             .expect("eligible candidate has dimensions");
-        (
-            u64::from(dimensions.0.width) * u64::from(dimensions.0.height),
-            range.length,
-        )
+        (dimensions.0, range.length)
     });
-    // Bound full materializations and decode attempts even for corrupt MP payloads.
-    candidates.truncate(3);
     candidates
 }
 
@@ -98,17 +99,23 @@ fn embedded_is_eligible(primary: &Header, candidate: &Header) -> bool {
         },
     )
 }
+#[cfg(test)]
 fn embedded_is_eligible_for(
     primary: &Header,
     candidate: &Header,
     request: crate::MediaRequest,
 ) -> bool {
-    let (Some(source), Some(candidate_dimensions)) =
-        (primary.encoded_dimensions, candidate.encoded_dimensions)
-    else {
+    compatible_mpf(primary, candidate, request)
+        && primary
+            .encoded_dimensions
+            .zip(candidate.encoded_dimensions)
+            .is_some_and(|(source, item)| CandidatePolicy::mpf(source.0).accepts(item.0))
+}
+
+fn compatible_mpf(primary: &Header, candidate: &Header, request: crate::MediaRequest) -> bool {
+    let Some(candidate_dimensions) = candidate.encoded_dimensions else {
         return false;
     };
-    let source = source.0;
     let candidate_dimensions = candidate_dimensions.0;
     let software = primary
         .exif
@@ -139,10 +146,6 @@ fn embedded_is_eligible_for(
     // Without a child ICC only an explicitly sRGB parent with no conflicting
     // ICC is safe to inherit. Unknown/wide-gamut parents use their primary.
     let color_known = candidate.has_icc || (primary.exif.srgb && !primary.has_icc);
-    let ratio_difference = (i64::from(source.width) * i64::from(candidate_dimensions.height)
-        - i64::from(source.height) * i64::from(candidate_dimensions.width))
-    .unsigned_abs();
-    let ratio_reference = u64::from(source.width) * u64::from(candidate_dimensions.height);
     primary.complete
         && candidate.complete
         && !primary.has_edit_metadata
@@ -153,8 +156,6 @@ fn embedded_is_eligible_for(
         && request
             .detail
             .accepts(crate::types::DisplayDimensions(candidate_dimensions), false)
-        && ratio_reference > 0
-        && ratio_difference * 1000 <= ratio_reference * 5
 }
 
 #[cfg(test)]

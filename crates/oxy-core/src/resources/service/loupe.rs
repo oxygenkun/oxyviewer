@@ -180,7 +180,7 @@ impl LoupePreviews {
         options: LoupeOptions,
         present: impl FnOnce(Result<HeifFullPresentation, String>) + Send + 'static,
     ) {
-        self.start_full(request, options, None, None, present);
+        self.start_full(request, options, None, |_| {}, present);
     }
 
     fn start_full(
@@ -188,7 +188,7 @@ impl LoupePreviews {
         request: LoupeRequest,
         options: LoupeOptions,
         upgrade: Option<std::sync::mpsc::Sender<bool>>,
-        embedded: Option<super::heif_base::Receive>,
+        on_prepared: impl FnOnce(&super::PreparedHeifFull),
         present: impl FnOnce(Result<HeifFullPresentation, String>) + Send + 'static,
     ) {
         let service = Arc::clone(&self.service);
@@ -202,8 +202,8 @@ impl LoupePreviews {
                 priority,
                 display_sharpening: options.display_sharpening,
             });
-            if let (Ok(input), Some(receive)) = (&prepared, embedded) {
-                service.start_heif_bases(input, options.has_thumbnail, receive);
+            if let Ok(input) = &prepared {
+                on_prepared(input);
             }
             Box::new(move || {
                 present(prepared.and_then(|mut input| {
@@ -247,7 +247,7 @@ impl LoupePreviews {
             self.submit(request, base);
             return;
         }
-        if !cfg!(target_os = "macos") {
+        if !cfg!(any(target_os = "macos", target_os = "windows")) {
             self.submit(request.clone(), base);
             self.submit_full(request, options, move |result| {
                 present(result);
@@ -257,31 +257,45 @@ impl LoupePreviews {
         let (upgrade, decision) = std::sync::mpsc::channel();
         let service = Arc::clone(&self.service);
         let fallback = request.clone();
-        self.previews.submit(
-            &self.service,
-            Box::new(move || {
-                while !service.runtime.is_stopping() {
-                    match decision.recv_timeout(Duration::from_millis(50)) {
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                        Ok(true) => {
-                            let prepared = fallback.prepare(&service);
-                            base(fallback, prepared);
-                        }
-                        _ => {}
-                    }
-                    break;
-                }
-            }),
-        );
+        // Windows normally uses FFmpeg for Full. Only ask for a second
+        // primary decode if the associated preview is missing or Full fails.
+        let backend_upgrade = cfg!(target_os = "macos").then(|| upgrade.clone());
+        let mut selection = None;
         self.start_full(
             request,
             options,
-            Some(upgrade.clone()),
-            Some(Arc::new(embedded)),
+            backend_upgrade,
+            |input| {
+                if cfg!(target_os = "windows") {
+                    selection = service.register_heif_base(input, Arc::new(embedded));
+                } else {
+                    service.start_heif_bases(input, options.has_thumbnail, Arc::new(embedded));
+                }
+            },
             move |delivery| {
                 let usable = present(delivery);
                 let _ = upgrade.send(!usable);
             },
+        );
+        self.previews.submit(
+            &self.service,
+            Box::new(move || {
+                let missing = selection.as_ref().is_some_and(|s| !s.medium());
+                while !service.runtime.is_stopping()
+                    && !selection.as_ref().is_some_and(|s| s.cancelled())
+                {
+                    if !missing {
+                        match decision.recv_timeout(Duration::from_millis(50)) {
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                            Ok(true) => {}
+                            _ => return,
+                        }
+                    }
+                    let prepared = fallback.prepare(&service);
+                    base(fallback, prepared);
+                    break;
+                }
+            }),
         );
     }
 }

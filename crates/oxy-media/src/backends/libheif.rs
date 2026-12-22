@@ -18,6 +18,8 @@ pub fn dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
     })
 }
 
+pub(crate) mod embedded;
+
 pub(crate) fn decode_frame(
     path: &Path,
     request: crate::request::MediaRequest,
@@ -29,67 +31,23 @@ pub(crate) fn decode_frame(
         .primary_image_handle()
         .map_err(|error| heif_error(path, error))?;
     let original_longest = handle.width().max(handle.height());
-    // Like nomacs, prefer a container thumbnail before decoding the primary
-    // image. Use the smallest thumbnail that satisfies the request, or the
-    // largest available thumbnail as a fast progressive first stage.
-    if max_size <= 2048 {
-        let mut ids = Vec::new();
-        handle.thumbnail_ids(&mut ids);
-        let mut thumbnails = ids
-            .into_iter()
-            .filter_map(|id| handle.thumbnail(id).ok().map(|thumbnail| (id, thumbnail)))
-            .filter(|(id, thumbnail)| {
-                let source =
-                    crate::types::DisplayDimensions((thumbnail.width(), thumbnail.height()).into());
-                let scale = (f64::from(max_size)
-                    / f64::from(thumbnail.width().max(thumbnail.height())))
-                .min(1.0);
-                let output = crate::types::DisplayDimensions(
-                    (
-                        (f64::from(thumbnail.width()) * scale).round().max(1.0) as u32,
-                        (f64::from(thumbnail.height()) * scale).round().max(1.0) as u32,
-                    )
-                        .into(),
-                );
-                let facts = crate::media_source::decoded_facts(
-                    crate::types::ImageOrigin::EmbeddedPreview,
-                    format!("heif-thumbnail-item:{id}"),
-                    source,
-                    crate::types::DisplayDimensions((handle.width(), handle.height()).into()),
-                    output,
-                    "libheif",
-                );
-                request.accepts(&facts)
-            })
-            .collect::<Vec<_>>();
-        thumbnails.sort_by_key(|(_, thumbnail)| thumbnail.width().max(thumbnail.height()));
-        let thumbnail = thumbnails
-            .iter()
-            .find(|(_, thumbnail)| thumbnail.width().max(thumbnail.height()) >= max_size)
-            .or_else(|| {
-                may_use_undersized_thumbnail(request.allow_interim)
-                    .then(|| thumbnails.last())
-                    .flatten()
-            });
-        if let Some((id, thumbnail)) = thumbnail
-            && let Ok(image) =
-                decode_preview_handle(thumbnail, path, Some(preview_thread_limit(max_size)))
-        {
-            let output = image.thumbnail(max_size, max_size);
-            let facts = crate::media_source::decoded_facts(
-                crate::types::ImageOrigin::EmbeddedPreview,
-                format!("heif-thumbnail-item:{id}"),
-                crate::types::DisplayDimensions((thumbnail.width(), thumbnail.height()).into()),
-                crate::types::DisplayDimensions((handle.width(), handle.height()).into()),
-                crate::types::DisplayDimensions((output.width(), output.height()).into()),
-                "libheif",
-            );
-            if request.accepts(&facts) {
-                return Ok(crate::media_source::DecodedImage {
-                    image: output,
-                    facts,
-                });
+    if max_size <= crate::candidates::LOUPE_EDGE {
+        for item in embedded::associated(&handle, input.bytes(), Some(request)) {
+            if let Ok(thumbnail) = handle.thumbnail(item.id)
+                && let Ok(image) =
+                    decode_preview_handle(&thumbnail, path, Some(preview_thread_limit(max_size)))
+                && let Some(decoded) = item.preview(image, request, "libheif")
+            {
+                crate::candidates::trace(format_args!(
+                    "heif rule=associated backend=libheif item={} upright={}x{}",
+                    item.id, item.upright.width, item.upright.height
+                ));
+                return Ok(decoded);
             }
+            crate::candidates::trace(format_args!(
+                "heif item={} fallback=libheif-decode",
+                item.id
+            ));
         }
     }
 
@@ -134,10 +92,6 @@ pub(crate) fn decode_frame(
         "libheif",
     );
     Ok(crate::media_source::DecodedImage { image, facts })
-}
-
-const fn may_use_undersized_thumbnail(allow_interim: bool) -> bool {
-    allow_interim
 }
 
 pub fn decode_full_rgb8(path: &Path) -> Result<DynamicImage, MediaError> {
@@ -251,12 +205,6 @@ mod tests {
             decoders.iter().any(|decoder| decoder.id() == "libde265"),
             "enable the libde265 feature in vcpkg, found {decoders:?}"
         );
-    }
-
-    #[test]
-    fn undersized_thumbnail_fallback_requires_interim_permission() {
-        assert!(may_use_undersized_thumbnail(true));
-        assert!(!may_use_undersized_thumbnail(false));
     }
 
     #[test]

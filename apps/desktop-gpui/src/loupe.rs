@@ -37,6 +37,7 @@ fn next_zoom(fit: f32, current: f32) -> Option<f32> {
 }
 pub(crate) mod focus;
 pub(crate) mod full;
+mod geometry;
 pub(crate) mod scroll;
 pub(crate) mod warm;
 
@@ -47,6 +48,7 @@ use crate::{
     ui::components::*,
     ui::theme::*,
 };
+use geometry::Frame;
 use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, rgb};
 use oxy_core::contracts::AssetKind;
 use std::{sync::Arc, time::Instant};
@@ -103,20 +105,19 @@ impl Loupe {
         scale: f32,
         fit: f32,
     ) -> (Div, (f32, f32)) {
-        let (w, h) = (w as f32, h as f32);
         self.fit = fit;
         if let Some(multiplier) = self.pending_scale {
             self.factor = self.fit * multiplier.max(1.);
         }
         let ratio = if zoom { self.factor } else { self.fit } / scale;
-        let dims = (w * ratio, h * ratio);
+        let dims = (w as f32 * ratio, h as f32 * ratio);
         self.viewport = (width, area_h);
         self.pan(0., 0., dims);
         let x = (((width - dims.0) * 0.5 + self.offset.0) * scale).round() / scale;
         let y = (((area_h - dims.1) * 0.5 + self.offset.1) * scale).round() / scale;
         self.ratio = ratio;
         self.origin = (x, y);
-        let layer = image_layer(self, preview, dims, scale);
+        let layer = image_layer(self, preview, (w, h), dims, scale);
         (layer, dims)
     }
 
@@ -151,6 +152,7 @@ impl Loupe {
 fn image_layer(
     loupe: &Loupe,
     preview: Option<&Arc<gpui::RenderImage>>,
+    size: (u32, u32),
     dims: (f32, f32),
     scale: f32,
 ) -> Div {
@@ -167,15 +169,21 @@ fn image_layer(
     if (!loupe.done || loupe.tiles.is_empty())
         && let Some(preview) = preview
     {
+        let fit = geometry::base_fit(preview, size);
+        let aligned = matches!(fit, ObjectFit::Fill);
         layer = layer.child(
             img(Arc::clone(preview))
-                .object_fit(ObjectFit::Fill)
+                .object_fit(fit)
                 .absolute()
                 .left(px(x))
                 .top(px(y))
                 .w(px(snap(dims.0)))
                 .h(px(snap(dims.1))),
         );
+        // Partial tiles cannot be registered to an unverified crop.
+        if !aligned {
+            return layer;
+        }
     }
     // Snap shared source edges before layout. Rounding the position and
     // width independently can leave gaps or double-blend a transparent seam.
@@ -289,6 +297,7 @@ impl Viewer {
                         return false;
                     }
                     let mut repaint = false;
+                    let mut visible_tile = false;
                     // Coalesce a bounded burst without draining a producer indefinitely.
                     for update in std::iter::once(update)
                         .chain(std::iter::from_fn(|| updates.try_recv().ok()))
@@ -300,7 +309,7 @@ impl Viewer {
                                 repaint = true;
                             }
                             Update::Pixels(tile) => {
-                                repaint |= view.loupe.intersects(&tile, view.zoom);
+                                visible_tile |= view.loupe.intersects(&tile, view.zoom);
                                 view.loupe.tiles.push(tile);
                             }
                             Update::Finished(result) => {
@@ -321,7 +330,13 @@ impl Viewer {
                             }
                         }
                     }
-                    if repaint && !view.grid.shown {
+                    // An unaligned preview hides partial tiles until Finished.
+                    // Avoid scheduling identical frames for each hidden burst.
+                    if !view.grid.shown
+                        && (repaint
+                            || (visible_tile
+                                && geometry::can_present_tiles(view.loupe_base(), view.loupe.size)))
+                    {
                         cx.notify();
                     }
                     !view.loupe.done
@@ -378,11 +393,12 @@ impl Viewer {
             return;
         };
         self.loupe.factor = target;
-        if let Some(image) = self.loupe_image()
+        if let Some(frame) = self.loupe_frame()
+            && frame.can_focus
             && let Some(Ok(details)) = &self.details
             && let Some(info) = &details.focus_info
         {
-            let size = self.loupe_dimensions(&image);
+            let size = frame.size;
             if let Some(r) = focus::regions(info, size, details.width.zip(details.height)).first() {
                 let dims = (
                     size.0 as f32 * target / scale,
@@ -419,65 +435,29 @@ impl Viewer {
         }
     }
 
-    fn loupe_image(&self) -> Option<Arc<gpui::RenderImage>> {
+    fn loupe_base(&self) -> Option<geometry::Base<'_>> {
         if let Some(photo) = &self.photo {
-            return Some(Arc::clone(&photo.image));
+            return Some((&photo.image, photo.display_size));
         }
         if self.error.is_some() {
             return None;
         }
-        Some(Arc::clone(
-            &self
-                .grid
-                .images
-                .get(&self.session.selected?)?
-                .as_ref()?
-                .image,
-        ))
+        let thumb = self.grid.images.get(&self.session.selected?)?.as_ref()?;
+        Some((&thumb.image, thumb.display_size))
     }
 
-    fn heif_base_size(&self) -> Option<(u32, u32)> {
-        if self.session.current().and_then(AssetKind::from_path) != Some(AssetKind::Heif) {
-            return None;
-        }
-        let size = self
-            .photo
+    fn loupe_frame(&self) -> Option<Frame> {
+        let metadata = self
+            .details
             .as_ref()
-            .and_then(|photo| photo.display_size)
-            .or_else(|| {
-                self.grid
-                    .images
-                    .get(&self.session.selected?)?
-                    .as_ref()?
-                    .display_size
-            })?;
-        Some((size.width, size.height))
-    }
-
-    fn loupe_dimensions(&self, image: &gpui::RenderImage) -> (u32, u32) {
-        // Thumbnail, embedded image and tiles share a single coordinate space.
-        // Never derive Fit or 100% zoom from the rounded HEIF raster.
-        if let Some(size) = self.loupe.size.or_else(|| self.heif_base_size()) {
-            return size;
-        }
-        let size = image.size(0);
-        let (w, h) = (u32::from(size.width), u32::from(size.height));
-        // Estimate the source extent for zoom without stretching a cropped
-        // preview or applying the sensor orientation a second time.
-        if let Some(Ok(details)) = &self.details
-            && let Some((width, height)) = details.width.zip(details.height)
-            && width > 0
-            && height > 0
-        {
-            let scale = width.max(height) as f32 / w.max(h) as f32;
-            if scale > 1. {
-                return (
-                    (w as f32 * scale).round() as u32,
-                    (h as f32 * scale).round() as u32,
-                );
-            }
-        }
-        (w, h)
+            .and_then(|result| result.as_ref().ok())
+            .and_then(|details| details.width.zip(details.height));
+        Frame::resolve(
+            self.loupe_base(),
+            &self.loupe,
+            metadata,
+            self.session.current().and_then(AssetKind::from_path),
+        )
     }
 
     pub fn loupe_view(
@@ -564,12 +544,9 @@ impl Viewer {
         let scale = window.scale_factor();
         let invert_focus = window.modifiers().alt;
         let mut dimensions = None;
-        let image = self.loupe_image();
-        let size = self
-            .loupe
-            .size
-            .or_else(|| image.as_ref().map(|img| self.loupe_dimensions(img)));
-        let canvas = if let Some((w, h)) = size {
+        let frame = self.loupe_frame();
+        let canvas = if let Some(frame) = &frame {
+            let (w, h) = frame.size;
             let fit = fitted_scale((width, area_h), (w, h), scale);
             if self.photo.is_some()
                 && let Some(value) = &mut self.loupe.pending_scale
@@ -577,7 +554,7 @@ impl Viewer {
                 *value = value.min(4. / fit);
             }
             let (layer, dims) = self.loupe.layer(
-                image.as_ref(),
+                frame.image.as_ref(),
                 (w, h),
                 self.zoom,
                 (width, area_h),
@@ -604,6 +581,7 @@ impl Viewer {
                 );
             }
             if self.layout.focus_boxes != invert_focus
+                && frame.can_focus
                 && let Some(Ok(details)) = &self.details
                 && let Some(focus) = &details.focus_info
             {
@@ -673,7 +651,9 @@ impl Viewer {
             .child(canvas)
             .when(self.can_zoom(), |d| {
                 d.when_some(
-                    dimensions.and_then(|dims| self.navigator(dims, cx)),
+                    dimensions
+                        .zip(frame)
+                        .and_then(|(dims, frame)| self.navigator(dims, frame, cx)),
                     ParentElement::child,
                 )
                 .child(self.zoom_controls(window, cx))

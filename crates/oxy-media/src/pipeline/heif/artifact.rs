@@ -138,6 +138,11 @@ pub(crate) fn preview(
         if let Ok(inspection) = sony::inspect(path, None)
             && let Some(image) = inspection.embedded_jpeg
         {
+            crate::candidates::trace(format_args!(
+                "heif source=embedded-jpeg rule={} crop={:?}",
+                image.rule.unwrap_or("unverified-no-crop"),
+                image.geometry
+            ));
             let facts = image.facts;
             let decode_ms = duration_ms(total_started);
             let mut result = artifacts.publish(
