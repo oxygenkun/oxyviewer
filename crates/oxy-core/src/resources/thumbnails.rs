@@ -4,7 +4,8 @@ use super::{service::ResourceService, types::SchedulePlacement};
 use oxy_media::types::{PreviewPriority, RenderLevel};
 use std::{collections::HashMap, ops::Range, path::PathBuf};
 
-const LIMIT: usize = 4;
+/// Request slots shared by the grid and filmstrip, including retiring reads.
+pub const THUMBNAIL_SLOTS: usize = 4;
 const SCOPE: &str = "selected-thumbnail";
 
 #[derive(Default)]
@@ -56,7 +57,7 @@ impl ThumbnailSchedule {
         if self.pending.contains_key(&index) {
             return None;
         }
-        if self.pending.len() < LIMIT {
+        if self.pending.len() < THUMBNAIL_SLOTS {
             return Some(index);
         }
         // A cancelled worker still counts until its blocking call returns.
@@ -73,7 +74,7 @@ impl ThumbnailSchedule {
     }
 
     pub fn started(&mut self, index: usize, path: PathBuf, id: String) {
-        debug_assert!(self.pending.len() < LIMIT && !self.pending.contains_key(&index));
+        debug_assert!(self.pending.len() < THUMBNAIL_SLOTS && !self.pending.contains_key(&index));
         self.pending.insert(index, (path, id));
     }
 
@@ -102,7 +103,7 @@ impl ThumbnailSchedule {
         len: usize,
         retained: impl Fn(usize) -> bool,
     ) -> Option<(usize, PreviewPriority)> {
-        if self.pending.len() >= LIMIT {
+        if self.pending.len() >= THUMBNAIL_SLOTS {
             return None;
         }
         let missing = |i: &usize| !retained(*i) && !self.pending.contains_key(i);

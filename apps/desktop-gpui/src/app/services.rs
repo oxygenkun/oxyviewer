@@ -1,12 +1,17 @@
 //! One CoreEvent consumer per application. Only the selected request receives
 //! image upgrades. Metadata delivery is bounded independently of image loading.
 use crate::app::preview::{self, Photo};
+use crate::browsing::grid::{Thumbnail, thumbnail};
 use async_channel::{Receiver, Sender};
 use oxy_core::{
     OxyApp,
-    contracts::{AssetDetailsResult, AssetKind, ImageProjection, MetadataProjection, RenderLevel},
+    contracts::{
+        AssetDetailsResult, AssetKind, ImageProjection, MetadataProjection, PreviewPriority,
+        RenderLevel,
+    },
     events::CoreEvent,
     resources::service::{LoupeOptions, LoupePreviews},
+    resources::thumbnails::THUMBNAIL_SLOTS,
 };
 use std::{
     path::PathBuf,
@@ -153,9 +158,22 @@ fn workers<T: Send + 'static>(
     work: impl Fn(T) + Clone + Send + 'static,
 ) -> Result<Sender<T>, String> {
     let (tx, rx) = async_channel::bounded(1);
+    start_workers(app, name, count, &rx, work)?;
+    Ok(tx)
+}
+
+fn start_workers<T: Send + 'static>(
+    app: &OxyApp,
+    name: &str,
+    count: usize,
+    rx: &Receiver<T>,
+    work: impl Fn(T) + Clone + Send + 'static,
+) -> Result<(), String> {
     let stop = rx.clone();
     app.runtime.on_stop(move || {
         stop.close();
+        // Drop queued reply senders even if a worker is still inside native I/O.
+        while stop.try_recv().is_ok() {}
     });
     for _ in 0..count {
         let rx = rx.clone();
@@ -172,10 +190,16 @@ fn workers<T: Send + 'static>(
             })
             .map_err(|e| e.to_string())?;
     }
-    Ok(tx)
+    Ok(())
 }
 
 type DetailsJob = (Request, Sender<Result<AssetDetailsResult, String>>);
+type ThumbnailJob = (
+    PathBuf,
+    String,
+    PreviewPriority,
+    Sender<Result<Thumbnail, String>>,
+);
 
 pub struct Display {
     pub base: Receiver<Result<Photo, String>>,
@@ -187,6 +211,8 @@ pub struct Services {
     pub changes: Receiver<()>,
     pub inbox: crate::inspector::management::Inbox,
     pub pages: Sender<crate::browsing::library::PageJob>,
+    thumbnails: Sender<ThumbnailJob>,
+    pending_thumbnails: Receiver<ThumbnailJob>,
     selected: Selection,
     previews: Arc<LoupePreviews>,
     details: Sender<DetailsJob>,
@@ -207,6 +233,22 @@ impl Services {
             "gpui-library",
             2,
             move |job: crate::browsing::library::PageJob| job.run(&app),
+        )?;
+        // A new folder can submit all its slots while cancelled reads unwind.
+        // These consumers wait for Core previews, so they must stay independent
+        // of the workers that actually decode them.
+        let app = Arc::clone(&core);
+        let (thumbnails, pending_thumbnails) = async_channel::bounded(THUMBNAIL_SLOTS);
+        start_workers(
+            &core,
+            "gpui-thumbnail",
+            THUMBNAIL_SLOTS,
+            &pending_thumbnails,
+            move |(path, id, priority, reply): ThumbnailJob| {
+                if !reply.is_closed() {
+                    let _ = reply.try_send(thumbnail(&app, path, id, priority));
+                }
+            },
         )?;
         let selected = Selection::default();
         let listener = selected.clone();
@@ -260,7 +302,7 @@ impl Services {
             &core,
             "gpui-neighbors",
             move |(id, paths, sharpen, generation): (usize, Vec<PathBuf>, bool, u64)| {
-                use oxy_core::{contracts::PreviewPriority, resources::service::PreviewInput};
+                use oxy_core::resources::service::PreviewInput;
                 for (rank, path) in paths.into_iter().enumerate() {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
@@ -352,6 +394,8 @@ impl Services {
         Ok(Self {
             changes,
             pages,
+            thumbnails,
+            pending_thumbnails,
             inbox,
             core,
             neighbors,
@@ -361,6 +405,23 @@ impl Services {
             details,
             detail_preloads,
         })
+    }
+
+    pub fn discard_pending_thumbnails(&self) {
+        while self.pending_thumbnails.try_recv().is_ok() {}
+    }
+
+    pub fn request_thumbnail(
+        &self,
+        path: PathBuf,
+        id: String,
+        priority: PreviewPriority,
+    ) -> Result<Receiver<Result<Thumbnail, String>>, String> {
+        let (tx, rx) = async_channel::bounded(1);
+        self.thumbnails
+            .try_send((path, id, priority, tx))
+            .map_err(|error| error.to_string())?;
+        Ok(rx)
     }
 
     #[cfg(test)]
@@ -524,6 +585,89 @@ mod tests {
     use super::*;
     use oxy_core::contracts::ResourceLoadStatus;
     use std::time::Duration;
+
+    #[test]
+    fn blocked_reads_bound_workers_and_shutdown_releases_queued_replies() {
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, _events) = OxyApp::open(profile.paths()).unwrap();
+        let (tx, rx) = async_channel::bounded(THUMBNAIL_SLOTS);
+        let (resume, paused) = async_channel::bounded(THUMBNAIL_SLOTS);
+        let (started, observed) = mpsc::channel();
+        start_workers(
+            &app,
+            "test-reads",
+            THUMBNAIL_SLOTS,
+            &rx,
+            move |reply: mpsc::Sender<()>| {
+                started.send(std::thread::current().id()).unwrap();
+                let _ = paused.recv_blocking();
+                let _ = reply.send(());
+            },
+        )
+        .unwrap();
+        let timeout = Duration::from_secs(3);
+        let wave = || {
+            let (reply, completed) = mpsc::channel();
+            for _ in 0..THUMBNAIL_SLOTS {
+                tx.try_send(reply.clone()).unwrap();
+            }
+            completed
+        };
+        let active = || {
+            (0..THUMBNAIL_SLOTS)
+                .map(|_| observed.recv_timeout(timeout).unwrap())
+                .collect::<std::collections::HashSet<_>>()
+        };
+        let first = wave();
+        let threads = active();
+        assert_eq!(threads.len(), THUMBNAIL_SLOTS);
+        for _ in 0..THUMBNAIL_SLOTS {
+            resume.try_send(()).unwrap();
+        }
+        for _ in 0..THUMBNAIL_SLOTS {
+            first.recv_timeout(timeout).unwrap();
+        }
+        let _second = wave();
+        assert_eq!(active(), threads);
+        let queued = wave();
+        assert!(tx.is_full());
+        app.runtime.stop();
+        assert_eq!(
+            queued.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+        drop(resume);
+        assert!(app.shutdown(timeout));
+    }
+
+    #[test]
+    fn grid_workers_deliver_multiple_batches_and_release_leases() {
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let (tx, _updates) = async_channel::bounded(1);
+        let services = Services::start(Arc::new(app), events, tx).unwrap();
+        for batch in 0..3 {
+            let mut replies = Vec::new();
+            for i in 0..THUMBNAIL_SLOTS {
+                let id = format!("batch-{batch}-{i}");
+                let path = profile.paths().data_dir.join(format!("{id}.jpg"));
+                image::RgbImage::new(80, 60).save(&path).unwrap();
+                replies.push(
+                    services
+                        .request_thumbnail(path, id, PreviewPriority::Visible)
+                        .unwrap(),
+                );
+            }
+            for reply in replies {
+                reply.recv_blocking().unwrap().unwrap();
+            }
+        }
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+        assert_eq!(services.core.runtime.active_workers(), 0);
+        let stats = services.core.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+    }
 
     #[test]
     fn switch_disconnects_old_waiter_and_filters_late_events() {

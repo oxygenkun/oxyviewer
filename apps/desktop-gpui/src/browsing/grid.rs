@@ -236,6 +236,7 @@ pub fn thumbnail(
 impl Viewer {
     pub fn clear_folder(&mut self, cx: &mut Context<Self>) {
         self.services.core.tag_scan.stop_warming();
+        self.services.discard_pending_thumbnails();
         self.grid
             .thumbnails
             .clear(&self.services.core.resource_service);
@@ -328,22 +329,16 @@ impl Viewer {
         self.grid
             .thumbnails
             .started(index, path.clone(), id.clone());
-        let app = Arc::clone(&self.services.core);
-        let (tx, rx) = async_channel::bounded(1);
-        if let Err(error) =
-            self.services
-                .core
-                .runtime
-                .spawn_named("gpui-thumbnail".into(), move || {
-                    let _ = tx.try_send(thumbnail(&app, path, id, priority));
-                })
-        {
-            self.grid
-                .thumbnails
-                .finish(&self.services.core.resource_service, index, false);
-            self.library.notice = Some(error.to_string());
-            return false;
-        }
+        let rx = match self.services.request_thumbnail(path, id, priority) {
+            Ok(rx) => rx,
+            Err(error) => {
+                self.grid
+                    .thumbnails
+                    .finish(&self.services.core.resource_service, index, false);
+                self.library.notice = Some(error);
+                return false;
+            }
+        };
         cx.spawn(async move |this, cx| {
             let result = rx.recv().await;
             let _ = this.update(cx, |view, cx| {
