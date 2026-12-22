@@ -192,6 +192,17 @@ function prepareFixture(name, fixture) {
     return directory;
   }
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
+  if (fixture.type === "video") {
+    // Six seconds of changing luminance, no system encoder or audio device needed.
+    const directory = path.join(GENERATED_DIR, name);
+    fs.mkdirSync(directory, { recursive: true });
+    const video = [Buffer.from("YUV4MPEG2 W320 H180 F24:1 Ip A1:1 C420jpeg\n")];
+    for (let frame = 0; frame < 144; frame++) {
+      video.push(Buffer.from("FRAME\n"), Buffer.alloc(320 * 180, 32 + frame), Buffer.alloc(320 * 90, 128));
+    }
+    fs.writeFileSync(path.join(directory, "playback.y4m"), Buffer.concat(video));
+    return directory;
+  }
   return fixture.type === "synthetic"
     ? prepareSyntheticFixture(name, fixture)
     : prepareFileFixture(name, fixture);
@@ -257,7 +268,7 @@ function runScenarioOnce(
       },
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
-      windowsHide: true,
+      windowsHide: scenarioPayload.name !== "video-playback",
     });
     const closed = new Promise((done) => child.once("close", done));
     let stderr = "";
@@ -497,6 +508,7 @@ async function main() {
     try {
       folder = prepareFixture(name, scenario.fixture);
     } catch (error) {
+      if (scenario.fixture.type === "video") throw error;
       console.error(`\n== ${name} == SKIPPED: ${error.message}`);
       continue;
     }

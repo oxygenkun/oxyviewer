@@ -1,5 +1,6 @@
 import { runTagBrowseStress } from "@/lib/diagnostics/tagBrowseStress";
 import { runResourceStress } from "@/lib/diagnostics/resourceStress";
+import { exerciseVideoPlayback } from "@/lib/diagnostics/videoPlayback";
 import { useEffect, useRef } from "react";
 import { writePerfReport } from "@/lib/api";
 import {
@@ -75,6 +76,12 @@ export function PerfHarness({
   const firstPageRef = useRef(false);
   const selectedRef = useRef(false);
   const doneRef = useRef(false);
+
+  useEffect(() => {
+    if (scenario.name === "video-playback" && scenario.selectName) {
+      return exerciseVideoPlayback(scenario.selectName);
+    }
+  }, [scenario]);
 
   useEffect(() => {
     // Read-only browser probe, exposed only by an explicitly injected scenario.

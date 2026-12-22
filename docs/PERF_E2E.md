@@ -9,6 +9,13 @@ fixture 配置，避免把私人照片路径写入默认场景。Windows runner 
 JPEG 合成仍依赖 macOS `sips`，Windows 验证应使用 `file` fixture。真实滚轮采样另见
 [JPEG/RAW 小图验收](research/jpeg-thumbnail-scroll-2026-09-12.md)。
 
+用 `pnpm perf:e2e --scenario video-playback --app <打包后的可执行文件>` 验证图库播放。
+runner 本地生成 6 秒、320 × 180、24 fps 的无音轨 Y4M，不需要系统编码器。
+WebView 选中该文件并进入 Loupe，等待静音播放进度超过 150 ms，再点击暂停、
+定位到第 3 秒、继续播放并按 Esc。只有同一会话的原生状态回报进度继续推进，
+且关闭命令已返回，才会记录 `video:closed`。测试超时或夹具创建失败会使检查失败。
+这个场景检查播放控制和会话关闭。实际画面、音频和首帧显示时间需另行验证。
+
 | 交互 | 预算 | 对应场景 |
 | --- | --- | --- |
 | 10 万文件目录首屏开始渲染 | ≤ 300 ms | `folder-open-100k` |
