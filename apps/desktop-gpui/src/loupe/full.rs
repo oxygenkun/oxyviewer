@@ -24,6 +24,7 @@ pub struct Tile {
 }
 
 pub enum Update {
+    Paged(Arc<oxy_media::LargeJpeg>),
     Begin(u32, u32),
     Pixels(Tile),
     Finished(Result<(), String>),
@@ -228,6 +229,13 @@ impl Job {
         if !selected.current(self.request.id) || app.runtime.is_stopping() {
             return Err("Cancelled".into());
         }
+        // Materialize once under the same source lease as ordinary Full.
+        // The selected view keeps compressed bytes, never a giant raster.
+        if oxy_media::LargeJpeg::needed(&bytes) {
+            let source = oxy_media::LargeJpeg::open(bytes, result.geometry)
+                .map_err(|e| format!("Large JPEG ({:?}): {e}", result.geometry))?;
+            return self.send(app, selected, Update::Paged(Arc::new(source)));
+        }
         let pixels = if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry)
         {
             println!("predecoded=hit");
@@ -284,6 +292,7 @@ mod tests {
         let mut first = None;
         loop {
             match updates.recv_blocking().unwrap() {
+                Update::Paged(_) => panic!("Unexpected oversized fixture"),
                 Update::Begin(w, h) => assert_eq!((w, h), (4672, 7008)),
                 Update::Pixels(tile) => {
                     first.get_or_insert_with(|| start.elapsed());
@@ -389,6 +398,7 @@ mod tests {
             let mut received = 0u64;
             loop {
                 match updates.recv_blocking().unwrap() {
+                    Update::Paged(_) => panic!("Unexpected oversized fixture"),
                     Update::Begin(w, h) => expected = u64::from(w) * u64::from(h),
                     Update::Pixels(tile) => received += u64::from(tile.w) * u64::from(tile.h),
                     Update::Finished(result) => {
@@ -446,6 +456,7 @@ mod tests {
         let mut pixels = 0u64;
         loop {
             match updates.recv_blocking().unwrap() {
+                Update::Paged(_) => panic!("Unexpected oversized fixture"),
                 Update::Begin(w, h) => assert_eq!((w, h), reference.dimensions()),
                 Update::Pixels(tile) => {
                     for (i, pixel) in tile

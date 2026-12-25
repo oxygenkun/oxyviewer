@@ -176,6 +176,7 @@ mod tests {
         let mut count = 0;
         loop {
             match rx.recv_blocking().unwrap() {
+                Update::Paged(_) => panic!("Unexpected oversized fixture"),
                 Update::Begin(w, h) => assert_eq!((w, h), (4672, 7008)),
                 Update::Pixels(t) => count += t.w * t.h,
                 Update::Finished(result) => {

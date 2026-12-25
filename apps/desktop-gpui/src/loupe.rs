@@ -38,6 +38,7 @@ fn next_zoom(fit: f32, current: f32) -> Option<f32> {
 pub(crate) mod focus;
 pub(crate) mod full;
 mod geometry;
+pub(crate) mod region;
 pub(crate) mod scroll;
 pub(crate) mod warm;
 
@@ -57,6 +58,7 @@ use std::{sync::Arc, time::Instant};
 pub struct Loupe {
     pub size: Option<(u32, u32)>,
     pub tiles: Vec<Tile>,
+    pub(crate) paged: Option<region::Paged>,
     pub started: Option<Instant>,
     pub done: bool,
     pub presented: bool,
@@ -117,7 +119,7 @@ impl Loupe {
         let y = (((area_h - dims.1) * 0.5 + self.offset.1) * scale).round() / scale;
         self.ratio = ratio;
         self.origin = (x, y);
-        let layer = image_layer(self, preview, (w, h), dims, scale);
+        let layer = image_layer(self, preview, (w, h), dims, scale, zoom);
         (layer, dims)
     }
 
@@ -155,6 +157,7 @@ fn image_layer(
     size: (u32, u32),
     dims: (f32, f32),
     scale: f32,
+    zoom: bool,
 ) -> Div {
     use gpui::{ObjectFit, StyledImage};
     let mut layer = div()
@@ -166,8 +169,12 @@ fn image_layer(
         .bg(photo_matte());
     let (x, y) = loupe.origin;
     let snap = |v: f32| (v * scale).round() / scale;
-    if (!loupe.done || loupe.tiles.is_empty())
-        && let Some(preview) = preview
+    let paged = loupe.paged.is_some();
+    let ready = loupe.done && !loupe.tiles.is_empty();
+    // At 1:1 keep a base under partial pages only when both crops align.
+    if let Some(preview) = preview
+        && (!ready
+            || (paged && (!zoom || geometry::can_present_tiles(Some((preview, None)), Some(size)))))
     {
         let fit = geometry::base_fit(preview, size);
         let aligned = matches!(fit, ObjectFit::Fill);
@@ -181,7 +188,7 @@ fn image_layer(
                 .h(px(snap(dims.1))),
         );
         // Partial tiles cannot be registered to an unverified crop.
-        if !aligned {
+        if !aligned || (paged && !zoom) {
             return layer;
         }
     }
@@ -296,6 +303,7 @@ impl Viewer {
                     if id != view.count {
                         return false;
                     }
+                    let mut finished = false;
                     let mut repaint = false;
                     let mut visible_tile = false;
                     // Coalesce a bounded burst without draining a producer indefinitely.
@@ -304,6 +312,11 @@ impl Viewer {
                         .take(6)
                     {
                         match update {
+                            Update::Paged(source) => {
+                                view.loupe.size = Some(source.dimensions());
+                                view.loupe.paged = Some(region::Paged::new(source));
+                                repaint = true;
+                            }
                             Update::Begin(w, h) => {
                                 view.loupe.size = Some((w, h));
                                 repaint = true;
@@ -313,9 +326,12 @@ impl Viewer {
                                 view.loupe.tiles.push(tile);
                             }
                             Update::Finished(result) => {
-                                view.loupe.done = true;
+                                finished = true;
+                                if view.loupe.paged.is_none() || result.is_err() {
+                                    view.loupe.done = true;
+                                }
                                 repaint = true;
-                                if result.is_ok() {
+                                if result.is_ok() && view.loupe.paged.is_none() {
                                     view.predecode();
                                 }
                                 if let Err(e) = result {
@@ -323,6 +339,7 @@ impl Viewer {
                                     for tile in view.loupe.tiles.drain(..) {
                                         cx.drop_image(tile.image, None);
                                     }
+                                    view.loupe.paged = None;
                                     view.loupe.size = None;
                                     view.loupe.error = Some(e);
                                     view.error = view.loupe.base_error.take();
@@ -339,7 +356,7 @@ impl Viewer {
                     {
                         cx.notify();
                     }
-                    !view.loupe.done
+                    !finished
                 });
                 if !matches!(live, Ok(true)) {
                     break;
@@ -561,6 +578,7 @@ impl Viewer {
                 scale,
                 fit,
             );
+            self.refresh_region(cx);
             dimensions = Some(dims);
             if self.photo.is_some() {
                 self.loupe.pending_scale = None;
