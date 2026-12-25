@@ -6308,6 +6308,7 @@ dependencies = [
 name = "oxy-metadata-parser"
 version = "0.2.3"
 dependencies = [
+ "memchr",
  "memmap2",
  "miniz_oxide 0.9.1",
  "tempfile",

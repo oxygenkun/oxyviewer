@@ -293,6 +293,15 @@ impl<'a> SiftDocument<'a> {
             Some(FileType::QuickTime) => DocumentInner::QuickTime {
                 info: crate::quicktime::parse_quicktime(data)?,
             },
+            #[cfg(feature = "jpeg")]
+            Some(FileType::X3f) => {
+                let image = crate::x3f::image(data).ok_or_else(|| {
+                    crate::core::Error::Format("no verified full-size X3F camera JPEG".into())
+                })?;
+                DocumentInner::Jpeg {
+                    segments: image.segments,
+                }
+            }
             Some(FileType::Raf) => {
                 // RAF: parse the embedded JPEG to extract EXIF/MakerNotes
                 Self::parse_raf(data)?

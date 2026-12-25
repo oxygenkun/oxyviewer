@@ -366,6 +366,16 @@ impl<'a> Segment<'a> {
 /// - SOS entropy-coded data scanning (J9), progressive JPEGs with multiple SOS (J10)
 /// - Truncated files - returns partial results (J11)
 pub fn parse_segments<'a>(data: &'a [u8]) -> Result<Vec<Segment<'a>>> {
+    segments(data, false)
+}
+
+/// Strict bounded camera header. Never search arbitrary bytes for a
+/// missing marker or visit the entropy-coded image after the first SOS.
+pub(crate) fn camera_header(data: &[u8]) -> Result<Vec<Segment<'_>>> {
+    segments(&data[..data.len().min(1024 * 1024)], true)
+}
+
+fn segments(data: &[u8], header_only: bool) -> Result<Vec<Segment<'_>>> {
     let mut reader = Reader::new(data);
     let mut segments = Vec::new();
 
@@ -389,7 +399,21 @@ pub fn parse_segments<'a>(data: &'a [u8]) -> Result<Vec<Segment<'a>>> {
     });
 
     // J2: Scan segments
-    while let Ok(marker_byte) = find_next_marker(&mut reader) {
+    loop {
+        let marker_byte = if header_only {
+            if segments.len() >= 128 || reader.read_u8()? != 0xff {
+                return Err(Error::Format("invalid camera JPEG header".into()));
+            }
+            let byte = reader.read_u8()?;
+            if Marker::from_byte(byte).is_none() || Marker::is_standalone(byte) {
+                return Err(Error::Format("unexpected camera JPEG marker".into()));
+            }
+            byte
+        } else if let Ok(byte) = find_next_marker(&mut reader) {
+            byte
+        } else {
+            break;
+        };
         // Find next FF marker, skipping any padding FF bytes
         let marker_offset = reader.position() - 2; // position of the FF byte
 
@@ -443,7 +467,7 @@ pub fn parse_segments<'a>(data: &'a [u8]) -> Result<Vec<Segment<'a>>> {
         let marker = Marker::from_byte(marker_byte);
 
         // J9/J10: SOS - scan entropy-coded data
-        let entropy_data = if marker_byte == 0xDA {
+        let entropy_data = if marker_byte == 0xDA && !header_only {
             let ecs_start = reader.position();
             let ecs_end = scan_entropy_coded_data(data, ecs_start);
             reader.seek(ecs_end);
@@ -460,6 +484,12 @@ pub fn parse_segments<'a>(data: &'a [u8]) -> Result<Vec<Segment<'a>>> {
                 data: payload,
                 entropy_data,
             });
+        }
+        if header_only && marker_byte == 0xda {
+            if actual_len != payload_len {
+                return Err(Error::Format("truncated camera JPEG scan header".into()));
+            }
+            break;
         }
         // Unknown markers are silently skipped (position already advanced past payload)
     }
@@ -524,11 +554,10 @@ fn find_next_marker(reader: &mut Reader<'_>) -> Result<u8> {
 /// and not a restart marker `D0`-`D7`.
 fn scan_entropy_coded_data(data: &[u8], start: usize) -> usize {
     let mut i = start;
-    while i < data.len() {
-        if data[i] != 0xFF {
-            i += 1;
-            continue;
-        }
+    // APP segments can follow a scan. Skip runs of compressed bytes while
+    // still checking each marker instead of stopping at the first SOS.
+    while let Some(skip) = memchr::memchr(0xff, &data[i..]) {
+        i += skip;
 
         // Found 0xFF - check next byte
         if i + 1 >= data.len() {
@@ -798,6 +827,40 @@ mod tests {
         let ecs = &data[ecs_off..ecs_off + ecs_len];
         // Should include everything up to the FF D9
         assert_eq!(ecs, &[0xAA, 0xBB, 0xFF, 0x00, 0xCC, 0xFF, 0xD0, 0xDD]);
+    }
+
+    #[test]
+    fn entropy_scan_preserves_late_metadata_and_truncated_final_scan() {
+        let scan = [0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0];
+        let mut data = vec![0xff, 0xd8];
+        data.extend_from_slice(&scan);
+        let start = data.len();
+        data.resize(start + 65_537, 0x32);
+        // Stuffed FF, RST7 and a fill byte before the actual APP1 marker.
+        data.extend_from_slice(&[0xff, 0, 0xff, 0xd7, 0xff]);
+        let end = data.len();
+        let metadata = build_jpeg(&[
+            (0xe1, b"http://ns.adobe.com/xap/1.0/\0<x/>"),
+            (0xe2, b"ICC_PROFILE\0\x01\x01rgb"),
+            (0xed, b"Photoshop 3.0\0"),
+        ]);
+        data.extend_from_slice(&metadata[2..metadata.len() - 2]);
+        data.extend_from_slice(&scan);
+        let last = data.len();
+        data.extend_from_slice(&[0x42, 0xff]);
+
+        let segments = parse_segments(&data).unwrap();
+        assert_eq!(segments.len(), 6);
+        assert_eq!(segments[1].entropy_data, Some((start, end - start)));
+        assert_eq!(segments[2].offset, end);
+        assert_eq!(segments[2].xmp_data(), Some(b"<x/>".as_slice()));
+        assert_eq!(
+            reassemble_icc_profile(&segments).as_deref(),
+            Some(b"rgb".as_slice())
+        );
+        assert!(segments[4].is_photoshop());
+        assert_eq!(segments[5].entropy_data, Some((last, 2)));
+        assert_eq!(scan_entropy_coded_data(&data[..last + 1], last), last + 1);
     }
 
     #[test]
