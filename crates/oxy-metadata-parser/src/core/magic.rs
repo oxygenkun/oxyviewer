@@ -32,6 +32,8 @@ pub enum FileType {
     Pef,
     /// Fujifilm RAW Format (custom header with embedded JPEG)
     Raf,
+    /// Sigma X3F (Foveon)
+    X3f,
     /// Samsung RAW (TIFF-based)
     Srw,
 }
@@ -68,6 +70,10 @@ impl FileType {
         // BMP: BM
         if data[0] == b'B' && data[1] == b'M' {
             return Some(FileType::Bmp);
+        }
+
+        if data.starts_with(b"FOVb") {
+            return Some(FileType::X3f);
         }
 
         // Fujifilm RAF: "FUJIFILM" at offset 0
@@ -223,6 +229,7 @@ impl FileType {
                 | FileType::Rw2
                 | FileType::Pef
                 | FileType::Raf
+                | FileType::X3f
                 | FileType::Srw
         )
     }
@@ -250,6 +257,7 @@ impl std::fmt::Display for FileType {
             FileType::Rw2 => write!(f, "RW2"),
             FileType::Pef => write!(f, "PEF"),
             FileType::Raf => write!(f, "RAF"),
+            FileType::X3f => write!(f, "X3F"),
             FileType::Srw => write!(f, "SRW"),
         }
     }

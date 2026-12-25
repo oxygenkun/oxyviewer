@@ -43,6 +43,8 @@ pub struct JpegRange {
 pub struct ExifPresentation {
     pub orientation: Option<u16>,
     pub srgb: bool,
+    /// EXIF fallback for an image without an embedded ICC profile.
+    pub adobe_rgb: bool,
     pub software: Option<String>,
     pub thumbnail: Option<JpegRange>,
 }
@@ -65,6 +67,53 @@ fn long(ifd: &Ifd<'_>, tag: u16, be: bool) -> Option<u32> {
         .flatten()
 }
 
+fn unique<'a>(ifd: &'a Ifd<'_>, tag: u16, kind: DataType) -> Option<&'a tiff::IfdEntry<'a>> {
+    let mut matches = ifd.entries.iter().filter(|entry| entry.tag == tag);
+    let entry = matches.next()?;
+    (entry.data_type == kind && matches.next().is_none()).then_some(entry)
+}
+
+#[derive(PartialEq)]
+enum ExifColor {
+    Srgb,
+    AdobeRgb,
+}
+
+fn exif_color(data: &[u8], root: &Ifd<'_>, be: bool) -> Option<ExifColor> {
+    use tiff::exif::{TAG_EXIF_IFD_POINTER, TAG_INTEROP_IFD_POINTER};
+
+    // Classic TIFF directories have a count, 12-byte entries and a next-IFD
+    // offset. Nikon and Panasonic may place Interop *before* the ExifIFD.
+    let end = |dir: &Ifd<'_>| dir.offset + 6 + 12 * dir.entries.len() as u64;
+    let child = |parent: &Ifd<'_>, tag| {
+        let offset = u64::from(unique(parent, tag, DataType::Long)?.as_u32(be)?);
+        if offset < 8 || offset + 6 > data.len() as u64 || offset == root.next_ifd_offset {
+            return None;
+        }
+        let dir = tiff::parse_ifd(data, offset, be, false).ok()?;
+        let overlaps = |other: &Ifd<'_>| offset < end(other) && other.offset < end(&dir);
+        (end(&dir) <= data.len() as u64
+            && dir.next_ifd_offset == 0
+            && !overlaps(root)
+            && !overlaps(parent))
+        .then_some(dir)
+    };
+    let exif = child(root, TAG_EXIF_IFD_POINTER)?;
+    let space = unique(&exif, 0xa001, DataType::Short)?.as_u16(be)?;
+    match space {
+        1 => Some(ExifColor::Srgb),
+        2 if exif.entry(TAG_INTEROP_IFD_POINTER).is_none() => Some(ExifColor::AdobeRgb),
+        // Uncalibrated alone does not identify a profile. DCF option files
+        // carry exactly four ASCII bytes, including the terminating NUL.
+        2 | u16::MAX => {
+            let interop = child(&exif, TAG_INTEROP_IFD_POINTER)?;
+            let index = unique(&interop, 0x0001, DataType::Ascii)?;
+            (index.count == 4 && index.data == b"R03\0").then_some(ExifColor::AdobeRgb)
+        }
+        _ => None,
+    }
+}
+
 /// Parse TIFF bytes after `Exif\0\0`, without visiting MakerNotes or pixels.
 pub fn exif_presentation(data: &[u8], tiff_offset: u64) -> Result<ExifPresentation> {
     let header = tiff::parse_header(data)?;
@@ -78,10 +127,7 @@ pub fn exif_presentation(data: &[u8], tiff_offset: u64) -> Result<ExifPresentati
         .entry(0x0131)
         .and_then(tiff::IfdEntry::as_ascii)
         .map(str::to_owned);
-    let srgb = ifd
-        .sub_ifd_offset(0x8769, be)
-        .and_then(|offset| tiff::parse_ifd(data, offset, be, false).ok())
-        .is_some_and(|exif| short(&exif, 0xa001, be) == Some(1));
+    let color = exif_color(data, &ifd, be);
     let thumbnail = (|| {
         if ifd.next_ifd_offset == 0 {
             return None;
@@ -102,7 +148,8 @@ pub fn exif_presentation(data: &[u8], tiff_offset: u64) -> Result<ExifPresentati
     })();
     Ok(ExifPresentation {
         orientation,
-        srgb,
+        srgb: color == Some(ExifColor::Srgb),
+        adobe_rgb: color == Some(ExifColor::AdobeRgb),
         software,
         thumbnail,
     })
@@ -211,6 +258,107 @@ pub fn mpf_thumbnails(data: &[u8], tiff_offset: u64, source_length: u64) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn color_fixture(be: bool, space: u16, index: &[u8; 4]) -> Vec<u8> {
+        let s = |v: u16| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+        let l = |v: u32| if be { v.to_be_bytes() } else { v.to_le_bytes() };
+        // Exercise both physical orders of the two subdirectories.
+        let (exif, interop) = if be { (56, 38) } else { (38, 68) };
+        let mut data = vec![0; 86];
+        data[..2].copy_from_slice(if be { b"MM" } else { b"II" });
+        data[2..4].copy_from_slice(&s(42));
+        data[4..8].copy_from_slice(&l(8));
+        data[8..10].copy_from_slice(&s(2));
+        data[exif..exif + 2].copy_from_slice(&s(2));
+        data[interop..interop + 2].copy_from_slice(&s(1));
+        let mut entry = |at: usize, tag, kind, count, value: &[u8]| {
+            data[at..at + 2].copy_from_slice(&s(tag));
+            data[at + 2..at + 4].copy_from_slice(&s(kind));
+            data[at + 4..at + 8].copy_from_slice(&l(count));
+            data[at + 8..at + 8 + value.len()].copy_from_slice(value);
+        };
+        entry(10, 0x0112, 3, 1, &s(6));
+        entry(22, 0x8769, 4, 1, &l(exif as u32));
+        entry(exif + 2, 0xa001, 3, 1, &s(space));
+        entry(exif + 14, 0xa005, 4, 1, &l(interop as u32));
+        entry(interop + 2, 1, 2, 4, index);
+        data
+    }
+
+    #[test]
+    fn dcf_color_requires_consistent_exif_and_interop_tags() {
+        for be in [false, true] {
+            for (space, index, srgb, adobe_rgb) in [
+                (u16::MAX, b"R03\0", false, true),
+                (u16::MAX, b"R98\0", false, false),
+                (u16::MAX, b"R03X", false, false),
+                (0, b"R03\0", false, false),
+                (1, b"R03\0", true, false),
+                (1, b"R98\0", true, false),
+                (2, b"R03\0", false, true),
+                (2, b"R98\0", false, false),
+            ] {
+                let data = color_fixture(be, space, index);
+                let parsed = exif_presentation(&data, 57).unwrap();
+                assert_eq!((parsed.srgb, parsed.adobe_rgb), (srgb, adobe_rgb));
+            }
+        }
+        for space in [2, u16::MAX] {
+            let mut data = color_fixture(false, space, b"R03\0");
+            data[38] = 1; // Only ColorSpace in the ExifIFD.
+            data[52..56].fill(0);
+            assert_eq!(
+                exif_presentation(&data[..56], 0).unwrap().adobe_rgb,
+                space == 2
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_color_directories_leave_orientation_intact() {
+        let valid = color_fixture(false, u16::MAX, b"R03\0");
+        let reject = |bytes: &[u8]| {
+            let parsed = exif_presentation(bytes, 0).unwrap();
+            assert_eq!(parsed.orientation, Some(6));
+            assert!(!parsed.srgb && !parsed.adobe_rgb);
+        };
+        for end in 38..valid.len() {
+            reject(&valid[..end]);
+        }
+        // Wrong types, non-scalar values, cyclic pointers and thumbnail aliases.
+        for (byte, value) in [
+            (24, 7),
+            (26, 2),
+            (30, 8),
+            (34, 68),
+            (40, 2),
+            (42, 4),
+            (44, 2),
+            (54, 7),
+            (56, 2),
+            (60, 38),
+            (64, 8),
+            (70, 2),
+            (72, 7),
+            (74, 3),
+            (82, 38),
+        ] {
+            let mut data = valid.clone();
+            data[byte] = value;
+            reject(&data);
+        }
+        let mut data = valid.clone();
+        data[60..64].fill(0xff);
+        reject(&data);
+        let mut duplicate = valid.clone();
+        duplicate[68] = 2;
+        duplicate.splice(82..82, valid[70..82].iter().copied());
+        duplicate[90..94].copy_from_slice(b"R98\0");
+        reject(&duplicate);
+        let mut conflict = color_fixture(false, 2, b"R03\0");
+        conflict[52..64].copy_from_slice(&valid[40..52]);
+        reject(&conflict);
+    }
 
     #[test]
     #[cfg(feature = "xmp")]

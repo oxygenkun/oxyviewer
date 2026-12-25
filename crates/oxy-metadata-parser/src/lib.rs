@@ -34,6 +34,31 @@
 mod api;
 pub mod core;
 
+#[cfg(feature = "tiff")]
+pub mod arw;
+
+pub mod canon_pq;
+
+#[cfg(feature = "tiff")]
+pub mod cinema_dng;
+
+#[cfg(feature = "tiff")]
+pub mod hsp;
+
+#[cfg(feature = "tiff")]
+pub mod nikon_hlg;
+
+#[cfg(feature = "tiff")]
+pub mod raf;
+
+#[cfg(feature = "tiff")]
+pub mod rgb_strip;
+
+#[cfg(feature = "jpeg")]
+mod x3f;
+#[cfg(feature = "jpeg")]
+pub use x3f::x3f_jpeg;
+
 /// Bounded JPEG presentation and multi-picture index parsing (no file I/O).
 #[cfg(all(feature = "jpeg", feature = "tiff"))]
 pub mod jpeg_preview;
