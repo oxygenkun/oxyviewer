@@ -4,17 +4,14 @@ pub(crate) mod sony;
 
 // Only the major and compatible brands carry identity. A minor version,
 // arbitrary payload or truncated ftyp must not activate a compatibility rule.
-fn has_brand(bytes: &[u8], brand: &[u8; 4]) -> bool {
-    let Some(header) = bytes.get(..16) else {
-        return false;
-    };
-    let length = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
+fn brand_box_end(bytes: &[u8], brand: &[u8; 4]) -> Option<usize> {
+    let header = bytes.get(..16)?;
+    let length = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
     if &header[4..8] != b"ftyp" || !(16..=4096).contains(&length) || !length.is_multiple_of(4) {
-        return false;
+        return None;
     }
-    bytes.get(16..length).is_some_and(|compatible| {
-        &header[8..12] == brand || compatible.as_chunks::<4>().0.contains(brand)
-    })
+    let compatible = bytes.get(16..length)?.as_chunks::<4>().0;
+    (&header[8..12] == brand || compatible.contains(brand)).then_some(length)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +48,7 @@ const RULES: &[Rule] = &[
 fn matching_rule(bytes: &[u8], layout: Layout) -> Option<&'static str> {
     RULES
         .iter()
-        .find(|rule| rule.layout == layout && has_brand(bytes, rule.brand))
+        .find(|rule| rule.layout == layout && brand_box_end(bytes, rule.brand).is_some())
         .map(|rule| rule.name)
 }
 

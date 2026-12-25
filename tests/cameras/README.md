@@ -32,6 +32,15 @@ python tests/cameras/window.py --reverse --enforce-budgets --rss-mib 2560
 
 The HEIF scope requires the Sony archive described below.
 
+To exercise explicit embedded XMP sync with ExifTool, restore
+`AJKL0637.HIF`, `DSC_0090.HIF`, `DSCF9627.HIF`, `P1031554.HIF` and the
+archived Sony `DSC00449.HIF`. The tests edit temporary copies, check repeated
+sync and clear the markings.
+
+```sh
+cargo test --locked -p oxy-core --lib hif_round_trip -- --include-ignored --nocapture
+```
+
 The **window** check needs Node.js and an unlocked display. A confirmed
 macOS console lock stops the run before launch and preserves earlier reports.
 It verifies the nineteen [ordered inputs](window.csv) by SHA-256, then drives a release
