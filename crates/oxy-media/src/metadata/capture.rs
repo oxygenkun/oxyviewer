@@ -1,31 +1,14 @@
 //! Normalized capture metadata, routed independently by container and camera vendor.
 
+use super::{TagLookup, vendor};
 use crate::types::CaptureMetadata;
 use oxy_metadata_parser::Tag;
 use std::path::Path;
 
 mod format;
-mod vendor;
 mod xmp;
 
 pub(super) use xmp::overlay as overlay_xmp;
-
-pub(super) struct TagLookup<'a> {
-    tags: &'a [Tag],
-}
-
-impl<'a> TagLookup<'a> {
-    fn new(tags: &'a [Tag]) -> Self {
-        Self { tags }
-    }
-
-    pub(super) fn value(&self, group: &str, name: &str) -> Option<&'a str> {
-        self.tags
-            .iter()
-            .find(|tag| tag.group == group && tag.name == name)
-            .map(|tag| tag.value.as_str())
-    }
-}
 
 pub(super) fn from_tags(tags: &[Tag], path: &Path) -> CaptureMetadata {
     let values = TagLookup::new(tags);
@@ -63,12 +46,7 @@ pub(super) fn from_tags(tags: &[Tag], path: &Path) -> CaptureMetadata {
     };
 
     format::apply(image_type, &values, &mut capture);
-    vendor::apply(
-        vendor::CameraVendor::from_make(capture.camera_make.as_deref()),
-        image_type,
-        &values,
-        &mut capture,
-    );
+    vendor::apply_capture(&values, &mut capture);
     overlay_xmp(&mut capture, tags);
     capture
 }

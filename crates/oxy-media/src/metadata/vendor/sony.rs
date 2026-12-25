@@ -1,7 +1,11 @@
-use super::super::{TagLookup, format::ImageType};
-use crate::types::CaptureMetadata;
+use crate::metadata::{
+    TagLookup,
+    focus::{focus_orientation, orient_focus_info},
+};
+use crate::types::{CaptureMetadata, FocusInfo};
+use oxy_metadata_parser::{Tag, core::TagValue};
 
-pub(super) fn apply(_image_type: ImageType, values: &TagLookup<'_>, capture: &mut CaptureMetadata) {
+pub(super) fn apply(values: &TagLookup<'_>, capture: &mut CaptureMetadata) {
     capture.color_temperature = values
         .value("MakerNotes", "ColorTemperature")
         .and_then(normalize_color_temperature);
@@ -88,11 +92,62 @@ fn normalize_sequence_number(value: &str) -> Option<u32> {
     }
 }
 
+pub(super) fn focus(tags: &[Tag], display_dimensions: Option<(u32, u32)>) -> Option<FocusInfo> {
+    let location = tags
+        .iter()
+        .find(|tag| tag.group == "MakerNotes" && tag.name == "FocusLocation")?;
+    let values = unsigned_values(location);
+    let [width, height, center_x, center_y, ..] = values.as_slice() else {
+        return None;
+    };
+    if *width == 0 || *height == 0 || center_x > width || center_y > height {
+        return None;
+    }
+
+    let frame_size = tags
+        .iter()
+        .find(|tag| tag.group == "MakerNotes" && tag.name == "FocusFrameSize")
+        .and_then(parse_frame_size);
+    let orientation = focus_orientation(tags, *width, *height, display_dimensions);
+
+    Some(orient_focus_info(
+        *width,
+        *height,
+        *center_x,
+        *center_y,
+        frame_size,
+        orientation,
+    ))
+}
+
+fn unsigned_values(tag: &Tag) -> Vec<u32> {
+    match tag.typed_value.as_ref() {
+        Some(TagValue::U16Array(values)) => values.iter().map(|value| u32::from(*value)).collect(),
+        Some(TagValue::U32Array(values)) => values.clone(),
+        _ => tag
+            .value
+            .split(|character: char| !character.is_ascii_digit())
+            .filter(|value| !value.is_empty())
+            .filter_map(|value| value.parse().ok())
+            .collect(),
+    }
+}
+
+fn parse_frame_size(tag: &Tag) -> Option<(u32, u32)> {
+    let values = unsigned_values(tag);
+    match values.as_slice() {
+        [width, height, valid, ..] if *width > 0 && *height > 0 && *valid != 0 => {
+            Some((*width, *height))
+        }
+        [width, height] if *width > 0 && *height > 0 => Some((*width, *height)),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::metadata::capture::from_tags;
-    use oxy_metadata_parser::Tag;
     use std::path::Path;
 
     #[test]

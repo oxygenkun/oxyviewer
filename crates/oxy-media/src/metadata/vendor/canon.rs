@@ -1,7 +1,12 @@
-use super::super::{TagLookup, format::ImageType};
-use crate::types::CaptureMetadata;
+use super::{numbers, positive, value};
+use crate::metadata::{
+    TagLookup,
+    focus::{focus_orientation, orient_focus_info},
+};
+use crate::types::{CaptureMetadata, FocusInfo};
+use oxy_metadata_parser::Tag;
 
-pub(super) fn apply(_image_type: ImageType, values: &TagLookup<'_>, capture: &mut CaptureMetadata) {
+pub(super) fn apply(values: &TagLookup<'_>, capture: &mut CaptureMetadata) {
     capture.color_temperature = values
         .value("MakerNotes", "ColorTemperature")
         .and_then(normalize_color_temperature);
@@ -44,11 +49,60 @@ fn normalize_auto_lighting_optimizer(value: &str) -> Option<String> {
     Some(value.to_owned())
 }
 
+pub(super) fn focus(tags: &[Tag], display: Option<(u32, u32)>) -> Option<FocusInfo> {
+    // https://exiftool.org/TagNames/Canon.html#AFInfo2
+    // EOS uses a centered, upward-positive Y axis; PowerShot uses downward Y.
+    let width = positive(tags, "AFImageWidth")?;
+    let height = positive(tags, "AFImageHeight")?;
+    let valid = positive(tags, "ValidAFPoints")? as usize;
+    let xs = numbers(tags, "AFAreaXPositions");
+    let ys = numbers(tags, "AFAreaYPositions");
+    let widths = numbers(tags, "AFAreaWidths");
+    let heights = numbers(tags, "AFAreaHeights");
+    let indices = numbers(tags, "AFPointsInFocus");
+    // A selected point does not prove focus lock. Never draw every candidate
+    // when the in-focus mask is empty (including manual-focus shots).
+    let orientation = focus_orientation(tags, width, height, display);
+    let eos = value(tags, "EXIF", "Model").is_some_and(|model| model.contains("EOS"));
+    let mut result = None::<FocusInfo>;
+    for index in indices {
+        let Ok(index) = usize::try_from(index) else {
+            continue;
+        };
+        if index >= valid || index >= xs.len() || index >= ys.len() {
+            continue;
+        }
+        let x = i64::from(width) / 2 + xs[index];
+        let y = i64::from(height) / 2 + if eos { -ys[index] } else { ys[index] };
+        if !(0..=i64::from(width)).contains(&x) || !(0..=i64::from(height)).contains(&y) {
+            continue;
+        }
+        let frame_edge = |values: &[i64], fallback| {
+            values
+                .get(index)
+                .and_then(|v| u32::try_from(*v).ok())
+                .filter(|v| *v > 0)
+                .or_else(|| positive(tags, fallback))
+        };
+        let frame = frame_edge(&widths, "AFAreaWidth").zip(frame_edge(&heights, "AFAreaHeight"));
+        let point = orient_focus_info(width, height, x as u32, y as u32, frame, orientation);
+        if let Some(result) = &mut result {
+            for region in point.regions {
+                if !result.regions.contains(&region) {
+                    result.regions.push(region);
+                }
+            }
+        } else {
+            result = Some(point);
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::metadata::capture::from_tags;
-    use oxy_metadata_parser::Tag;
     use std::path::Path;
 
     #[test]

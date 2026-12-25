@@ -52,8 +52,8 @@ impl EmbeddedMetadata {
 
 // Increment when native interpretation changes enough to require a reread.
 fn cache_revision(source_revision: &str) -> String {
-    // Reread signed Sony color shifts and padded EXIF lens fields from version 1.
-    format!("2:{source_revision}")
+    // Version 2 could apply Sony AF coordinates despite a conflicting EXIF make.
+    format!("3:{source_revision}")
 }
 
 pub(crate) fn contains(
