@@ -2,7 +2,7 @@
 //! cameras store the large JpgFromRaw2 in 0x0127. These are byte-array tags,
 //! not a JPEG-offset/length tag pair. No RAW entropy scanning is performed.
 //! Reference: https://exiftool.org/TagNames/PanasonicRaw.html
-use super::RawCrop;
+use super::geometry::Rw2Crop;
 use crate::types::PreviewContentRect;
 use std::io::{self, Read, Seek, SeekFrom};
 
@@ -82,7 +82,7 @@ pub(crate) fn jpeg_ranges(reader: &mut (impl Read + Seek)) -> io::Result<Vec<Jpe
 
 /// The IFD0 sensor borders and selected frame both use exclusive right
 /// and bottom edges. Ignore incomplete or contradictory camera metadata.
-pub(crate) fn crop(reader: &mut (impl Read + Seek)) -> Option<RawCrop> {
+pub(crate) fn crop(reader: &mut (impl Read + Seek)) -> Option<Rw2Crop> {
     let mut sensor = [None; 6];
     let mut frame = [None; 4];
     let mut orientation = None;
@@ -113,12 +113,13 @@ pub(crate) fn crop(reader: &mut (impl Read + Seek)) -> Option<RawCrop> {
             height: bottom?.checked_sub(top?)?,
         })
     };
-    RawCrop::new(
+    Rw2Crop::new(
         rect([top, left, bottom, right])?,
         rect(frame)?,
         u8::try_from(orientation?).ok()?,
-    )?
-    .with_sensor(width, height)
+        width,
+        height,
+    )
 }
 
 fn visit_directory(

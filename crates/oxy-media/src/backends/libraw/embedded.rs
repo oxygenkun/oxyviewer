@@ -1,12 +1,29 @@
 //! Resolve RAW JPEG candidates whose dimensions LibRaw has not parsed (CR3
 //! track JPEGs, and any other backend exposing an unresolved JPEG range).
-use super::{LibRawData, Processor};
+use super::{LIBRAW_NO_THUMBNAIL, LibRawData, Processor};
+use crate::formats::raw::{
+    RawFormat,
+    preview::{self, Thumbnail},
+    rw2,
+};
 use std::{
     io::{BufReader, Cursor, Read, Seek, SeekFrom},
     path::Path,
 };
 
+// LIBRAW_THUMBNAIL_MAXCOUNT in the pinned headers.
+const MAX_THUMBNAILS: usize = 8;
+
 unsafe extern "C" {
+    fn oxy_libraw_thumbnails(
+        raw: *const LibRawData,
+        out: *mut Thumbnail,
+        capacity: u32,
+        sigma_width: *mut u32,
+        sigma_height: *mut u32,
+    ) -> u32;
+    fn libraw_unpack_thumb_ex(raw: *mut LibRawData, index: i32) -> i32;
+    fn libraw_unpack_thumb(raw: *mut LibRawData) -> i32;
     fn oxy_libraw_add_jpeg(raw: *mut LibRawData, offset: u64, length: u32, width: u32, height: u32);
     fn oxy_libraw_unknown_jpeg(
         raw: *mut LibRawData,
@@ -17,13 +34,38 @@ unsafe extern "C" {
     fn oxy_libraw_resolve_jpeg(raw: *mut LibRawData, index: u32, width: u32, height: u32);
 }
 
+pub(super) fn unpack(raw: &Processor<'_>, target: u32, jpeg_only: bool) -> i32 {
+    let mut entries = [Thumbnail::default(); MAX_THUMBNAILS];
+    let (mut width, mut height) = (0, 0);
+    // SAFETY: the processor is live and the wrapper bounds its writes by capacity.
+    let count = unsafe {
+        oxy_libraw_thumbnails(
+            raw.inner,
+            entries.as_mut_ptr(),
+            entries.len() as u32,
+            &mut width,
+            &mut height,
+        )
+    };
+    let crop = (width > 0 && height > 0).then_some((width, height));
+    match preview::select(&entries[..count as usize], target, jpeg_only, crop) {
+        // SAFETY: the index is from this processor's unchanged thumbnail list.
+        Some(index) => unsafe { libraw_unpack_thumb_ex(raw.inner, index as i32) },
+        None if jpeg_only => LIBRAW_NO_THUMBNAIL,
+        // SAFETY: the processor and its borrowed input remain live.
+        None => unsafe { libraw_unpack_thumb(raw.inner) },
+    }
+}
+
 pub(super) fn resolve_unknown_dimensions(path: &Path, raw: &Processor<'_>, bytes: &[u8]) {
     let mut reader = Cursor::new(bytes);
-    if path.extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("rw2") || extension.eq_ignore_ascii_case("rwl")
-    }) {
-        for range in crate::formats::rw2::jpeg_ranges(&mut reader).unwrap_or_default() {
-            let Ok(Some(length)) = crate::formats::rw2::payload_length(&mut reader, &range) else {
+    if RawFormat::from_path(path) == Some(RawFormat::Rw2)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("rwl"))
+    {
+        for range in rw2::jpeg_ranges(&mut reader).unwrap_or_default() {
+            let Ok(Some(length)) = rw2::payload_length(&mut reader, &range) else {
                 continue;
             };
             if let Some((width, height)) = probe_range(&mut reader, range.offset, u64::from(length))
@@ -36,7 +78,7 @@ pub(super) fn resolve_unknown_dimensions(path: &Path, raw: &Processor<'_>, bytes
     }
     // LibRaw has at most LIBRAW_THUMBNAIL_MAXCOUNT (8) entries. Retain a bound
     // even if a future backend changes its representation.
-    for index in 0..8 {
+    for index in 0..MAX_THUMBNAILS as u32 {
         let (mut offset, mut length) = (0, 0);
         // SAFETY: raw owns a live LibRaw instance; output pointers outlive the call.
         let status = unsafe { oxy_libraw_unknown_jpeg(raw.inner, index, &mut offset, &mut length) };

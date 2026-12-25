@@ -7,7 +7,7 @@ use std::io::Cursor;
 pub(crate) fn preview(bytes: &[u8]) -> Result<(&[u8], DisplayDimensions), String> {
     let jpeg = oxy_metadata_parser::x3f_jpeg(bytes)
         .ok_or("X3F lacks a supported full-size camera JPEG")?;
-    let header = super::jpeg::probe(&mut Cursor::new(jpeg), jpeg.len() as u64, || false)
+    let header = crate::formats::jpeg::probe(&mut Cursor::new(jpeg), jpeg.len() as u64, || false)
         .map_err(|error| error.to_string())?;
     let encoded = header.encoded_dimensions.ok_or("Missing X3F JPEG size")?;
     let orientation = header.exif.orientation.unwrap_or(1);

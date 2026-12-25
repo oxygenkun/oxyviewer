@@ -37,9 +37,10 @@ impl AssetKind {
 
     /// Classifies a supported asset extension case-insensitively.
     pub fn from_extension(extension: &str) -> Option<Self> {
+        if crate::formats::raw::RawFormat::from_extension(extension).is_some() {
+            return Some(Self::Raw);
+        }
         match extension.to_ascii_lowercase().as_str() {
-            "arw" | "arq" | "cr2" | "cr3" | "nef" | "nrw" | "dng" | "raf" | "rw2" | "orf"
-            | "x3f" => Some(Self::Raw),
             "jpg" | "jpeg" => Some(Self::Jpeg),
             "heif" | "heic" | "hif" => Some(Self::Heif),
             "png" => Some(Self::Png),

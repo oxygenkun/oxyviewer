@@ -130,6 +130,15 @@ JPEG 原 `selection.rs` 和 HEIF 原 `backend.rs` 分别由对应 planner 取代
 细微差异记录为一次并未发生的缩放。`PreviewGeometry.contentRect` 仍描述输出画布中的内容区域，
 与参考主图坐标中的覆盖区域各有用途。
 
+RAW 的格式入口在 `oxy-media/src/formats/raw.rs`。`RawFormat` 统一识别扩展名，
+只用于选择探测器。`RawSource` 在需要时按源版本打开输入，验证相机裁幅、内嵌画幅、
+带黑边的图标和显影原生尺寸。新增机型规则放在对应格式模块，并覆盖相同尺寸但证据
+不充分的反例。`pipeline/raw.rs` 负责缓存、执行顺序、取消和回退。
+
+LibRaw 适配层保留候选目录顺序，将最多八个候选的尺寸、编码类型及已确认的
+Sigma DNG 裁幅交给 `formats/raw/preview.rs`。普通缩略图优先选满足目标的最小图，
+无足够大的图时选最大的可用图。仅接受 JPEG 的请求按面积选最大合格图，同值保留首项。
+
 Nikon NEF 仅在 MakerNotes 的 CropArea 能解释方向校正后的小幅对称边框、
 且平台全图输出与有效尺寸完全相等时，才用该有效区域作原生参考。若唯一 JPEG 是
 160×120 或其竖版、比例与已验证区域不符，预览改用显影。Sigma fp 系列 DNG
@@ -181,7 +190,7 @@ RAW full 的要求由 `pipeline/raw/planner.rs::RawFullPlan` 生成：将当前 
 `cache/model.rs` 只检查这些通用能力，不包含 RAW 格式分支、百分比阈值或候选选择规则。
 新生成结果和磁盘命中共同使用 `satisfies`，不再在 executor 重复判断覆盖率。
 
-macOS 的 `pipeline/raw/hdr.rs` 在缓存未命中时检查 CR3 的 PQ 和 NEF 的 HLG。
+macOS 的 `pipeline/raw/hdr.rs` 在缓存未命中时调用 `formats/raw/hdr.rs` 校验 CR3 的 PQ 和 NEF 的 HLG。
 元数据解析器只借用容器中经过边界验证的 HEVC 图像。ImageIO 通过共用的 HEIF
 单图封装解码，将 SDR sRGB 结果按 EXIF 方向交付。全图网格需要 CMT1 尺寸匹配，
 复用 full 的双边覆盖条件、独立缓存目标和全图解码许可。每块之间检查取消。
@@ -193,7 +202,9 @@ ARW 仅在显影画布与 SubIFD 像素网格吻合且比例发生变化时应�
 `RawCrop` 在方向变换前校验裁幅，按实际编码尺寸换算边界，随产物保存直立坐标的
 `PreviewGeometry`。已经裁切的相机预览无需重复裁切。全尺寸显影若包含传感器边框，
 在有尺寸依据时按传感器坐标裁切。此前不带裁幅的 RAW 缓存按策略版本失效。
-高分辨率 RW2 另核对 IFD0 传感器四边留白和 LibRaw 网格。SIGMA fp CinemaDNG
+只有通过 RW2 目录校验的 `Rw2Crop` 才会应用 `formats/raw/geometry/panasonic.rs`
+中的高分辨率、额外边距和扩展画幅规则。其他格式共用 `RawCrop` 的坐标变换。
+SIGMA fp CinemaDNG
 只在帧率、CFA、有效区域和对称的默认裁幅均吻合时，接受精确匹配的原生输出。
 Sony α7 V 的 Type 6 ARW 可使用经验证的 IFD2 相机 JPEG，来源仍为内嵌预览。
 部分压缩 ARW 的 LibRaw 尺寸是补齐到 512 像素的存储网格。原判定不满足时，

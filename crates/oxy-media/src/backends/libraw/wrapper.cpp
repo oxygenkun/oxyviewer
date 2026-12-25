@@ -66,85 +66,30 @@ extern "C" void oxy_libraw_resolve_jpeg(libraw_data_t *raw, unsigned index,
   }
 }
 
-// The Sigma fp/fp L 640x480 DNG preview has black bars above and below
-// the 3:2 frame. Prefer the camera JPEG matching the active crop instead of
-// guessing the padding or stretching the small image. LibRaw rounds odd
-// DNG top offsets to the next Bayer row, reducing the height by one.
-static int prefer_unpadded_dng(const libraw_data_t *raw, int selected) {
-  if (selected < 0 || !raw->idata.dng_version ||
-      raw->idata.maker_index != LIBRAW_CAMERAMAKER_Sigma)
-    return selected;
-  const auto &preview = raw->thumbs_list.thumblist[selected];
-  const auto &crop = raw->sizes.raw_inset_crops[0];
-  if (preview.tformat != LIBRAW_INTERNAL_THUMBNAIL_JPEG ||
-      preview.twidth != 640 || preview.theight != 480 ||
-      crop.cwidth <= preview.twidth || crop.cheight <= preview.theight ||
-      crop.cwidth * 100 < crop.cheight * 149 ||
-      crop.cwidth * 100 > crop.cheight * 151)
-    return selected;
-  for (int i = 0; i < raw->thumbs_list.thumbcount; ++i) {
-    const auto &candidate = raw->thumbs_list.thumblist[i];
-    if (candidate.tformat == LIBRAW_INTERNAL_THUMBNAIL_JPEG &&
-        candidate.twidth == crop.cwidth &&
-        (candidate.theight == crop.cheight || candidate.theight == crop.cheight + 1))
-      return i;
+// Match formats::raw::preview::Thumbnail. Keep LibRaw indices intact.
+struct OxyThumbnail {
+  unsigned width, height;
+  bool jpeg, jpeg_xl;
+};
+
+extern "C" unsigned oxy_libraw_thumbnails(const libraw_data_t *raw,
+                                          OxyThumbnail *out, unsigned capacity,
+                                          unsigned *sigma_width, unsigned *sigma_height) {
+  if (raw->idata.dng_version && raw->idata.maker_index == LIBRAW_CAMERAMAKER_Sigma) {
+    const auto &crop = raw->sizes.raw_inset_crops[0];
+    *sigma_width = crop.cwidth;
+    *sigma_height = crop.cheight;
   }
-  return selected;
-}
-
-extern "C" int oxy_libraw_unpack_sized_thumb(libraw_data_t *raw,
-                                              unsigned target_size,
-                                              bool jpeg_only) {
-  // Prefer the cheapest preview that does not need upscaling.
-  int selected = -1;
-  unsigned long long selected_size = 0;
-  bool selected_is_large_enough = false;
-
-  for (int index = 0; index < raw->thumbs_list.thumbcount; ++index) {
-    const libraw_thumbnail_item_t &thumbnail =
-        raw->thumbs_list.thumblist[index];
-    // JPEG-only requests want the largest camera rendering. A tiny EXIF
-    // thumbnail must not displace a usable bitmap at the requested size.
-    if (jpeg_only) {
-      if (thumbnail.tformat == LIBRAW_INTERNAL_THUMBNAIL_JPEG &&
-          (thumbnail.twidth >= target_size || thumbnail.theight >= target_size) &&
-          (selected < 0 ||
-           static_cast<unsigned long long>(thumbnail.twidth) * thumbnail.theight >
-               selected_size)) {
-        selected = index;
-        selected_size = static_cast<unsigned long long>(thumbnail.twidth) * thumbnail.theight;
-      }
-      continue;
-    }
-    if (thumbnail.tformat == LIBRAW_INTERNAL_THUMBNAIL_JPEGXL) {
-      continue;
-    }
-
-    const unsigned size =
-        thumbnail.twidth > thumbnail.theight ? thumbnail.twidth
-                                             : thumbnail.theight;
-    if (size == 0) {
-      continue;
-    }
-
-    const bool is_large_enough = size >= target_size;
-    if (selected < 0 ||
-        (is_large_enough && !selected_is_large_enough) ||
-        (is_large_enough == selected_is_large_enough &&
-         ((is_large_enough && size < selected_size) ||
-          (!is_large_enough && size > selected_size)))) {
-      selected = index;
-      selected_size = size;
-      selected_is_large_enough = is_large_enough;
-    }
+  const int count = raw->thumbs_list.thumbcount;
+  if (count <= 0 || count > LIBRAW_THUMBNAIL_MAXCOUNT ||
+      static_cast<unsigned>(count) > capacity)
+    return 0;
+  for (int i = 0; i < count; ++i) {
+    const auto &t = raw->thumbs_list.thumblist[i];
+    out[i] = {t.twidth, t.theight, t.tformat == LIBRAW_INTERNAL_THUMBNAIL_JPEG,
+              t.tformat == LIBRAW_INTERNAL_THUMBNAIL_JPEGXL};
   }
-
-  if (jpeg_only && selected < 0) {
-    return LIBRAW_NO_THUMBNAIL;
-  }
-  if (!jpeg_only) selected = prefer_unpadded_dng(raw, selected);
-  return selected >= 0 ? libraw_unpack_thumb_ex(raw, selected)
-                       : libraw_unpack_thumb(raw);
+  return count;
 }
 
 static void configure_development(libraw_data_t *raw, bool half_size) {

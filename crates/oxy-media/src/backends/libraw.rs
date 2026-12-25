@@ -1,3 +1,4 @@
+use crate::formats::raw::{RawFormat, arw};
 use image::{
     DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage, RgbaImage, imageops::FilterType,
 };
@@ -64,17 +65,12 @@ unsafe extern "C" {
     fn oxy_libraw_configure_full(raw: *mut LibRawData);
     fn oxy_libraw_configure_preview(raw: *mut LibRawData);
     fn oxy_libraw_embedded_adobe_rgb(raw: *const LibRawData, sony: bool) -> bool;
-    fn oxy_libraw_unpack_sized_thumb(
-        raw: *mut LibRawData,
-        target_size: c_uint,
-        jpeg_only: bool,
-    ) -> c_int;
 }
 
 pub(crate) fn buffer_dimensions(bytes: &[u8]) -> Result<crate::ImageDimensions, String> {
     match Processor::open_buffer(bytes) {
         Ok(raw) => raw.dimensions(),
-        Err(error) => crate::formats::arw::camera_preview(bytes)
+        Err(error) => arw::camera_preview(bytes)
             .map(|(_, size)| size.0)
             .ok_or(error),
     }
@@ -89,8 +85,7 @@ pub fn embedded(
         let raw = match Processor::open_buffer(input.bytes()) {
             Ok(raw) => raw,
             Err(error) => {
-                let (jpeg, size) =
-                    crate::formats::arw::camera_preview(input.bytes()).ok_or(error)?;
+                let (jpeg, size) = arw::camera_preview(input.bytes()).ok_or(error)?;
                 let adobe_rgb = parent_adobe_rgb(path, input.bytes(), None);
                 return Ok((embedded_jpeg(jpeg, adobe_rgb)?, size));
             }
@@ -143,12 +138,10 @@ fn embedded_jpeg(bytes: &[u8], adobe_rgb: bool) -> Result<Preview, String> {
 }
 
 fn parent_adobe_rgb(path: &Path, bytes: &[u8], raw: Option<&Processor<'_>>) -> bool {
-    let Some(ext) = path.extension() else {
-        return false;
-    };
-    let arw = ext.eq_ignore_ascii_case("arw")
+    let format = RawFormat::from_path(path);
+    let arw = format == Some(RawFormat::Arw)
         && (bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*"));
-    let cr3 = ext.eq_ignore_ascii_case("cr3") && bytes.get(4..12) == Some(b"ftypcrx ".as_slice());
+    let cr3 = format == Some(RawFormat::Cr3) && bytes.get(4..12) == Some(b"ftypcrx ".as_slice());
     if !arw && !cr3 {
         return false;
     }
@@ -222,10 +215,7 @@ fn unpack_thumbnail(path: &Path, target: u32, mut unpack: impl FnMut(bool) -> c_
     }
     // CR2's 16-bit IFD2 bitmap can look large enough but LibRaw interprets
     // it as a Kodak thumbnail. Prefer the camera JPEG when available.
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cr2"))
-    {
+    if RawFormat::from_path(path) == Some(RawFormat::Cr2) {
         let status = unpack(true);
         // Retry only a missing candidate, never a failed decoder.
         if status != LIBRAW_NO_THUMBNAIL {
@@ -244,8 +234,7 @@ fn embedded_preview(
     let reference = crate::types::DisplayDimensions(raw.dimensions()?);
     embedded::resolve_unknown_dimensions(path, raw, bytes);
     check(unpack_thumbnail(path, max_size, |jpeg_only| {
-        // SAFETY: raw owns the processor and the input lives through both attempts.
-        unsafe { oxy_libraw_unpack_sized_thumb(raw.inner, max_size, jpeg_only) }
+        embedded::unpack(raw, max_size, jpeg_only)
     }))?;
     Ok((ProcessedImage::thumbnail(raw)?, reference))
 }

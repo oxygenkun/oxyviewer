@@ -7,7 +7,7 @@ use crate::{
     cache::{ArtifactPresentation, ArtifactRequirement, CacheRequest, ImageOrigin},
     control::CancellationToken,
     decode_control::{DecodePriority, acquire_decode, acquire_raw_full_decode},
-    formats::{canon::pq, nef::hlg},
+    formats::raw::hdr::Picture,
     media_input::MediaInput,
     pipeline::{
         artifact::{ArtifactCache, applied_srgb, applied_srgb_requirement},
@@ -21,16 +21,9 @@ use crate::{
     },
 };
 use image::metadata::Orientation;
-use oxy_metadata_parser::{canon_pq, nikon_hlg};
 use std::path::Path;
 
 const GRID: &str = "raw-canon-pq-grid-v1";
-
-enum Picture {
-    CanonPreview,
-    CanonGrid,
-    NikonPreview,
-}
 
 pub(super) struct Candidate<'a> {
     path: &'a Path,
@@ -47,10 +40,7 @@ pub(super) fn full(
     embedded: &CacheRequest,
     cancellation: &CancellationToken,
 ) -> Result<Option<PreviewResult>, MediaError> {
-    if !path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("cr3"))
-    {
+    if Picture::for_path(path, true).is_none() {
         return Ok(None);
     }
     let request = CacheRequest {
@@ -97,18 +87,7 @@ impl<'a> Candidate<'a> {
         request: &CacheRequest,
         level: RenderLevel,
     ) -> Result<Option<Self>, MediaError> {
-        let Some(ext) = path.extension() else {
-            return Ok(None);
-        };
-        let picture = if ext.eq_ignore_ascii_case("cr3") {
-            if level == RenderLevel::Full {
-                Picture::CanonGrid
-            } else {
-                Picture::CanonPreview
-            }
-        } else if ext.eq_ignore_ascii_case("nef") && level != RenderLevel::Full {
-            Picture::NikonPreview
-        } else {
+        let Some(picture) = Picture::for_path(path, level == RenderLevel::Full) else {
             return Ok(None);
         };
         let input = MediaInput::open_for_revision(path, &request.source_revision)?;
@@ -122,36 +101,13 @@ impl<'a> Candidate<'a> {
         level: RenderLevel,
         request: &CacheRequest,
     ) -> Option<Self> {
-        let data = input.bytes();
-        let (id, size) = match picture {
-            Picture::CanonPreview => ("canon-pq-preview", canon_pq::preview(data)?.active),
-            Picture::CanonGrid => ("canon-pq-grid", canon_pq::full(data)?.active),
-            Picture::NikonPreview => {
-                let f = nikon_hlg::probe(data)?;
-                ("nikon-hlg-preview", (f.width, f.height))
-            }
-        };
-        let tags = input.tags().ok()?;
-        let number = |name| {
-            let tag = tags.iter().find(|t| t.group == "EXIF" && t.name == name)?;
-            tag.typed_value
-                .as_ref()
-                .and_then(oxy_metadata_parser::core::TagValue::to_u32)
-                .or_else(|| tag.value.parse().ok())
-        };
-        let exif = u8::try_from(number("Orientation")?).ok()?;
-        let orientation = Orientation::from_exif(exif)?;
-        if matches!(picture, Picture::CanonGrid)
-            && size != (number("ImageWidth")?, number("ImageHeight")?)
-        {
-            return None;
-        }
+        let (id, size, orientation) = picture.probe(&input)?;
         let reference = DisplayDimensions(input.raw_dimensions().ok()?);
         let facts = crate::media_source::source_facts(
             ImageOrigin::EmbeddedPreview,
             id.into(),
-            EncodedDimensions(size.into()),
-            exif,
+            size,
+            orientation.to_exif(),
             reference,
         );
         let display = facts.display_dimensions.0;
@@ -193,11 +149,7 @@ impl<'a> Candidate<'a> {
     ) -> Result<PreviewResult, MediaError> {
         check_cancelled(cancellation)?;
         let data = self.input.bytes();
-        let decoded = match self.picture {
-            Picture::CanonPreview => pq::decode(data),
-            Picture::CanonGrid => pq::full(data, || cancellation.is_cancelled()),
-            Picture::NikonPreview => hlg::decode(data),
-        };
+        let decoded = self.picture.decode(data, || cancellation.is_cancelled());
         check_cancelled(cancellation)?;
         let mut image = match decoded {
             Ok(image) => image,

@@ -147,7 +147,7 @@ impl MediaInput {
             return Ok(size);
         }
         let size = if self.bytes().starts_with(b"FOVb") {
-            crate::formats::x3f::preview(self.bytes())?.1.0
+            crate::formats::raw::x3f::preview(self.bytes())?.1.0
         } else {
             crate::backends::libraw::buffer_dimensions(self.bytes())?
         };

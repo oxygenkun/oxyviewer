@@ -24,6 +24,7 @@ use crate::{
     decode_control::{
         DecodePriority, acquire_decode, acquire_file_lock, acquire_raw_full_decode, file_lock,
     },
+    formats::raw::{RawFormat, RawSource, x3f},
     media_source::has_complete_jpeg_markers,
     pipeline::artifact::{ArtifactCache, ArtifactPreparation, applied_srgb},
     policy::{RAW_PREVIEW, RAW_THUMBNAIL},
@@ -179,23 +180,9 @@ pub(crate) fn full_with_interim(
     let source = source.or_else(|_| crate::backends::windows_wic::raw::dimensions(path));
     let canvas = source?;
     let mut plan = RawFullPlan::new(&artifacts, canvas);
-    // LibRaw can report the padded 512-pixel tile grid of a compressed
-    // ARW. Only admit the complete, independently verified IFD2 frame
-    // when that storage grid would otherwise disqualify its camera JPEG.
     if !plan.regenerate
-        && path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("arw"))
-        && canvas.width.is_multiple_of(512)
-        && canvas.height.is_multiple_of(512)
-        && let Some(frame) = crate::formats::arw::tiled_frame(
-            crate::media_input::MediaInput::open_for_revision(
-                path,
-                &plan.embedded.source_revision,
-            )?
-            .bytes(),
-            canvas,
-        )
+        && let Some(frame) =
+            RawSource::new(path, &plan.embedded.source_revision).embedded_frame(canvas)?
         && !plan
             .embedded
             .detail
@@ -283,41 +270,9 @@ fn camera_geometry(
     request: &crate::cache::CacheRequest,
     facts: &crate::types::ArtifactFacts,
 ) -> Result<Option<crate::types::PreviewGeometry>, MediaError> {
-    let Some(extension) = path.extension() else {
-        return Ok(None);
-    };
-    let open = || crate::media_input::MediaInput::open_for_revision(path, &request.source_revision);
-    let crop = if extension.eq_ignore_ascii_case("rw2") {
-        crate::formats::rw2::crop(&mut open()?.reader())
-    } else if extension.eq_ignore_ascii_case("cr3") {
-        crate::formats::canon::crop(&open()?)
-    } else if facts.source.origin == ImageOrigin::RawSensor {
-        let developed = facts.source.display_dimensions.0;
-        if extension.eq_ignore_ascii_case("arq") {
-            crate::formats::arw::pixel_shift_crop(open()?.bytes(), developed)
-        } else if extension.eq_ignore_ascii_case("arw") {
-            crate::formats::arw::crop(open()?.bytes(), developed)
-        } else if extension.eq_ignore_ascii_case("nef")
-            && crate::formats::nef::may_retain_margins(developed)
-        {
-            crate::formats::nef::crop(&open()?, developed)
-        } else if extension.eq_ignore_ascii_case("raf")
-            && crate::formats::raf::may_retain_margins(developed)
-        {
-            crate::formats::raf::crop(open()?.bytes(), developed)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    Ok(crop.and_then(|crop| {
-        crop.geometry(
-            facts.display_dimensions.0,
-            (facts.source.origin == ImageOrigin::RawSensor)
-                .then_some(facts.source.display_dimensions.0),
-        )
-    }))
+    let developed = (facts.source.origin == ImageOrigin::RawSensor)
+        .then_some(facts.source.display_dimensions.0);
+    RawSource::new(path, &request.source_revision).geometry(facts.display_dimensions.0, developed)
 }
 
 fn produce_embedded(
@@ -447,23 +402,13 @@ fn produce_embedded_with_request(
             (Arc::from(std::fs::read(&destination)?), facts)
         }
     };
-    // A Nikon HLG RAW can expose only its padded IFD0 icon to LibRaw.
-    // Let the existing developer fallback handle it before publishing any
-    // embedded artifact, including an interim frame for Full.
-    let size = facts.display_dimensions.0;
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("nef"))
-        && crate::formats::nef::is_ifd_icon(size)
-        && let Some(area) = crate::formats::nef::active_area(
-            &crate::media_input::MediaInput::open_for_revision(path, &request.source_revision)?,
-            reference.0,
-        )
-        && crate::formats::nef::has_padding(size, area)
+    // Reject invalid icons before publication, including interim frames.
+    if RawSource::new(path, &request.source_revision)
+        .padded_icon(facts.display_dimensions.0, reference.0)?
     {
         return Err(MediaError::LibRaw {
             path: path.into(),
-            message: "embedded NEF thumbnail does not match the active area".into(),
+            message: "embedded thumbnail does not match the active area".into(),
         });
     }
     facts.source.origin = ImageOrigin::EmbeddedPreview;
@@ -552,13 +497,10 @@ fn extract_embedded(
     path: &Path,
     max_size: u32,
 ) -> Result<(libraw::Preview, crate::types::DisplayDimensions), MediaError> {
-    if path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("x3f"))
-    {
+    if RawFormat::from_path(path) == Some(RawFormat::X3f) {
         let input = crate::media_input::MediaInput::open(path)?;
-        let (jpeg, dimensions) = crate::formats::x3f::preview(input.bytes())
-            .map_err(|_| MediaError::NativeDecoderUnavailable)?;
+        let (jpeg, dimensions) =
+            x3f::preview(input.bytes()).map_err(|_| MediaError::NativeDecoderUnavailable)?;
         return Ok((libraw::Preview::EmbeddedJpeg(jpeg.to_vec()), dimensions));
     }
     libraw::embedded(path, max_size).map_err(|message| MediaError::LibRaw {
@@ -829,39 +771,9 @@ fn developed_reference(
     level: RenderLevel,
     output: ImageDimensions,
 ) -> Result<crate::types::DisplayDimensions, MediaError> {
-    let canvas = dimensions(path)?;
-    if level != RenderLevel::Thumbnail
-        && output != canvas
-        && let Some(ext) = path.extension()
-    {
-        let open = || crate::media_input::MediaInput::open_for_revision(path, source);
-        // A CinemaDNG frame can be smaller than the preview target even
-        // when the developer returned every pixel of the camera crop.
-        let area = if ext.eq_ignore_ascii_case("dng") {
-            oxy_metadata_parser::cinema_dng::sigma_fp_crop(
-                open()?.bytes(),
-                (canvas.width, canvas.height),
-            )
-            .map(Into::into)
-        } else if level != RenderLevel::Full {
-            None
-        } else if ext.eq_ignore_ascii_case("nef") {
-            crate::formats::nef::active_area(&open()?, canvas)
-        } else if ext.eq_ignore_ascii_case("raf") {
-            crate::formats::raf::native_area(open()?.bytes(), canvas)
-        } else if ext.eq_ignore_ascii_case("arw") {
-            crate::formats::arw::native_area(open()?.bytes(), canvas)
-        } else if ext.eq_ignore_ascii_case("rw2") {
-            crate::formats::rw2::crop(&mut open()?.reader())
-                .and_then(|crop| crop.rw2_native_output(canvas, output))
-        } else {
-            None
-        };
-        if area == Some(output) {
-            return Ok(crate::types::DisplayDimensions(output));
-        }
-    }
-    Ok(crate::types::DisplayDimensions(canvas))
+    RawSource::new(path, source)
+        .developed_reference(level, dimensions(path)?, output)
+        .map(crate::types::DisplayDimensions)
 }
 
 fn encode_developed(
@@ -943,14 +855,20 @@ mod tests {
                     )
                     .unwrap()
                 };
-                let view = result.geometry.unwrap();
-                assert_eq!(
-                    view.display_size,
-                    PreviewDisplaySize {
-                        width: 3664,
-                        height: 3664
-                    }
-                );
+                // Core Image may already deliver the exact camera crop. A
+                // second crop would be wrong even after a cache hit.
+                if level == RenderLevel::Full && (result.width, result.height) == (3664, 3664) {
+                    assert_eq!(result.geometry, None);
+                } else {
+                    let view = result.geometry.expect("uncropped raster needs framing");
+                    assert_eq!(
+                        view.display_size,
+                        PreviewDisplaySize {
+                            width: 3664,
+                            height: 3664
+                        }
+                    );
+                }
                 let bytes = std::fs::read(&result.path).unwrap();
                 let pixels = crate::full_artifact_pixels(&bytes, &result, || false).unwrap();
                 assert_eq!(pixels.width(), pixels.height());
