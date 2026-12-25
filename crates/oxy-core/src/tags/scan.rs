@@ -705,10 +705,10 @@ mod tests {
                 [photo.to_string_lossy()],
             ).unwrap();
             // The source is unchanged, but the second photo was read by
-            // an older parser that could discard negative Sony tint.
+            // version 2, before capture and AF shared vendor identification.
             db.execute(
                 "UPDATE embedded_metadata_cache SET
-                 source_revision='1:' || substr(source_revision, instr(source_revision, ':') + 1),
+                 source_revision='2:' || substr(source_revision, instr(source_revision, ':') + 1),
                  facts=json_set(facts, '$.capture.cameraModel', 'Stale Camera')
                  WHERE path=?1",
                 [other.to_string_lossy()],
@@ -1088,7 +1088,7 @@ mod tests {
                 connection.execute("INSERT INTO tag_observations(asset_path,source_size,source_modified,keywords)
                     VALUES (?1,1,1,'[\"observed\"]')", [asset.to_string_lossy()]).unwrap();
                 connection.execute(
-                    "INSERT INTO embedded_metadata_cache(path, source_revision, facts) VALUES (?1, '2:photo', '{}')",
+                    "INSERT INTO embedded_metadata_cache(path, source_revision, facts) VALUES (?1, '3:photo', '{}')",
                     [asset.to_string_lossy()],
                 ).unwrap();
                 assert!(

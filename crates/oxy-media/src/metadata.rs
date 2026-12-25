@@ -1,10 +1,13 @@
 //! Format-neutral metadata reads and normalization, without application state.
-use crate::types::{CaptureMetadata, FocusInfo, FocusRegion};
+use crate::types::CaptureMetadata;
+use oxy_metadata_parser::Tag;
 use std::path::Path;
 use thiserror::Error;
 
 mod capture;
 mod engine;
+mod focus;
+mod vendor;
 pub mod xmp;
 pub use crate::formats::heif::quirks::sony::is_shif as is_sony_hif;
 #[cfg(test)]
@@ -53,69 +56,19 @@ pub(crate) fn format_number(value: f64) -> String {
     }
 }
 
-pub(crate) fn orient_focus_info(
-    width: u32,
-    height: u32,
-    x: u32,
-    y: u32,
-    frame_size: Option<(u32, u32)>,
-    orientation: u16,
-) -> FocusInfo {
-    let (coordinate_width, coordinate_height, center_x, center_y, swap_frame_axes) =
-        match orientation {
-            2 => (width, height, width.saturating_sub(x), y, false),
-            3 => (
-                width,
-                height,
-                width.saturating_sub(x),
-                height.saturating_sub(y),
-                false,
-            ),
-            4 => (width, height, x, height.saturating_sub(y), false),
-            5 => (height, width, y, x, true),
-            6 => (height, width, height.saturating_sub(y), x, true),
-            7 => (
-                height,
-                width,
-                height.saturating_sub(y),
-                width.saturating_sub(x),
-                true,
-            ),
-            8 => (height, width, y, width.saturating_sub(x), true),
-            _ => (width, height, x, y, false),
-        };
-    let (frame_width, frame_height) = frame_size
-        .map(|(frame_width, frame_height)| {
-            if swap_frame_axes {
-                (frame_height, frame_width)
-            } else {
-                (frame_width, frame_height)
-            }
-        })
-        .unzip();
-    FocusInfo {
-        coordinate_width,
-        coordinate_height,
-        regions: vec![FocusRegion {
-            center_x,
-            center_y,
-            width: frame_width,
-            height: frame_height,
-        }],
-    }
+struct TagLookup<'a> {
+    tags: &'a [Tag],
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rotates_focus_location_and_exact_frame_size() {
-        let info = orient_focus_info(7_008, 4_672, 1_204, 2_277, Some((219, 217)), 6);
-        assert_eq!(info.coordinate_width, 4_672);
-        assert_eq!(info.coordinate_height, 7_008);
-        assert_eq!(info.regions[0].center_x, 2_395);
-        assert_eq!(info.regions[0].center_y, 1_204);
-        assert_eq!(info.regions[0].width, Some(217));
-        assert_eq!(info.regions[0].height, Some(219));
+impl<'a> TagLookup<'a> {
+    fn new(tags: &'a [Tag]) -> Self {
+        Self { tags }
+    }
+
+    fn value(&self, group: &str, name: &str) -> Option<&'a str> {
+        self.tags
+            .iter()
+            .find(|tag| tag.group == group && tag.name == name)
+            .map(|tag| tag.value.as_str())
     }
 }

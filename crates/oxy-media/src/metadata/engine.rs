@@ -152,7 +152,7 @@ fn document_from_tags(
         embedded_editable: editable.clone(),
         editable,
         capture,
-        focus: focus_from_tags(tags, display_dimensions),
+        focus: crate::metadata::vendor::focus(tags, display_dimensions),
         raw: tags
             .iter()
             .map(|tag| RawMetadataTag {
@@ -193,98 +193,6 @@ fn editable_from_tags(tags: &[Tag]) -> EditableMetadata {
             .map(str::to_owned),
         keywords: xmp_list(tags, "Subject"),
         hierarchical_keywords: xmp_list(tags, "HierarchicalSubject"),
-    }
-}
-
-fn focus_from_tags(tags: &[Tag], display_dimensions: Option<(u32, u32)>) -> Option<FocusInfo> {
-    sony_focus_from_tags(tags, display_dimensions)
-        .or_else(|| focus::from_tags(tags, display_dimensions))
-}
-
-mod focus;
-
-fn sony_focus_from_tags(tags: &[Tag], display_dimensions: Option<(u32, u32)>) -> Option<FocusInfo> {
-    let location = tags
-        .iter()
-        .find(|tag| tag.group == "MakerNotes" && tag.name == "FocusLocation")?;
-    let values = unsigned_values(location);
-    let [width, height, center_x, center_y, ..] = values.as_slice() else {
-        return None;
-    };
-    if *width == 0 || *height == 0 || center_x > width || center_y > height {
-        return None;
-    }
-
-    let frame_size = tags
-        .iter()
-        .find(|tag| tag.group == "MakerNotes" && tag.name == "FocusFrameSize")
-        .and_then(parse_frame_size);
-    let orientation = focus_orientation(tags, *width, *height, display_dimensions);
-
-    Some(crate::metadata::orient_focus_info(
-        *width,
-        *height,
-        *center_x,
-        *center_y,
-        frame_size,
-        orientation,
-    ))
-}
-
-fn focus_orientation(
-    tags: &[Tag],
-    width: u32,
-    height: u32,
-    display_dimensions: Option<(u32, u32)>,
-) -> u16 {
-    tags.iter()
-        .find(|tag| tag.group == "EXIF" && tag.name == "Orientation")
-        .and_then(|tag| tag.typed_value.as_ref())
-        .and_then(TagValue::to_u32)
-        .and_then(|value| u16::try_from(value).ok())
-        .filter(|value| (1..=8).contains(value))
-        .or_else(|| {
-            tags.iter()
-                .find(|tag| tag.group == "HEIF" && tag.name == "Rotation")
-                .and_then(|tag| tag.value.parse::<u16>().ok())
-                .and_then(|rotation| match rotation {
-                    0 => Some(1),
-                    90 => Some(6),
-                    180 => Some(3),
-                    270 => Some(8),
-                    _ => None,
-                })
-        })
-        .unwrap_or_else(|| {
-            display_dimensions
-                .filter(|(display_width, display_height)| {
-                    (width > height) != (*display_width > *display_height)
-                })
-                .map_or(1, |_| 6)
-        })
-}
-
-fn unsigned_values(tag: &Tag) -> Vec<u32> {
-    match tag.typed_value.as_ref() {
-        Some(TagValue::U16Array(values)) => values.iter().map(|value| u32::from(*value)).collect(),
-        Some(TagValue::U32Array(values)) => values.clone(),
-        _ => tag
-            .value
-            .split(|character: char| !character.is_ascii_digit())
-            .filter(|value| !value.is_empty())
-            .filter_map(|value| value.parse().ok())
-            .collect(),
-    }
-}
-
-fn parse_frame_size(tag: &Tag) -> Option<(u32, u32)> {
-    let values = unsigned_values(tag);
-    match values.as_slice() {
-        [width, height, valid, ..] if *width > 0 && *height > 0 && *valid != 0 => {
-            Some((*width, *height))
-        }
-        [width, height] if *width > 0 && *height > 0 => Some((*width, *height)),
-        _ => None,
     }
 }
 
@@ -524,7 +432,7 @@ mod tests {
             Tag::new("HEIF", "Rotation", "270"),
         ];
 
-        let focus = focus_from_tags(&tags, Some((4_672, 7_008))).unwrap();
+        let focus = crate::metadata::vendor::focus(&tags, Some((4_672, 7_008))).unwrap();
         assert_eq!(
             (focus.coordinate_width, focus.coordinate_height),
             (4_672, 7_008)
