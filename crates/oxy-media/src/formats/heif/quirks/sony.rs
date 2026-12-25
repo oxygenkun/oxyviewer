@@ -34,6 +34,48 @@ pub struct EmbeddedJpeg {
     pub geometry: Option<crate::types::PreviewGeometry>,
     pub rule: Option<&'static str>,
     pub bytes: Vec<u8>,
+    pub color: SidebarColor,
+}
+
+#[derive(Debug)]
+pub enum SidebarColor {
+    Original,
+    // Keep the pixels already decoded for the padding check.
+    LimitedSrgb(image::DynamicImage),
+    #[cfg(target_os = "macos")]
+    Hlg,
+}
+
+fn sidebar_color(profile: Option<&[u8]>, jpeg: &[u8], image: image::DynamicImage) -> SidebarColor {
+    // Only the untagged Sony sidebar layout has been verified. An ICC or
+    // APP-tagged image must retain its own interpretation.
+    if !jpeg.starts_with(&[0xff, 0xd8, 0xff, 0xdb])
+        || jpeg
+            .windows(2)
+            .any(|marker| matches!(marker, [0xff, 0xe0..=0xef]))
+    {
+        return SidebarColor::Original;
+    }
+    match profile {
+        Some([0, 1, 0, 13, 0, 5, 0]) => SidebarColor::LimitedSrgb(image),
+        #[cfg(target_os = "macos")]
+        Some([0, 9, 0, 18, 0, 9, 128]) => SidebarColor::Hlg,
+        _ => SidebarColor::Original,
+    }
+}
+
+impl EmbeddedJpeg {
+    /// Preserve the uncropped image for inspection. If the borders could
+    /// not be verified, only display it when it already fits the primary.
+    pub(crate) fn matches_frame(&self) -> bool {
+        let actual = self.facts.display_dimensions.0;
+        let primary = self.facts.detail.reference_dimensions.0;
+        self.geometry.is_some()
+            || crate::preview_aspect_matches(
+                (actual.width, actual.height),
+                (primary.width, primary.height),
+            )
+    }
 }
 
 #[derive(Debug)]
@@ -88,7 +130,12 @@ fn inspect_bytes(bytes: &[u8], display_size: Option<ImageDimensions>) -> Inspect
     }
     // Never infer orientation from the first irot or largest ispe in the
     // byte stream. They may refer to a different item.
-    let Some((size, turn)) = Metadata::parse(bytes).and_then(|meta| meta.primary()) else {
+    let Some(meta) = Metadata::parse(bytes) else {
+        return Inspection {
+            embedded_jpeg: None,
+        };
+    };
+    let Some((size, turn)) = meta.primary() else {
         return Inspection {
             embedded_jpeg: None,
         };
@@ -161,6 +208,7 @@ fn inspect_bytes(bytes: &[u8], display_size: Option<ImageDimensions>) -> Inspect
         };
     }
     let geometry = geometry::detect(&image, size, turn);
+    let color = sidebar_color(meta.grid_nclx(), &jpeg, image);
     // irot is counterclockwise. Apply it losslessly even when dark edges
     // prevent confirmation of the crop.
     let orientation = match turn {
@@ -196,6 +244,7 @@ fn inspect_bytes(bytes: &[u8], display_size: Option<ImageDimensions>) -> Inspect
             geometry,
             rule: geometry.and(layout),
             bytes: jpeg,
+            color,
         }),
     }
 }
@@ -239,6 +288,27 @@ fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn expand_only_untagged_studio_range_srgb_sidebars() {
+        let image = || image::DynamicImage::new_rgb8(160, 120);
+        let mut profile = [0, 1, 0, 13, 0, 5, 0];
+        let jpeg = [0xff, 0xd8, 0xff, 0xdb];
+        assert!(matches!(
+            sidebar_color(Some(&profile), &jpeg, image()),
+            SidebarColor::LimitedSrgb(_)
+        ));
+        let tagged = [0xff, 0xd8, 0xff, 0xdb, 0xff, 0xe2];
+        assert!(matches!(
+            sidebar_color(Some(&profile), &tagged, image()),
+            SidebarColor::Original
+        ));
+        profile[6] = 128;
+        assert!(matches!(
+            sidebar_color(Some(&profile), &jpeg, image()),
+            SidebarColor::Original
+        ));
+    }
 
     fn header_with_jpeg(offset: usize) -> Vec<u8> {
         header_with_metadata(offset, 0, 3)
@@ -345,12 +415,23 @@ mod tests {
             let image = inspect_bytes(&bytes, None).embedded_jpeg.unwrap();
             assert!(image.geometry.is_none());
             assert!(image.rule.is_none());
+            assert!(!image.matches_frame());
             if turn != 0 {
                 assert_eq!(&image.bytes[30..32], &[expected, 0]);
             } else {
                 assert_eq!(&image.bytes[..4], &bytes[155_648..155_652]);
             }
         }
+    }
+
+    #[test]
+    fn unpadded_sidebar_can_match_the_primary_without_visible_edge_transitions() {
+        let mut bytes = header_with_jpeg(155_648);
+        let start = find(&bytes, b"ispe").unwrap() + 8;
+        bytes[start..start + 4].copy_from_slice(&6400u32.to_be_bytes());
+        bytes[start + 4..start + 8].copy_from_slice(&4800u32.to_be_bytes());
+        let image = inspect_bytes(&bytes, None).embedded_jpeg.unwrap();
+        assert!(image.matches_frame());
     }
 
     #[test]
@@ -469,6 +550,7 @@ mod tests {
         )
         .embedded_jpeg
         .unwrap();
+        assert!(image.matches_frame());
         assert_eq!(image.rule, Some("sony-shif-jpeg-centered-160x120"));
         assert_eq!(image.bytes, full_scan.bytes);
         assert_eq!(

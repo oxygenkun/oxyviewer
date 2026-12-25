@@ -38,11 +38,12 @@ impl AssetKind {
     /// Classifies a supported asset extension case-insensitively.
     pub fn from_extension(extension: &str) -> Option<Self> {
         match extension.to_ascii_lowercase().as_str() {
-            "arw" | "cr2" | "cr3" | "nef" | "dng" | "raf" | "rw2" | "orf" => Some(Self::Raw),
+            "arw" | "arq" | "cr2" | "cr3" | "nef" | "nrw" | "dng" | "raf" | "rw2" | "orf"
+            | "x3f" => Some(Self::Raw),
             "jpg" | "jpeg" => Some(Self::Jpeg),
             "heif" | "heic" | "hif" => Some(Self::Heif),
             "png" => Some(Self::Png),
-            "tif" | "tiff" => Some(Self::Tiff),
+            "tif" | "tiff" | "hsp" => Some(Self::Tiff),
             "webp" => Some(Self::Webp),
             ext if crate::video::VIDEO_EXTENSIONS.binary_search(&ext).is_ok() => Some(Self::Video),
             _ => None,

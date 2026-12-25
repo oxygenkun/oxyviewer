@@ -49,7 +49,7 @@ pub(crate) fn write_jpeg_atomically_cancelled(
         destination,
         quality,
         presentation_icc(contract)?,
-        contract == ArtifactContract::RawDevelopedSrgb,
+        contract,
         cancelled,
     )
 }
@@ -126,7 +126,7 @@ fn write_jpeg_atomically_with_icc(
     destination: &Path,
     quality: u8,
     icc: Option<Vec<u8>>,
-    developed: bool,
+    contract: ArtifactContract,
     cancelled: impl Fn() -> bool,
 ) -> Result<(), MediaError> {
     let mut temporary = cache_tempfile(destination, ".jpg")?;
@@ -134,12 +134,24 @@ fn write_jpeg_atomically_with_icc(
         // The encoder emits many small writes. Buffer them without weakening
         // flush, durable sync, cancellation or no-clobber publication semantics.
         let mut writer = BufWriter::with_capacity(64 * 1024, &mut temporary);
-        if developed
-            && quality == 95
+        if contract == ArtifactContract::RawDevelopedSrgb
+            && matches!(quality, 95 | 98)
             && let (Some(rgb), Some(profile)) = (image.as_rgb8(), icc.as_deref())
         {
             crate::backends::libjpeg::stitch::encode_cache_rgb_with_profile(
                 rgb,
+                quality,
+                &mut writer,
+                &cancelled,
+                profile,
+            )?;
+        } else if contract == ArtifactContract::HeifPrimarySrgb
+            && quality == 90
+            && let (Some(rgba), Some(profile)) = (image.as_rgba8(), icc.as_deref())
+            && !profile.is_empty()
+        {
+            crate::backends::libjpeg::stitch::encode_heif_preview(
+                rgba,
                 &mut writer,
                 &cancelled,
                 profile,
@@ -311,6 +323,82 @@ mod tests {
     }
 
     #[test]
+    fn heif_preview_cancellation_during_encoding_never_commits() {
+        let directory = tempfile::tempdir().unwrap();
+        let destination = directory.path().join("preview.jpg");
+        let polls = std::cell::Cell::new(0);
+        let result = write_jpeg_atomically_cancelled(
+            &DynamicImage::new_rgba8(79, 61),
+            &destination,
+            90,
+            crate::presentation::HEIF_DECODED_JPEG,
+            || {
+                polls.set(polls.get() + 1);
+                polls.get() >= 8
+            },
+        );
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(!destination.exists());
+        assert_no_temporary_files(directory.path());
+    }
+
+    #[test]
+    fn heif_preview_preserves_icc_and_only_selects_profiled_rgba_at_quality_90() {
+        use crate::presentation::{HEIF_DECODED_JPEG, HEIF_UNCONVERTED_JPEG};
+        let directory = tempfile::tempdir().unwrap();
+        let profile = lcms2::Profile::new_srgb().icc().unwrap();
+        let rgba = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            37,
+            15,
+            image::Rgba([52, 103, 208, 255]),
+        ));
+        let rgb = DynamicImage::ImageRgb8(rgba.to_rgb8());
+        for (idx, (image, quality, contract, icc)) in [
+            (&rgba, 90, HEIF_DECODED_JPEG, Some(&profile)),
+            (&rgba, 95, HEIF_DECODED_JPEG, Some(&profile)),
+            (&rgb, 90, HEIF_DECODED_JPEG, Some(&profile)),
+            (&rgba, 90, HEIF_UNCONVERTED_JPEG, None),
+            (&rgba, 90, HEIF_DECODED_JPEG, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let destination = directory.path().join(format!("{idx}.jpg"));
+            write_jpeg_atomically_with_icc(
+                image,
+                &destination,
+                quality,
+                icc.cloned(),
+                contract,
+                || false,
+            )
+            .unwrap();
+            let mut decoder = ImageReader::open(&destination)
+                .unwrap()
+                .into_decoder()
+                .unwrap();
+            assert_eq!(decoder.icc_profile().unwrap().as_ref(), icc);
+            let mut expected = Vec::new();
+            if idx == 0 {
+                crate::backends::libjpeg::stitch::encode_heif_preview(
+                    rgba.as_rgba8().unwrap(),
+                    &mut expected,
+                    &|| false,
+                    &profile,
+                )
+                .unwrap();
+            } else {
+                let mut encoder = JpegEncoder::new_with_quality(&mut expected, quality);
+                if let Some(icc) = icc {
+                    encoder.set_icc_profile(icc.clone()).unwrap();
+                }
+                encoder.encode_image(image).unwrap();
+            }
+            assert_eq!(fs::read(destination).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn jpeg_writer_preserves_optional_icc_profile() {
         let directory = tempfile::tempdir().unwrap();
         let destination = directory.path().join("profile.jpg");
@@ -320,7 +408,7 @@ mod tests {
             &destination,
             95,
             Some(profile.clone()),
-            true,
+            ArtifactContract::RawDevelopedSrgb,
             || false,
         )
         .unwrap();

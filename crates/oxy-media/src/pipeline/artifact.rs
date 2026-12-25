@@ -152,6 +152,7 @@ pub(crate) fn register_original_resource(
 }
 
 pub(crate) struct BackendOutput {
+    encoding: ArtifactEncoding,
     path: tempfile::TempPath,
     _lease: crate::cache::ArtifactLease,
 }
@@ -355,7 +356,14 @@ impl ArtifactCache {
         }
     }
 
-    pub(crate) fn temporary_output(&self, suffix: &str) -> Result<BackendOutput, MediaError> {
+    pub(crate) fn temporary_jpeg(&self) -> Result<BackendOutput, MediaError> {
+        self.temporary_output(ArtifactEncoding::Jpeg)
+    }
+
+    pub(crate) fn temporary_output(
+        &self,
+        encoding: ArtifactEncoding,
+    ) -> Result<BackendOutput, MediaError> {
         let directory = self.cache.root().join(".backend-tmp");
         match std::fs::symlink_metadata(&directory) {
             Ok(metadata) if metadata.file_type().is_dir() => {}
@@ -370,12 +378,13 @@ impl ArtifactCache {
             Err(error) => return Err(error.into()),
         }
         let temporary = tempfile::Builder::new()
-            .suffix(suffix)
+            .suffix(&format!(".{}", encoding.extension()))
             .tempfile_in(directory)?
             .into_temp_path();
         let lease = self.cache.lease_path(&temporary)?;
         std::fs::remove_file(&temporary)?;
         Ok(BackendOutput {
+            encoding,
             path: temporary,
             _lease: lease,
         })
@@ -681,8 +690,10 @@ impl ArtifactCache {
         if observed != self.source {
             return Err(MediaError::StaleSourceRevision);
         }
+        let encoding = staged.encoding;
         let (staged, _backend_lease) = staged.into_parts();
-        if presentation.color == CacheColorState::Srgb {
+        if matches!(encoding, ArtifactEncoding::Jpeg) && presentation.color == CacheColorState::Srgb
+        {
             crate::cache::ensure_srgb_icc(&staged)?;
         }
         let variant = VariantIdentity {
@@ -696,7 +707,7 @@ impl ArtifactCache {
             variant: variant.clone(),
             facts: facts.clone(),
             byte_size: std::fs::metadata(&staged)?.len(),
-            media_type: "image/jpeg".into(),
+            media_type: encoding.media_type().into(),
             location: crate::cache::ArtifactLocation::Managed(staged.to_path_buf()),
         };
         let satisfaction = crate::cache::satisfies(&candidate, request).ok_or_else(|| {
@@ -710,7 +721,7 @@ impl ArtifactCache {
             // Move the completed native output outside the cache-owned v2 tree
             // before registration. Cache clear may remove backend staging, but
             // the UI resource remains stable while persistence copies it.
-            let staged_owner = publisher.adopt_staged_file(staged, "jpg")?;
+            let staged_owner = publisher.adopt_staged_file(staged, encoding.extension())?;
             let staged_path = staged_owner.path().to_owned();
             let published = publisher.publish(
                 crate::publication::ProducedArtifact {
@@ -720,8 +731,8 @@ impl ArtifactCache {
                     cache_generation: generation,
                     payload: crate::publication::ProducedPayload::StagedFile {
                         owner: staged_owner,
-                        media_type: "image/jpeg".into(),
-                        extension: "jpg".into(),
+                        media_type: encoding.media_type().into(),
+                        extension: encoding.extension().into(),
                     },
                 },
                 true,
@@ -766,8 +777,8 @@ impl ArtifactCache {
                 source_revision: self.source.clone(),
                 variant,
                 facts,
-                media_type: "image/jpeg".into(),
-                extension: "jpg".into(),
+                media_type: encoding.media_type().into(),
+                extension: encoding.extension().into(),
                 staged_path,
                 cache_generation: generation,
             })?;
@@ -898,6 +909,13 @@ fn artifact_requirement_implies(
             ArtifactRequirement::BoundedThumbnail { target: requested },
         ) => produced == requested,
         (_, ArtifactRequirement::AnyDisplay) => true,
+        (
+            ArtifactRequirement::Target(produced)
+            | ArtifactRequirement::ExactVariant {
+                target: produced, ..
+            },
+            ArtifactRequirement::Target(requested),
+        ) => produced == requested,
         (ArtifactRequirement::Exact(produced), ArtifactRequirement::Exact(requested)) => {
             produced == requested
         }
@@ -1848,7 +1866,7 @@ mod tests {
                             }
                             drop(released);
 
-                            let output = artifacts.temporary_output(".jpg").unwrap();
+                            let output = artifacts.temporary_jpeg().unwrap();
                             DynamicImage::new_rgb8(16, 8).save(&*output).unwrap();
                             artifacts.publish_staged(
                                 output,
@@ -1919,7 +1937,7 @@ mod tests {
         let source = directory.path().join("source.jpg");
         DynamicImage::new_rgb8(16, 8).save(&source).unwrap();
         let artifacts = ArtifactCache::new(&source, directory.path()).unwrap();
-        let output = artifacts.temporary_output(".jpg").unwrap();
+        let output = artifacts.temporary_jpeg().unwrap();
         DynamicImage::new_rgb8(16, 8).save(&*output).unwrap();
 
         let maintenance = DiskMediaCache::new(directory.path(), 8).unwrap();

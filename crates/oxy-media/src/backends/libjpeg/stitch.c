@@ -146,14 +146,17 @@ static void oxy_prepare_output(oxy_state *s) {
     s->output.dest = &s->destination.base;
 }
 
-/* HEIF fallback and developed RAW use quality 95 with full chroma sampling.
-   Attach a caller-provided ICC profile without reopening the staged JPEG. */
-int oxy_libjpeg_encode_cache_rgb(const unsigned char *rgb, size_t length,
-                    uint32_t width, uint32_t height, const unsigned char *icc,
+/* Encode packed RGB(A) rows with full chroma sampling. JCS_EXT_RGBA skips
+   alpha in the color converter without allocating another image. */
+int oxy_libjpeg_encode_cache(const unsigned char *pixels, size_t length,
+                    uint32_t width, uint32_t height, uint8_t channels, uint8_t quality,
+                    const unsigned char *icc,
                     unsigned int icc_length, void *context,
                     oxy_cancel cancel, oxy_write write, char *message, size_t message_size) {
-    if (!rgb || (!icc && icc_length) || !width || !height || width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
-        (uint64_t)width * height * 3 != length) return 4;
+    if (!pixels || (!icc && icc_length) || !width || !height ||
+        width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
+        (channels != 3 && channels != 4) || !quality || quality > 100 ||
+        (uint64_t)width * height * channels != length) return 4;
     oxy_state *s = (oxy_state *)calloc(1, sizeof(*s));
     if (!s) return 3;
     s->context = context; s->cancelled = cancel; s->write = write;
@@ -167,16 +170,17 @@ int oxy_libjpeg_encode_cache_rgb(const unsigned char *rgb, size_t length,
     oxy_prepare_output(s);
     j_compress_ptr out = &s->output;
     out->image_width = width; out->image_height = height;
-    out->input_components = 3; out->in_color_space = JCS_RGB;
+    out->input_components = channels;
+    out->in_color_space = channels == 4 ? JCS_EXT_RGBA : JCS_RGB;
     jpeg_set_defaults(out);
-    jpeg_set_quality(out, 95, TRUE);
+    jpeg_set_quality(out, quality, TRUE);
     for (int c = 0; c < out->num_components; c++) {
         out->comp_info[c].h_samp_factor = out->comp_info[c].v_samp_factor = 1;
     }
     jpeg_start_compress(out, TRUE);
     if (icc_length) jpeg_write_icc_profile(out, icc, icc_length);
     while (out->next_scanline < height) {
-        JSAMPROW row = (JSAMPROW)(rgb + (size_t)out->next_scanline * width * 3);
+        JSAMPROW row = (JSAMPROW)(pixels + (size_t)out->next_scanline * width * channels);
         if (jpeg_write_scanlines(out, &row, 1) != 1) oxy_fail(s, 3, "JPEG scanline write failed");
     }
     jpeg_finish_compress(out);

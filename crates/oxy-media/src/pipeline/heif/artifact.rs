@@ -16,10 +16,9 @@ use crate::types::{PreviewDiagnostics, PreviewResult, RenderLevel};
 use crate::{
     MediaError,
     backends::{ffmpeg_heif, libheif},
-    cache::write_jpeg_atomically,
     cache::{
         ArtifactPresentation, ArtifactRequirement, CacheColorState, DetailRequirement, ImageOrigin,
-        OrientationState, SharpeningState,
+        OrientationState, SharpeningState, write_jpeg_atomically, write_jpeg_atomically_cancelled,
     },
     decode_control::{DecodePriority, acquire_decode, acquire_file_lock, file_lock},
     formats::heif::quirks::sony,
@@ -35,6 +34,18 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+
+const FULL_JPEG_QUALITY: u8 = 95;
+
+fn preview_jpeg_quality(facts: &crate::types::ArtifactFacts) -> u8 {
+    // Full reuses native primaries even when Preview populated the cache.
+    // Keep the same encoding quality regardless of which request arrived first.
+    if facts.native_detail() {
+        FULL_JPEG_QUALITY
+    } else {
+        90
+    }
+}
 
 const fn unconverted_presentation() -> ArtifactPresentation {
     ArtifactPresentation {
@@ -137,34 +148,32 @@ pub(crate) fn preview(
             };
         if let Ok(inspection) = sony::inspect(path, None)
             && let Some(image) = inspection.embedded_jpeg
+            && image.matches_frame()
         {
             crate::candidates::trace(format_args!(
                 "heif source=embedded-jpeg rule={} crop={:?}",
                 image.rule.unwrap_or("unverified-no-crop"),
                 image.geometry
             ));
-            let facts = image.facts;
-            let decode_ms = duration_ms(total_started);
+            let prepared = super::sony_thumbnail::prepare(image, path, priority, cancellation)?;
+            let decode_ms = duration_ms(total_started)
+                .saturating_sub(prepared.encode_ms)
+                .saturating_sub(prepared.queue_wait_ms);
             let mut result = artifacts.publish(
-                Arc::from(image.bytes),
-                facts,
-                ArtifactPresentation {
-                    geometry: image.geometry,
-                    orientation: OrientationState::Metadata,
-                    color: CacheColorState::EmbeddedOrUnknown,
-                    sharpening: SharpeningState::None,
-                },
+                Arc::from(prepared.bytes),
+                prepared.facts,
+                prepared.presentation,
                 format!("{HEIF_PREVIEW}:sony-embedded"),
                 level,
                 generation,
                 &sony_embedded_request(&artifacts, detail),
             )?;
             result.diagnostics = Some(PreviewDiagnostics {
-                backend: Some("Sony HIF embedded JPEG".into()),
-                queue_wait_ms: Some(0),
+                backend: Some(prepared.backend.into()),
+                queue_wait_ms: Some(prepared.queue_wait_ms),
                 source_wait_ms: Some(0),
                 decode_ms: Some(decode_ms),
-                encode_ms: Some(0),
+                encode_ms: Some(prepared.encode_ms),
                 cache_sync_ms: None,
                 cache_commit_ms: None,
                 total_ms: Some(duration_ms(total_started)),
@@ -219,12 +228,13 @@ pub(crate) fn preview(
                 return Err(MediaError::Cancelled);
             }
             let encode_started = Instant::now();
-            let destination = artifacts.temporary_output(".jpg")?;
-            write_jpeg_atomically(
+            let destination = artifacts.temporary_jpeg()?;
+            write_jpeg_atomically_cancelled(
                 &decoded.image,
                 &destination,
-                90,
+                preview_jpeg_quality(&decoded.facts),
                 jpeg_contract(decoded.presentation),
+                || cancellation.is_cancelled(),
             )?;
             let encode_ms = duration_ms(encode_started);
             let dimensions = image::image_dimensions(&destination)?.into();
@@ -280,9 +290,27 @@ pub(crate) struct PreviewDecode {
 #[cfg(target_os = "macos")]
 fn platform_preview(
     path: &Path,
-    image: DynamicImage,
+    request: crate::MediaRequest,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
+    if let Some(image) = libheif::embedded::camera_thumbnail(path, request) {
+        return Ok(image);
+    }
+    let max_size = request.max_size;
     let source = crate::types::DisplayDimensions(libheif::dimensions(path)?);
+    let target = max_size.min(source.0.width.max(source.0.height));
+    // The wrapper always creates the image from the primary, with its
+    // transform applied. Request the native edge explicitly for small HEIFs,
+    // just as the full transcode does. Never ask ImageIO to enlarge them.
+    let image = apple_image_io::decode_rgba8(path, target)?;
+    Ok(platform_pixels(source, target, image))
+}
+
+#[cfg(target_os = "macos")]
+fn platform_pixels(
+    source: crate::types::DisplayDimensions,
+    target: u32,
+    image: DynamicImage,
+) -> crate::media_source::DecodedImage {
     let mut facts = crate::media_source::decoded_facts(
         ImageOrigin::PrimaryImage,
         "primary".into(),
@@ -291,9 +319,15 @@ fn platform_preview(
         crate::types::DisplayDimensions((image.width(), image.height()).into()),
         "Apple ImageIO",
     );
-    // Thumbnail API does not prove the primary has retained all native samples.
-    facts.detail.sampling = crate::types::Sampling::Reduced;
-    Ok(crate::media_source::DecodedImage { image, facts })
+    // A reduced request, even if rounded up, cannot establish native
+    // sampling. A native request must match both oriented primary edges.
+    if target != source.0.width.max(source.0.height)
+        || image.width() != source.0.width
+        || image.height() != source.0.height
+    {
+        facts.detail.sampling = crate::types::Sampling::Reduced;
+    }
+    crate::media_source::DecodedImage { image, facts }
 }
 
 /// Shared frame selection for display and background consumers.
@@ -311,10 +345,7 @@ pub(crate) fn decode_frame(
             (match backend {
                 PlannedHeifBackend::CachedArtifact => Err(MediaError::NativeDecoderUnavailable),
                 #[cfg(target_os = "macos")]
-                PlannedHeifBackend::Platform(_) => {
-                    apple_image_io::decode_rgba8(path, request.max_size)
-                        .and_then(|image| platform_preview(path, image))
-                }
+                PlannedHeifBackend::Platform(_) => platform_preview(path, request),
                 #[cfg(target_os = "windows")]
                 PlannedHeifBackend::Platform(_) => windows_wic::decode_full_rgba8(path)
                     .map(|image| image.thumbnail(request.max_size, request.max_size))
@@ -427,9 +458,11 @@ pub(crate) fn full(
             if cancellation.is_cancelled() {
                 return Err(MediaError::Cancelled);
             }
-            let destination = artifacts.temporary_output(".jpg")?;
+            let destination = artifacts.temporary_jpeg()?;
             let (backend, fallback_reason, presentation) =
-                transcode_heif_source(path, &destination, 95, || cancellation.is_cancelled())?;
+                transcode_heif_source(path, &destination, FULL_JPEG_QUALITY, || {
+                    cancellation.is_cancelled()
+                })?;
             if cancellation.is_cancelled() {
                 return Err(MediaError::Cancelled);
             }
@@ -552,11 +585,11 @@ pub(crate) fn write_session_jpeg(
 ) -> Result<(), MediaError> {
     if presentation.color == CacheColorState::Srgb {
         #[cfg(target_os = "macos")]
-        apple_image_io::write_jpeg(image, destination, 95)?;
+        apple_image_io::write_jpeg(image, destination, FULL_JPEG_QUALITY)?;
         #[cfg(any(target_os = "windows", target_os = "linux"))]
-        write_jpeg_atomically(image, destination, 95, HEIF_DECODED_JPEG)?;
+        write_jpeg_atomically(image, destination, FULL_JPEG_QUALITY, HEIF_DECODED_JPEG)?;
     } else {
-        write_jpeg_atomically(image, destination, 95, HEIF_UNCONVERTED_JPEG)?;
+        write_jpeg_atomically(image, destination, FULL_JPEG_QUALITY, HEIF_UNCONVERTED_JPEG)?;
     }
     Ok(())
 }
@@ -584,7 +617,7 @@ pub(crate) fn cache_full_output(
         ArtifactPreparation::Cached(result) => return Ok(result.path),
         ArtifactPreparation::Generate { cache_generation } => cache_generation,
     };
-    let destination = artifacts.temporary_output(".jpg")?;
+    let destination = artifacts.temporary_jpeg()?;
     let encode_started = Instant::now();
     let output_operations = write_output(&destination)?;
     let encode_ms = encode_started.elapsed().as_secs_f64() * 1000.0;
@@ -675,6 +708,47 @@ fn transcode_heif_source(
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn small_heif_requires_native_request_and_both_primary_edges() {
+        let source = crate::types::DisplayDimensions((32, 48).into());
+        let native = |target, width, height| {
+            platform_pixels(source, target, DynamicImage::new_rgba8(width, height))
+                .facts
+                .native_detail()
+        };
+        assert!(native(48, 32, 48));
+        assert!(!native(47, 32, 48));
+        assert!(!native(48, 32, 47));
+        assert!(!native(48, 31, 48));
+        assert!(!native(48, 48, 32));
+    }
+
+    #[test]
+    fn preview_encoding_reserves_full_quality_for_native_primaries() {
+        let size = crate::types::DisplayDimensions((2592, 3456).into());
+        for origin in [ImageOrigin::PrimaryImage, ImageOrigin::EmbeddedPreview] {
+            let mut facts = crate::media_source::decoded_facts(
+                origin,
+                "item".into(),
+                size,
+                size,
+                size,
+                "test-decoder",
+            );
+            let expected = if origin == ImageOrigin::PrimaryImage {
+                95
+            } else {
+                90
+            };
+            assert_eq!(preview_jpeg_quality(&facts), expected);
+            facts.resize(crate::types::DisplayDimensions((384, 512).into()));
+            assert_eq!(preview_jpeg_quality(&facts), 90);
+            facts.resize(size);
+            assert_eq!(preview_jpeg_quality(&facts), 90);
+        }
+    }
 
     #[test]
     fn embedded_or_resampled_pixels_do_not_establish_primary_native_detail() {

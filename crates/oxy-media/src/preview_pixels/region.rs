@@ -1,0 +1,398 @@
+//! Native-detail access to oversized JPEGs without a full decoded raster.
+use crate::{
+    MediaError,
+    backends::libjpeg,
+    formats::jpeg,
+    types::{EncodedDimensions, PixelDimensions, PreviewContentRect, PreviewGeometry},
+};
+use image::{ImageDecoder, RgbaImage, codecs::jpeg::JpegDecoder, metadata::Orientation};
+use std::io::Cursor;
+
+const MAX_REGION_PIXELS: u64 = 16 * 1024 * 1024;
+
+/// Immutable encoded source. Concurrent requests have independent decoder and
+/// color-transform state and return upright, opaque sRGB pixels.
+pub struct LargeJpeg {
+    bytes: Vec<u8>,
+    encoded: EncodedDimensions,
+    orientation: Orientation,
+    content: PreviewContentRect,
+    profile: Option<Vec<u8>>,
+    restarts: Option<libjpeg::RestartRows>,
+}
+
+impl LargeJpeg {
+    /// Use the stored dimensions, even when the preview shows a smaller crop.
+    pub fn needed(bytes: &[u8]) -> bool {
+        jpeg::probe(&mut Cursor::new(bytes), bytes.len() as u64, || false)
+            .ok()
+            .and_then(|header| header.encoded_dimensions)
+            .is_some_and(|size| {
+                u64::from(size.0.width) * u64::from(size.0.height) > 64 * 1024 * 1024
+            })
+    }
+
+    pub fn open(bytes: Vec<u8>, geometry: Option<PreviewGeometry>) -> Result<Self, MediaError> {
+        let mut reader = Cursor::new(bytes.as_slice());
+        let header = jpeg::probe(&mut reader, bytes.len() as u64, || false)?;
+        let encoded = header
+            .encoded_dimensions
+            .ok_or(MediaError::InvalidMediaRequest)?;
+        if !header.complete
+            || !(1..=16_384).contains(&encoded.0.width)
+            || !(1..=16_384).contains(&encoded.0.height)
+        {
+            return Err(MediaError::InvalidMediaRequest);
+        }
+        libjpeg::check_single_scan(&bytes, encoded)?;
+
+        // The JPEG metadata decoder copies its input. Supply only the header
+        // through the first SOS segment, never a copy of the entropy stream.
+        let offset = reader.position() as usize;
+        let size = bytes
+            .get(offset..offset + 2)
+            .ok_or(MediaError::InvalidMediaRequest)?;
+        let end = offset + usize::from(u16::from_be_bytes([size[0], size[1]]));
+        let prefix = bytes.get(..end).ok_or(MediaError::InvalidMediaRequest)?;
+        let restarts = libjpeg::RestartRows::parse(prefix, encoded);
+        let mut decoder = JpegDecoder::new(Cursor::new(prefix))?;
+        if decoder.dimensions() != (encoded.0.width, encoded.0.height) {
+            return Err(MediaError::InvalidMediaRequest);
+        }
+        let orientation = decoder.orientation()?;
+        let profile = jpeg::color::profile(&header, decoder.icc_profile()?)?;
+        let display = encoded.to_display(orientation.to_exif()).0;
+        let content = if let Some(geometry) = geometry {
+            let rect = geometry.content_rect;
+            // Display dimensions express aspect, not sampling density. Accept
+            // only geometry for which the regular pipeline would not rescale.
+            let size = geometry.display_size;
+            if size.width == 0
+                || size.height == 0
+                || super::fit_extent(size.width, size.height, rect.width.max(rect.height))
+                    != (rect.width, rect.height)
+                || !inside(rect, display)
+            {
+                return Err(MediaError::InvalidMediaRequest);
+            }
+            rect
+        } else {
+            PreviewContentRect {
+                x: 0,
+                y: 0,
+                width: display.width,
+                height: display.height,
+            }
+        };
+        Ok(Self {
+            bytes,
+            encoded,
+            orientation,
+            content,
+            profile,
+            restarts,
+        })
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.content.width, self.content.height)
+    }
+
+    /// Read at 1:1 in the oriented, cropped display coordinate system.
+    pub fn region(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<RgbaImage, MediaError> {
+        let mut rect = PreviewContentRect {
+            x,
+            y,
+            width,
+            height,
+        };
+        if !inside(rect, self.dimensions().into())
+            || u64::from(width) * u64::from(height) > MAX_REGION_PIXELS
+        {
+            return Err(MediaError::InvalidMediaRequest);
+        }
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        rect.x += self.content.x;
+        rect.y += self.content.y;
+        let window = self.encoded_window(rect);
+        let mut image = libjpeg::decode_region(
+            &self.bytes,
+            self.encoded,
+            window,
+            self.restarts.as_ref(),
+            &cancelled,
+        )?;
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        image.apply_orientation(self.orientation);
+        let mut pixels = image.into_rgba8();
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if let Some(profile) = &self.profile {
+            super::apply_profile(&mut pixels, profile)?;
+            if cancelled() {
+                return Err(MediaError::Cancelled);
+            }
+        }
+        Ok(pixels)
+    }
+
+    // Invert the EXIF mapping using half-open bounds. The upright rectangle
+    // has already been validated against the complete display extent.
+    fn encoded_window(&self, mut rect: PreviewContentRect) -> PreviewContentRect {
+        let exif = self.orientation.to_exif();
+        if exif >= 5 {
+            std::mem::swap(&mut rect.x, &mut rect.y);
+            std::mem::swap(&mut rect.width, &mut rect.height);
+        }
+        if matches!(exif, 2 | 3 | 7 | 8) {
+            rect.x = self.encoded.0.width - rect.x - rect.width;
+        }
+        if matches!(exif, 3 | 4 | 6 | 7) {
+            rect.y = self.encoded.0.height - rect.y - rect.height;
+        }
+        rect
+    }
+}
+
+fn inside(rect: PreviewContentRect, size: PixelDimensions) -> bool {
+    rect.width > 0
+        && rect.height > 0
+        && rect
+            .x
+            .checked_add(rect.width)
+            .is_some_and(|end| end <= size.width)
+        && rect
+            .y
+            .checked_add(rect.height)
+            .is_some_and(|end| end <= size.height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::PreviewDisplaySize;
+    use image::{ImageEncoder, Rgb, RgbImage, codecs::jpeg::JpegEncoder};
+    use std::cell::Cell;
+
+    fn sample(orientation: u8) -> Vec<u8> {
+        rows(orientation, 0, 297)
+    }
+
+    fn rows(orientation: u8, start: u32, height: u32) -> Vec<u8> {
+        let image = RgbImage::from_fn(93, height, |x, y| {
+            let y = y + start;
+            Rgb([(x * 19) as u8, (y * 37) as u8, (x * y) as u8])
+        });
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        // One little-endian TIFF IFD with a single EXIF orientation tag.
+        let mut exif = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder
+            .set_icc_profile(lcms2::Profile::new_srgb().icc().unwrap())
+            .unwrap();
+        encoder.encode_image(&image).unwrap();
+        bytes
+    }
+
+    /// Each separately encoded MCU row starts with reset DC predictors.
+    /// Join the entropy fragments with RST markers and declare one row per DRI.
+    fn restart_sample(orientation: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (i, y) in (0..297).step_by(8).enumerate() {
+            let mut strip = rows(orientation, y, 8.min(297 - y));
+            let sos = strip.windows(2).position(|m| m == [0xff, 0xda]).unwrap();
+            if i == 0 {
+                let sof = strip.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+                strip[sof + 5..sof + 7].copy_from_slice(&297_u16.to_be_bytes());
+                out.extend_from_slice(&strip[..sos]);
+                out.extend_from_slice(&[0xff, 0xdd, 0, 4, 0, 12]);
+                out.extend_from_slice(&strip[sos..sos + 14]);
+            } else {
+                out.extend_from_slice(&[0xff, 0xd0 + ((i - 1) % 8) as u8]);
+            }
+            out.extend_from_slice(&strip[sos + 14..strip.len() - 2]);
+        }
+        out.extend_from_slice(&[0xff, 0xd9]);
+        out
+    }
+
+    #[test]
+    fn restart_rows_match_full_decode_across_cycles_and_at_odd_edges() {
+        for orientation in [1, 6] {
+            let source = LargeJpeg::open(restart_sample(orientation), None).unwrap();
+            assert!(source.restarts.is_some());
+            let plan = libjpeg::plan_decode(source.encoded, u32::MAX);
+            let mut image = libjpeg::decode_cancellable(&source.bytes, plan, &|| false).unwrap();
+            image.apply_orientation(source.orientation);
+            let mut expected = image.into_rgba8();
+            super::super::apply_profile(&mut expected, source.profile.as_deref().unwrap()).unwrap();
+            for (x, y, width, height) in [
+                (1, 0, 23, 7),
+                (17, 63, 29, 12),
+                (0, 64, 93, 129),
+                (24, 125, 24, 32),
+                (92, 296, 1, 1),
+                (7, 227, 86, 70),
+            ] {
+                let (x, y, w, h) = if orientation == 6 {
+                    (297 - y - height, x, height, width)
+                } else {
+                    (x, y, width, height)
+                };
+                assert_eq!(
+                    source.region(x, y, w, h, || false).unwrap(),
+                    image::imageops::crop_imm(&expected, x, y, w, h).to_image()
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local 100 MP Fujifilm camera fixture"]
+    fn gfx_multi_restart_window_matches_sequential_decode() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/fujifilm_gfx_100rf.JPG");
+        let mut source = LargeJpeg::open(std::fs::read(path).unwrap(), None).unwrap();
+        assert_eq!(source.dimensions(), (11648, 8736));
+        let (x, y, w, h) = (4096, 8197, 515, 137);
+        let indexed = source.region(x, y, w, h, || false).unwrap();
+        assert_eq!(source.restarts.take().unwrap().indexed_strips(), Some(137));
+        let sequential = source.region(x, y, w, h, || false).unwrap();
+        assert!(indexed == sequential);
+    }
+
+    #[test]
+    fn restart_rows_require_matching_interval_and_sampling() {
+        let bytes = restart_sample(1);
+        let dri = bytes.windows(2).position(|m| m == [0xff, 0xdd]).unwrap();
+        let sof = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+        for (offset, value) in [(dri + 5, 11), (sof + 11, 0x22)] {
+            let mut invalid = bytes.clone();
+            invalid[offset] = value;
+            let source = LargeJpeg::open(invalid, None).unwrap();
+            assert!(source.restarts.is_none());
+        }
+    }
+
+    #[test]
+    fn native_windows_match_oriented_full_decode_at_odd_seams_and_limit_edges() {
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<LargeJpeg>();
+        for code in 1..=8 {
+            let source = LargeJpeg::open(sample(code), None).unwrap();
+            assert_eq!(source.orientation.to_exif(), code);
+            let plan = libjpeg::plan_decode(source.encoded, u32::MAX);
+            let mut decoded = libjpeg::decode_cancellable(&source.bytes, plan, &|| false).unwrap();
+            decoded.apply_orientation(Orientation::from_exif(code).unwrap());
+            let mut expected = decoded.into_rgba8();
+            super::super::apply_profile(&mut expected, source.profile.as_deref().unwrap()).unwrap();
+            let (w, h) = source.dimensions();
+            assert_eq!((w, h), expected.dimensions());
+            for (x, y, width, height) in [
+                (0, 0, 11, 7),
+                (11, 7, 49, 51),
+                (w - 23, h - 17, 23, 17),
+                (0, 1, w, 2),
+            ] {
+                let got = source.region(x, y, width, height, || false).unwrap();
+                let reference =
+                    image::imageops::crop_imm(&expected, x, y, width, height).to_image();
+                assert!(got == reference, "EXIF {code} at ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn crop_coordinates_are_upright_and_cannot_stretch_or_escape() {
+        let bytes = sample(6);
+        let geometry = PreviewGeometry {
+            display_size: PreviewDisplaySize {
+                width: 61,
+                height: 45,
+            },
+            content_rect: PreviewContentRect {
+                x: 8,
+                y: 13,
+                width: 61,
+                height: 45,
+            },
+        };
+        let cropped = LargeJpeg::open(bytes.clone(), Some(geometry)).unwrap();
+        let whole = LargeJpeg::open(bytes.clone(), None).unwrap();
+        assert_eq!(cropped.dimensions(), (61, 45));
+        assert_eq!(
+            cropped.region(2, 5, 59, 40, || false).unwrap(),
+            whole.region(10, 18, 59, 40, || false).unwrap()
+        );
+        for args in [
+            (0, 0, 0, 1),
+            (0, 45, 1, 1),
+            (1, 0, 61, 45),
+            (u32::MAX, 0, 2, 1),
+        ] {
+            assert!(matches!(
+                cropped.region(args.0, args.1, args.2, args.3, || false),
+                Err(MediaError::InvalidMediaRequest)
+            ));
+        }
+        let mut proportional = geometry;
+        proportional.display_size.width *= 2;
+        proportional.display_size.height *= 2;
+        let native = LargeJpeg::open(bytes.clone(), Some(proportional)).unwrap();
+        assert_eq!(native.dimensions(), (61, 45));
+        let mut bad = geometry;
+        bad.content_rect.x = u32::MAX;
+        assert!(LargeJpeg::open(bytes.clone(), Some(bad)).is_err());
+        bad = geometry;
+        bad.display_size.height = 90;
+        assert!(LargeJpeg::open(bytes, Some(bad)).is_err());
+    }
+
+    #[test]
+    fn probe_and_window_limits_use_encoded_extent_without_full_allocation() {
+        assert!(!LargeJpeg::needed(b"not a jpeg"));
+        let mut bytes = sample(1);
+        assert!(!LargeJpeg::needed(&bytes));
+        let sof = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+        bytes[sof + 5..sof + 9].copy_from_slice(&[0x20, 0, 0x20, 0]);
+        assert!(!LargeJpeg::needed(&bytes));
+        bytes[sof + 8] = 1;
+        assert!(LargeJpeg::needed(&bytes));
+        let source = LargeJpeg::open(bytes.clone(), None).unwrap();
+        assert!(matches!(
+            source.region(0, 0, 4097, 4096, || false),
+            Err(MediaError::InvalidMediaRequest)
+        ));
+        bytes[sof + 7] = 0x40;
+        assert!(LargeJpeg::open(bytes, None).is_err());
+    }
+
+    #[test]
+    fn cancelled_and_truncated_scans_never_publish_partial_rows() {
+        let mut bytes = sample(1);
+        let source = LargeJpeg::open(bytes.clone(), None).unwrap();
+        let polls = Cell::new(0);
+        let result = source.region(0, 271, 32, 24, || {
+            polls.set(polls.get() + 1);
+            polls.get() == 4
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        bytes.truncate(bytes.len() / 2);
+        let incomplete = LargeJpeg::open(bytes, None).unwrap();
+        assert!(incomplete.region(0, 260, 16, 37, || false).is_err());
+    }
+}

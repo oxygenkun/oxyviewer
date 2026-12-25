@@ -139,14 +139,18 @@ impl MediaInput {
         io::Cursor::new(self.bytes())
     }
 
-    /// Metadata and full viewing share the same LibRaw probe for this
+    /// Metadata and full viewing share the same RAW probe for this
     /// mapping. Other paths and readers of its bytes never wait on it.
     pub(crate) fn raw_dimensions(&self) -> Result<crate::ImageDimensions, String> {
         let mut dimensions = self.mapping.raw_dimensions.lock().unwrap();
         if let Some(size) = *dimensions {
             return Ok(size);
         }
-        let size = crate::backends::libraw::buffer_dimensions(self.bytes())?;
+        let size = if self.bytes().starts_with(b"FOVb") {
+            crate::formats::x3f::preview(self.bytes())?.1.0
+        } else {
+            crate::backends::libraw::buffer_dimensions(self.bytes())?
+        };
         *dimensions = Some(size);
         Ok(size)
     }

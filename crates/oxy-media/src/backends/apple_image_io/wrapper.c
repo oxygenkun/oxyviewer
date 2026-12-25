@@ -2,6 +2,8 @@
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
 #include <Accelerate/Accelerate.h>
+#include <dispatch/dispatch.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,9 +63,73 @@ bool oxy_apple_cached_jpeg(const uint8_t *bytes, size_t length,
   return ok;
 }
 
+// ColorSync's HLG/PQ draw is expensive even after ImageIO downsampling.
+// Split only the draw. The image is already decoded, the integer crops share
+// its storage, and every context writes disjoint rows of the final bitmap.
+enum { OXY_HDR_BANDS = 4 };
+typedef struct {
+  CGImageRef image;
+  CGColorSpaceRef space;
+  uint8_t *data;
+  size_t width, height;
+  bool complete[OXY_HDR_BANDS];
+} OxyHdrDraw;
+
+static bool oxy_draw_srgb(CGImageRef image, CGColorSpaceRef space,
+                          uint8_t *data, size_t width, size_t height) {
+  CGContextRef context = CGBitmapContextCreate(
+      data, width, height, 8, width * 4, space,
+      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+  if (context == NULL) return false;
+  CGContextSetBlendMode(context, kCGBlendModeCopy);
+  CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+  CGContextRelease(context);
+  return true;
+}
+
+static void oxy_hdr_draw_band(void *context, size_t index) {
+  OxyHdrDraw *draw = context;
+  size_t y = draw->height * index / OXY_HDR_BANDS;
+  size_t rows = draw->height * (index + 1) / OXY_HDR_BANDS - y;
+  CGImageRef crop = CGImageCreateWithImageInRect(
+      draw->image, CGRectMake(0, y, draw->width, rows));
+  if (crop == NULL) return;
+  if (CGImageGetWidth(crop) == draw->width && CGImageGetHeight(crop) == rows) {
+    draw->complete[index] = oxy_draw_srgb(
+        crop, draw->space, draw->data + y * draw->width * 4, draw->width, rows);
+  }
+  CGImageRelease(crop);
+}
+
+static bool oxy_try_hdr_draw(CGImageRef image, CGColorSpaceRef space,
+                             uint8_t *data, size_t width, size_t height) {
+  if (height < OXY_HDR_BANDS ||
+      CGImageGetBitsPerPixel(image) != 32 ||
+      CGImageGetAlphaInfo(image) != kCGImageAlphaNoneSkipFirst) return false;
+  if (__builtin_available(macOS 11.0, *)) {
+    CGColorSpaceRef source = CGImageGetColorSpace(image);
+    if (!source || !CGColorSpaceUsesITUR_2100TF(source)) return false;
+  } else {
+    return false;
+  }
+
+  // Only one draw may fan out. Concurrent or nested decodes never queue
+  // behind it. dispatch_apply_f joins all bands before releasing the source.
+  static atomic_flag active = ATOMIC_FLAG_INIT;
+  if (atomic_flag_test_and_set(&active)) return false;
+  OxyHdrDraw draw = {image, space, data, width, height, {false}};
+  dispatch_apply_f(OXY_HDR_BANDS, DISPATCH_APPLY_AUTO, &draw, oxy_hdr_draw_band);
+  atomic_flag_clear(&active);
+  for (size_t i = 0; i < OXY_HDR_BANDS; ++i) {
+    if (!draw.complete[i]) return false;
+  }
+  return true;
+}
+
 int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
                                         const uint8_t *extension, size_t extension_len,
-                                        uint32_t max_size, bool embedded_only, uint8_t **pixels,
+                                        uint32_t max_size, bool embedded_only,
+                                        uint32_t hdr_min_pixels, uint8_t **pixels,
                                         size_t *pixels_len, uint32_t *width,
                                         uint32_t *height) {
   CGImageSourceRef source = oxy_image_source(bytes, bytes_len, extension, extension_len);
@@ -86,6 +152,8 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
       kCFAllocatorDefault, keys, values, 4, &kCFTypeDictionaryKeyCallBacks,
       &kCFTypeDictionaryValueCallBacks);
   CGImageRef image = CGImageSourceCreateThumbnailAtIndex(source, 0, options);
+  CFStringRef type = CGImageSourceGetType(source);
+  bool hdr_candidate = hdr_min_pixels && type && CFEqual(type, CFSTR("public.heic"));
   CFRelease(options);
   CFRelease(size);
   CFRelease(source);
@@ -112,24 +180,17 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
   }
 
   CGColorSpaceRef color_space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-  CGBitmapInfo bitmap_info =
-      kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big;
-  CGContextRef context =
-      CGBitmapContextCreate(data, image_width, image_height, 8, row_bytes,
-                            color_space, bitmap_info);
+  // A failed band setup falls back to overwriting the entire destination.
+  bool drawn = (hdr_candidate && image_width * image_height >= hdr_min_pixels && oxy_try_hdr_draw(
+      image, color_space, data, image_width, image_height)) ||
+      oxy_draw_srgb(image, color_space, data, image_width, image_height);
   CGColorSpaceRelease(color_space);
-  if (context == NULL) {
+  if (!drawn) {
     free(data);
     CGImageRelease(image);
     return 5;
   }
 
-  // Replace every destination pixel instead of blending translucent input
-  // with the previous contents of the bitmap allocation.
-  CGContextSetBlendMode(context, kCGBlendModeCopy);
-  CGContextDrawImage(context, CGRectMake(0, 0, image_width, image_height),
-                     image);
-  CGContextRelease(context);
   CGImageAlphaInfo alpha_info = CGImageGetAlphaInfo(image);
   CGImageRelease(image);
   if (alpha_info != kCGImageAlphaNone &&

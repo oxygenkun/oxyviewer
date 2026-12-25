@@ -2,6 +2,7 @@
 //! Pure candidate ordering and request policy live in `planner`.
 pub(crate) mod artifact;
 pub(crate) mod planner;
+mod sony_thumbnail;
 
 use crate::MediaError;
 use crate::types::{AccelerationKind, HeifBackendKind, HeifCapabilities};

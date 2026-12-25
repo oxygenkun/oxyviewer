@@ -34,9 +34,79 @@ See the [tested matrix](research/2026-12-22-in-process-video.md) for 4K60 and 8K
 | --- | --- | --- | --- | --- |
 | JPEG/JPG | Implemented | Original file in WebView; generated paths are not required | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; sidecar-first editable metadata | XMP sidecar by default; optional embedded sync through ExifTool |
 | HEIF/HEIC/HIF | Implemented | On macOS, GPUI and Tauri load an embedded Sony HIF base up to 1664 px alongside full detail. GPUI uses ImageIO RGBA tiles on macOS and concurrent preview and full tiles on Windows/Linux. Tile sessions can persist a matching JPEG for warm loads | Unified native reader; `libheif-rs` item-table XMP extraction; Sony shooting focus location/frame | XMP sidecar by default; optional embedded sync through ExifTool |
-| ARW/CR2/CR3/NEF/DNG/RAF/RW2/ORF | Implemented | Bundled LibRaw 0.22.3 embedded preview; macOS then prefers ImageIO at 512 px and Core Image RAW at 4096/full before the alternate Apple backend and LibRaw development; Windows full development tries qualified WIC then LibRaw (optional system extension); Linux uses LibRaw | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; embedded XMP with adjacent sidecar override | Embedded XMP rating/color/flag read; adjacent XMP sidecar write and override |
+| ARW/ARQ/CR2/CR3/NEF/NRW/DNG/RAF/RW2/ORF | Implemented | Bundled LibRaw 0.22.3 embedded preview; macOS then prefers ImageIO at 512 px and Core Image RAW at 4096/full before the alternate Apple backend and LibRaw development; Windows full development tries qualified WIC then LibRaw (optional system extension); Linux uses LibRaw | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; embedded XMP with adjacent sidecar override | Embedded XMP rating/color/flag read; adjacent XMP sidecar write and override |
 | PNG/WebP | Implemented as secondary formats | Original file in WebView | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
-| TIFF | Implemented as a secondary format | Shared pixel preparation, then PNG at 512 px for thumbnail/preview or source dimensions for full within budget; macOS prefers ImageIO, with portable raster fallback on all platforms | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
+| Sigma Quattro X3F 4.x | Camera JPEG | Full-size JPEG only when directory, section and JPEG dimensions agree. No Foveon development | EXIF in the camera rendering | RAW sidecar path |
+| LUMIX HSP | Selected TIFF-based HLG photos | Camera SDR JPEG for thumbnail and preview. On macOS the full path passes the verified Main 10 primary to ImageIO for sRGB delivery | TIFF EXIF | TIFF sidecar path |
+| TIFF | Implemented as a secondary format | PNG at up to 512 px for thumbnail, 1620 px for preview and native dimensions for full. Portable RGB strip path for eligible large files. Otherwise ImageIO on macOS with portable raster fallback within budget | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
+
+Nikon COOLPIX NRW and Sony Pixel Shift ARQ use the RAW reader. ARQ is a
+composite. A successful preview does not verify the compositing process.
+The [camera integration suite](../tests/cameras/README.md) records original
+extensions. The X3F samples are from the sd Quattro H. The HSP samples
+are from the DC-S1R and DC-S5. Mirrored HSP primaries, different stream
+layouts and full HSP delivery outside macOS are unqualified.
+Crop metadata for Canon CR3, Panasonic RW2 and developed Sony ARW is applied
+when the source frame and encoded dimensions establish the coordinate system.
+
+On macOS the viewer can decode embedded 10-bit HEVC from Canon HDR PQ
+CR3 and Nikon HLG NEF with ImageIO. These camera previews are displayed
+in SDR sRGB. Full on the verified EOS-1D X Mark III, R5 Mark II and R8
+layouts uses the separate camera grid when its dimensions match the
+camera metadata. The tested Z8 HLG strip covers only the preview.
+Full still develops the NEF, with visible differences from the paired HIF.
+Other platforms and unrecognized layouts retain the usual RAW path.
+
+For a 512 px HEIF thumbnail on macOS, ImageIO can decode a verified
+associated picture from a Canon PQ, Nikon HLG, LUMIX or Fujifilm file.
+The item must have known dimensions, orientation, color and association
+with the primary. Invalid or ambiguous candidates fall back to the primary.
+An associated image cannot supply native detail on this path.
+
+On macOS a HEIF primary within the requested preview bound can retain
+native detail when ImageIO explicitly decodes from the primary at its
+native edge and both oriented dimensions match. This keeps small HDR
+photos on the color-managed path. When a preview can serve as the full
+primary, its JPEG cache uses full quality (95). Reduced previews keep
+quality 90. Older v14 and v15 native primary previews no longer satisfy
+cache requests. Embedded items and dedicated full decodes keep their
+separate checks.
+
+For Sony α7 V type 6 ARW the viewer can recover a camera-rendered JPEG
+when the IFD2 payload dimensions match the active frame. This does not
+decode the underlying sensor samples. A verified native frame can establish full detail when
+the developer omits sensor margins. Supported layouts include SIGMA fp
+CinemaDNG, selected ARW and NEF crops, GFX 50/100, X-Trans and packed
+Bayer RAF, and LUMIX RW2. A D850 medium NEF with asymmetric vertical
+margins also needs the independently tagged RAW center. The verified D6
+medium layout uses the camera crop on a complete sensor grid.
+The RAF path checks the FujiIFD grid, RAW strip, camera EXIF and LibRaw
+canvas. X-Trans also requires the 6×6 filter pattern. For the compressed
+X-E3 grid, the developed image starts six rows below the sensor origin.
+For two X-T200 and X-T50 layouts, an inconsistent aspect tag alone cannot
+justify cropping a verified 3:2 camera frame. Require the embedded JPEG
+dimensions and sensor metadata to agree before using that frame. Other layouts retain
+the usual detail requirement. For RW2 the second JPEG in IFD0 may provide
+full detail. Sector padding stays outside the published JPEG.
+A tiled Sony ARW with a proven IFD2 camera frame can use that JPEG at
+its exact active dimensions. The verified four-channel ARQ layout removes
+its sensor margins after development. See the
+[active-frame checks](../tests/cameras/README.md) for coverage.
+
+GPUI opens oversized single-scan JPEGs, including developed RAW JPEGs,
+as native regions up to 4096 × 4096. The encoded dimensions must fit
+16,384 pixels per side. Fit uses the base preview. When the visible area
+is wider than a region, the center has native detail and an aligned
+preview supplies the edges. Progressive and other multi-scan JPEGs
+above the full-frame limit remain unsupported for native detail.
+
+JPEGs without ICC can declare Adobe RGB via DCF (EXIF 65535 plus R03).
+Use the declared source profile for thumbnails, native previews and Loupe,
+including paged images. A Sony ARW or Canon CR3 camera JPEG without its own
+declaration can inherit the camera's Adobe RGB setting. HEIF and HDR tracks
+retain their own color signals. The LibRaw developer sets both sRGB primaries
+and the sRGB transfer curve for outputs labeled sRGB. A developed RAW or an
+HLG-to-SDR conversion can differ visibly from the camera JPEG.
 
 RAW support follows bundled LibRaw 0.22.3. The code builds LibRaw from the
 pinned source submodule and does not depend on a developer machine's system package.
@@ -55,7 +125,7 @@ the source separately.
 Explicit background analysis obtains frames through `AnalysisInputService` for
 all discovered kinds: JPEG, RAW, HEIF/HIF, PNG, WebP and TIFF. This is a native
 pixel delivery over the same per-format preparation used by generated display
-artifacts. TIFF uses the shared system/raster decoder; alpha and ICC survive in
+artifacts. TIFF analysis uses the system/raster decoder. Alpha and ICC survive in
 media pixels, with white compositing only at the model adapter.
 The macOS ImageIO bridge draws into initialized storage with copy blending and
 converts premultiplied channels back to straight RGBA before pixel delivery or

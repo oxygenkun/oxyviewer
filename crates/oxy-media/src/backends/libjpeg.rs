@@ -4,17 +4,26 @@ use crate::{MediaError, media_source::PixelDimensions};
 use image::{DynamicImage, RgbImage};
 use std::ffi::{c_char, c_int, c_ulong, c_void};
 
+mod restart;
+pub(crate) use restart::RestartRows;
+
 unsafe extern "C" {
     fn oxy_libjpeg_decode_scaled(
         input: *const u8,
         length: c_ulong,
+        entropy: *const u8,
+        entropy_length: usize,
         output: *mut u8,
         capacity: usize,
         expected_width: u32,
         expected_height: u32,
         denominator: u32,
-        width: *mut u32,
-        height: *mut u32,
+        coefficient_limit: u64,
+        coefficient_bytes: *mut u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
         context: *mut c_void,
         cancelled: extern "C" fn(*mut c_void) -> c_int,
         message: *mut c_char,
@@ -26,7 +35,25 @@ unsafe extern "C" {
 pub(crate) struct DecodePlan {
     source: crate::types::EncodedDimensions,
     denominator: u32,
+    coefficient_limit: u64,
+    origin: (u32, u32),
     pub output: crate::types::EncodedDimensions,
+}
+
+impl DecodePlan {
+    /// Only admit inputs that libjpeg can stream without a full coefficient buffer.
+    /// The native decoder verifies this against the first scan before allocation.
+    pub(crate) fn single_scan_only(self) -> Self {
+        self.with_coefficient_limit(0)
+    }
+
+    /// Recheck the reservation against the actual header at decode time.
+    pub(crate) fn with_coefficient_limit(self, coefficient_limit: u64) -> Self {
+        Self {
+            coefficient_limit,
+            ..self
+        }
+    }
 }
 
 pub(crate) fn plan_decode(
@@ -43,6 +70,8 @@ pub(crate) fn plan_decode(
     DecodePlan {
         source: encoded_dimensions,
         denominator,
+        coefficient_limit: u64::MAX,
+        origin: (0, 0),
         output: crate::types::EncodedDimensions(PixelDimensions {
             width: dimensions.width.div_ceil(denominator),
             height: dimensions.height.div_ceil(denominator),
@@ -70,36 +99,106 @@ pub(crate) fn decode_cancellable<F: Fn() -> bool>(
     plan: DecodePlan,
     cancellation: &F,
 ) -> Result<DynamicImage, MediaError> {
-    let DecodePlan {
-        source: dimensions,
-        denominator,
-        output: scaled,
-    } = plan;
-    let dimensions = dimensions.0;
-    let scaled = scaled.0;
+    decode_image(bytes, &[], plan, cancellation)
+}
+
+fn decode_image(
+    bytes: &[u8],
+    entropy: &[u8],
+    plan: DecodePlan,
+    cancellation: &impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
+    let scaled = plan.output.0;
     let capacity = u64::from(scaled.width)
         .checked_mul(u64::from(scaled.height))
         .and_then(|pixels| pixels.checked_mul(3))
         .and_then(|bytes| usize::try_from(bytes).ok())
         .ok_or_else(|| MediaError::CacheArtifact("scaled JPEG size overflow".into()))?;
+    let mut output = vec![0; capacity];
+    decode_into(bytes, entropy, plan, Some(&mut output), cancellation)?;
+    RgbImage::from_raw(scaled.width, scaled.height, output)
+        .map(DynamicImage::ImageRgb8)
+        .ok_or_else(|| MediaError::CacheArtifact("invalid scaled JPEG output".into()))
+}
+
+/// Validate the scan layout without decoding any entropy data.
+pub(crate) fn check_single_scan(
+    bytes: &[u8],
+    source: crate::types::EncodedDimensions,
+) -> Result<(), MediaError> {
+    let plan = plan_decode(source, u32::MAX).single_scan_only();
+    decode_into(bytes, &[], plan, None, &|| false).map(|_| ())
+}
+
+/// Read through the first scan header, without starting decompression.
+pub(crate) fn coefficient_bytes(
+    bytes: &[u8],
+    source: crate::types::EncodedDimensions,
+    cancellation: &CancellationToken,
+) -> Result<u64, MediaError> {
+    decode_into(bytes, &[], plan_decode(source, u32::MAX), None, &|| {
+        cancellation.is_cancelled()
+    })
+}
+
+/// The caller validates the requested pixel count before allocating this window.
+pub(crate) fn decode_region(
+    bytes: &[u8],
+    source: crate::types::EncodedDimensions,
+    rect: crate::types::PreviewContentRect,
+    restarts: Option<&RestartRows>,
+    cancellation: &impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
+    let mut plan = DecodePlan {
+        source,
+        denominator: 1,
+        coefficient_limit: 0,
+        origin: (rect.x, rect.y),
+        output: crate::types::EncodedDimensions((rect.width, rect.height).into()),
+    };
+    if let Some(restarts) = restarts
+        && let Some(strip) = restarts.strip(bytes, rect.y, cancellation)?
+    {
+        plan.source.0.height -= strip.first_row;
+        plan.origin.1 -= strip.first_row;
+        return decode_image(&strip.header, strip.entropy, plan, cancellation);
+    }
+    decode_cancellable(bytes, plan, cancellation)
+}
+
+fn decode_into<F: Fn() -> bool>(
+    bytes: &[u8],
+    entropy: &[u8],
+    plan: DecodePlan,
+    output: Option<&mut [u8]>,
+    cancellation: &F,
+) -> Result<u64, MediaError> {
     let length = c_ulong::try_from(bytes.len())
         .map_err(|_| MediaError::CacheArtifact("JPEG input too large".into()))?;
-    let mut output = vec![0; capacity];
+    let (buffer, capacity) = output.map_or((std::ptr::null_mut(), 0), |pixels| {
+        (pixels.as_mut_ptr(), pixels.len())
+    });
     let mut message = [0_u8; 256];
-    let (mut width, mut height) = (0, 0);
+    let mut coefficient_bytes = 0;
     // SAFETY: buffers and poll outlive the call; C bounds-checks output before
     // writing. Callbacks cannot unwind; libjpeg longjmps remain inside C.
     let status = unsafe {
         oxy_libjpeg_decode_scaled(
             bytes.as_ptr(),
             length,
-            output.as_mut_ptr(),
+            entropy.as_ptr(),
+            entropy.len(),
+            buffer,
             capacity,
-            dimensions.width,
-            dimensions.height,
-            denominator,
-            &mut width,
-            &mut height,
+            plan.source.0.width,
+            plan.source.0.height,
+            plan.denominator,
+            plan.coefficient_limit,
+            &mut coefficient_bytes,
+            plan.origin.0,
+            plan.origin.1,
+            plan.output.0.width,
+            plan.output.0.height,
             std::ptr::from_ref(cancellation).cast_mut().cast(),
             cancelled::<F>,
             message.as_mut_ptr().cast(),
@@ -107,9 +206,7 @@ pub(crate) fn decode_cancellable<F: Fn() -> bool>(
         )
     };
     match status {
-        0 => RgbImage::from_raw(width, height, output)
-            .map(DynamicImage::ImageRgb8)
-            .ok_or_else(|| MediaError::CacheArtifact("invalid scaled JPEG output".into())),
+        0 => Ok(coefficient_bytes),
         2 => Err(MediaError::Cancelled),
         _ => Err(MediaError::CacheArtifact(format!(
             "JPEG reduction: {}",
@@ -142,6 +239,32 @@ mod tests {
                 (decoded.width(), decoded.height()),
                 (plan.output.0.width, plan.output.0.height)
             );
+        }
+    }
+
+    #[test]
+    fn streaming_decode_rejects_multiscan_headers_before_decompression() {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&DynamicImage::new_rgb8(64, 32))
+            .unwrap();
+        let plan =
+            plan_decode(crate::types::EncodedDimensions((64, 32).into()), 16).single_scan_only();
+        let cancel = CancellationToken::default();
+        let image = decode_scaled(&bytes, plan, &cancel).unwrap();
+        assert_eq!((image.width(), image.height()), (16, 8));
+
+        // No entropy data is needed to identify either kind of multi-scan JPEG.
+        let sof = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+        let sos = bytes.windows(2).position(|m| m == [0xff, 0xda]).unwrap();
+        let mut progressive = bytes[..sos + 14].to_vec();
+        progressive[sof + 1] = 0xc2;
+        progressive[sos + 12] = 0;
+        let mut sequential = bytes[..sos + 2].to_vec();
+        sequential.extend_from_slice(&[0, 8, 1, 1, 0, 0, 63, 0]);
+        for header in [progressive, sequential] {
+            let err = decode_scaled(&header, plan, &cancel).unwrap_err();
+            assert!(err.to_string().contains("Multiple JPEG scans"), "{err}");
         }
     }
 

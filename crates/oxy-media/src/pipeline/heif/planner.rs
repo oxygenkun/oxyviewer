@@ -260,7 +260,7 @@ pub(super) fn sony_embedded_request(
         display_requirement(),
         true,
     );
-    request.policy_revision = crate::cache::MEDIA_CACHE_POLICY_REVISION + 3;
+    request.policy_revision = crate::cache::MEDIA_CACHE_POLICY_REVISION + 5;
     request
 }
 

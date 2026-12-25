@@ -71,6 +71,59 @@ pub(crate) fn items(path: &Path, request: Option<MediaRequest>) -> Result<Vec<It
     Ok(associated(&primary, input.bytes(), request))
 }
 
+/// Only display thumbnails may use a reduced, associated camera picture.
+/// Any ambiguity or disagreement leaves the usual primary path in place.
+#[cfg(target_os = "macos")]
+pub(crate) fn camera_thumbnail(path: &Path, request: MediaRequest) -> Option<DecodedImage> {
+    if request.max_size != crate::delivery::THUMBNAIL_EDGE
+        || !matches!(request.detail, crate::DetailRequirement::Display { .. })
+    {
+        return None;
+    }
+    let input = crate::media_input::MediaInput::open(path).ok()?;
+    let bytes = input.bytes();
+    let context = super::open(path, bytes).ok()?;
+    let primary = context.primary_image_handle().ok()?;
+    let candidates = associated(&primary, bytes, None);
+    let [item] = candidates.as_slice() else {
+        return None;
+    };
+    let payload = Metadata::parse(bytes)?.thumbnail(bytes, item.id)?;
+    let image = crate::backends::apple_image_io::camera_thumbnail(&payload).ok()?;
+    let output = (image.width(), image.height());
+    if output.0.max(output.1) != request.max_size
+        || !crate::candidates::preview_aspect_matches(
+            output,
+            (item.upright.width, item.upright.height),
+        )
+    {
+        return None;
+    }
+    let facts = item.facts(output.into(), "Apple ImageIO");
+    request
+        .accepts(&facts)
+        .then_some(DecodedImage { image, facts })
+}
+
+/// ImageIO does not identify the selected item. Require a unique medium
+/// picture with its own matching BT.2100 HLG profile before downsampling.
+#[cfg(target_os = "macos")]
+pub(crate) fn hlg_item(path: &Path) -> Option<Item> {
+    let input = crate::media_input::MediaInput::open(path).ok()?;
+    let context = super::open(path, input.bytes()).ok()?;
+    let primary = context.primary_image_handle().ok()?;
+    let candidates = associated(&primary, input.bytes(), None);
+    let [item] = candidates.as_slice() else {
+        return None;
+    };
+    let profile = primary.thumbnail(item.id).ok()?.color_profile_nclx()?;
+    (profile.color_primaries() as u32 == 9
+        && profile.transfer_characteristics() as u32 == 18
+        && profile.matrix_coefficients() as u32 == 9
+        && profile.full_range_flag() != 0)
+        .then_some(*item)
+}
+
 pub(super) fn associated(
     primary: &ImageHandle,
     bytes: &[u8],
@@ -135,6 +188,44 @@ pub(super) fn associated(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires tests/cameras/fetch.py heif"]
+    fn camera_items_only_satisfy_the_grid_request() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let grid = MediaRequest {
+            max_size: 512,
+            detail: crate::DetailRequirement::Display { min_long_edge: 511 },
+            allow_interim: false,
+            presentation: MediaRequest::unsharpened(),
+        };
+        for (name, portrait) in [
+            ("canon-r7-hdrpq.hif", false),
+            ("20240525_162308_IMG_0009.HIF", true),
+            ("DSC_0090.HIF", false),
+            ("xt50_DSCF6850.hif", false),
+            ("P1031554.HIF", false),
+        ] {
+            let path = root.join(name);
+            let frame = camera_thumbnail(&path, grid).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!(frame.image.height() == 512, portrait, "{name}");
+            assert_eq!(frame.facts.source.origin, ImageOrigin::EmbeddedPreview);
+            assert!(!frame.facts.native_detail());
+            for other in [
+                MediaRequest {
+                    max_size: 4096,
+                    ..grid
+                },
+                MediaRequest {
+                    detail: crate::DetailRequirement::NativeDetail,
+                    ..grid
+                },
+            ] {
+                assert!(camera_thumbnail(&path, other).is_none(), "{name}");
+            }
+        }
+    }
 
     #[test]
     fn preview_selection_checks_requested_sampling_before_decode() {

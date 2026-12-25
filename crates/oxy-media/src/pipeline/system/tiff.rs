@@ -1,0 +1,342 @@
+//! Large single-strip TIFFs already contain packed RGB. Resize the mapping
+//! directly for small requests and stream a lossless, upright PNG for Full.
+use crate::{
+    CacheColorState, MediaError, SourceRevision,
+    cache::{ArtifactPresentation, OrientationState, SharpeningState},
+    control::CancellationToken,
+    formats::tiff::Frame,
+    pipeline::{
+        input::{MediaPixels, check_cancelled},
+        pixels,
+    },
+    types::{
+        ArtifactFacts, ByteIntegrity, EncodedDimensions, ImageOperation, ImageOrigin, RenderLevel,
+    },
+};
+use image::{DynamicImage, metadata::Orientation};
+use std::{
+    borrow::Cow,
+    fs::File,
+    io::{BufWriter, Write},
+    path::Path,
+};
+
+const MAX_SIDE: u32 = 16_384;
+pub(super) const EDGE: u32 = 1620;
+
+pub(super) fn reservation(
+    source: &SourceRevision,
+    level: RenderLevel,
+) -> Result<usize, MediaError> {
+    // Charge the mapping and 16 MiB for the compressor, profile and rows.
+    // Convolution borrows the input and keeps one intermediate RGB plane.
+    // Encoding then needs RGB, RGBA and compressed buffers, never both phases.
+    let extra = if level == RenderLevel::Full {
+        0
+    } else {
+        let edge = if level == RenderLevel::Thumbnail {
+            512
+        } else {
+            u64::from(EDGE)
+        };
+        let convolution = 3 * edge * (u64::from(MAX_SIDE) + edge);
+        let encoding = 24 * edge * edge;
+        convolution.max(encoding)
+    };
+    usize::try_from(source.size_bytes.saturating_add(16 * 1024 * 1024 + extra))
+        .map_err(|_| MediaError::InvalidMediaRequest)
+}
+
+fn facts(frame: &Frame<'_>) -> Result<ArtifactFacts, MediaError> {
+    let size = frame.encoded.0;
+    if size.width.max(size.height) > MAX_SIDE
+        || u64::from(size.width) * u64::from(size.height) > 64 * 1024 * 1024
+    {
+        return Err(MediaError::InvalidMediaRequest);
+    }
+    let display = frame.encoded.to_display(frame.orientation);
+    let mut facts = crate::media_source::source_facts(
+        ImageOrigin::PrimaryImage,
+        "primary".into(),
+        frame.encoded,
+        frame.orientation,
+        display,
+    );
+    facts.processing.push(ImageOperation::Decode {
+        backend: "TIFF RGB strip".into(),
+    });
+    Ok(facts)
+}
+
+pub(super) fn preview(
+    frame: &Frame<'_>,
+    source: &SourceRevision,
+    target: u32,
+    cancellation: &CancellationToken,
+) -> Result<MediaPixels, MediaError> {
+    check_cancelled(cancellation)?;
+    let mut facts = facts(frame)?;
+    if !(1..=EDGE).contains(&target) {
+        return Err(MediaError::InvalidMediaRequest);
+    }
+    if let Some(jpeg) = frame.preview {
+        match camera_preview(frame, jpeg, source, target, cancellation) {
+            Ok(pixels) => return Ok(pixels),
+            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            Err(_) => check_cancelled(cancellation)?,
+        }
+    }
+    let size = frame.encoded.0;
+    let edge = target.min(size.width.max(size.height));
+    let output = crate::preview_pixels::fit_extent(size.width, size.height, edge);
+    let rgb = crate::preview_pixels::resize_rgb_bytes(
+        frame.rgb,
+        size,
+        output,
+        fast_image_resize::ResizeOptions::new(),
+    )?;
+    check_cancelled(cancellation)?;
+    let mut image = DynamicImage::ImageRgb8(rgb);
+    let orientation =
+        Orientation::from_exif(frame.orientation).ok_or(MediaError::InvalidMediaRequest)?;
+    pixels::orient(&mut image, &mut facts, orientation);
+    pixels::finish(
+        image,
+        facts,
+        source,
+        CacheColorState::EmbeddedOrUnknown,
+        frame.icc.map(<[u8]>::to_vec),
+        target,
+        cancellation,
+    )
+}
+
+// The camera JPEG has no profile or display transform of its own. It
+// inherits the parent RGB space (including Nikon Adobe RGB), not always sRGB.
+fn camera_preview(
+    frame: &Frame<'_>,
+    bytes: &[u8],
+    source: &SourceRevision,
+    target: u32,
+    cancellation: &CancellationToken,
+) -> Result<MediaPixels, MediaError> {
+    use crate::{backends::libjpeg, formats::jpeg, pipeline::jpeg_transform};
+
+    let size = frame.encoded.0;
+    let medium = EncodedDimensions((EDGE, 1080).into());
+    let header = jpeg::probe(&mut std::io::Cursor::new(bytes), bytes.len() as u64, || {
+        cancellation.is_cancelled()
+    })?;
+    if !header.complete
+        || header.has_icc
+        || header.has_edit_metadata
+        || header.exif.orientation.is_some()
+        || header.encoded_dimensions != Some(medium)
+        || !bytes.ends_with(&[0xff, 0xd9])
+        || !crate::candidates::preview_aspect_matches((size.width, size.height), (EDGE, 1080))
+    {
+        return Err(MediaError::UnqualifiedFrameRepresentation);
+    }
+    let mut primary = jpeg::Header {
+        encoded_dimensions: Some(frame.encoded),
+        has_icc: frame.icc.is_some(),
+        ..Default::default()
+    };
+    primary.exif.orientation = Some(frame.orientation.into());
+    let mut decoded = jpeg_transform::decode_frame(
+        bytes,
+        &primary,
+        Some(&header),
+        libjpeg::plan_decode(medium, target).single_scan_only(),
+        target,
+        cancellation,
+    )?;
+    decoded.facts.source.candidate_id = "nikon-tiff-preview".into();
+    pixels::finish(
+        decoded.image,
+        decoded.facts,
+        source,
+        CacheColorState::EmbeddedOrUnknown,
+        frame.icc.map(<[u8]>::to_vec),
+        target,
+        cancellation,
+    )
+}
+
+pub(super) fn presentation() -> ArtifactPresentation {
+    ArtifactPresentation {
+        geometry: None,
+        orientation: OrientationState::Applied,
+        color: CacheColorState::EmbeddedOrUnknown,
+        sharpening: SharpeningState::None,
+    }
+}
+
+pub(super) fn write_full(
+    frame: &Frame<'_>,
+    destination: &Path,
+    cancellation: &CancellationToken,
+) -> Result<ArtifactFacts, MediaError> {
+    check_cancelled(cancellation)?;
+    let mut facts = facts(frame)?;
+    let size = facts.display_dimensions.0;
+    let mut info = png::Info::with_size(size.width, size.height);
+    info.color_type = png::ColorType::Rgb;
+    info.icc_profile = frame.icc.map(Cow::Borrowed);
+    let error = |e: png::EncodingError| MediaError::CacheArtifact(e.to_string());
+    let mut output = BufWriter::new(File::create_new(destination)?);
+    let mut encoder = png::Encoder::with_info(&mut output, info).map_err(error)?;
+    encoder.set_compression(png::Compression::Fastest);
+    encoder.set_filter(png::Filter::Up);
+    let mut writer = encoder.write_header().map_err(error)?;
+    let mut stream = writer.stream_writer_with_size(64 * 1024).map_err(error)?;
+    let mut row = vec![0; size.width as usize * 3];
+    for y in 0..size.height as usize {
+        check_cancelled(cancellation)?;
+        stream.write_all(display_row(frame, y, &mut row))?;
+    }
+    stream.finish().map_err(error)?;
+    writer.finish().map_err(error)?;
+    output.flush()?;
+    check_cancelled(cancellation)?;
+    if frame.orientation != 1 {
+        facts.processing.push(ImageOperation::Orient {
+            exif: frame.orientation,
+        });
+    }
+    facts.processing.push(ImageOperation::Encode {
+        format: "png".into(),
+    });
+    facts.byte_integrity = ByteIntegrity::Reencoded;
+    facts.encoded_dimensions = EncodedDimensions(size);
+    facts.exif_orientation = 1;
+    Ok(facts)
+}
+
+// The validated strip is exactly width × height × 3 bytes. Rotated images
+// gather one display row at a time instead of allocating a second raster.
+fn display_row<'a>(frame: &'a Frame<'_>, y: usize, row: &'a mut [u8]) -> &'a [u8] {
+    let width = frame.encoded.0.width as usize;
+    let height = frame.encoded.0.height as usize;
+    let orientation = frame.orientation;
+    if matches!(orientation, 1 | 4) {
+        let line = if orientation == 4 { height - 1 - y } else { y };
+        return &frame.rgb[line * row.len()..(line + 1) * row.len()];
+    }
+    for (x, pixel) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let (mut u, mut v) = if orientation >= 5 { (y, x) } else { (x, y) };
+        if matches!(orientation, 2 | 3 | 7 | 8) {
+            u = width - 1 - u;
+        }
+        if matches!(orientation, 3 | 4 | 6 | 7) {
+            v = height - 1 - v;
+        }
+        let at = 3 * (v * width + u);
+        pixel.copy_from_slice(&frame.rgb[at..at + 3]);
+    }
+    row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::ImageDecoder;
+
+    #[test]
+    fn strip_stream_matches_ordinary_rotation_and_keeps_embedded_color() {
+        let scratch = tempfile::tempdir().unwrap();
+        let icc = lcms2::Profile::new_srgb().icc().unwrap();
+        let image = image::RgbImage::from_fn(23, 17, |x, y| image::Rgb([x as u8, 100, y as u8]));
+        let token = CancellationToken::default();
+        for orientation in 1..=8 {
+            let frame = Frame {
+                encoded: EncodedDimensions(image.dimensions().into()),
+                orientation,
+                rgb: image.as_raw(),
+                icc: Some(&icc),
+                preview: None,
+            };
+            let destination = scratch.path().join(format!("{orientation}.png"));
+            let facts = write_full(&frame, &destination, &token).unwrap();
+            assert!(facts.is_consistent() && facts.native_detail());
+            assert_eq!(facts.source.exif_orientation, orientation);
+            assert_eq!(facts.exif_orientation, 1);
+            let mut decoder = image::ImageReader::open(&destination)
+                .unwrap()
+                .into_decoder()
+                .unwrap();
+            assert_eq!(decoder.icc_profile().unwrap().unwrap(), icc);
+            let got = DynamicImage::from_decoder(decoder).unwrap().into_rgb8();
+            let mut expected = DynamicImage::ImageRgb8(image.clone());
+            expected.apply_orientation(Orientation::from_exif(orientation).unwrap());
+            assert_eq!(got, expected.into_rgb8());
+            let source = SourceRevision::observe(&destination).unwrap();
+            let preview = preview(&frame, &source, 12, &token).unwrap();
+            assert!(preview.facts.is_consistent() && !preview.facts.native_detail());
+            assert_eq!(preview.icc_profile.as_deref(), Some(icc.as_slice()));
+            assert_eq!(preview.image.width().max(preview.image.height()), 12);
+            assert_eq!(
+                preview.image.width() > preview.image.height(),
+                orientation < 5
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Nikon camera TIFF fixtures"]
+    fn camera_tiff_full_never_substitutes_for_a_bounded_preview() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (name, size) in [
+            ("nikon_d850.tif", (8256, 5504)),
+            ("nikon_z_6.tif", (6048, 4024)),
+        ] {
+            let path = root.join(name);
+            let scratch = tempfile::tempdir().unwrap();
+            let token = CancellationToken::default();
+            let load = |level| {
+                let result =
+                    super::super::preview(&path, scratch.path(), level, false, &token).unwrap();
+                let facts = result.image_facts.unwrap();
+                assert!(facts.is_consistent());
+                assert_eq!(facts.detail.reference_dimensions.0, size.into());
+                assert_eq!(facts.native_detail(), level == RenderLevel::Full);
+                assert_eq!(
+                    image::image_dimensions(result.path).unwrap(),
+                    (result.width, result.height)
+                );
+                (facts.source.candidate_id, (result.width, result.height))
+            };
+            assert_eq!(load(RenderLevel::Full), ("primary".into(), size));
+            for _ in 0..2 {
+                assert_eq!(
+                    load(RenderLevel::Thumbnail),
+                    ("nikon-tiff-preview".into(), (512, 341))
+                );
+                assert_eq!(
+                    load(RenderLevel::Preview),
+                    ("nikon-tiff-preview".into(), (1620, 1080))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cancelled_strip_leaves_no_output() {
+        let scratch = tempfile::tempdir().unwrap();
+        let file = scratch.path().join("cancelled.png");
+        let token = CancellationToken::default();
+        token.cancel();
+        let frame = Frame {
+            encoded: EncodedDimensions((1, 1).into()),
+            orientation: 1,
+            rgb: &[15, 25, 35],
+            icc: None,
+            preview: None,
+        };
+        assert!(matches!(
+            write_full(&frame, &file, &token),
+            Err(MediaError::Cancelled)
+        ));
+        assert!(!file.exists());
+    }
+}

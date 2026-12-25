@@ -1,4 +1,6 @@
 //! System image decoding with a portable raster fallback, shared by both deliveries.
+mod hsp;
+mod tiff;
 use crate::control::CancellationToken;
 use crate::types::{PreviewResult, RenderLevel};
 use crate::{
@@ -25,9 +27,17 @@ pub(crate) fn preview(
     allow_interim: bool,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
-    let max_size = if level == RenderLevel::Full {
+    let max_size = if crate::formats::is_hsp(path) {
+        match level {
+            RenderLevel::Thumbnail => 512,
+            RenderLevel::Preview => hsp::EDGE,
+            RenderLevel::Full => return hsp::full(path, cache_dir, cancellation),
+        }
+    } else if level == RenderLevel::Full {
         let size = source_dimensions(path)?;
         size.width.max(size.height)
+    } else if level == RenderLevel::Preview {
+        tiff::EDGE
     } else {
         512
     };
@@ -50,6 +60,20 @@ pub(crate) fn preview_with_size(
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
     let artifacts = ArtifactCache::new(path, cache_dir)?;
+    let target = format!("{SYSTEM_PREVIEW}:{max_size}");
+    // The HLG primary and camera SDR JPEG are distinct renditions. A
+    // cached full transcode must not change the next thumbnail or preview.
+    let representation = if crate::formats::is_hsp(path) {
+        ArtifactRequirement::ExactVariant {
+            origin: crate::types::ImageOrigin::EmbeddedPreview,
+            target: target.clone(),
+        }
+    } else if level != RenderLevel::Full {
+        // A large full PNG cannot replace a bounded grid or base preview.
+        ArtifactRequirement::Target(target.clone())
+    } else {
+        ArtifactRequirement::AnyDisplay
+    };
     let request = artifacts.request(
         if level == RenderLevel::Full {
             DetailRequirement::NativeDetail
@@ -58,7 +82,7 @@ pub(crate) fn preview_with_size(
                 min_long_edge: max_size,
             }
         },
-        ArtifactRequirement::AnyDisplay,
+        representation,
         MediaRequest::unsharpened(),
         allow_interim,
     );
@@ -68,13 +92,46 @@ pub(crate) fn preview_with_size(
         "system-compatible-development",
         || cancellation.is_cancelled(),
         |generation| {
-            let source = SourceRevision::observe(path)?;
-            let cost = pixels::estimate(source_dimensions(path)?, 16, source.size_bytes)?;
-            let _permit =
-                decode_control::acquire_conversion(DecodePriority::Foreground, cost, &|| {
-                    cancellation.is_cancelled()
-                })?;
-            let frame = decode_with_limit(path, &source, max_size, cost, cancellation)?;
+            let source = &request.source_revision;
+            let cost = conversion_cost(path, source.size_bytes)?;
+            let large = cost > decode_control::CONVERSION_BYTES && !crate::formats::is_hsp(path);
+            let reservation = if large {
+                tiff::reservation(source, level)?
+            } else {
+                cost
+            };
+            let _permit = decode_control::acquire_conversion(
+                DecodePriority::Foreground,
+                reservation,
+                &|| cancellation.is_cancelled(),
+            )?;
+            let frame = if large {
+                let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
+                let strip = crate::formats::tiff::probe(input.bytes()).ok_or(
+                    MediaError::ResourceBudgetExhausted {
+                        budget: "thumbnail conversion",
+                        current: 0,
+                        limit: decode_control::CONVERSION_BYTES,
+                        requested: cost,
+                    },
+                )?;
+                if level == RenderLevel::Full {
+                    let destination = artifacts.temporary_output(ArtifactEncoding::Png)?;
+                    let facts = tiff::write_full(&strip, &destination, cancellation)?;
+                    return artifacts.publish_staged(
+                        destination,
+                        facts,
+                        tiff::presentation(),
+                        target,
+                        level,
+                        generation,
+                        &request,
+                    );
+                }
+                tiff::preview(&strip, source, max_size, cancellation)?
+            } else {
+                decode_with_limit(path, source, max_size, cost, cancellation)?
+            };
             let rgba = frame.image.to_rgba8();
             let mut bytes = Vec::new();
             let mut encoder = PngEncoder::new(&mut bytes);
@@ -103,7 +160,7 @@ pub(crate) fn preview_with_size(
                     color: frame.color,
                     sharpening: SharpeningState::None,
                 },
-                format!("{SYSTEM_PREVIEW}:{max_size}"),
+                target,
                 level,
                 generation,
                 &request,
@@ -111,6 +168,14 @@ pub(crate) fn preview_with_size(
             )
         },
     )
+}
+
+fn conversion_cost(path: &Path, bytes: u64) -> Result<usize, MediaError> {
+    if crate::formats::is_hsp(path) {
+        hsp::cost(bytes)
+    } else {
+        pixels::estimate(source_dimensions(path)?, 16, bytes)
+    }
 }
 
 fn source_dimensions(path: &Path) -> Result<crate::types::PixelDimensions, MediaError> {
@@ -124,7 +189,7 @@ pub(crate) fn decode_pixels(
     target: u32,
     cancellation: &CancellationToken,
 ) -> Result<MediaPixels, MediaError> {
-    let cost = pixels::estimate(source_dimensions(path)?, 16, source.size_bytes)?;
+    let cost = conversion_cost(path, source.size_bytes)?;
     let _permit = decode_control::acquire_pixel_input(cost, &|| cancellation.is_cancelled())?;
     decode_with_limit(path, source, target, cost, cancellation)
 }
@@ -137,6 +202,9 @@ fn decode_with_limit(
     cancellation: &CancellationToken,
 ) -> Result<MediaPixels, MediaError> {
     super::input::check_cancelled(cancellation)?;
+    if crate::formats::is_hsp(path) {
+        return hsp::decode(path, source, target, cancellation);
+    }
     #[cfg(target_os = "macos")]
     if let Ok(image) = crate::backends::apple_image_io::decode_rgba8(path, target) {
         let encoded = crate::types::EncodedDimensions(source_dimensions(path)?);

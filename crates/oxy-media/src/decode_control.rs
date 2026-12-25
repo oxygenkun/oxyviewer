@@ -17,7 +17,7 @@ static THUMBNAIL_DECODE_GATE: LazyLock<DecodeGate> =
     LazyLock::new(|| DecodeGate::with_capacity(crate::control::image_worker_count()));
 static FULL_DECODE_GATE: LazyLock<DecodeGate> =
     LazyLock::new(|| DecodeGate::with_capacity(crate::control::loupe_worker_count()));
-const CONVERSION_BYTES: usize = 256 * 1024 * 1024;
+pub(crate) const CONVERSION_BYTES: usize = 256 * 1024 * 1024;
 static CONVERSION_GATE: DecodeGate = DecodeGate::with_budget(2, CONVERSION_BYTES);
 // An explicit person-analysis job may read a 60 MP camera JPEG, whose
 // conservative progressive-coefficient estimate exceeds the thumbnail pool.

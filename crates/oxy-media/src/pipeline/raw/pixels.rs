@@ -92,7 +92,7 @@ fn camera_jpeg(
     let mut decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes))?;
     let dimensions = EncodedDimensions(decoder.dimensions().into());
     let orientation = decoder.orientation()?;
-    let icc_profile = decoder.icc_profile()?;
+    let icc_profile = crate::formats::jpeg::color::resolve(bytes, decoder.icc_profile()?)?;
     let mut facts = super::camera_jpeg_facts(bytes, reference)?;
     if !request.accepts(&facts) {
         return Err(MediaError::UnqualifiedFrameRepresentation);
@@ -108,7 +108,7 @@ fn camera_jpeg(
     let _permit = decode_control::acquire_pixel_input(cost, &|| cancellation.is_cancelled())?;
     let mut image = fit(libjpeg::decode_scaled(bytes, plan, cancellation)?, target);
     facts.processing.push(ImageOperation::Decode {
-        backend: "LibRaw embedded JPEG / libjpeg-turbo".into(),
+        backend: "Camera JPEG / libjpeg-turbo".into(),
     });
     orient(&mut image, &mut facts, orientation);
     finish(

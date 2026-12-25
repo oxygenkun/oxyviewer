@@ -1,5 +1,5 @@
 //! Presentation of uncropped JPEGs, including camera previews from RAW.
-use super::{PREVIEW_EDGE, fit_extent, fit_image, resize_rgb};
+use super::{MAX_DECODE_BYTES, PREVIEW_EDGE, fit_extent, fit_image, resize_rgb};
 use crate::{MediaError, backends::libjpeg, types::EncodedDimensions};
 use fast_image_resize::ResizeOptions;
 use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, metadata::Orientation};
@@ -12,19 +12,27 @@ pub(super) fn preview(
     cancelled: &impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
     let (width, height) = decoder.dimensions();
-    // Use 1:1 IDCT. Preserve the original samples for the triangle filter,
-    // even if the input is more than twice the target edge.
-    let plan = libjpeg::plan_decode(EncodedDimensions((width, height).into()), width.max(height));
-    let image = match libjpeg::decode_cancellable(bytes, plan, cancelled) {
-        Ok(image) => {
-            drop(decoder);
-            image
+    let source = EncodedDimensions((width, height).into());
+    let image = if decoder.total_bytes() > MAX_DECODE_BYTES {
+        // The portable decoder owns a copy of the input and would allocate
+        // the complete raster. Never fall back to it for oversized originals.
+        drop(decoder);
+        let plan = reduced_preview(source, bytes.len())?;
+        libjpeg::decode_cancellable(bytes, plan, cancelled)?
+    } else {
+        // Preserve 1:1 IDCT for the triangle filter when native samples fit.
+        let plan = libjpeg::plan_decode(source, width.max(height));
+        match libjpeg::decode_cancellable(bytes, plan, cancelled) {
+            Ok(image) => {
+                drop(decoder);
+                image
+            }
+            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            Err(_) if cancelled() => return Err(MediaError::Cancelled),
+            // The native wrapper treats even libjpeg warnings as errors. Retain
+            // compatibility with images accepted by the portable decoder.
+            Err(_) => DynamicImage::from_decoder(decoder)?,
         }
-        Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
-        Err(_) if cancelled() => return Err(MediaError::Cancelled),
-        // The native wrapper treats even libjpeg warnings as errors. Retain
-        // compatibility with images accepted by the portable decoder.
-        Err(_) => DynamicImage::from_decoder(decoder)?,
     };
     if cancelled() {
         return Err(MediaError::Cancelled);
@@ -46,6 +54,23 @@ pub(super) fn preview(
         return Ok(opaque_rgba(rgb));
     }
     Ok(image.into_rgba8())
+}
+
+/// One half-size IDCT still has at least 4096 samples on the long edge
+/// whenever an RGB8 source exceeds the decode limit. Reserve the encoded
+/// input and two reduced RGB buffers for decode and resampling.
+fn reduced_preview(
+    source: EncodedDimensions,
+    length: usize,
+) -> Result<libjpeg::DecodePlan, MediaError> {
+    let edge = source.0.width.max(source.0.height);
+    let plan = libjpeg::plan_decode(source, edge / 2).single_scan_only();
+    let scaled = plan.output.0;
+    let bytes = u64::from(scaled.width) * u64::from(scaled.height) * 6;
+    if bytes.saturating_add(length as u64) > MAX_DECODE_BYTES {
+        return Err(MediaError::InvalidMediaRequest);
+    }
+    Ok(plan)
 }
 
 fn opaque_rgba(rgb: &RgbImage) -> RgbaImage {
@@ -256,6 +281,14 @@ mod tests {
         });
         assert!(matches!(result, Err(MediaError::Cancelled)));
         assert_eq!(polls.get(), 12);
+    }
+
+    #[test]
+    fn reduced_jpeg_preview_keeps_detail_and_bounds_the_working_set() {
+        let source = EncodedDimensions((11648, 8736).into());
+        let plan = reduced_preview(source, 68_000_000).unwrap();
+        assert_eq!(plan.output.0, (5824, 4368).into());
+        assert!(reduced_preview(source, 128 * 1024 * 1024).is_err());
     }
 
     #[test]

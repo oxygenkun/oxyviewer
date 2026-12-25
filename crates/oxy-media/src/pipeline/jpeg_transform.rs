@@ -30,32 +30,49 @@ pub(super) struct ConversionPlan {
     pub decode: DecodePlan,
 }
 
-pub(super) fn plan_conversion(
+fn streaming_plan(
     encoded_dimensions: crate::types::EncodedDimensions,
     bytes: u64,
 ) -> Result<ConversionPlan, MediaError> {
-    // Worst-case full 4:4:4 progressive coefficients (6 bytes/pixel),
-    // IDCT-reduced RGB and resampling buffers, two encoded inputs, and scratch.
-    // This is temporary conversion admission, not total process memory.
-    let dimensions = encoded_dimensions.0;
     let decode = libjpeg::plan_decode(encoded_dimensions, THUMBNAIL_EDGE);
-    let scaled = decode.output.0;
-    let scaled_bytes = u64::from(scaled.width) * u64::from(scaled.height) * 6;
-    let cost = u64::from(dimensions.width)
-        .checked_mul(u64::from(dimensions.height))
-        .and_then(|pixels| pixels.checked_mul(6))
-        .and_then(|pixels| {
-            bytes
-                .checked_mul(2)
-                .and_then(|bytes| pixels.checked_add(bytes))
-        })
-        .and_then(|bytes| bytes.checked_add(scaled_bytes))
-        .and_then(|bytes| bytes.checked_add(16 * 1024 * 1024))
-        .and_then(|bytes| usize::try_from(bytes).ok())
-        .ok_or_else(|| {
-            MediaError::CacheArtifact("thumbnail conversion estimate overflow".into())
-        })?;
-    Ok(ConversionPlan { cost, decode })
+    // Reserve both encoded inputs, reduced RGB, resampling buffers and scratch.
+    let inputs = bytes
+        .checked_mul(2)
+        .ok_or(MediaError::InvalidMediaRequest)?;
+    Ok(ConversionPlan {
+        cost: super::pixels::estimate(decode.output.0, 6, inputs)?,
+        decode,
+    })
+}
+
+pub(super) fn plan_conversion(
+    dimensions: crate::types::EncodedDimensions,
+    bytes: &[u8],
+    cancellation: &CancellationToken,
+) -> Result<ConversionPlan, MediaError> {
+    let mut plan = streaming_plan(dimensions, bytes.len() as u64)?;
+    let remaining = decode_control::CONVERSION_BYTES.saturating_sub(plan.cost);
+    // Ordinary JPEGs keep the existing 4:4:4 estimate and scratch allowance.
+    let estimate = super::pixels::pixel_bytes(dimensions.0, 6)?;
+    if estimate <= remaining as u64 {
+        plan.cost += estimate as usize;
+        return Ok(plan);
+    }
+    // For large images ask libjpeg how many blocks the actual scans need.
+    // A failed bounded probe cannot authorize a multi-scan decode.
+    plan.decode = plan.decode.single_scan_only();
+    if remaining > 0 {
+        let prefix = &bytes[..bytes.len().min(1024 * 1024)];
+        match libjpeg::coefficient_bytes(prefix, dimensions, cancellation) {
+            Ok(cost) if cost <= remaining as u64 => {
+                plan.cost += cost as usize;
+                plan.decode = plan.decode.with_coefficient_limit(cost);
+            }
+            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            _ => {}
+        }
+    }
+    Ok(plan)
 }
 
 pub(crate) fn encode_jpeg_thumbnail(
@@ -69,7 +86,7 @@ pub(crate) fn encode_jpeg_thumbnail(
     let dimensions = header
         .encoded_dimensions
         .ok_or_else(|| MediaError::CacheArtifact("camera JPEG has no dimensions".into()))?;
-    let conversion = plan_conversion(dimensions, bytes.len() as u64)?;
+    let conversion = plan_conversion(dimensions, &bytes, cancellation)?;
     let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
         cancellation.is_cancelled()
     })?;
@@ -107,10 +124,7 @@ pub(super) fn decode_frame(
     let timing = std::env::var_os("OXY_ANALYSIS_TIMING").is_some();
     let started = std::time::Instant::now();
     let mut decoder = JpegDecoder::new(Cursor::new(&bytes))?;
-    let mut profile = decoder.icc_profile()?;
-    if embedded.unwrap_or(primary).has_icc && profile.is_none() {
-        return Err(MediaError::Color("incomplete JPEG ICC profile".into()));
-    }
+    let mut profile = jpeg::color::profile(embedded.unwrap_or(primary), decoder.icc_profile()?)?;
     if let Some(profile) = &profile {
         let profile = lcms2::Profile::new_icc(profile)
             .map_err(|error| MediaError::Color(error.to_string()))?;
@@ -250,6 +264,57 @@ pub(super) fn normalize(
 mod tests {
     use super::*;
     use image::DynamicImage;
+    #[test]
+    fn large_camera_thumbnail_reserves_reduced_rgb_and_both_inputs() {
+        let source = crate::types::EncodedDimensions((11648, 8736).into());
+        let plan = streaming_plan(source, 68_000_000).unwrap();
+        assert_eq!(plan.decode.output.0, (1456, 1092).into());
+        assert!(plan.cost < decode_control::CONVERSION_BYTES);
+        assert!(plan.cost >= 2 * 68_000_000 + 1456 * 1092 * 6);
+        let large = streaming_plan(source, 128 * 1024 * 1024).unwrap();
+        assert!(large.cost > decode_control::CONVERSION_BYTES);
+        assert!(streaming_plan(source, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn large_progressive_thumbnail_reserves_padded_blocks_and_rechecks_input() {
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode_image(&DynamicImage::new_rgb8(64, 32))
+            .unwrap();
+        let sof = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+        let sos = bytes.windows(2).position(|m| m == [0xff, 0xda]).unwrap();
+        bytes.truncate(sos + 14);
+        bytes[sof + 1] = 0xc2;
+        bytes[sof + 5..sof + 7].copy_from_slice(&6337_u16.to_be_bytes());
+        bytes[sof + 7..sof + 9].copy_from_slice(&9505_u16.to_be_bytes());
+        bytes[sof + 11] = 0x22;
+        bytes[sos + 12] = 0;
+        let source = crate::types::EncodedDimensions((9505, 6337).into());
+        let cancellation = CancellationToken::default();
+        let plan = plan_conversion(source, &bytes, &cancellation).unwrap();
+        let streaming = streaming_plan(source, bytes.len() as u64).unwrap();
+        let blocks = 595 * 397 * 6;
+        let row_table = 397 * 4 * size_of::<usize>();
+        assert_eq!(plan.cost - streaming.cost, blocks * 128 + row_table);
+        assert!(plan.cost <= decode_control::CONVERSION_BYTES);
+
+        // Substituting a 4:4:4 stream with the exact same dimensions must
+        // fail before libjpeg allocates coefficients or reads entropy.
+        bytes[sof + 11] = 0x11;
+        let rejected = plan_conversion(source, &bytes, &cancellation).unwrap();
+        assert_eq!(rejected.cost, streaming.cost);
+        for decode in [plan.decode, rejected.decode] {
+            let error = libjpeg::decode_scaled(&bytes, decode, &cancellation).unwrap_err();
+            assert!(error.to_string().contains("Multiple JPEG scans"), "{error}");
+        }
+        cancellation.cancel();
+        assert!(matches!(
+            plan_conversion(source, &bytes, &cancellation),
+            Err(MediaError::Cancelled)
+        ));
+    }
+
     #[test]
     fn incomplete_or_invalid_embedded_icc_never_inherits_srgb() {
         let mut encoded = Vec::new();

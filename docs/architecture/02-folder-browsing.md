@@ -88,7 +88,8 @@ Media 首次读取时打开原图，详情、连拍、摘要共用解析后的�
 切图并且最后一个读者退出后释放映射和标签。相邻 XMP 有独立的快照和校验。
 Core 元数据队列为选中照片保留一个工作线程，另一个线程按优先级处理排队请求。两者共用同图合并和失效机制。
 
-当前识别的类型：RAW（ARW、CR2、CR3、NEF、DNG、RAF、RW2、ORF）、JPEG、HEIF/HEIC/HIF、
+HSP 按 TIFF 容器识别，X3F 仅使用经校验的全尺寸机内 JPEG。
+当前识别的类型：RAW（ARW、ARQ、CR2、CR3、NEF、NRW、DNG、RAF、RW2、ORF、X3F）、JPEG、HEIF/HEIC/HIF、
 PNG、TIFF 和 WebP。唯一事实来源是 `oxy-media::types::AssetKind` 的扩展名分类；格式支持成熟度另见
 [FORMAT_SUPPORT.md](../FORMAT_SUPPORT.md)。
 

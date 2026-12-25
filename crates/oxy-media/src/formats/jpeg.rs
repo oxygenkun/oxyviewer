@@ -1,4 +1,6 @@
 //! Bounded header reads. Never scan the primary entropy stream for previews.
+pub(crate) mod color;
+
 use crate::{MediaError, media_source::PixelDimensions};
 use oxy_metadata_parser::jpeg_preview::{self, ExifPresentation, JpegRange};
 use std::io::{Read, Seek, SeekFrom};

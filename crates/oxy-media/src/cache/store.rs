@@ -342,7 +342,9 @@ impl DiskMediaCache {
             retain_valid_artifacts(&directory, &mut manifest.artifacts)?;
             let mut pending = Vec::new();
             for artifact in manifest.artifacts {
-                if artifact.variant.policy_revision != super::model::MEDIA_CACHE_POLICY_REVISION {
+                if artifact.variant.policy_revision != super::model::MEDIA_CACHE_POLICY_REVISION
+                    || !crate::policy::current_camera_color(&artifact.variant.target)
+                {
                     continue;
                 }
                 let path = directory.join(&artifact.file_name);
@@ -503,7 +505,9 @@ impl DiskMediaCache {
                 self.write_manifest(source_dir, &manifest)?;
             }
             if !manifest.artifacts.iter().any(|artifact| {
-                source_dir.join(&artifact.file_name) == path && artifact.facts == *expected_facts
+                source_dir.join(&artifact.file_name) == path
+                    && artifact.facts == *expected_facts
+                    && crate::policy::current_camera_color(&artifact.variant.target)
             }) {
                 return Ok(None);
             }
@@ -2222,6 +2226,34 @@ mod tests {
             .publish(pending(&source, 512, second.generation().unwrap()))
             .unwrap();
         assert!(first.lookup(&request(&source, 512)).unwrap().is_some());
+    }
+
+    #[test]
+    fn stale_camera_color_cannot_restore_a_projection_or_shadow_a_fresh_thumbnail() {
+        let (directory, source) = fixture();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let mut old = pending(&source, 512, generation);
+        old.variant.target = "jpeg-thumbnail-v1-bounded-mpf-facts-v1".into();
+        let publication = cache.publish(old).unwrap();
+        let ArtifactLocation::Managed(path) = &publication.artifact.location else {
+            unreachable!()
+        };
+        let display = request(&source, 512);
+        assert!(cache.lookup(&display).unwrap().is_none());
+        assert!(
+            cache
+                .validate_and_lease_path(path, &source, &publication.artifact.facts)
+                .unwrap()
+                .is_none()
+        );
+        let mut current = pending(&source, 512, generation);
+        current.variant.target = crate::policy::JPEG_THUMBNAIL.into();
+        cache.publish(current).unwrap();
+        let fresh = cache.lookup(&display).unwrap().unwrap();
+        assert_eq!(fresh.artifact.variant.target, crate::policy::JPEG_THUMBNAIL);
+        assert!(path.is_file());
+        assert!(source.canonical_path.is_file());
     }
 
     #[test]

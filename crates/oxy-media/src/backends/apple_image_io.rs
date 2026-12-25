@@ -45,6 +45,7 @@ unsafe extern "C" {
         extension_len: usize,
         max_size: u32,
         embedded_only: bool,
+        hdr_min_pixels: u32,
         pixels: *mut *mut u8,
         pixels_len: *mut usize,
         width: *mut u32,
@@ -148,17 +149,60 @@ pub fn can_decode(path: &Path) -> Result<(), MediaError> {
 }
 
 pub fn decode_rgba8(path: &Path, max_size: u32) -> Result<DynamicImage, MediaError> {
-    read_rgba8(path, max_size, false)
+    read_rgba8(path, max_size, DecodeMode::Image)
+}
+
+/// Decode the isolated camera item as a primary so ImageIO cannot select
+/// another, smaller thumbnail from the original container.
+pub(crate) fn camera_thumbnail(bytes: &[u8]) -> Result<DynamicImage, MediaError> {
+    read_rgba8_bytes(
+        bytes,
+        &[],
+        crate::delivery::THUMBNAIL_EDGE,
+        DecodeMode::Image,
+    )
 }
 
 pub(crate) fn embedded_thumbnail(path: &Path, max_size: u32) -> Result<RgbaImage, MediaError> {
-    read_rgba8(path, max_size, true).map(DynamicImage::into_rgba8)
+    read_rgba8(path, max_size, DecodeMode::Embedded).map(DynamicImage::into_rgba8)
 }
 
-fn read_rgba8(path: &Path, max_size: u32, embedded_only: bool) -> Result<DynamicImage, MediaError> {
+enum DecodeMode {
+    Image,
+    Embedded,
+    HeifItem,
+    #[cfg(test)]
+    SerialReference,
+}
+
+fn read_rgba8(path: &Path, max_size: u32, mode: DecodeMode) -> Result<DynamicImage, MediaError> {
     let input = crate::media_input::MediaInput::open(path)?;
-    let bytes = input.bytes();
     let extension = super::apple_core_image::raw_extension(path);
+    read_rgba8_bytes(input.bytes(), extension, max_size, mode)
+}
+
+/// Decode a validated, in-memory HEIF picture at its declared extent.
+/// A thumbnail substitution or implicit geometry change is never acceptable.
+pub(crate) fn decode_heif_bytes(
+    bytes: &[u8],
+    size: (u32, u32),
+) -> Result<DynamicImage, MediaError> {
+    if size.0.min(size.1) == 0 || size.0.max(size.1) > 4096 {
+        return Err(MediaError::UnqualifiedFrameRepresentation);
+    }
+    let image = read_rgba8_bytes(bytes, &[], size.0.max(size.1), DecodeMode::HeifItem)?;
+    if (image.width(), image.height()) != size {
+        return Err(MediaError::UnqualifiedFrameRepresentation);
+    }
+    Ok(image)
+}
+
+fn read_rgba8_bytes(
+    bytes: &[u8],
+    extension: &[u8],
+    max_size: u32,
+    mode: DecodeMode,
+) -> Result<DynamicImage, MediaError> {
     let mut pixels = ptr::null_mut();
     let mut pixels_len = 0;
     let mut width = 0;
@@ -170,7 +214,16 @@ fn read_rgba8(path: &Path, max_size: u32, embedded_only: bool) -> Result<Dynamic
             extension.as_ptr(),
             extension.len(),
             max_size.max(1),
-            embedded_only,
+            matches!(mode, DecodeMode::Embedded),
+            match mode {
+                DecodeMode::Image => 2 * 1024 * 1024,
+                // A single RAW request may process dozens of medium HDR
+                // tiles sequentially. Allow the bounded draw for each tile.
+                DecodeMode::HeifItem => 1024 * 1024,
+                DecodeMode::Embedded => 0,
+                #[cfg(test)]
+                DecodeMode::SerialReference => 0,
+            },
             &mut pixels,
             &mut pixels_len,
             &mut width,
@@ -270,7 +323,14 @@ pub fn write_jpeg(image: &DynamicImage, path: &Path, quality: u8) -> Result<(), 
 
 pub fn transcode_jpeg(source: &Path, destination: &Path, quality: u8) -> Result<(), MediaError> {
     let input = crate::media_input::MediaInput::open(source)?;
-    let source_bytes = input.bytes();
+    transcode_jpeg_bytes(input.bytes(), destination, quality)
+}
+
+pub(crate) fn transcode_jpeg_bytes(
+    source_bytes: &[u8],
+    destination: &Path,
+    quality: u8,
+) -> Result<(), MediaError> {
     let _guard = lock_heif_transcode();
     let destination_bytes = destination.as_os_str().as_bytes();
     let status = unsafe {
@@ -332,6 +392,22 @@ fn native_error(message: impl Into<String>) -> MediaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires Nikon HLG and Canon PQ HIF camera fixtures"]
+    fn hdr_preview_bands_match_serial_colorsync_byte_for_byte() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for name in ["DSC_0090.HIF", "AJKL0637.HIF"] {
+            let path = root.join(name);
+            let serial = read_rgba8(&path, 4096, DecodeMode::SerialReference).unwrap();
+            let preview = decode_rgba8(&path, 4096).unwrap();
+            assert_eq!((preview.width(), preview.height()), (4096, 2730));
+            assert_eq!(preview.width(), serial.width());
+            assert_eq!(preview.height(), serial.height());
+            assert!(preview.as_bytes() == serial.as_bytes(), "{name}");
+        }
+    }
+
     #[test]
     fn transparent_decode_is_repeatable_and_returns_straight_alpha() {
         let directory = tempfile::tempdir().unwrap();
