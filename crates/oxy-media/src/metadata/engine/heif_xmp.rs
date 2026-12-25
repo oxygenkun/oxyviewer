@@ -6,19 +6,11 @@ const LIMIT: u64 = 1024 * 1024;
 
 /// Enable direct reads for the qualified Sony SHIF layout.
 pub(super) fn read_shif(bytes: &[u8]) -> Option<String> {
-    let mut reader = BufReader::new(Cursor::new(bytes));
-    let ftyp = read_box(&mut reader, b"ftyp", 4096)?;
-    if !ftyp.starts_with(b"SHIF")
-        && !ftyp
-            .get(8..)?
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|brand| brand == b"SHIF")
-    {
-        return None;
-    }
-    read_primary_xmp(&mut reader)
+    let end = crate::formats::heif::quirks::sony::shif_header_len(bytes)?;
+    // iloc offsets are absolute, so retain the original cursor origin.
+    let mut cursor = Cursor::new(bytes);
+    cursor.set_position(end as u64);
+    read_primary_xmp(&mut BufReader::new(cursor))
 }
 
 fn read_primary_xmp(reader: &mut BufReader<impl Read + Seek>) -> Option<String> {

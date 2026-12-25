@@ -933,7 +933,7 @@ fn embedded_command(
 ) -> Result<Command, MetadataError> {
     let mut command = exiftool_command(exiftool);
     command.args(["-overwrite_original", "-P"]);
-    let sony_hif = has_hif_extension(path);
+    let sony_hif = has_hif_extension(path) && oxy_media::metadata::is_sony_hif(path)?;
     if sony_hif {
         // Imaging Edge Viewer expects its HIF rating fields in shorthand XMP
         // and uses lowercase color names plus explicit zero/None sentinels.
@@ -1947,24 +1947,41 @@ mod tests {
     }
 
     #[test]
-    fn builds_sony_viewer_compatible_hif_patch_arguments() {
-        let mut command = Command::new("exiftool");
-        add_patch_args(
-            &mut command,
-            &crate::metadata::types::MetadataPatch {
+    fn embedded_hif_writes_require_a_verified_sony_brand_for_imaging_edge() {
+        use crate::metadata::types::MetadataPatch;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("photo.HiF");
+        let args = |label: Option<&str>| {
+            let patch = MetadataPatch {
                 rating: Some(None),
-                color_label: Some(Some("Red".into())),
-                ..crate::metadata::types::MetadataPatch::default()
-            },
-            true,
-        )
-        .unwrap();
-        let args = command
-            .get_args()
-            .map(|value| value.to_string_lossy().into_owned())
-            .collect::<Vec<_>>();
-
-        assert_eq!(args, ["-XMP:Rating=0", "-XMP:Label=red"]);
+                color_label: Some(label.map(str::to_owned)),
+                ..MetadataPatch::default()
+            };
+            embedded_command(&path, &patch, None)
+                .unwrap()
+                .get_args()
+                .map(std::ffi::OsString::from)
+                .collect::<Vec<_>>()
+        };
+        for (header, sony) in [
+            (b"\0\0\0\x10ftypSHIF\0\0\0\0".as_slice(), true),
+            (b"\0\0\0\x14ftypheic\0\0\0\0SHIF", true),
+            (b"\0\0\0\x14ftypheic\0\0\0\0mif1", false),
+            (b"\0\0\0\x10ftypheic\0\0\0\0SHIF", false),
+            (b"\0\0\0\x18ftypSHIF\0\0\0\0", false),
+        ] {
+            fs::write(&path, header).unwrap();
+            let clear = args(None);
+            assert_eq!(clear.contains(&"Compact=AllFormat".into()), sony);
+            let (rating, label, red) = if sony {
+                ("-XMP:Rating=0", "-XMP:Label=None", "-XMP:Label=red")
+            } else {
+                ("-XMP:Rating=", "-XMP:Label=", "-XMP:Label=Red")
+            };
+            assert!(clear.contains(&rating.into()));
+            assert!(clear.contains(&label.into()));
+            assert!(args(Some("Red")).contains(&red.into()));
+        }
     }
 
     #[test]

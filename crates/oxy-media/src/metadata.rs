@@ -6,6 +6,7 @@ use thiserror::Error;
 mod capture;
 mod engine;
 pub mod xmp;
+pub use crate::formats::heif::quirks::sony::is_shif as is_sony_hif;
 #[cfg(test)]
 pub(crate) use crate::sony_hif_fixture;
 pub use engine::{

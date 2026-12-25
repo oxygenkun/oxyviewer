@@ -253,6 +253,32 @@ mod tests {
         exercise(&path, AssetKind::Heif);
     }
 
+    #[test]
+    #[ignore = "requires local camera HIF fixtures and ExifTool"]
+    fn non_sony_hif_round_trip_preserves_markings_and_clears_fields() {
+        super::super::probe_exiftool(None).unwrap();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for file in [
+            "AJKL0637.HIF",
+            "DSC_0090.HIF",
+            "DSCF9627.HIF",
+            "P1031554.HIF",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join(file);
+            fs::copy(root.join(file), &path).unwrap();
+            exercise(&path, AssetKind::Heif);
+            // A normalized read cannot distinguish removed fields from Sony sentinels.
+            let mut command = super::super::exiftool_command(None);
+            command
+                .args(["-s3", "-XMP:Rating", "-XMP:Label"])
+                .arg(&path);
+            let output = exiftool_output(&mut command).unwrap();
+            assert!(output.status.success(), "{file}");
+            assert!(output.stdout.is_empty(), "{file}: {:?}", output.stdout);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn newline_in_filename_uses_safe_argv_transport() {

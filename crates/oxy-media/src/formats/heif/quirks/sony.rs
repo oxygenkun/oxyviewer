@@ -3,7 +3,7 @@
 
 mod geometry;
 
-use super::{Layout, has_brand, matching_rule};
+use super::{Layout, brand_box_end, matching_rule};
 use crate::{
     ImageDimensions, MediaError,
     formats::heif::geometry::{METADATA_LIMIT, Metadata},
@@ -21,11 +21,16 @@ const MAX_EDGE: u32 = 512;
 /// Display sharpening has only been compared against Sony's HIF decoder.
 /// Require the SHIF file-type brand, not an extension or a payload string match.
 pub(crate) fn display_sharpening(path: &Path, requested: bool) -> bool {
-    requested && is_shif(path)
+    requested && is_shif(path).unwrap_or(false)
 }
 
-pub(crate) fn is_shif(path: &Path) -> bool {
-    crate::media_input::MediaInput::open(path).is_ok_and(|input| has_brand(input.bytes(), b"SHIF"))
+pub(crate) fn shif_header_len(bytes: &[u8]) -> Option<usize> {
+    brand_box_end(bytes, b"SHIF")
+}
+
+/// Check the major and compatible brands in a complete, bounded ftyp box.
+pub fn is_shif(path: &Path) -> std::io::Result<bool> {
+    crate::media_input::MediaInput::open(path).map(|input| shif_header_len(input.bytes()).is_some())
 }
 
 #[derive(Debug)]
@@ -107,7 +112,7 @@ fn inspect_reader(
         .by_ref()
         .take(INITIAL_SCAN_LIMIT)
         .read_to_end(&mut bytes)?;
-    if !has_brand(&bytes, b"SHIF") {
+    if shif_header_len(&bytes).is_none() {
         return Ok(Inspection {
             embedded_jpeg: None,
         });
@@ -123,7 +128,7 @@ fn inspect_reader(
 }
 
 fn inspect_bytes(bytes: &[u8], display_size: Option<ImageDimensions>) -> Inspection {
-    if !has_brand(bytes, b"SHIF") {
+    if shif_header_len(bytes).is_none() {
         return Inspection {
             embedded_jpeg: None,
         };
