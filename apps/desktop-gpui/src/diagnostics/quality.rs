@@ -1,4 +1,6 @@
 //! Optional real GPU readback. Runs on the main thread with a virtual display.
+pub(crate) mod camera;
+
 use crate::{
     app::preview::drawable,
     app::profile::Profile,

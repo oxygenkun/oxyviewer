@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+    />
+    <title>OxyViewer · 相机实拍检查</title>
+    <style>__REPORT_CSS__</style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <small id="build"></small>
+          <h1>相机实拍检查</h1>
+        </div>
+        <div class="row">
+          <span id="coverage"></span>
+          <button id="download">导出筛选结果 CSV</button>
+        </div>
+      </header>
+      <section>
+        <div class="row spread" id="totals" aria-live="polite"></div>
+        <div id="brands"></div>
+        <p class="sub">品牌卡显示渲染通过数和已覆盖的机型与格式组合。点击品牌筛选，点击机型或文件名查看细节。</p>
+        <div class="row" id="metrics"></div>
+        <details id="performance">
+          <summary id="score"></summary>
+          <p>
+            固定样片集的 P95
+            预算，单位为毫秒。含正确性失败的样片，不随筛选变化。后续区域按区域数统计，其余按文件数统计。
+          </p>
+          <div class="sheet">
+            <table>
+              <thead>
+                <tr>
+                  <th>项目</th>
+                  <th>数量</th>
+                  <th>预算</th>
+                  <th>P50</th>
+                  <th>P95</th>
+                  <th>P99</th>
+                  <th>最大</th>
+                  <th>超限数</th>
+                  <th>最慢样片</th>
+                </tr>
+              </thead>
+              <tbody id="budgets"></tbody>
+            </table>
+          </div>
+        </details>
+        <div id="rechecks"></div>
+      </section>
+      <div class="filters">
+        <input id="search" type="search" aria-label="搜索" placeholder="搜索机型、文件名、镜头或失败原因" />
+        <select id="brand" aria-label="品牌">
+          <option value="">全部品牌</option>
+        </select>
+        <select id="format" aria-label="格式">
+          <option value="">全部格式</option>
+        </select>
+        <select id="status" aria-label="结果">
+          <option value="">全部结果</option>
+          <option>全部通过</option>
+          <option>渲染通过</option>
+          <option>色调差异</option>
+          <option>失败</option>
+          <option>缺样</option>
+          <option>整图超限</option>
+          <option>同文件超限</option>
+          <option>元信息异常</option>
+          <option>分页大图</option>
+          <option>预览超时</option>
+          <option>仅兼容性</option>
+          <option>近似机型</option>
+        </select>
+        <select id="reference" aria-label="原尺寸参照">
+          <option value="">全部原尺寸参照</option>
+          <option>同次拍摄配对</option>
+        </select>
+        <select id="attempt" aria-label="读取次数">
+          <option>首次读取</option>
+          <option>重复读取</option>
+        </select>
+        <button id="reset">重置</button>
+      </div>
+      <div class="sheet" id="grid">
+        <table>
+          <thead id="head"></thead>
+          <tbody id="body"></tbody>
+        </table>
+      </div>
+      <footer class="sub">
+        <p>
+          表头可排序。切换 Δ 为预览与全图的平均通道差。全图 Δ 和同文件 Δ 为最大单通道平均绝对误差，范围
+          0–255。绿色表示通过全部对照。色调差异表示渲染核对通过，但机内图或 FFmpeg
+          对照超限。性能独立统计。横线表示无数据。
+        </p>
+        <details>
+          <summary>测量方法和限制</summary>
+          <p>
+            全图按 32 × 32 对照机内图或格式参照。同文件验证原尺寸 Metal
+            读回与相同文件的解码区域。单通道平均误差上限为 3，参考亮度差达到 0.5 时还需保留至少 75%
+            的亮度细节。渲染核对要求整图和原尺寸区域同时通过。传感器显影用 ColorSync 或独立 LibRaw 对照，HSP
+            用同一主码流的 ColorSync 映射。机内图和 FFmpeg 的误差另列，保留全部超限记录。
+          </p>
+          <p>
+            耗时为每个文件独立进程的服务计时，系统文件缓存可能已热。另在独立批次连续读取元信息，每张读两次。显影对照可能共享系统解码器，抽样不能证明整张图每个像素或物理显示器的色准。
+          </p>
+          <p>地区别名按已核实的关系合并。缺样仅覆盖已列入规格的目标，近似机型和兼容性样本不抵扣原机缺口。</p>
+        </details>
+      </footer>
+    </main>
+    <dialog id="panel">
+      <header>
+        <h2 id="title"></h2>
+        <form method="dialog"><button>关闭</button></form>
+      </header>
+      <article id="details"></article>
+    </dialog>
+    <script type="application/json" id="data">
+      __REPORT_DATA__
+    </script>
+    <script>__REPORT_JS__</script>
+  </body>
+</html>

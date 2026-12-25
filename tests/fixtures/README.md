@@ -2,10 +2,12 @@
 
 Real camera files are **not tracked in git**. They are archived outside the
 repository and restored into this directory (which is git-ignored) when
-needed. Fixture-dependent tests skip automatically when a file is missing.
+needed. Most Rust fixture tests skip when a file is missing. The explicit
+[camera integration checks](../cameras/README.md) report missing inputs.
 
 This is the only fixture root. The former `test/fixtures/media/` directory was
-merged into it, so every fixture now lives directly in `tests/fixtures/`.
+merged into it. Archived Sony fixtures live at the top level. Public camera
+samples and local reports live under `tests/fixtures/cameras/`.
 
 ## Archived fixtures
 
@@ -26,7 +28,7 @@ published here once the archive is uploaded. Until then, ask the maintainer
 for a copy and verify the SHA-256 checksums above after download:
 
 ```bash
-shasum -a 256 tests/fixtures/*
+shasum -a 256 tests/fixtures/DSC* tests/fixtures/IDCLabelInfo.xml
 ```
 
 ## Running fixture-dependent tests
@@ -52,7 +54,6 @@ OXY_RAW_FIXTURE=/path/to/photo.raw \
 runner hard-links them into its own generated directories; see
 [PERF_E2E.md](../../docs/PERF_E2E.md).
 
-Place only redistributable fixture images directly in git. The complete
-matrix will cover ARW, CR2, CR3, NEF, DNG, RAF, RW2, ORF, JPEG, and 8/10-bit
-HEIC, including orientation, color profile, sidecar, and metadata-conflict
-cases.
+Keep third-party camera files out of Git. See the [camera manifests and
+coverage notes](../cameras/README.md) for supported test scopes, original
+formats, orientation controls and known gaps.

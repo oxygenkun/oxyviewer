@@ -422,6 +422,8 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURES="$PWD/target/vi
   regression probes; see [scripts/README.md](scripts/README.md)
 - `tests/perf`: the E2E performance runner, its scenarios and baseline, and the
   ignored generated fixtures and reports; see [docs/PERF_E2E.md](docs/PERF_E2E.md)
+- `tests/cameras`: [camera integration checks](tests/cameras/README.md),
+  pinned sample catalogs, reference decoders and performance reports
 - `tests/fixtures`: camera fixtures and the HIF/RAW fixture metadata; restored
   outside git, see [tests/fixtures/README.md](tests/fixtures/README.md)
 
@@ -488,6 +490,16 @@ cargo test --locked --workspace
 For Tauri commands, shared contracts, IPC, or other cross-boundary changes, run
 both groups. Media performance changes should also run the relevant release
 benchmark and compare the result with `docs/PERFORMANCE.md`.
+
+For camera decoding, framing, metadata or GPUI photo delivery, use the
+[camera suite](tests/cameras/README.md) on macOS with Metal. Its offline
+tests run with `python -m unittest discover -s tests/cameras` after installing
+the test requirements. Start with the public smoke set, then choose the
+affected formats or directions. Check [native detail](tests/cameras/README.md#require-native-detail-from-the-same-file)
+and [latency](docs/PERFORMANCE.md#camera-service-budgets) separately.
+For a complete release run, compare [inspector fields](tests/cameras/README.md#inspector-and-offline-report)
+and review both the rendering and camera color results. Keep
+photos and generated reports in the ignored fixture directory.
 
 Public Rust types live with their feature and are exported through
 `oxy-core::contracts`. After editing a serialized contract or a registered
