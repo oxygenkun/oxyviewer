@@ -35,7 +35,8 @@ fn jpeg_size(frame: Frame, jpeg: &[u8]) -> Option<DisplayDimensions> {
         return None;
     }
     let active = frame.default_crop;
-    let header = super::jpeg::probe(&mut Cursor::new(jpeg), jpeg.len() as u64, || false).ok()?;
+    let header =
+        crate::formats::jpeg::probe(&mut Cursor::new(jpeg), jpeg.len() as u64, || false).ok()?;
     let size = header.encoded_dimensions?;
     if !header.complete
         || header.has_edit_metadata
