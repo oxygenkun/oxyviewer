@@ -2307,7 +2307,7 @@ fn workspace() -> Result<(), String> {
         }
         if stage == "compact" {
             let initial = cx.update(|cx| std::mem::discriminant(&model.read(cx).layout.direction));
-            click(&mut cx, 539., 74.)?;
+            click(&mut cx, 555., 74.)?;
             if let Some(dir) = std::env::var_os("OXY_GPUI_SNAPSHOTS") {
                 cx.capture_screenshot(win.into())
                     .map_err(|e| e.to_string())?

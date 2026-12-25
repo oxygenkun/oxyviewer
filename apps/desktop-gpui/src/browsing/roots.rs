@@ -304,7 +304,7 @@ mod tests {
                         if v.services.changes.try_recv().is_ok() {
                             v.apply_changes(cx);
                         }
-                    })
+                    });
                 });
                 if cx.read(|cx| ready(model.read(cx))) {
                     break;
