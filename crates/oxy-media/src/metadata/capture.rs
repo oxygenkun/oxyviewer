@@ -30,6 +30,14 @@ impl<'a> TagLookup<'a> {
 pub(super) fn from_tags(tags: &[Tag], path: &Path) -> CaptureMetadata {
     let values = TagLookup::new(tags);
     let image_type = format::ImageType::from_path(path);
+    // Some cameras fill fixed-width lens fields with spaces even when unknown.
+    let lens_field = |name| {
+        values
+            .value("EXIF", name)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+    };
     let mut capture = CaptureMetadata {
         aperture: values
             .value("EXIF", "FNumber")
@@ -49,8 +57,8 @@ pub(super) fn from_tags(tags: &[Tag], path: &Path) -> CaptureMetadata {
         captured_at: values.value("EXIF", "DateTimeOriginal").map(str::to_owned),
         camera_make: values.value("EXIF", "Make").map(str::to_owned),
         camera_model: values.value("EXIF", "Model").map(str::to_owned),
-        lens_make: values.value("EXIF", "LensMake").map(str::to_owned),
-        lens_model: values.value("EXIF", "LensModel").map(str::to_owned),
+        lens_make: lens_field("LensMake"),
+        lens_model: lens_field("LensModel"),
         ..CaptureMetadata::default()
     };
 
@@ -117,6 +125,25 @@ mod tests {
         ] {
             assert_eq!(normalize_exposure_compensation(raw), expected);
         }
+    }
+
+    #[test]
+    fn normalizes_camera_lens_padding_before_xmp_overlay() {
+        let mut tags = vec![
+            Tag::new("EXIF", "LensMake", "    "),
+            Tag::new("EXIF", "LensModel", "  55mmF1.4      "),
+        ];
+        let path = Path::new("camera.raf");
+        let capture = from_tags(&tags, path);
+        assert!(capture.lens_make.is_none());
+        assert_eq!(capture.lens_model.as_deref(), Some("55mmF1.4"));
+        tags[1] = Tag::new("EXIF", "LensModel", "");
+        assert!(from_tags(&tags, path).lens_model.is_none());
+        tags.push(Tag::new("XMP", "Lens", "8.8-44.0 mm"));
+        assert_eq!(
+            from_tags(&tags, path).lens_model.as_deref(),
+            Some("8.8-44.0 mm")
+        );
     }
 
     #[test]

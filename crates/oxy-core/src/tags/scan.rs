@@ -704,6 +704,16 @@ mod tests {
                  WHERE path=?1",
                 [photo.to_string_lossy()],
             ).unwrap();
+            // The source is unchanged, but the second photo was read by
+            // an older parser that could discard negative Sony tint.
+            db.execute(
+                "UPDATE embedded_metadata_cache SET
+                 source_revision='1:' || substr(source_revision, instr(source_revision, ':') + 1),
+                 facts=json_set(facts, '$.capture.cameraModel', 'Stale Camera')
+                 WHERE path=?1",
+                [other.to_string_lossy()],
+            )
+            .unwrap();
         }
         assert!(app.shutdown(Duration::from_secs(4)));
         drop(app);
@@ -720,6 +730,16 @@ mod tests {
             },
         )
         .unwrap();
+        app.browse
+            .set_tag_display_directory(root.clone(), nested)
+            .unwrap();
+        let refreshed = app.metadata_service.details(other).unwrap().details;
+        assert_eq!(
+            refreshed.capture_metadata.camera_model.as_deref(),
+            Some("Scan Camera")
+        );
+        assert_eq!(refreshed.metadata.keywords, ["XMP"]);
+
         let replacement = root.join("replacement.jpg");
         app.browse
             .set_tag_display_directory(root.clone(), root)
@@ -731,7 +751,6 @@ mod tests {
         );
         assert_eq!(details.metadata.rating, Some(4));
         assert_eq!(details.width, Some(6));
-
         jpeg(&replacement, "new embedded");
         std::fs::rename(&replacement, &photo).unwrap();
         let details = app.metadata_service.details(photo).unwrap().details;
@@ -1069,9 +1088,13 @@ mod tests {
                 connection.execute("INSERT INTO tag_observations(asset_path,source_size,source_modified,keywords)
                     VALUES (?1,1,1,'[\"observed\"]')", [asset.to_string_lossy()]).unwrap();
                 connection.execute(
-                    "INSERT INTO embedded_metadata_cache(path, source_revision, facts) VALUES (?1, '1:photo', '{}')",
+                    "INSERT INTO embedded_metadata_cache(path, source_revision, facts) VALUES (?1, '2:photo', '{}')",
                     [asset.to_string_lossy()],
                 ).unwrap();
+                assert!(
+                    crate::resources::embedded_metadata::contains(&connection, &asset, "photo")
+                        .unwrap()
+                );
                 crate::storage::schema::clear_cache(&mut connection).unwrap();
                 assert_eq!(
                     crate::library::repo::list_roots(&connection).unwrap().len(),
