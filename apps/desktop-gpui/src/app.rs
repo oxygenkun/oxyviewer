@@ -64,6 +64,7 @@ impl Viewer {
             smoke: false,
             closing: None,
             full_smoke: false,
+            smoke_watch: None,
             video: None,
             gallery_video: false,
             loupe: Default::default(),
@@ -147,6 +148,9 @@ impl Viewer {
     pub(crate) fn load(&mut self, index: usize, cx: &mut Context<Self>) {
         self.count += 1;
         let id = self.count;
+        if self.smoke {
+            self.watch_sample(cx);
+        }
         if self.library.restore.is_some() {
             self.library.restore = None;
             self.library.pending_paths.clear();
@@ -371,6 +375,27 @@ pub fn run() -> Result<(), String> {
     #[cfg(feature = "quality-check")]
     if paths.front().is_some_and(|p| p.as_os_str() == "--quality") {
         return crate::diagnostics::quality::run();
+    }
+    #[cfg(feature = "quality-check")]
+    if paths
+        .front()
+        .is_some_and(|p| p.as_os_str() == "--camera-metadata")
+    {
+        paths.pop_front();
+        return crate::diagnostics::quality::camera::metadata_batch(paths.make_contiguous());
+    }
+    #[cfg(feature = "quality-check")]
+    if paths.front().is_some_and(|p| {
+        p.as_os_str() == "--camera-quality" || p.as_os_str() == "--camera-quality-full"
+    }) {
+        let [mode, path, output] = paths.make_contiguous() else {
+            return Err("Expected a photo and a new output directory".into());
+        };
+        return crate::diagnostics::quality::camera::run(
+            path,
+            output,
+            mode.as_os_str() == "--camera-quality-full",
+        );
     }
     let full_smoke = paths
         .front()

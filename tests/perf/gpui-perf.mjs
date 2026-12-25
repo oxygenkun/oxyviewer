@@ -20,7 +20,7 @@ const timed = process.platform === "darwin" && !looping;
 // Loop mode reuses the same viewer and profile across every pass.
 const sequence = looping ? Array.from({length: runs}, () => files).flat()
   : mode === "heif" ? [...files, ...files] : files;
-const reports = fileURLToPath(new URL("./.reports", import.meta.url));
+const reports = process.env.OXY_GPUI_REPORT_DIR || fileURLToPath(new URL("./.reports", import.meta.url));
 mkdirSync(reports, { recursive: true });
 const samples = [];
 const report = join(reports, "gpui-" + mode + ".json");
@@ -69,7 +69,7 @@ async function measure(args, variant) {
   process.once("SIGTERM", stop);
   try {
     const [status, signal] = await once(child, "close");
-    if (signal) throw new Error(`GPUI interrupted (${signal}). Verify the display is unlocked.\n${stdout}`);
+    if (signal) throw new Error(`GPUI interrupted (${signal}). Verify the display is unlocked.\n${stdout}\n${stderr}`);
     return { status, stdout, stderr, resident };
   } finally {
     clearInterval(sampler);

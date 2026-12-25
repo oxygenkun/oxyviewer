@@ -1,0 +1,631 @@
+make,model,format,id,mode,remark,sha256,name
+Canon,EOS 2000D,CR2,2612,RAW (3:2),,84015493df96c877c0387071a627d6940187d75695b0598694901ac0ff83876a,Canon - EOS 2000D - RAW (3:2).CR2
+Canon,EOS 200D,CR2,2428,RAW (3:2),,ffed1191fc4d832f847274a4ec1c5e34e50083a5aeedee3d5dd8a24f707e9ede,Canon - EOS 200D - RAW (3:2).CR2
+Canon,EOS 200D Mark II,CR3,5869,3:2,,4ea0cbd52b760a5654d3f431c7c9ecf8acdc62a6aa74a2cfbfe651693c740c77,Canon - EOS 200D Mark II - 3:2.CR3
+Canon,EOS 250D,CR3,3382,C-RAW (1:1),compressed RAW with 1:1 aspect ratio,7ece52df8b7ed868e6c6096e6a28f807694768cc045383c541e9707f1a669a5d,Canon - EOS 250D - C-RAW (1:1).CR3
+Canon,EOS 250D,CR3,3383,C-RAW (3:2),compressed RAW with 3:2 aspect ratio,69bdd267defb3d676f41f62a5e5ea65651669a04191cf4e89740917c59cedbcc,Canon - EOS 250D - C-RAW (3:2).CR3
+Canon,EOS 250D,CR3,3384,C-RAW (4:3),compressed RAW with 4:3 aspect ratio,b55eb1a78810ebbfbed5c9a2639a739fee10e93e03f67d239a4708062603de2a,Canon - EOS 250D - C-RAW (4:3).CR3
+Canon,EOS 250D,CR3,3385,C-RAW (16:9),compressed RAW with 16:9 aspect ratio,e81963db1ee6df76bb10fd536b3646cede277f2ca8b26895b1b34debafa03fc4,Canon - EOS 250D - C-RAW (16:9).CR3
+Canon,EOS 250D,CR3,3386,RAW (1:1),uncompressed RAW with 1:1 aspect ratio,1af771b745999f058c89d70514a154007480bdcea0cd6ca7db14f65e6a422a6b,Canon - EOS 250D - RAW (1:1).CR3
+Canon,EOS 250D,CR3,3387,RAW (3:2),uncompressed RAW with 3:2 aspect ratio,ed1bd1bb8dbcf31735fbe52eeabdbd3a32236eda9cb20b132e8847cb0d89517f,Canon - EOS 250D - RAW (3:2).CR3
+Canon,EOS 250D,CR3,3388,RAW (4:3),uncompressed RAW with 4:3 aspect ratio,3ab8d63285f9a5b5c5d76641847cdb14162a7d2968d78f597aedb2e08e902012,Canon - EOS 250D - RAW (4:3).CR3
+Canon,EOS 250D,CR3,3389,RAW (16:9),uncompressed RAW with 16:9 aspect ratio,fc07c0e502bd9d945e510b33d1c20b5b996a487547a642a218b0660a499ec09a,Canon - EOS 250D - RAW (16:9).CR3
+Canon,EOS 4000D,CR2,3241,RAW (3:2),,06daaf663f42d3f6ceb1a837d3ca4db2cfcb5899888ed13510bfa01e3261a896,Canon - EOS 4000D - RAW (3:2).CR2
+Canon,EOS 6D Mark II,CR2,1623,sRAW2 (sRAW) (3:2),,a4bf9842c2222b2eeb95ec71065f9d981c9b5be619b96db7f121e395968a119b,Canon - EOS 6D Mark II - sRAW2 (sRAW) (3:2).CR2
+Canon,EOS 6D Mark II,CR2,1624,sRAW1 (mRAW) (3:2),,c34f6dc459901b44a837cf30eacee19fef548ce5a66c4611d68ed3fae8997498,Canon - EOS 6D Mark II - sRAW1 (mRAW) (3:2).CR2
+Canon,EOS 6D Mark II,CR2,1625,RAW (3:2),,712815b910fa473f7aaeb97c0804292d996b16dd6b974a3ab9a7195a2e41d90c,Canon - EOS 6D Mark II - RAW (3:2).CR2
+Canon,EOS 77D,CR2,1332,RAW (3:2),,811df582d97918987312fa0fceae3ad19a20532a64ebda9782764ac7e629c265,Canon - EOS 77D - RAW (3:2).CR2
+Canon,EOS 800D,CR2,1599,RAW (3:2),,b87a0d727fa61b7da012e3ea738be6c05a24561656cba9265f5e1e6463f6478e,Canon - EOS 800D - RAW (3:2).CR2
+Canon,EOS 850D,CR3,4867,3:2,,47f7747b74073515bdbd65015738bc31947504d68255c5377baa21f179df2486,Canon - EOS 850D - 3:2.CR3
+Canon,EOS 850D,CR3,4868,3:2,,c6e781a58fdbe97fac5b99deb878a8568904aba48de0e4c31076b4d3887e2c91,Canon - EOS 850D - 3:2.CR3
+Canon,EOS 90D,CR3,4649,3:2,,e47981d90142291a2bd7ba5a3dea51a25fff72ad3dad83dd2d2698f3ef5f59a8,Canon - EOS 90D - 3:2.CR3
+Canon,EOS 90D,CR3,4650,3:2,,c8c918b2d1a53e64d7d5009ebac89a920dbba5f766c2f396bb4ec95312b21034,Canon - EOS 90D - 3:2.CR3
+Canon,EOS Kiss M,CR3,3332,3:2,"please contribute the whole set, all 8 samples",49a4bcd16e0236451b73ae052af8a4d0c9872063f79fc62fdf982d462792741c,Canon - EOS Kiss M - 3:2.CR3
+Canon,EOS Kiss X9,CR2,2062,RAW (3:2),,f50cea4641c97c1154a214a686226ba900002f00f4f844af858ef80b9ec8dea6,Canon - EOS Kiss X9 - RAW (3:2).CR2
+Canon,EOS M100,CR2,3531,RAW (3:2),,941d9e696b1d92b4b25a762474e3c5c127e7405dea099c266fa85e39a2454fcc,Canon - EOS M100 - RAW (3:2).CR2
+Canon,EOS M200,CR3,8469,RAW (3:2),,9b900c04ae37ba827b7894e66907657a0b174a74855c40039a8ca0c95583f141,Canon - EOS M200 - RAW (3:2).CR3
+Canon,EOS M200,CR3,8470,CRAW (3:2),,0585a468143c6606936d0ffbff1788c6c02e3610d8ecb50614e21492fbacd052,Canon - EOS M200 - CRAW (3:2).CR3
+Canon,EOS M50,CR3,2663,CRAW (3:2),"CRAW, 1:1",15384b775867ec4c42b11882837f1e368cedc0561832ffab271221e6bb80be4c,Canon - EOS M50 - CRAW (3:2).CR3
+Canon,EOS M50,CR3,4656,3:2,CRAW,27a88fdae82516ba136e12c2cc9b934f25dbaaac24d64ab4e5517f8524463594,Canon - EOS M50 - 3:2.CR3
+Canon,EOS M50,CR3,4657,3:2,RAW,1ba9ad6b51b315b88820eb0fe5fd7f52bc136ba37b1a5ca76825ebfe25b18058,Canon - EOS M50 - 3:2.CR3
+Canon,EOS M50 Mark II,CR3,4430,3:2,please contribute the entire set - crop/no crop x RAW/CRAW,1a3c11d85f48b8c644664b505f69fbdd75eb51270bb8ab556dbc660f0487e957,Canon - EOS M50 Mark II - 3:2.CR3
+Canon,EOS M6,CR2,1382,RAW (3:2),,b3a7a0037600b61d4c26ad03d5cac1801e35fb43a55699db5b77708c96f7338a,Canon - EOS M6 - RAW (3:2).CR2
+Canon,EOS M6 Mark II,CR3,3711,C-RAW (1:1),,0ccbb6c447d0fab996291be9a5c2728cd7367bcc2f640e2a30eae112e13e6c0e,Canon - EOS M6 Mark II - C-RAW (1:1).CR3
+Canon,EOS M6 Mark II,CR3,3713,RAW (3:2),,48be4fbcc36e4f9bf31dd63ba7f97aa906a39b29f6b2caa679506c4cdb20f5a7,Canon - EOS M6 Mark II - RAW (3:2).CR3
+Canon,EOS M6 Mark II,CR3,3714,C-RAW (3:2),,94635c6f91e7d743cee6881cc2519992ae9f9031fd86b49e5d0f16edf5961b55,Canon - EOS M6 Mark II - C-RAW (3:2).CR3
+Canon,EOS M6 Mark II,CR3,3715,RAW (4:3),,8b41dbeadb91c44e596da5fef935fe3acb2154c06afb11123b3079da79a5ec51,Canon - EOS M6 Mark II - RAW (4:3).CR3
+Canon,EOS M6 Mark II,CR3,3716,C-RAW (4:3),,9bb482b003a0749af615a9b3e52616b01a2ad2794a2d9fe47fafcf6bdcb9a35a,Canon - EOS M6 Mark II - C-RAW (4:3).CR3
+Canon,EOS M6 Mark II,CR3,3717,RAW (16:9),,4f89f3770c794a0ca5af86b84f1f694eb5a0f553b64f85fc1ba3ddf412a211b8,Canon - EOS M6 Mark II - RAW (16:9).CR3
+Canon,EOS M6 Mark II,CR3,3718,C-RAW (16:9),,2f766ce3b220a16430be3bcca96da58e3567cc7a04d7c46a18770f56b5a70dd1,Canon - EOS M6 Mark II - C-RAW (16:9).CR3
+Canon,EOS M6 Mark II,CR3,3719,RAW (1:1),,6a7d52f7ae5e12b58cfebd39d82e8d71f35e6c6216775569eea7a7e168f83fac,Canon - EOS M6 Mark II - RAW (1:1).CR3
+Canon,EOS R,CR3,4515,3:2,ISO 100,89bd55532b0cceb5efa360e97827ba35c2076bce0de4675f3a4413a883dac880,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4543,3:2,ISO 100,1b3efe0664a28a0decb53e225cbfecdbc0dd27d85abdc4683fc2a4add5129b4d,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4611,3:2,,cfd118af4477ef37538eb953421572a7a5c80694e59764049223107cc0c9ae83,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4643,3:2,,4b0809c4fca8c00d84df0a1b0ebbe4959784e50bf865616f151e67d76a9e4b01,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4663,3:2,CRAW 1.6x crop dualpixel,c1f07fa57aa76290df640a15f2a1a74deb21519b0c99051941c47b36c685246d,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4664,3:2,CRAW 1.6x crop,90bbf397b592f9ce9799477df4affbdf0025578c07eac26f928696b0d40d5121,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4667,3:2,RAW 1.6x crop dualpixel,08ae87dd40cf051d2073d0eb2309548297ce8780e0d956bd766fe36dc561d7d1,Canon - EOS R - 3:2.CR3
+Canon,EOS R,CR3,4668,3:2,RAW 1.6x crop,78ef0efef541c2618b9f95915e825726fc31b06f7d61149167f5af620f6b4c30,Canon - EOS R - 3:2.CR3
+Canon,EOS R10,CR3,5871,3:2,,5d2e076d38e7835d4c4f13dc2030a913cc573a31d7199b60777d23a25ccc3ef9,Canon - EOS R10 - 3:2.CR3
+Canon,EOS R10,CR3,5873,3:2,,dd33ee51dfcb142e8954e1ce375d60786459b4194968831e65d62d86d2c0a8cb,Canon - EOS R10 - 3:2.CR3
+Canon,EOS R10,CR3,5907,3:2,,15d017f0770b3da17180077617ffe07b786a1ec2cb36297f81a82a27a54756db,Canon - EOS R10 - 3:2.CR3
+Canon,EOS R10,CR3,8185,RAW (3:2),,2dc0bbdf04c93ca62c914604f644c735286037912d6fba609d0cb78d00acd097,Canon - EOS R10 - RAW (3:2).CR3
+Canon,EOS R100,CR3,7896,RAW (3:2),,6d83217d58a5e6d2dabcf470430e91a16676b60531c025b81fa7453fc74b0521,Canon - EOS R100 - RAW (3:2).CR3
+Canon,EOS R100,CR3,7897,CRAW (3:2),,0b66842b2fe00329ebc05fe8ab9357ddbbe1a0a2d2e69a2893102de7fdf5c942,Canon - EOS R100 - CRAW (3:2).CR3
+Canon,EOS R3,CR3,5051,3:2,please contribute the entire set,295d46a4d5383895e63126f67000d4352a5bb425ee4d8b16eb6b6c284bdf7994,Canon - EOS R3 - 3:2.CR3
+Canon,EOS R5,CR3,4691,"RAW, 1.6 crop, dual-pixel (3:2)",,10a1116bd00e92314b09382b403f76706b1eeab3ce33234a6c75fe25ed289756,"Canon - EOS R5 - RAW, 1.6 crop, dual-pixel (3:2).CR3"
+Canon,EOS R5,CR3,4692,3:2,RAW 1.6crop no dualpixel,dc3ef975ef029fe527ba6cafa0f899720cfdcbcfb4f590edcff81f26d499c2f0,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5,CR3,4693,3:2,RAW dualpixel,d52fca2f9233211d7912632f0f27b7284807ed3262627bfce7e4f12cf343820e,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5,CR3,4694,3:2,RAW no dualpixel,21430c36387efe65bd09ac0fcd724bfd959d93dd391ec811a1b741c8663becb5,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5,CR3,4695,3:2,CRAW 1.6crop dualpixel,88497fe7f71018ce35810e6b033fb696c7792b57e8c73e842d8326095287526a,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5,CR3,4696,3:2,CRAW 1.6crop no dualpixel,a5f4935e0331cc16003c0b1ab6c657272739e82175557aaae576e78a8262511b,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5,CR3,4697,3:2,CRAW dualpixel,00b80633af35c0f85b0299a1d2ea87c6788a9007a1df8a3c5c05ea487b2549e1,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5,CR3,4698,3:2,CRAW no dualpixel,2deae46b816e56ba91ae7a3892ca121290e12d5b22afb11f5b05a3d8f09f759f,Canon - EOS R5 - 3:2.CR3
+Canon,EOS R5 Mark II,CR3,7881,RAW (3:2),,d6e6aa3b493ea8936dff0efb0cc17c87471437e7317bce37c8c82ba08b9cab7b,Canon - EOS R5 Mark II - RAW (3:2).CR3
+Canon,EOS R5 Mark II,CR3,7882,CRAW (3:2),,b3c08a5c7a97299dfd58896a12b939e7b43ec78682761812524825e6e5d087be,Canon - EOS R5 Mark II - CRAW (3:2).CR3
+Canon,EOS R5 Mark II,CR3,7883,RAW (3:2),APS-C mode,9f88c0ff012924193b7f4497559d133dfe626766d600b5d67689156721739ead,Canon - EOS R5 Mark II - RAW (3:2).CR3
+Canon,EOS R5 Mark II,CR3,7884,CRAW (3:2),APS-C mode,6a597497776a6abbfab8fcf12d0086ac7a3f8afea2879d61accf6bbf48d357d7,Canon - EOS R5 Mark II - CRAW (3:2).CR3
+Canon,EOS R50,CR3,6645,CRAW (3:2),electronic Shutter mode,38fc458f2f74d0cfa04afd0ce513b40797080079f0786bedbfc55c39cc28d7d8,Canon - EOS R50 - CRAW (3:2).CR3
+Canon,EOS R50,CR3,6646,CRAW (3:2),mechanic Shutter mode,b79af9ffa184dd740e8af7a9f451f7150053d7e456b3435ca2e43bbbf5f65026,Canon - EOS R50 - CRAW (3:2).CR3
+Canon,EOS R50,CR3,6647,RAW (3:2),electronic Shutter mode,979d27717906ce0d7b66132a68eb01cf63d22388de1808239ee65991184540c5,Canon - EOS R50 - RAW (3:2).CR3
+Canon,EOS R50,CR3,6648,RAW (3:2),mechanic Shutter mode,cbc0666f27d37007203df53f3668c30d3980aab93c3e33e7bff41c72b77414e9,Canon - EOS R50 - RAW (3:2).CR3
+Canon,EOS R50 V,CR3,8403,RAW (3:2),,955ff98710505498ce7f98cbcc5875793ef2d6941b3b5692ed3baf2817ee7c9f,Canon - EOS R50 V - RAW (3:2).CR3
+Canon,EOS R6,CR3,4659,3:2,CRAW 1.6x crop,74abb0a113d075ad9887a058082f40dd2a938c4813a08474d82356f11a027778,Canon - EOS R6 - 3:2.CR3
+Canon,EOS R6,CR3,4660,3:2,CRAW,4775df76433b1e5844bc7a42b95d93efc8438c0a4cd9681e120e23fe3e3007e8,Canon - EOS R6 - 3:2.CR3
+Canon,EOS R6,CR3,4661,3:2,RAW 1.6x crop,6156ee9cfd1a61e08719a8309095d05162891fd2adb8dd1505b31d4716dcee05,Canon - EOS R6 - 3:2.CR3
+Canon,EOS R6,CR3,4662,3:2,RAW,81fab349ae9080fd0172583b7fd5ea36806e95ffa434909d2ccc6527dde34ee6,Canon - EOS R6 - 3:2.CR3
+Canon,EOS R6 Mark II,CR3,6402,3:2,"raw, full frame",1a93f96556aabbc4a7260750ab0a191ec7926bb978fe8428bf3465121da730d6,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6403,3:2,"raw, 1.6x crop",b9ff8d98be99bb22effe47c61906dadcb214b0909699cb4fa1ff089b2f889a07,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6404,3:2,"dual pixel raw, 1.6x crop",6a82fe3b643ba42c96655108734999599c1c2f34e463951af7cc4b48325f7332,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6405,3:2,"dual pixel raw, full frame",9ecb9254ff3873091a7f69e5af8509547a4d2cda3c715c1ddb4397067fd4ebc4,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6406,3:2,"dual pixel C-raw, full frame",18a3ce780ed5433dc9b078f94bb8bd87927b0877331cce9597078f0dd4313c9f,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6407,3:2,"dual pixel C-raw, 1.6x crop",deed19ea7b5178c70f64710c97bcdc9d21f6610c19b42a2310223e51034d4fc8,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6408,3:2,"C-raw, 1.6x crop",51ae1e673d2801d8a54f33dd8669c43034c506e2d355e75b26c0648e2f14a431,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark II,CR3,6409,3:2,"C-raw, full frame",409eb724212abde94e18fbd3170abf3264951fab13384c36cbf6fb4f22ea4201,Canon - EOS R6 Mark II - 3:2.cr3
+Canon,EOS R6 Mark III,CR3,8961,RAW (3:2),Full-frame,e491e4bb960961b5fa299361bf698310a80cbe7b15d30d8dad3bb21bc5457dab,Canon - EOS R6 Mark III - RAW (3:2).CR3
+Canon,EOS R6 Mark III,CR3,8962,CRAW (3:2),Full-frame,1395adbae77aaf0ea344fbe2eb2eb7ff825ccae815177cc499fb65e55eaaa495,Canon - EOS R6 Mark III - CRAW (3:2).CR3
+Canon,EOS R6 Mark III,CR3,8963,RAW (3:2),Crop-frame,1f533686b2230817dac98266a6cc8ffd960413c109965768b7efc05cc1ca96eb,Canon - EOS R6 Mark III - RAW (3:2).CR3
+Canon,EOS R6 Mark III,CR3,8964,CRAW (3:2),Crop-frame,7e1a5d84297a52853b0bbe5a5c03a5d4f5b93e00b7020271523240f9cabfe50e,Canon - EOS R6 Mark III - CRAW (3:2).CR3
+Canon,EOS R7,CR3,5633,3:2,RAW,887439cb1a45becd6a5c85fe75ae10e6c520a9f13a8b9ed077c6cf5d7c37700c,Canon - EOS R7 - 3:2.CR3
+Canon,EOS R7,CR3,5634,3:2,cRaw,10a18e3f01ca9cd93408496d3853388ef140830548bfeed4237e40f967eb9d5c,Canon - EOS R7 - 3:2.CR3
+Canon,EOS R7,CR3,5635,3:2,C-RAW wit Dual Pixel,c01cee1b598120668370892c16a73da915f2aaec8169c5c60a96efd98d9aa220,Canon - EOS R7 - 3:2.CR3
+Canon,EOS R7,CR3,5636,3:2,RAW wit Dual Pixel,b87079049afda620c88717e4b895bc80646428b41795f43f10ac0cc06ad0d496,Canon - EOS R7 - 3:2.CR3
+Canon,EOS R8,CR3,6585,3:2,RAW Full Frame,7d5c6dbb11ff7e6ee58715d90a20f5d801e8b103f4711ff6ea329ceafcef254c,Canon - EOS R8 - 3:2.CR3
+Canon,EOS R8,CR3,6587,3:2,CRAW Full Frame,df33cf394573645ce03dea1b2e9f0b5cc2b7734e9e3391ee7114151414cf2812,Canon - EOS R8 - 3:2.CR3
+Canon,EOS R8,CR3,6588,3:2,RAW Full Frame Dual Pixel,c1dac426c6e3cba0409e13ab65e22639d6831792685dda2de39b4e50a68531f8,Canon - EOS R8 - 3:2.CR3
+Canon,EOS R8,CR3,6589,3:2,CRAW Full Frame Dual Pixel,f2caa26172e94ddb893c6e1a594c23b95b8d3197a5e7243f84ed4b0ab2f682cd,Canon - EOS R8 - 3:2.CR3
+Canon,EOS REBEL T7i,CR2,4067,RAW (3:2),somehow the camera name is different,ae5155e5a0b83d009cd8fee82a19b051b391db100a638e16368a9af6d8d509b6,Canon - EOS REBEL T7i - RAW (3:2).CR2
+Canon,EOS RP,CR3,4671,3:2,CRAW 1.6x crop,4a859ab137f792aedaf3416b0aad1497ebaab02052a49453902e226699154aa7,Canon - EOS RP - 3:2.CR3
+Canon,EOS RP,CR3,4672,3:2,CRAW,bd3270610593d37ff8a399908bb9406a4e32f9151d55bf19ac1cf8f10d787b46,Canon - EOS RP - 3:2.CR3
+Canon,EOS RP,CR3,4673,3:2,RAW 1.6x crop,7d4ba45dc9264d598336133593c677b09774bcdf13b602ee770e72415a652a16,Canon - EOS RP - 3:2.CR3
+Canon,EOS RP,CR3,4674,3:2,RAW,dcbd0f6f9929de2e2331b0fd10a9d01e7cfd04c5a5e4038456de1647d714cdf2,Canon - EOS RP - 3:2.CR3
+Canon,EOS Rebel SL2,CR2,3761,RAW (3:2),Canon SL2 with lense 24-105 EF F/3.5-5.6 - WB on Sun (5200K) - Mode Av,f9a5533c4c66a3c6cc050074939b635ad0bce086edce98f875ba187964950229,Canon - EOS Rebel SL2 - RAW (3:2).CR2
+Canon,EOS Rebel SL3,CR3,3738,3:2,please contribute the whole set (see front page),6f26a2e4ea5a3e3b859662c9b01da6b24731413835aa601065bff1d7f30c6092,Canon - EOS Rebel SL3 - 3:2.CR3
+Canon,EOS Rebel T100,CR2,4750,RAW (3:2),,b9fab78e2db2496abc2bd9aec3a3bee81ba2898c68212a468c17c47a7be1ab36,Canon - EOS Rebel T100 - RAW (3:2).CR2
+Canon,EOS Rebel T7,CR2,3329,RAW (3:2),,f32fe3e691b6bddf7ecef23050bb197c64c3b5c6811e5c24201d76244ae20e81,Canon - EOS Rebel T7 - RAW (3:2).CR2
+Canon,EOS Rebel T7i,CR2,3437,RAW (3:2),,03fb55af71f384ada6b6aa0ca93279d48cf5fbd13651a323408d2fd97e1d1f7c,Canon - EOS Rebel T7i - RAW (3:2).cr2
+Canon,EOS-1D X Mark III,CR3,4654,3:2,CRAW,e5755d1414a2dd51fb0120b272058f00b0199861646070c00304d927eb119560,Canon - EOS-1D X Mark III - 3:2.CR3
+Canon,EOS-1D X Mark III,CR3,4655,3:2,RAW,8f38b9de90eaebefcd54022fcbfdf38e05fb86831c4c976c8ac05c599e63535b,Canon - EOS-1D X Mark III - 3:2.CR3
+Canon,PowerShot G1 X Mark III,CR2,2695,RAW (3:2),,ca052ed025432fdacfba7347cb4374fa3b727155912a91c42ed9a275d13bedf5,Canon - PowerShot G1 X Mark III - RAW (3:2).CR2
+Canon,PowerShot G5 X Mark II,CR3,3505,C-RAW (1:1),,7d1160f4c7159dd30daae7a99a575d0c37dc11493aa6c796e1ff9e504c2bdd8f,Canon - PowerShot G5 X Mark II - C-RAW (1:1).CR3
+Canon,PowerShot G5 X Mark II,CR3,3506,C-RAW (3:2),,16d7b944344004c866bf2f84c5673969e76adfe16e5fb4388da48c72bdd58058,Canon - PowerShot G5 X Mark II - C-RAW (3:2).CR3
+Canon,PowerShot G5 X Mark II,CR3,3507,C-RAW (4:3),,53eec9eecf1a7270b06750efe73f90712d5649ab50e41a7310d37c3097689e54,Canon - PowerShot G5 X Mark II - C-RAW (4:3).CR3
+Canon,PowerShot G5 X Mark II,CR3,3508,C-RAW (16:9),,71b2f703c09be153e48ff0075772f19ea0a2c2e81acc08d11e0a979ba79f07ce,Canon - PowerShot G5 X Mark II - C-RAW (16:9).CR3
+Canon,PowerShot G5 X Mark II,CR3,3509,RAW (1:1),,13bc9926954dd62f2b84c1539428554754c078953c7af9baa5650cb85237aec8,Canon - PowerShot G5 X Mark II - RAW (1:1).CR3
+Canon,PowerShot G5 X Mark II,CR3,3510,RAW (3:2),,16f69a73e25e0555259a942d65be816042dcb3af03505b25335e5d02ad6f2af6,Canon - PowerShot G5 X Mark II - RAW (3:2).CR3
+Canon,PowerShot G5 X Mark II,CR3,3511,RAW (4:3),,322c8e0765513e94071fc84fa29c39ba6cbd5fd70be1a657d7d7fe55dbd54fc9,Canon - PowerShot G5 X Mark II - RAW (4:3).CR3
+Canon,PowerShot G5 X Mark II,CR3,3512,RAW (16:9),,feb0ece1244ba45f179f48ad1a52c887e6042a605927156d9b944d1305f10d59,Canon - PowerShot G5 X Mark II - RAW (16:9).CR3
+Canon,PowerShot G7 X Mark III,CR3,6053,3:2,This is the normal raw file (not the C-Raw) version.,63ce623055dd2ac7374e0b1c645a4eabc7e181cd12c2039625f64b4e63a5ee86,Canon - PowerShot G7 X Mark III - 3:2.CR3
+Canon,PowerShot G7 X Mark III,CR3,6054,3:2,"This is a ""C-Raw"" file.",29fa26718f2791f8dc3a69d8517d0575f8cf165492253671e7b1a5151a512f02,Canon - PowerShot G7 X Mark III - 3:2.CR3
+Canon,PowerShot G9 X Mark II,CR2,1575,RAW (3:2),,f91f1a3b6fa66b2e15fd26c1bd78e1eb19dfa7e6a3886aff36e7ab96fd1c319c,Canon - PowerShot G9 X Mark II - RAW (3:2).CR2
+Canon,PowerShot SX70 HS,CR3,3276,"RAW, 4:3 (4:3)",,3b346078836f933f505338ba45965be17a39cac82bfffc7006db07e3af944839,"Canon - PowerShot SX70 HS - RAW, 4:3 (4:3).CR3"
+Canon,PowerShot SX70 HS,CR3,3277,"RAW, 3:2 (3:2)",,26d5f6deebb65e5a544d7d1b7706dca2bb8b06642065aa725c1394054e9b717d,"Canon - PowerShot SX70 HS - RAW, 3:2 (3:2).CR3"
+Canon,PowerShot SX70 HS,CR3,3278,"RAW, 16:9 (16:9)",,1b2b52b08f8a0701fccd6c9371cd5160105db8b6cbcd0b8e8ada47d680aac30c,"Canon - PowerShot SX70 HS - RAW, 16:9 (16:9).CR3"
+Canon,PowerShot SX70 HS,CR3,3279,"RAW, 1:1 (1:1)",,ca34fd5a464ddcca13ff66376da685630045e82050af3136570c7f804bc130c8,"Canon - PowerShot SX70 HS - RAW, 1:1 (1:1).CR3"
+Canon,PowerShot SX70 HS,CR3,3280,"C-RAW, 4:3 (4:3)",,ab5a2da7ee80c2ef2ae05bda30b0e70c1fad81e81f6d1994aeb520b83ef662c1,"Canon - PowerShot SX70 HS - C-RAW, 4:3 (4:3).CR3"
+Canon,PowerShot SX70 HS,CR3,3281,"C-RAW, 3:2 (3:2)",,5c37f0d865c79e22156f684281773dc4bf550f8ae1bfce2acc23cacb07a7893c,"Canon - PowerShot SX70 HS - C-RAW, 3:2 (3:2).CR3"
+Canon,PowerShot SX70 HS,CR3,3282,"C-RAW, 16:9 (16:9)",,fad9653d691d002bc2de4f1e98366e6031351412fd45523d2cd753fbc4645e62,"Canon - PowerShot SX70 HS - C-RAW, 16:9 (16:9).CR3"
+Canon,PowerShot SX70 HS,CR3,3284,"C-RAW, 1:1 (1:1)",,fef71beb2df8bd94ccf2bd9783e8d696a59f71cce494f94aca4c122fed911e1a,"Canon - PowerShot SX70 HS - C-RAW, 1:1 (1:1).CR3"
+Canon,PowerShot V1,CR3,8500,CRAW (3:2),,0a0abfd81b3a34fa513ac8ed24c809275160d65b07e892c2eb4353b77c535a31,Canon - PowerShot V1 - CRAW (3:2).CR3
+Fujifilm,GFX 100,RAF,3772,16bit 16bit uncompressed (4:3),16 bit uncompressed. Metz 70MZ-5,1ffdc1b8e9bbd5bd2a465a0e7a417ed96dd267340f295299b4b1c0831f2a1f29,Fujifilm - GFX 100 - 16bit 16bit uncompressed (4:3).RAF
+Fujifilm,GFX 100,RAF,3773,16bit 16bit compressed (4:3),16 bit lossless-compressed. Metz 70MZ-5,018781e126842596fcf3876b3fb6cd8973dc3936ccc753ee8648618be8889287,Fujifilm - GFX 100 - 16bit 16bit compressed (4:3).RAF
+Fujifilm,GFX 100,RAF,3774,14bit 14bit uncompressed (4:3),14 bit uncompressed. Metz 70MZ-5,8afd3433229d564b53d25d9abbe8351da3b4b242cc9f2eaf4b8be4c2ffb09657,Fujifilm - GFX 100 - 14bit 14bit uncompressed (4:3).RAF
+Fujifilm,GFX 100,RAF,3775,14bit 14bit compressed (4:3),14 bit lossless-compressed. Metz 70MZ-5,0e7dad9819a748bb3d3be26bbf5770d4968e2d80b9cb41d97036bf7c27f7bfe7,Fujifilm - GFX 100 - 14bit 14bit compressed (4:3).RAF
+Fujifilm,GFX 50R,RAF,2979,14bit 14bit compressed (3:2),,35109fc20a849026c43c47674902431ef5a2d54b09b616995263dc75df17912f,Fujifilm - GFX 50R - 14bit 14bit compressed (3:2).raf
+Fujifilm,GFX 50R,RAF,2980,14bit 14bit uncompressed (3:2),,9d0570010a36fda60823de10837c47b39d7693ad8a87e531c859cfe411e41172,Fujifilm - GFX 50R - 14bit 14bit uncompressed (3:2).raf
+Fujifilm,GFX 50S,RAF,1435,14bit 14bit compressed (3:2),,a7124d13910e0241a6b035154bc1fcdb7be4439371d043b1e1950a0251feb51e,Fujifilm - GFX 50S - 14bit 14bit compressed (3:2).RAF
+Fujifilm,GFX 50S,RAF,1436,14bit 14bit uncompressed (3:2),,bb7c832430549029ddfc61224b97cc40a5149ec363e11c566a57de65d9582ec9,Fujifilm - GFX 50S - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,GFX100 II,RAF,7174,14bit 14bit uncompressed (4:3),,b7b329bcbfcc07c5523a2b172a5173f4de4b841c8315078a1b69150ddaa16f30,Fujifilm - GFX100 II - 14bit 14bit uncompressed (4:3).RAF
+Fujifilm,GFX100 II,RAF,7175,16bit 16bit compressed (4:3),,fed86662d870e53b547db4f29af5e2d149acdcb500f8b4213854a0f85ef0b45b,Fujifilm - GFX100 II - 16bit 16bit compressed (4:3).RAF
+Fujifilm,GFX100 II,RAF,7176,14bit 14bit compressed (4:3),,03cf2a46b6b6b058547bbbbb46f2cd6fd546a7839f082da614a1e295b36368fa,Fujifilm - GFX100 II - 14bit 14bit compressed (4:3).RAF
+Fujifilm,GFX100 II,RAF,7177,16bit 16bit compressed (4:3),,03779433aae42fcd7fa8fe2cc53145cb4d80c7c9ebfbe0a34fd6b995e3935dc3,Fujifilm - GFX100 II - 16bit 16bit compressed (4:3).RAF
+Fujifilm,GFX100 II,RAF,7179,14bit 14bit compressed (4:3),,6685f914523a00db587deeb4192f7287dc019718ffe1c3e217d6b01c8cebe1ee,Fujifilm - GFX100 II - 14bit 14bit compressed (4:3).RAF
+Fujifilm,GFX100RF,RAF,8090,16bit uncompressed (4:3),,dad07d5635a5ad6ffd169657a333de7258a87ab18689945540832e28bff85586,Fujifilm - GFX100RF - 16bit uncompressed (4:3).RAF
+Fujifilm,GFX100RF,RAF,8091,16bit compressed (4:3),,14bed5ac8191d6f2a7c82984e3bf6470ad4740df329293eac42b8018cc6a668a,Fujifilm - GFX100RF - 16bit compressed (4:3).RAF
+Fujifilm,GFX100RF,RAF,8092,16bit lossless compressed (4:3),,a509f06feb9aed19936fe0c843279f5995e21c1176be6f4823dabb4908f32cfb,Fujifilm - GFX100RF - 16bit lossless compressed (4:3).RAF
+Fujifilm,GFX100RF,RAF,8093,14bit uncompressed (4:3),,abead251c364f6b674444f3833115843050e31ea0e5eafb26d36c29b116314b3,Fujifilm - GFX100RF - 14bit uncompressed (4:3).RAF
+Fujifilm,GFX100RF,RAF,8094,14bit compressed (4:3),,00eca3fd065af93935a1e6bb94baeb8fecde2372ec3d2aaea4f633112853fa79,Fujifilm - GFX100RF - 14bit compressed (4:3).RAF
+Fujifilm,GFX100RF,RAF,8095,14bit lossless compressed (4:3),,d7727531b5c2d9ed2b1297baf5767df08d15ee4ba52749c3f4882bfdf6a8d953,Fujifilm - GFX100RF - 14bit lossless compressed (4:3).RAF
+Fujifilm,GFX100S,RAF,4493,16bit 16bit uncompressed (4:3),,79bd20f5ed2fe5c0d1d0ff5b317dedb41f16feb55e693e5569e165fd1c7bcaa4,Fujifilm - GFX100S - 16bit 16bit uncompressed (4:3).RAF
+Fujifilm,GFX100S,RAF,4494,14bit 14bit uncompressed (4:3),,fef6ac253fd50897bd6c8c5a8d5bb912d2c94c5c1402cdc66584809af757a24a,Fujifilm - GFX100S - 14bit 14bit uncompressed (4:3).RAF
+Fujifilm,GFX100S,RAF,4495,16bit 16bit lossless compressed (4:3),,a7bf8f061b603f7ef5fd29276eb6b2ac57355ca2f589a340117bfff0d03c065c,Fujifilm - GFX100S - 16bit 16bit lossless compressed (4:3).RAF
+Fujifilm,GFX100S,RAF,4496,14bit 14bit lossless compressed (4:3),,d3f5503ed0955d263e0997dab06e1575f927108827a182f27f656ec87ec20dc9,Fujifilm - GFX100S - 14bit 14bit lossless compressed (4:3).RAF
+Fujifilm,GFX100S,RAF,4497,14bit 14bit compressed (4:3),,1be3e443b42a1ed2a5607eb25013bd06bc6da2bb86bac0a1220cbe82338dac50,Fujifilm - GFX100S - 14bit 14bit compressed (4:3).RAF
+Fujifilm,GFX100S,RAF,4503,16bit 16bit compressed (4:3),,1bb4608b61861a3d9e85b0ca6c00689b8ba4620cbe8579374d958c21ed08edf0,Fujifilm - GFX100S - 16bit 16bit compressed (4:3).RAF
+Fujifilm,GFX100S II,RAF,7772,16bit uncompressed (4:3),16bit-uncompressed,10e007f3d1aef2ac9bf4da063ea1983e44515af818bf0ab63e3703cd67803810,Fujifilm - GFX100S II - 16bit uncompressed (4:3).RAF
+Fujifilm,GFX100S II,RAF,7773,16bit compressed (4:3),16bit-compressed,63527912c729242e7fd7b325c915de5d80ca19d1d33a72271a397a6cb1d2c400,Fujifilm - GFX100S II - 16bit compressed (4:3).RAF
+Fujifilm,GFX100S II,RAF,7774,16bit compressed (4:3),16bit-lossless,a3128019d348c39575a808656070818332055b6a20b1b9aed0a8a1fc17555d90,Fujifilm - GFX100S II - 16bit compressed (4:3).RAF
+Fujifilm,GFX100S II,RAF,7775,14bit uncompressed (4:3),14bit-uncompressed,c133fccfed39a07495cf04d47c75a756b82791b7504e0ea7d5f9fa6b3397b6cb,Fujifilm - GFX100S II - 14bit uncompressed (4:3).RAF
+Fujifilm,GFX100S II,RAF,7776,14bit compressed (4:3),14bit-lossless,208e35c31c16eceaf32ebeb4e4a9b19f33dd8f9975085d23b9545bdb9c699468,Fujifilm - GFX100S II - 14bit compressed (4:3).RAF
+Fujifilm,GFX100S II,RAF,7777,14bit compressed (4:3),14bit-compressed,acfbba3f6682d4d7b557dc060fa8e57af9e8260215238cf5b9ec7b7d663fd976,Fujifilm - GFX100S II - 14bit compressed (4:3).RAF
+Fujifilm,GFX50S II,RAF,5002,14bit 14bit uncompressed (4:3),,cf53a9018d5a77cd854ea0a91afee2a35ac8fab8f814020d79f728f99ba99892,Fujifilm - GFX50S II - 14bit 14bit uncompressed (4:3).RAF
+Fujifilm,GFX50S II,RAF,5003,14bit 14bit compressed lossless (4:3),,4aada4653d7f876ee5e7b1cff36671d7820600adb98af39e8fb7c41ae0ace96d,Fujifilm - GFX50S II - 14bit 14bit compressed lossless (4:3).RAF
+Fujifilm,GFX50S II,RAF,5004,14bit 14bit compressed (4:3),,59699d3063a9900eb5f226da664473c6081ed2cfe4d4529b7cd45afa2f1cac62,Fujifilm - GFX50S II - 14bit 14bit compressed (4:3).RAF
+Fujifilm,X-A5,RAF,2526,14bit 14bit uncompressed (3:2),,46daaf8c2b07f40bd01f737181d048a497bb0a87615a1fde65809fdd5de86bf1,Fujifilm - X-A5 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-A7,RAF,3879,14bit 14bit uncompressed (3:2),,97db251dd129663da00d33e8eb4d7932d222f58d99ff7311c09cc277de5b6f18,Fujifilm - X-A7 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-E3,RAF,1864,14bit 14bit uncompressed (3:2),,b2aeb7fd72a9ea116b1dcc2c8a8cf5462b15757ba3aca33bad8ce36339a1642f,Fujifilm - X-E3 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-E3,RAF,1865,14bit 14bit compressed (3:2),,03d6e79ae79107c51d0e1c1c9e488a0ab20268cd9fe43f47d8ea3ea310df35c6,Fujifilm - X-E3 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-E4,RAF,4446,14bit 14bit compressed lossless (3:2),,ce4215079e4c6c8a86d493e15f6e574e4aa7684b346ef3439026c835ed2c8948,Fujifilm - X-E4 - 14bit 14bit compressed lossless (3:2).RAF
+Fujifilm,X-E4,RAF,4448,14bit 14bit compressed (3:2),,abf49096ad13a2a16a4e11ec25e1455ff800335cb6549215ceac2db8229cb8d7,Fujifilm - X-E4 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-E4,RAF,4449,14bit 14bit uncompressed (3:2),,7f0084fd7c5ad96adb661c0a8863bab832a3e208394036623b89fc9c40ba53bc,Fujifilm - X-E4 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-E5,RAF,8507,14bit uncompressed (3:2),,7595cf39268d2b026773fe5648f0d96c93a3781d0c73c90604e16866ae9fbf0e,Fujifilm - X-E5 - 14bit uncompressed (3:2).RAF
+Fujifilm,X-E5,RAF,8508,14bit lossless compressed (3:2),,ff94e2e0d90ba29cacfacceab150a666e329945bd9e281cfced9564d06fc4070,Fujifilm - X-E5 - 14bit lossless compressed (3:2).RAF
+Fujifilm,X-E5,RAF,8509,14bit lossy compressed (3:2),,28f56cc9784164209e92fae209bdcc78267bd692aa2fb964595485f7e93692ab,Fujifilm - X-E5 - 14bit lossy compressed (3:2).RAF
+Fujifilm,X-H1,RAF,2537,14bit 14bit compressed (3:2),,5210bf896d2757cecda88bab0a87ef0b534d4b36c31dc08d5db7cd8f5bbf9b4e,Fujifilm - X-H1 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-H1,RAF,2538,14bit 14bit uncompressed (3:2),,e45d6da859a614537588ea7d9a2f8d16141719b6545dac1f994b832787750e3c,Fujifilm - X-H1 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-H2,RAF,6001,14bit 14bit compressed (3:2),,caeadb2666f6c5d9bbe32fbe692c2079b6a7e028f8514a13173f360656d08507,Fujifilm - X-H2 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-H2,RAF,6002,14bit 14bit compressed (3:2),Lossless compression,109be38f59963c9b8ff289ebe1f5ec9168c52f609e5b601432bd194520b4605b,Fujifilm - X-H2 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-H2,RAF,6003,14bit 14bit uncompressed (3:2),,3e76f4b2c75adedc622fae3e2e27c3784ba120d7c00fc68cffb2bdaaf9508797,Fujifilm - X-H2 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-H2S,RAF,6007,14bit 14bit compressed (3:2),lossless compression,6738634a3d7256a9d05f943a78f4f0f1e08d8f1730d8964c7a9cfdbf113654f5,Fujifilm - X-H2S - 14bit 14bit compressed (3:2).raf
+Fujifilm,X-H2S,RAF,6008,14bit 14bit uncompressed (3:2),uncompressed,6f41bbc27e830845c910cd620d58ea5fcdb86ba1761dfc04f1868d1bb6809978,Fujifilm - X-H2S - 14bit 14bit uncompressed (3:2).raf
+Fujifilm,X-H2S,RAF,6009,14bit 14bit compressed (3:2),lossy compression,15f918a2d36cd77ee6318cd36dffa01ad112f7b17a2f96568322b51ff306c453,Fujifilm - X-H2S - 14bit 14bit compressed (3:2).raf
+Fujifilm,X-M5,RAF,7747,14bit uncompressed (3:2),,5c904381e4bf62d7030d2714523d4ce48ce06b68f1b17e2a70ca850ef80ced20,Fujifilm - X-M5 - 14bit uncompressed (3:2).RAF
+Fujifilm,X-M5,RAF,7748,14bit compressed (3:2),,c76ce546e15727abb4ba201471010c554403176963a1a6b8cc017462606429e5,Fujifilm - X-M5 - 14bit compressed (3:2).RAF
+Fujifilm,X-M5,RAF,7749,14bit compressed (3:2),lossy,8445f45b1da0342a0ac7ed3e05f99be7a16bc9798d15a67ca4cb3f409e7e94fb,Fujifilm - X-M5 - 14bit compressed (3:2).RAF
+Fujifilm,X-M5,RAF,7750,14bit compressed (16:9),"sport mode, crop x1,25",af853b753bb91d40a0881978229f872cdafd8860794885366e9313b605221461,Fujifilm - X-M5 - 14bit compressed (16:9).RAF
+Fujifilm,X-Pro3,RAF,3700,14bit 14bit uncompressed (3:2),,8c50e965d7627932414e8790a5ef1d673fcb44b548b64130df6b9be42c418554,Fujifilm - X-Pro3 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-Pro3,RAF,3701,14bit 14bit compressed (3:2),,151353de58fa3a1d29e9840e7db6415dff178c2d6faadf362a8130f793507531,Fujifilm - X-Pro3 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-S10,RAF,4188,14bit 14bit uncompressed (3:2),,3d080f9ce8ac65c4beab1e9c0f49f7c72cdec71f31fe9e27dd1d88e551a1c262,Fujifilm - X-S10 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-S10,RAF,4189,14bit 14bit compressed (3:2),lossless compressed,519e1ac6cedd0424c17896c4e5ba40810796927baf536055d39623996894c16f,Fujifilm - X-S10 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-S10,RAF,4190,14bit 14bit compressed (3:2),lossy compressed,9419d1408ebf850395e5dd563beb96309466546252caf541466034c9cb7e9724,Fujifilm - X-S10 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-S20,RAF,6666,14bit 14bit compressed (3:2),,737c1551843282d4963ccb351a4d6409f3eaf172928d563bbaf72fe0f1f74fdd,Fujifilm - X-S20 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-S20,RAF,6667,14bit 14bit uncompressed (3:2),,644a290158f19c681f436fbdf5429fdcaad26de2c3f8583bcf29596ba5c90ca9,Fujifilm - X-S20 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-S20,RAF,6668,14bit 14bit compressed (3:2),,4ee64930d06376b793afac901cd5e808cbc666fed3ecc27fb9ac846c05c1edd6,Fujifilm - X-S20 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T100,RAF,2676,14bit 14bit uncompressed (3:2),,0af086b9569b59317da42b8e136013245486073b6b8d409fc997a71788538c4d,Fujifilm - X-T100 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T20,RAF,1177,14bit 14bit uncompressed (3:2),,afe552f4a2794c7aa2376dd826165354b243dcf6f2296b01505dded8c8e4be76,Fujifilm - X-T20 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T20,RAF,1178,14bit 14bit compressed (3:2),,a23045101b2912e64f154100d646c228c0d16585d21e95e0d1a006e537f7784c,Fujifilm - X-T20 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T200,RAF,3899,14bit 14bit uncompressed (3:2),,8fc8dfa5b4741246287c430010d9699fe6f1e512ac03e14abea72e63cb022051,Fujifilm - X-T200 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T3,RAF,2783,14bit 14bit compressed (3:2),,95b33021160b239ceb1a09d46a1b29cb60cb7dd47581feb126b337c219091754,Fujifilm - X-T3 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T3,RAF,2784,14bit 14bit uncompressed (3:2),,24abd27b4a200f3170ea1579672944b807d0eb35bf21422a3937bb644f27f2eb,Fujifilm - X-T3 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T30,RAF,3068,14bit 14bit uncompressed (3:2),,f0353544bc62a6816385de0850e1d37e2f3383892a7eb3928c73e4517fe47ff5,Fujifilm - X-T30 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T30,RAF,3069,14bit 14bit compressed (3:2),,929d4ab996145d06787a684154585d00b01c68240e3aead0a3193232259c1849,Fujifilm - X-T30 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T30 II,RAF,5064,14bit 14bit compressed (3:2),,5e2678038377cc7f146ceb7693c08535fa1af162cec705d06b0446c3d3017d47,Fujifilm - X-T30 II - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T30 II,RAF,5065,14bit 14bit compressed (3:2),,ef75c170f9f15eb4429aea32cbd8c832248f66e5759b7512fd2a8e9eb8d03b4b,Fujifilm - X-T30 II - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T30 II,RAF,5066,14bit 14bit uncompressed (3:2),,af195f31365d69f428a8ea35d7c33eeab4a8bbb6236cd1e2b790a28613b50942,Fujifilm - X-T30 II - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T30 III,RAF,8769,14bit compressed (3:2),,49f77d6162abfa5c94d2d8b90e4e926b7386c42bcf7e84a152c9ffe1ebd584da,Fujifilm - X-T30 III - 14bit compressed (3:2).RAF
+Fujifilm,X-T30 III,RAF,8770,14bit uncompressed (3:2),,0c62b3534abe6e491358ea78eda0a4d775ab50679464c0dadb18e70cbc703c24,Fujifilm - X-T30 III - 14bit uncompressed (3:2).RAF
+Fujifilm,X-T30 III,RAF,8771,14bit compressed (3:2),lossy,1910b95422240f97781fa3296d67a56cc8f62de63144ac11cbf4267a11278042,Fujifilm - X-T30 III - 14bit compressed (3:2).RAF
+Fujifilm,X-T4,RAF,3913,14bit 14bit uncompressed (3:2),,76f70724b58014fc1c45f6d6f5d0e0781bf08e9537b72de866446bda9a24bb0c,Fujifilm - X-T4 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T4,RAF,3914,14bit 14bit lossless compressed (3:2),,07ea642656074834ffe5c661870a612ffa2e80fc1218a05166ee966bbe5f6fae,Fujifilm - X-T4 - 14bit 14bit lossless compressed (3:2).RAF
+Fujifilm,X-T4,RAF,3918,14bit 14bit compressed (3:2),,871836938ffa695f4c41765ddb107c2703ce755f7f3ced7e10f9e04746f1734e,Fujifilm - X-T4 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T5,RAF,6122,14bit 14bit compressed (3:2),LOSSLESS COMPRESSED,b2a067e7fda16338f15c2532caa12b238b2415dc1c75a96a6d24d3445cfd0ae3,Fujifilm - X-T5 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T5,RAF,6123,14bit 14bit compressed (3:2),COMPRESSED,cddd7ae0c43f9280876e5fdcbdf8878718972ebd3d034d8affc8cfc6752d33dc,Fujifilm - X-T5 - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X-T5,RAF,6124,14bit 14bit uncompressed (3:2),UNCOMPRESSED,8695176eec781eb0baa2d03cfcd4bf9b5884efb49b9455ab88406f14dda437fc,Fujifilm - X-T5 - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X-T5,RAF,7271,14bit 14bit compressed (16:9),"""SPORTS FINDER MODE"" (raw crop)",b77b0352a02c5a9272f5e4ee0bfb9ba270cf7482a727f5ffb91cf1d41a280e2c,Fujifilm - X-T5 - 14bit 14bit compressed (16:9).RAF
+Fujifilm,X-T50,RAF,7805,14bit uncompressed (3:2),,65c7c0972a040ff0cda02f9307cc4ca9e015c18abbeb7a6b564e3a57b62e8800,Fujifilm - X-T50 - 14bit uncompressed (3:2).RAF
+Fujifilm,X-T50,RAF,7806,14bit lossless compressed (3:2),localupload,2353162430a3d4e47ed4adf3e220f2ccdb1ef364a10528bb492432090d448894,Fujifilm - X-T50 - 14bit lossless compressed (3:2).RAF
+Fujifilm,X-T50,RAF,7807,14bit compressed (3:2),,3a8a9ac6d92274969aaa1f55ea669191b98bb8f588d00ec8ec17afd8b3963dea,Fujifilm - X-T50 - 14bit compressed (3:2).RAF
+Fujifilm,X100F,RAF,1936,14bit 14bit compressed (3:2),,bca8ad027b0ee0038107c01792ccb5c6b776512b77b584c6f93c6f2ced5f15a3,Fujifilm - X100F - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X100F,RAF,1942,14bit 14bit uncompressed (3:2),,6540bf783272a09227733db71d867c4f8c8b6c671b9628d80b3eb172d06c8d64,Fujifilm - X100F - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X100V,RAF,3812,14bit 14bit compressed (3:2),,48f2055ab497c687347eee84103d4f48deb016fff711d2810eaf1317e506f621,Fujifilm - X100V - 14bit 14bit compressed (3:2).RAF
+Fujifilm,X100V,RAF,3813,14bit 14bit uncompressed (3:2),,c0011a458e2de30a8fb37b2284f525c2b986177acff56424f9d47b59a5ea6791,Fujifilm - X100V - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X100VI,RAF,7300,14bit 14bit uncompressed (3:2),uncompressed,8e5e4d8d2e0a865ca79b3d40734b6abc2f4b00281afea8b9bd3d8c29808f2fb3,Fujifilm - X100VI - 14bit 14bit uncompressed (3:2).RAF
+Fujifilm,X100VI,RAF,7301,14bit 14bit lossless compressed (3:2),lossless compressed,e9709b98f4ff96b993dbe4ad20eff0accfa709a58559eb4219f59d1e7181934a,Fujifilm - X100VI - 14bit 14bit lossless compressed (3:2).RAF
+Fujifilm,X100VI,RAF,7302,14bit 14bit compressed (3:2),compressed (lossy),7f19c7c5914542b91829ac2e41c8d4c10e414b28b0f7a793001e1a979c8c6056,Fujifilm - X100VI - 14bit 14bit compressed (3:2).RAF
+Fujifilm,XF10,RAF,3124,14bit 14bit uncompressed (3:2),,0486676fdbbdc7f3f4c63cd45aa76581cbc1316f4c9baef8781bced0fbc137db,Fujifilm - XF10 - 14bit 14bit uncompressed (3:2).RAF
+Nikon,COOLPIX P1000,NRW,3381,12bit 12bit uncompressed (4:3),,1d9470ee083f914e51aa0be782161b432f27f87dbef551a59ec435f5dbc289dd,Nikon - COOLPIX P1000 - 12bit 12bit uncompressed (4:3).NRW
+Nikon,COOLPIX P950,NRW,3806,12bit 12bit uncompressed (4:3),,fc6136b9e5a7e133d7dc30fe65baa04c09ff8c18ca3c7ad82b4ffdbb71ce5bef,Nikon - COOLPIX P950 - 12bit 12bit uncompressed (4:3).NRW
+Nikon,Coolpix A1000,NRW,4337,12bit 12bit uncompressed (4:3),.,9b4edd03bbb17d66eacc2a72b30f044969e67666446f3f1ed25e88bb947d4f8a,Nikon - Coolpix A1000 - 12bit 12bit uncompressed (4:3).NRW
+Nikon,Coolpix P1100,NRW,7689,12bit uncompressed (4:3),,706840f7a36c3852092d4aad0465e75920e04f1aa653adf31626c0c05ab41258,Nikon - Coolpix P1100 - 12bit uncompressed (4:3).NRW
+Nikon,D3500,NEF,2902,12bit 12bit compressed (Lossy (type 2)) (3:2),,b53395f74674588a63f6b667325c5a2b400f26cba72ff402a65ddd02c5f841d5,Nikon - D3500 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D6,NEF,4717,14bit 14bit compressed ((10)) (3:2),14bit; large; uncompressed,8c8cf431f5807e2d216318f8a42e30a4d4f8561e325eb6495d9aa0e466ef53fe,Nikon - D6 - 14bit 14bit compressed ((10)) (3:2).NEF
+Nikon,D6,NEF,4720,14bit 14bit compressed (Lossless) (3:2),14bit; large; lossless,827bcfff8a3cd86278382c353e4542faab52cf12c365540f30753bb4c6fabc0f,Nikon - D6 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,D6,NEF,4721,14bit 14bit compressed (Lossy (type 2)) (3:2),14bit; large; compressed,081d5dbc1d6c97935020d33ffa486dcaa8d4564cbde280cfadcf26ff61da2838,Nikon - D6 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D6,NEF,4722,12bit 12bit compressed (Lossless) (3:2),medium,b409210ee4d9d0f2a6bfcdae8ff413102452cf9cd899652e713f9e8f4e3b9c11,Nikon - D6 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D6,NEF,4723,12bit 12bit compressed (Lossless) (3:2),small,979a712d59bb768913572db874bd3c605e83c3be23a91b89d7cf88111af951d4,Nikon - D6 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D6,NEF,4724,12bit 12bit compressed ((6)) (3:2),12bit; large; without compression,7cd1caa3fbf7f19348ea3cc3dd31927a4bc1b105a4a90dab36a46e7693eacff1,Nikon - D6 - 12bit 12bit compressed ((6)) (3:2).NEF
+Nikon,D6,NEF,4725,12bit 12bit compressed (Lossless) (3:2),12bit; large; lossless,feb3c34f364c71abeb2fe9f0d24b18835ef8b82f17832fa25229ad6c80a3d86c,Nikon - D6 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D6,NEF,4726,12bit 12bit compressed (Lossy (type 2)) (3:2),12bit; large; compressed,3a098e704d0e1af97efc37541b43a37e5b3457d2f4e7828c0d8d9af37332f233,Nikon - D6 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D7500,NEF,1531,12bit 12bit compressed (Lossy (type 2)) (3:2),,ad53ee232836ba707d3d6820b5f9c015f129599aef7737adcec4a07b803b8891,Nikon - D7500 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D7500,NEF,1532,12bit 12bit compressed (Lossless) (3:2),,1f4e58a961d3d317fa39a7e1c8948b825651e968c8cd06e49e4239f612faccad,Nikon - D7500 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D7500,NEF,1533,14bit 14bit compressed (Lossy (type 2)) (3:2),,02f9bdceb66f776233225231a3be8b11ea66f0a8b4761a41c4a96cca7802c795,Nikon - D7500 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D7500,NEF,1534,14bit 14bit compressed (Lossless) (3:2),,430b4f1be4e53a011861b63294ad19fdc0353ec3ea62104f77d4c193e3dd3fc8,Nikon - D7500 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,D780,NEF,3825,12bit 12bit compressed (Lossless) (3:2),,3178d0656e3b5fbe90176e38a1cd608d0b69292299445932dddc9a0b2d196b36,Nikon - D780 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D780,NEF,3827,12bit 12bit compressed (Lossy (type 2)) (3:2),,986488947e552af25c6824667aed5a1622140a581dc57efd4b00f0b55b5e4ae0,Nikon - D780 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D780,NEF,3828,14bit 14bit compressed (Lossless) (3:2),,8b786e0ecfb4cca8d94af9b3a114e9e4cab429be251efb6bb06a11a98116d49b,Nikon - D780 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,D780,NEF,3829,14bit 14bit compressed (Lossy (type 2)) (3:2),,6ee9e13f6f2532a5ba66f43b75885cf8a3f27f252d39969545f0471eff7d3f6f,Nikon - D780 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D850,NEF,1835,12bit 12bit compressed (Lossless) (3:2),,31b7fe298a5c91694c6ca8b3284a0a016e572a02c3964b502d4732e8e9283da8,Nikon - D850 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D850,NEF,1836,12bit 12bit compressed (Lossless) (3:2),medium raw,1aba8fe0a0d5f3a990da08bea906f3bd8aaff438982fa37bf8232d1a47a99300,Nikon - D850 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D850,NEF,1837,12bit 12bit compressed (Lossless) (3:2),,61dff3d1b520b46d81bc948b2d1614e56f75142a4aea0aa1d8c28d35ce118a8f,Nikon - D850 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,D850,NEF,1838,12bit 12bit compressed ((6)) (3:2),,fb438957983d72567a740bcb93365feb1bbcd75db629eb9626f31fa548a24484,Nikon - D850 - 12bit 12bit compressed ((6)) (3:2).NEF
+Nikon,D850,NEF,1839,12bit 12bit compressed (Lossy (type 2)) (3:2),,ba11bc767b4f67144a8b7b5d27fa0fe2be8e69e5fcc5e0161f80623794f294f4,Nikon - D850 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D850,NEF,1840,14bit 14bit compressed (Lossless) (3:2),,0c9438258ddae5260b9f5a1aace6658a723f1cb1acace3a6cb507116dc6da4f2,Nikon - D850 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,D850,NEF,1841,14bit 14bit compressed (Lossy (type 2)) (3:2),,e54b5d4f0d5c721a90309741c60754e687750f1b2d366ac2587d870eef121126,Nikon - D850 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,D850,NEF,1842,14bit 14bit uncompressed (3:2),,ce1fb927aca4f0ac3a1fa5caded0d7859560988e500f71177287310fd1a3d845,Nikon - D850 - 14bit 14bit uncompressed (3:2).NEF
+Nikon,Z 30,NEF,5812,12bit 12bit compressed (Lossless) (3:2),,75249c11a3a845367c7a322a1c4e7076f33c785ec2518fc6594c34c185b41161,Nikon - Z 30 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,Z 30,NEF,5813,14bit 14bit compressed (Lossless) (3:2),,03d94c1f184c4236ea8f890ab0fe30e91b65965e8b09cebecc397fba081a607f,Nikon - Z 30 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,Z 30,NEF,6172,12bit 12bit compressed (Lossless) (3:2),,6157b2d6c307fda7b12cf1f5e398874bd198ef16f5e8929e20c57c9a57fef58b,Nikon - Z 30 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,Z 30,NEF,6173,14bit 14bit compressed (Lossless) (3:2),,a952c7baaed05c0f191fa3698262a1a894e54e3799dd34dc1ead0f63cf09e2ca,Nikon - Z 30 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,Z 5,NEF,4136,14bit 14bit compressed (Lossless) (3:2),,9870248c45532080c2459f3b52cdcc4a07bc8846ad50cbb81c7c1c6dc5e36d91,Nikon - Z 5 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,Z 5,NEF,4137,12bit 12bit compressed (Lossless) (3:2),,ac11b88c978958222af79946c01071f270e0d660ae8fb5e1f15e4c965a25aa54,Nikon - Z 5 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,Z 5,NEF,4138,12bit 12bit compressed (Lossy (type 2)) (3:2),,d893b6f7e7d2c0aa7d4b016a559bf0d9af440c9ec7486119085c2b2368c7a2a4,Nikon - Z 5 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,Z 5,NEF,4139,14bit 14bit compressed (Lossy (type 2)) (3:2),,e675138e7185b026000c97b654b80ac230c5796f48a9180633672ddacee01bed,Nikon - Z 5 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,Z 50,NEF,3647,14bit 14bit compressed (3:2),,5e93735923229117abee2779d81f114f180f361e8ae553c9dd9bdaaedb0d9e02,Nikon - Z 50 - 14bit 14bit compressed (3:2).NEF
+Nikon,Z 50,NEF,3648,12bit 12bit compressed (3:2),,b25081cf9adcd51fec020b6d227ff094bc0327cbd26d76bad7e1dee3fb4c034a,Nikon - Z 50 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 6,NEF,3580,14bit 14bit uncompressed (3:2),"14 bit ""uncompressed""",b4cdb8ecf8a971ec023dd242251c6cbfb19966914e37c2311dc9813a7ab5e15f,Nikon - Z 6 - 14bit 14bit uncompressed (3:2).NEF
+Nikon,Z 6,NEF,3581,14bit 14bit compressed (3:2),"14 bit ""compressed""",8ca94584578b35a422744c1a610174ce37df0691588edfdecaec3111b3fbbb02,Nikon - Z 6 - 14bit 14bit compressed (3:2).NEF
+Nikon,Z 6,NEF,3582,14bit 14bit lossless compressed (3:2),"14 bit ""lossless compressed""",c079345fc93f53a4f0d322f8ddaae505f920c36015f25b58befccaa61db1af31,Nikon - Z 6 - 14bit 14bit lossless compressed (3:2).NEF
+Nikon,Z 6,NEF,3583,12bit 12bit uncompressed (3:2),"12 bit ""uncompressed""",13c1ec5c2d020b3038d9cb660bc0e0b5a52cb9fe12561dec9ba0e9919e9cbee2,Nikon - Z 6 - 12bit 12bit uncompressed (3:2).NEF
+Nikon,Z 6,NEF,3584,12bit 12bit compressed (3:2),"12 bit ""compressed""",3cbd9acf9e9bfd7d0c62c46436109556a101f7535c5fd25f86dad6ea61bf3886,Nikon - Z 6 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 6,NEF,3585,12bit 12bit lossless compressed (3:2),"12 bit ""lossless compressed""",59615b65f8a7edc92a845b2a9c8ef313d6e7d7a5d842f94e6adf786da045a6db,Nikon - Z 6 - 12bit 12bit lossless compressed (3:2).NEF
+Nikon,Z 6,NEF,3586,12bit 12bit compressed (3:2),RAW M,9d81cd5f5456b0fe2bd841b7c5e668629e51803064913571566a07c16e2bb437,Nikon - Z 6 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 6,NEF,3587,12bit 12bit compressed (3:2),RAW S,f0ab08da469ee205f2bc08efd9005778c64cdcb064893cee03768e32e5da1a36,Nikon - Z 6 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 6_2,NEF,4160,14bit 14bit compressed (Lossless) (3:2),,1b67d15817dbd4143a1f1089e2f09e319a2a2327c124e2643284509dd7621030,Nikon - Z 6_2 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,Z 6_2,NEF,4161,14bit 14bit compressed (Lossy (type 2)) (3:2),,c79fa1f8986ba059771f125af283dc3b0ed8bd27c46db9e4f83d2a0e3fb34059,Nikon - Z 6_2 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,Z 6_2,NEF,4162,14bit 14bit compressed ((10)) (3:2),,4c75e683bd4e751615c93842f519579cde8e0e7fbee3cc58ba7f6a1a23f060dc,Nikon - Z 6_2 - 14bit 14bit compressed ((10)) (3:2).NEF
+Nikon,Z 6_2,NEF,4163,12bit 12bit compressed (Lossless) (3:2),,04ad59c3b97609e72a54ad277ab433444b12392b032207ca7244571f60ab2514,Nikon - Z 6_2 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,Z 6_2,NEF,4164,12bit 12bit compressed (Lossy (type 2)) (3:2),,85e9ed4bce4feb439e9e05c3845d557b76d10080c239358821a00759afd9314b,Nikon - Z 6_2 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,Z 6_2,NEF,4165,12bit 12bit compressed ((6)) (3:2),,b0c7a24a4efd41a45ce03bac7eae3056bc5f8fc9dfbd9bdb08b569ab42734205,Nikon - Z 6_2 - 12bit 12bit compressed ((6)) (3:2).NEF
+Nikon,Z 7,NEF,2788,12bit 12bit compressed (3:2),14bit-uncompressed-L,ef046d37ffb11807648dd0b55589c02825f98c2c99416f4a7a74ae965a8eeb72,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2789,12bit 12bit compressed (3:2),Nikon-Z7-RAW-14bit-compressed-L,e54a6c4264bf685214f538036fd9d39088e510b2bfedf288e568f0db1897880e,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2790,12bit 12bit compressed (3:2),Nikon-Z7-RAW-14bit-lossless-compressed-L,f0e756dbfd00f3b71cb3d8aa5b9e2e1be32f1052a6c4380e09ebc7c5e7748114,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2791,12bit 12bit compressed (3:2),Nikon-Z7-RAW-12bit-uncompressed-L,f15d7a8abd777678e1a148e4ad4a177e9cd51cdd82184219eb0640f466b265d4,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2792,12bit 12bit compressed (3:2),Nikon-Z7-RAW-12bit-compressed-L,c861546fbcf5826d5eb26d223e2143fa32968e89f7edbc5bb10c283ea5461ded,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2793,12bit 12bit compressed (3:2),Nikon-Z7-RAW-12bit-lossless-compressed-L,1172f414821cec2fd1e51e0ba9fde48476f5d40ee85b9268d54aedcae6d9ee70,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2794,12bit 12bit compressed (3:2),7-Nikon-Z7-RAW-12bit-lossless-compressed-M,2f931c441f8e31102c5d5b8a417a0e925e63257cbf1d0ca199164c7a96d6cd54,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7,NEF,2795,12bit 12bit compressed (3:2),8-Nikon-Z7-RAW-12bit-lossless-compressed-S,85e08750866f339f9e810b9004e542b0a623edf83df911459c7ae0057fe1a1dd,Nikon - Z 7 - 12bit 12bit compressed (3:2).NEF
+Nikon,Z 7_2,NEF,4213,14bit 14bit compressed (Lossless) (3:2),,dc83d3e49db54ca9c3a1e41dc847afd213c822d482c40158e42d01ee8968f33b,Nikon - Z 7_2 - 14bit 14bit compressed (Lossless) (3:2).NEF
+Nikon,Z 7_2,NEF,4214,12bit 12bit compressed (Lossless) (3:2),,f407fbfee6baef21c843b0ecdbfa30219ef6a031c853d9d0ce07391b2e4bf619,Nikon - Z 7_2 - 12bit 12bit compressed (Lossless) (3:2).NEF
+Nikon,Z 7_2,NEF,4215,14bit 14bit compressed (Lossy (type 2)) (3:2),,60de3df0af395adac77c20db7f2714760450eaff99f8d0a76834c447bedf7381,Nikon - Z 7_2 - 14bit 14bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,Z 7_2,NEF,4216,12bit 12bit compressed (Lossy (type 2)) (3:2),,5b8322b8bb2bd72a5a824e558d5ee9cdc5790085baaf3e6c14825c3e3b919286,Nikon - Z 7_2 - 12bit 12bit compressed (Lossy (type 2)) (3:2).NEF
+Nikon,Z 7_2,NEF,4217,14bit 14bit Uncompressed (3:2),,33a6a4838bc9d80fa1cb2e7c2011e52ca9f4965a26e67b604412c69928d37c45,Nikon - Z 7_2 - 14bit 14bit Uncompressed (3:2).NEF
+Nikon,Z 7_2,NEF,4218,12bit 12bit Uncompressed (3:2),,b2166f9ac7a9f348da74f51055b8e1a03a3bcac7bff8d0863a74618c1b402765,Nikon - Z 7_2 - 12bit 12bit Uncompressed (3:2).NEF
+Nikon,Z 8,NEF,6616,8bit 8bit compressed (3:2),high efficiency low,82df041542b8d328738443bb5ff3373b396e406ecc8cbe7dc3b35252790c53e7,Nikon - Z 8 - 8bit 8bit compressed (3:2).NEF
+Nikon,Z 8,NEF,6617,8bit 8bit compressed (3:2),14 bit lossless compression,c13a8675294456b9c979e6c1e556951654f35377b2870af2874bfb556f21ce40,Nikon - Z 8 - 8bit 8bit compressed (3:2).NEF
+Nikon,Z 8,NEF,6618,8bit 8bit compressed (3:2),high efficiency hight,ea8b093cd11c946c5eeb501b775859e8e617ce1d79577abc41b233c339e4004c,Nikon - Z 8 - 8bit 8bit compressed (3:2).NEF
+Nikon,Z 9,NEF,5146,8bit 8bit compressed (3:2),,99d0fe24a38f0f7623aeab21440d266a5ac09f9665cf5283f590337e84323c38,Nikon - Z 9 - 8bit 8bit compressed (3:2).NEF
+Nikon,Z 9,NEF,5147,8bit 8bit compressed (3:2),,e113deb305d84153b26251ce259d1f839be1f36b048cbe83a4548cbda806c0f5,Nikon - Z 9 - 8bit 8bit compressed (3:2).NEF
+Nikon,Z 9,NEF,5148,8bit 8bit compressed (3:2),,be91bac25573adf7ec6320a542105d87b4fb9c956d7b620ec90d57ac2ae6c3f0,Nikon - Z 9 - 8bit 8bit compressed (3:2).NEF
+Nikon,Z f,NEF,6885,14bit 14bit compressed (3:2),14-bit lossless,83c82be0be8865d796096dfbcc8ef2abf5af1bd37db44dfad6715070b0c99d15,Nikon - Z f - 14bit 14bit compressed (3:2).NEF
+Nikon,Z f,NEF,6886,8bit 8bit lossy compressed (3:2),,c888f109dc420e359853a2ce768d8a6274b8ba0109b2f5cb6e0c982981d5a624,Nikon - Z f - 8bit 8bit lossy compressed (3:2).NEF
+Nikon,Z f,NEF,6887,8bit 8bit lossy compressed (3:2),,98d6ca8e6c98048ca7ffed68ccaeda7b2b9f03807f0d320d97d5678db21748c2,Nikon - Z f - 8bit 8bit lossy compressed (3:2).NEF
+Nikon,Z fc,NEF,4812,14bit 14bit compressed (Lossless) (3:2),,4099ecc46ebaca26e2a66a96a8313fed5e8c707b3836ccf0e77a134844b041c1,Nikon - Z fc - 14bit 14bit compressed (Lossless) (3:2).nef
+Nikon,Z fc,NEF,4813,12bit 12bit compressed (Lossless) (3:2),,e4cabbeaf818eaa77719158ca2f480fbbf413e694f3714b44f01d588bc7a9863,Nikon - Z fc - 12bit 12bit compressed (Lossless) (3:2).nef
+Nikon,Z fc,NEF,8559,12bit compressed (Lossless) (3:2),,a213f29e52f02c0155030d204bf885c7b85ae65a78057a751ccb3ade2d141798,Nikon - Z fc - 12bit compressed (Lossless) (3:2).NEF
+Nikon,Z fc,NEF,8562,14bit compressed (Lossless) (3:2),,038995c5108899cfa3f54d99364752fe761bb0accb8b26a21ac274d107a85d05,Nikon - Z fc - 14bit compressed (Lossless) (3:2).NEF
+Nikon,Z fc,NEF,8563,12bit compressed ((6)) (3:2),,18cbb59cb9ab9deaad835080b3e9dc41d61e50fed9c24f9fe6891673b1e21d2c,Nikon - Z fc - 12bit compressed ((6)) (3:2).NEF
+Nikon,Z fc,NEF,8566,14bit compressed ((10)) (3:2),,8ff63bbe2a55aa682112662674b302e50a650a671a3022c68f787672961a0683,Nikon - Z fc - 14bit compressed ((10)) (3:2).NEF
+Nikon,Z50_2,NEF,7762,8bit compressed (3:2),DX Lossless,a3314a026524396e603b461afc4fe61a8a5a3958232f3687bb1c8eca0dcbed93,Nikon - Z50_2 - 8bit compressed (3:2).NEF
+Nikon,Z50_2,NEF,7763,8bit compressed (3:2),DX HE*,0add1dad5776669a4896640de31b128032f893e13418f6569da7a4744a05ed42,Nikon - Z50_2 - 8bit compressed (3:2).NEF
+Nikon,Z50_2,NEF,7764,8bit compressed (3:2),DX HE,71c12d398e6f5a01e0e32c2211c40cafdb29e85ba1e17c4f65e7a4e958754c54,Nikon - Z50_2 - 8bit compressed (3:2).NEF
+Nikon,Z50_2,NEF,7765,8bit compressed (1:1),1x1 Lossless,ba925fc9fed35a82e279eb4e102d2221e36d35a8df3e21fb24037e0e518b715a,Nikon - Z50_2 - 8bit compressed (1:1).NEF
+Nikon,Z50_2,NEF,7766,8bit compressed (1:1),1x1 HE*,605f903e4c07a534c812288bfe3b0ce00716cfb0905c134f7e418e228f455040,Nikon - Z50_2 - 8bit compressed (1:1).NEF
+Nikon,Z50_2,NEF,7767,8bit compressed (1:1),1x1 HE,99b2a569356fb084d6946fa6e0b501b014e6e004be0a8e8d564a7b9dab91857e,Nikon - Z50_2 - 8bit compressed (1:1).NEF
+Nikon,Z50_2,NEF,7768,8bit compressed (16:9),16x9 Lossless,32909911193eb2a84db377fd8fd984e2d6ca3646f678ce17932766bbfaa42bb4,Nikon - Z50_2 - 8bit compressed (16:9).NEF
+Nikon,Z50_2,NEF,7769,8bit compressed (16:9),16x9 HE*,ea847c786c0f0524b8587769c5c29d15194b2bc01eef9cc9babf35d5b554f466,Nikon - Z50_2 - 8bit compressed (16:9).NEF
+Nikon,Z50_2,NEF,7770,8bit compressed (16:9),16x9 HE,663fd340edbf91cae2e754c2c5c0b2e49e3a25b7a471c1379ecffdb01cfe1599,Nikon - Z50_2 - 8bit compressed (16:9).NEF
+Nikon,Z5_2,NEF,7735,8bit compressed (1:1),,465aba7a444c013063b3a85d7dca1595e4ce1c77fdd115b781b952d490af7258,Nikon - Z5_2 - 8bit compressed (1:1).NEF
+Nikon,Z5_2,NEF,7736,8bit compressed (16:9),,6d087e8860491a9a871edbd145fa9a423ad41e06d787be4e0fec30b925c38218,Nikon - Z5_2 - 8bit compressed (16:9).NEF
+Nikon,Z5_2,NEF,7737,8bit compressed (3:2),,196971ea960cfa6f5c0a19cebe515ac118e079c57ceeef850ab3a4995dc7d20f,Nikon - Z5_2 - 8bit compressed (3:2).NEF
+Nikon,Z5_2,NEF,7738,8bit compressed (3:2),,d8938c5df60f23ea848498752549bc053b2885af4a4ca11746a27c4c220b3457,Nikon - Z5_2 - 8bit compressed (3:2).NEF
+Nikon,Z5_2,NEF,7740,8bit compressed (1:1),,a605497e0581f4ff174bfd341b596df3253aa7755264cb706e4063d9a1470fc7,Nikon - Z5_2 - 8bit compressed (1:1).NEF
+Nikon,Z5_2,NEF,7741,8bit compressed (16:9),,06069e1c3fcd4f56e38cfa7508310c9cc0e21dc530cd9f332edea51372056ccc,Nikon - Z5_2 - 8bit compressed (16:9).NEF
+Nikon,Z5_2,NEF,7742,8bit compressed (3:2),,276ef4ad5f02e7917eb959c2f4fcfd19bf2fe9f6b9e3725a93877e43e6ec8eed,Nikon - Z5_2 - 8bit compressed (3:2).NEF
+Nikon,Z5_2,NEF,7743,8bit compressed (3:2),,b44bb31787098631a396b553454a8ebf960766d9b538521ce9852896bd6df3a8,Nikon - Z5_2 - 8bit compressed (3:2).NEF
+Nikon,Z5_2,NEF,7744,8bit compressed (1:1),,133d8a624f2d39769dec3cb9e7b9ae81971ae8787b5e8d0675bc6ecd27ddef4b,Nikon - Z5_2 - 8bit compressed (1:1).NEF
+Nikon,Z5_2,NEF,7745,8bit compressed (3:2),,387d613e1f81e43a704bc349d7c64ef297880a8f306b001baf8be39856c532de,Nikon - Z5_2 - 8bit compressed (3:2).NEF
+Nikon,Z5_2,NEF,7746,8bit compressed (3:2),,ba6c66ece60b18eaf6a3461ecfbccd346af785a1db311b3e651ae0284232a1c8,Nikon - Z5_2 - 8bit compressed (3:2).NEF
+Nikon,Z6_3,NEF,7808,8bit compressed (1:1),Local import,da2fd1a263bb9985776d8c40aa2bdcb89dd7d8cc55bfa44dd851727c43709af8,Nikon - Z6_3 - 8bit compressed (1:1).NEF
+Nikon,Z6_3,NEF,7809,8bit compressed (16:9),Local import,890e6bf952bf87d37491f8a6bd7bbfae3c464e08063767d57bf0d97d588d30df,Nikon - Z6_3 - 8bit compressed (16:9).NEF
+Nikon,Z6_3,NEF,7810,8bit compressed (3:2),Local import,a8fa2cacadcf9dc85475ebcf37fcc32614072bc155e39d01491cb9e293c1343d,Nikon - Z6_3 - 8bit compressed (3:2).NEF
+Nikon,Z6_3,NEF,7811,8bit compressed (3:2),Local import,9ae7346adb3b16f011d1d3c11b4c7ae2ab0231c64111dff3fad8e28dd55353c8,Nikon - Z6_3 - 8bit compressed (3:2).NEF
+Nikon,Z6_3,NEF,7812,8bit compressed (1:1),Local import,b026ebf6a3ee851925a8a9a44134e39cf3cddd6b383d39aafff15df2b418c89e,Nikon - Z6_3 - 8bit compressed (1:1).NEF
+Nikon,Z6_3,NEF,7813,8bit compressed (16:9),Local import,b84499212126ef8bab31aa2b150f6dbf8cb6e0e2aab7ca669d85c3259784ecc5,Nikon - Z6_3 - 8bit compressed (16:9).NEF
+Nikon,Z6_3,NEF,7814,8bit compressed (3:2),Local import,1c7be7b9081fcbd8bb75b28a8432531fae4dc56acda6b7f41a32625fb2555600,Nikon - Z6_3 - 8bit compressed (3:2).NEF
+Nikon,Z6_3,NEF,7815,8bit compressed (3:2),Local import,10eea35531eb5427c171ab5158d064b79844a9fe039f8ca971b20c4f3be36cfd,Nikon - Z6_3 - 8bit compressed (3:2).NEF
+Nikon,Z6_3,NEF,7816,8bit compressed (1:1),Local import,ffd2eae3f5bdfd58edea142761107af70ad11a54abdd87b5896d8dba029f038c,Nikon - Z6_3 - 8bit compressed (1:1).NEF
+Nikon,Z6_3,NEF,7817,8bit compressed (16:9),Local import,883db3023a5b502931b3d8470424ae03fe7fa77d0c0e54141687fab949cef6b2,Nikon - Z6_3 - 8bit compressed (16:9).NEF
+Nikon,Z6_3,NEF,7818,8bit compressed (3:2),Local import,7f214d6ea98e2eea44347d42e4dee0b7fa3ccab12c29275e2d029775685b74b5,Nikon - Z6_3 - 8bit compressed (3:2).NEF
+Nikon,Z6_3,NEF,7819,8bit compressed (3:2),Local import,17180e80555c149c5954a8a2f09459ede593b49731f1941f7094be105f3520e2,Nikon - Z6_3 - 8bit compressed (3:2).NEF
+Panasonic,DC-FZ10002,RW2,4704,1:1,,5f6b2bd1b1fb7fbdeca2300cb3ed63a3fe80cd3758534bfbad9b61863765c97c,Panasonic - DC-FZ10002 - 1:1.RW2
+Panasonic,DC-FZ10002,RW2,4705,16:9,,9fed5f7f400fd2ad87b1c4f93dacfcc70b10fee3ec24ee5b1c63b9621e74ecf7,Panasonic - DC-FZ10002 - 16:9.RW2
+Panasonic,DC-FZ10002,RW2,4706,4:3,,ab30922774bd829a992471d89eeefe1e829565a886d1477958130a2fa4fb77a1,Panasonic - DC-FZ10002 - 4:3.RW2
+Panasonic,DC-FZ10002,RW2,4707,3:2,,2af14516a1fb0a519af7f71bdfec9b40c8a16882b0277b4141d712d6a5a7e8a5,Panasonic - DC-FZ10002 - 3:2.RW2
+Panasonic,DC-FZ80,RW2,2710,4:3,,34b1777a25c31053234006e172b72c142477994dc560f95bf945c742f0ca1ff9,Panasonic - DC-FZ80 - 4:3.RW2
+Panasonic,DC-FZ80,RW2,2711,3:2,,10a9b38dfbbdc0abe38509f4d2692daa92be6810b6c665ca412073088efa8055,Panasonic - DC-FZ80 - 3:2.RW2
+Panasonic,DC-FZ80,RW2,2712,16:9,,57f2728d54269c89253f2283fed143e9983e1651a4007ef9b03643b43a5e7852,Panasonic - DC-FZ80 - 16:9.RW2
+Panasonic,DC-FZ80,RW2,2713,1:1,,e223321735643e4393f3c4482a1d7eef3ed2dfb8df66d0d1cc787edb0929b75a,Panasonic - DC-FZ80 - 1:1.RW2
+Panasonic,DC-FZ82,RW2,1391,4:3,4:3,affa754f5d56f471f1c53c698798b99d1cf171bacca259d1adb6e41d81dbe9d4,Panasonic - DC-FZ82 - 4:3.RW2
+Panasonic,DC-FZ82,RW2,1392,3:2,3:2,986ece20f7126a95fec179f229d91031642073c0c2082c2d7bc701fd7ea893c8,Panasonic - DC-FZ82 - 3:2.RW2
+Panasonic,DC-FZ82,RW2,1393,16:9,16:9,30afbdfbf2b1d07bb6ca7dffc4f75e0111cc33e45e5913b08724972fc60f5602,Panasonic - DC-FZ82 - 16:9.RW2
+Panasonic,DC-FZ82,RW2,1394,1:1,1:1,956b177d182dc6acea67ebe1c63c1ab11e568d1dcff109f62f82d536ba52c931,Panasonic - DC-FZ82 - 1:1.RW2
+Panasonic,DC-FZ83,RW2,9547,1:1,,faf4ed7f74b2ce8329948a510322f3ded1415feb299031352273b0c8d240f168,Panasonic - DC-FZ83 - 1:1.RW2
+Panasonic,DC-FZ83,RW2,9549,4:3,,9f20a16683de7a9ff9aa50ac032a93495a9f0249aaa27d8a7a95fdd0e0cf7dea,Panasonic - DC-FZ83 - 4:3.RW2
+Panasonic,DC-FZ83,RW2,9550,3:2,,14ad44ee2f18aae56746a25e4c69b7bc35e91b9fc5efae8e1cfa763f622895f8,Panasonic - DC-FZ83 - 3:2.RW2
+Panasonic,DC-FZ83,RW2,9551,16:9,,320900fa99261efd24cf716410e2c2d27d80231f39f68ceecac945b685c187b5,Panasonic - DC-FZ83 - 16:9.RW2
+Panasonic,DC-G100,RW2,4412,4:3,,045fbeed3f92ebe523849959ee0d7c20abdcb32cdbba88f334b648a44ae868fc,Panasonic - DC-G100 - 4:3.RW2
+Panasonic,DC-G100,RW2,4413,3:2,,160f60b547fa13b947d9515f144ec877adb86141ceba74fcda9f64996fff293a,Panasonic - DC-G100 - 3:2.RW2
+Panasonic,DC-G100,RW2,4414,16:9,,3e5c70b1bfb1d70b327a6e7d1f19c91f2551799844def840aa595dd7e8cb6edc,Panasonic - DC-G100 - 16:9.RW2
+Panasonic,DC-G100,RW2,4415,1:1,,8dc834595faf24468691dff26c0c14608b88199a7d8aa62587feb6ecfa0edb60,Panasonic - DC-G100 - 1:1.RW2
+Panasonic,DC-G100D,RW2,7999,4:3,,bc0a304c5f2d483747767d4a71b0f136a6104e293917ad2bad6467007f07cdab,Panasonic - DC-G100D - 4:3.RW2
+Panasonic,DC-G110,RW2,4301,4:3,,4439a761e8fbe5d7e9b9f6a2284e77f307dc54cbb8ac7870fd8fd87acc99a82e,Panasonic - DC-G110 - 4:3.RW2
+Panasonic,DC-G110,RW2,4302,3:2,,10d4cc7fbc4dc023b4f08a97263c0c4cc72d23a6aae878b8d40d417df1784f76,Panasonic - DC-G110 - 3:2.RW2
+Panasonic,DC-G110,RW2,4303,1:1,,a9eb6b50b28668dc145d0d929ba1807fb368199ffc825c15370d53e3d757044c,Panasonic - DC-G110 - 1:1.RW2
+Panasonic,DC-G110,RW2,4304,16:9,,8ac829433cb58072c71ff3b992185dad47c0dca847cd4bb81cb02b81af38fc94,Panasonic - DC-G110 - 16:9.RW2
+Panasonic,DC-G9,RW2,2348,4:3,SH2 burst mode - larger image,16282357ce0143ff7d36737f82074662db7aa0790ecd309196f406baf0f586a7,Panasonic - DC-G9 - 4:3.RW2
+Panasonic,DC-G9,RW2,2584,4:3,High resolution mode (composed from eight(?) exposures),7c24fefb1f73ad45c42a0be0078e15b7e91deab1d623efceebfc3c4d0d06135c,Panasonic - DC-G9 - 4:3.RW2
+Panasonic,DC-G9,RW2,2585,4:3,"High resolution mode (""simulated one shot"" secondary file)",7a56babeb19f9bde3eaa532a4c8d1b11637a0f550963a1182ec845722c65583d,Panasonic - DC-G9 - 4:3.RW2
+Panasonic,DC-G9,RW2,3216,1:1,1:1,fc2d9cc7f821a8e7bd332ae99251b3aec4778c99fe468f00539d56cf8b1c8dd8,Panasonic - DC-G9 - 1:1.RW2
+Panasonic,DC-G9,RW2,3217,16:9,16:9,d14e7823411f247ae3b95df30e68c7cc32f7e1d54b2e10396f406ed985579686,Panasonic - DC-G9 - 16:9.RW2
+Panasonic,DC-G9,RW2,3218,3:2,3:2,83a4f4d703e17a0d1e92fbd1dbd960c3d9313f09bd3e562c58ebb5808e35b5f3,Panasonic - DC-G9 - 3:2.RW2
+Panasonic,DC-G9,RW2,3219,4:3,4:3,cfb015a89d7af92306328868e6d87ac7974c427612608016821dfb336e8e3faa,Panasonic - DC-G9 - 4:3.RW2
+Panasonic,DC-G90,RW2,4151,4:3,"mode iA,",41de770701618b7276871fd1566da08782bf1009977c5bea91c0cc300bb8ed65,Panasonic - DC-G90 - 4:3.RW2
+Panasonic,DC-G91,RW2,3235,4:3,,f1893ec9824fe7cb6f3be006fa5dc4ae4f8358eafeff3566effa26cacf6dfa1b,Panasonic - DC-G91 - 4:3.RW2
+Panasonic,DC-G95,RW2,3223,1:1,,0183b3d50ad11146df28014ea24c381d9f45bb3df94c6e72e71a41dc1c2973d7,Panasonic - DC-G95 - 1:1.RW2
+Panasonic,DC-G95,RW2,3224,16:9,,62aea7bb260fd30d2319492b03de02827e0ff6a43f9f3aa90bd56f67424ebb5f,Panasonic - DC-G95 - 16:9.RW2
+Panasonic,DC-G95,RW2,3225,3:2,,f0be0c42aa401b2ff16ee3d338191d073d23e5513d32bd93573f3823cdd7b426,Panasonic - DC-G95 - 3:2.RW2
+Panasonic,DC-G95,RW2,3226,4:3,,40ecc5dfc90d772510c5e46b6ed3979d734869a468783d2220d4afc3c40d6392,Panasonic - DC-G95 - 4:3.RW2
+Panasonic,DC-G95D,RW2,6334,4:3,,773fb77c1e71b03f44d351adfaa565c1aed5697aa9f103b2f0f19a2f0eb2c855,Panasonic - DC-G95D - 4:3.RW2
+Panasonic,DC-G97,RW2,7971,4:3,,f3a04fb066aeeef461a1b83da4cac5925a9a1b87996439c5ce3a4f513e69407e,Panasonic - DC-G97 - 4:3.RW2
+Panasonic,DC-G9M2,RW2,6999,4:3,4:3 L(arge) - note that RW2 files with different aspect ratios all appear to be 4:3,dd4bc19ed6cf6625608a1ff14ce1a9d16692e1bf1d50993a3fc076e18905b662,Panasonic - DC-G9M2 - 4:3.RW2
+Panasonic,DC-G9M2,RW2,7000,4:3,4:3 XL (high res mode) - note that RW2 XL files with different aspect ratios all appear to be 4:3,c74090966c8411c16219adef73a6f8059527411c9fba6059e3df5cef4f24053f,Panasonic - DC-G9M2 - 4:3.RW2
+Panasonic,DC-G9M2,RW2,7001,3:2,3:2 L(arge) - note that RW2 L files with different aspect ratios all appear to be 4:3,58b249e5c02fa389b257259ffe15f25d86d746955fb63ff1744717f7fb056ad9,Panasonic - DC-G9M2 - 3:2.RW2
+Panasonic,DC-G9M2,RW2,7003,16:9,16:9 L(arge) - note that RW2 L files with different aspect ratios all appear to be 4:3,883c18372f68cc79c09039ce4510a8e006336fa619e158acae5e4031538770f4,Panasonic - DC-G9M2 - 16:9.RW2
+Panasonic,DC-G9M2,RW2,7005,1:1,1:1 L(arge) - note that RW2 L files with different aspect ratios all appear to be 4:3,d8d536a46985020e6fa1b40c0a814e3a2362890dd5bfeb4f72db13da8907976c,Panasonic - DC-G9M2 - 1:1.RW2
+Panasonic,DC-GF10,RW2,3334,4:3,"please contribute the whole set, all 4 aspect ratios",e1496c9235eed14da1611d163ed383b889abbb73005196b97aedc19530845714,Panasonic - DC-GF10 - 4:3.RW2
+Panasonic,DC-GF10,RW2,3335,1:1,"please contribute the whole set, all 4 aspect ratios",ef911b25debc95b121c74949ffb0bdad4c92744b1844aa6a08d766fa5c64adc5,Panasonic - DC-GF10 - 1:1.RW2
+Panasonic,DC-GF10,RW2,3338,16:9,"please contribute the whole set, all 4 aspect ratios",cb1710b43202ee900c0c47aed6de50c536fc817d745c3bb6d445abef0588adf0,Panasonic - DC-GF10 - 16:9.RW2
+Panasonic,DC-GF10,RW2,3339,3:2,"please contribute the whole set, all 4 aspect ratios",69cac182e48c707926e5c9ec55685998ad68acfe9c8cd385da1bd13babcf349b,Panasonic - DC-GF10 - 3:2.RW2
+Panasonic,DC-GH5,RW2,1514,1:1,,464b0cfc9c8960d632aba83f8b2f6d021c8e9bece1d18902e3b64eb2f1c6b0cf,Panasonic - DC-GH5 - 1:1.RW2
+Panasonic,DC-GH5,RW2,1515,16:9,,fb4480a9b0d66a965f32fb3319e6622d1da1df8c377b553880c3837ecc770f9f,Panasonic - DC-GH5 - 16:9.RW2
+Panasonic,DC-GH5,RW2,1516,3:2,,56d0e3ad08c662c59763502c18fe9519918baae3a25f4d4242d09df7fa2db6a2,Panasonic - DC-GH5 - 3:2.RW2
+Panasonic,DC-GH5,RW2,1517,4:3,,dae2281df393d8c3c1b8c513d00985f1834ae0e69ce18fbd571370c25d95d22b,Panasonic - DC-GH5 - 4:3.RW2
+Panasonic,DC-GH5M2,RW2,5082,4:3,4:3 (v6 12bit),0ea0efd2a9442d8c68508e4196e29f1da4577407dc3df5add4cf360f70493c7b,Panasonic - DC-GH5M2 - 4:3.RW2
+Panasonic,DC-GH5M2,RW2,5083,16:9,16:9,8a96ddaccd700b8de1e2361f64383d4096025374bc5c6741cce59955b0655852,Panasonic - DC-GH5M2 - 16:9.RW2
+Panasonic,DC-GH5M2,RW2,5084,3:2,3:2,06730d4324f9dadfd702800c2fc0960c82cf30034b5c251847102f0f31216e39,Panasonic - DC-GH5M2 - 3:2.RW2
+Panasonic,DC-GH5M2,RW2,5085,1:1,1:1,86d0e914ac3c892a8d853ee1223c4bdfcb9d29d4aa28956240541c77c3b902f6,Panasonic - DC-GH5M2 - 1:1.RW2
+Panasonic,DC-GH5S,RW2,2603,4:3,12bit 4:3,b617151876e62b492641cef14b8c98ee3797e5014d24c6af1c780715a501fa53,Panasonic - DC-GH5S - 4:3.RW2
+Panasonic,DC-GH5S,RW2,2604,3:2,12bit 3:2,4b40c2d6cb2afa9a982d2463a16fdcda1a97e0170c947f130373ca8134cf4d1c,Panasonic - DC-GH5S - 3:2.RW2
+Panasonic,DC-GH5S,RW2,2605,16:9,12bit 16:9,52c5347cfa89ef1ef33e274a3f18f9bf3cbfbb70a2ba47de00c16f0b25ee5366,Panasonic - DC-GH5S - 16:9.RW2
+Panasonic,DC-GH5S,RW2,2606,1:1,12bit 1:1,953e602e21974a3eb894e3ec0abd6e6fa31d991e579fe013fd9d2e0f414c47ac,Panasonic - DC-GH5S - 1:1.RW2
+Panasonic,DC-GH5S,RW2,2607,4:3,14bit 4:3,c1d55f5f47b97ee2d8064924f3ac3f6e00dbbe47680ca1e85f3550974b24336e,Panasonic - DC-GH5S - 4:3.RW2
+Panasonic,DC-GH5S,RW2,2608,3:2,14bit 3:2,7553e219a0dfc8edfcef58bf209ed9e3c37a5de395fb02999e17c979ed6817cd,Panasonic - DC-GH5S - 3:2.RW2
+Panasonic,DC-GH5S,RW2,2609,16:9,14bit 16:9,f3da3c36bac3771b52effec2842e4fe03827c026e38ef4a7829eedeb0abbba21,Panasonic - DC-GH5S - 16:9.RW2
+Panasonic,DC-GH5S,RW2,2610,1:1,14bit 1:1,3fdf6ce5e14382801e8998e66b290b2f65d0c4fe4a199922742eb12c72fc8403,Panasonic - DC-GH5S - 1:1.RW2
+Panasonic,DC-GH6,RW2,5336,1:1,High resolution mode (composed from eight exposures),6e62bc734800beac52c42360dac277e5483798573d32d92b6c5b098f62f6e540,Panasonic - DC-GH6 - 1:1.RW2
+Panasonic,DC-GH6,RW2,5876,4:3,4/3 crop,07996bca904a178d02c5f56ee03a8dce775a0e1150c1beeaec51d72ff5e700d0,Panasonic - DC-GH6 - 4:3.RW2
+Panasonic,DC-GH6,RW2,5877,3:2,3/2 crop,42b4a3d5f7aa8e8a9a747e56a41b867721703a539de20aa21ce615365a41f76e,Panasonic - DC-GH6 - 3:2.RW2
+Panasonic,DC-GH6,RW2,5878,16:9,16/9 crop,bef1674eeb2657c5adf42f22fe0c9b617ca1c8a16ed08f154108fe6c5479f6c8,Panasonic - DC-GH6 - 16:9.RW2
+Panasonic,DC-GH6,RW2,5879,1:1,1/1 crop,69da3d4ad6ea3baee84801c59402b12e92378192f272b03eb6cc3c3bcbf38413,Panasonic - DC-GH6 - 1:1.RW2
+Panasonic,DC-GH7,RW2,8062,4:3,crop 4:3,d7d99d4702f1a28326e119e39d4c43dfb7ce16bbab1a3580e813191f0edbfd87,Panasonic - DC-GH7 - 4:3.RW2
+Panasonic,DC-GH7,RW2,8063,3:2,crop 3:2,5d40ddd8bf6e1953117f76859979fb6168c1ad4d66fc7b1108e2f2a7ba25c911,Panasonic - DC-GH7 - 3:2.RW2
+Panasonic,DC-GH7,RW2,8064,16:9,crop 16:9,273e7f28627661fb6121a64f58a40713e5ff8bf0be2ee027389e46219e9e3f73,Panasonic - DC-GH7 - 16:9.RW2
+Panasonic,DC-GH7,RW2,8065,1:1,crop 1:1,fe5d894cec5d9e82e40b55ecf9c68c047bab860cc8c4496086bb151f944679de,Panasonic - DC-GH7 - 1:1.RW2
+Panasonic,DC-GX7MK3,RW2,5967,4:3,Shot in 4:3,b801f4b12b18d7c01289a8be5555e753edd38f9c7ffbb8922eede2506d511c66,Panasonic - DC-GX7MK3 - 4:3.RW2
+Panasonic,DC-GX7MK3,RW2,5968,3:2,Shot in 3:2,592ec8a49ccb8bed7812c3de402233d4a0bf7127cd10ba90b00a08e022813d8d,Panasonic - DC-GX7MK3 - 3:2.RW2
+Panasonic,DC-GX7MK3,RW2,5969,16:9,Shot in 16:9,dc9c164fcdb827c45fc0adbb73fdf62f606e4a5551bc602d5cac88b45367da3f,Panasonic - DC-GX7MK3 - 16:9.RW2
+Panasonic,DC-GX7MK3,RW2,5970,1:1,Shot in 1:1,fa851151b250f6fe0a4289557f819d1956872ff0f7beba3091bc08c0362724ee,Panasonic - DC-GX7MK3 - 1:1.RW2
+Panasonic,DC-GX800,RW2,3027,3:2,,48d30b9b4595b01d5bc7f94c6e77fe65ee41c58f8aa4cfc04aa3766f9166825d,Panasonic - DC-GX800 - 3:2.RW2
+Panasonic,DC-GX800,RW2,3028,4:3,,1b3b7d9c17921c044dbae2f9f4b20200e21d4cbf71964facf2d7463007b4a073,Panasonic - DC-GX800 - 4:3.RW2
+Panasonic,DC-GX800,RW2,3029,16:9,,e261401629a022f8c92dde22751ab7bbaf42e7645646c061b6c03585e1f6ea6c,Panasonic - DC-GX800 - 16:9.RW2
+Panasonic,DC-GX800,RW2,3030,1:1,,8372ca63c9c194c977be80446506674abfac91a83a3180731b33d6cb2ad7166b,Panasonic - DC-GX800 - 1:1.RW2
+Panasonic,DC-GX850,RW2,2242,4:3,too noisy,2f42fbd9c5736f760e01b04479a78fdca9273393d07147479810d3069bc65159,Panasonic - DC-GX850 - 4:3.RW2
+Panasonic,DC-GX850,RW2,2243,3:2,too noisy,4abf7bedee4dcb18ce95aea8eb2e5f186449714ff223b33e7c3df05638ec2a3f,Panasonic - DC-GX850 - 3:2.RW2
+Panasonic,DC-GX850,RW2,2244,16:9,too noisy,91394ef9031160920a6d865b9745f62fec01dcfa00864aa1f0b9b295c9a9782f,Panasonic - DC-GX850 - 16:9.RW2
+Panasonic,DC-GX850,RW2,2245,1:1,too noisy,4f6d2ed447fa909cb4927f6cba844b8ca2d1eeb8988d705bc855907cad2da16d,Panasonic - DC-GX850 - 1:1.RW2
+Panasonic,DC-GX880,RW2,3870,4:3,,22a51b95dd6e74d748d86c1750cf4178262c4ba25e5b6208c88d01e05befe04b,Panasonic - DC-GX880 - 4:3.RW2
+Panasonic,DC-GX880,RW2,3871,3:2,,292f17785fb2db639e665ce7ee8c0af0aee36fdf3763c9538d76d9caa8f235d1,Panasonic - DC-GX880 - 3:2.RW2
+Panasonic,DC-GX880,RW2,3872,16:9,,f0821af39488ef09df16987f3d2dd73e2971c87c0c5d076d195a10f53516cb53,Panasonic - DC-GX880 - 16:9.RW2
+Panasonic,DC-GX880,RW2,3873,1:1,,299f87fab2df3a35be83607f8ad6d40fa2b6ba4ff0977bb22358d809159af273,Panasonic - DC-GX880 - 1:1.RW2
+Panasonic,DC-GX9,RW2,2444,1:1,,15b17fb6f767164efbda1d40751f49566dc2090a1968fd464070c063f932f721,Panasonic - DC-GX9 - 1:1.RW2
+Panasonic,DC-GX9,RW2,2445,3:2,,696303d9029099be41a451fce878e4de0a6a7b70a3b01e1c3f0f9848efe975c6,Panasonic - DC-GX9 - 3:2.RW2
+Panasonic,DC-GX9,RW2,2446,4:3,,a9e35ffe3ccd2bdc8fe44e4c8dec55f3a7ad7e2369bcf923be4c577c4fa6230f,Panasonic - DC-GX9 - 4:3.RW2
+Panasonic,DC-GX9,RW2,2447,16:9,,315b01c3263a5d373134a4121eca86c4be8928eb75eb3b94945b192cc8d624ec,Panasonic - DC-GX9 - 16:9.RW2
+Panasonic,DC-LX100M2,RW2,2903,4:3,,91471867ddd8d4ce8ca72a09bcba888dd09d9777fac73d7dc4cf1125d54b653e,Panasonic - DC-LX100M2 - 4:3.RW2
+Panasonic,DC-LX100M2,RW2,2904,1:1,,2defd25d0edae3f599913dbdce27ee2706a88044192bb8157a0416c6447c73e6,Panasonic - DC-LX100M2 - 1:1.RW2
+Panasonic,DC-LX100M2,RW2,2905,16:9,,3a5d17ffc3163f866fbf38d00d7203e59cd64a85fdfd8d64d1244c68a518897b,Panasonic - DC-LX100M2 - 16:9.RW2
+Panasonic,DC-LX100M2,RW2,2906,3:2,,be21bf90fef3ecb9f38467f3cbaca45c852d1b07976dc307f03a97bf30eb73d3,Panasonic - DC-LX100M2 - 3:2.RW2
+Panasonic,DC-S1,RW2,3038,3:2,,45309a096d6010281e2fa310e6ec2fe1bcc02947fa37b1a2414cfc7377ce4ac6,Panasonic - DC-S1 - 3:2.RW2
+Panasonic,DC-S1H,RW2,3994,4:3,,a366e2cde27977c527ad3c4b42b7ecc13740c8f53a032d802961b14f5bfe2e69,Panasonic - DC-S1H - 4:3.RW2
+Panasonic,DC-S1M2,RW2,8790,3:2,,e50ae28ab990a7997b1f2142e976619d072969186ed4f0095bef0724d2c70563,Panasonic - DC-S1M2 - 3:2.RW2
+Panasonic,DC-S1M2,RW2,8791,3:2,High Resolution mode,14ff4e44c41d2335d3a22918c7cfcb4c320c57e12808255d93df9d96950f381a,Panasonic - DC-S1M2 - 3:2.RW2
+Panasonic,DC-S1M2ES,RW2,8630,3:2,,4a10d20cf5d17087d75b7acd3d1fbdab66605505e9b7af62390f1948be4b09a5,Panasonic - DC-S1M2ES - 3:2.RW2
+Panasonic,DC-S1R,RW2,3652,3:2,,8b8a969617705d9997ee0461354c99905b964ae08b820cd24c6d4e440461e24c,Panasonic - DC-S1R - 3:2.RW2
+Panasonic,DC-S1RM2,RW2,7716,3:2,Electronic Shutter,42b74f5375f58bcf69d8dda5adb0607b4c104e4f72e07f807f8ca7f5e1f26e97,Panasonic - DC-S1RM2 - 3:2.RW2
+Panasonic,DC-S1RM2,RW2,7717,3:2,Multiple exposure mode,91661af2f72502b9a0ce1f2d4ed2ddfe60ac83a64d3742fa5608498661615bdf,Panasonic - DC-S1RM2 - 3:2.RW2
+Panasonic,DC-S1RM2,RW2,7718,2.00,2:1 crop,88a0feee2c8454b3e1dccf28d9b7f9330a25ed35ab60c28ffe6e33de01b0c490,Panasonic - DC-S1RM2 - 2.00.RW2
+Panasonic,DC-S1RM2,RW2,7719,2.71,64:25 x-pan crop,77147d5d1df26613b8914faad8271e69037d0da7dfbc1e4018fc5168382bf3f7,Panasonic - DC-S1RM2 - 2.71.RW2
+Panasonic,DC-S1RM2,RW2,7720,1:1,1:1 crop,46e8f950fa11405cdd3e00f442f9dd1ceafc5e17a91f2b44d74c9b7115ac2590,Panasonic - DC-S1RM2 - 1:1.RW2
+Panasonic,DC-S1RM2,RW2,7721,16:9,16:9 crop,d0732d521a4c8fe4dd16e95b1bf1173915326f6717fd2309f8cfb9fac1be3a25,Panasonic - DC-S1RM2 - 16:9.RW2
+Panasonic,DC-S1RM2,RW2,7722,4:3,4:3 crop,0fbb7bcb33886c8d23b2fa0c28132a6f1dea9c1f0e1d5f57d902802cb5ac164a,Panasonic - DC-S1RM2 - 4:3.RW2
+Panasonic,DC-S1RM2,RW2,7723,3:2,12 Bit Burst Electronic Shutter,0175ac937261744fe13b5d234eb4ede83695562d100d2c7b4bb2e7fc3bd69e67,Panasonic - DC-S1RM2 - 3:2.RW2
+Panasonic,DC-S1RM2,RW2,7724,3:2,standard hi-res mode,d569bafb6730ea9f23669377cfc17a3865ab1b43edc488092ceaa4638fe547a2,Panasonic - DC-S1RM2 - 3:2.RW2
+Panasonic,DC-S1RM2,RW2,7725,3:2,Live Composite Mode,0fde3176fd98214f64d5d472162d47f7146267c29f39eb8f3dd2351bc60158d0,Panasonic - DC-S1RM2 - 3:2.RW2
+Panasonic,DC-S5,RW2,4096,3:2,"Size ""L""",350f4ad0839383b3e7bcb0feb2dda827fc81e97ab59917df2a1d824bb979234d,Panasonic - DC-S5 - 3:2.RW2
+Panasonic,DC-S5,RW2,4098,3:2,High resolution (sensor shift) mode 96 MP,3d1c714cab86a9e699e37f6f96719a98a5a2930e5ac77c73c1cba9b18f98c828,Panasonic - DC-S5 - 3:2.RW2
+Panasonic,DC-S5,RW2,6339,3:2,"Live Composite mode (panasonic v7, 14bit)",3615c85207097180b231f0c89d018eb3f1a71988780612921eb0a05246bca706,Panasonic - DC-S5 - 3:2.RW2
+Panasonic,DC-S5,RW2,6340,3:2,Multiple-exposure mode,2f66bd27c6c677bc6def28dfd955a8d520b04654a2d08087d49f3b2823e97ed2,Panasonic - DC-S5 - 3:2.RW2
+Panasonic,DC-S5M2,RW2,7790,14bit (3:2),,53a171521a7f9af6910b4ab61c5a4a42de0cceb24166e15b07eee1e00675028f,Panasonic - DC-S5M2 - 14bit (3:2).RW2
+Panasonic,DC-S5M2,RW2,7792,12bit (3:2),,7480e44ed8557b71b1618e2d91c0f3eea58b60cb5a9196d2a1a552cfa509a1d2,Panasonic - DC-S5M2 - 12bit (3:2).RW2
+Panasonic,DC-S5M2,RW2,7793,14bit (3:2),,a5e9b84e3471a69cdb025c4b1fb5d51001fd494b411dc05d74dd518ba1adf4e9,Panasonic - DC-S5M2 - 14bit (3:2).RW2
+Panasonic,DC-S5M2X,RW2,6810,3:2,"Single Shot, 14 bit RAW",4a52f1706a69d5d37587bfba70f9e6bf554399ac2123f0be9b30a156b513d446,Panasonic - DC-S5M2X - 3:2.RW2
+Panasonic,DC-S5M2X,RW2,6811,3:2,"Burst Shot, 12 bit RAW",9a29aa5a0092532aa70ee786cb9ed180d600529149f6e9c6428322f324ac55a5,Panasonic - DC-S5M2X - 3:2.RW2
+Panasonic,DC-S5M2X,RW2,6812,3:2,"Sensor Shift, 96 MP",215f393224714414051cfd4e3e3d0bd0fde40fcb1ff32b5f7d98b3f09f406da2,Panasonic - DC-S5M2X - 3:2.RW2
+Panasonic,DC-S9,RW2,7699,3:2,ISO200 3:2 48MP (HiRes LL),da47b85fa4a011be0ebbb5185453224fe2ab05733d46efb65f5bae120fcdf281,Panasonic - DC-S9 - 3:2.RW2
+Panasonic,DC-S9,RW2,7700,3:2,ISO200 3:2 96MP (HiRes XL),906eae8502326cd93ddad352397b92db1c4a7e144e1cb0c5b84659bec18698a8,Panasonic - DC-S9 - 3:2.RW2
+Panasonic,DC-S9,RW2,7702,3:2,ISO200 3:2 24MP,290ad5b4e396cb241a59459b2613d2b0659a03ff654e5d5368b3376d35812e50,Panasonic - DC-S9 - 3:2.RW2
+Panasonic,DC-TZ200,RW2,2486,4:3,please upload the full set :),322daa411fd98f03a509bcf9e489eb1c72b48f676e5eef261f0a488dd2b157a7,Panasonic - DC-TZ200 - 4:3.RW2
+Panasonic,DC-TZ200,RW2,2487,16:9,please upload the full set :),bfd3c5f494b71d171e07c9e77b81af69a9da887357c591b45f18e525f410d068,Panasonic - DC-TZ200 - 16:9.RW2
+Panasonic,DC-TZ200,RW2,2488,1:1,please upload the full set :),e27b8a8e0a8f244573af6e12b61b9c2116ec2f787aea922d4460b49091414679,Panasonic - DC-TZ200 - 1:1.RW2
+Panasonic,DC-TZ200D,RW2,6553,16:9,,a7275f6566de74557be5af00f64e65fba881a55c5dfbd8aec68dfe6d09091677,Panasonic - DC-TZ200D - 16:9.RW2
+Panasonic,DC-TZ200D,RW2,6554,4:3,,dbc5fefce5876b0126c196d7f5ff071c19e092de61cd67d8a5cca620abed232c,Panasonic - DC-TZ200D - 4:3.RW2
+Panasonic,DC-TZ200D,RW2,6555,3:2,,3de7ff4470e0fee88f7368aaf64d51c4ebbcd42377f4d5584d9c4632a0e2c611,Panasonic - DC-TZ200D - 3:2.RW2
+Panasonic,DC-TZ200D,RW2,6556,1:1,,47657b805337f3c4ddc60d69c4fa1abd972a24f06af6f732e93e2c70fff15d49,Panasonic - DC-TZ200D - 1:1.RW2
+Panasonic,DC-TZ202,RW2,2714,4:3,,d4526143aa4334fb23587aec5879b6b270ada985234206a836865d534d0a1d1b,Panasonic - DC-TZ202 - 4:3.RW2
+Panasonic,DC-TZ202,RW2,2715,3:2,,d90ff0cbf954f31f1a2e0e0488047bb5344948de905a0ae7828664039302a125,Panasonic - DC-TZ202 - 3:2.RW2
+Panasonic,DC-TZ202,RW2,2718,16:9,,9223d73006115365c8aa64bc51f183842f2992cf1797c3e3dafcabdf8866ddfb,Panasonic - DC-TZ202 - 16:9.RW2
+Panasonic,DC-TZ202,RW2,2719,1:1,,5a66a6592c0353356f5c7633def316170c783de2bf3b5ad63bac3d498c50086b,Panasonic - DC-TZ202 - 1:1.RW2
+Panasonic,DC-TZ90,RW2,1673,3:2,3:2,0de2f973455b5444fac9df0bc16251888227e66c677524c1dc806687068faa27,Panasonic - DC-TZ90 - 3:2.RW2
+Panasonic,DC-TZ90,RW2,1674,4:3,4:3,c84cd39e2699f169fb622358d642e24b3bf7fb019400cb717acb9afa1a7cd052,Panasonic - DC-TZ90 - 4:3.RW2
+Panasonic,DC-TZ90,RW2,1675,16:9,16:9,f70bea92efa53ffaff62c9427301d7408eb16d068f8ba161ad240c1ce4bddce3,Panasonic - DC-TZ90 - 16:9.RW2
+Panasonic,DC-TZ90,RW2,1676,1:1,1:1,aff923787785c00cdca5f04fd7b9ba39626e9abcc90e1a159fd6dbdeb0058900,Panasonic - DC-TZ90 - 1:1.RW2
+Panasonic,DC-TZ91,RW2,3667,4:3,4:3,07f25a4d71724a06059e89f3290c88b54f126977a49765aa94a5950533028680,Panasonic - DC-TZ91 - 4:3.RW2
+Panasonic,DC-TZ95,RW2,4747,4:3,,d6db20aeee594b5ff020e0c43aa49a982c8c93d5920e5ecc38be0609d58dbf50,Panasonic - DC-TZ95 - 4:3.RW2
+Panasonic,DC-TZ95D,RW2,7252,4:3,,c7cb71d84567b0a966eda0a76d941ad89940e64d8baddb3ad92a289a8626ec77,Panasonic - DC-TZ95D - 4:3.RW2
+Panasonic,DC-TZ96,RW2,3627,1:1,1:1,d02193a65386376005cdf55d6bfe9839e20630330da17af4c369b4e8a32b9146,Panasonic - DC-TZ96 - 1:1.RW2
+Panasonic,DC-TZ96,RW2,3628,3:2,3:2,78e5acf631b5a23e274bf5b5d39ea3fa4152472daf8f22df740e29d088b8dd3d,Panasonic - DC-TZ96 - 3:2.RW2
+Panasonic,DC-TZ96,RW2,3630,4:3,4:3,d4a5e8bfa291e3b596c397721a6a8f13a9936a0dc473802a7db7cc4d4e163b0c,Panasonic - DC-TZ96 - 4:3.RW2
+Panasonic,DC-TZ96,RW2,3631,16:9,16:9,5d8aaf06eab5df28c10ddaa4984f3d69c4bd21d5f373beaea2830644fb0e1dd9,Panasonic - DC-TZ96 - 16:9.RW2
+Panasonic,DC-ZS200D,RW2,6709,4:3,,035bcc3456196bdf4628c451b00887cfd5e88c5ab98dc45aa79b48ce63d41b2c,Panasonic - DC-ZS200D - 4:3.RW2
+Panasonic,DC-ZS200D,RW2,6710,3:2,,5aef8a3f354c6001a5834e800b140ba0ef0c078d75a7d9db7d565e1103a89d71,Panasonic - DC-ZS200D - 3:2.RW2
+Panasonic,DC-ZS200D,RW2,6711,16:9,,4c0fbbc45c6bb9cb5de68b6ee187731e6f0479747d9fcd8f235f75283fcdc38a,Panasonic - DC-ZS200D - 16:9.RW2
+Panasonic,DC-ZS200D,RW2,6712,1:1,,a95fc91a051e1498311a726508c5b32d12e3d70112846cf5b090f2e4b58cd857,Panasonic - DC-ZS200D - 1:1.RW2
+Ricoh,GR III,DNG,3115,14bit (3:2),,05513ee72f7cac4165534c9f64995412084f414a033c80c473c79fd94154292e,Ricoh - GR III - 14bit (3:2).DNG
+Ricoh,GR IIIx,DNG,5818,14bit (3:2),,1e318af31be4baa9949f0ed4af5cfe8ffb2c180e2c12926cd75ac1d029bb0fae,Ricoh - GR IIIx - 14bit (3:2).DNG
+Sigma,fp,DNG,7273,14bit (3:2),6k mode,0844bcf23a49e21b5c2f8489de55ce38fb7b594e3ed337d6b9af2dd9341354e9,Sigma - fp - 14bit (3:2).DNG
+Sigma,fp,DNG,7278,12bit (16:9),Cinema mode 2k 12bit,99bcffd118630af5cf5712eeac6832045420311fe258094e3489b94c8d51236a,Sigma - fp - 12bit (16:9).DNG
+Sigma,fp,DNG,7279,10bit (16:9),Cinema mode 2k 10bit,77d6e690f1b59312d80026dab605ac336f5a8d1619c9e653a23fb1271f39ebe4,Sigma - fp - 10bit (16:9).DNG
+Sigma,fp,DNG,7280,8bit (16:9),Cinema mode 2k 8bit,80ae0b8fdce3f58286fc194513c6ec0080ab07caca753408b00ca72c90e5ad0c,Sigma - fp - 8bit (16:9).DNG
+Sigma,fp,DNG,7281,12bit (16:9),Cinema mode 4k 12bit,2f28f7037bf123012174285a566555c833acc7bd9f0b43dee99bb603824956d3,Sigma - fp - 12bit (16:9).DNG
+Sigma,fp,DNG,7282,10bit (16:9),Cinema mode 4k 10bit,4785a8ab38e5a28db9382cc0749f9b6c0bcbe3ba04da4280cadf965f34fed8d2,Sigma - fp - 10bit (16:9).DNG
+Sigma,fp,DNG,7283,8bit (16:9),Cinema mode 4k 8bit,b7e44ca41c5c5a01324967b2bd86175c7534f3df98cc3724d02edd29adb1942b,Sigma - fp - 8bit (16:9).DNG
+Sigma,fp L,DNG,6949,14bit (3:2),,8e7229f28be30bfa45289940eac04194af2b3474f6db286e4fa4070c145a0a70,Sigma - fp L - 14bit (3:2).DNG
+Sigma,sd Quattro H,X3F,2494,3:2,Lens: ART 135 mm,c6823f88e7dae554d3ec951d2366aab4b9ba2f8d64ad2d93028b2f9c50c811f2,Sigma - sd Quattro H - 3:2.X3F
+Sony,DSC-HX95,ARW,4915,12bit 12bit compressed (4:3),,bdb8a6438456855fad2ff9b406da707019da88a38c8d1e0202d66ad9f9f21c80,Sony - DSC-HX95 - 12bit 12bit compressed (4:3).ARW
+Sony,DSC-HX99,ARW,2886,12bit 12bit compressed (4:3),,0223d56b8c3af16e6f588b5340275c9bb30bed2cb5a5cafb0f3ffc7ef4da84e4,Sony - DSC-HX99 - 12bit 12bit compressed (4:3).ARW
+Sony,DSC-RX0,ARW,2409,12bit 12bit compressed (3:2),,f602f8ddeeb9b062f60bfdd3ba0d560c8e54f1f64dbc20e18df5222e2f37a428,Sony - DSC-RX0 - 12bit 12bit compressed (3:2).ARW
+Sony,DSC-RX0M2,ARW,3355,12bit 12bit compressed (3:2),,cff09af33cf0866fcd70741181079b749576bb5ea8b298ea1e5cfb9d5236e98f,Sony - DSC-RX0M2 - 12bit 12bit compressed (3:2).ARW
+Sony,DSC-RX100M5A,ARW,2816,12bit 12bit compressed (3:2),,2d0e47c9003590f2d817f9054f3988b32457a93a645156e288127d5c5988f3d5,Sony - DSC-RX100M5A - 12bit 12bit compressed (3:2).ARW
+Sony,DSC-RX100M6,ARW,3012,12bit 12bit compressed (1:1),color target,53c5abad853f17d2c46d9f96f8ff4e0af0ea095193fecf61222a8bf9d8beb00b,Sony - DSC-RX100M6 - 12bit 12bit compressed (1:1).arw
+Sony,DSC-RX100M6,ARW,3013,12bit 12bit compressed (3:2),color target,3015022b00ce219bf2713d9de21608e631566d111c4468402748b794e312d94c,Sony - DSC-RX100M6 - 12bit 12bit compressed (3:2).arw
+Sony,DSC-RX100M6,ARW,3014,12bit 12bit compressed (4:3),color target,ea6794ceb881a369ac490b4690342c6f9e9c0a60fb35bbb835bb374c5f951329,Sony - DSC-RX100M6 - 12bit 12bit compressed (4:3).arw
+Sony,DSC-RX100M6,ARW,3015,12bit 12bit compressed (16:9),color target,fe9e4df604fefbcc0ed78fb4a1d9a58dbaa1f4011e3d119b3ee32fc583d43907,Sony - DSC-RX100M6 - 12bit 12bit compressed (16:9).arw
+Sony,DSC-RX100M7,ARW,3463,12bit 12bit compressed (3:2),,815532f017b94e31990e8111791131647c95f6953aa28c571783c5e17eb36523,Sony - DSC-RX100M7 - 12bit 12bit compressed (3:2).ARW
+Sony,DSC-RX100M7A,ARW,8096,12bit (3:2),,80adbc5b1cb3342058d5998cf2eda1e6b408565169462d6d26dfe02f0c140b30,Sony - DSC-RX100M7A - 12bit (3:2).ARW
+Sony,DSC-RX10M4,ARW,2247,12bit 12bit compressed (3:2),,1825b615a472962bbef13a6717e754e2aeb53d353de10d3503767932c420070c,Sony - DSC-RX10M4 - 12bit 12bit compressed (3:2).ARW
+Sony,DSC-RX1RM3,ARW,8544,14bit uncompressed (3:2),uncompressed raw file,6ef9956b343051748a6a16ba9ba7bd0d314a4ae0b4f8d8e2f1c13b4a1e50cfb8,Sony - DSC-RX1RM3 - 14bit uncompressed (3:2).ARW
+Sony,DSC-RX1RM3,ARW,8545,14bit (4:3),lossless comp L,988fbc289c36a189f788a187732847509a2e819d8a9eaf0b841efc1c1360859b,Sony - DSC-RX1RM3 - 14bit (4:3).ARW
+Sony,DSC-RX1RM3,ARW,8546,3:2,lossless comp M,c06c5cf9caeabc225881355520649a0d834644c4d5047c39b9a6f203a409c9d4,Sony - DSC-RX1RM3 - 3:2.ARW
+Sony,DSC-RX1RM3,ARW,8547,4:3,lossless comp S,0fbbc32e4e24faa3626027987bc1591faf5aec76b47c8f857464ee97be9c224a,Sony - DSC-RX1RM3 - 4:3.ARW
+Sony,DSC-RX1RM3,ARW,8548,14bit (3:2),compressed,62708b41b6e223f5a6dbf93e17cb99bf5a936a42d4cedcd7cf963257b59d3a28,Sony - DSC-RX1RM3 - 14bit (3:2).ARW
+Sony,ILCE-1,ARW,4465,14bit 14bit compressed (3:2),"AF-S mode, Aperture priority at f/8. Compressed raw full frame. In camera +1 exposure.",ddb72880da333b46a4c13286f78473dacc11377ea874bc3656e64e30a8122a88,Sony - ILCE-1 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-1,ARW,4466,14bit (4:3),"AF-S mode, Aperture priority at f/8. Lossless Compressed raw full frame. In camera +1 exposure.",4012536ee0f938d8c5c5e932bb7953a03134abbd9f3f4c664cb2526c1903d492,Sony - ILCE-1 - 14bit (4:3).ARW
+Sony,ILCE-1,ARW,4467,14bit 14bit uncompressed (3:2),"AF-S mode, Aperture priority at f/8. Uncompressed raw full frame. In camera +1 exposure.",ebc775fd757a853d018c18664fda4258be87a9597af3f7a260182ddbcbec985e,Sony - ILCE-1 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-1M2,ARW,7827,14bit uncompressed (3:2),Uncompressed full-frame,7def3c8d80537f79af199052c6e13d86750203122dcb94888ada65291dabb793,Sony - ILCE-1M2 - 14bit uncompressed (3:2).ARW
+Sony,ILCE-1M2,ARW,7828,14bit lossless (4:3),Lossless compressed Large-Size full-frame Sony Alpha1 II,33ec5187659f8af4589113afbd138ec8d1cd14f6999d36a12de87ad5d8c7d439,Sony - ILCE-1M2 - 14bit lossless (4:3).ARW
+Sony,ILCE-1M2,ARW,7829,lossless (4:3),Lossless compressed Medium-Size Sony Alpha1 II,dfc66d4a6175378074bddf7deeb15f591083be1cb9fea1ccb7bac3c888db6e49,Sony - ILCE-1M2 - lossless (4:3).ARW
+Sony,ILCE-1M2,ARW,7830,lossless (3:2),Lossless compressed Small-Size full-frame Sony Alpha1 II,84a94ab4198077d19f697585c4425868fc05f00ff7ae3d661f25d0f94a0aea7c,Sony - ILCE-1M2 - lossless (3:2).ARW
+Sony,ILCE-1M2,ARW,7831,14bit Lossy (3:2),Lossy compressed full-frame,bfe5113d3a6bc237ed0852a23d99da1c9733eb3f63056e362f40450fdd9644f8,Sony - ILCE-1M2 - 14bit Lossy (3:2).ARW
+Sony,ILCE-1M2,ARW,7832,14bit uncompressed (3:2),Uncompressed aps-c,780847d7bbe951b2271389d69f2e798aec03154799622df008914977665c9070,Sony - ILCE-1M2 - 14bit uncompressed (3:2).ARW
+Sony,ILCE-1M2,ARW,7833,14bit lossless (3:2),Lossless compressed Medium-Size APS-C mode Sony Alpha1 II,3f4ce83f58b1809b9f0d70489091b44e9597a57ec80470bade3fcf53640c6469,Sony - ILCE-1M2 - 14bit lossless (3:2).ARW
+Sony,ILCE-1M2,ARW,7834,lossless (3:2),Lossless compressed Small-Size APS-C mode Sony Alpha1 II,006b477808b3edaaa41e58ce082653a36e544c4ddc0bfe1bc8a6ef39d93d8369,Sony - ILCE-1M2 - lossless (3:2).ARW
+Sony,ILCE-1M2,ARW,7835,14bit Lossy (3:2),Lossy compressed APS-C,050c924e5f78afd8479aa442f17b8650e0a5ebfa5757e57368cb0dc865ca2417,Sony - ILCE-1M2 - 14bit Lossy (3:2).ARW
+Sony,ILCE-6100,ARW,3837,14bit 14bit compressed (3:2),,0205f5086cc20a0e4aaf0f5468da26bdf0adba5c0b3a63d2c1930777d90b85fd,Sony - ILCE-6100 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-6400,ARW,3151,14bit 14bit compressed (3:2),,339e7d83e030b31509ff201d4130a9bcede9945a12b07ec6a48a8b02cd499802,Sony - ILCE-6400 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-6400,ARW,3406,12bit 12bit compressed (3:2),,8a37c80fc47c6026efa2e55279220e79460e2f470b1aa48b440f8f2d47873aa6,Sony - ILCE-6400 - 12bit 12bit compressed (3:2).ARW
+Sony,ILCE-6400A,ARW,7826,14bit (3:2),,a8a45e9b6c437eba6724fcda24c3efd084c05389711b955d84b2af67635e241b,Sony - ILCE-6400A - 14bit (3:2).ARW
+Sony,ILCE-6400A,ARW,7895,14bit (3:2),ILCE-6400A is an alias of ILCE-6400.,0bd1d7f0e5666d1d0a72830e03f95fe173fd7b4c854b30f5e79585c9d86a6107,Sony - ILCE-6400A - 14bit (3:2).ARW
+Sony,ILCE-6600,ARW,3590,14bit 14bit compressed (3:2),something closer to daylight landscape would be better,041d71d70148ca77164f19d061e3582adb34399ea5a4baba32960f2956fb0362,Sony - ILCE-6600 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-6700,ARW,6735,14bit (3:2),compressed raw,501666fd94cbc28176e9c03a40c1d8121319df6542bfcbef0ffcfebeb04a32bf,Sony - ILCE-6700 - 14bit (3:2).ARW
+Sony,ILCE-6700,ARW,6736,14bit (4:3),lossless compressed raw,dc3e2ed22f46fcef778553767e0703bc37cfb043f107afe2d7e6e4dbca34200a,Sony - ILCE-6700 - 14bit (4:3).ARW
+Sony,ILCE-7C,ARW,4144,14bit 14bit compressed (3:2),,6bfac3286f0e931e949b23e1bb236b737bb9e4117b8b42fa09e36f40f0fa8408,Sony - ILCE-7C - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7C,ARW,4145,14bit 14bit uncompressed (3:2),,386ce0122687b802e8e57151d36643b830f87e59eed15b65c690d1032eb3b763,Sony - ILCE-7C - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7CM2,ARW,6865,14bit 14bit uncompressed (3:2),,55de0ff9abbd11c2d166fdd8cfa99129ef8478f2895a65105253e6fcdfdba430,Sony - ILCE-7CM2 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7CM2,ARW,6866,14bit 14bit uncompressed (3:2),APS-C crop,b808fb96df421cfd152d00d3897cdde5a1670f83ada1a7620aab8b80b70804c6,Sony - ILCE-7CM2 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7CM2,ARW,6867,14bit (4:3),,342d893bd71fd050c273df181e3039d3f12d88947b0662de5de5325c84cc449b,Sony - ILCE-7CM2 - 14bit (4:3).ARW
+Sony,ILCE-7CM2,ARW,6868,14bit (3:2),lossy compression,3c1214b447b29fafd32b3a4c0a873362bcd516978037c77c31009bb598938fbc,Sony - ILCE-7CM2 - 14bit (3:2).ARW
+Sony,ILCE-7CM2,ARW,6869,14bit (3:2),lossy compression - APS-C crop,002c86d38a16b08a2438780728b4fda8efcc745fa6c26231dad6af67b383b11e,Sony - ILCE-7CM2 - 14bit (3:2).ARW
+Sony,ILCE-7CR,ARW,7031,14bit 14bit uncompressed (3:2),RAW uncompressed Full frame,4cc138b310801ff528d5dcc0acfd0b8f58fb8aef7ae404f0f8fd3f32845783a4,Sony - ILCE-7CR - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7CR,ARW,7032,14bit 14bit losseless compressed (4:3),RAW Losseless Comp (L) Full frame,3e1642f3a1ae7c9f93228c5f09f27e362608e6a4ca1b3e5d8dd9eb8fae576997,Sony - ILCE-7CR - 14bit 14bit losseless compressed (4:3).ARW
+Sony,ILCE-7CR,ARW,7033,losseless compressed (4:3),RAW Losseless Comp (M) Full frame,5bcba4acc52a5b902074581b4a2f5fb3c79ec56bd0fdc1746b9e2c0f9d3e9c88,Sony - ILCE-7CR - losseless compressed (4:3).ARW
+Sony,ILCE-7CR,ARW,7034,losseless compressed (4:3),RAW Losseless Comp (S) Full frame,21f61c98fd7671cd6057520a5afab3b4a12d139c7833ead5f782736dee2d6b9e,Sony - ILCE-7CR - losseless compressed (4:3).ARW
+Sony,ILCE-7CR,ARW,7035,14bit 14bit Compressed (3:2),RAW Compressed Full frame,f5096e8fbccf0842c8a57763cabd2836608f019eb7fd54f7b22260c2f5bc4da5,Sony - ILCE-7CR - 14bit 14bit Compressed (3:2).ARW
+Sony,ILCE-7CR,ARW,7036,14bit 14bit Compressed (3:2),RAW Compressed APS-C crop,a902b662752cb243823b2481c3334ac1fe9a3beff7e85cc1be38fd015fe32ff8,Sony - ILCE-7CR - 14bit 14bit Compressed (3:2).ARW
+Sony,ILCE-7CR,ARW,7037,losseless compressed (4:3),RAW Losseless Comp (S) APS-C crop,25f243fd2dbf88f5be8c4cd21e4168ed6a750aa5d2898d346647251fd367e4cb,Sony - ILCE-7CR - losseless compressed (4:3).ARW
+Sony,ILCE-7CR,ARW,7038,14bit 14bit losseless compressed (4:3),RAW Losseless Comp (M) APS-C crop,07e3ab527c8c415cc1ccd7808fb71ca4e251c234cf0a9b6d8def7ad2feb77a8c,Sony - ILCE-7CR - 14bit 14bit losseless compressed (4:3).ARW
+Sony,ILCE-7CR,ARW,7039,14bit 14bit uncompressed (3:2),RAW Uncompressed APS-C crop,9fec10038779ed2590bdcd1e9de102209c00e7a4ec373add4aa0885b21030ef0,Sony - ILCE-7CR - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7M3,ARW,2414,14bit 14bit compressed (3:2),,250784580ea527442c09004417bb0eead484f2bf3ee8f9121a776ac65bb50d0f,Sony - ILCE-7M3 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7M3,ARW,2415,12bit 12bit compressed (3:2),,3ae2ff75cfa7240d0b4458f662afd28665c5fd1e83d230ac73f5ad69d3df8592,Sony - ILCE-7M3 - 12bit 12bit compressed (3:2).ARW
+Sony,ILCE-7M3,ARW,2418,14bit 14bit uncompressed (3:2),there does not seem to be uncompressed 12 bit,ece80551abf64949dbe826985a80f1d9b265401ee4ea6b989e1829549616fdcd,Sony - ILCE-7M3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7M4,ARW,6928,14bit 14bit uncompressed (3:2),Raw uncompressed,626e1f3235e28f2c642814e0aefad404ea767c06943934db87d2b0072ba8e8b9,Sony - ILCE-7M4 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7M4,ARW,6929,14bit (4:3),"Full frame raw ""lossless-large""",851b43c2116c4139104a5036f83ac3b6a148789b2142214dd7192c13972b25b6,Sony - ILCE-7M4 - 14bit (4:3).ARW
+Sony,ILCE-7M4,ARW,6930,4:3,"Full frame raw ""lossless-medium""",d453005714327addd75bcb99c1c6223173dc92f2a59542d82e6761ef0e0e7571,Sony - ILCE-7M4 - 4:3.ARW
+Sony,ILCE-7M4,ARW,6931,4:3,"Full frame raw ""lossless-small""",cbbd0930c7d8706dff84c68a2004454266e6fd0d8354f5f76a106b5d776e0223,Sony - ILCE-7M4 - 4:3.ARW
+Sony,ILCE-7M4,ARW,6932,14bit (3:2),"FullFrame ""raw compressed"" (lossy)",73c79fd9fbd73dff89548b611aaedc3c5a7e3412ec190c23881ea8434ff2214c,Sony - ILCE-7M4 - 14bit (3:2).ARW
+Sony,ILCE-7M4,ARW,6933,14bit 14bit uncompressed (3:2),APS-C raw uncompressed,bc0089c821a3711ebbeec3844cde5e5c247ac7cf9ca8ad9ae03a977b232216b2,Sony - ILCE-7M4 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7M4,ARW,6934,14bit (4:3),APS-C raw LossLess-medium,d7df1bb1d09a6284d5ff6be876e8251480ea7eb99c9e5485743e0eeaa40dbad7,Sony - ILCE-7M4 - 14bit (4:3).ARW
+Sony,ILCE-7M4,ARW,6935,4:3,APS-C LossLess-Small,ac8a9ea9ac55eae5fd858addcd481df027903c8e8bb8a4eca180872f4a0a8d65,Sony - ILCE-7M4 - 4:3.ARW
+Sony,ILCE-7M4,ARW,6936,14bit (3:2),"APS-C ""raw compressed"" (lossy)",639a6d4db881f1359e3ea7e1137b314e59417d24e6d4d862b7202111a2c823b2,Sony - ILCE-7M4 - 14bit (3:2).ARW
+Sony,ILCE-7M5,ARW,8845,14bit (4:3),full frame compressed lossless,8c35cd1ab0ca36b487ae50ae5e0333a8e967122700fce5678e1e5b97561896a4,Sony - ILCE-7M5 - 14bit (4:3).ARW
+Sony,ILCE-7M5,ARW,8846,14bit (3:2),full frame compressed hq,4e3a99cbcf2a348decaf3ca68c5de22b7a05eaa590f4e9184735c1f9c45213a7,Sony - ILCE-7M5 - 14bit (3:2).ARW
+Sony,ILCE-7M5,ARW,8847,14bit (3:2),full frame compressed,46d73475dfd8f96fd7e2f4d4a721a36cbbaba3d6ea95a4851809cd9d252b2a80,Sony - ILCE-7M5 - 14bit (3:2).ARW
+Sony,ILCE-7M5,ARW,8848,14bit (4:3),aps-c compressed lossless,51ad709cba01a5f05e3c723b779f6b5fda8fa7b378494dbb40b4d3d3aa5494a4,Sony - ILCE-7M5 - 14bit (4:3).ARW
+Sony,ILCE-7M5,ARW,8849,14bit (3:2),aps-c compressed hq,c16cae99d26a2f8ad183d31a23823310a994aa058d55cfe56e4f82ba56865f57,Sony - ILCE-7M5 - 14bit (3:2).ARW
+Sony,ILCE-7M5,ARW,8850,14bit (3:2),aps-c compressed,8315af2a9889709f4c836dbaadc23d226847e5a0630fda212a9f896d5fe0569f,Sony - ILCE-7M5 - 14bit (3:2).ARW
+Sony,ILCE-7RM3,ARQ,3255,14bit 14bit uncompressed (3:2),PixelShift ARQ,67af1f9f4cff82bd182f3fc48e95d39ae7d8352595e3c72f3386c9dee114f27d,Sony - ILCE-7RM3 - 14bit 14bit uncompressed (3:2).ARQ
+Sony,ILCE-7RM3,ARW,2043,12bit 12bit compressed (3:2),,f1caa23068f7352abf883f249851e0011abc25fc7c24a5251f2e641f9da70761,Sony - ILCE-7RM3 - 12bit 12bit compressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,2044,12bit 12bit uncompressed (3:2),,482da3fbd3599ae83c3c060d70ab61adfbd0a0d72bac018cc5624b7f6ff5ecca,Sony - ILCE-7RM3 - 12bit 12bit uncompressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,2045,14bit 14bit compressed (3:2),,a7b0279a11b36055fca1fd598be9f708b2f9d89b0d30178fd81d1d594547fc7a,Sony - ILCE-7RM3 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,2046,14bit 14bit uncompressed (3:2),,fd83cd96d22fd2fb5e060863e146ab2ade5c1d6957a195e64d37d3277467e2fd,Sony - ILCE-7RM3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,3251,14bit 14bit uncompressed (3:2),PixelShift 1/4,eaedff10f11b7bdd7908db40d8e1f541bd29a89369b897f181b87c29d549f0a4,Sony - ILCE-7RM3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,3252,14bit 14bit uncompressed (3:2),PixelShift 2/4,377f8e20efb62d402eb041e1867799d7cbe590812fb36a66b8d598cb41086b1f,Sony - ILCE-7RM3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,3253,14bit 14bit uncompressed (3:2),PixelShift 3/4,bf190e4d93b2a42f0f3c29edb4d12def41e42bd947575677ede52b4869d6a84e,Sony - ILCE-7RM3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM3,ARW,3254,14bit 14bit uncompressed (3:2),PixelShift 4/4,86eba63afd75a462ff8bfcc2df41cc8296de8e8f6c24c3c9404f789a92f28c6b,Sony - ILCE-7RM3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM3A,ARW,5074,14bit 14bit compressed (3:2),-,ed3fb6daeb2023252d231fe4c7fe80a566540feac06be2feda30d3898dc6afd7,Sony - ILCE-7RM3A - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7RM3A,ARW,5075,14bit 14bit uncompressed (3:2),,455ea401c070b0318bcc8f2d8e19f463cc47042bdf1e3dd66d654f2f406ffd77,Sony - ILCE-7RM3A - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM4,ARW,3478,12bit 12bit uncompressed (3:2),,04918dfe85dc1da51f875d22030f39776e99ffa2af3d210b83659933234688fa,Sony - ILCE-7RM4 - 12bit 12bit uncompressed (3:2).ARW
+Sony,ILCE-7RM4,ARW,3479,12bit 12bit compressed (3:2),,3421b919ee81224d59f78872ee099a021bff0e2a47ae5fbbac385b182ac7241e,Sony - ILCE-7RM4 - 12bit 12bit compressed (3:2).ARW
+Sony,ILCE-7RM4,ARW,3480,14bit 14bit compressed (3:2),,e6dafe42643f69ab9d1fd00414b7a1f5104df354bb589201600ac934b29b5e4a,Sony - ILCE-7RM4 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7RM4,ARW,3481,14bit 14bit uncompressed (3:2),,2c7d9ddce62bf197bc922e28b3eb93817ff723867dcc34bc3de0179fe12d6a13,Sony - ILCE-7RM4 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM4A,ARW,4820,12bit 12bit compressed (3:2),12 bit,1e491a7070014e31d9525ebb9cd9cbe761c85f0395073f6e72347365de68fb6b,Sony - ILCE-7RM4A - 12bit 12bit compressed (3:2).ARW
+Sony,ILCE-7RM4A,ARW,4822,14bit 14bit compressed (3:2),14 bit,690c774f1d7bc1db3fa8c2489762743d8e7586e50b6f65d0b6a61cb467972c67,Sony - ILCE-7RM4A - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7RM4A,ARW,4825,14bit 14bit uncompressed (3:2),14 bit,f0f597b984e3c307715d4b40937f47f0657fa3abcd629826da67a7421a226935,Sony - ILCE-7RM4A - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM4A,ARW,4830,12bit 12bit uncompressed (3:2),12 bit,8b4c56dd3facc29696d0c3109f701a608af4036cb604032478d55c631d53bf15,Sony - ILCE-7RM4A - 12bit 12bit uncompressed (3:2).ARW
+Sony,ILCE-7RM5,ARW,6231,14bit 14bit uncompressed (3:2),taken in daylight,8918ba274f0919be4f9902f9eebcab4663445ebe441d22fb48f3f328198ac2ee,Sony - ILCE-7RM5 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM5,ARW,6232,14bit (4:3),taken in daylight,c294c388ad9bccbee169f87b9ceb661001515fb039d63f587dcabba76df5636d,Sony - ILCE-7RM5 - 14bit (4:3).ARW
+Sony,ILCE-7RM5,ARW,6233,4:3,taken in daylight,6c30cd7121f790402f98099f3a4c90eeb7b9279c72dd1d20a2fcc64a6f8ac2f2,Sony - ILCE-7RM5 - 4:3.ARW
+Sony,ILCE-7RM5,ARW,6234,4:3,taken in daylight,036eb3875b4ab8823c22e0d01c3a2b13224584e98690f771a7f8001c16b6dff4,Sony - ILCE-7RM5 - 4:3.ARW
+Sony,ILCE-7RM5,ARW,6235,14bit 14bit compressed (3:2),taken in daylight,92d962578abe59f686ae57016e87d5f81e03f17404bd1959aa9628bd5a52ca91,Sony - ILCE-7RM5 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7RM5,ARW,6236,14bit 14bit uncompressed (3:2),taken in daylight,2381c1e04e898770a9827f2180e2b510b559f098391782fb598ea27411946580,Sony - ILCE-7RM5 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7RM5,ARW,6237,14bit (4:3),LJpeg w/ 2x2 MCU,234edf6b021d6d8c522256e004fffd2612859622eeca8dca9110393426983406,Sony - ILCE-7RM5 - 14bit (4:3).ARW
+Sony,ILCE-7RM5,ARW,6238,4:3,taken in daylight,5efa026e947825e0d246c9f56b4cac662bf203fdfce0e5e1f0f0f79c5b002ff0,Sony - ILCE-7RM5 - 4:3.ARW
+Sony,ILCE-7RM5,ARW,6239,14bit 14bit compressed (3:2),taken in daylight,aacaf9ad3f63c3e3b9fe2d3dd9759894e4f374254b7c1a081c26463936892c14,Sony - ILCE-7RM5 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-7SM3,ARW,5417,14bit 14bit uncompressed (3:2),Full Frame,876c7b74c957b6d8c7f9a1c285806d4a3f62269c1a3af070965bcc02fcf903f1,Sony - ILCE-7SM3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-7SM3,ARW,5418,14bit 14bit compressed (3:2),Full Frame,17e35d98d448b44164ecf414f980e9248b5829233e83a1adbee396b6c1a1a0c6,Sony - ILCE-7SM3 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-9,ARW,1541,14bit 14bit compressed (3:2),,598bbc828c279528f504c51a10418521b17a90a25b198368f65e19cfda9e3711,Sony - ILCE-9 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-9,ARW,1542,14bit 14bit uncompressed (3:2),,22c2158c9796386dba28d7cf040a1ca70f4ec2c927ec50771b78bfb523e21c29,Sony - ILCE-9 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-9M2,ARW,3989,14bit 14bit compressed (3:2),14bit,161c2a9da2b5f1e50be6117a0b4da0ce249660b5d7de13568d301c4034716b97,Sony - ILCE-9M2 - 14bit 14bit compressed (3:2).ARW
+Sony,ILCE-9M2,ARW,3990,12bit 12bit compressed (3:2),12bit,a4d81172dad07fb0973f28bb1f5c22a9aae045aea40100aadfad1f56eb8a3903,Sony - ILCE-9M2 - 12bit 12bit compressed (3:2).ARW
+Sony,ILCE-9M2,ARW,3991,14bit 14bit uncompressed (3:2),14bit,5d894e337547f36cf1289b91229aadeb648bc1ece428536e501d222702abea67,Sony - ILCE-9M2 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-9M3,ARW,7360,14bit 14bit uncompressed (3:2),uncompressed,6645e8038b9f2c92ab8e27c8fc2258b23d2f99b397ea2e256ce35bddfa9a2078,Sony - ILCE-9M3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-9M3,ARW,7361,14bit (3:2),compressed (lossy),81b0b140f34356964fdb4adf5e202eb01d5e5e5a1b61b861954a183fc30d4bf0,Sony - ILCE-9M3 - 14bit (3:2).ARW
+Sony,ILCE-9M3,ARW,7362,14bit (3:2),"compressed (lossless, large)",8ca6e7954a9541b76e3ac1f9f596f538ed59a5d6f68e76837fdbf3e566569f28,Sony - ILCE-9M3 - 14bit (3:2).ARW
+Sony,ILCE-9M3,ARW,7363,4:3,"compressed (lossless, medium)",43495d2190228ee66cf8a83bcd04beb369e72e036a8ca8afa84f4ffa251faf09,Sony - ILCE-9M3 - 4:3.ARW
+Sony,ILCE-9M3,ARW,7364,3:2,"compressed (lossless, small)",3d9da593a027bdbf31589eb950b04be7ce3f3dc6105ca339c5b7702ffa7fefdd,Sony - ILCE-9M3 - 3:2.ARW
+Sony,ILCE-9M3,ARW,7366,14bit 14bit uncompressed (3:2),APS-C crop,07ac73fb5a2a3aacf741f06678975f8fbe9c42a981db21449a7517ef812d1221,Sony - ILCE-9M3 - 14bit 14bit uncompressed (3:2).ARW
+Sony,ILCE-9M3,ARW,7367,14bit (3:2),"APS-C crop, lossy compression",87a66c6be1fe91a4a5d1c626167ce58d0ed2953192005a9879f78b9af51fbfd5,Sony - ILCE-9M3 - 14bit (3:2).ARW
+Sony,ILCE-9M3,ARW,7368,14bit (4:3),"APS-C crop, lossless compression, Medium size",4d6408879114f3bcc1ec4e944a76c384aa1289a5a39ed4ee6c9684092c7835f7,Sony - ILCE-9M3 - 14bit (4:3).ARW
+Sony,ILCE-9M3,ARW,7369,3:2,"APS-C crop, lossless compression, Small size",d94eb7a3014b9c64345125cb502e3ca209ae54b97f49e0b21893699f4395e544,Sony - ILCE-9M3 - 3:2.ARW
+Sony,ILME-FX2,ARW,8807,14bit uncompressed (3:2),please contribute the whole set,924a6e4efd5c068883dd7de2bf2a2d155c7c13bdde668232077bdf9d92a201a8,Sony - ILME-FX2 - 14bit uncompressed (3:2).ARW
+Sony,ILME-FX2,ARW,8808,12bit (3:2),please contribute the whole set,7ab90ff048ac383f39ad96be38f730883a80ebbbd0eca4a0f7e0a8c409d8aa70,Sony - ILME-FX2 - 12bit (3:2).ARW
+Sony,ILME-FX2,ARW,8809,14bit (4:3),please contribute the whole set,fc7cf5cc9ab91fe1d45b5469e532c17507312091f6664f09dd7988a00744d2a2,Sony - ILME-FX2 - 14bit (4:3).ARW
+Sony,ILME-FX2,ARW,8810,4:3,please contribute the whole set,96980e62b6819e104759c371d839c4c6fd0df7104c10e769292475a46e02e3e9,Sony - ILME-FX2 - 4:3.ARW
+Sony,ILME-FX2,ARW,8811,4:3,please contribute the whole set,582735361d972ff4e29d3dd998de992f51ca0a57657598e10c4b88f0bafc9b86,Sony - ILME-FX2 - 4:3.ARW
+Sony,ILME-FX3,ARW,6874,14bit (3:2),,394ceb1a356be8b17f18dc013bfd22895ba6ec7195f578b9be1c2fd0d5ea4773,Sony - ILME-FX3 - 14bit (3:2).ARW
+Sony,ILME-FX30,ARW,6499,12bit 12bit compressed (3:2),,87a187dd3f30d6704112bb1d5e8e4ef8ce2f30af3236acdabc85980aa8da3872,Sony - ILME-FX30 - 12bit 12bit compressed (3:2).ARW
+Sony,ZV-1,ARW,4000,12bit 12bit compressed (3:2),,14c9d2912584a3ccc5cf10f554fbe495fc960c36758a14d7d858b36ac5ca88e2,Sony - ZV-1 - 12bit 12bit compressed (3:2).ARW
+Sony,ZV-1M2,ARW,8461,12bit (3:2),,2a45845a93ab5e428868366d6575a264818b184541b1c114ab4de980872a7184,Sony - ZV-1M2 - 12bit (3:2).ARW
+Sony,ZV-E1,ARW,6813,14bit (3:2),,d1e37dcdd0a590c62dc1d5c693f0bd202e51929b5a32d6c00b0dd1bc738620b4,Sony - ZV-E1 - 14bit (3:2).ARW
+Sony,ZV-E10,ARW,4855,14bit 14bit compressed (3:2),,a8633fae9749ca8d2cf2212bda4c352553c24e7140660c1cd324b982e57ab42e,Sony - ZV-E10 - 14bit 14bit compressed (3:2).ARW
+Sony,ZV-E10M2,ARW,8021,12bit (4:3),Lossless Comp,49db06da969cf3894cf070d9171fe0ed4d0f125e16a87b5eba7eaec27cd75595,Sony - ZV-E10M2 - 12bit (4:3).ARW
+Sony,ZV-E10M2,ARW,8022,12bit (3:2),Compressed,3d61e7f685460e6e77a52355d88bc960d51332f3470468a06c4490a406e6b715,Sony - ZV-E10M2 - 12bit (3:2).ARW

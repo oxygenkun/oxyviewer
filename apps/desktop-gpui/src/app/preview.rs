@@ -16,6 +16,8 @@ pub struct Photo {
     pub ready: Duration,
     pub pixels: Duration,
     pub reused: bool,
+    #[cfg(feature = "quality-check")]
+    pub diagnostics: Option<oxy_media::types::PreviewDiagnostics>,
 }
 
 pub fn load(
@@ -68,6 +70,8 @@ pub fn load(
                 ready,
                 pixels: began.elapsed(),
                 reused: true,
+                #[cfg(feature = "quality-check")]
+                diagnostics: None,
             });
         }
     }
@@ -99,6 +103,8 @@ pub fn load(
         ready,
         pixels: began.elapsed(),
         reused: false,
+        #[cfg(feature = "quality-check")]
+        diagnostics: result.diagnostics.clone(),
     })
 }
 

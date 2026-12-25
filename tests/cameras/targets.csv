@@ -1,0 +1,162 @@
+brand,model,format,source,output
+CANON,Canon EOS 1500D,CR2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS 3000D,CR2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS 9000D,CR2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS Kiss X10,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS Kiss X10i,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS Kiss X90,CR2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS Kiss X9i,CR2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS R1,HIF,https://cam.start.canon/en/C018/manual/html/UG-03_Shooting-1_0030.html,capture
+CANON,Canon EOS R10,HIF,https://cam.start.canon/en/C006/manual/html/UG-05_Shooting-1_0110.html,capture
+CANON,Canon EOS R3,HIF,https://cam.start.canon/en/C010/manual/html/UG-03_Shooting-1_0030.html,capture
+CANON,Canon EOS R5,HIF,https://cam.start.canon/en/C003/manual/html/UG-09_Reference_0100.html,capture
+CANON,Canon EOS R5 C,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS R5 C,HIF,https://rawdb.dnglab.org/sets/Canon/EOS%20R5%20C,capture
+CANON,Canon EOS R50,HIF,https://cam.start.canon/en/C011/manual/html/UG-05_Shooting-1_0030.html,capture
+CANON,Canon EOS R50 V,HIF,https://cam.start.canon/en/C021/manual/html/UG-04_Shooting_0060.html,capture
+CANON,Canon EOS R5m2,HIF,https://cam.start.canon/en/C017/manual/html/UG-03_Shooting-1_0030.html,capture
+CANON,Canon EOS R6,HIF,https://cam.start.canon/en/C004/manual/html/UG-03_Shooting-1_0030.html,capture
+CANON,Canon EOS R6 Mark III,HIF,https://cam.start.canon/en/C022/manual/html/UG-04_Shooting_0290.html,capture
+CANON,Canon EOS R6 V,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS R6 V,HIF,https://cam.start.canon/en/C023/manual/html/UG-04_Shooting_0260.html,capture
+CANON,Canon EOS R6m2,HIF,https://cam.start.canon/en/C012/manual/html/UG-04_Shooting-1_0030.html,capture
+CANON,Canon EOS R7,HIF,https://cam.start.canon/en/C005/manual/html/UG-04_Shooting-1_0030.html,capture
+CANON,Canon EOS R8,HIF,https://cam.start.canon/en/C013/manual/html/UG-10_Reference_0100.html,capture
+CANON,Canon EOS R8 Mark II,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS R8 Mark II,HIF,https://cam.start.canon/en/C026/manual/html/UG-04_Shooting_0280.html,capture
+CANON,Canon EOS R8 Mark II,JPG,https://cam.start.canon/en/C026/manual/html/UG-04_Shooting_0070.html,capture
+CANON,Canon EOS Ra,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+CANON,Canon EOS Ra,JPG,https://downloads.canon.com/nw/camera/products/eos/ra/specs/eos-ra-specifications.pdf#page=2,capture
+CANON,Canon EOS Rebel T8i,CR3,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+FUJIFILM,FI026,JPG,https://www.fujifilm.com/co/en/consumer/instax/cameras/pal/specifications,capture
+FUJIFILM,GFX 100,TIF,https://app.fujifilm-dsc.com/en/manual/gfx100/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,GFX 100 IR,RAF,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+FUJIFILM,GFX 50R,TIF,https://app.fujifilm-dsc.com/en/manual/gfx50r/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,GFX 50S,TIF,https://app.fujifilm-dsc.com/en/manual/gfx50s/technical_notes/spec/index.html,in-camera conversion
+FUJIFILM,GFX100 II,HIF,https://www.fujifilm-x.com/ru-ru/products/cameras/gfx100-ii/specifications/,capture
+FUJIFILM,GFX100 II,TIF,https://app.fujifilm-dsc.com/en/manual/gfx100ii/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,GFX100 II IR,RAF,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+FUJIFILM,GFX100RF,HIF,https://www.fujifilm-x.com/en-us/products/cameras/gfx100rf/specifications/,capture
+FUJIFILM,GFX100RF,TIF,https://app.fujifilm-dsc.com/en/manual/gfx100rf/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,GFX100S,TIF,https://www.fujifilm-x.com/en-us/products/cameras/gfx100s/specifications/,in-camera conversion
+FUJIFILM,GFX100S II,HIF,https://www.fujifilm-x.com/nl-nl/products/cameras/gfx100s-ii/specifications/,capture
+FUJIFILM,GFX100S II,TIF,https://app.fujifilm-dsc.com/en/manual/gfx100s-ii/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,GFX50S II,TIF,https://www.fujifilm-x.com/en-us/products/cameras/gfx50s-ii/specifications/,in-camera conversion
+FUJIFILM,X-E5,HIF,https://www.fujifilm-x.com/fr-fr/products/cameras/x-e5/specifications/,capture
+FUJIFILM,X-E5,TIF,https://app.fujifilm-dsc.com/en/manual/x-e5/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-H2,HIF,https://www.fujifilm-x.com/global/products/cameras/x-h2/,capture
+FUJIFILM,X-H2,TIF,https://app.fujifilm-dsc.com/en/manual/x-h2/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-H2 IR,RAF,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+FUJIFILM,X-H2S,HIF,https://www.fujifilm-x.com/en-gb/products/cameras/x-h2s/specifications/,capture
+FUJIFILM,X-H2S,TIF,https://app.fujifilm-dsc.com/en/manual/x-h2s/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-M5,HIF,https://www.fujifilm-x.com/en-sg/products/cameras/x-m5/specifications/,capture
+FUJIFILM,X-M5,TIF,https://app.fujifilm-dsc.com/en/manual/x-m5/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-Pro3,TIF,https://app.fujifilm-dsc.com/en/manual/x-pro3/technical_notes/spec/index.html,camera TIFF
+FUJIFILM,X-S20,HIF,https://www.fujifilm-x.com/en-ie/products/cameras/x-s20/specifications/,capture
+FUJIFILM,X-S20,TIF,https://app.fujifilm-dsc.com/en/manual/x-s20/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-T30 III,HIF,https://www.fujifilm-x.com/en-us/products/cameras/x-t30-iii/specifications/,capture
+FUJIFILM,X-T30 III,TIF,https://app.fujifilm-dsc.com/en/manual/x-t30-iii/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-T4,TIF,https://app.fujifilm-dsc.com/en/manual/x-t4/technical_notes/spec/index.html,camera TIFF
+FUJIFILM,X-T5,TIF,https://app.fujifilm-dsc.com/en/manual/x-t5/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-T50,HIF,https://www.fujifilm-x.com/en-us/products/cameras/x-t50/specifications/,capture
+FUJIFILM,X-T50,TIF,https://app.fujifilm-dsc.com/en/manual/x-t50/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X-T6,HIF,https://www.fujifilm-x.com/global/products/cameras/x-t6/specifications/,capture
+FUJIFILM,X-T6,RAF,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+FUJIFILM,X-T6,TIF,https://app.fujifilm-dsc.com/en/manual/x-t6/playback/menu_playback/index.html,in-camera conversion
+FUJIFILM,X100VI,TIF,https://app.fujifilm-dsc.com/en/manual/x100vi/playback/menu_playback/index.html,in-camera conversion
+NIKON,NIKON D850,TIF,https://onlinemanual.nikonimglib.com/d850/en/07_recording_options_02.html,capture
+NIKON,NIKON Z 6,TIF,https://onlinemanual.nikonimglib.com/z7_z6/en/07_the_i_button_02.html,capture
+NIKON,NIKON Z 7,TIF,https://onlinemanual.nikonimglib.com/z7_z6/en/07_the_i_button_02.html,capture
+NIKON,NIKON Z f,HIF,https://onlinemanual.nikonimglib.com/zf/en/image_area_quality_and_size_31.html,capture
+NIKON,NIKON Z50_2,HIF,https://onlinemanual.nikonimglib.com/z50II/en/18-01.html,capture
+NIKON,NIKON Z5_2,HIF,https://onlinemanual.nikonimglib.com/z5II/en/image_area_quality_and_size_36.html,capture
+NIKON,NIKON Z5_2C,HIF,https://onlinemanual.nikonimglib.com/z5IIc/en/image_area_quality_and_size_42.html,capture
+NIKON,NIKON Z5_2C,JPG,https://onlinemanual.nikonimglib.com/z5IIc/en/image_area_quality_and_size_42.html,capture
+NIKON,NIKON Z5_2C,NEF,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+NIKON,NIKON Z6_3,HIF,https://onlinemanual.nikonimglib.com/z6III/en/image_area_quality_and_size_34.html,capture
+NIKON,NIKON Z70,HIF,https://onlinemanual.nikonimglib.com/z70/en/image_area_quality_and_size_39.html,capture
+NIKON,NIKON Z70,NEF,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+NIKON,NIKON ZR,HIF,https://onlinemanual.nikonimglib.com/zr/en/18-01.html,capture
+PANASONIC,DC-FZ1000M2,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-FZ80D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-FZ82D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-FZ85,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-FZ85D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-G95D,JPG,https://help.na.panasonic.com/answers/features-and-specifications-lumix-g-series-dc-g95-g95d/,capture
+PANASONIC,DC-G97,JPG,https://www.panasonic.com/content/dam/Panasonic/au/en/PDF/DC-G97MGN-Advanced-Operating-Instructions.pdf#page=324,capture
+PANASONIC,DC-G99,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-G99D,JPG,https://panasonic.jp/dc/products/DC-G99D/spec.html,capture
+PANASONIC,DC-G99D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-G99M2,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-GF9,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-L10,HIF,https://panasonic.jp/dc/products/DC-L10/spec.html,capture
+PANASONIC,DC-L10,JPG,https://panasonic.jp/dc/products/DC-L10/spec.html,capture
+PANASONIC,DC-L10,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-S1,HSP,https://help.na.panasonic.com/answers/how-to-take-pictures-using-hlg-photo-lumix-s-series/,capture
+PANASONIC,DC-S1H,HSP,https://help.na.panasonic.com/answers/how-to-take-pictures-using-hlg-photo-lumix-s-series/,capture
+PANASONIC,DC-S1M2,HIF,https://panasonic.jp/dc/products/DC-S1M2/spec.html,capture
+PANASONIC,DC-S1M2ES,HIF,https://panasonic.jp/dc/products/DC-S1M2ES/spec.html,capture
+PANASONIC,DC-S1R,HSP,https://help.na.panasonic.com/answers/how-to-take-pictures-using-hlg-photo-lumix-s-series/,capture
+PANASONIC,DC-S1RM2,HIF,https://panasonic.jp/dc/products/DC-S1RM2/spec.html,capture
+PANASONIC,DC-S5,HSP,https://help.na.panasonic.com/answers/how-to-take-pictures-using-hlg-photo-lumix-s-series/,capture
+PANASONIC,DC-S5D,HSP,https://www.panasonic.com/uk/consumer/cameras-camcorders/lumix-mirrorless-cameras/lumix-s-full-frame-cameras/dc-s5dn.html,capture
+PANASONIC,DC-S5D,JPG,https://www.panasonic.com/uk/consumer/cameras-camcorders/lumix-mirrorless-cameras/lumix-s-full-frame-cameras/dc-s5dn.html,capture
+PANASONIC,DC-S5D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TX2,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TX2D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TX3,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TZ200D,JPG,https://pl.panasonic.com/panasonic-dc-tz200d-lumix-kompaktowy-aparat-cyfrowy-matryca-mos-20-1mp-video-4k-24p-30p-obiektyw-leica-zoom-15x-zoom-wi-fi-post-focus-srebrny/,capture
+PANASONIC,DC-TZ202D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TZ220,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TZ220D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TZ300,JPG,https://www.panasonic.com/content/dam/panasonic/au/en/PDF/Advanced-Operating-Instructions-DC-TZ300GN.pdf#page=163,capture
+PANASONIC,DC-TZ300,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TZ95D,JPG,https://www.panasonic.com/nz/support/product-archives/product-archives-consumer/cameras-camcorders/lumix-digital-cameras/dc-tz95.specs.html,capture
+PANASONIC,DC-TZ96D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-TZ97,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS200,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS220,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS220D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS300,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS80,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS80D,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+PANASONIC,DC-ZS99,RW2,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+RICOH,RICOH G900,JPG,https://www.ricoh-imaging.co.jp/japan/support/faq/g900/,capture
+RICOH,RICOH G900 II,JPG,https://www.ricoh-imaging.co.jp/japan/support/faq/g900-2/,capture
+RICOH,RICOH G900SE,JPG,https://www.ricoh-imaging.co.jp/english/products/g900se/spec/,capture
+RICOH,RICOH G900SE II,JPG,https://www.ricoh-imaging.co.jp/english/products/g900se-2/spec/,capture
+RICOH,RICOH GR III HDF,DNG,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+RICOH,RICOH GR III HDF,JPG,https://www.ricoh-imaging.co.jp/english/products/gr-3/spec/index.html,capture
+RICOH,RICOH GR IIIx HDF,DNG,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+RICOH,RICOH GR IV HDF,DNG,https://news.ricoh-imaging.co.jp/rim_info2/2025/20251217_041528.html,capture
+RICOH,RICOH GR IV HDF,JPG,https://news.ricoh-imaging.co.jp/rim_info2/2025/20251217_041528.html,capture
+RICOH,RICOH GR IV Monochrome,DNG,https://www.ricoh-imaging.co.jp/english/products/gr-4-mono/spec/,capture
+RICOH,RICOH360 THETA A1,JPG,https://support.ricoh360.com/manual/a1-add-info-01,capture
+RICOH,RICOH THETA X,DNG,https://support.ricoh360.com/news/2024-09-18-01,capture
+RICOH,RICOH THETA Z1,JPG,https://www.ricoh-imaging.co.jp/english/support/pdf/theta_z1.pdf,capture
+SIGMA,Sigma FP2,DNG,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+SIGMA,sd Quattro H,DNG,https://www.sigma-global.com/en/support/download/SIGMA_sd_Q_H_Catalog_en.pdf#page=8,capture
+SIGMA,sd Quattro H,X3I,https://www.sigma-global.com/en/support/download/SIGMA_sd_Q_H_Catalog_en.pdf#page=8,capture
+SONY,DSC-RX100M7A,JPG,https://helpguide.sony.net/dsc/2410/v1/en/contents/0404M_file_format.html,capture
+SONY,DSC-RX10M5,ARW,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+SONY,DSC-RX1RM3,HIF,https://helpguide.sony.net/dsc/2510/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILCE-1,HIF,https://helpguide.sony.net/ilc/2040/v1/en/contents/TP1000426105.html,capture
+SONY,ILCE-1M2,HIF,https://helpguide.sony.net/ilc/2440/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILCE-6400A,JPG,https://www.sony.com/en-ga/electronics/interchangeable-lens-cameras/ilce-6400a/specifications,capture
+SONY,ILCE-7CR,HIF,https://helpguide.sony.net/ilc/2370/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILCE-7M5,HIF,https://helpguide.sony.net/ilc/2540/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILCE-7RM4A,JPG,https://www.sony.com/electronics/support/e-mount-body-ilce-7-series/ilce-7rm4a/specifications,capture
+SONY,ILCE-7RM5,HIF,https://helpguide.sony.net/ilc/2230/v1/en/contents/TP0003027225.html,capture
+SONY,ILCE-7RM6,ARW,https://helpx.adobe.com/camera-raw/desktop/dng-and-file-formats/camera-raw-plug-supported-cameras.html,capture
+SONY,ILCE-7RM6,HIF,https://helpguide.sony.net/ilc/2620/v1/en/contents/201h_file_format.html,capture
+SONY,ILCE-7SM3,HIF,https://helpguide.sony.net/ilc/2410/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILCE-9M3,HIF,https://helpguide.sony.net/ilc/2380/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILME-FX2,HIF,https://helpguide.sony.net/ilc/2530/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILME-FX2,JPG,https://helpguide.sony.net/ilc/2530/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILME-FX3,HIF,https://helpguide.sony.net/ilc/2035/v1/en/contents/TP1000284783.html,capture
+SONY,ILME-FX30,HIF,https://helpguide.sony.net/ilc/2220/v1/sr/contents/TP0003027225.html,capture
+SONY,ILX-LR1,ARW,https://helpguide.sony.net/ilc/2390/v1/en/contents/221h_specifications.html,capture
+SONY,ILX-LR1,HIF,https://helpguide.sony.net/ilc/2390/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ILX-LR1,JPG,https://helpguide.sony.net/ilc/2390/v1/en/contents/221h_specifications.html,capture
+SONY,ZV-E1,HIF,https://helpguide.sony.net/ilc/2310/v1/en/contents/201h_jpeg_heif_switch.html,capture
+SONY,ZV-E10M2,HIF,https://helpguide.sony.net/ilc/2430/v1/en/contents/201h_jpeg_heif_switch.html,capture

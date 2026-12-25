@@ -584,6 +584,8 @@ impl Services {
                         ready: frame.elapsed,
                         pixels: started.elapsed(),
                         reused: false,
+                        #[cfg(feature = "quality-check")]
+                        diagnostics: None,
                     }));
                 },
                 move |delivery| job.is_some_and(|job| job.present(&app, &selected, delivery)),

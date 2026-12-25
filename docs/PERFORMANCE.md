@@ -34,6 +34,31 @@ GPUI has a separate [Release measurement and GPU readback procedure](research/20
 Frame callbacks measure application progress. GPU readback checks the rendered
 pixels at simulated device scales. Neither measures physical display latency.
 
+The [camera regression suite](../tests/cameras/README.md) checks real RAW,
+camera JPEG and HIF inputs through Core and GPUI. It records inspector,
+thumbnail and Loupe preview latency separately, validates orientation and
+color against external decoders, and reads back pixels from Metal.
+Use `--scope hdr --full --system-raw` for embedded PQ/HLG and the paired
+HIF controls. Camera color and OS development are reported separately.
+Use `--scope embedded --full` for RAWs whose camera JPEG can be compared
+directly with the GPU at 1:1, including shots with a selected crop.
+Use `--scope developed --full --system-raw` to compare sensor deliveries
+against the system RAW developer at both whole-frame and native resolution.
+When a native system grid is unavailable, the [same-file audit](../tests/cameras/README.md#require-native-detail-from-the-same-file)
+checks three pinned LibRaw deliveries against a separate LibRaw build.
+On macOS, Core Image encodes full-size RAW artifacts at maximum quality
+to preserve chroma detail. Budget for larger cache entries and measure
+warm reads separately. Thumbnail and preview quality settings are unchanged.
+Use `--scope previews` to omit equivalent base-preview cases or
+`--scope representative --full` to keep distinct full-resolution modes.
+Use `--full --scope detail` to check full-resolution tile coverage, seam
+pixels and orientation changes between preview and detail. For native images
+over 64 Mi pixels use `--full --scope large`. This measures both the first
+page and the exhaustive scan. The window test measures a center-to-corner
+pan for oversized images. Use `--full --scope all`
+for the complete local manifest. See the [camera measurements](research/2026-12-24-camera-integration.md)
+for sample counts, backend differences, and known failures.
+
 For video seeking, use the [native playback probes](../CONTRIBUTING.md#experimental-video-playback)
 with a release host and the packaged libraries. The timeline reflects the accepted target immediately.
 The playback worker coalesces pending seeks and can replace an in-progress seek after
@@ -423,9 +448,31 @@ preview，完整 tile session 仍由 Loupe 持有；其他格式沿用现有大�
 2026-10-02 实机验收发现 60MP JPEG 的现有缩略图转换会触及 256 MiB
 转换预算；人物历史明确显示失败，不把它表述为已解决的媒体性能问题。
 
-RAW preview selects the largest embedded camera JPEG, regardless of whether it
-reaches 4096 pixels. Full publishes that JPEG before required WIC/LibRaw
-development and keeps its decoded pixels visible until the final image decodes.
+On macOS, confirmed PQ CR3 and HLG NEF previews use the camera's HEVC
+picture before LibRaw extraction. Full can decode a separate CR3 grid
+one tile at a time under the full RAW permit. Its cache identity and work
+lane are independent of the quick preview.
+Otherwise RAW preview selects the largest usable embedded camera JPEG, even below
+4096 pixels. A 160×120 Nikon icon whose aspect conflicts with a proven active
+area falls back to RAW development. A bounded LibRaw fallback that would
+miss its target at half resolution shares the full sensor decode permit.
+The [seven-brand window check](../tests/cameras/README.md) measures consecutive
+selections and records stalled frame state even without another display callback.
+When a usable camera JPEG exists, Full can publish it before required
+development and keep its pixels visible until the final image decodes.
+The [camera integration measurements](research/2026-12-24-camera-integration.md#原机-tiff-与分页预算)
+separate first and repeat metadata, thumbnail and preview times. Use
+`check.py --scope regression --full --enforce-budgets` for an isolated run.
+Use `check.py --scope heif --full --enforce-budgets` for the complete
+HIF and HEIF group with the same first and repeat preview limits.
+The active-frame sweep additionally checks full delivery at the exact
+camera crop, including RW2 files with a native second JPEG.
+The 256 MiB thumbnail conversion pool reserves space for JPEG inputs,
+scaled pixels, scratch and multi-scan coefficients. If the conservative
+estimate is too large, the decoder inspects at most 1 MiB of header data
+to price the padded blocks and row tables. It checks that reservation again
+before decompression. A failed probe leaves only single-scan decoding eligible.
+Large-image region reads still require single-scan JPEGs.
 See [CR3/RW2 focus and preview validation](research/raw-focus-preview-2026-09-13.md).
 
 The [2026-09-12 JPEG/RAW thumbnail qualification](research/jpeg-thumbnail-scroll-2026-09-12.md)
@@ -433,6 +480,86 @@ records bounded native thumbnails, real NAS scrolling, process memory, full-imag
 and local cold/warm previews. Scroll long tasks were eliminated in the measured runs.
 The existing 100k-file first-page target remains unmet (570 ms versus the original build's
 555 ms), and startup/GPU frame gaps plus a Sony warm-start tail sample remain visible in the report.
+
+## Camera service budgets
+
+Use [the pinned camera suite](../tests/cameras/README.md) with the release quality
+probe on local SSD. The reference machine is an Apple M1 with 16 GiB of RAM.
+These are regression targets for the fixed mix of photos. Record a baseline
+again for another machine, storage class or significantly different mix.
+
+| Service | First P95 (ms) | Repeat P95 (ms) |
+| --- | ---: | ---: |
+| Metadata | 8 | 1 |
+| Thumbnail | 180 | 4 |
+| Stable drawable preview | 450 | 10 |
+| Metadata on ARW, NEF, RAF and RW2 | 6 | — |
+| Thumbnail on those four RAW formats | 65 | — |
+| Stable preview on those four RAW formats | 300 | — |
+| JPEG metadata / thumbnail / stable preview | 12 / 250 / 500 | 1 / 4 / 10 |
+| HIF and HEIF metadata / thumbnail / stable preview | 6 / 200 / 600 | 1 / 4 / 10 |
+| Full, single surface | 1,500 | — |
+| First page including source preparation | 4,500 | — |
+| Subsequent region decode and tile preparation | 500 | — |
+| Exhaustive paged scan per image | 7,000 | — |
+
+The previous 1,029-image run measured first P95s of 10.82, 153.47 and
+363.04 ms. After bounded JPEG dimension probing and faster entropy scanning,
+first metadata fell from 11.00 to 5.74 ms on the same 1,032 files. Use an
+8 ms regression threshold, roughly 40% above the new P95. The provisional
+15 ms threshold accepted both versions. Validate on more independent runs
+before using it as a release blocker. Other targets leave time for
+scheduling and painting inside the 800 ms selection guard. For the four
+common RAW extensions the same measurements were 4.59, 54.20 and 245.03 ms.
+Check them separately so slow paths in the wider mix cannot mask a regression.
+Repeat calls include cache misses. Their previous P95s were 0.051, 1.75 and
+5.18 ms. Full was measured once. The prior single-surface P95 was 1,207 ms.
+For 45 large photos the first page took 4,326 ms at P95. The scan target
+aims to cut the previous 8,655 ms P95 by about a fifth. Track region work
+independently of source development and actual interactive panning.
+
+Check JPEG and HEIF separately as well. The 47 HEIF inputs account for
+less than 5% of the run. Even a slowdown across that entire group could
+escape a mixed P95 check. The 263 JPEGs measured 9.29, 222.01 and
+419.75 ms at P95 and HEIF measured 3.93, 157.41 and 485.69 ms. Allow
+roughly 13–30% for run variation on image work and 2–3 ms for metadata.
+Retain the mixed thresholds. The extra groups only add first-call gates
+in a mixed run. On a dedicated `--scope jpeg` or `--scope heif` run, check
+the same repeat targets within that group. Neither dedicated run qualifies
+full-resolution timing.
+
+Run `tests/cameras/latency.py REPORT --enforce` on a complete pinned
+`check.py --scope all --full` report from one build. Choose the matching
+scope for a subset. Nearest-rank P95 gives one vote per file at each stage,
+except that each subsequent region contributes once. Keep the slowest case,
+P99 and over-limit counts. Groups below 20 observations are descriptive.
+Use multiple independent runs to confirm a regression. OS file caches may
+be warm. Color failures still contribute timings and fail correctness
+independently. The separate 800/150 ms per-preview checks remain in force.
+A first-frame callback in the window test can include a temporary HEIF
+surface. In that case the native surface must also arrive within 800 ms.
+
+[Consecutive inspector reads](../tests/cameras/README.md#inspector-and-offline-report)
+use batches of 128 with two reads per photo. Report their P95s separately
+from the isolated process timings. LibRaw full-resolution fallback now
+uses quality 98 to preserve low-contrast detail after sRGB conversion.
+Its larger cache entries do not change thumbnail or preview quality.
+
+In the [1,040-file run](research/2026-12-24-camera-integration.md#两轮全量复测),
+caching one Little CMS transform per worker for the generated DCF Adobe RGB
+profile reduced repeat thumbnail P95 from 4.37 to 2.64 ms. First P95s for
+metadata, thumbnails and stable previews were 5.49, 163.26 and 386.07 ms.
+The HEIF preview subset measured 618.76 ms, then 465.48 and 494.07 ms in
+two dedicated runs. Keep the 600 ms target and log the mixed-run miss.
+
+The 19-selection window run peaked at 2,117 and 2,316 MiB RSS in opposite
+orders. Use `window.py --rss-mib 2560` for that scenario, about 10% above
+the larger observation and 16% of host RAM. This whole-process high-water
+mark includes retained surfaces and renderer allocations. The shared
+256 MiB transient conversion pool still limits concurrent conversions.
+Keep separate measurements for isolated decodes, process RSS and GPU use.
+See the [camera run](research/2026-12-24-camera-integration.md#原机-tiff-与分页预算)
+for results, outliers and reference limits.
 
 ## Background person analysis
 
