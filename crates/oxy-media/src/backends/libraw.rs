@@ -11,6 +11,7 @@ use std::{
 
 const LIBRAW_OPTIONS_NO_DATAERR_CALLBACK: c_uint = 1 << 1;
 const LIBRAW_SUCCESS: c_int = 0;
+const LIBRAW_NO_THUMBNAIL: c_int = -5;
 const LIBRAW_IMAGE_JPEG: c_int = 1;
 const LIBRAW_IMAGE_BITMAP: c_int = 2;
 
@@ -62,25 +63,45 @@ unsafe extern "C" {
     fn libraw_strerror(error: c_int) -> *const c_char;
     fn oxy_libraw_configure_full(raw: *mut LibRawData);
     fn oxy_libraw_configure_preview(raw: *mut LibRawData);
-    fn oxy_libraw_unpack_sized_thumb(raw: *mut LibRawData, target_size: c_uint) -> c_int;
-}
-
-pub fn dimensions(path: &Path) -> Result<crate::ImageDimensions, String> {
-    let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
-    buffer_dimensions(input.bytes())
+    fn oxy_libraw_embedded_adobe_rgb(raw: *const LibRawData, sony: bool) -> bool;
+    fn oxy_libraw_unpack_sized_thumb(
+        raw: *mut LibRawData,
+        target_size: c_uint,
+        jpeg_only: bool,
+    ) -> c_int;
 }
 
 pub(crate) fn buffer_dimensions(bytes: &[u8]) -> Result<crate::ImageDimensions, String> {
-    Processor::open_buffer(bytes)?.dimensions()
+    match Processor::open_buffer(bytes) {
+        Ok(raw) => raw.dimensions(),
+        Err(error) => crate::formats::arw::camera_preview(bytes)
+            .map(|(_, size)| size.0)
+            .ok_or(error),
+    }
 }
 
 pub fn embedded(
     path: &Path,
     max_size: u32,
 ) -> Result<(Preview, crate::types::DisplayDimensions), String> {
-    let (image, reference) = embedded_preview(path, max_size)?;
+    let (image, reference, adobe_rgb) = {
+        let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
+        let raw = match Processor::open_buffer(input.bytes()) {
+            Ok(raw) => raw,
+            Err(error) => {
+                let (jpeg, size) =
+                    crate::formats::arw::camera_preview(input.bytes()).ok_or(error)?;
+                let adobe_rgb = parent_adobe_rgb(path, input.bytes(), None);
+                return Ok((embedded_jpeg(jpeg, adobe_rgb)?, size));
+            }
+        };
+        let (image, reference) = embedded_preview(path, max_size, &raw, input.bytes())?;
+        let adobe_rgb = image.image_type() == LIBRAW_IMAGE_JPEG
+            && parent_adobe_rgb(path, input.bytes(), Some(&raw));
+        (image, reference, adobe_rgb)
+    };
     if image.image_type() == LIBRAW_IMAGE_JPEG {
-        Ok((Preview::EmbeddedJpeg(image.data().to_vec()), reference))
+        Ok((embedded_jpeg(image.data(), adobe_rgb)?, reference))
     } else {
         if max_size == 0 {
             return Err("largest embedded preview is not a JPEG".into());
@@ -110,6 +131,40 @@ pub fn embedded(
             reference,
         ))
     }
+}
+
+fn embedded_jpeg(bytes: &[u8], adobe_rgb: bool) -> Result<Preview, String> {
+    let jpeg = if adobe_rgb {
+        crate::formats::jpeg::color::inherit_adobe_rgb(bytes)?
+    } else {
+        bytes.to_vec()
+    };
+    Ok(Preview::EmbeddedJpeg(jpeg))
+}
+
+fn parent_adobe_rgb(path: &Path, bytes: &[u8], raw: Option<&Processor<'_>>) -> bool {
+    let Some(ext) = path.extension() else {
+        return false;
+    };
+    let arw = ext.eq_ignore_ascii_case("arw")
+        && (bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*"));
+    let cr3 = ext.eq_ignore_ascii_case("cr3") && bytes.get(4..12) == Some(b"ftypcrx ".as_slice());
+    if !arw && !cr3 {
+        return false;
+    }
+    let Some(raw) = raw else {
+        // camera_preview has already verified the Sony TIFF structure.
+        return arw
+            && oxy_metadata_parser::jpeg_preview::exif_presentation(bytes, 0)
+                .is_ok_and(|exif| exif.adobe_rgb);
+    };
+    // SAFETY: the processor and its borrowed source are live for this read.
+    if !unsafe { oxy_libraw_embedded_adobe_rgb(raw.inner, arw) } {
+        return false;
+    }
+    // Canon HDR tracks carry their own color description.
+    arw || (oxy_metadata_parser::canon_pq::preview(bytes).is_none()
+        && oxy_metadata_parser::canon_pq::full(bytes).is_none())
 }
 
 pub fn developed(
@@ -160,16 +215,39 @@ pub fn developed(
     Ok(crate::media_source::DecodedImage { image, facts })
 }
 
+fn unpack_thumbnail(path: &Path, target: u32, mut unpack: impl FnMut(bool) -> c_int) -> c_int {
+    // Preview and Full request the largest JPEG without a bitmap fallback.
+    if target == 0 {
+        return unpack(true);
+    }
+    // CR2's 16-bit IFD2 bitmap can look large enough but LibRaw interprets
+    // it as a Kodak thumbnail. Prefer the camera JPEG when available.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cr2"))
+    {
+        let status = unpack(true);
+        // Retry only a missing candidate, never a failed decoder.
+        if status != LIBRAW_NO_THUMBNAIL {
+            return status;
+        }
+    }
+    unpack(false)
+}
+
 fn embedded_preview(
     path: &Path,
     max_size: u32,
+    raw: &Processor<'_>,
+    bytes: &[u8],
 ) -> Result<(ProcessedImage, crate::types::DisplayDimensions), String> {
-    let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
-    let raw = Processor::open_buffer(input.bytes())?;
     let reference = crate::types::DisplayDimensions(raw.dimensions()?);
-    embedded::resolve_unknown_dimensions(path, &raw, input.bytes());
-    check(unsafe { oxy_libraw_unpack_sized_thumb(raw.inner, max_size) })?;
-    Ok((ProcessedImage::thumbnail(&raw)?, reference))
+    embedded::resolve_unknown_dimensions(path, raw, bytes);
+    check(unpack_thumbnail(path, max_size, |jpeg_only| {
+        // SAFETY: raw owns the processor and the input lives through both attempts.
+        unsafe { oxy_libraw_unpack_sized_thumb(raw.inner, max_size, jpeg_only) }
+    }))?;
+    Ok((ProcessedImage::thumbnail(raw)?, reference))
 }
 
 extern "C" fn development_cancelled(
@@ -192,14 +270,8 @@ fn developed_preview(
         return Err("RAW development cancelled".into());
     }
     let input = crate::media_input::MediaInput::open(path).map_err(|e| e.to_string())?;
-    let raw = Processor::open_cancellable(input.bytes(), Some(cancellation), full)?;
-    unsafe {
-        if full {
-            oxy_libraw_configure_full(raw.inner);
-        } else {
-            oxy_libraw_configure_preview(raw.inner);
-        }
-    };
+    let mut raw = Processor::open_cancellable(input.bytes(), Some(cancellation), full)?;
+    raw.configure_development(full);
     check(unsafe { libraw_unpack(raw.inner) })?;
     check(unsafe { libraw_dcraw_process(raw.inner) })?;
     let image = ProcessedImage::developed(&raw)?;
@@ -228,6 +300,17 @@ struct Processor<'c> {
 }
 
 impl<'c> Processor<'c> {
+    fn configure_development(&mut self, full: bool) {
+        // SAFETY: the processor owns this initialized handle exclusively.
+        unsafe {
+            if full {
+                oxy_libraw_configure_full(self.inner);
+            } else {
+                oxy_libraw_configure_preview(self.inner);
+            }
+        }
+    }
+
     fn dimensions(&self) -> Result<crate::ImageDimensions, String> {
         check(unsafe { libraw_adjust_sizes_info_only(self.inner) })?;
         let width = unsafe { libraw_get_iwidth(self.inner) };
@@ -381,7 +464,98 @@ fn check(code: c_int) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn arw_fallback_requires_an_explicit_tiff_color_declaration() {
+        // One ExifIFD pointer at offset 8, then one SHORT ColorSpace at 26.
+        let mut data = b"II*\0\x08\0\0\0\x01\0".to_vec();
+        data.extend_from_slice(&[0x69, 0x87, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0]);
+        data.extend_from_slice(&[1, 0, 1, 0xa0, 3, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
+        let path = Path::new("photo.ArW");
+        assert!(parent_adobe_rgb(path, &data, None));
+        for file in ["photo.DNG", "photo.CR3", "photo.ARQ", "photo"] {
+            assert!(!parent_adobe_rgb(Path::new(file), &data, None));
+        }
+        for space in [1, u16::MAX] {
+            data[36..38].copy_from_slice(&space.to_le_bytes());
+            assert!(!parent_adobe_rgb(path, &data, None));
+        }
+        assert!(!parent_adobe_rgb(path, &data[..36], None));
+    }
+
+    #[test]
+    #[ignore = "requires local Sony ARW and Canon CR3 camera fixtures"]
+    fn embedded_adobe_rgb_respects_parent_camera_color_and_hdr() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (file, adobe) in [
+            ("6231.ARW", true),
+            ("4915.ARW", false),
+            ("5869.CR3", true),
+            ("3382.CR3", false),
+            ("AJKC0638.CR3", false),
+        ] {
+            let path = folder.join(file);
+            let input = crate::media_input::MediaInput::open(&path).unwrap();
+            let raw = Processor::open_buffer(input.bytes()).unwrap();
+            assert_eq!(
+                parent_adobe_rgb(&path, input.bytes(), Some(&raw)),
+                adobe,
+                "{file}"
+            );
+            if file.ends_with(".ARW") {
+                assert_eq!(
+                    parent_adobe_rgb(&path, input.bytes(), None),
+                    adobe,
+                    "{file}"
+                );
+            }
+            if adobe {
+                let (Preview::EmbeddedJpeg(bytes), _) = embedded(&path, 0).unwrap() else {
+                    panic!("missing JPEG for {file}");
+                };
+                let mut decoder =
+                    image::codecs::jpeg::JpegDecoder::new(Cursor::new(bytes)).unwrap();
+                assert!(decoder.icc_profile().unwrap().is_some(), "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn cr2_prefers_camera_jpeg_but_keeps_bitmap_only_thumbnails() {
+        for (file, target, jpeg_status, expected) in [
+            ("a.CR2", 512, LIBRAW_SUCCESS, &[true][..]),
+            ("b.cr2", 512, LIBRAW_NO_THUMBNAIL, &[true, false]),
+            ("c.NEF", 512, LIBRAW_SUCCESS, &[false]),
+            ("d.CR2", 0, LIBRAW_NO_THUMBNAIL, &[true]),
+            ("e.CR2", 512, -100001, &[true]),
+        ] {
+            let mut attempts = Vec::new();
+            let result = unpack_thumbnail(Path::new(file), target, |jpeg_only| {
+                attempts.push(jpeg_only);
+                if jpeg_only {
+                    jpeg_status
+                } else {
+                    LIBRAW_SUCCESS
+                }
+            });
+            assert_eq!(attempts, expected, "{file}");
+            assert_eq!(
+                result,
+                if expected == [true] {
+                    jpeg_status
+                } else {
+                    LIBRAW_SUCCESS
+                }
+            );
+        }
+    }
+
     unsafe extern "C" {
+        fn oxy_libraw_check_development(
+            raw: *const LibRawData,
+            full: bool,
+            power: f64,
+            slope: f64,
+        ) -> bool;
         fn oxy_libraw_check_vng(
             pixels: *mut [u16; 4],
             width: u16,
@@ -389,6 +563,18 @@ mod tests {
             filters: u32,
             reference: i32,
         ) -> i32;
+    }
+
+    #[test]
+    fn preview_and_full_development_use_srgb_and_preserve_camera_white_balance() {
+        for full in [false, true] {
+            let mut raw = Processor::new(full).unwrap();
+            raw.configure_development(full);
+            // SAFETY: the synchronous check only reads the live processor's parameters.
+            let matches =
+                unsafe { oxy_libraw_check_development(raw.inner, full, 1.0 / 2.4, 12.92) };
+            assert!(matches, "unexpected LibRaw configuration for full={full}");
+        }
     }
 
     #[test]

@@ -161,6 +161,30 @@ mod tests {
     }
 
     #[test]
+    fn sigma_dng_thumbnail_avoids_only_the_letterboxed_jpeg() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (name, expected) in [
+            ("sigma_fp.DNG", (6000, 4000)),
+            ("sigma_fp_30.DNG", (6000, 4000)),
+            ("sigma_fp_l.DNG", (9520, 6328)),
+            ("BF_00026.DNG", (1620, 1080)),
+            ("FP_01576.DNG", (1620, 1080)),
+        ] {
+            let path = root.join(name);
+            if !path.is_file() {
+                eprintln!("skipping {name}: camera fixture not available");
+                continue;
+            }
+            let (super::super::Preview::EmbeddedJpeg(bytes), _) =
+                super::super::embedded(&path, 512).unwrap()
+            else {
+                panic!("expected camera JPEG for {name}");
+            };
+            assert_eq!(dimensions(&mut bytes.as_slice()), Some(expected), "{name}");
+        }
+    }
+
+    #[test]
     fn real_cr3_and_rw2_choose_the_largest_encoded_jpeg() {
         for (variable, expected) in [
             ("OXY_CR3_FIXTURE", (6000, 4000)),

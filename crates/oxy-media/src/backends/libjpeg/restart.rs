@@ -1,0 +1,345 @@
+//! Indexed access to baseline JPEGs with restart-aligned MCU rows.
+//! Every eight MCU rows start a new RST0..RST7 cycle, even when a row
+//! contains several restart intervals.
+
+use crate::{MediaError, types::EncodedDimensions};
+use std::{borrow::Cow, sync::OnceLock};
+
+const MCU_HEIGHT: u32 = 8;
+const STRIP_HEIGHT: u32 = 8 * MCU_HEIGHT;
+
+pub(crate) struct RestartRows {
+    header_len: usize,
+    height_offset: usize,
+    height: u32,
+    intervals_per_row: u32,
+    // A malformed or unsupported entropy layout is a cached fallback.
+    // Cancellation must leave the index uninitialized for the next viewport.
+    offsets: OnceLock<Option<Vec<usize>>>,
+}
+
+pub(super) struct Strip<'a> {
+    pub header: Cow<'a, [u8]>,
+    pub entropy: &'a [u8],
+    pub first_row: u32,
+}
+
+impl RestartRows {
+    /// The caller already verified the single scan with libjpeg. Accept only
+    /// the simple interleaved layout, with no vertical chroma interpolation.
+    pub(crate) fn parse(header: &[u8], source: EncodedDimensions) -> Option<Self> {
+        let size = source.0;
+        if header.len() > 1024 * 1024 || size.height <= STRIP_HEIGHT || size.width == 0 {
+            return None;
+        }
+        let mut rest = header.strip_prefix(&[0xff, 0xd8])?;
+        let mut frame = None;
+        let mut restart = None;
+        loop {
+            let marker = *rest.strip_prefix(&[0xff])?.first()?;
+            let length = usize::from(u16::from_be_bytes(rest.get(2..4)?.try_into().ok()?));
+            let body = rest.get(4..2 + length)?;
+            match marker {
+                0xc0 if frame.is_none() => {
+                    if body.len() != 15
+                        || body[0] != 8
+                        || body[5] != 3
+                        || u32::from(u16::from_be_bytes([body[1], body[2]])) != size.height
+                        || u32::from(u16::from_be_bytes([body[3], body[4]])) != size.width
+                    {
+                        return None;
+                    }
+                    let mcu_width = match [body[7], body[10], body[13]] {
+                        [0x11, 0x11, 0x11] => 8,
+                        [0x21, 0x11, 0x11] => 16,
+                        _ => return None,
+                    };
+                    frame = Some((header.len() - rest.len() + 5, mcu_width));
+                }
+                0xdd if restart.is_none() => {
+                    restart = Some(u32::from(u16::from_be_bytes(body.try_into().ok()?)));
+                }
+                0xda if rest.len() == length + 2 => {
+                    if !matches!(body, [3, _, _, _, _, _, _, 0, 63, 0]) {
+                        return None;
+                    }
+                    let (height_offset, mcu_width) = frame?;
+                    let interval = restart?;
+                    let columns = size.width.div_ceil(mcu_width);
+                    if interval == 0
+                        || !columns.is_multiple_of(interval)
+                        || (mcu_width == 8 && interval != columns)
+                    {
+                        return None;
+                    }
+                    return Some(Self {
+                        header_len: header.len(),
+                        height_offset,
+                        height: size.height,
+                        intervals_per_row: columns / interval,
+                        offsets: OnceLock::new(),
+                    });
+                }
+                0xc4 | 0xdb | 0xe0..=0xef | 0xfe => {}
+                _ => return None,
+            }
+            rest = rest.get(2 + length..)?;
+        }
+    }
+
+    fn index(
+        &self,
+        entropy: &[u8],
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Option<Vec<usize>>, MediaError> {
+        let Some(data) = entropy.strip_suffix(&[0xff, 0xd9]) else {
+            return Ok(None);
+        };
+        // The final interval ends with EOI, not a restart marker. Count all
+        // markers but retain only strip boundaries, never an entry per MCU.
+        let expected = self.height.div_ceil(MCU_HEIGHT) * self.intervals_per_row - 1;
+        let intervals_per_strip = (STRIP_HEIGHT / MCU_HEIGHT) * self.intervals_per_row;
+        let mut offsets = vec![0];
+        let mut count = 0;
+        let mut marker = false;
+        let mut start = 0;
+        let mut pos = 0;
+        for chunk in data.chunks(256 * 1024) {
+            if cancelled() {
+                return Err(MediaError::Cancelled);
+            }
+            for &byte in chunk {
+                pos += 1;
+                if !marker {
+                    marker = byte == 0xff;
+                    continue;
+                }
+                marker = false;
+                if byte == 0 {
+                    continue; // stuffed 0xff data byte
+                }
+                if count >= expected || byte != 0xd0 + (count % 8) as u8 || pos <= start + 2 {
+                    return Ok(None);
+                }
+                start = pos;
+                count += 1;
+                if count.is_multiple_of(intervals_per_strip) {
+                    offsets.push(pos);
+                }
+            }
+        }
+        Ok((!marker && count == expected && start < pos).then_some(offsets))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn indexed_strips(&self) -> Option<usize> {
+        self.offsets.get()?.as_ref().map(Vec::len)
+    }
+
+    pub(super) fn strip<'a>(
+        &self,
+        bytes: &'a [u8],
+        y: u32,
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<Option<Strip<'a>>, MediaError> {
+        let Some((header, entropy)) = bytes.split_at_checked(self.header_len) else {
+            return Ok(None);
+        };
+        let strip = y / STRIP_HEIGHT;
+        if strip == 0 {
+            return Ok(Some(Strip {
+                header: Cow::Borrowed(header),
+                entropy,
+                first_row: 0,
+            }));
+        }
+        let offsets = if let Some(offsets) = self.offsets.get() {
+            offsets
+        } else {
+            // Don't hold an initialization lock across a cancellable scan.
+            let index = self.index(entropy, cancelled)?;
+            self.offsets.get_or_init(|| index)
+        };
+        let Some(&offset) = offsets.as_ref().and_then(|rows| rows.get(strip as usize)) else {
+            return Ok(None);
+        };
+        let first_row = strip * STRIP_HEIGHT;
+        let Some(entropy) = entropy.get(offset..) else {
+            return Ok(None);
+        };
+        let mut prefix = header.to_vec();
+        let remaining = (self.height - first_row) as u16;
+        prefix[self.height_offset..self.height_offset + 2]
+            .copy_from_slice(&remaining.to_be_bytes());
+        Ok(Some(Strip {
+            header: Cow::Owned(prefix),
+            entropy,
+            first_row,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout() -> RestartRows {
+        RestartRows {
+            header_len: 2,
+            height_offset: 0,
+            height: 72,
+            intervals_per_row: 1,
+            offsets: OnceLock::new(),
+        }
+    }
+
+    fn sample() -> Vec<u8> {
+        let mut input = vec![0, 72];
+        for i in 0..8 {
+            input.extend_from_slice(&[0xff, 0, 0xff, 0xd0 + i]);
+        }
+        input.extend_from_slice(&[1, 2, 3, 0xff, 0xd9]);
+        input
+    }
+
+    // 12 MCUs per row, with a partial right edge and a partial final row.
+    const SIZE_422: EncodedDimensions = EncodedDimensions(crate::types::PixelDimensions {
+        width: 189,
+        height: 137,
+    });
+
+    fn header_422(interval: u8) -> Vec<u8> {
+        let mut bytes = vec![0xff, 0xd8, 0xff, 0xdb, 0, 67, 0];
+        bytes.extend_from_slice(&[1; 64]);
+        bytes.extend_from_slice(&[
+            0xff, 0xc0, 0, 17, 8, 0, 137, 0, 189, 3, 1, 0x21, 0, 2, 0x11, 0, 3, 0x11, 0,
+        ]);
+        // One-bit codes for DC category 8 and AC end-of-block.
+        bytes.extend_from_slice(&[0xff, 0xc4, 0, 38]);
+        for (table, symbol) in [(0, 8), (0x10, 0)] {
+            bytes.extend_from_slice(&[table, 1]);
+            bytes.extend_from_slice(&[0; 15]);
+            bytes.push(symbol);
+        }
+        bytes.extend_from_slice(&[0xff, 0xdd, 0, 4, 0, interval]);
+        bytes.extend_from_slice(&[0xff, 0xda, 0, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+        bytes
+    }
+
+    fn sample_422() -> (RestartRows, Vec<u8>) {
+        let mut data = header_422(4);
+        let layout = RestartRows::parse(&data, SIZE_422).unwrap();
+        for interval in 0..54_u8 {
+            if interval != 0 {
+                data.extend_from_slice(&[0xff, 0xd0 + (interval - 1) % 8]);
+            }
+            // Vary both chroma predictors across rows and MCU boundaries.
+            // Each block is a zero bit, eight DC bits and a zero EOB bit.
+            for mcu in 0..4 {
+                let cb = 128 + interval + mcu;
+                let mut bits = 0_u64;
+                for dc in [128, 127, cb, 255 - cb] {
+                    bits = (bits << 10) | (u64::from(dc) << 1);
+                }
+                data.extend_from_slice(&bits.to_be_bytes()[3..]);
+            }
+        }
+        data.extend_from_slice(&[0xff, 0xd9]);
+        (layout, data)
+    }
+
+    #[test]
+    fn multiple_restarts_per_row_preserve_horizontal_chroma_and_partial_edges() {
+        use super::super::{decode_cancellable, decode_region, plan_decode};
+        let (layout, data) = sample_422();
+        let strip = layout.strip(&data, 131, &|| false).unwrap().unwrap();
+        assert_eq!(strip.first_row, 128);
+        assert_eq!(layout.indexed_strips(), Some(3));
+        let full = decode_cancellable(&data, plan_decode(SIZE_422, u32::MAX), &|| false).unwrap();
+        for (x, y, width, height) in [
+            (16, 1, 32, 8),
+            (63, 64, 65, 13),
+            (64, 101, 16, 36),
+            (127, 128, 62, 9),
+            (188, 136, 1, 1),
+        ] {
+            let rect = crate::types::PreviewContentRect {
+                x,
+                y,
+                width,
+                height,
+            };
+            let region = decode_region(&data, SIZE_422, rect, Some(&layout), &|| false).unwrap();
+            assert_eq!(region, full.crop_imm(x, y, width, height));
+        }
+    }
+
+    #[test]
+    fn multiple_restarts_require_integral_rows_and_the_complete_marker_sequence() {
+        for interval in [0, 5, 13] {
+            assert!(RestartRows::parse(&header_422(interval), SIZE_422).is_none());
+        }
+        for missing in [false, true] {
+            let (layout, mut data) = sample_422();
+            // Damage the last restart, well after the requested strip.
+            let last = data.len() - 2 - 20 - 2;
+            if missing {
+                data.drain(last..last + 2);
+            } else {
+                data[last + 1] ^= 1;
+            }
+            assert!(layout.strip(&data, 64, &|| false).unwrap().is_none());
+            assert_eq!(layout.offsets.get(), Some(&None));
+        }
+    }
+
+    #[test]
+    fn index_is_lazy_and_cancelled_build_does_not_poison_later_windows() {
+        let mut bytes = sample();
+        // Split a stuffed pair between two cancellation chunks.
+        bytes.splice(2..2, vec![0; 256 * 1024 - 1]);
+        let layout = layout();
+        assert_eq!(
+            layout
+                .strip(&bytes, 63, &|| false)
+                .unwrap()
+                .unwrap()
+                .first_row,
+            0
+        );
+        assert!(layout.offsets.get().is_none());
+        let polls = std::cell::Cell::new(0);
+        let cancelled = layout.strip(&bytes, 64, &|| {
+            polls.set(polls.get() + 1);
+            polls.get() == 2
+        });
+        assert!(matches!(cancelled, Err(MediaError::Cancelled)));
+        assert!(layout.offsets.get().is_none());
+        let strip = layout.strip(&bytes, 70, &|| false).unwrap().unwrap();
+        assert_eq!(&*strip.header, &[0, 8]);
+        assert_eq!(strip.entropy, &[1, 2, 3, 0xff, 0xd9]);
+        assert_eq!(strip.first_row, 64);
+        assert!(
+            layout
+                .strip(&bytes, 65, &|| panic!("reindexed"))
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn invalid_restart_order_count_or_end_disables_index_for_this_source() {
+        let bytes = sample();
+        let mut missing = bytes.clone();
+        missing.drain(30..34);
+        let mut extra = bytes.clone();
+        extra.splice(34..34, [1, 0xff, 0xd0]);
+        let mut wrong = bytes.clone();
+        wrong[5] = 0xd1;
+        for invalid in [missing, extra, wrong, bytes[..bytes.len() - 1].to_vec()] {
+            let layout = layout();
+            assert!(layout.strip(&invalid, 64, &|| false).unwrap().is_none());
+            assert_eq!(layout.offsets.get(), Some(&None));
+        }
+    }
+}

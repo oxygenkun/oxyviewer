@@ -2,6 +2,9 @@
 //! requested item. The host decoder separately verifies thumbnail ownership.
 use crate::{ImageDimensions, types::PreviewDisplaySize};
 
+#[cfg(target_os = "macos")]
+mod thumbnail;
+
 pub(super) const METADATA_LIMIT: usize = 2 * 1024 * 1024;
 
 struct BoxView<'a> {
@@ -65,6 +68,7 @@ pub(super) fn meta_body(bytes: &[u8]) -> Option<&[u8]> {
 
 pub(crate) struct Metadata<'a> {
     primary_id: u32,
+    references: Option<&'a [u8]>,
     iprp: Vec<BoxView<'a>>,
     properties: Vec<BoxView<'a>>,
 }
@@ -94,6 +98,7 @@ impl<'a> Metadata<'a> {
 
         Some(Self {
             primary_id,
+            references: unique(&children, b"iref"),
             iprp,
             properties,
         })
@@ -115,7 +120,7 @@ impl<'a> Metadata<'a> {
         (dimensions == (upright.width, upright.height)).then_some(turn)
     }
 
-    pub(crate) fn item(&self, id: u32) -> Option<(PreviewDisplaySize, u8)> {
+    fn associations(&self, id: u32) -> Option<Vec<&BoxView<'a>>> {
         if id == 0 {
             return None;
         }
@@ -162,9 +167,47 @@ impl<'a> Metadata<'a> {
                 return None;
             }
         }
+        Some(associations)
+    }
+
+    /// SHIF declares color on the coded tiles, not on the primary grid.
+    /// Require one shared profile on every tile of that grid. A stray colr
+    /// property or another item's profile cannot authorize a conversion.
+    pub(super) fn grid_nclx(&self) -> Option<&[u8]> {
+        let profile = unique(&self.properties, b"colr")?.strip_prefix(b"nclx")?;
+        self.require_color_on_grid_tiles()?;
+        Some(profile)
+    }
+
+    fn require_color_on_grid_tiles(&self) -> Option<()> {
+        // Bound repeated association walks independently of the prefix cap.
+        if unique(&self.iprp, b"ipma")?.len() > 4096 {
+            return None;
+        }
+        let refs = boxes(self.references?.strip_prefix(&[0; 4])?)?;
+        let grid = unique(&refs, b"dimg")?;
+        let count = number(grid, 2, 2)?;
+        if number(grid, 0, 2)? != u64::from(self.primary_id)
+            || !(1..=32).contains(&count)
+            || grid.len() != 4 + 2 * count as usize
+        {
+            return None;
+        }
+        for tile in grid[4..].as_chunks::<2>().0 {
+            let id = u32::from(u16::from_be_bytes(*tile));
+            let props = self.associations(id)?;
+            if !props.iter().any(|p| p.kind == b"colr") || !props.iter().any(|p| p.kind == b"hvcC")
+            {
+                return None;
+            }
+        }
+        Some(())
+    }
+
+    pub(crate) fn item(&self, id: u32) -> Option<(PreviewDisplaySize, u8)> {
         let mut dimensions = None;
         let mut rotation = None;
-        for property in associations {
+        for property in self.associations(id)? {
             match property.kind {
                 b"ispe" => {
                     if dimensions.is_some()
@@ -214,6 +257,56 @@ mod tests {
         body.extend_from_slice(&width.to_be_bytes());
         body.extend_from_slice(&height.to_be_bytes());
         atom(b"ispe", &body)
+    }
+
+    #[test]
+    fn grid_color_requires_agreement_across_the_primary_tiles() {
+        let props = [
+            atom(b"colr", b"nclx\0\x01\0\x0d\0\x05\0"),
+            atom(b"hvcC", &[1]),
+            dimensions(7008, 4672),
+        ]
+        .concat();
+        for (grid_id, second_color, expected) in [(7, 1, true), (8, 1, false), (7, 0, false)] {
+            let ipma = [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                3,
+                0,
+                1,
+                2,
+                1,
+                2,
+                0,
+                2,
+                2,
+                second_color,
+                2,
+                0,
+                7,
+                1,
+                3,
+            ];
+            let iprp = atom(
+                b"iprp",
+                &[atom(b"ipco", &props), atom(b"ipma", &ipma)].concat(),
+            );
+            let grid = atom(b"dimg", &[0, grid_id, 0, 2, 0, 1, 0, 2]);
+            let refs = atom(b"iref", &[vec![0; 4], grid].concat());
+            let bytes = atom(
+                b"meta",
+                &[vec![0; 4], atom(b"pitm", &[0, 0, 0, 0, 0, 7]), refs, iprp].concat(),
+            );
+            assert_eq!(
+                Metadata::parse(&bytes).unwrap().grid_nclx().is_some(),
+                expected
+            );
+        }
     }
 
     #[test]

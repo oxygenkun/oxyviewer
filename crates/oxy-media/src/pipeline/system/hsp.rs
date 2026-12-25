@@ -1,0 +1,193 @@
+//! HSP stores its camera-rendered SDR view separately from the HLG primary.
+//! Keep the primary canvas for coverage and never promote the JPEG to Full.
+use crate::{
+    MediaError, SourceRevision,
+    backends::libjpeg,
+    control::CancellationToken,
+    formats::{hsp, jpeg},
+    media_input::MediaInput,
+    pipeline::{input::MediaPixels, jpeg_transform, pixels},
+    types::EncodedDimensions,
+};
+use std::path::Path;
+
+pub(super) const EDGE: u32 = 1620;
+const PREVIEW: EncodedDimensions = EncodedDimensions(crate::types::PixelDimensions {
+    width: EDGE,
+    height: 1080,
+});
+
+pub(super) fn cost(bytes: u64) -> Result<usize, MediaError> {
+    pixels::estimate(PREVIEW.0, 24, bytes)
+}
+
+pub(super) fn decode(
+    path: &Path,
+    source: &SourceRevision,
+    target: u32,
+    cancellation: &CancellationToken,
+) -> Result<MediaPixels, MediaError> {
+    let input = MediaInput::open_for_revision(path, source)?;
+    let frame = hsp::probe(input.bytes()).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+    let mut primary = jpeg::Header {
+        encoded_dimensions: Some(frame.encoded),
+        ..Default::default()
+    };
+    primary.exif.orientation = Some(frame.orientation.into());
+    let mut decoded = jpeg_transform::decode_frame(
+        frame.jpeg,
+        &primary,
+        Some(&frame.header),
+        libjpeg::plan_decode(PREVIEW, target),
+        target,
+        cancellation,
+    )?;
+    decoded.facts.source.candidate_id = "hsp-ifd2".into();
+    pixels::finish(
+        decoded.image,
+        decoded.facts,
+        source,
+        decoded.presentation.color,
+        decoded.profile,
+        target,
+        cancellation,
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn full(
+    _path: &Path,
+    _cache_dir: &Path,
+    _cancellation: &CancellationToken,
+) -> Result<crate::types::PreviewResult, MediaError> {
+    Err(MediaError::NativeDecoderUnavailable)
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn full(
+    path: &Path,
+    cache_dir: &Path,
+    cancellation: &CancellationToken,
+) -> Result<crate::types::PreviewResult, MediaError> {
+    use crate::{
+        backends::apple_image_io,
+        cache::{ArtifactRequirement, DetailRequirement},
+        pipeline::{
+            artifact::{ArtifactCache, applied_srgb, applied_srgb_requirement},
+            input::check_cancelled,
+        },
+        types::{ByteIntegrity, ImageOperation, ImageOrigin, RenderLevel},
+    };
+
+    const TARGET: &str = "hsp-hlg-imageio-srgb-v1";
+    let artifacts = ArtifactCache::new(path, cache_dir)?;
+    let request = artifacts.request(
+        DetailRequirement::NativeDetail,
+        ArtifactRequirement::ExactVariant {
+            origin: ImageOrigin::PrimaryImage,
+            target: TARGET.into(),
+        },
+        applied_srgb_requirement(),
+        false,
+    );
+    artifacts.coordinate_work(
+        &request,
+        RenderLevel::Full,
+        TARGET,
+        || cancellation.is_cancelled(),
+        |generation| {
+            let input = MediaInput::open_for_revision(path, &request.source_revision)?;
+            let frame =
+                hsp::probe(input.bytes()).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+            let display = frame.encoded.to_display(frame.orientation);
+            // Reserve the encoded copy, decoded surface and sRGB raster. Full
+            // ImageIO transcodes also share the native HEIF serialization lock.
+            let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
+            let _permit = crate::decode_control::acquire_conversion(
+                crate::decode_control::DecodePriority::Foreground,
+                cost,
+                &|| cancellation.is_cancelled(),
+            )?;
+            let destination = artifacts.temporary_jpeg()?;
+            let wrapped =
+                hsp::heif::wrap(&frame).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+            check_cancelled(cancellation)?;
+            apple_image_io::transcode_jpeg_bytes(&wrapped, &destination, 95)?;
+            drop(wrapped);
+            check_cancelled(cancellation)?;
+            if image::image_dimensions(&destination)? != (display.0.width, display.0.height) {
+                return Err(MediaError::UnqualifiedFrameRepresentation);
+            }
+            let mut facts = crate::media_source::source_facts(
+                ImageOrigin::PrimaryImage,
+                "hsp-hevc".into(),
+                frame.encoded,
+                frame.orientation,
+                display,
+            );
+            facts.processing.push(ImageOperation::Decode {
+                backend: "Apple ImageIO".into(),
+            });
+            if frame.orientation != 1 {
+                facts.processing.push(ImageOperation::Orient {
+                    exif: frame.orientation,
+                });
+            }
+            facts.processing.push(ImageOperation::ColorConvert {
+                target: "sRGB".into(),
+            });
+            facts.processing.push(ImageOperation::Encode {
+                format: "jpeg".into(),
+            });
+            facts.encoded_dimensions = EncodedDimensions(display.0);
+            facts.exif_orientation = 1;
+            facts.byte_integrity = ByteIntegrity::Reencoded;
+            artifacts.publish_staged(
+                destination,
+                facts,
+                applied_srgb(),
+                TARGET.into(),
+                RenderLevel::Full,
+                generation,
+                &request,
+            )
+        },
+    )
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::types::{ImageOrigin, RenderLevel};
+
+    #[test]
+    #[ignore = "requires the Panasonic S5 HSP fixture"]
+    fn hsp_cached_full_does_not_replace_camera_sdr() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/_PAN0301.HSP");
+        let cache = tempfile::tempdir().unwrap();
+        let token = CancellationToken::default();
+        let load = |level| {
+            let result = super::super::preview(&path, cache.path(), level, false, &token).unwrap();
+            let facts = result.image_facts.unwrap();
+            assert!(facts.is_consistent());
+            assert_eq!(facts.detail.reference_dimensions.0, (5984, 4000).into());
+            assert_eq!(facts.native_detail(), level == RenderLevel::Full);
+            (facts.source.origin, result.width, result.height)
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                load(RenderLevel::Full),
+                (ImageOrigin::PrimaryImage, 5984, 4000)
+            );
+            assert_eq!(
+                load(RenderLevel::Preview),
+                (ImageOrigin::EmbeddedPreview, 1620, 1080)
+            );
+            assert_eq!(
+                load(RenderLevel::Thumbnail),
+                (ImageOrigin::EmbeddedPreview, 512, 341)
+            );
+        }
+    }
+}

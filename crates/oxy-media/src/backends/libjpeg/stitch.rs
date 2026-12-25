@@ -36,11 +36,13 @@ pub(crate) struct StitchStats {
     coefficient_bytes: u64,
 }
 unsafe extern "C" {
-    fn oxy_libjpeg_encode_cache_rgb(
-        rgb: *const u8,
+    fn oxy_libjpeg_encode_cache(
+        pixels: *const u8,
         length: usize,
         width: u32,
         height: u32,
+        channels: u8,
+        quality: u8,
         icc: *const u8,
         icc_length: u32,
         context: *mut c_void,
@@ -98,11 +100,31 @@ pub(crate) fn encode_cache_rgb(
     output: &mut dyn Write,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), MediaError> {
-    encode_cache_rgb_with_profile(image, output, cancel, &[])
+    encode_cache_rgb_with_profile(image, 95, output, cancel, &[])
 }
 
 pub(crate) fn encode_cache_rgb_with_profile(
     image: &image::RgbImage,
+    quality: u8,
+    output: &mut dyn Write,
+    cancel: &dyn Fn() -> bool,
+    profile: &[u8],
+) -> Result<(), MediaError> {
+    encode_cache(image, quality, output, cancel, profile)
+}
+
+pub(crate) fn encode_heif_preview(
+    image: &image::RgbaImage,
+    output: &mut dyn Write,
+    cancel: &dyn Fn() -> bool,
+    profile: &[u8],
+) -> Result<(), MediaError> {
+    encode_cache(image, 90, output, cancel, profile)
+}
+
+fn encode_cache<P: image::Pixel<Subpixel = u8>>(
+    image: &image::ImageBuffer<P, Vec<u8>>,
+    quality: u8,
     output: &mut dyn Write,
     cancel: &dyn Fn() -> bool,
     profile: &[u8],
@@ -115,14 +137,16 @@ pub(crate) fn encode_cache_rgb_with_profile(
         error: None,
     };
     let mut message = [0 as c_char; 256];
-    // SAFETY: libjpeg reads the borrowed RGB rows and ICC synchronously. The C adapter
+    // SAFETY: libjpeg reads the borrowed RGB(A) rows and ICC synchronously. The C adapter
     // checks the length and contains longjmps. Both callbacks contain unwinds.
     let status = unsafe {
-        oxy_libjpeg_encode_cache_rgb(
+        oxy_libjpeg_encode_cache(
             image.as_ptr(),
             image.len(),
             image.width(),
             image.height(),
+            P::CHANNEL_COUNT,
+            quality,
             profile.as_ptr(),
             length,
             (&mut context as *mut Context<'_>).cast(),
@@ -139,7 +163,7 @@ pub(crate) fn encode_cache_rgb_with_profile(
             || {
                 // SAFETY: the adapter writes at most the buffer length including NUL.
                 let reason = unsafe { CStr::from_ptr(message.as_ptr()) }.to_string_lossy();
-                MediaError::CacheArtifact(format!("JPEG RGB encoding failed ({status}): {reason}"))
+                MediaError::CacheArtifact(format!("JPEG encoding failed ({status}): {reason}"))
             },
             MediaError::from,
         )),
@@ -217,6 +241,34 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn rgba_preview_keeps_full_chroma_and_propagates_errors() {
+        let profile = lcms2::Profile::new_srgb().icc().unwrap();
+        // One-pixel chroma changes reveal subsampling. An odd stride also
+        // catches treating a four-channel input row as three channels.
+        let image = image::RgbaImage::from_fn(73, 39, |x, y| {
+            if (x + y) % 2 == 0 {
+                image::Rgba([205, 84, 36, 255])
+            } else {
+                image::Rgba([16, 124, 231, 255])
+            }
+        });
+        let mut bytes = Vec::new();
+        encode_heif_preview(&image, &mut bytes, &|| false, &profile).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        assert_eq!(decoded.dimensions(), image.dimensions());
+        let error: u64 = image
+            .iter()
+            .zip(decoded.iter())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        assert!(error < 5 * u64::from(image.width()) * u64::from(image.height()) * 3);
+        assert!(matches!(
+            encode_heif_preview(&image, &mut FailingWriter, &|| false, &profile),
+            Err(MediaError::Io(_))
+        ));
     }
 
     #[test]

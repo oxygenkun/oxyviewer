@@ -1,5 +1,5 @@
 use super::TagLookup;
-use crate::types::CaptureMetadata;
+use crate::types::{AssetKind, CaptureMetadata};
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,16 +13,18 @@ pub(super) enum ImageType {
 
 impl ImageType {
     pub(super) fn from_path(path: &Path) -> Self {
-        match path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref()
-        {
-            Some("jpg" | "jpeg") => Self::Jpeg,
-            Some("heif" | "heic" | "hif" | "avif") => Self::Heif,
-            Some("arw" | "cr2" | "cr3" | "nef" | "dng" | "raf" | "rw2" | "orf") => Self::Raw,
-            Some("tif" | "tiff") => Self::Tiff,
+        match AssetKind::from_path(path) {
+            Some(AssetKind::Jpeg) => Self::Jpeg,
+            Some(AssetKind::Heif) => Self::Heif,
+            Some(AssetKind::Raw) => Self::Raw,
+            Some(AssetKind::Tiff) => Self::Tiff,
+            // AVIF metadata is readable even though browsing does not admit it.
+            None if path
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("avif")) =>
+            {
+                Self::Heif
+            }
             _ => Self::Other,
         }
     }

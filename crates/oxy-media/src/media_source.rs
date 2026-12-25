@@ -118,6 +118,11 @@ pub(crate) fn decoded_facts(
 
 pub(crate) fn raster_dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
     let input = crate::media_input::MediaInput::open(path)?;
+    if crate::formats::is_hsp(path) {
+        return crate::formats::hsp::probe(input.bytes())
+            .map(|frame| frame.encoded.0)
+            .ok_or(MediaError::UnqualifiedFrameRepresentation);
+    }
     let reader = ImageReader::new(input.reader()).with_guessed_format()?;
     Ok(reader.into_dimensions()?.into())
 }

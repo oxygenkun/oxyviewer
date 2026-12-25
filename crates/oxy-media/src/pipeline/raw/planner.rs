@@ -77,9 +77,14 @@ pub(super) const fn preview_max_size(level: RenderLevel) -> Option<u32> {
     }
 }
 
+/// LibRaw's fast development halves each edge. Use it only when the
+/// resulting sample grid can meet the requested display size.
+pub(super) fn needs_full_sampling(source: ImageDimensions, target: u32) -> bool {
+    source.width.max(source.height) / 2 < target
+}
+
 // Records completed embedded selection, not satisfaction of a viewing level.
-pub(super) const LARGEST_EMBEDDED_JPEG_TARGET: &str =
-    "raw-largest-embedded-jpeg-v2-resolved-dimensions";
+pub(super) use crate::policy::LARGEST_EMBEDDED_JPEG_TARGET;
 
 pub(super) fn largest_preview_request(artifacts: &ArtifactCache) -> CacheRequest {
     artifacts.request(
@@ -174,6 +179,16 @@ mod tests {
         for level in [RenderLevel::Thumbnail, RenderLevel::Preview] {
             assert_eq!(plan_backends(level), vec![RawBackend::LibRawDevelopment]);
         }
+    }
+
+    #[test]
+    fn libraw_preview_requires_enough_sensor_samples_before_resizing() {
+        assert!(needs_full_sampling((5496, 3670).into(), 4096));
+        assert!(needs_full_sampling((3670, 5496).into(), 4096));
+        assert!(needs_full_sampling((3000, 2000).into(), 4096));
+        assert!(!needs_full_sampling((5496, 3670).into(), 512));
+        assert!(!needs_full_sampling((8192, 5464).into(), 4096));
+        assert!(!needs_full_sampling((6336, 9504).into(), 4096));
     }
 
     #[test]

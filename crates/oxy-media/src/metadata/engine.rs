@@ -108,12 +108,36 @@ pub fn read_with_dimensions(
     let dimensions = match kind {
         AssetKind::Raw => input.raw_dimensions().ok().map(|d| (d.width, d.height)),
         AssetKind::Heif => heif.as_ref().and_then(|info| info.dimensions),
-        _ => image::ImageReader::new(input.reader())
-            .with_guessed_format()
-            .ok()
-            .and_then(|reader| reader.into_dimensions().ok()),
+        AssetKind::Tiff if crate::formats::is_hsp(path) => {
+            crate::formats::hsp::probe(input.bytes()).map(|frame| {
+                let size = frame.encoded.to_display(frame.orientation).0;
+                (size.width, size.height)
+            })
+        }
+        _ => raster_dimensions(input.bytes()),
     };
     (dimensions, read_document(&input, path, dimensions, heif))
+}
+
+const JPEG_DIMENSION_PREFIX: usize = 256 * 1024;
+
+fn raster_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let dimensions = |data: &[u8]| {
+        image::ImageReader::new(std::io::Cursor::new(data))
+            .with_guessed_format()
+            .ok()?
+            .into_dimensions()
+            .ok()
+    };
+    // image buffers its entire JPEG input even though dimensions only need
+    // the header through SOS. Retry the same decoder for longer headers.
+    if bytes.len() > JPEG_DIMENSION_PREFIX
+        && bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && let Some(size) = dimensions(&bytes[..JPEG_DIMENSION_PREFIX])
+    {
+        return Some(size);
+    }
+    dimensions(bytes)
 }
 
 fn document_from_tags(
@@ -604,6 +628,37 @@ mod tests {
             document.capture.dynamic_range_optimizer.as_deref(),
             Some("Lv5")
         );
+    }
+
+    #[test]
+    fn jpeg_dimensions_handle_short_and_oversized_headers() {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+            .encode_image(&image::DynamicImage::new_rgb8(19, 13))
+            .unwrap();
+        let mut normal = jpeg.clone();
+        normal.resize(JPEG_DIMENSION_PREFIX + 1, 0);
+        assert_eq!(raster_dimensions(&normal), Some((19, 13)));
+
+        // Insert APP15 segments before SOF. The first attempt ends inside
+        // the last APP15, so only the original decoder input can succeed.
+        let mut extended = vec![0xff, 0xd8];
+        while extended.len() < JPEG_DIMENSION_PREFIX {
+            extended.extend_from_slice(&[0xff, 0xef, 0xff, 0xff]);
+            extended.resize(extended.len() + 65_533, 0);
+        }
+        assert_eq!(raster_dimensions(&extended[..JPEG_DIMENSION_PREFIX]), None);
+        extended.extend_from_slice(&jpeg[2..]);
+        assert_eq!(raster_dimensions(&extended), Some((19, 13)));
+    }
+
+    #[test]
+    fn jpeg_dimensions_reject_a_frame_without_a_valid_scan_header() {
+        let mut jpeg = vec![
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 0, 13, 0, 19, 1, 1, 0x11, 0, 0xff, 0xd9,
+        ];
+        jpeg.resize(JPEG_DIMENSION_PREFIX + 1, 0);
+        assert_eq!(raster_dimensions(&jpeg), None);
     }
 
     #[test]

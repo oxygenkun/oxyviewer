@@ -6,9 +6,12 @@ use std::io::Cursor;
 
 mod jpeg;
 mod packed;
+mod region;
 pub use packed::PackedPreview;
+pub use region::LargeJpeg;
 
 const PREVIEW_EDGE: u32 = 4096;
+const MAX_DECODE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Transient, orientation-applied Loupe base. Never satisfies a 4096 Preview
 /// request and never causes a second primary-image decode.
@@ -219,20 +222,21 @@ fn pixels(
         && geometry.is_none()
         && reader.format() == Some(image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
-    limits.max_alloc = Some(256 * 1024 * 1024);
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
-    if decoder.total_bytes() > 256 * 1024 * 1024 {
+    let jpeg_preview = jpeg_preview && decoder.color_type() == image::ColorType::Rgb8;
+    if !jpeg_preview && decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err(MediaError::InvalidMediaRequest);
     }
     let orientation = decoder.orientation()?;
-    let profile = decoder.icc_profile()?;
+    let profile = crate::formats::jpeg::color::resolve(bytes, decoder.icc_profile()?)?;
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let mut pixels = if jpeg_preview && decoder.color_type() == image::ColorType::Rgb8 {
+    let mut pixels = if jpeg_preview {
         jpeg::preview(bytes, decoder, orientation, &cancelled)?
     } else {
         // Content rectangles are in upright coordinates. Keep their original
@@ -251,25 +255,69 @@ fn pixels(
         return Err(MediaError::Cancelled);
     }
     if let Some(bytes) = profile {
-        let profile = Profile::new_icc(&bytes).map_err(|e| MediaError::Color(e.to_string()))?;
-        if profile.color_space() != lcms2::ColorSpaceSignature::RgbData {
-            return Err(MediaError::Color("expected an RGB preview profile".into()));
-        }
-        let transform = Transform::<u8, u8>::new_flags(
-            &profile,
-            PixelFormat::RGBA_8,
-            &Profile::new_srgb(),
-            PixelFormat::RGBA_8,
-            Intent::RelativeColorimetric,
-            Flags::COPY_ALPHA,
-        )
-        .map_err(|e| MediaError::Color(e.to_string()))?;
-        transform.transform_in_place(pixels.as_mut());
+        apply_profile(&mut pixels, &bytes)?;
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
     }
     Ok(pixels)
+}
+
+fn apply_profile(pixels: &mut RgbaImage, bytes: &[u8]) -> Result<(), MediaError> {
+    if is_generated_srgb(bytes) {
+        return Ok(());
+    }
+    // Compiling the matrix and transfer tables costs more than converting
+    // a grid thumbnail. Keep one transform per worker for our exact DCF
+    // profile. Never retain arbitrary camera profiles or share LCMS state.
+    if crate::formats::jpeg::color::adobe_rgb().ok() == Some(bytes) {
+        thread_local! {
+            static DCF: std::cell::OnceCell<Transform<u8, u8>> = const { std::cell::OnceCell::new() };
+        }
+        return DCF.with(|slot| {
+            if let Some(transform) = slot.get() {
+                transform.transform_in_place(pixels.as_mut());
+            } else {
+                let transform = srgb_transform(bytes)?;
+                transform.transform_in_place(pixels.as_mut());
+                let _ = slot.set(transform);
+            }
+            Ok(())
+        });
+    }
+    srgb_transform(bytes)?.transform_in_place(pixels.as_mut());
+    Ok(())
+}
+
+fn srgb_transform(bytes: &[u8]) -> Result<Transform<u8, u8>, MediaError> {
+    let profile = Profile::new_icc(bytes).map_err(|e| MediaError::Color(e.to_string()))?;
+    if profile.color_space() != lcms2::ColorSpaceSignature::RgbData {
+        return Err(MediaError::Color("expected an RGB preview profile".into()));
+    }
+    Transform::new_flags(
+        &profile,
+        PixelFormat::RGBA_8,
+        &Profile::new_srgb(),
+        PixelFormat::RGBA_8,
+        Intent::RelativeColorimetric,
+        Flags::COPY_ALPHA,
+    )
+    .map_err(|e| MediaError::Color(e.to_string()))
+}
+
+/// The cache encoder embeds Little CMS's own sRGB profile. Its RGBA8
+/// conversion back to sRGB is an identity, but still visits every pixel.
+/// Compare every byte except the ICC header creation time (bytes 24–35).
+/// Names, EXIF colour tags and matching primaries alone are insufficient.
+fn is_generated_srgb(bytes: &[u8]) -> bool {
+    static PROFILE: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    let Some(reference) = PROFILE.get_or_init(|| Profile::new_srgb().icc().ok()) else {
+        return false;
+    };
+    bytes.len() >= 128
+        && bytes.len() == reference.len()
+        && bytes[..24] == reference[..24]
+        && bytes[36..] == reference[36..]
 }
 
 fn fit(
@@ -330,7 +378,7 @@ fn fit_image(
     Ok(image)
 }
 
-fn fit_extent(width: u32, height: u32, edge: u32) -> (u32, u32) {
+pub(crate) fn fit_extent(width: u32, height: u32, edge: u32) -> (u32, u32) {
     let scale = f64::from(edge) / f64::from(width.max(height));
     let scaled = |side| (f64::from(side) * scale).round().max(1.) as u32;
     (scaled(width), scaled(height))
@@ -342,8 +390,22 @@ fn resize_rgb(
     height: u32,
     options: fast_image_resize::ResizeOptions,
 ) -> Result<image::RgbImage, MediaError> {
+    resize_rgb_bytes(
+        rgb.as_raw(),
+        rgb.dimensions().into(),
+        (width, height),
+        options,
+    )
+}
+
+pub(crate) fn resize_rgb_bytes(
+    bytes: &[u8],
+    size: crate::types::PixelDimensions,
+    (width, height): (u32, u32),
+    options: fast_image_resize::ResizeOptions,
+) -> Result<image::RgbImage, MediaError> {
     use fast_image_resize::{PixelType, ResizeAlg, Resizer, images};
-    let input = images::ImageRef::new(rgb.width(), rgb.height(), rgb.as_raw(), PixelType::U8x3)
+    let input = images::ImageRef::new(size.width, size.height, bytes, PixelType::U8x3)
         .map_err(|_| MediaError::InvalidMediaRequest)?;
     let mut output = images::Image::new(width, height, PixelType::U8x3);
     let algorithm = ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear);
@@ -626,6 +688,67 @@ mod tests {
             (4096, 16)
         );
         assert!(preview_pixels(b"broken", None).is_err());
+    }
+
+    #[test]
+    fn dcf_worker_reuse_keeps_transparency_and_rejects_bad_profiles() {
+        let dcf = crate::formats::jpeg::color::adobe_rgb().unwrap();
+        let srgb = Profile::new_srgb().icc().unwrap();
+        for red in [0, 128, 255, 0] {
+            let source = RgbaImage::from_fn(256, 256, |x, y| {
+                image::Rgba([red, x as u8, y as u8, (x ^ y) as u8])
+            });
+            let mut expected = source.clone();
+            srgb_transform(dcf)
+                .unwrap()
+                .transform_in_place(expected.as_mut());
+            let mut actual = source;
+            apply_profile(&mut actual, dcf).unwrap();
+            assert!(actual == expected);
+            assert!(apply_profile(&mut actual, &dcf[..32]).is_err());
+            apply_profile(&mut actual, &srgb).unwrap();
+            assert!(actual == expected);
+        }
+    }
+
+    #[test]
+    fn generated_srgb_ignores_only_the_creation_time() {
+        let mut bytes = Profile::new_srgb().icc().unwrap();
+        assert!(is_generated_srgb(&bytes));
+        bytes[35] = (bytes[35] + 1) % 60;
+        assert!(is_generated_srgb(&bytes));
+        assert!(!is_generated_srgb(&bytes[..35]));
+        for index in [0, 23, 36, 128, bytes.len() - 1] {
+            bytes[index] ^= 1;
+            assert!(!is_generated_srgb(&bytes));
+            bytes[index] ^= 1;
+        }
+    }
+
+    #[test]
+    fn generated_profile_matches_little_cms_for_every_rgb8_value() {
+        let generated = Profile::new_srgb().icc().unwrap();
+        let transform = Transform::<u8, u8>::new_flags(
+            &Profile::new_icc(&generated).unwrap(),
+            PixelFormat::RGBA_8,
+            &Profile::new_srgb(),
+            PixelFormat::RGBA_8,
+            Intent::RelativeColorimetric,
+            Flags::COPY_ALPHA,
+        )
+        .unwrap();
+        // Check one 256 × 256 slice at a time and include non-opaque alpha.
+        let mut slice = RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba([0, x as u8, y as u8, (x ^ y) as u8])
+        });
+        for red in 0..=255 {
+            for pixel in slice.pixels_mut() {
+                pixel[0] = red;
+            }
+            let mut converted = slice.clone();
+            transform.transform_in_place(converted.as_mut());
+            assert!(converted == slice, "sRGB identity failed at red={red}");
+        }
     }
 
     #[test]

@@ -304,20 +304,9 @@ fn real_format_inputs() {
     let mut count = 0;
     for entry in std::fs::read_dir(root).unwrap() {
         let path = entry.unwrap().path();
-        let kind = match path
-            .extension()
-            .and_then(|v| v.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "jpg" | "jpeg" => AssetKind::Jpeg,
-            "hif" | "heif" | "heic" => AssetKind::Heif,
-            "arw" | "cr3" | "rw2" | "nef" | "dng" | "cr2" | "raf" | "orf" => AssetKind::Raw,
-            "png" => AssetKind::Png,
-            "webp" => AssetKind::Webp,
-            "tif" | "tiff" => AssetKind::Tiff,
-            _ => continue,
+        let Some(kind) = AssetKind::from_path(&path).filter(|kind| *kind != AssetKind::Video)
+        else {
+            continue;
         };
         let revision = SourceRevision::observe(&path).unwrap();
         for attempt in 0..2 {

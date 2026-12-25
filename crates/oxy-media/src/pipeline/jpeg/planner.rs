@@ -145,7 +145,8 @@ fn compatible_mpf(primary: &Header, candidate: &Header, request: crate::MediaReq
         || candidate.exif.orientation == primary.exif.orientation;
     // Without a child ICC only an explicitly sRGB parent with no conflicting
     // ICC is safe to inherit. Unknown/wide-gamut parents use their primary.
-    let color_known = candidate.has_icc || (primary.exif.srgb && !primary.has_icc);
+    let color_known =
+        candidate.has_icc || (primary.exif.srgb && !primary.has_icc && !candidate.exif.adobe_rgb);
     primary.complete
         && candidate.complete
         && !primary.has_edit_metadata

@@ -63,11 +63,13 @@ pub(crate) fn thumbnail(
             }
             let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
             for (range, candidate) in planner::plan_embedded_candidates(&primary, candidates) {
+                let bytes = jpeg_range(input.bytes(), range.offset, range.length)?;
                 let conversion = plan_conversion(
                     candidate
                         .encoded_dimensions
                         .expect("eligible candidate has dimensions"),
-                    range.length,
+                    bytes,
+                    cancellation,
                 )?;
                 let _permit =
                     match decode_control::acquire_conversion(priority, conversion.cost, &|| {
@@ -77,7 +79,6 @@ pub(crate) fn thumbnail(
                         Err(MediaError::ResourceBudgetExhausted { .. }) => continue,
                         Err(error) => return Err(error),
                     };
-                let bytes = jpeg_range(input.bytes(), range.offset, range.length)?;
                 // Include the decoder's borrowed range in the logical read
                 // budget even though no second buffer or file read is needed.
                 reader.get_mut().bytes += range.length;
@@ -121,7 +122,7 @@ pub(crate) fn thumbnail(
                     Err(error) => return Err(error),
                 }
             }
-            let conversion = plan_conversion(dimensions, length)?;
+            let conversion = plan_conversion(dimensions, input.bytes(), cancellation)?;
             let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
                 cancellation.is_cancelled()
             })?;
@@ -407,6 +408,31 @@ mod tests {
         .unwrap();
         assert_eq!(full.path, path);
         assert_eq!((full.width, full.height), (1200, 800));
+    }
+
+    #[test]
+    #[ignore = "requires the progressive L0104435.JPG compatibility fixture"]
+    fn large_progressive_thumbnail_ignores_stale_mpf_offsets() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/L0104435.JPG");
+        let cache = tempfile::tempdir().unwrap();
+        let result = thumbnail(
+            &path,
+            cache.path(),
+            RenderLevel::Thumbnail,
+            DecodePriority::Visible,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        assert_eq!((result.width, result.height), (512, 341));
+        assert_eq!(
+            result.diagnostics.unwrap().backend.as_deref(),
+            Some("jpeg-primary-thumbnail")
+        );
+        assert_eq!(
+            result.image_facts.unwrap().source.origin,
+            crate::types::ImageOrigin::PrimaryImage
+        );
     }
 
     /// External photographs are opt-in and never checked into the repository.

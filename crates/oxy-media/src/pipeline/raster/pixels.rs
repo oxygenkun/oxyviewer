@@ -85,7 +85,8 @@ fn decode_reader<R: std::io::BufRead + std::io::Seek + Send>(
     let mut decoder = reader.into_decoder()?;
     let dimensions = EncodedDimensions(decoder.dimensions().into());
     let orientation = decoder.orientation()?;
-    let profile = decoder.icc_profile()?;
+    let profile =
+        crate::formats::jpeg::color::resolve(jpeg.unwrap_or_default(), decoder.icc_profile()?)?;
     let mut facts = crate::media_source::source_facts(
         ImageOrigin::PrimaryImage,
         "primary".into(),
