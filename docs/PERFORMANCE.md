@@ -195,10 +195,12 @@ The repeat JPEG and RAW previews exceeded 150 ms, with most time spent
 preparing pixels. A second loop through six files does not guarantee a warm
 decoded image. The HEIF base timings do not apply to these other paths.
 
-**Repeated JPEG and RAW selections in GPUI**
+**Repeated JPEG, RAW and HEIF selections in GPUI**
 
 The foreground preview and directional predecode share a 256 MiB CPU pixel
-budget. Foreground JPEG and RAW previews have priority. Opaque frames retain
+budget. Foreground previews have priority. HEIF reuse requires a satisfied
+Preview of the primary image covering the entire frame. Temporary embedded
+bases and HEIF Full images are excluded. Opaque frames retain
 three bytes per pixel in BGR order. Frames with any transparency retain all
 four channels. Seven 4096 × 2731 frames plus a 1920 × 1280 frame use about
 231 MiB when opaque. The cache holds at most 16 entries. The displayed

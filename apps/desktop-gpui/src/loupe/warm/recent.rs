@@ -5,7 +5,8 @@ use image::Frame;
 use oxy_core::contracts::{ImageProjection, ResourceLoadStatus};
 use oxy_media::PackedPreview;
 use oxy_media::types::{
-    ArtifactFacts, AssetKind, MediaSatisfaction, PreviewGeometry, PreviewKind, RenderLevel,
+    ArtifactFacts, AssetKind, ImageOrigin, MediaSatisfaction, PreviewGeometry, PreviewKind,
+    RenderLevel,
 };
 use std::{collections::VecDeque, path::PathBuf, sync::Arc};
 
@@ -29,15 +30,31 @@ impl Identity {
     pub fn from_projection(projection: &ImageProjection) -> Option<Self> {
         let result = projection.result.as_ref()?;
         let facts = result.image_facts.as_ref()?;
+        let eligible = match (AssetKind::from_path(&projection.path)?, projection.level) {
+            (AssetKind::Jpeg, RenderLevel::Full) | (AssetKind::Raw, RenderLevel::Preview) => {
+                result.satisfaction != Some(MediaSatisfaction::Interim)
+            }
+            // Cache only a stable HEIF primary preview. The temporary embedded
+            // base and independently sharpened Full have different contracts.
+            (AssetKind::Heif, RenderLevel::Preview) => {
+                result.satisfaction == Some(MediaSatisfaction::Satisfied)
+                    && facts.source.origin == ImageOrigin::PrimaryImage
+                    && facts.detail.covers_reference()
+            }
+            (AssetKind::Tiff, RenderLevel::Preview) => {
+                // The selected camera rendition and a fallback primary have
+                // different facts. Never reuse an interim or a partial image.
+                result.satisfaction == Some(MediaSatisfaction::Satisfied)
+                    && facts.detail.covers_reference()
+            }
+            _ => false,
+        };
         // The projection revision includes source and policy. Descriptor IDs
         // may change on restoration. Compare the selected candidate, operation
         // history, orientation and exact output geometry instead.
-        if !matches!(
-            (AssetKind::from_path(&projection.path)?, projection.level),
-            (AssetKind::Jpeg, RenderLevel::Full) | (AssetKind::Raw, RenderLevel::Preview)
-        ) || projection.status != ResourceLoadStatus::Ready
+        if !eligible
+            || projection.status != ResourceLoadStatus::Ready
             || result.render_level != projection.level
-            || result.satisfaction == Some(MediaSatisfaction::Interim)
             || projection.source_revision.is_empty()
             || facts.source.revision_id.is_empty()
             || !facts.is_consistent()
@@ -184,7 +201,7 @@ mod tests {
     use image::RgbaImage;
     use oxy_media::types::{
         ByteIntegrity, DetailCoverage, DisplayDimensions, EncodedDimensions, ImageOperation,
-        ImageOrigin, PreviewContentRect, PreviewResult, Sampling, SourceImage,
+        PreviewContentRect, PreviewResult, Sampling, SourceImage,
     };
 
     fn projection() -> ImageProjection {
@@ -238,6 +255,35 @@ mod tests {
             }),
             error: None,
         }
+    }
+
+    #[test]
+    fn heif_requires_a_satisfied_primary_preview_covering_the_frame() {
+        let mut p = projection();
+        p.path = "test.HIF".into();
+        assert!(Identity::from_projection(&p).is_none());
+        let result = p.result.as_mut().unwrap();
+        result.kind = PreviewKind::Decoded;
+        result.image_facts.as_mut().unwrap().source.origin = ImageOrigin::PrimaryImage;
+        for ext in ["HIF", "HEIC", "heif"] {
+            p.path.set_extension(ext);
+            assert!(Identity::from_projection(&p).is_some());
+        }
+        for satisfaction in [None, Some(MediaSatisfaction::Interim)] {
+            p.result.as_mut().unwrap().satisfaction = satisfaction;
+            assert!(Identity::from_projection(&p).is_none());
+        }
+        p.result.as_mut().unwrap().satisfaction = Some(MediaSatisfaction::Satisfied);
+        for level in [RenderLevel::Full, RenderLevel::Thumbnail] {
+            p.level = level;
+            p.result.as_mut().unwrap().render_level = level;
+            assert!(Identity::from_projection(&p).is_none());
+        }
+        p.level = RenderLevel::Preview;
+        let result = p.result.as_mut().unwrap();
+        result.render_level = p.level;
+        result.image_facts.as_mut().unwrap().detail.region.width -= 1;
+        assert!(Identity::from_projection(&p).is_none());
     }
 
     #[test]

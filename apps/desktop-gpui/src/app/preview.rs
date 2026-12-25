@@ -119,6 +119,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires DSC00449.HIF and a native HEIF decoder"]
+    fn stable_heif_preview_reuses_exact_pixels_until_clear() {
+        let _registry = crate::app::services::isolate_preview_registry();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00449.HIF")
+            .canonicalize()
+            .unwrap();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let load = |id| {
+            services
+                .preview(Request::new(id, path.clone()))
+                .recv_blocking()
+                .unwrap()
+                .unwrap()
+        };
+        let first = load(1);
+        assert!(!first.reused);
+        assert!(first.size.1 >= 4095);
+        let second = load(2);
+        assert!(second.reused);
+        assert_eq!(second.size, first.size);
+        assert_eq!(second.display_size, first.display_size);
+        assert!(second.image.as_bytes(0).unwrap() == first.image.as_bytes(0).unwrap());
+        services.warm.clear();
+        assert!(!load(3).reused);
+        assert!(services.core.shutdown(Duration::from_secs(5)));
+    }
+
+    #[test]
     fn core_preview_round_trip_and_shutdown() {
         let _registry = crate::app::services::isolate_preview_registry();
         let dir = tempfile::tempdir().unwrap();
