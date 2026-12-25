@@ -96,6 +96,26 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    #[ignore = "requires Sony ILCE-7C, ILCE-7M4 and ILCE-7RM5 camera fixtures"]
+    fn signed_color_filter_survives_jpeg_and_heif_metadata_reads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (file, tint) in [
+            ("sony_a7c_native.JPG", "-1 (G)"),
+            ("sony_guitar_cw90.hif", "-1 (G)"),
+            ("JAM07897.HIF", "+1 (M)"),
+        ] {
+            let path = root.join(file);
+            let kind = crate::types::AssetKind::from_path(&path).unwrap();
+            let (_, document) = crate::metadata::read_with_dimensions(&path, kind);
+            assert_eq!(
+                document.unwrap().capture.tint.as_deref(),
+                Some(tint),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
     fn maps_sony_burst_tags_to_capture_fields() {
         let tags = [
             Tag::new("EXIF", "Make", "SONY"),

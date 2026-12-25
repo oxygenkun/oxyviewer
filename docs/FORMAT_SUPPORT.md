@@ -95,6 +95,12 @@ Raw temperature/tint. A sidecar containing only rating/color/flag does not clear
 the other capture fields. Camera Raw tint is displayed as its signed numeric
 value, independently of camera MakerNote tint scales.
 
+Sony MakerNote 0xB022 uses a signed green/magenta correction even when
+stored as an unsigned LONG. All bits set in the adjacent color temperature
+field still means unavailable. Lens names are trimmed and blank EXIF values
+do not create a lens label. Existing embedded metadata is refreshed on the
+next read using interpretation version 2. Sidecar precedence is unchanged.
+
 The parser is an image-only fork of SiftX pinned at the provenance recorded in
 `crates/oxy-metadata-parser/UPSTREAM.md`. Its stable OxyViewer facade retains
 normalized fields, raw namespace/name/value tags, and diagnostics so new file

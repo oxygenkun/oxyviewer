@@ -1320,7 +1320,14 @@ fn decode_maker_tags_impl<'a>(
             }
             Vendor::Sony => {
                 if name != "Unknown" {
-                    let val = if entry.tag == 0x2037 && entry.data.len() >= 6 {
+                    let val = if entry.tag == 0xB022
+                        && entry.data_type == tiff::DataType::Long
+                        && let Some(bits) = entry.as_u32(be)
+                    {
+                        // Sony declares ColorCompensationFilter as LONG but stores
+                        // a signed shift. All ones means one step toward green.
+                        bits.cast_signed().to_string()
+                    } else if entry.tag == 0x2037 && entry.data.len() >= 6 {
                         let read = |offset: usize| {
                             if be {
                                 u16::from_be_bytes([entry.data[offset], entry.data[offset + 1]])
@@ -20119,6 +20126,41 @@ mod tests {
     fn mn4_sony_burst_tag_names() {
         assert_eq!(maker_tag_name(0xB049, Vendor::Sony), "ReleaseMode");
         assert_eq!(maker_tag_name(0xB04A, Vendor::Sony), "SequenceNumber");
+    }
+
+    #[test]
+    fn mn4_sony_color_filter_is_signed_even_when_declared_long() {
+        for be in [false, true] {
+            for shift in [-1_i32, -3, 0, 1] {
+                let bytes = if be {
+                    shift.to_be_bytes()
+                } else {
+                    shift.to_le_bytes()
+                };
+                let mut data = b"SONY DSC \0\0\0".to_vec();
+                data.extend_from_slice(&build_ifd_data(
+                    &[
+                        (0xB021, 4, 1, vec![0xff; 4]),
+                        (0xB022, 4, 1, bytes.to_vec()),
+                    ],
+                    be,
+                ));
+                let note = MakerNoteRef {
+                    data: &data,
+                    offset: 0,
+                    format: MakerNoteFormat::HeaderIfd {
+                        header_size: 12,
+                        relative_offsets: false,
+                    },
+                };
+                let parsed = parse_maker_note(&note, &data, be).unwrap();
+                let tags = decode_maker_tags(&parsed);
+                assert_eq!(tags[0].name, "ColorTemperature");
+                assert_eq!(tags[0].value, "4294967295");
+                assert_eq!(tags[1].name, "ColorCompensationFilter");
+                assert_eq!(tags[1].value, shift.to_string());
+            }
+        }
     }
 
     #[test]
