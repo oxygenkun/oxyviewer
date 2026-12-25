@@ -224,7 +224,9 @@ impl Viewer {
                                 && viewer.photo.as_ref().is_some_and(|current| {
                                     current.size.0.max(current.size.1)
                                         >= photo.size.0.max(photo.size.1)
-                                        || (viewer.loupe.done && viewer.loupe.error.is_none())
+                                        || (viewer.loupe.done
+                                            && viewer.loupe.paged.is_none()
+                                            && viewer.loupe.error.is_none())
                                 })
                             {
                                 return true;

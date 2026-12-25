@@ -44,7 +44,7 @@ impl Frame {
             let (image, reference) = base?;
             preview_size(raster(image), reference, metadata, kind)
         };
-        let full_ready = loupe.done && !loupe.tiles.is_empty();
+        let full_ready = loupe.done && !loupe.tiles.is_empty() && loupe.paged.is_none();
         let aligned = base.is_some() && can_present_tiles(base, Some(size));
         // Once full pixels take over, an incompatible base would show a
         // different crop in the navigator and misrepresent its viewport.

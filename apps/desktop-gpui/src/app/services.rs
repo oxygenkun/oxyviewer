@@ -233,6 +233,7 @@ pub struct Services {
     details: Sender<DetailsJob>,
     pub detail_preloads: Sender<(usize, Vec<PathBuf>)>,
     pub warm: crate::loupe::warm::Warm,
+    regions: Option<Sender<crate::loupe::region::Job>>,
     pub neighbors: Sender<(usize, Vec<PathBuf>, bool, u64)>,
 }
 
@@ -413,6 +414,7 @@ impl Services {
             pending_thumbnails,
             inbox,
             core,
+            regions: None,
             neighbors,
             warm,
             selected,
@@ -420,6 +422,29 @@ impl Services {
             details,
             detail_preloads,
         })
+    }
+
+    // Start at most one worker, only after opening an oversized image.
+    // One queued region can replace another as the viewport moves.
+    pub fn request_region(&mut self, job: crate::loupe::region::Job) -> Result<(), String> {
+        if self.regions.is_none() {
+            let selected = self.selected.clone();
+            let runtime = self.core.runtime.clone();
+            self.regions = Some(lane(
+                &self.core,
+                "gpui-loupe-region",
+                move |job: crate::loupe::region::Job| {
+                    let id = job.id;
+                    job.run(|| runtime.is_stopping() || !selected.current(id));
+                },
+            )?);
+        }
+        self.regions
+            .as_ref()
+            .unwrap()
+            .force_send(job)
+            .map(|_| ())
+            .map_err(|_| "Region worker stopped".into())
     }
 
     pub fn discard_pending_thumbnails(&self) {

@@ -218,29 +218,67 @@ fn hif(services: &Services, path: &std::path::Path, native: bool) -> Result<Rgba
         }),
     );
     let rx = display.full.ok_or("Missing HIF delivery")?;
+    let (frame, tiles) = full_frame(rx)?;
+    if frame.dimensions() != (4672, 7008) {
+        return Err("Unexpected HIF geometry".into());
+    }
+    let count = tiles.len();
+    println!("HIF native={native} tiles={count}");
+    display.base.recv_blocking().map_err(|e| e.to_string())??;
+    if count != if native { 140 } else { 35 } {
+        return Err("Unexpected Sony HIF delivery path".into());
+    }
+    Ok(frame)
+}
+
+/// Reconstruct independently of Loupe layout. Alpha zero is reserved for
+/// pixels that have not yet been delivered by the opaque photo pipeline.
+fn full_frame(rx: async_channel::Receiver<Update>) -> Result<(RgbaImage, Vec<Tile>), String> {
+    let first = rx.recv_blocking().map_err(|e| e.to_string())?;
+    collect_frame(first, rx)
+}
+
+fn collect_frame(
+    first: Update,
+    rx: async_channel::Receiver<Update>,
+) -> Result<(RgbaImage, Vec<Tile>), String> {
+    let mut initial = Some(first);
     let mut frame = RgbaImage::default();
-    let mut count = 0;
+    let mut tiles = Vec::new();
     loop {
-        match rx.recv_blocking().map_err(|e| e.to_string())? {
-            Update::Begin(w, h) => frame = RgbaImage::new(w, h),
+        let update = match initial.take() {
+            Some(value) => value,
+            None => rx.recv_blocking().map_err(|e| e.to_string())?,
+        };
+        match update {
+            Update::Paged(_) => return Err("Unexpected paged JPEG in tile stream".into()),
+            Update::Begin(w, h) => {
+                if frame.width() != 0 || w == 0 || h == 0 {
+                    return Err("Invalid full frame start".into());
+                }
+                frame = RgbaImage::new(w, h);
+            }
             Update::Pixels(tile) => {
-                for (i, bgra) in tile
-                    .image
-                    .as_bytes(0)
-                    .unwrap()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .enumerate()
+                if tile.w == 0
+                    || tile.h == 0
+                    || tile.x.saturating_add(tile.w) > frame.width()
+                    || tile.y.saturating_add(tile.h) > frame.height()
                 {
+                    return Err("Invalid full tile bounds".into());
+                }
+                let bytes = tile.image.as_bytes(0).ok_or("Missing full tile pixels")?;
+                if bytes.len() != tile.w as usize * tile.h as usize * 4 {
+                    return Err("Invalid full tile length".into());
+                }
+                for (i, bgra) in bytes.as_chunks::<4>().0.iter().enumerate() {
                     let p =
                         frame.get_pixel_mut(tile.x + i as u32 % tile.w, tile.y + i as u32 / tile.w);
                     if p[3] != 0 || bgra[3] != 255 {
-                        return Err("Overlapping or nonopaque HIF tile".into());
+                        return Err("Overlapping or nonopaque full tile".into());
                     }
                     *p = Rgba([bgra[2], bgra[1], bgra[0], 255]);
                 }
-                count += 1;
+                tiles.push(tile);
             }
             Update::Finished(done) => {
                 done?;
@@ -248,15 +286,10 @@ fn hif(services: &Services, path: &std::path::Path, native: bool) -> Result<Rgba
             }
         }
     }
-    if frame.dimensions() != (4672, 7008) || frame.pixels().any(|p| p[3] != 255) {
-        return Err("HIF coverage gap".into());
+    if tiles.is_empty() || frame.pixels().any(|p| p[3] != 255) {
+        return Err("Full tile coverage gap".into());
     }
-    println!("HIF native={native} tiles={count}");
-    display.base.recv_blocking().map_err(|e| e.to_string())??;
-    if count != if native { 140 } else { 35 } {
-        return Err("Unexpected Sony HIF delivery path".into());
-    }
-    Ok(frame)
+    Ok((frame, tiles))
 }
 
 fn hif_pair() -> Result<(RgbaImage, RgbaImage), String> {
@@ -2602,4 +2635,44 @@ fn workspace() -> Result<(), String> {
         return Err("Workspace shutdown timed out".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pixel(x: u32) -> Update {
+        Update::Pixels(Tile {
+            x,
+            y: 0,
+            w: 1,
+            h: 1,
+            image: drawable(RgbaImage::from_pixel(1, 1, Rgba([x as u8, 32, 196, 255]))),
+        })
+    }
+
+    fn collect(updates: Vec<Update>) -> Result<RgbaImage, String> {
+        let (tx, rx) = async_channel::unbounded();
+        for update in updates {
+            tx.try_send(update).unwrap();
+        }
+        tx.try_send(Update::Finished(Ok(()))).unwrap();
+        full_frame(rx).map(|(frame, _)| frame)
+    }
+
+    #[test]
+    fn detail_reassembles_out_of_order_tiles_and_rejects_invalid_coverage() {
+        let frame = collect(vec![Update::Begin(2, 1), pixel(1), pixel(0)]).unwrap();
+        assert_eq!(frame.as_raw(), &[0, 32, 196, 255, 1, 32, 196, 255]);
+        for updates in [
+            vec![Update::Begin(2, 1), pixel(0)],
+            vec![Update::Begin(1, 1), pixel(0), pixel(0)],
+            vec![Update::Begin(1, 1), pixel(1)],
+            vec![Update::Begin(1, 1), Update::Begin(1, 1), pixel(0)],
+            vec![pixel(0)],
+            vec![],
+        ] {
+            assert!(collect(updates).is_err());
+        }
+    }
 }
