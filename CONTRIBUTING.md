@@ -229,6 +229,8 @@ elsewhere. Tauri packages and shared build caches stay in place.
 Use `--no-bundle` for local development without packaging. macOS and Linux
 continue to produce the standalone executable only.
 
+On Windows the regular GPUI release opens without a console window.
+Debug and `quality-check` builds keep console output for diagnostics.
 Windows debug and release builds embed the shared `assets/icons/icon.ico` for
 the executable and GPUI window. Run `pnpm icons` to regenerate the GPUI and
 Tauri application icons in `assets/icons/`.
