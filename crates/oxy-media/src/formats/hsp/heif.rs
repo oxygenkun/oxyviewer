@@ -1,9 +1,11 @@
 //! Repackage one probed HLG photo as a HEIF primary item for ImageIO.
 //! Keep the camera's coded slices and prefix SEI intact. No pixel conversion.
 
-use super::{Frame, START, nal};
-
-use crate::formats::heif::single;
+use super::Frame;
+use crate::formats::heif::{
+    hlg::{START, nal},
+    single,
+};
 
 /// Convert four-byte Annex B starts to four-byte lengths in a single pass.
 /// Accept prefix SEI followed by just one IDR picture using PPS 0.
