@@ -14,9 +14,7 @@ import type { MessageKey } from "@/lib/i18n";
 import { useExternalAppSettings } from "@/lib/media/externalApps";
 import { AssetContextMenu, type AssetMenuTarget, type FolderMenuTarget } from "./AssetContextMenu";
 import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
-import { matchesAction } from "@/lib/ui/shortcuts";
-import { listenShortcutInput } from "@/lib/ui/shortcutInput";
-import { useMarkingShortcuts } from "@/lib/hooks/useMarkingShortcuts";
+import { useViewerCommands } from "@/lib/hooks/useViewerCommands";
 import {
   backgroundPreviewIntents,
   PreviewScheduleScope,
@@ -341,7 +339,6 @@ function VirtualGrid({
   const select = useWorkspaceStore((state) => state.select);
   const selectRange = useWorkspaceStore((state) => state.selectRange);
   const setView = useWorkspaceStore((state) => state.setView);
-  const shortcuts = useWorkspaceStore((state) => state.shortcuts);
   const openAsset = useCallback((id: string) => {
     if (gridPosition) gridPosition.focus = id;
     select(id);
@@ -561,8 +558,6 @@ function VirtualGrid({
     }
   }, [fetchNextPage, hasNextPage, isFetchingNextPage, loadedRowCount, rows, columns, rowHeight, viewportCenter, viewport, restoreRowIndex]);
 
-  useMarkingShortcuts(gridAssets, keyboardSuppressed || Boolean(folderFocus));
-
   const stepSelection = useCallback((delta: number) => {
     const folderIndex = folderFocus ? folders.findIndex((folder) => folder.path === folderFocus) : -1;
     const currentPhoto = findAsset(activeId);
@@ -594,45 +589,27 @@ function VirtualGrid({
     }
   }, [activeId, findAsset, getAsset, total, viewport, columns, fetchNextPage, folderFocus, folders, gridPosition, hasNextPage, isFetchingNextPage, onOpenFolder, select, virtualizer]);
 
-  useEffect(() => {
-    if (keyboardSuppressed) return;
-    const editableTarget = (target: EventTarget | null) => (
-      target instanceof Element
-      && Boolean(target.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']"))
-    );
-    return listenShortcutInput((event) => {
-      if ("key" in event && event.isComposing) return;
-      if (useWorkspaceStore.getState().settingsOpen || editableTarget(event.target)) return;
-      if (matchesAction(event, shortcuts, "grid.moveLeft")) {
-        event.preventDefault();
-        stepSelection(-1);
-      } else if (matchesAction(event, shortcuts, "grid.moveRight")) {
-        event.preventDefault();
-        stepSelection(1);
-      } else if (matchesAction(event, shortcuts, "grid.moveUp")) {
-        event.preventDefault();
-        stepSelection(-columns);
-      } else if (matchesAction(event, shortcuts, "grid.moveDown")) {
-        event.preventDefault();
-        stepSelection(columns);
-      } else if (matchesAction(event, shortcuts, "grid.openLoupe")) {
-        if ("key" in event && event.repeat) return;
-        const folder = folders.find((candidate) => candidate.path === folderFocus) ??
+  useViewerCommands({
+    view: "grid", assets: gridAssets, suppressed: keyboardSuppressed, folderFocused: Boolean(folderFocus),
+    handlers: {
+      "grid.moveLeft": () => stepSelection(-1),
+      "grid.moveRight": () => stepSelection(1),
+      "grid.moveUp": () => stepSelection(-columns),
+      "grid.moveDown": () => stepSelection(columns),
+      "grid.openLoupe": () => {
+        const folder = folders.find(candidate => candidate.path === folderFocus) ??
           (!activeId ? folders[0] : undefined);
         if (folder) {
-          event.preventDefault();
           onOpenFolder?.(folder);
           return;
         }
-        const focusKey = onOpenFolder && event.target instanceof Element
-          ? event.target.closest<HTMLButtonElement>("button[data-grid-key]")?.dataset.gridKey : undefined;
-        const target = gridAssets.find((asset) => asset.id === (focusKey ?? activeId))?.id ?? gridAssets[0]?.id;
-        if (!target) return;
-        event.preventDefault();
-        openAsset(target);
-      }
-    });
-  }, [activeId, gridAssets, columns, folderFocus, folders, keyboardSuppressed, onOpenFolder, openAsset, shortcuts, stepSelection]);
+        const focusKey = onOpenFolder
+          ? document.activeElement?.closest<HTMLButtonElement>("button[data-grid-key]")?.dataset.gridKey : undefined;
+        const target = gridAssets.find(asset => asset.id === (focusKey ?? activeId))?.id ?? gridAssets[0]?.id;
+        if (target) openAsset(target);
+      },
+    },
+  });
 
   return (
     <div

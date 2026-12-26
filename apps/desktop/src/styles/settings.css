@@ -310,6 +310,8 @@
 .external-apps-settings__actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
 .external-apps-settings__path { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: var(--font-size-small); }
 .external-apps-settings__editor { display: grid; gap: 10px; min-width: 0; margin-top: 10px; padding: 12px; border: 1px solid var(--line-strong); border-radius: var(--radius-control); }
+.shortcut-settings .settings-panel__section-heading { flex-wrap: wrap; row-gap: var(--space-1); }
+.shortcut-settings__tools { display: flex; flex-wrap: wrap; gap: var(--space-3); }
 .shortcut-settings__group { margin-bottom: 6px; }
 .shortcut-settings__group-title { margin: 14px 0 8px; color: var(--muted); font-size: var(--font-size-small); font-weight: 600; letter-spacing: .02em; text-transform: none; }
 .shortcut-settings__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: 10px 0; border-top: 1px solid var(--line-strong); }

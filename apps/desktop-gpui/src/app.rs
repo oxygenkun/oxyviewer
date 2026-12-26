@@ -36,7 +36,10 @@ impl Viewer {
         focus: FocusHandle,
         cx: &mut Context<Self>,
     ) -> Self {
+        let input_config = services.core.input_config.snapshot();
+        crate::shell::bindings::install(&input_config, cx);
         Self {
+            input_config,
             services,
             #[cfg(any(debug_assertions, feature = "quality-check"))]
             dashboard: Default::default(),

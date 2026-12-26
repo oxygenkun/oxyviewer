@@ -86,6 +86,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_media::types::ImageOperation>(&mut types, &cfg);
     register::<oxy_media::types::ImageOrigin>(&mut types, &cfg);
     register::<oxy_core::contracts::ImageProjection>(&mut types, &cfg);
+    register::<oxy_core::contracts::InputBinding>(&mut types, &cfg);
+    register::<oxy_core::contracts::InputConfig>(&mut types, &cfg);
+    register::<oxy_core::contracts::InputKey>(&mut types, &cfg);
+    register::<oxy_core::contracts::InputScope>(&mut types, &cfg);
+    register::<oxy_core::contracts::ViewerCommand>(&mut types, &cfg);
     register::<oxy_core::contracts::JobPriority>(&mut types, &cfg);
     register::<oxy_core::contracts::JobProgress>(&mut types, &cfg);
     register::<oxy_core::contracts::LibraryIndexUpdate>(&mut types, &cfg);

@@ -1,13 +1,9 @@
+import type { InputKey } from "@/generated/contracts";
+
 const SHORTCUTS_KEY = "oxyviewer.shortcuts.v2";
 const LEGACY_SHORTCUTS_KEY = "oxyviewer.shortcuts.v1";
 
-export interface ShortcutBinding {
-  key: string;
-  ctrl: boolean;
-  alt: boolean;
-  shift: boolean;
-  meta: boolean;
-}
+export type ShortcutBinding = InputKey;
 
 export const SHORTCUT_ACTIONS = [
   "loupe.previousAsset",

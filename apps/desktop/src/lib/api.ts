@@ -2,7 +2,7 @@ import type { RootRelocationPlan, RootRelocationResult } from "@/types";
 import type { TagBrowseFolder, TagBrowsePage, TagBrowseQuery, TagBrowseTree, TagScanStatus } from "@/types";
 import { filterAndSortAssets, matchesAssetMarkings } from "@/lib/assets/assetFiltering";
 
-import type { FolderMigrationStatus } from "@/generated/contracts";
+import type { FolderMigrationStatus, InputConfig } from "@/generated/contracts";
 import type { GlobalPerson,PersonTuple,FolderPeopleWorkspace,PersonBox } from "@/types";
 
 const demoGlobalPeople:GlobalPerson[]=[];
@@ -583,6 +583,42 @@ export async function copyText(text: string): Promise<void> {
 export async function openInFileManager(path: string): Promise<void> {
   if (!isTauri()) return;
   await invoke("open_in_file_manager", { path });
+}
+
+export async function getInputConfig(): Promise<InputConfig> {
+  if (isTauri()) return invoke("get_input_config");
+  return { path: "", bindings: [], issues: [] };
+}
+
+export async function editInputConfig(): Promise<void> {
+  if (isTauri()) return invoke("edit_input_config");
+  throw new Error("Editing input.toml requires the desktop app.");
+}
+
+export async function watchInputConfig(apply: (config: InputConfig) => void): Promise<UnlistenFn> {
+  let generation = 0;
+  let stopped = false;
+  const refresh = async () => {
+    const request = ++generation;
+    try {
+      const config = await getInputConfig();
+      if (!stopped && request === generation) apply(config);
+    } catch (error) {
+      console.warn("Could not load input.toml", error);
+    }
+  };
+  // Subscribe before reading so a save during bootstrap cannot be lost.
+  const unlisten = isTauri()
+    ? await listen("input-config-changed", refresh).catch(error => {
+        console.warn("Could not watch input.toml", error);
+        return undefined;
+      })
+    : undefined;
+  await refresh();
+  return () => {
+    stopped = true;
+    unlisten?.();
+  };
 }
 
 export async function getExternalAppSettings(): Promise<ExternalAppSettings> {

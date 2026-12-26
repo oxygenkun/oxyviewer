@@ -6,6 +6,7 @@ pub mod browse;
 pub mod contracts;
 pub mod events;
 pub mod files;
+pub mod input;
 pub mod jobs;
 pub mod library;
 pub mod metadata;

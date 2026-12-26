@@ -25,6 +25,15 @@ flowchart LR
 读取媒体内容。图片字节不经 JSON IPC。资源状态继续遵循
 [ADR 0008](adr/0008-rust-owned-resource-projections.md)：Rust 是带版本投影的权威拥有方。
 
+[文件快捷键](INPUT.md)由 `oxy_core::input` 从当前 Core 数据目录的 `input.toml` 读取。
+两个宿主的编辑按钮都从当前配置目录取路径，Tauri 的 `edit_input_config` 无路径参数。
+Core 仅在文件缺失时以无覆盖方式创建模板，再在后台请求系统编辑器打开文件。
+Core 在启动时读取文件，随后在受运行时管理的后台线程中每 500 ms 比较有界文件内容。
+变化稳定 180 ms 后，展开命名动作并校验整个文件。校验失败时快照保留当前命令映射并更新错误位置。
+`CoreEvent::InputConfigChanged` 通知 GPUI 和 Tauri 刷新。WebView 先订阅 `input-config-changed`，
+再通过 `get_input_config` 拉取最新快照，丢弃过期响应。WebView 与 GPUI 分别在当前窗口派发 `ViewerCommand`，
+复用现有界面动作和编辑流程。不会向外部进程开放控制端口。
+
 实验性宿主 `apps/desktop-gpui` 每个进程创建一个 `OxyApp`。默认与 Tauri 共用
 系统数据和缓存目录下的 `app.oxyviewer.desktop/core-v2`，共享资料库、标签、
 Core 配置和预览缓存（含自定义位置）。GPUI 的布局、快捷键和浏览历史仍保存在

@@ -17,6 +17,7 @@ OxyViewer 采用 Tauri 2 构建桌面核心。它支持现代相片工作流，�
 
 ## 文档
 
+- [自定义快捷键和组合命令](docs/INPUT.md) · [input.toml 示例](docs/examples/input.toml)
 - 请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)，了解开发环境要求、构建命令、验证流程和拉取请求指南。
 - 请参阅 [文档索引](docs/README.md)，查找当前的架构、性能、格式支持、打包、任务计划和研究文档。
 

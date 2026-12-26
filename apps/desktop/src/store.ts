@@ -1,3 +1,4 @@
+import type { InputConfig } from "@/generated/contracts";
 import { create } from "zustand";
 import type { Locale } from "@/lib/i18n";
 import {
@@ -104,6 +105,7 @@ interface WorkspaceState {
   pickLabels: string[];
   sort: AssetSort;
   direction: SortDirection;
+  inputConfig?: InputConfig;
   shortcuts: ShortcutBindings;
   lastTagId?: number;
   setLastTagId: (tagId?: number) => void;

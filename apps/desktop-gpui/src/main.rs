@@ -28,6 +28,7 @@ struct Viewer {
     settings: settings::Settings,
     catalog: catalog::Catalog,
     bindings: bindings::Bindings,
+    input_config: std::sync::Arc<oxy_core::contracts::InputConfig>,
     library: Library,
     roots: browsing::roots::Roots,
     imports: shell::drag::Imports,

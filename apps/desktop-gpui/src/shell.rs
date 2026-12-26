@@ -198,8 +198,10 @@ impl Render for Viewer {
                     "Find"
                 } else if self.gallery_video {
                     "VideoLoupe"
+                } else if self.grid.shown {
+                    "Viewer GridView"
                 } else {
-                    "Viewer"
+                    "Viewer PhotoLoupe"
                 },
             )
             .track_focus(&self.focus)

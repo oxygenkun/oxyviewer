@@ -430,6 +430,7 @@ impl Write {
 impl Viewer {
     pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
         let changes = std::mem::take(&mut *self.services.inbox.pending.lock().unwrap());
+        self.refresh_input_config(cx);
         self.library.updated.extend(changes.updated);
         if let Some(status) = changes.tag_status {
             // The mirror may have created the first sidecar. Avoid re-reading

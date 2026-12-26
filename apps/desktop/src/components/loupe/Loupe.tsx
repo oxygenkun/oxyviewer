@@ -40,7 +40,8 @@ import { listenLoupeInput } from "@/lib/preview/loupeInput";
 import { LAYOUT_SIZE_LIMITS } from "@/lib/ui/layoutSizing";
 import { matchesAction } from "@/lib/ui/shortcuts";
 import { listenShortcutInput } from "@/lib/ui/shortcutInput";
-import { useMarkingShortcuts } from "@/lib/hooks/useMarkingShortcuts";
+import { useViewerCommands } from "@/lib/hooks/useViewerCommands";
+import { runWorkspaceCommand } from "@/lib/ui/viewerCommands";
 import { getAssetDetails } from "@/lib/api";
 import { focusRegionAnchor, mapFocusRegions } from "@/lib/ui/focusArea";
 import type { MessageKey } from "@/lib/i18n";
@@ -263,11 +264,8 @@ function PhotoLoupe({
   const loupeControlsAutoHide = useWorkspaceStore((state) => state.loupeControlsAutoHide);
   const loupeWheelZoom = useWorkspaceStore((state) => state.loupeWheelZoom);
   const filmstripHeight = useWorkspaceStore((state) => state.filmstripHeight);
-  const setNavigatorVisible = useWorkspaceStore((state) => state.setNavigatorVisible);
   const setNavigatorPosition = useWorkspaceStore((state) => state.setNavigatorPosition);
-  const setFocusAreasVisible = useWorkspaceStore((state) => state.setFocusAreasVisible);
   const setLoupeControlsAutoHide = useWorkspaceStore((state) => state.setLoupeControlsAutoHide);
-  const shortcuts = useWorkspaceStore((state) => state.shortcuts);
   const listedActive = assets.find((asset) => asset.id === activeId);
   const active = listedActive ?? (heldAsset?.id === activeId ? heldAsset : undefined) ?? assets[0];
   const stageRef = useRef<HTMLDivElement>(null);
@@ -377,17 +375,16 @@ function PhotoLoupe({
 
   const cycleZoom = useCallback(() => {
     const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
-    const nextZoom = nextCycleZoom(zoom, fittedImageSize, sourceSize, maxZoom);
-    if (nextZoom <= 1) {
-      resetZoom();
-      return;
-    }
     // Center the zoom on the shooting focus area when one was parsed;
     // otherwise fall back to the image center.
     const anchor = focusRegionAnchor(mappedFocusRegions) ?? { x: 0.5, y: 0.5 };
     const { stage, image } = getSizes();
-    setView({ zoom: nextZoom, offset: panFromNavigatorPoint(anchor, nextZoom, stage, image) });
-  }, [fittedImageSize, getSizes, mappedFocusRegions, resetZoom, sourceSize, zoom]);
+    setView(current => {
+      const nextZoom = nextCycleZoom(current.zoom, fittedImageSize, sourceSize, maxZoom);
+      return nextZoom <= 1 ? FITTED_VIEW
+        : { zoom: nextZoom, offset: panFromNavigatorPoint(anchor, nextZoom, stage, image) };
+    });
+  }, [fittedImageSize, getSizes, mappedFocusRegions, sourceSize]);
 
   const handleHeifImageSize = useCallback((size: Size) => {
     setHeifFullSize((current) => (
@@ -425,42 +422,24 @@ function PhotoLoupe({
 
   const stepSelection = useLoupeStep({ assets, viewport, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage });
 
-  useMarkingShortcuts(assets, keyboardSuppressed, active);
+  const zoomIn = () => setZoomAroundPoint(current => current * 1.25, { x: 0, y: 0 });
+  const zoomOut = () => setZoomAroundPoint(current => current / 1.25, { x: 0, y: 0 });
+  useViewerCommands({
+    view: "loupe", assets, active, suppressed: keyboardSuppressed || settingsOpen,
+    handlers: {
+      "loupe.cycleZoom": cycleZoom,
+      "loupe.previousAsset": () => stepSelection(-1),
+      "loupe.nextAsset": () => stepSelection(1),
+      "loupe.zoomIn": zoomIn,
+      "loupe.zoomOut": zoomOut,
+      "loupe.fit": resetZoom,
+      "loupe.actual": () => setZoomAroundPoint(zoomForPixelPercent(fittedImageSize, sourceSize, 100), { x: 0, y: 0 }),
+    },
+  });
 
   useEffect(() => {
-    const editableTarget = (target: EventTarget | null) => (
-      target instanceof Element
-      && Boolean(target.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu']"))
-    );
-    const stopInput = listenShortcutInput((event) => {
-      if ("key" in event && event.key === "Alt") {
-        if (!event.repeat) setFocusTemporarilyInverted(true);
-        return;
-      }
-      if ("key" in event && event.isComposing) return;
-      if (keyboardSuppressed) return;
-      if (useWorkspaceStore.getState().settingsOpen || editableTarget(event.target)) return;
-      if (matchesAction(event, shortcuts, "loupe.toggleFocusAreas")) {
-        if ("key" in event && event.repeat) return;
-        event.preventDefault();
-        setFocusAreasVisible(!focusAreasVisible);
-        return;
-      }
-      if (matchesAction(event, shortcuts, "loupe.cycleZoom")) {
-        if ("key" in event && event.repeat) return;
-        event.preventDefault();
-        cycleZoom();
-        return;
-      }
-      if (matchesAction(event, shortcuts, "loupe.previousAsset")) {
-        event.preventDefault();
-        stepSelection(-1);
-        return;
-      }
-      if (matchesAction(event, shortcuts, "loupe.nextAsset")) {
-        event.preventDefault();
-        stepSelection(1);
-      }
+    const stopInput = listenShortcutInput(event => {
+      if ("key" in event && event.key === "Alt" && !event.repeat) setFocusTemporarilyInverted(true);
     });
     const handleKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Alt") setFocusTemporarilyInverted(false);
@@ -473,7 +452,7 @@ function PhotoLoupe({
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", resetTemporaryState);
     };
-  }, [cycleZoom, focusAreasVisible, keyboardSuppressed, setFocusAreasVisible, shortcuts, stepSelection]);
+  }, []);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -761,7 +740,7 @@ function PhotoLoupe({
           onPointerEnter={() => setHideControlsImmediately(false)}
           onPointerLeave={() => setHideControlsImmediately(true)}
         >
-          <button onClick={() => setZoomAroundPoint(zoom / 1.25, { x: 0, y: 0 })} title={t("zoomOut")}>
+          <button onClick={zoomOut} title={t("zoomOut")}>
             <Minus size={14} />
           </button>
           {editingZoom ? (
@@ -789,7 +768,7 @@ function PhotoLoupe({
               {zoomLabel}
             </button>
           )}
-          <button onClick={() => setZoomAroundPoint(zoom * 1.25, { x: 0, y: 0 })} title={t("zoomIn")}>
+          <button onClick={zoomIn} title={t("zoomIn")}>
             <Plus size={14} />
           </button>
           <i />
@@ -797,7 +776,7 @@ function PhotoLoupe({
             aria-keyshortcuts="f"
             aria-pressed={showFocusAreas}
             className={showFocusAreas ? "is-active" : ""}
-            onClick={() => setFocusAreasVisible(!focusAreasVisible)}
+            onClick={() => runWorkspaceCommand("loupe.toggleFocusAreas")}
             title={`${showFocusAreas ? t("hideFocusAreas") : t("showFocusAreas")} · ${t("focusShortcutHint")}`}
           >
             <Focus size={14} />
@@ -825,7 +804,7 @@ function PhotoLoupe({
               <span>{t("autoHideToolbar")}</span>
               <i className={loupeControlsAutoHide ? "is-on" : ""}><b /></i>
             </button>
-            <button className="loupe__settings-toggle" onClick={() => setNavigatorVisible(!navigatorVisible)}>
+            <button className="loupe__settings-toggle" onClick={() => runWorkspaceCommand("loupe.toggleNavigator")}>
               <span>{t("showNavigator")}</span>
               <i className={navigatorVisible ? "is-on" : ""}><b /></i>
             </button>

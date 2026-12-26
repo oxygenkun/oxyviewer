@@ -71,6 +71,15 @@ impl Viewer {
                     },
                 );
         }
+        if let Some(issue) = self.input_config.issues.first() {
+            return bar.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.danger)
+                    .child(issue.clone()),
+            );
+        }
         let count = if self.catalog.active
             || (!self.session.filtered()
                 && (self.library.next.is_some()

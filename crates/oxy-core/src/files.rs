@@ -1232,6 +1232,27 @@ fn windows_volume_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Publish a complete starter file only if another writer has not won the race.
+pub(crate) fn ensure_text_file(path: &Path, template: &str) -> std::io::Result<()> {
+    use std::io::{self, Write};
+    if !path.try_exists()? {
+        let parent = path
+            .parent()
+            .ok_or_else(|| io::Error::other("missing parent directory"))?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(template.as_bytes())?;
+        match file.persist_noclobber(path) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.error),
+        }
+    }
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("expected a regular file"));
+    }
+    Ok(())
+}
+
 pub fn open_in_file_manager(path: &Path) -> Result<(), FsError> {
     if !path.exists() {
         return Err(FsError::Io(std::io::Error::new(

@@ -26,7 +26,7 @@ vi.mock("@/lib/diagnostics/previewDebug", () => ({
 }));
 
 import {
-  deletePaths, generatedPreview, heifTileUrl, onLibraryDirectoryIndexFailed,
+  deletePaths, generatedPreview, heifTileUrl, onLibraryDirectoryIndexFailed, watchInputConfig, editInputConfig,
   listAssets, retrySearchIndex, searchDirectories, startAssetDrag, startHeifFull,
 } from "./api";
 import {
@@ -47,6 +47,44 @@ const asset: AssetSummary = {
   modifiedAtMs: 1,
   hasSidecar: false,
 };
+
+describe("live shortcuts", () => {
+  afterEach(() => {
+    mocks.invoke.mockReset();
+    mocks.listen.mockReset();
+    vi.unstubAllGlobals();
+  });
+
+  it("requests the current profile editor without accepting a path from the WebView", async () => {
+    vi.stubGlobal("window", {});
+    await expect(editInputConfig()).rejects.toThrow("desktop app");
+    expect(mocks.invoke).not.toHaveBeenCalled();
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    await editInputConfig();
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("edit_input_config");
+  });
+
+  it("keeps the newer config when the initial read completes after a save", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const off = vi.fn();
+    const apply = vi.fn();
+    let resolveInitial!: (value: unknown) => void;
+    const initial = new Promise(resolve => { resolveInitial = resolve; });
+    const newer = { path: "input.toml", bindings: [], issues: ["input.toml:2:5: unknown command"] };
+    mocks.listen.mockResolvedValue(off);
+    mocks.invoke.mockReturnValueOnce(initial).mockResolvedValueOnce(newer);
+    const watching = watchInputConfig(apply);
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("get_input_config"));
+    const [name, refresh] = mocks.listen.mock.calls[0];
+    expect(name).toBe("input-config-changed");
+    await refresh();
+    resolveInitial({ ...newer, issues: [] });
+    const stop = await watching;
+    expect(apply).toHaveBeenCalledExactlyOnceWith(newer);
+    stop();
+    expect(off).toHaveBeenCalledOnce();
+  });
+});
 
 describe("folder search", () => {
   afterEach(() => {

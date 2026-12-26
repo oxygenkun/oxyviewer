@@ -18,6 +18,7 @@ import {
   TagX,
 } from "lucide-react";
 import type { MessageKey } from "@/lib/i18n";
+import { runWorkspaceCommand } from "@/lib/ui/viewerCommands";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSort, SortDirection, TagPresence, ViewMode } from "@/types";
 import { WorkspaceSearch } from "./WorkspaceSearch";
@@ -88,10 +89,10 @@ export function WorkspaceHeader({ search, loupeDisabled, t, onOpenVideo }: {
   loupeDisabled?: boolean;
   t: ToolbarProps["t"];
 }) {
-  const { view, setView, inspectorOpen, toggleInspector, leftPanelOpen, toggleLeftPanel } = useWorkspaceStore();
+  const { view, setView, inspectorOpen, leftPanelOpen } = useWorkspaceStore();
   return (
     <header className="toolbar">
-      <button className="icon-button" data-guide-anchor="sidebar" title={t("collapse")} aria-pressed={leftPanelOpen} onClick={toggleLeftPanel}>
+      <button className="icon-button" data-guide-anchor="sidebar" title={t("collapse")} aria-pressed={leftPanelOpen} onClick={() => runWorkspaceCommand("ui.toggleSidebar")}>
         {leftPanelOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
       </button>
       {search}
@@ -113,7 +114,7 @@ export function WorkspaceHeader({ search, loupeDisabled, t, onOpenVideo }: {
             </button>
           ))}
         </div>
-        <button className="icon-button" data-guide-anchor="inspector-toggle" onClick={toggleInspector} aria-pressed={inspectorOpen} title={t("inspector")}>
+        <button className="icon-button" data-guide-anchor="inspector-toggle" onClick={() => runWorkspaceCommand("ui.toggleInspector")} aria-pressed={inspectorOpen} title={t("inspector")}>
           {inspectorOpen ? <PanelRightClose size={16} /> : <PanelRightOpen size={16} />}
         </button>
       </div>

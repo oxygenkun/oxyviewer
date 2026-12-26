@@ -1,0 +1,60 @@
+# OxyViewer · 快捷键 / Shortcuts
+#
+# 去掉键位行开头的 # 即可启用或修改。保存后自动生效，无需重启。
+# 默认绑定已注释，避免覆盖你在设置中自定义的快捷键。
+# Uncomment a binding to override Settings. Save to reload automatically.
+# If any entry is invalid, the previous shortcuts stay active. See Settings > Shortcuts.
+#
+# [global] 对两个视图生效，[grid] 和 [loupe] 中的同名键优先。
+# View-specific bindings override [global]. Quote keys with modifiers or punctuation.
+# 修饰键 / Modifiers: Ctrl, Alt, Shift, Cmd (Meta)
+# 鼠标 / Mouse: MBTN_MID, MBTN_BACK, MBTN_FORWARD, WHEEL_UP, WHEEL_DOWN,
+#              WHEEL_LEFT, WHEEL_RIGHT
+#
+# 示例 / Examples
+# 组合动作按顺序执行。切图、切换视图或打开设置须放在最后。
+# Arrays run in order. Put navigation, view changes and opening settings last.
+# Uncomment pick here and v in [loupe] to rate, accept and advance.
+[actions]
+# pick = ["marking.rating5", "marking.accept"]
+
+[global]
+# "Ctrl+Shift+i" = ["ui.toggleSidebar", "ui.toggleInspector"]
+# MBTN_MID = "ui.toggleMetadata"
+
+# 默认快捷键 / Defaults · 评分和色标 / Ratings and colors
+# 1 = "marking.rating1"
+# 2 = "marking.rating2"
+# 3 = "marking.rating3"
+# 4 = "marking.rating4"
+# 5 = "marking.rating5"
+# 0 = "marking.clearRating"
+# "`" = "marking.clearRating"
+# 6 = "marking.colorRed"
+# 7 = "marking.colorYellow"
+# 8 = "marking.colorGreen"
+# 9 = "marking.colorBlue"
+# "Ctrl+t" = "marking.repeatLastTag"
+
+[grid]
+# 默认快捷键 / Defaults · 网格 / Grid
+# Left = "grid.moveLeft"
+# Right = "grid.moveRight"
+# Up = "grid.moveUp"
+# Down = "grid.moveDown"
+# Space = "grid.openLoupe"
+
+[loupe]
+# 默认快捷键 / Defaults · 单图 / Loupe
+# Left = "loupe.previousAsset"
+# Right = "loupe.nextAsset"
+# f = "loupe.toggleFocusAreas"
+# Space = "loupe.cycleZoom"
+
+# 示例 / Examples
+# v = ["actions.pick", "loupe.nextAsset"]
+# "Ctrl+WHEEL_UP" = "loupe.zoomIn"
+# "Ctrl+WHEEL_DOWN" = "loupe.zoomOut"
+# 禁用按键时把对应值改成 false，同一分区不要重复定义键名。
+# To disable a key, change its value to false. Define each key only once per table.
+# WHEEL_LEFT = false
