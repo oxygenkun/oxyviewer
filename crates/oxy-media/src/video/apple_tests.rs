@@ -179,3 +179,113 @@ fn leased_surfaces_block_reuse_and_resume_after_release() {
     drop(rx);
     drop(decoder);
 }
+
+#[test]
+#[ignore = "requires packaged GPU runtime and OXY_VIDEO_FIXTURES"]
+fn paused_lut_changes_pixels_and_none_restores_them() {
+    use crate::video::{Control, Cube3d, LutRequest, OutputTarget};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    let root = PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURES").unwrap());
+    for file in [
+        "ramp-bt709.mp4",
+        "ramp-smpte2084.mp4",
+        "ramp-arib-std-b67.mp4",
+    ] {
+        let source = crate::source::observe_file(&root.join(file)).unwrap();
+        let (commands, input) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        commands.send(Control::Pause(true)).unwrap();
+        let _decoder = Decoder::start(&source, input, OutputTarget::Surface, move |result| {
+            let _ = tx.send(result);
+        })
+        .unwrap();
+        let sample = |revision| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let packet = rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .unwrap()
+                    .unwrap();
+                if !packet.status.paused || packet.status.lut_revision != revision {
+                    continue;
+                }
+                assert!(!packet.status.lut_failed);
+                let bars: [[u8; 3]; 9] = read_pixels(&packet, |bytes, stride| {
+                    std::array::from_fn(|i| {
+                        let start = stride * 48 + 4 * (32 + i * 64);
+                        bytes[start..start + 3].try_into().unwrap()
+                    })
+                });
+                return (packet.status.position, bars);
+            }
+        };
+        let (pos, baseline) = sample(0);
+        let latest = Arc::new(AtomicU64::new(0));
+        let apply = |revision, bytes: Option<&[u8]>| {
+            let cube = bytes.map(|s| Arc::new(Cube3d::parse(s).unwrap()));
+            latest.store(revision, Ordering::Release);
+            let start = Instant::now();
+            commands
+                .send(Control::SetLut(LutRequest {
+                    revision,
+                    latest: Arc::clone(&latest),
+                    cube,
+                }))
+                .unwrap();
+            let (position, bars) = sample(revision);
+            assert_eq!(pos, position);
+            eprintln!(
+                "{file} rev {revision}: {:?}, center BGR {:?}",
+                start.elapsed(),
+                bars[4]
+            );
+            bars
+        };
+        let red = format!("LUT_3D_SIZE 2\n{}", "1 0 0\n".repeat(8));
+        let colored = apply(1, Some(red.as_bytes()));
+        assert!(
+            colored
+                .iter()
+                .all(|&[b, g, r]| r >= 252 && g <= 2 && b <= 2)
+        );
+        // An identity lattice with different per-channel domains. For a
+        // middle grey input the sampled RGB should be near (0.25, 0.5, 0.75).
+        let domain = b"LUT_3D_SIZE 2
+DOMAIN_MIN 0 0 -1
+DOMAIN_MAX 2 1 1
+0 0 0
+1 0 0
+0 1 0
+1 1 0
+0 0 1
+1 0 1
+0 1 1
+1 1 1
+";
+        let mapped = apply(2, Some(domain));
+        if file == "ramp-bt709.mp4" {
+            let [blue, green, red] = mapped[4];
+            assert!(
+                blue.abs_diff(190) < 6 && green.abs_diff(120) < 6 && red.abs_diff(50) < 6,
+                "{mapped:?}"
+            );
+        }
+        if let Some(path) = std::env::var_os("OXY_VIDEO_LUT") {
+            let bytes = std::fs::read(path).unwrap();
+            let actual = apply(3, Some(&bytes));
+            assert_ne!(actual, baseline);
+            assert_ne!(actual, colored);
+        }
+        let original = apply(4, None);
+        assert!(
+            baseline
+                .iter()
+                .flatten()
+                .zip(original.iter().flatten())
+                .all(|(a, b)| a.abs_diff(*b) <= 2)
+        );
+    }
+}

@@ -10,6 +10,13 @@ Media URLs, external references, scripts, playlists and companion files
 remain disabled. Video entries are read-only. They do not participate in photo
 marking, XMP edits or face analysis. A same-stem photo retains its sidecar.
 
+The [video LUT menu](tasks/video-lut-design.md) accepts one 3D `.cube`
+at a time (UTF-8, 2–65 samples per edge, up to 32 MiB). It supports
+`DOMAIN_MIN` and `DOMAIN_MAX`. 1D tables and combined shapers are unsupported.
+Use a table matching the camera gamut and transfer function, with Rec.709
+gamma 2.4 output. Tagged PQ and HLG inputs are mapped to SDR before sampling.
+None restores normal playback. Photos, posters and original files are unchanged.
+
 On Windows, libmpv renders to a D3D11 texture. DirectComposition places
 it over the host window with a transparent cutout for the controls.
 Playback allows up to 30 seconds for the first frame on a UNC

@@ -192,6 +192,8 @@ mod tests {
     }
 }
 
+mod luts;
+pub use luts::{VideoLut, VideoLutIssue, VideoLutState, VideoLuts};
 mod audio;
 pub use audio::{VideoAudio, VideoPreferences};
 mod loupe;
@@ -201,6 +203,7 @@ pub use loupe::VideoSession;
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub struct VideoState {
+    pub lut: VideoLutState,
     pub name: String,
     pub width: u32,
     pub height: u32,
@@ -216,10 +219,11 @@ pub struct VideoState {
     pub ended: bool,
 }
 
-#[derive(Clone, Copy, Debug, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Deserialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub enum VideoAction {
+    SetLut(Option<String>),
     Pause(bool),
     Audio(VideoAudio),
     Seek(u64),

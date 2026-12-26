@@ -21,6 +21,7 @@ the default frontend and packaging target.
 
 - [~] [Video playback](adr/0011-in-process-video.md) and posters use private
   shared builds of libmpv 0.42.0, libplacebo and FFmpeg in both hosts.
+  Both hosts support [per-video 3D LUT previews](tasks/video-lut-design.md).
   Windows uses DirectComposition without a video child window. Target-machine checks
   remain for Windows D3D11, Linux GPU acceleration and installers.
 - [~] P7 adds batch edits with partial tag states, hierarchical tag search,

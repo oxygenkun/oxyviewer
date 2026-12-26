@@ -221,7 +221,7 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
   }), [blocked, shortcuts, step]);
   const index = props.viewport?.indexOf(active.id) ?? props.assets.indexOf(active);
   return <div ref={loupeRef} className="loupe loupe--gallery-video" style={{ "--filmstrip-height": `${filmstripHeight}px` } as React.CSSProperties}>
-    {session != null ? <VideoLoupe videoId={session} t={t} onBack={back}
+    {session != null ? <VideoLoupe key={session} videoId={session} t={t} onBack={back}
       onStep={step} canGoBack={index > 0} canGoNext={props.viewport ? index < props.total - 1 : index < props.assets.length - 1 || props.hasNextPage}
       blocked={blocked} onRetry={() => retry(v => v + 1)} /> :
       <div className="loupe__stage">

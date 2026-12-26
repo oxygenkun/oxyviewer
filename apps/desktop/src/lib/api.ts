@@ -1754,3 +1754,11 @@ export async function closeVideo(id: number): Promise<void> {
   await invoke("close_video", { id });
   perfMark("video:released", { id });
 }
+
+// Browser demo has no native video output or access to the user's LUT library.
+export async function listVideoLuts() {
+  return nativeVideoSupported() ? invoke("list_video_luts") : [];
+}
+export async function importVideoLut() {
+  return nativeVideoSupported() ? invoke("import_video_lut") : null;
+}

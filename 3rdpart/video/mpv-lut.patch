@@ -1,0 +1,119 @@
+--- a/video/out/gpu/video.h
++++ b/video/out/gpu/video.h
+@@ -226,6 +226,14 @@
+ bool gl_video_gamma_auto_enabled(struct gl_video *p);
+
+ void gl_video_reset(struct gl_video *p);
++
++struct oxy_cube {
++    int edge;
++    float min_rgb[3], inv_range[3];
++    const float *rgba;
++};
++bool gl_video_set_cube(struct gl_video *p, const struct oxy_cube *cube);
++bool gl_video_cube_failed(struct gl_video *p);
+ bool gl_video_showing_interpolated_frame(struct gl_video *p);
+
+ struct mp_hwdec_devices;
+--- a/video/out/gpu/libmpv_gpu.c
++++ b/video/out/gpu/libmpv_gpu.c
+@@ -107,6 +107,11 @@
+ {
+     struct priv *p = ctx->priv;
+
++    // Private render-thread parameters. Never load user files or shader code.
++    if (param.type == 0x4f585901)
++        return gl_video_set_cube(p->renderer, param.data) ? 0 : MPV_ERROR_NOT_IMPLEMENTED;
++    if (param.type == 0x4f585902)
++        return gl_video_cube_failed(p->renderer) ? MPV_ERROR_GENERIC : 0;
+     switch (param.type) {
+     case MPV_RENDER_PARAM_ICC_PROFILE: {
+         mpv_byte_array *data = param.data;
+--- a/video/out/gpu/video.c
++++ b/video/out/gpu/video.c
+@@ -162,6 +162,8 @@
+     double osd_pts;
+
+     struct ra_tex *lut_3d_texture;
++    struct ra_tex *oxy_tex;
++    float oxy_min[3], oxy_inv[3];
+     bool use_lut_3d;
+     int lut_3d_size[3];
+
+@@ -630,6 +632,35 @@
+     p->output_tex_valid = false;
+ }
+
++bool gl_video_set_cube(struct gl_video *p, const struct oxy_cube *cube)
++{
++    struct ra_tex *next = NULL;
++    if (cube) {
++        const struct ra_format *fmt = ra_find_float16_format(p->ra, 4);
++        int n = cube->edge;
++        if (!fmt || !(p->ra->caps & RA_CAP_TEX_3D) || !cube->rgba || n < 2 || n > 65)
++            return false;
++        next = ra_tex_create(p->ra, &(struct ra_tex_params){
++            .dimensions = 3, .w = n, .h = n, .d = n, .format = fmt,
++            .render_src = true, .src_linear = true, .initial_data = cube->rgba,
++        });
++        if (!next)
++            return false;
++        memcpy(p->oxy_min, cube->min_rgb, sizeof(p->oxy_min));
++        memcpy(p->oxy_inv, cube->inv_range, sizeof(p->oxy_inv));
++    }
++    ra_tex_free(p->ra, &p->oxy_tex);
++    p->oxy_tex = next;
++    gl_sc_reset_error(p->sc);
++    gl_video_reset_surfaces(p);
++    return true;
++}
++
++bool gl_video_cube_failed(struct gl_video *p)
++{
++    return p->oxy_tex && p->broken_frame;
++}
++
+ static void gl_video_reset_hooks(struct gl_video *p)
+ {
+     for (int i = 0; i < p->num_tex_hooks; i++)
+@@ -3301,8 +3332,30 @@
+         GLSL(color.rgb = pow(color.rgb, vec3(user_gamma));)
+     }
+
+-    pass_colormanage(p, p->image_params.color, p->image_params.light,
+-                     &fbo->color_space, flags, false);
++    enum pl_color_transfer trc = p->image_params.color.transfer;
++    bool hdr = trc == PL_COLOR_TRC_PQ || trc == PL_COLOR_TRC_HLG;
++    if (!p->oxy_tex || hdr)
++        pass_colormanage(p, p->image_params.color, p->image_params.light,
++                         &fbo->color_space, flags, false);
++    if (p->oxy_tex) {
++        // Preserve source code values for camera footage. HDR uses the
++        // player's SDR mapping first. The LUT produces display-referred 709.
++        if (hdr) {
++            pass_linearize(p->sc, PL_COLOR_TRC_SRGB);
++            pass_delinearize(p->sc, PL_COLOR_TRC_GAMMA24);
++        } else if (p->use_linear) {
++            pass_delinearize(p->sc, trc);
++        }
++        gl_sc_uniform_texture(p->sc, "oxy_cube", p->oxy_tex);
++        gl_sc_uniform_vec3(p->sc, "oxy_min", p->oxy_min);
++        gl_sc_uniform_vec3(p->sc, "oxy_inv", p->oxy_inv);
++        gl_sc_uniform_f(p->sc, "oxy_n", p->oxy_tex->params.w);
++        GLSL(vec3 oxy_pos = clamp((color.rgb - oxy_min) * oxy_inv, 0.0, 1.0);)
++        GLSL(oxy_pos = (oxy_pos * (oxy_n - 1.0) + 0.5) / oxy_n;)
++        GLSL(color.rgb = tex3D(oxy_cube, oxy_pos).rgb;)
++        pass_linearize(p->sc, PL_COLOR_TRC_GAMMA24);
++        pass_delinearize(p->sc, PL_COLOR_TRC_SRGB);
++    }
+
+     // Since finish_pass_fbo doesn't work with compute shaders, and neither
+     // does the checkerboard/dither code, we may need an indirection via
+@@ -4219,6 +4272,7 @@
+     gl_sc_destroy(p->sc);
+
+     ra_tex_free(p->ra, &p->lut_3d_texture);
++    ra_tex_free(p->ra, &p->oxy_tex);
+     ra_buf_free(p->ra, &p->hdr_peak_ssbo);
+
+     timer_pool_destroy(p->upload_timer);

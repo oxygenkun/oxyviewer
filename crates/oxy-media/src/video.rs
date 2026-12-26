@@ -10,6 +10,8 @@ mod gpu;
 #[path = "video/d3d11.rs"]
 mod gpu;
 mod input;
+mod lut;
+pub use lut::{Cube3d, LutRequest, MAX_CUBE_BYTES};
 mod mpv;
 mod player;
 mod render;
@@ -91,6 +93,7 @@ pub fn is_file_path(path: &Path) -> bool {
 
 #[derive(Debug)]
 pub enum Control {
+    SetLut(LutRequest),
     Pause(bool),
     Mute(bool),
     Volume(u8),
@@ -140,6 +143,8 @@ pub enum Transfer {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Status {
+    pub lut_revision: u64,
+    pub lut_failed: bool,
     pub generation: u64,
     pub position: u64,
     pub duration: u64,

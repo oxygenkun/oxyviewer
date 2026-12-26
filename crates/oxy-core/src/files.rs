@@ -1306,6 +1306,39 @@ pub(crate) fn checked_video_source(
     Ok(source)
 }
 
+/// Read a selected LUT or a profile copy through a single bounded handle.
+pub(crate) fn read_video_lut(path: &Path) -> std::io::Result<Vec<u8>> {
+    use oxy_media::video::MAX_CUBE_BYTES;
+    use std::io::{self, Read};
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Expected a local .cube file (max 32 MiB)",
+        )
+    };
+    if !path.is_absolute()
+        || !oxy_media::video::is_file_path(path)
+        || !path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cube"))
+        || !fs::symlink_metadata(path)?.is_file()
+    {
+        return Err(invalid());
+    }
+    let file = fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_CUBE_BYTES as u64 {
+        return Err(invalid());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_CUBE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != metadata.len() {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
 /// Explicit filesystem input for single-file playback.
 pub(crate) fn video_source(path: &Path) -> std::io::Result<FileObservation> {
     let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected a video file");

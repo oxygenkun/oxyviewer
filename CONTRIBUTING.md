@@ -352,6 +352,11 @@ unmutes the clip. The speaker button and M restore the last nonzero level
 after muting. Playback starts muted on first use. Gallery and standalone
 videos remember the last volume and mute setting across restarts. Tauri
 and GPUI share these settings when using the same profile.
+Open **LUT** next to the speaker to import a 3D `.cube` or select a file
+by name. Import applies it to this clip. Choose **None** to clear the effect.
+The library is shared and each clip revision remembers its own choice.
+Escape closes the list first. See [LUT handling](docs/tasks/video-lut-design.md).
+
 Left and Right or the buttons
 beside Play step through the current results. Escape returns to the grid.
 For an unregistered suffix use the Browse film button or File → Open video…

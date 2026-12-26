@@ -219,6 +219,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             video::open_video,
+            video::list_video_luts,
+            video::import_video_lut,
             video::open_gallery_video,
             video::update_video,
             video::close_video,

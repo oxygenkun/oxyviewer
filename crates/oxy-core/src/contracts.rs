@@ -7,7 +7,9 @@ pub use crate::jobs::types::*;
 pub use crate::library::types::*;
 pub use crate::metadata::types::*;
 pub use crate::people::types::*;
-pub use crate::playback::{VideoAction, VideoAudio, VideoState};
+pub use crate::playback::{
+    VideoAction, VideoAudio, VideoLut, VideoLutIssue, VideoLutState, VideoState,
+};
 pub use crate::resources::types::*;
 pub use crate::tags::types::*;
 pub use oxy_media::types::AnalysisRequirement;

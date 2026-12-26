@@ -47,7 +47,7 @@ export function buildLibraries(host, work) {
   // mpv 0.42 references the Vulkan-only MetalLayer even in a GL-only build.
   if (mac) run("patch", ["-p1", "-i", join(here, "mac-no-vulkan.patch")], {cwd: join(work, "mpv")});
   const path = file => file.replaceAll("\\", "/");
-  run(shell, [...(windows ? ["--login"] : []), path(join(here, "build.sh")), host, path(work)], {
+  run(shell, [...(windows ? ["--login"] : []), path(join(here, "build.sh")), host, path(work), path(join(here, "mpv-lut.patch"))], {
     env: { ...process.env, MSYSTEM: "UCRT64", CHERE_INVOKING: "1" }, stdio: "inherit",
   });
 }
