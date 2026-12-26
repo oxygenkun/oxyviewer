@@ -1,5 +1,6 @@
 make
 diffutils
+patch
 nasm
 mingw-w64-ucrt-x86_64-gcc
 mingw-w64-ucrt-x86_64-pkgconf

@@ -341,9 +341,12 @@ export type TagPresence = "all" | "tagged" | "untagged";
 export type TagScanStatus = { running: boolean, paused: boolean, cancelled: boolean, readingEmbedded: boolean, processed: number, failed: number, };
 export type TagSyncStatus = { pendingCount: number, failedCount: number, lastError: string | null, };
 export type UpdateStatus = { currentVersion: string, latestVersion: string, updateAvailable: boolean, releaseUrl: string, releaseName?: string | null, publishedAt?: string | null, };
-export type VideoAction = { "pause": boolean } | { "audio": VideoAudio } | { "seek": number };
+export type VideoAction = { "setLut": string | null } | { "pause": boolean } | { "audio": VideoAudio } | { "seek": number };
 export type VideoAudio = { level: number, muted: boolean, };
-export type VideoState = { name: string, width: number, height: number, positionMs: number, durationMs: number, hardware: boolean, hdr: boolean,
+export type VideoLut = { id: string, fileName: string, };
+export type VideoLutIssue = "load" | "apply" | "save" | "conflict";
+export type VideoLutState = { revision: number, requestedId: string | null, applied: VideoLut | null, pending: boolean, issue: VideoLutIssue | null, };
+export type VideoState = { lut: VideoLutState, name: string, width: number, height: number, positionMs: number, durationMs: number, hardware: boolean, hdr: boolean,
 /**
  * Requested audio survives late decoder reports and includes the unmute level.
  */

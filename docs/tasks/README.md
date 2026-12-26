@@ -12,6 +12,8 @@ override them.
   long-term investigation with explicit measurement gates.
 - [Video playback](video-playback-plan.md) tracks the libmpv Loupe
   in Tauri and GPUI, mixed browsing, posters and release gates.
+- [Video LUT preview](video-lut-design.md) describes the shared LUT list, file import,
+  per-video selection and GPU rendering for both hosts.
 - [Top search and tag filtering](top-search-tag-filter-design.md): basic hierarchical custom-tag search is implemented;
   tracks the remaining interaction refinements and full native qualification.
 - [Tag browser implementation plan](tag-browser-plan.md) covers browsing cached tags

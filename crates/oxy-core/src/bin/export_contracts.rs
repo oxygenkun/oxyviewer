@@ -22,6 +22,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::AssetQuery>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetSort>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetSummary>(&mut types, &cfg);
+    register::<oxy_core::contracts::VideoLut>(&mut types, &cfg);
+    register::<oxy_core::contracts::VideoLutIssue>(&mut types, &cfg);
+    register::<oxy_core::contracts::VideoLutState>(&mut types, &cfg);
     register::<oxy_core::contracts::VideoState>(&mut types, &cfg);
     register::<oxy_core::contracts::VideoAction>(&mut types, &cfg);
     register::<oxy_core::contracts::VideoAudio>(&mut types, &cfg);

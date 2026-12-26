@@ -122,7 +122,7 @@ Command 等待系统的 drop/cancel 完成（Windows 为同步返回，macOS/GTK
 | core::app | OxyApp 装配、路径、命名跨功能 workflows |
 | core::runtime / jobs | worker 准入、停止、事件、优先级与 foreground gate |
 | core::browse | BrowseService、分页、条件组合、目录快照与排序索引、目录树调度、跨根标签查询 |
-| core::playback | VideoSession、播放控制、定位代次与播放状态 |
+| core::playback | VideoSession、播放控制、定位代次、[LUT 导入与逐视频偏好](tasks/video-lut-design.md)。oxy-media 解析数值表并在 libmpv 渲染线程应用 |
 | core::files | 路径/会话安全、文件发现、FileService 与操作恢复 |
 | core::library | LibraryService、用户根目录、索引政策和调度 |
 | core::tags | 词汇、层级、独立赋值来源、内嵌关键词观察、后台扫描、持久 XMP 镜像 |

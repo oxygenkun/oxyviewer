@@ -4,12 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useWorkspaceStore } from "@/store";
 import { VideoLoupe } from "./VideoLoupe";
-import { closeVideo, updateVideo } from "@/lib/api";
+import { closeVideo, updateVideo, listVideoLuts, importVideoLut } from "@/lib/api";
 import type { VideoState } from "@/generated/contracts";
 
-vi.mock("@/lib/api", () => ({ updateVideo: vi.fn(), closeVideo: vi.fn() }));
+vi.mock("@/lib/api", () => ({ listVideoLuts: vi.fn(), importVideoLut: vi.fn(), updateVideo: vi.fn(), closeVideo: vi.fn() }));
 
 const ended: VideoState = {
+  lut: { revision: 0, applied: null, requestedId: null, pending: false, issue: null },
   name: "local.mkv", width: 3840, height: 2160,
   positionMs: 4900, durationMs: 5000, hardware: true, hdr: true,
   muted: true, paused: true, ended: true,
@@ -224,4 +225,70 @@ it("keeps controls available during drags, keyboard focus and when auto-hide is 
   await act(async () => useWorkspaceStore.setState({ videoControlsAutoHide: true }));
   await idle(2500);
   expect(controls.dataset.visible).toBe("false");
+});
+
+it("imports by filename into one list, replaces the selection and clears with None", async () => {
+  const one = { id: "a", fileName: "SLog3_709.cube" };
+  const two = { id: "b", fileName: "海边 01.CUBE" };
+  vi.mocked(listVideoLuts).mockResolvedValueOnce([one]).mockResolvedValue([one, two]);
+  vi.mocked(importVideoLut).mockResolvedValue(two);
+  let lut = ended.lut;
+  vi.mocked(updateVideo).mockImplementation(async (_, action) => {
+    if (action && "setLut" in action) {
+      lut = { ...lut, revision: lut.revision + 1, requestedId: action.setLut, pending: true };
+    }
+    return { ...ended, lut };
+  });
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const trigger = container.querySelector<HTMLButtonElement>(".video-lut-trigger")!;
+  await act(async () => trigger.click());
+  expect(container.querySelectorAll('[role=radiogroup]')).toHaveLength(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  expect(container.querySelector("footer")?.dataset.visible).toBe("true");
+  await act(async () => container.querySelector<HTMLButtonElement>(".video-luts__bar button")!.click());
+  expect(updateVideo).toHaveBeenCalledWith(7, { setLut: "b" });
+  const rows = container.querySelectorAll<HTMLLabelElement>(".video-luts label");
+  expect(Array.from(rows, row => row.textContent)).toEqual(["None", one.fileName, two.fileName]);
+  await act(async () => rows[1].click());
+  expect(updateVideo).toHaveBeenCalledWith(7, { setLut: "a" });
+  await act(async () => rows[0].click());
+  expect(updateVideo).toHaveBeenCalledWith(7, { setLut: null });
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  expect(document.activeElement).toBe(trigger);
+  expect(back).not.toHaveBeenCalled();
+  expect(closeVideo).not.toHaveBeenCalled();
+});
+
+it("does not apply a late picker result to the next clip or close on LUT errors", async () => {
+  let resolve!: (entry: { id: string; fileName: string }) => void;
+  vi.mocked(listVideoLuts).mockResolvedValue([]);
+  vi.mocked(importVideoLut).mockRejectedValueOnce(Error("Invalid cube")).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  await act(async () => root.render(<VideoLoupe key={7} videoId={7} t={key => key} onBack={back} />));
+  await act(async () => container.querySelector<HTMLButtonElement>(".video-lut-trigger")!.click());
+  const pick = container.querySelector<HTMLButtonElement>(".video-luts__bar button")!;
+  await act(async () => pick.click());
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("Invalid cube");
+  await act(async () => pick.click());
+  await act(async () => root.render(<VideoLoupe key={8} videoId={8} t={key => key} onBack={back} />));
+  await act(async () => resolve({ id: "a", fileName: "Late.cube" }));
+  expect(vi.mocked(updateVideo).mock.calls.every(([, action]) => !action)).toBe(true);
+  expect(closeVideo).not.toHaveBeenCalled();
+});
+
+it("keeps a queued None when the earlier LUT request fails", async () => {
+  let reject!: (reason: Error) => void;
+  vi.mocked(listVideoLuts).mockResolvedValue([{ id: "a", fileName: "Look.cube" }]);
+  vi.mocked(updateVideo).mockImplementation(async (_, action) => {
+    if (action && "setLut" in action && action.setLut) return new Promise((_, fail) => { reject = fail; });
+    return ended;
+  });
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  await act(async () => container.querySelector<HTMLButtonElement>(".video-lut-trigger")!.click());
+  const rows = container.querySelectorAll<HTMLLabelElement>(".video-luts label");
+  await act(async () => rows[1].click());
+  await act(async () => rows[0].click());
+  await act(async () => reject(Error("Superseded")));
+  expect(updateVideo).toHaveBeenCalledWith(7, { setLut: null });
+  expect(container.querySelector("[role=alert]")).toBeNull();
+  expect(closeVideo).not.toHaveBeenCalled();
 });

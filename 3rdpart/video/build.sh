@@ -6,6 +6,7 @@ host=$1
 work=$2
 if command -v cygpath >/dev/null; then work=$(cygpath -u "$work"); fi
 cd "$work"
+(cd mpv && patch -p1 < "$3")
 prefix="$work/prefix"
 jobs=${OXY_VIDEO_JOBS:-4}
 ff=(--enable-shared --disable-static --disable-doc --disable-debug --disable-programs

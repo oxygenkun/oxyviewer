@@ -10,7 +10,7 @@ Run `pnpm video:prepare` for debug or `pnpm video:prepare --release` for a
 release Cargo host. The Tauri and GPUI wrappers prepare the matching profile
 for local playback. Missing optional tools can leave a photo-only build.
 Packaging requires a successful build on the target OS and architecture.
-Use the repository toolchain, C/C++ build tools, curl, tar, pkg-config, make,
+Use the repository toolchain, C/C++ build tools, curl, tar, patch, pkg-config, make,
 Meson, Ninja and NASM on x86. The [CI workflow](../../.github/workflows/ci.yml)
 lists the full host setup.
 
@@ -47,6 +47,14 @@ This build leaves Vulkan disabled. The host uses the OpenGL or D3D11
 render API, and libplacebo provides color processing. Enabling Vulkan
 would require additional dependencies and a separate presentation path
 to benefit playback. This choice is independent of the GPL switch.
+All targets apply [mpv-lut.patch](mpv-lut.patch) to the pinned sources.
+It adds two private render-context parameters for uploading an optional
+3D texture and checking shader failure in `gl_video`. The upload accepts
+bounded, validated float samples on the render thread. This avoids loading
+shader files or depending on gpu-next. The patch is included in the recipe
+hash and the packaged sources under `licenses/video`. A compatible stock
+libmpv can play video but cannot enable this preview.
+
 On macOS, `patch` applies the upstream [CAMetalLayer build fix](https://github.com/mpv-player/mpv/commit/f32e7ef1e8cd31378a3fb171ed1fa887f8df501f)
 and [opacity correction](https://github.com/mpv-player/mpv/commit/7f505de186ddcaeff6dabf48db79c9b8f8adc309)
 to the Swift view.

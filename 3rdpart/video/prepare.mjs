@@ -4,7 +4,7 @@ import { buildLibraries, digest, ffmpeg, here, mac, mpv, placebo, run, sha, shel
 import { stageLinux, stageMac, stageRuntimeTerms, stageWindows } from "./stage.mjs";
 
 const read = path => readFileSync(path, "utf8");
-const scripts = ["build.sh", "build.mjs", "prepare.mjs", "stage.mjs", "source.json", "placebo.json", "mac-no-vulkan.patch"];
+const scripts = ["build.sh", "build.mjs", "prepare.mjs", "stage.mjs", "source.json", "placebo.json", "mac-no-vulkan.patch", "mpv-lut.patch"];
 const output = join(stage, "runtime");
 const notices = join(output, "licenses/video");
 const video = join(output, "video");

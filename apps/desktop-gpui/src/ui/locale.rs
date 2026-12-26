@@ -303,6 +303,17 @@ impl Layout {
             "Show grid metadata" => "显示网格元数据",
             "Show loupe metadata" => "显示单图元数据",
             "Auto-hide video controls" => "自动隐藏视频控制栏",
+            "Video LUT" => "视频 LUT",
+            "This video only" => "仅此视频",
+            "Import LUT…" => "导入 LUT…",
+            "Close LUT list" => "收起 LUT 列表",
+            "Loading LUT…" => "正在加载 LUT…",
+            "Cannot read LUT. Import it again." => "无法读取 LUT，请重新导入。",
+            "This player could not apply the LUT." => "此播放器无法应用 LUT。",
+            "Could not save the LUT selection." => "未能保存此次 LUT 选择。",
+            "Another window changed the LUT. Reopen the video." => {
+                "其他窗口已修改 LUT 选择，请重新打开视频。"
+            }
             "Video controls" => "视频控制栏",
             "Sony HIF sharpening" => "索尼 HIF 锐化",
             "Undo" => "撤回",

@@ -163,7 +163,12 @@ impl Gpu {
         Ok(true)
     }
 
-    pub fn render(&mut self, api: &mpv::Api, ctx: *mut c_void) -> Result<(), String> {
+    pub fn render(
+        &mut self,
+        api: &mpv::Api,
+        ctx: *mut c_void,
+        accept: impl FnOnce() -> bool,
+    ) -> Result<bool, String> {
         // SAFETY: use buffer zero on the very device supplied at context
         // creation. mpv_d3d11_fbo contains one borrowed ID3D11Texture2D*.
         // All commands and Present are ordered on the same immediate context.
@@ -177,6 +182,9 @@ impl Gpu {
             let code = (api.render_context_render)(ctx, params.as_mut_ptr());
             if code < 0 {
                 return Err(format!("D3D11 video render failed: {code}"));
+            }
+            if !accept() {
+                return Ok(false);
             }
             if !self.cutout.is_empty() {
                 let mut view = None;
@@ -196,7 +204,7 @@ impl Gpu {
                 .map_err(|e| e.to_string())?;
             self.compositor.Commit().map_err(|e| e.to_string())?;
         }
-        Ok(())
+        Ok(true)
     }
 
     // Test-only readback after mpv drawing and toolbar masking, before Present.

@@ -27,7 +27,7 @@ for (const [path, pin, recorded] of [
 }
 validateConfig(process.platform, read("mpv/config.h"), read("ffmpeg/config.h") + read("ffmpeg/config_components.h"));
 for (const name of [
-  "build.sh", "mac-no-vulkan.patch", "mpv/Copyright", "mpv/LICENSE.LGPL", "ffmpeg/COPYING.LGPLv2.1",
+  "build.sh", "mac-no-vulkan.patch", "mpv-lut.patch", "mpv/Copyright", "mpv/LICENSE.LGPL", "ffmpeg/COPYING.LGPLv2.1",
   "libplacebo/LICENSE", "libplacebo/fast_float-LICENSE-MIT",
 ]) read(name);
 const names = new Set(manifest.files.filter(f => f.name.startsWith("video/")).map(f => basename(f.name)));

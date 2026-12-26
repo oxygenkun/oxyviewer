@@ -49,6 +49,7 @@ struct State {
 /// Shared by gallery and standalone sessions in one application profile.
 #[derive(Clone, Default)]
 pub struct VideoPreferences {
+    pub luts: super::VideoLuts,
     path: Option<Arc<PathBuf>>,
     state: Arc<Mutex<State>>,
 }
@@ -61,6 +62,7 @@ impl VideoPreferences {
             .filter(|audio| audio.valid())
             .unwrap_or_default();
         Self {
+            luts: super::VideoLuts::new(path.with_file_name("video-luts-v1")),
             path: Some(Arc::new(path)),
             state: Arc::new(Mutex::new(State {
                 audio,

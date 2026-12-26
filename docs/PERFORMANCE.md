@@ -68,6 +68,12 @@ check that playback advances. The [video target](tasks/video-playback-plan.md)
 of 500 ms P95 is for a visible frame on 1080p30 footage with keyframes at most
 two seconds apart. Surface arrival alone cannot establish that result.
 
+For [LUT switching](tasks/video-lut-design.md), compare None and a 33³
+table on the same paused frame. Check GPU readback separately from controller
+acknowledgement time. Neither measures time to visible presentation. Inspect
+the live controls with a long filename and verify the playback clock still
+advances when changing the table during playback.
+
 For video switching, run `native_gallery_switch` with two clips on the
 target volume. Separate the first open in each process from subsequent
 switches. Record cache conditions and whether read latency was simulated.

@@ -202,6 +202,7 @@ it("opens a mixed gallery video once, steps to a photo, and filters videos witho
   });
   vi.mocked(openGalleryVideo).mockResolvedValue(17);
   vi.mocked(updateVideo).mockResolvedValue({
+    lut: { revision: 0, applied: null, requestedId: null, pending: false, issue: null },
     name: video.name, width: 3840, height: 2160, positionMs: 100, durationMs: 4000,
     paused: false, muted: true, hardware: true, hdr: false, ended: false,
     audio: { level: 100, muted: true },

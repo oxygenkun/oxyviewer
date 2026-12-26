@@ -104,6 +104,7 @@ pub(super) fn check_runtime() -> io::Result<()> {
 struct Output {
     status: Option<(Status, i64)>,
     redraw: bool,
+    lut: Option<super::LutRequest>,
     stop: bool,
     failed: bool,
 }
@@ -175,8 +176,9 @@ fn draw(
     // also be consumed by blocking channel operations in this loop.
     let (signal, wake) = mpsc::sync_channel(1);
     let mut renderer = render::Renderer::new(player, signal.clone(), &target)?;
-    ready.send(signal).map_err(|e| e.to_string())?;
+    ready.send(signal.clone()).map_err(|e| e.to_string())?;
     let mut poster_sent = false;
+    let mut lut = super::lut::Binding::default();
     loop {
         #[cfg(not(target_os = "macos"))]
         let resized = if let Some(gpu) = &mut renderer.gpu {
@@ -192,14 +194,19 @@ fn draw(
             false
         };
         let changed = renderer.changed();
-        let (status, redraw) = {
+        let (status, redraw, request) = {
             let mut next = output.lock().unwrap();
             if next.stop {
                 return Ok(());
             }
-            (next.status, std::mem::take(&mut next.redraw))
+            let request = if next.status.is_some() {
+                next.lut.take()
+            } else {
+                None
+            };
+            (next.status, std::mem::take(&mut next.redraw), request)
         };
-        if !changed && !redraw && !resized {
+        if !changed && !redraw && !resized && request.is_none() {
             continue;
         }
         // Keep consuming libmpv updates while opening/seeking, but publish
@@ -208,20 +215,35 @@ fn draw(
             renderer.skip();
             continue;
         }
-        if let Some((status, rotation)) = status {
+        if let Some((mut status, rotation)) = status {
+            let ctx = renderer.ctx;
+            lut.prepare(player.api, ctx, request);
+            #[cfg(target_os = "macos")]
+            let (layout, generation) = (status.layout, status.generation);
+            let mut accept = || {
+                if lut.accept(player.api, ctx, &mut status) {
+                    return true;
+                }
+                output.lock().unwrap().redraw = true;
+                let _ = signal.try_send(());
+                false
+            };
             #[cfg(target_os = "macos")]
             if let Some(gpu) = &mut renderer.gpu {
-                let Some(surface) = gpu.render(player.api, renderer.ctx, status.layout, || {
+                let Some(surface) = gpu.render(player.api, renderer.ctx, layout, || {
                     let next = output.lock().unwrap();
                     next.stop
-                        || next.status.is_none_or(|(s, _)| {
-                            s.generation != status.generation || s.layout != status.layout
-                        })
+                        || next
+                            .status
+                            .is_none_or(|(s, _)| s.generation != generation || s.layout != layout)
                 })?
                 else {
                     renderer.skip();
                     continue;
                 };
+                if !accept() {
+                    continue;
+                }
                 publish(Ok(Packet {
                     status,
                     pixels: Vec::new(),
@@ -231,7 +253,9 @@ fn draw(
             }
             #[cfg(not(target_os = "macos"))]
             if let Some(gpu) = &mut renderer.gpu {
-                gpu.render(player.api, renderer.ctx)?;
+                if !gpu.render(player.api, renderer.ctx, &mut accept)? {
+                    continue;
+                }
                 publish(Ok(Packet {
                     status,
                     pixels: Vec::new(),
@@ -395,6 +419,10 @@ impl Session<'_> {
             // Collapse queued targets without starving playback events.
             for _ in 0..COMMAND_CAPACITY {
                 match commands.try_recv() {
+                    Ok(Control::SetLut(request)) => {
+                        output.lock().unwrap().lut = Some(request);
+                        redraw = true;
+                    }
                     Ok(Control::Seek { generation, ms }) => pending = Some((generation, ms)),
                     Ok(Control::Pause(value)) => {
                         mpv.set_flag(c"pause", value.into())?;

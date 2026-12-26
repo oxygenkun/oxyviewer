@@ -189,3 +189,44 @@ pub(crate) fn close_video(
     drop(old);
     Ok(())
 }
+
+#[tauri::command]
+pub(crate) async fn list_video_luts(
+    window: WebviewWindow,
+    state: State<'_, crate::state::AppState>,
+) -> Result<Vec<oxy_core::contracts::VideoLut>, String> {
+    main_window(&window)?;
+    let luts = state.video_preferences.luts.clone();
+    tauri::async_runtime::spawn_blocking(move || luts.list())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn import_video_lut(
+    window: WebviewWindow,
+    state: State<'_, crate::state::AppState>,
+) -> Result<Option<oxy_core::contracts::VideoLut>, String> {
+    main_window(&window)?;
+    let luts = state.video_preferences.luts.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(file) = window
+            .dialog()
+            .file()
+            .add_filter("3D LUT", &["cube", "CUBE"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let path = file.into_path().map_err(|e| e.to_string())?;
+        luts.import(&path).map(Some).map_err(|e| {
+            format!(
+                "{}: {e}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

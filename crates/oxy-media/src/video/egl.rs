@@ -70,7 +70,12 @@ impl Gpu {
         Ok(previous != (self.width, self.height))
     }
 
-    pub fn render(&mut self, api: &mpv::Api, ctx: *mut c_void) -> Result<(), String> {
+    pub fn render(
+        &mut self,
+        api: &mpv::Api,
+        ctx: *mut c_void,
+        accept: impl FnOnce() -> bool,
+    ) -> Result<bool, String> {
         let mut fbo = mpv::Fbo {
             fbo: 0,
             w: self.width.max(1),
@@ -85,11 +90,14 @@ impl Gpu {
         ];
         // SAFETY: default framebuffer and context belong to this thread.
         let code = unsafe { (api.render_context_render)(ctx, params.as_mut_ptr()) };
+        if code >= 0 && !accept() {
+            return Ok(false);
+        }
         // SAFETY: the draw surface is current through this synchronous swap.
         if code < 0 || unsafe { oxy_video_swap(self.raw) } == 0 {
             return Err(format!("EGL video presentation failed ({code})"));
         }
-        Ok(())
+        Ok(true)
     }
 }
 

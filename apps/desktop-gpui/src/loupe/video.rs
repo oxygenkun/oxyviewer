@@ -1,5 +1,6 @@
 //! Video occupies the Loupe stage exclusively. Do not route player keys to
 //! the previously selected photo's rating or file commands.
+mod luts;
 use crate::{
     Viewer,
     shell::actions::Command,
@@ -76,6 +77,7 @@ pub(crate) struct Player {
     volume: Entity<SliderState>,
     controls_focus: gpui::FocusHandle,
     controls: Controls,
+    luts: luts::Panel,
     gallery: Option<Gallery>,
     error: Option<String>,
     layout: Layout,
@@ -249,6 +251,7 @@ impl Player {
             session,
             layout,
             controls_focus: cx.focus_handle(),
+            luts: luts::Panel::new(cx),
             controls: Controls {
                 deadline: Some(Instant::now() + CONTROLS_TIMEOUT),
                 adjusting_volume: false,
@@ -377,7 +380,8 @@ impl Render for Player {
                 );
             });
         }
-        let visible = s.width == 0
+        let visible = self.luts.open
+            || s.width == 0
             || self.controls.visible(
                 l.video_controls_auto_hide,
                 window.last_input_was_keyboard()
@@ -483,6 +487,11 @@ impl Render for Player {
                     .child(format!("{info} · {}", l.text(error))),
             );
         }
+        let stage_command = if self.luts.open {
+            Command::Escape
+        } else {
+            Command::ToggleVideo
+        };
         let input = gpui_kit::base::Button::new("video-stage")
             .absolute()
             .inset_0()
@@ -492,7 +501,9 @@ impl Render for Player {
             .tab_stop(false)
             .disabled(!ready)
             .when(ready, Styled::cursor_pointer)
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(Command::ToggleVideo), cx));
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(Box::new(stage_command), cx);
+            });
         let stage = video_stage(surface, self.poster.as_ref(), input);
         let time = row()
             .gap_0()
@@ -563,8 +574,10 @@ impl Render for Player {
         };
         let audio = row()
             .flex_1()
+            .min_w_0()
             .justify_end()
-            .gap(px(8.))
+            .gap(px(if compact { 2. } else { 6. }))
+            .child(self.lut_button(ready, width, cx))
             .child(
                 button(
                     "video-mute",
@@ -592,7 +605,7 @@ impl Render for Player {
                             .text_color(theme.foreground),
                     ),
             )
-            .when(!compact, |d| {
+            .when(width >= 660., |d| {
                 d.child(
                     div()
                         .w(gpui::rems(2.25))
@@ -603,10 +616,10 @@ impl Render for Player {
                         .child(format!("{volume}%")),
                 )
             });
-        let toolbar = gpui_kit::base::ToolbarGroup::new("video-controls")
-            .label(l.text("Video controls"))
+        let toolbar = div()
+            .id("video-bar")
+            .flex()
             .track_focus(&self.controls_focus)
-            .tab_stop(false)
             .on_mouse_move(cx.listener(|this, _, _, cx| this.controls.wake(cx)))
             .relative()
             .flex_col()
@@ -632,13 +645,21 @@ impl Render for Player {
                 d.occlude()
             })
             .when(!visible, |d| d.opacity(0.))
+            .when(self.luts.open, |d| d.child(self.lut_panel(window, cx)))
             .child(
-                Slider::new(&self.timeline)
-                    .accessibility_label(l.text("Seek"))
-                    .disabled(!ready || s.duration_ms == 0)
-                    .text_color(theme.primary),
-            )
-            .child(row().mt(px(3.)).child(time).child(transport).child(audio));
+                gpui_kit::base::ToolbarGroup::new("video-controls")
+                    .label(l.text("Video controls"))
+                    .tab_stop(false)
+                    .flex_col()
+                    .items_stretch()
+                    .child(
+                        Slider::new(&self.timeline)
+                            .accessibility_label(l.text("Seek"))
+                            .disabled(!ready || s.duration_ms == 0)
+                            .text_color(theme.primary),
+                    )
+                    .child(row().mt(px(3.)).child(time).child(transport).child(audio)),
+            );
         let overlay = div()
             .absolute()
             .left(px(12.))

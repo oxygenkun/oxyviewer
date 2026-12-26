@@ -94,6 +94,7 @@ client_api! {
     render_context_create(*mut Handle,Handle,*mut Param) -> i32;
     render_context_update(Handle) -> u64;
     render_context_set_update_callback(Handle,Option<Wake>,Handle);
+    render_context_set_parameter(Handle,Param) -> i32;
     render_context_render(Handle,*mut Param) -> i32;
     render_context_free(Handle);
 }
