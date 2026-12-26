@@ -22,7 +22,13 @@ pnpm tauri build --bundles deb,appimage
 pnpm tauri build --bundles app,dmg
 # Windows multilingual NSIS EXE:
 pnpm tauri build --bundles nsis
+# Windows x64 native GPUI NSIS EXE:
+pnpm gpui:build
 ```
+
+The [GPUI build](../CONTRIBUTING.md#experimental-gpui-viewer) uses the same
+FFmpeg checks, resource map and video runtime as the Windows Tauri package.
+It runs the bundler on a staged copy of `oxyviewer-gpui.exe`.
 
 `apps/desktop/scripts/tauri.mjs` prepares FFmpeg and libheif before
 `build`/`bundle` and merges `tauri.bundle.json`. On macOS and Linux it also
