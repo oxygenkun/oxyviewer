@@ -51,6 +51,7 @@ impl AppPaths {
 /// Every handle belongs to this application and shares one store and lifetime.
 pub struct OxyApp {
     pub runtime: CoreRuntime,
+    pub input_config: crate::input::InputConfigStore,
     pub video_preferences: VideoPreferences,
     pub external_apps: Arc<ExternalAppManager>,
     pub files: Arc<FsCatalog>,
@@ -210,6 +211,7 @@ impl OxyApp {
             runtime: runtime.clone(),
             gate: Default::default(),
         });
+        let input_config = crate::input::InputConfigStore::start(&paths.data_dir, &runtime)?;
         let folder_migration = Arc::new(FolderMigrationService {
             files: file_service.clone(),
             library: library_service.clone(),
@@ -236,6 +238,7 @@ impl OxyApp {
         Ok((
             Self {
                 runtime,
+                input_config,
                 video_preferences,
                 external_apps,
                 files,

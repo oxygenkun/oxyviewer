@@ -225,6 +225,8 @@ pub fn run() {
             video::update_video,
             video::close_video,
             start_asset_drag,
+            get_input_config,
+            edit_input_config,
             get_external_app_settings,
             update_external_app_settings,
             open_asset_with_application,

@@ -2,10 +2,13 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { editInputConfig } from "@/lib/api";
 import { translate } from "@/lib/i18n";
 import { DEFAULT_SHORTCUTS } from "@/lib/ui/shortcuts";
 import { useWorkspaceStore } from "@/store";
 import { ShortcutSettings } from "./ShortcutSettings";
+
+vi.mock("@/lib/api", () => ({ editInputConfig: vi.fn() }));
 
 let root: Root;
 let host: HTMLDivElement;
@@ -23,6 +26,7 @@ const pressKey = async (key: string, init: KeyboardEventInit = {}) => {
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.localStorage.clear();
+  useWorkspaceStore.setState({ inputConfig: undefined });
   useWorkspaceStore.getState().resetShortcuts();
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -176,4 +180,44 @@ it("resets all bindings to defaults", async () => {
     .find((button) => button.textContent?.includes("全部恢复默认"))!;
   await act(async () => resetAll.click());
   expect(useWorkspaceStore.getState().shortcuts).toEqual(DEFAULT_SHORTCUTS);
+});
+
+it("shows the file path, valid sequences and line errors separately from the saved slots", async () => {
+  await act(async () => useWorkspaceStore.setState({
+    inputConfig: {
+      path: "/test/input.toml", issues: ["input.toml:7:9: unknown command"],
+      bindings: [
+        { input: plain("v"), scope: "loupe", commands: ["marking.rating5", "loupe.nextAsset"], repeat: false },
+        { input: plain("space"), scope: "loupe", commands: [], repeat: false },
+      ],
+    },
+  }));
+  expect(host.textContent).toContain("/test/input.toml");
+  expect(host.querySelector("summary")?.textContent).toBe("input.toml (2)");
+  expect(host.querySelector("details")?.textContent).toContain("[loupe] Space → 已禁用");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("input.toml:7:9: unknown command");
+  expect(host.textContent).toContain("当前快捷键保持不变");
+  expect(host.querySelector("details")?.textContent).toContain("[loupe] v → marking.rating5 → loupe.nextAsset");
+  await act(async () => useWorkspaceStore.setState({
+    inputConfig: { path: "/test/input.toml", issues: [], bindings: [] },
+  }));
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector("details")).toBeNull();
+  expect(slotText("设为 5 星", 0)).toBe("5");
+});
+
+it("opens the profile file even with invalid TOML and allows retry after a launch error", async () => {
+  const edit = () => [...host.querySelectorAll("button")].find(b => b.textContent?.includes("编辑 input.toml"));
+  expect(edit()).toBeUndefined();
+  await act(async () => useWorkspaceStore.setState({
+    inputConfig: { path: "/test/input.toml", bindings: [], issues: ["input.toml:3:8: unknown command"] },
+  }));
+  vi.mocked(editInputConfig).mockRejectedValueOnce("Permission denied").mockResolvedValueOnce(undefined);
+  await act(async () => edit()!.click());
+  expect(editInputConfig).toHaveBeenCalledExactlyOnceWith();
+  expect(host.textContent).toContain("无法打开 input.toml · Permission denied");
+  expect(edit()!.disabled).toBe(false);
+  await act(async () => edit()!.click());
+  expect(host.textContent).not.toContain("Permission denied");
+  expect(host.textContent).toContain("input.toml:3:8");
 });

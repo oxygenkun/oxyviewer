@@ -402,6 +402,8 @@ impl Layout {
             "Grid view" => "网格",
             "Loupe view" => "单图",
             "Both views" => "网格与单图",
+            "Edit input.toml" => "编辑 input.toml",
+            "Could not open input.toml" => "无法打开 input.toml",
             "Reset all keys" => "重置所有快捷键",
             "Reset all" => "重置全部",
             "Press key…" => "请按键…",

@@ -2,7 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Component, lazy, StrictMode, Suspense, useEffect, type ErrorInfo, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { closeDebugQueueWindow, getPerfScenario, openDebugQueueWindow } from "@/lib/api";
+import { useWorkspaceStore } from "./store";
+import { watchInputConfig, closeDebugQueueWindow, getPerfScenario, openDebugQueueWindow } from "@/lib/api";
 import type { PerfScenario } from "./types";
 import "./styles.css";
 
@@ -53,7 +54,7 @@ function RootView({ perfScenario, isQueueDebugWindow }: { perfScenario?: PerfSce
   useEffect(() => {
     if (!__OXY_DEBUG__ || isQueueDebugWindow) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.ctrlKey && event.shiftKey && event.code === "KeyD") {
+      if (!event.defaultPrevented && event.ctrlKey && event.shiftKey && event.code === "KeyD") {
         event.preventDefault();
         void openDebugQueueWindow();
       }
@@ -98,7 +99,11 @@ async function bootstrap() {
   }
 
   // The diagnostics window must mount before making optional startup IPC calls.
-  const perfScenario = isQueueDebugWindow ? undefined : await getPerfScenario().catch(() => undefined);
+  const [perfScenario, stopWatching] = isQueueDebugWindow ? [] : await Promise.all([
+    getPerfScenario().catch(() => undefined),
+    watchInputConfig(inputConfig => useWorkspaceStore.setState({ inputConfig })),
+  ]);
+  if (stopWatching) import.meta.hot?.dispose(stopWatching);
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>

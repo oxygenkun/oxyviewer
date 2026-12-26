@@ -2,6 +2,31 @@
 use crate::files::types::ExternalOpenResult;
 use std::{borrow::Cow, io, path::Path, process::Command};
 
+/// Open the profile's TOML file as text, without invoking a shell.
+pub(crate) fn open_text_editor(path: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        Command::new("notepad.exe")
+            .arg(application_path(path).as_ref())
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        #[cfg(target_os = "macos")]
+        let status = Command::new("/usr/bin/open").arg("-t").arg(path).status()?;
+        #[cfg(not(target_os = "macos"))]
+        let status = Command::new("xdg-open").arg(path).status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!(
+                "Could not open text editor ({status})"
+            )))
+        }
+    }
+}
+
 pub fn validate_application(path: &Path) -> io::Result<()> {
     if !path.is_absolute() || !path.is_file() {
         return Err(io::Error::new(

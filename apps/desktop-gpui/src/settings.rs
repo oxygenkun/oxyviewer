@@ -28,6 +28,7 @@ pub enum Setting {
     Check,
     Link(AboutLink),
     Capture(usize, usize),
+    EditInputConfig,
     ResetKeys,
     ResetKey(usize),
     Reload,
@@ -84,6 +85,8 @@ pub struct Settings {
     pub open: bool,
     pub page: Section,
     pub progress: Option<String>,
+    pub(crate) opening_input: bool,
+    pub(crate) input_error: Option<String>,
     checking: bool,
     release_serial: u64,
     manual: bool,
@@ -593,6 +596,23 @@ impl Viewer {
                 }
             }
             Capture(i, k) => self.bindings.toggle_capture(i, k),
+            EditInputConfig => {
+                if self.settings.opening_input {
+                    return;
+                }
+                self.bindings.leave_panel();
+                self.settings.opening_input = true;
+                self.settings.input_error = None;
+                self.run_worker(
+                    "gpui-edit-input",
+                    |core| core.input_config.edit(),
+                    |view, result, _| {
+                        view.settings.opening_input = false;
+                        view.settings.input_error = result.err();
+                    },
+                    cx,
+                );
+            }
             ResetKeys => self.bindings = Default::default(),
             ResetKey(i) => crate::shell::bindings::reset(&mut self.bindings, i),
             Toggle => {

@@ -1,6 +1,7 @@
 import { TagDeletionToasts } from "@/components/overlay/TagDeletionToasts";
 import { Toast } from "@/components/overlay/Toast";
 import { cancelPendingTagDeletions } from "@/lib/assets/tagDeletion";
+import { useEmptyWorkspaceCommands } from "@/lib/hooks/useViewerCommands";
 import { useDeferredDeletion } from "@/lib/hooks/useDeferredDeletion";
 import "@/components/overlay/Toast.css";
 import { GlobalPeoplePanel } from "@/components/people/GlobalPeoplePanel";
@@ -197,7 +198,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const migrationRecords = folderMigrations.data;
   const migrationBusy = startingMigration || Boolean(migrationRecords?.some(migrationInProgress));
   const {
-    peopleModuleVisible, sidebarMode, setSidebarMode, setView,
+    peopleModuleVisible, sidebarMode, setSidebarMode, setView, inputConfig, openSettings,
     view, thumbnailOrientation, burstGroupingEnabled, activeId, selectedIds, inspectorOpen, leftPanelOpen, settingsOpen, locale,
     search, searchScope, tagIds, tagMatch, clearSearch, tagPresence, minimumRating, colorLabels, pickLabels, sort, direction, clearSelection, select, setThumbnailOrientation, restoreThumbnailOrientation, forgetThumbnailOrientation, toggleBurstGrouping, toggleSettings,
     leftPanelWidth, inspectorWidth, setLeftPanelWidth, setInspectorWidth, uiFontScale,
@@ -1495,6 +1496,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         onRetry={searchStatus === "failed" ? () => searchRetry.mutate(activeSession) : undefined}
         retrying={searchRetry.isPending || isRefreshing} t={t} />;
   const peopleLibraryOpen = peopleMode && globalPeople.surface === "library";
+  useEmptyWorkspaceCommands(videoId == null && !peopleLibraryOpen &&
+    (tagsMode ? !tagBrowse.total && !tagBrowse.held : !activeSession || emptySearch));
   const emptyLibrary = sessions.length === 0 && folderRestoreStates.length === 0;
   let guideStep: GuideStep | undefined;
   if (!perfScenario && !restoringFolders && !settingsOpen && sidebarMode === "browse" && onboarding !== "done") {
@@ -1826,6 +1829,11 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
         t={t}
       />
       <div className="toaster" aria-live="polite">
+        {!settingsOpen && inputConfig?.issues[0] && (
+          <Toast tone="danger" actionLabel={t("settingsShortcuts")} onAction={() => openSettings("shortcuts")}>
+            {inputConfig.issues[0]}<br />{t("shortcutFileRejected")}
+          </Toast>
+        )}
         <TagDeletionToasts t={t} />
         {deletion.pending.filter(request => !request.expired).map(request => (
           <Toast key={request.id} actionLabel={t("undoDeletion")} onAction={() => deletion.undo(request.id)}>

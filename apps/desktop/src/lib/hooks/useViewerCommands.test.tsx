@@ -7,7 +7,7 @@ import { getAssetTagAssignmentsByPath, patchMetadata, setAssetCustomTag } from "
 import { useMetadataProjectionStore } from "@/lib/projection/metadataProjection";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
-import { useMarkingShortcuts } from "./useMarkingShortcuts";
+import { useEmptyWorkspaceCommands, useViewerCommands } from "./useViewerCommands";
 
 vi.mock("@/lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/api")>();
@@ -36,7 +36,7 @@ const assets = [asset("a.arw"), asset("b.arw"), asset("c.arw")];
 function Probe({ suppressed = false, items = assets, fallback }: {
   suppressed?: boolean; items?: AssetSummary[]; fallback?: AssetSummary;
 }) {
-  useMarkingShortcuts(items, suppressed, fallback);
+  useViewerCommands({ view: "grid", assets: items, suppressed, active: fallback });
   return null;
 }
 
@@ -68,7 +68,7 @@ beforeEach(async () => {
   });
   window.localStorage.clear();
   useWorkspaceStore.getState().resetShortcuts();
-  useWorkspaceStore.setState({ selectedIds: ["a.arw"], activeId: "a.arw", settingsOpen: false, lastTagId: 7 });
+  useWorkspaceStore.setState({ inputConfig: undefined, selectedIds: ["a.arw"], activeId: "a.arw", settingsOpen: false, lastTagId: 7 });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -231,4 +231,27 @@ it("refreshes assignments and filtered results even if part of a mixed selection
   await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ["asset-tag-assignments"] }));
   expect(invalidate).toHaveBeenCalledWith({ queryKey: ["assets"] });
   expect(useWorkspaceStore.getState().lastTagId).toBe(7);
+});
+
+it("opens settings before loading a folder without running part of a photo sequence", async () => {
+  function Empty() {
+    useEmptyWorkspaceCommands(true);
+    return null;
+  }
+  const input = { key: "j", alt: false, shift: false, meta: false, ctrl: true };
+  await act(async () => {
+    useWorkspaceStore.setState({
+      inspectorOpen: true, inputConfig: {
+        path: "input.toml", issues: [], bindings: [
+          { input, scope: "both", commands: ["ui.settings"], repeat: false },
+          { input: { ...input, key: "e" }, scope: "grid", commands: ["ui.toggleInspector", "grid.openLoupe"], repeat: false },
+        ],
+      },
+    });
+    root.render(<Empty />);
+  });
+  await pressKey("e", { ctrlKey: true });
+  expect(useWorkspaceStore.getState().inspectorOpen).toBe(true);
+  await pressKey("j", { ctrlKey: true });
+  expect(useWorkspaceStore.getState().settingsOpen).toBe(true);
 });

@@ -3,6 +3,7 @@
 pub use crate::app::types::*;
 pub use crate::browse::types::*;
 pub use crate::files::types::*;
+pub use crate::input::{InputBinding, InputConfig, InputKey, InputScope, ViewerCommand};
 pub use crate::jobs::types::*;
 pub use crate::library::types::*;
 pub use crate::metadata::types::*;

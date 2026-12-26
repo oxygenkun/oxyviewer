@@ -1,4 +1,5 @@
 import type { MetadataPatch } from "@/types";
+import type { ViewerCommand } from "@/generated/contracts";
 import type { ShortcutAction } from "@/lib/ui/shortcuts";
 
 export const MARKING_COLOR_ACTIONS = [
@@ -18,20 +19,23 @@ export const MARKING_ACTIONS: ShortcutAction[] = [
   ...MARKING_COLOR_ACTIONS.map(([action]) => action),
 ];
 
-export function ratingForAction(action: ShortcutAction): number | null | undefined {
+export function ratingForAction(action: ViewerCommand): number | null | undefined {
   if (action === "marking.clearRating") return null;
   const match = /^marking\.rating([1-5])$/.exec(action);
   return match ? Number(match[1]) : undefined;
 }
 
-export function colorLabelForAction(action: ShortcutAction): string | undefined {
+export function colorLabelForAction(action: ViewerCommand): string | undefined {
   return MARKING_COLOR_ACTIONS.find((entry) => entry[0] === action)?.[1];
 }
 
 export function markingPatchForAction(
-  action: ShortcutAction,
+  action: ViewerCommand,
   currentColorLabel: string | undefined,
 ): MetadataPatch | undefined {
+  if (action === "marking.accept") return { pickLabel: "accepted" };
+  if (action === "marking.reject") return { pickLabel: "rejected" };
+  if (action === "marking.clearPick") return { pickLabel: null };
   const rating = ratingForAction(action);
   if (rating !== undefined) return { rating };
   const label = colorLabelForAction(action);

@@ -1,4 +1,5 @@
 //! Per-view shortcuts. Global markings conflict with both view-specific scopes.
+mod config;
 use crate::{
     Viewer,
     inspector::management::Manage,
@@ -8,9 +9,11 @@ use crate::{
     ui::theme::*,
     workspace::Layout,
 };
+pub(crate) use config::install;
 use gpui::Focusable;
 use gpui::{Context, Div, KeyDownEvent, Modifiers, Window, div, prelude::*, px};
 use gpui_kit::assets::IconName;
+use oxy_core::contracts::ViewerCommand;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -20,44 +23,29 @@ enum Scope {
     Loupe,
     Both,
 }
-struct Binding(&'static str, Scope, Command, &'static str);
+struct Binding(&'static str, Scope, ViewerCommand, &'static str);
 use Scope::{Both, Grid, Loupe};
 const ACTIONS: &[Binding] = &[
-    Binding("Previous photo", Loupe, Command::Previous, "left"),
-    Binding("Next photo", Loupe, Command::Next, "right"),
-    Binding("Focus areas", Loupe, Command::Settings(Setting::Focus), "f"),
-    Binding("Toggle zoom", Loupe, Command::CycleZoom, "space"),
-    Binding("Move left", Grid, Command::Move(-1, false, false), "left"),
-    Binding("Move right", Grid, Command::Move(1, false, false), "right"),
-    Binding("Move up", Grid, Command::Move(-1, true, false), "up"),
-    Binding("Move down", Grid, Command::Move(1, true, false), "down"),
-    Binding("Open loupe", Grid, Command::OpenGridItem, "space"),
-    Binding("1 star", Both, Command::Edit(Manage::Rating(1)), "1"),
-    Binding("2 stars", Both, Command::Edit(Manage::Rating(2)), "2"),
-    Binding("3 stars", Both, Command::Edit(Manage::Rating(3)), "3"),
-    Binding("4 stars", Both, Command::Edit(Manage::Rating(4)), "4"),
-    Binding("5 stars", Both, Command::Edit(Manage::Rating(5)), "5"),
-    Binding("Clear rating", Both, Command::Edit(Manage::Rating(0)), "0"),
-    Binding("Red", Both, Command::Edit(Manage::Color(Some("Red"))), "6"),
-    Binding(
-        "Yellow",
-        Both,
-        Command::Edit(Manage::Color(Some("Yellow"))),
-        "7",
-    ),
-    Binding(
-        "Green",
-        Both,
-        Command::Edit(Manage::Color(Some("Green"))),
-        "8",
-    ),
-    Binding(
-        "Blue",
-        Both,
-        Command::Edit(Manage::Color(Some("Blue"))),
-        "9",
-    ),
-    Binding("Repeat last tag", Both, Command::RepeatTag, "ctrl-t"),
+    Binding("Previous photo", Loupe, ViewerCommand::Previous, "left"),
+    Binding("Next photo", Loupe, ViewerCommand::Next, "right"),
+    Binding("Focus areas", Loupe, ViewerCommand::Focus, "f"),
+    Binding("Toggle zoom", Loupe, ViewerCommand::CycleZoom, "space"),
+    Binding("Move left", Grid, ViewerCommand::Left, "left"),
+    Binding("Move right", Grid, ViewerCommand::Right, "right"),
+    Binding("Move up", Grid, ViewerCommand::Up, "up"),
+    Binding("Move down", Grid, ViewerCommand::Down, "down"),
+    Binding("Open loupe", Grid, ViewerCommand::OpenLoupe, "space"),
+    Binding("1 star", Both, ViewerCommand::Rating1, "1"),
+    Binding("2 stars", Both, ViewerCommand::Rating2, "2"),
+    Binding("3 stars", Both, ViewerCommand::Rating3, "3"),
+    Binding("4 stars", Both, ViewerCommand::Rating4, "4"),
+    Binding("5 stars", Both, ViewerCommand::Rating5, "5"),
+    Binding("Clear rating", Both, ViewerCommand::ClearRating, "0"),
+    Binding("Red", Both, ViewerCommand::Red, "6"),
+    Binding("Yellow", Both, ViewerCommand::Yellow, "7"),
+    Binding("Green", Both, ViewerCommand::Green, "8"),
+    Binding("Blue", Both, ViewerCommand::Blue, "9"),
+    Binding("Repeat last tag", Both, ViewerCommand::RepeatTag, "ctrl-t"),
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,7 +138,10 @@ impl Bindings {
     }
     #[cfg(feature = "quality-check")]
     pub(crate) fn capture_alternate(&mut self, command: Command) {
-        let index = ACTIONS.iter().position(|b| b.2 == command).unwrap();
+        let index = ACTIONS
+            .iter()
+            .position(|b| config::native(b.2, true) == command)
+            .unwrap();
         self.toggle_capture(index, 1);
     }
 
@@ -254,7 +245,7 @@ impl Bindings {
             .find(|b| {
                 (b.1 == scope || b.1 == Both) && self.pair(b).iter().flatten().any(|k| k == key)
             })
-            .map(|b| b.2)
+            .map(|b| config::native(b.2, grid))
     }
 }
 impl Viewer {
@@ -286,6 +277,24 @@ impl Viewer {
             || self.operations.open
             || self.picking
         {
+            return;
+        }
+        if window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("PopupMenu") || context.contains("PopoverContent"))
+        {
+            return;
+        }
+        if !self.settings.open
+            && self.bindings.capture.is_none()
+            && let Some(binding) = config::resolve(&self.input_config, &key, self.grid.shown)
+        {
+            cx.stop_propagation();
+            if !held || binding.repeat {
+                let commands = binding.commands.clone();
+                self.invoke_commands(&commands, window, cx);
+            }
             return;
         }
         // Deletion advances the selection. Ignore auto-repeat so one press only
@@ -407,6 +416,7 @@ impl Viewer {
     }
     pub fn has_mouse_binding(&self) -> bool {
         self.bindings.capture.is_some()
+            || self.input_config.bindings.iter().any(config::mouse)
             || self.bindings.custom.values().flatten().flatten().any(|k| {
                 k.key.starts_with("wheel_")
                     || matches!(k.key.as_str(), "back" | "forward" | "middle")
@@ -414,25 +424,46 @@ impl Viewer {
     }
     pub fn binding_panel(&self, theme: &gpui_kit::component::Theme) -> Div {
         let keys = &self.bindings;
+        let config = &self.input_config;
+        let edit = self.layout.text("Edit input.toml");
         div()
             .child(
                 row()
+                    .flex_wrap()
                     .justify_between()
+                    .child(self.layout.text("Key, wheel or mouse button · Delete to clear"))
                     .child(
-                        self.layout
-                            .text("Key, wheel or mouse button · Delete to clear"),
-                    )
-                    .child(
-                        button(
-                            "reset-keys",
-                            self.layout.text("Reset all keys"),
-                            Command::Settings(Setting::ResetKeys),
-                            ACTIONS.iter().any(|b| keys.customized(b)),
-                        )
-                        .map(form_button)
-                        .child(self.layout.text("Reset all")),
+                        row()
+                            .flex_wrap()
+                            .child(button(
+                                "edit-input-config",
+                                edit,
+                                Command::Settings(Setting::EditInputConfig),
+                                !self.settings.opening_input,
+                            ).map(form_button).child(edit))
+                            .child(button(
+                                "reset-keys",
+                                self.layout.text("Reset all keys"),
+                                Command::Settings(Setting::ResetKeys),
+                                ACTIONS.iter().any(|b| keys.customized(b)),
+                            ).map(form_button).child(self.layout.text("Reset all"))),
                     ),
             )
+            .when_some(self.settings.input_error.as_ref(), |d, error| {
+                let label = self.layout.text("Could not open input.toml");
+                d.child(gpui_kit::component::alert::Alert::error(
+                    "input-open-error", format!("{label} · {error}"),
+                ))
+            })
+            .when(!config.issues.is_empty(), |d| {
+                let hint = if self.layout.chinese {
+                    "input.toml 未生效，当前快捷键保持不变。"
+                } else {
+                    "input.toml was not applied. Current shortcuts are unchanged."
+                };
+                d.child(gpui_kit::component::alert::Alert::error("input-config-error", hint))
+                    .children(config.issues.iter().map(|issue| div().text_color(theme.danger).child(issue.clone())))
+            })
             .children(ACTIONS.iter().enumerate().map(|(i, b)| {
                 let scope = self.layout.text(match b.1 {
                     Grid => "Grid view",
@@ -501,6 +532,20 @@ impl Viewer {
                         },
                     )
             }))
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(if self.layout.chinese {
+                        "首次编辑时会自动创建带说明的模板。文件映射优先于上方设置，保存后自动生效。"
+                    } else {
+                        "Editing creates a starter file if missing. File bindings override the settings above and reload on save."
+                    }),
+            )
+            .child(
+                div()
+                    .text_color(theme.muted_foreground)
+                    .child(config.path.clone()),
+            )
     }
 }
 pub fn reset(bindings: &mut Bindings, index: usize) {
@@ -525,7 +570,7 @@ mod tests {
         let mut bindings = Bindings::default();
         let open = ACTIONS
             .iter()
-            .position(|b| b.2 == Command::OpenGridItem)
+            .position(|b| b.2 == ViewerCommand::OpenLoupe)
             .unwrap();
         let space = defaults(&ACTIONS[open])[0].clone().unwrap();
         assert_eq!(space.key, "space");

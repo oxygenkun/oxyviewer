@@ -1,6 +1,7 @@
 import { Button } from "../ui/Button";
-import { RotateCcw } from "lucide-react";
+import { FilePenLine, RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
+import { editInputConfig } from "@/lib/api";
 import type { MessageKey } from "@/lib/i18n";
 import { listenShortcutInput } from "@/lib/ui/shortcutInput";
 import {
@@ -60,12 +61,28 @@ interface Capture {
 }
 
 export function ShortcutSettings({ t }: { t: (key: MessageKey) => string }) {
+  const config = useWorkspaceStore(state => state.inputConfig);
   const shortcuts = useWorkspaceStore((state) => state.shortcuts);
   const setShortcut = useWorkspaceStore((state) => state.setShortcut);
   const resetShortcut = useWorkspaceStore((state) => state.resetShortcut);
   const resetShortcuts = useWorkspaceStore((state) => state.resetShortcuts);
   const [capturing, setCapturing] = useState<Capture>();
   const [error, setError] = useState<string>();
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<string>();
+
+  const editFile = async () => {
+    setCapturing(undefined);
+    setOpening(true);
+    setOpenError(undefined);
+    try {
+      await editInputConfig();
+    } catch (cause) {
+      setOpenError(String(cause));
+    } finally {
+      setOpening(false);
+    }
+  };
 
   useEffect(() => {
     if (!capturing) return;
@@ -106,12 +123,33 @@ export function ShortcutSettings({ t }: { t: (key: MessageKey) => string }) {
     <section className="settings-panel__section shortcut-settings">
       <div className="settings-panel__section-heading">
         <span className="settings-panel__label">{t("shortcutActions")}</span>
-        <Button size="small" disabled={!customized} onClick={() => { setError(undefined); resetShortcuts(); }}>
-          <RotateCcw size={14} /> {t("shortcutResetAll")}
-        </Button>
+        <div className="shortcut-settings__tools">
+          {config?.path && <Button size="small" loading={opening} onClick={editFile}>
+            {!opening && <FilePenLine size={14} />} {t("shortcutFileEdit")}
+          </Button>}
+          <Button size="small" disabled={!customized} onClick={() => { setError(undefined); resetShortcuts(); }}>
+            <RotateCcw size={14} /> {t("shortcutResetAll")}
+          </Button>
+        </div>
       </div>
       <p className="settings-panel__hint">{t("shortcutHint")}</p>
       <p className="settings-panel__hint">{t("shortcutMouseHint")}</p>
+      {config?.path && <div className="settings-panel__hint is-selectable" style={{ overflowWrap: "anywhere" }}>
+        <div>{t("shortcutFileHint")}</div>
+        <code>{config.path}</code>
+        {openError && <div role="alert" className="settings-panel__error">
+          {t("shortcutFileOpenError")} · {openError}
+        </div>}
+        {config.issues.length > 0 && <div className="settings-panel__error" role="alert">
+          <div>{t("shortcutFileRejected")}</div>
+          {config.issues.map(issue => <div key={issue}>{issue}</div>)}
+        </div>}
+        {config.bindings.length > 0 && <details>
+          <summary>input.toml ({config.bindings.length})</summary>
+          {config.bindings.map(({ input, commands, scope }, index) =>
+            <div key={index}><code>[{scope === "both" ? "global" : scope}] {formatShortcut(input)} → {commands.join(" → ") || t("shortcutFileDisabled")}</code></div>)}
+        </details>}
+      </div>}
       {ACTION_GROUPS.map((group) => (
         <div className="shortcut-settings__group" key={group.labelKey}>
           <h3 className="shortcut-settings__group-title">{t(group.labelKey)}</h3>

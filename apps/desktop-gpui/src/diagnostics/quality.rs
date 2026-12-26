@@ -440,6 +440,21 @@ fn video_overlay(cx: &mut HeadlessAppContext) -> Result<(), String> {
 fn workspace() -> Result<(), String> {
     use crate::settings::Section;
     let profile = Profile::new(true)?;
+    let data = profile.paths().data_dir;
+    std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+    std::fs::write(
+        data.join("input.toml"),
+        r#"[actions]
+panels = ["ui.toggleSidebar", "ui.toggleInspector"]
+review = ["marking.rating4", "marking.colorGreen"]
+
+[grid]
+e = "actions.panels"
+v = ["actions.review", "grid.moveRight"]
+b = ["marking.rating5", "marking.colorGreen"]
+"#,
+    )
+    .map_err(|e| e.to_string())?;
     let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
     let app = Arc::new(app);
     let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
@@ -1333,6 +1348,40 @@ fn workspace() -> Result<(), String> {
                 assert!(v.session.marks[1].color.is_none());
                 assert_eq!(v.session.marks[0].rating, 5);
             });
+            // Moving the selection cancels the old details request. Consume
+            // the same background projections as the production window.
+            let changes = cx.update(|cx| {
+                model.update(cx, |view, cx| {
+                    let updates = view.services.changes.clone();
+                    cx.spawn(async move |this, cx| {
+                        while updates.recv().await.is_ok() {
+                            if this.update(cx, crate::Viewer::apply_changes).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                })
+            });
+            press(&mut cx, "v")?;
+            cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(1)));
+            wait(&mut cx, "combined file binding", |v| {
+                v.session.selected == Some(1)
+                    && !v.management.saving
+                    && v.session.marks[0].rating == 4
+                    && v.session.marks[0]
+                        .color
+                        .as_deref()
+                        .is_some_and(|c| c.eq_ignore_ascii_case("green"))
+            })?;
+            cx.update(|cx| assert!(model.read(cx).session.marks[1].color.is_none()));
+            press(&mut cx, "left")?;
+            press(&mut cx, "b")?;
+            wait(&mut cx, "restore imported marks", |v| {
+                !v.management.saving
+                    && v.session.marks[0].rating == 5
+                    && !v.grid.summary(&v.session).has_color
+            })?;
+            drop(changes);
             capture(&mut cx, "native-rated")?;
             probe(&mut cx, "stars", 482., 74.)?;
             wait(&mut cx, "rating filter", |v| {
@@ -2328,6 +2377,47 @@ fn workspace() -> Result<(), String> {
                 );
             });
         } else if stage == "grid" {
+            let file = data.join("input.toml");
+            let original = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            let changes = cx.update(|cx| {
+                model.update(cx, |view, cx| {
+                    let updates = view.services.changes.clone();
+                    cx.spawn(async move |this, cx| {
+                        while updates.recv().await.is_ok() {
+                            if this.update(cx, crate::Viewer::apply_changes).is_err() {
+                                break;
+                            }
+                        }
+                    })
+                })
+            });
+            std::fs::write(&file, "[grid]\ne = false\nv = 'invalid'").map_err(|e| e.to_string())?;
+            wait(&mut cx, "rejected shortcuts", |v| {
+                !v.input_config.issues.is_empty()
+            })?;
+            // The valid-looking e = false must not replace the previous bindings.
+            // Override the built-in Loupe action, then restore both panels.
+            for visible in [false, true] {
+                press(&mut cx, "e")?;
+                cx.update(|cx| {
+                    let v = model.read(cx);
+                    assert!(v.grid.shown);
+                    assert_eq!((v.layout.sidebar, v.layout.inspector), (visible, visible));
+                });
+            }
+            std::fs::write(&file, "[grid]\np = 'ui.toggleSidebar'").map_err(|e| e.to_string())?;
+            wait(&mut cx, "new shortcuts", |v| {
+                v.input_config.issues.is_empty() && v.input_config.bindings.len() == 1
+            })?;
+            for visible in [false, true] {
+                press(&mut cx, "p")?;
+                cx.update(|cx| assert_eq!(model.read(cx).layout.sidebar, visible));
+            }
+            std::fs::write(&file, original).map_err(|e| e.to_string())?;
+            wait(&mut cx, "restored shortcuts", |v| {
+                v.input_config.bindings.len() == 3
+            })?;
+            drop(changes);
             // The first photo is not selected. Copy its path through the Kit menu,
             // skipping the separator after Open with, without changing selection.
             cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));

@@ -19,6 +19,7 @@ const virtual = vi.hoisted(() => ({
 }));
 
 const api = vi.hoisted(() => ({
+  patchMetadata: vi.fn().mockResolvedValue("job"),
   scanBurstGroups: vi.fn(),
   startAssetDrag: vi.fn(),
   isTauri: vi.fn(() => true),
@@ -52,6 +53,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
   return {
     ...original,
     requestMetadata: vi.fn(() => Promise.resolve([])),
+    patchMetadata: api.patchMetadata,
     scanBurstGroups: api.scanBurstGroups,
     startAssetDrag: api.startAssetDrag,
     isTauri: api.isTauri,
@@ -134,6 +136,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   virtual.measure.mockClear();
   virtual.scrollToIndex.mockClear();
+  api.patchMetadata.mockClear();
   api.scanBurstGroups.mockReset();
   api.scanBurstGroups.mockResolvedValue([]);
   api.startAssetDrag.mockReset().mockResolvedValue(undefined);
@@ -142,6 +145,7 @@ beforeEach(() => {
   useWorkspaceStore.getState().resetShortcuts();
   useWorkspaceStore.setState({
     view: "grid",
+    inputConfig: undefined,
     thumbnailOrientation: "landscape",
     burstGroupingEnabled: true,
     gridMetadataVisible: true,
@@ -625,4 +629,69 @@ it("uses bound loupe wheels and middle buttons without invoking target zoom hand
   await act(async () => stage.dispatchEvent(unbound));
   expect(targetWheel).toHaveBeenCalledOnce();
   expect(useWorkspaceStore.getState().activeId).toBe("a1");
+});
+
+it("applies file overrides once, falls back across scopes, and freezes the original selection before moving", async () => {
+  useWorkspaceStore.setState({
+    leftPanelOpen: true, inspectorOpen: true,
+    inputConfig: { path: "input.toml", issues: [], bindings: [
+      { input: mouseBinding("arrowright"), scope: "both", commands: ["ui.settings"], repeat: false },
+      { input: mouseBinding("arrowright"), scope: "grid", commands: [], repeat: false },
+      { input: mouseBinding("arrowright"), scope: "loupe", commands: [
+        "ui.toggleSidebar", "ui.toggleInspector", "marking.rating5", "marking.colorGreen", "marking.accept", "loupe.nextAsset",
+      ], repeat: false },
+    ] },
+  });
+  const press = async (repeat = false) => {
+    const event = new KeyboardEvent("keydown", { key: "ArrowRight", cancelable: true, repeat });
+    await act(async () => window.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+  };
+  await render("grid");
+  await select("a0");
+  await press();
+  expect(useWorkspaceStore.getState()).toMatchObject({ activeId: "a0", settingsOpen: false });
+  await render("loupe");
+  await press();
+  await press(true);
+  expect(useWorkspaceStore.getState()).toMatchObject({
+    activeId: "a1", leftPanelOpen: false, inspectorOpen: false, settingsOpen: false,
+  });
+  expect(api.patchMetadata).toHaveBeenCalledExactlyOnceWith(["/demo/a0.jpg"], {
+    rating: 5, colorLabel: "Green", pickLabel: "accepted",
+  });
+  await act(async () => useWorkspaceStore.getState().resetShortcuts());
+  await press(true);
+  expect(useWorkspaceStore.getState().activeId).toBe("a1");
+});
+
+it("does not leak file commands through menus, editors, composition, or the shortcut recorder", async () => {
+  useWorkspaceStore.setState({
+    inspectorOpen: true,
+    inputConfig: { path: "input.toml", issues: [], bindings: [
+      { input: mouseBinding("wheel_down"), scope: "both", commands: ["ui.toggleInspector"], repeat: false },
+      { input: mouseBinding("v"), scope: "grid", commands: ["ui.toggleInspector"], repeat: false },
+    ] },
+  });
+  await render("grid");
+  const wheel = async () => {
+    const event = new WheelEvent("wheel", { deltaY: 1, bubbles: true, cancelable: true });
+    await act(async () => host.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  const menu = document.createElement("div");
+  menu.setAttribute("role", "menu");
+  host.append(menu);
+  expect(await wheel()).toBe(false);
+  menu.remove();
+  const editor = document.createElement("input");
+  host.append(editor);
+  await act(async () => editor.dispatchEvent(new KeyboardEvent("keydown", { key: "v", bubbles: true })));
+  await act(async () => window.dispatchEvent(new KeyboardEvent("keydown", { key: "v", isComposing: true })));
+  await act(async () => useWorkspaceStore.setState({ settingsOpen: true }));
+  expect(await wheel()).toBe(false);
+  expect(useWorkspaceStore.getState().inspectorOpen).toBe(true);
+  await act(async () => useWorkspaceStore.setState({ settingsOpen: false }));
+  expect(await wheel()).toBe(true);
+  expect(useWorkspaceStore.getState().inspectorOpen).toBe(false);
 });

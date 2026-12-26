@@ -26,6 +26,9 @@ pub(crate) fn forward(app: AppHandle, events: Receiver<CoreEvent>) {
         .spawn(move || {
             for event in events {
                 match event {
+                    CoreEvent::InputConfigChanged => {
+                        let _ = app.emit("input-config-changed", ());
+                    }
                     CoreEvent::ImageProjectionUpdated(value) => {
                         let _ = app.emit("image-projection-updated", value);
                     }

@@ -65,6 +65,12 @@ RAW 操作按钮。删除确认默认聚焦取消；点击背景、Escape、取�
 
 ## 键盘与鼠标快捷键
 
+[input.toml](../INPUT.md) 为双槽设置增加一层按视图匹配的覆盖。Core 在启动和文件保存后解析整份配置，
+两个宿主共用命令类型。WebView 的 `resolveFileBinding` 在捕获阶段处理覆盖，`resolveSlots`
+在冒泡阶段处理原键位，两者共用 `dispatchViewerCommands`。GPUI 在对应的 Viewer 上下文中
+用 NoAction 屏蔽被覆盖的内置动作，再用原键鼠事件区分长按和录入。热加载时只替换被标记的文件覆盖，保留 Kit 和内置按键。
+校验失败时保留当前映射，在工作区和快捷键设置中显示错误位置。文件映射不写回双槽。
+
 设置中每个操作保留两个独立键位，支持键盘、中键、前进／后退侧键、四向滚轮及
 Ctrl/Alt/Shift/Meta 组合。鼠标使用与 [mpv](https://github.com/mpv-player/mpv/blob/master/input/keycodes.c)
 一致的 `MBTN_MID`、`MBTN_BACK`、`MBTN_FORWARD`、`WHEEL_UP/DOWN/LEFT/RIGHT` 名称；

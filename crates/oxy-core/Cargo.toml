@@ -29,6 +29,7 @@ sha2.workspace = true
 sqlite-vec.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+toml_edit = { version = "=0.25.21", default-features = false, features = ["parse"] }
 trash.workspace = true
 ureq = { version = "3.6", default-features = false, features = ["native-tls", "win-system-proxy"] }
 

@@ -180,6 +180,10 @@ export type ImageProjection = { path: string, sourceRevision: string,
  * Monotonic sequence assigned whenever Rust accepts a new state snapshot.
  */
 stateRevision: number, validAt: number, status: ResourceLoadStatus, level: RenderLevel, result?: PreviewResult | null, error?: string | null, };
+export type InputBinding = { input: InputKey, scope: InputScope, commands: Array<ViewerCommand>, repeat: boolean, };
+export type InputConfig = { path: string, bindings: Array<InputBinding>, issues: Array<string>, };
+export type InputKey = { key: string, ctrl: boolean, alt: boolean, shift: boolean, meta: boolean, };
+export type InputScope = "both" | "grid" | "loupe";
 export type JobId = string;
 export type JobPriority = "libraryIndex" | "directoryBackground" | "selectedMetadata" | "visibleThumbnail" | "loupePreview";
 export type JobProgress = { jobId: string, completed: number, total: number | null, message: string | null, };
@@ -355,3 +359,4 @@ audio: VideoAudio,
  * Actual decoder status, which may lag behind the controls.
  */
 muted: boolean, paused: boolean, ended: boolean, };
+export type ViewerCommand = "grid.moveLeft" | "grid.moveRight" | "grid.moveUp" | "grid.moveDown" | "grid.openLoupe" | "loupe.previousAsset" | "loupe.nextAsset" | "loupe.toggleFocusAreas" | "loupe.cycleZoom" | "loupe.zoomIn" | "loupe.zoomOut" | "loupe.fit" | "loupe.actual" | "loupe.showGrid" | "loupe.toggleNavigator" | "marking.rating1" | "marking.rating2" | "marking.rating3" | "marking.rating4" | "marking.rating5" | "marking.clearRating" | "marking.colorRed" | "marking.colorYellow" | "marking.colorGreen" | "marking.colorBlue" | "marking.accept" | "marking.reject" | "marking.clearPick" | "marking.repeatLastTag" | "ui.toggleSidebar" | "ui.toggleInspector" | "ui.toggleMetadata" | "ui.toggleSharpening" | "ui.settings";

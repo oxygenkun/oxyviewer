@@ -1,0 +1,37 @@
+# Copy to the path shown in Settings > Shortcuts. Changes apply automatically on save.
+[actions]
+pick = [
+  "marking.rating5",
+  "marking.colorGreen",
+  "marking.accept",
+]
+panels = ["ui.toggleSidebar", "ui.toggleInspector"]
+
+[global]
+"Ctrl+Shift+i" = "actions.panels"
+"Ctrl+," = "ui.settings"
+MBTN_MID = "ui.toggleMetadata"
+
+[grid]
+h = "grid.moveLeft"
+l = "grid.moveRight"
+j = "grid.moveDown"
+k = "grid.moveUp"
+Enter = "grid.openLoupe"
+v = "actions.pick"
+
+[loupe]
+h = "loupe.previousAsset"
+l = "loupe.nextAsset"
+g = "loupe.showGrid"
+WHEEL_UP = "loupe.zoomIn"
+WHEEL_DOWN = "loupe.zoomOut"
+a = "loupe.actual"
+z = "loupe.fit"
+
+# Review the current photo, then advance. Navigation goes last.
+v = ["actions.pick", "loupe.nextAsset"]
+MBTN_FORWARD = ["actions.pick", "loupe.nextAsset"]
+
+# Disable the default Space action only in Loupe.
+Space = false

@@ -20,6 +20,7 @@ If macOS blocks the first launch, follow the [macOS installation guide](docs/MAC
 
 ## Documentation
 
+- Customize shortcuts and reusable actions with [input.toml](docs/examples/input.toml) and the [command reference](docs/INPUT.md) (Chinese).
 - See [CONTRIBUTING.md](CONTRIBUTING.md) for prerequisites, build commands,
   verification, and pull-request guidance.
 - Use the [documentation index](docs/README.md) to find the current architecture,

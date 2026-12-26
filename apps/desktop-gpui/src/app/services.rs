@@ -82,6 +82,7 @@ impl Selection {
         for event in events {
             match event {
                 CoreEvent::Shutdown => break,
+                CoreEvent::InputConfigChanged => inbox.progress(),
                 CoreEvent::HeifTilePublished(_) | CoreEvent::HeifStatusUpdated(_) => {
                     if let Some(tx) = self.0.lock().unwrap().as_ref().and_then(|v| v.full.clone()) {
                         let _ = tx.send(event);

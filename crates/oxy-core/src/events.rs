@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
+    InputConfigChanged,
     ImageProjectionUpdated(Box<ImageProjection>),
     MetadataProjectionUpdated(MetadataProjection),
     EmbeddedSyncProgress(crate::metadata::types::EmbeddedSyncProgress),
