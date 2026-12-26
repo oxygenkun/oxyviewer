@@ -1,4 +1,9 @@
 //! Native photo workspace backed by one OxyApp per process.
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "quality-check")),
+    windows_subsystem = "windows"
+)]
+
 mod app;
 mod browsing;
 mod diagnostics;
