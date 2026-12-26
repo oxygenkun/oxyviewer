@@ -68,7 +68,8 @@ a test environment variable.
 
 ## Packages and replacement
 
-Use `pnpm tauri build` to stage the libraries and notices in the installer.
+Use `pnpm tauri build` or [`pnpm gpui:build` on Windows x64](../../CONTRIBUTING.md#experimental-gpui-viewer)
+to stage the libraries and notices in the installer.
 
 | Host | Library location and presentation |
 | --- | --- |

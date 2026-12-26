@@ -206,6 +206,7 @@ pnpm gpui:dev --temporary --folder /absolute/path/to/photos
 pnpm gpui:dev tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 pnpm gpui:quality
 pnpm gpui:build
+pnpm gpui:build --no-bundle  # Build only the release executable
 pnpm gpui:smoke tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 pnpm gpui:perf full 3 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 pnpm gpui:perf heif 3 tests/fixtures/DSC00449.HIF
@@ -213,6 +214,21 @@ pnpm gpui:perf loop 15 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
 ```
 
 The standalone binary is `target/release/oxyviewer-gpui` (`.exe` on Windows).
+On Windows x64, `pnpm gpui:build` also writes
+`target/release/bundle/gpui/OxyViewer-GPUI_<version>_x64-setup.exe`.
+The build uses the workspace Tauri CLI to package the native GPUI binary
+with the pinned FFmpeg tools, video runtime and license files. It requires
+the [Windows video prerequisites](3rdpart/video/README.md). The first run
+may download NSIS. The installer uses a separate **OxyViewer GPUI** entry
+and skips WebView2. Normal launches still share Core data with Tauri.
+
+Packaging uses a disposable staging directory beside the installer.
+Only after NSIS succeeds does the build replace the current package and remove
+other versioned GPUI installers in that directory. Keep release archives
+elsewhere. Tauri packages and shared build caches stay in place.
+Use `--no-bundle` for local development without packaging. macOS and Linux
+continue to produce the standalone executable only.
+
 Windows debug and release builds embed the shared `assets/icons/icon.ico` for
 the executable and GPUI window. Run `pnpm icons` to regenerate the GPUI and
 Tauri application icons in `assets/icons/`.
@@ -369,8 +385,9 @@ Cargo runs use `pnpm video:prepare` first (add `--release` for a release host).
 Restart the viewer after installing the runtime. Photo browsing works without
 libmpv. macOS uses OpenGL, Linux uses EGL with X11 or XWayland, and Windows
 uses the libmpv 0.42.0 D3D11 render API and DirectComposition.
-For distribution use `pnpm tauri build`, which prepares the runtime and
-notices. See [package prerequisites and checks](3rdpart/video/README.md)
+For distribution use `pnpm tauri build` or, for GPUI on Windows x64,
+`pnpm gpui:build`. Both prepare the runtime and notices.
+See [package prerequisites and checks](3rdpart/video/README.md)
 and the [GPU measurements](docs/research/2026-12-22-in-process-video.md).
 
 ```sh

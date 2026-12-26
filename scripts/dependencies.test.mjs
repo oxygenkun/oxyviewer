@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -11,6 +11,7 @@ import { prefixDigest } from "../3rdpart/ffmpeg/prepare.mjs";
 import { buildArgs } from "../apps/desktop/scripts/tauri-args.mjs";
 import { checkSubmodules, checkWindowsPackages, selectVcpkgRoot } from "./dependencies.mjs";
 import { runGpui } from "./gpui.mjs";
+import { publishInstaller } from "./release/gpui-windows.mjs";
 import { ensureWindowsVideoTools, prepareGpui } from "./gpui-prepare.mjs";
 
 function temporaryDirectory(t) {
@@ -89,6 +90,7 @@ test("only GPUI dev runs development setup and all modes preserve trailing argum
   ]) {
     const calls = [];
     runGpui(mode, args, {
+      windows: false,
       setup: options => calls.push(["setup", options]),
       check: options => calls.push(["check", options]),
       prepare: options => calls.push(["video", options]),
@@ -96,11 +98,65 @@ test("only GPUI dev runs development setup and all modes preserve trailing argum
     });
     const expected = mode === "dev"
       ? [["setup", { optionalVideo: true }]]
-      : [["check", { allowLocalVcpkg: true }]];
+      : [["check", { allowLocalVcpkg: true, sidecars: false }]];
     if (mode === "build") expected.push(["video", { optional: true, release: true }]);
     expected.push(["cargo", cargo]);
     assert.deepEqual(calls, expected);
   }
+});
+
+test("Windows GPUI packages the current Cargo binary with required runtimes unless explicitly skipped", () => {
+  const executable = join("custom target", "release", "oxyviewer-gpui.exe");
+  const calls = [];
+  const hooks = {
+    windows: true,
+    check: options => calls.push(options.sidecars),
+    prepare: options => calls.push(options.optional),
+    run: (_, args) => {
+      calls.push(args.slice(5));
+      return JSON.stringify({ reason: "compiler-artifact", target: { name: "oxyviewer-gpui" }, executable });
+    },
+    bundle: file => calls.push(file),
+  };
+  runGpui("build", ["--offline"], hooks);
+  assert.deepEqual(calls, [true, false, ["--message-format=json-render-diagnostics", "--offline"], executable]);
+  calls.length = 0;
+  runGpui("build", ["--no-bundle", "--offline"], hooks);
+  assert.deepEqual(calls, [false, true, ["--offline"]]);
+  assert.throws(() => runGpui("build", [], { ...hooks, run: () => "{}", bundle: assert.fail }), /one GPUI/);
+});
+
+test("GPUI publishes only successful installers and cleans only its old releases", t => {
+  const root = temporaryDirectory(t);
+  const executable = join(root, "oxyviewer-gpui.exe");
+  writeFileSync(executable, "native host");
+  const directory = join(root, "bundle/gpui");
+  mkdirSync(directory, { recursive: true });
+  const version = JSON.parse(readFileSync("package.json")).version;
+  const current = `OxyViewer-GPUI_${version}_x64-setup.exe`;
+  const previous = "OxyViewer-GPUI_0.0.1_x64-setup.exe";
+  const keep = ["OxyViewer_0.0.1_x64-setup.exe", "notes.txt", "OxyViewer-GPUI_backup_x64-setup.exe"];
+  for (const name of [current, previous, ...keep]) writeFileSync(join(directory, name), "original");
+  const stage = (work, data) => {
+    assert.equal(readFileSync(join(work, "release/oxyviewer-gpui.exe"), "utf8"), "native host");
+    const nsis = join(work, "release/bundle/nsis");
+    mkdirSync(nsis, { recursive: true });
+    writeFileSync(join(nsis, `OxyViewer GPUI_${version}_x64-setup.exe`), data);
+  };
+  assert.throws(() => publishInstaller(executable, work => stage(work, "")), /Invalid NSIS/);
+  assert.deepEqual(readdirSync(directory).sort(), [current, previous, ...keep].sort());
+  assert.equal(readFileSync(join(directory, current), "utf8"), "original");
+  const output = publishInstaller(executable, work => stage(work, "new"));
+  assert.equal(readFileSync(output, "utf8"), "new");
+  assert.deepEqual(readdirSync(directory).sort(), [current, ...keep].sort());
+});
+
+test("GPUI refuses a redirected bundle directory", t => {
+  const root = temporaryDirectory(t);
+  const other = temporaryDirectory(t);
+  symlinkSync(other, join(root, "bundle"), "junction");
+  assert.throws(() => publishInstaller(join(root, "oxyviewer-gpui.exe"), assert.fail), /link/);
+  assert.deepEqual(readdirSync(other), []);
 });
 
 test("Windows GPUI dev uses pacman's own confirmation only for missing video tools", () => {

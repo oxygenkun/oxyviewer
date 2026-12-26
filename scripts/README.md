@@ -14,7 +14,7 @@ scenario and the code that runs it stay together.
 
 | Directory | Executed by | Entry point |
 | --- | --- | --- |
-| `release/` | `node` and PowerShell, from CI | `.github/workflows/ci.yml` |
+| `release/` | Node and PowerShell | `.github/workflows/ci.yml` / `pnpm gpui:build` |
 | `browser/` | Pasted into a browser or WebView page | not runnable by Node |
 | `contracts.mjs` | Node invoking the Rust DTO and Tauri signature generators | `pnpm contracts:generate` / `pnpm contracts:check` |
 | `dependencies.mjs` | Node verifying the toolchain, lockfile, submodules and native libraries | `pnpm deps:check` / `pnpm native:prepare` |
@@ -29,6 +29,8 @@ scenario and the code that runs it stay together.
   versions agree. `pnpm release:check`; CI calls it on tags.
 - `extract-release-notes.mjs` — prints the CHANGELOG section for a tag followed
   by the shared macOS installation guide; CI redirects it to `release-notes.md`.
+- `gpui-windows.mjs` — stages the native GPUI host, builds its Windows NSIS
+  installer and retires previous GPUI installers after a successful build.
 - `package-windows-portable.ps1` — builds the Windows portable archive.
 - `verify-macos-signatures.mjs` — checks the app and its sidecars with
   `codesign`, including the app inside a read-only mounted DMG. macOS only;
