@@ -1,7 +1,7 @@
 //! Panasonic HLG Photo. Directory offsets locate the two representations.
 //! The embedded JPEG is an SDR rendering, never evidence of native detail.
 
-use super::heif::hlg::{self, Range, START, nal};
+use super::heif::hlg::{self, Range, nal};
 use crate::types::EncodedDimensions;
 use std::io::Cursor;
 
