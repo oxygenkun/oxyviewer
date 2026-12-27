@@ -205,7 +205,7 @@ it("opens a mixed gallery video once, steps to a photo, and filters videos witho
     lut: { revision: 0, applied: null, requestedId: null, pending: false, issue: null },
     name: video.name, width: 3840, height: 2160, positionMs: 100, durationMs: 4000,
     paused: false, muted: true, hardware: true, hdr: false, ended: false,
-    audio: { level: 100, muted: true },
+    speed: "1", audio: { level: 100, muted: true },
   });
   vi.mocked(requestMetadata).mockResolvedValue([]);
   saveFolderOnboarding("done");
@@ -227,6 +227,7 @@ it("opens a mixed gallery video once, steps to a photo, and filters videos witho
     expect(openGalleryVideo).toHaveBeenCalledOnce();
     expect(openGalleryVideo).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ id: video.id }));
     expect(host.querySelector(".loupe--video")?.textContent).toContain("3840 × 2160");
+    expect(host.querySelector(".video-speed-trigger")?.getAttribute("aria-label")).toBe("Playback speed · 1×");
     const handle = host.querySelector<HTMLElement>(".loupe--gallery-video .resize-handle--filmstrip")!;
     const initialHeight = Number(handle.getAttribute("aria-valuenow"));
     await act(async () => { handle.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })); });

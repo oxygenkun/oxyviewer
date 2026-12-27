@@ -26,24 +26,29 @@ fn rejects_directories_and_photo_files_before_launch() {
 }
 
 fn receive(player: &Playback, accept: impl Fn(Status) -> bool) -> Packet {
+    let packet = receive_packet(player, accept);
+    assert_eq!(
+        packet.pixels.len(),
+        packet.status.layout.byte_len().unwrap()
+    );
+    assert!(
+        packet
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .take(512)
+            .all(|p| p[3] == 255)
+    );
+    packet
+}
+
+fn receive_packet(player: &Playback, accept: impl Fn(Status) -> bool) -> Packet {
     let start = Instant::now();
     loop {
         if let Some(packet) = player.take().unwrap()
             && accept(packet.status)
         {
-            assert_eq!(
-                packet.pixels.len(),
-                packet.status.layout.byte_len().unwrap()
-            );
-            assert!(
-                packet
-                    .pixels
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .take(512)
-                    .all(|p| p[3] == 255)
-            );
             return packet;
         }
         assert!(
@@ -100,6 +105,42 @@ fn real_playback() {
     drop(player);
     eprintln!("close: {:?}", close.elapsed());
     assert!(close.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
+#[ignore = "requires libmpv and a moving video longer than 3s"]
+fn playback_speed() {
+    let clip = std::env::var_os("OXY_VIDEO_FIXTURE").unwrap();
+    // Use the host's surface path where available so pixel readback
+    // doesn't add variable delivery latency to the clock measurement.
+    #[cfg(target_os = "macos")]
+    let player = Playback::open_native(Path::new(&clip)).unwrap();
+    #[cfg(not(target_os = "macos"))]
+    let player = Playback::open(Path::new(&clip)).unwrap();
+    receive_packet(&player, |_| true);
+    for speed in oxy_core::playback::VideoSpeed::ALL {
+        assert!(player.pause(true));
+        receive_packet(&player, |s| s.paused);
+        assert!(player.speed(speed));
+        let generation = player.seek(0).unwrap();
+        receive_packet(&player, |s| s.generation == generation && s.paused);
+        assert!(player.pause(false));
+        // Let the seek settle before measuring. Keep the sample clear of EOF
+        // even on the shortest fixture at 4×.
+        let expected = speed.multiplier();
+        let first = receive_packet(&player, |s| {
+            !s.paused && s.position >= (200. * expected) as u64
+        });
+        let remaining = (first.status.duration - first.status.position) as f64 / 1000.;
+        let sample = Duration::from_secs_f64((0.85 * remaining / expected).min(1.5));
+        let start = Instant::now();
+        let next = receive_packet(&player, |_| start.elapsed() >= sample);
+        let elapsed = start.elapsed().as_secs_f64();
+        let advanced = (next.status.position - first.status.position) as f64 / 1000.;
+        eprintln!("requested {expected}×, observed {:.2}×", advanced / elapsed);
+        // Allow for frame quantization and packet delivery jitter.
+        assert!((advanced - expected * elapsed).abs() < 0.09 + 0.05 * expected);
+    }
 }
 
 #[test]

@@ -13,7 +13,7 @@ const ended: VideoState = {
   lut: { revision: 0, applied: null, requestedId: null, pending: false, issue: null },
   name: "local.mkv", width: 3840, height: 2160,
   positionMs: 4900, durationMs: 5000, hardware: true, hdr: true,
-  muted: true, paused: true, ended: true,
+  speed: "1", muted: true, paused: true, ended: true,
   audio: { level: 100, muted: true },
 };
 let root: Root;
@@ -107,6 +107,32 @@ function changeRange(slider: HTMLInputElement, value: number) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, String(value));
   slider.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+it("changes speed without seeking or resuming, and resets for a new video", async () => {
+  const render = (id: number) => act(async () => root.render(<VideoLoupe key={id} videoId={id} t={key => key} onBack={back} />));
+  const trigger = () => container.querySelector<HTMLButtonElement>(".video-speed-trigger")!;
+  await render(7);
+  expect(trigger().textContent).toBe("1×");
+  await act(async () => trigger().click());
+  const choices = container.querySelectorAll<HTMLButtonElement>(".video-speeds button");
+  expect(Array.from(choices, b => b.textContent)).toEqual(["0.3×", "0.5×", "0.7×", "1×", "1.5×", "2×", "4×"]);
+  expect(document.activeElement).toBe(choices[3]);
+  await idle(3000);
+  expect(container.querySelector("footer")?.dataset.visible).toBe("true");
+  await act(async () => choices[2].click());
+  expect(document.activeElement).toBe(trigger());
+  expect(trigger().getAttribute("aria-expanded")).toBe("false");
+  await idle(200);
+  expect(trigger().textContent).toBe("0.7×");
+  expect(vi.mocked(updateVideo).mock.calls.filter(([, action]) => action)).toEqual([[7, { speed: "0.7" }]]);
+  await act(async () => trigger().click());
+  expect(document.activeElement?.textContent).toBe("0.7×");
+  await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
+  expect(back).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(trigger());
+  await render(8);
+  expect(trigger().textContent).toBe("1×");
+});
 
 it("sends volume and mute together and restores the level with the button or M", async () => {
   await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));

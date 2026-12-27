@@ -459,6 +459,7 @@ impl Layout {
             "Replay" => "重播",
             "Previous file" => "上一个文件",
             "Next file" => "下一个文件",
+            "Playback speed" => "播放速度",
             "Volume" => "音量",
             "Seek" => "定位",
             "Back" => "返回",

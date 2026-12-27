@@ -1,9 +1,9 @@
 import { VideoLuts } from "./VideoLuts";
-import { ArrowLeft, Pause, Play, RotateCcw, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
+import { ArrowLeft, ChevronDown, Pause, Play, RotateCcw, SkipBack, SkipForward, Volume1, Volume2, VolumeX } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useWorkspaceStore } from "@/store";
 import { closeVideo, updateVideo, type VideoRect } from "@/lib/api";
-import type { VideoAction, VideoAudio, VideoState } from "@/generated/contracts";
+import type { VideoAction, VideoAudio, VideoSpeed, VideoState } from "@/generated/contracts";
 import type { MessageKey } from "@/lib/i18n";
 
 export interface VideoLoupeProps {
@@ -29,6 +29,7 @@ function fill(percent: number) {
 }
 
 const CONTROLS_TIMEOUT = 2500;
+const SPEEDS: VideoSpeed[] = ["0.3", "0.5", "0.7", "1", "1.5", "2", "4"];
 
 function useVideoControls(ready: boolean) {
   const autoHide = useWorkspaceStore(state => state.videoControlsAutoHide);
@@ -91,7 +92,12 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   const toolbar = useRef<HTMLElement>(null);
   const [state, setState] = useState<VideoState>();
   const [error, setError] = useState("");
-  const [lutsOpen, setLutsOpen] = useState(false);
+  const [panel, setPanel] = useState<"luts" | "speed">();
+  const lutsOpen = panel === "luts";
+  const speedOpen = panel === "speed";
+  const speedTrigger = useRef<HTMLButtonElement>(null);
+  const [requestedSpeed, setRequestedSpeed] = useState<VideoSpeed>();
+  const speed = requestedSpeed ?? state?.speed ?? "1";
   const lutTrigger = useRef<HTMLButtonElement>(null);
   const [drag, setDrag] = useState<number>();
   const gesture = useRef<{ slider: HTMLInputElement; pointerId: number } | null>(null);
@@ -101,11 +107,11 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   const volume = audio && !audio.muted ? audio.level : 0;
   const pendingAudio = useRef<VideoAudio | undefined>(undefined);
   const ready = !!state?.width && !error && !blocked;
-  const { visible, wake, ...activity } = useVideoControls(ready && !lutsOpen);
+  const { visible, wake, ...activity } = useVideoControls(ready && !panel);
   const lutName = state?.lut.applied?.fileName ?? "None";
-  const closeLuts = () => {
-    setLutsOpen(false);
-    lutTrigger.current?.focus();
+  const closePanel = () => {
+    setPanel(undefined);
+    (speedOpen ? speedTrigger : lutTrigger).current?.focus();
     wake();
   };
   const failed = useCallback((reason: unknown) => {
@@ -147,7 +153,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     }
     void refresh();
     return () => { active = false; observer.disconnect(); window.clearTimeout(timer); };
-  }, [videoId, failed, error, blocked, visible, lutsOpen]);
+  }, [videoId, failed, error, blocked, visible, panel]);
 
   const send = (action: VideoAction) => updateVideo(videoId, action).catch(failed);
   // Send the level and mute state together, retaining only the latest drag target.
@@ -185,10 +191,10 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   };
   useEffect(() => {
     function key(event: KeyboardEvent) {
-      if (lutsOpen && !blocked && !event.isComposing && event.key === "Escape") {
+      if (panel && !blocked && !event.isComposing && event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        closeLuts();
+        closePanel();
         return;
       }
       if (blocked || event.isComposing || (event.target instanceof Element && event.target.closest("textarea,select,input:not([type=range]),[contenteditable=true],[role=dialog],[role=menu]"))) return;
@@ -236,11 +242,20 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
       <button className="icon-button" title={t("videoBack")} aria-label={t("videoBack")} onClick={onBack}><ArrowLeft size={18} /></button>
       <strong title={state?.name}>{state?.name}</strong>
     </header>}
-    <div className="loupe__stage" ref={stage} data-ready={ready} onClick={lutsOpen ? closeLuts : toggle}>
+    <div className="loupe__stage" ref={stage} data-ready={ready} onClick={panel ? closePanel : toggle}>
       {error ? <span role="alert">{error} {onRetry && <button onClick={onRetry}>{t("videoRetry")}</button>}</span> : !state?.width ? t("videoOpening") : null}
     </div>
     <footer ref={toolbar} data-visible={visible}>
-      {lutsOpen && ready && <VideoLuts videoId={videoId} lut={state.lut} close={closeLuts} t={t} />}
+      {lutsOpen && ready && <VideoLuts videoId={videoId} lut={state.lut} close={closePanel} t={t} />}
+      {speedOpen && ready && <div className="video-speeds" role="group" aria-label={t("videoSpeed")}>
+        {SPEEDS.map(value => <button key={value} aria-pressed={speed === value} autoFocus={speed === value}
+          onClick={() => {
+            closePanel();
+            if (value === speed) return;
+            setRequestedSpeed(value);
+            void send({ speed: value });
+          }}>{value}×</button>)}
+      </div>}
       <input className="video-seek" aria-label={t("videoSeek")} aria-valuetext={clock(position)} type="range"
         style={fill(duration ? 100 * position / duration : 0)} disabled={!ready || !duration} max={Math.max(0, duration - 1)}
         value={position} onChange={event => {
@@ -253,9 +268,14 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
           setDrag(position);
         }} />
       <div className="video-controls">
-        <div className="video-time" title={info}>
-          <time>{clock(position)}<span> / {clock(duration)}</span></time>
-          <small>{info}</small>
+        <div className="video-timing">
+          <div className="video-time" title={info}>
+            <time>{clock(position)}<span> / {clock(duration)}</span></time>
+            <small>{info}</small>
+          </div>
+          <button className="video-speed-trigger" ref={speedTrigger} disabled={!ready} aria-expanded={speedOpen}
+            title={t("videoSpeed")} aria-label={t("videoSpeed") + " · " + speed + "×"} data-active={speed !== "1"}
+            onClick={() => speedOpen ? closePanel() : setPanel("speed")}>{speed}×<ChevronDown size={12} /></button>
         </div>
         <div className="video-transport">
           {onStep && <button className="icon-button" title={t("videoPrevious")} aria-label={t("videoPrevious")}
@@ -270,7 +290,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
         <div className="video-audio">
           <button className="video-lut-trigger" aria-expanded={lutsOpen} aria-label={t("videoLut") + " · " + lutName}
             title={lutName} data-active={!!state?.lut.applied} ref={lutTrigger} disabled={!ready}
-            onClick={() => lutsOpen ? closeLuts() : setLutsOpen(true)}>LUT · {lutName}{state?.lut.issue ? " !" : ""}</button>
+            onClick={() => lutsOpen ? closePanel() : setPanel("luts")}>LUT · {lutName}{state?.lut.issue ? " !" : ""}</button>
           <button className="icon-button" aria-label={muteLabel} title={muteLabel} disabled={!ready} onClick={toggleMute}>
             <Speaker size={18} />
           </button>

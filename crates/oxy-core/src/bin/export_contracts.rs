@@ -27,6 +27,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     register::<oxy_core::contracts::VideoLutState>(&mut types, &cfg);
     register::<oxy_core::contracts::VideoState>(&mut types, &cfg);
     register::<oxy_core::contracts::VideoAction>(&mut types, &cfg);
+    register::<oxy_core::contracts::VideoSpeed>(&mut types, &cfg);
     register::<oxy_core::contracts::VideoAudio>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetTagAssignment>(&mut types, &cfg);
     register::<oxy_core::contracts::AssetTagAssignmentsByPath>(&mut types, &cfg);

@@ -121,6 +121,11 @@ impl Playback {
     pub fn mute(&self, muted: bool) -> bool {
         self.commands.try_send(Control::Mute(muted)).is_ok()
     }
+    pub fn speed(&self, speed: VideoSpeed) -> bool {
+        self.commands
+            .try_send(Control::Speed(speed.multiplier()))
+            .is_ok()
+    }
     pub fn volume(&self, volume: u8) -> bool {
         self.commands
             .try_send(Control::Volume(volume.min(100)))
@@ -199,6 +204,43 @@ pub use audio::{VideoAudio, VideoPreferences};
 mod loupe;
 pub use loupe::VideoSession;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
+#[repr(u8)]
+pub enum VideoSpeed {
+    #[serde(rename = "0.3")]
+    X03 = 3,
+    #[serde(rename = "0.5")]
+    X05 = 5,
+    #[serde(rename = "0.7")]
+    X07 = 7,
+    #[default]
+    #[serde(rename = "1")]
+    Normal = 10,
+    #[serde(rename = "1.5")]
+    X15 = 15,
+    #[serde(rename = "2")]
+    X2 = 20,
+    #[serde(rename = "4")]
+    X4 = 40,
+}
+
+impl VideoSpeed {
+    pub const ALL: [Self; 7] = [
+        Self::X03,
+        Self::X05,
+        Self::X07,
+        Self::Normal,
+        Self::X15,
+        Self::X2,
+        Self::X4,
+    ];
+
+    pub fn multiplier(self) -> f64 {
+        f64::from(self as u8) / 10.
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +255,7 @@ pub struct VideoState {
     pub hdr: bool,
     /// Requested audio survives late decoder reports and includes the unmute level.
     pub audio: VideoAudio,
+    pub speed: VideoSpeed,
     /// Actual decoder status, which may lag behind the controls.
     pub muted: bool,
     pub paused: bool,
@@ -226,5 +269,6 @@ pub enum VideoAction {
     SetLut(Option<String>),
     Pause(bool),
     Audio(VideoAudio),
+    Speed(VideoSpeed),
     Seek(u64),
 }

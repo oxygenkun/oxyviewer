@@ -100,6 +100,10 @@ impl SessionState {
             VideoAction::SetLut(id) => return self.select_lut(id, false),
             VideoAction::Pause(value) => Control::Pause(value),
             VideoAction::Audio(audio) => return self.set_audio(audio),
+            VideoAction::Speed(speed) => {
+                self.video.speed = speed;
+                Control::Speed(speed.multiplier())
+            }
             VideoAction::Seek(ms) => {
                 self.seek(ms);
                 Control::Seek {
@@ -578,6 +582,41 @@ mod tests {
             drop(session);
             assert!(runtime.shutdown(Duration::from_secs(3)));
         }
+    }
+
+    #[test]
+    fn speed_is_session_local_and_only_the_latest_target_is_queued() {
+        use crate::playback::VideoSpeed;
+
+        let mut state = SessionState::default();
+        assert_eq!(state.video.speed, VideoSpeed::Normal);
+        state.queue(VideoAction::Pause(true));
+        for (speed, multiplier) in VideoSpeed::ALL
+            .into_iter()
+            .zip([0.3, 0.5, 0.7, 1., 1.5, 2., 4.])
+        {
+            let action =
+                serde_json::from_value(serde_json::json!({"speed": multiplier.to_string()}))
+                    .unwrap();
+            state.queue(action);
+            assert_eq!(state.video.speed, speed);
+            assert_eq!(serde_json::to_value(speed).unwrap(), multiplier.to_string());
+            assert!(
+                matches!(state.pending.back(), Some(Control::Speed(value)) if *value == multiplier)
+            );
+        }
+        assert!(serde_json::from_str::<VideoAction>(r#"{"speed":"3"}"#).is_err());
+        assert_eq!(state.pending.len(), 2);
+        assert!(matches!(state.pending[0], Control::Pause(true)));
+        assert_eq!(state.generation, 0);
+        state.queue(VideoAction::Seek(0));
+        state.queue(VideoAction::Pause(false));
+        assert!(state.publish(Status {
+            generation: 1,
+            ..Default::default()
+        }));
+        assert_eq!(state.video.speed, VideoSpeed::X4);
+        assert_eq!(SessionState::default().video.speed, VideoSpeed::Normal);
     }
 
     #[test]

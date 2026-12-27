@@ -13,12 +13,12 @@ use crate::{
 use gpui::{Context, Entity, RenderImage, StyledImage, Window, div, img, prelude::*, px};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme,
-    button::ButtonVariants,
+    ActiveTheme, Disableable, Selectable, Sizable,
+    button::{Button, ButtonVariants},
     slider::{Slider, SliderEvent, SliderState, SliderValue},
 };
 use oxy_core::{
-    contracts::{VideoAction, VideoState},
+    contracts::{VideoAction, VideoSpeed, VideoState},
     playback::VideoSession,
 };
 #[cfg(not(target_os = "macos"))]
@@ -67,6 +67,12 @@ impl Controls {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VideoPanel {
+    Speed,
+    Luts,
+}
+
 pub(crate) struct Player {
     #[cfg(target_os = "macos")]
     native_view: Option<gpui::NativeView>,
@@ -77,6 +83,9 @@ pub(crate) struct Player {
     volume: Entity<SliderState>,
     controls_focus: gpui::FocusHandle,
     controls: Controls,
+    panel: Option<VideoPanel>,
+    speed_trigger: gpui::FocusHandle,
+    speed_selection: gpui::FocusHandle,
     luts: luts::Panel,
     gallery: Option<Gallery>,
     error: Option<String>,
@@ -251,6 +260,9 @@ impl Player {
             session,
             layout,
             controls_focus: cx.focus_handle(),
+            panel: None,
+            speed_trigger: cx.focus_handle(),
+            speed_selection: cx.focus_handle(),
             luts: luts::Panel::new(cx),
             controls: Controls {
                 deadline: Some(Instant::now() + CONTROLS_TIMEOUT),
@@ -275,6 +287,77 @@ impl Player {
             next,
         });
     }
+    pub(crate) fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.panel.take() else {
+            return false;
+        };
+        let trigger = match panel {
+            VideoPanel::Speed => &self.speed_trigger,
+            VideoPanel::Luts => &self.luts.trigger,
+        };
+        window.focus(trigger, cx);
+        self.controls.wake(cx);
+        cx.notify();
+        true
+    }
+
+    fn speed_button(&self, ready: bool, cx: &Context<Self>) -> Button {
+        let speed = format!("{}×", self.state.speed.multiplier());
+        let label = self.layout.text("Playback speed");
+        Button::new("video-speed")
+            .ghost()
+            .xsmall()
+            .compact()
+            .disabled(!ready)
+            .track_focus(&self.speed_trigger)
+            .accessibility_label(format!("{label} · {speed}"))
+            .tooltip(label)
+            .flex_none()
+            .h(px(28.))
+            .px_1()
+            .when(
+                self.state.speed != VideoSpeed::Normal || self.panel == Some(VideoPanel::Speed),
+                |b| b.text_color(cx.theme().primary),
+            )
+            .child(speed)
+            .child(icon(IconName::ChevronDown, 12.))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if this.panel == Some(VideoPanel::Speed) {
+                    this.close_panel(window, cx);
+                } else {
+                    this.panel = Some(VideoPanel::Speed);
+                    window.focus(&this.speed_selection, cx);
+                    cx.notify();
+                }
+            }))
+    }
+
+    fn speed_panel(&self, cx: &Context<Self>) -> gpui::Div {
+        row()
+            .flex_wrap()
+            .justify_center()
+            .py_1()
+            .children(VideoSpeed::ALL.map(|speed| {
+                let selected = self.state.speed == speed;
+                Button::new(("video-speed-option", speed as usize))
+                    .ghost()
+                    .xsmall()
+                    .compact()
+                    .selected(selected)
+                    .when(selected, |b| b.track_focus(&self.speed_selection))
+                    .label(format!("{}×", speed.multiplier()))
+                    .min_w(gpui::rems(2.7))
+                    .h(px(26.))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.state.speed != speed {
+                            this.send(VideoAction::Speed(speed));
+                            this.state.speed = speed;
+                        }
+                        this.close_panel(window, cx);
+                    }))
+            }))
+    }
+
     fn set_volume(&mut self, value: u8, cx: &mut Context<Self>) {
         self.controls.wake(cx);
         let audio = self.state.audio.with_volume(value);
@@ -380,7 +463,7 @@ impl Render for Player {
                 );
             });
         }
-        let visible = self.luts.open
+        let visible = self.panel.is_some()
             || s.width == 0
             || self.controls.visible(
                 l.video_controls_auto_hide,
@@ -487,7 +570,7 @@ impl Render for Player {
                     .child(format!("{info} · {}", l.text(error))),
             );
         }
-        let stage_command = if self.luts.open {
+        let stage_command = if self.panel.is_some() {
             Command::Escape
         } else {
             Command::ToggleVideo
@@ -536,6 +619,10 @@ impl Render for Player {
                         info
                     }),
             );
+        let time = row()
+            .flex_1()
+            .child(time.min_w_0().overflow_hidden())
+            .child(self.speed_button(ready, cx));
         let transport = row()
             .flex_none()
             .gap(px(if compact { 2. } else { 8. }))
@@ -645,7 +732,12 @@ impl Render for Player {
                 d.occlude()
             })
             .when(!visible, |d| d.opacity(0.))
-            .when(self.luts.open, |d| d.child(self.lut_panel(window, cx)))
+            .when(self.panel == Some(VideoPanel::Luts), |d| {
+                d.child(self.lut_panel(window, cx))
+            })
+            .when(self.panel == Some(VideoPanel::Speed), |d| {
+                d.child(self.speed_panel(cx))
+            })
             .child(
                 gpui_kit::base::ToolbarGroup::new("video-controls")
                     .label(l.text("Video controls"))

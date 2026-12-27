@@ -7,8 +7,7 @@ use gpui_kit::{
 use oxy_core::contracts::{VideoLut, VideoLutIssue};
 
 pub(super) struct Panel {
-    pub(super) open: bool,
-    trigger: gpui::FocusHandle,
+    pub(super) trigger: gpui::FocusHandle,
     entries: Vec<VideoLut>,
     busy: bool,
     error: Option<String>,
@@ -17,7 +16,6 @@ pub(super) struct Panel {
 impl Panel {
     pub(super) fn new(cx: &Context<Player>) -> Self {
         Self {
-            open: false,
             trigger: cx.focus_handle(),
             entries: Vec::new(),
             busy: false,
@@ -27,17 +25,6 @@ impl Panel {
 }
 
 impl Player {
-    pub(crate) fn close_luts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.luts.open {
-            return false;
-        }
-        self.luts.open = false;
-        window.focus(&self.luts.trigger, cx);
-        self.controls.wake(cx);
-        cx.notify();
-        true
-    }
-
     fn choose_lut(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.luts.error = self.session.control(VideoAction::SetLut(id)).err();
         if let Ok(state) = self.session.state() {
@@ -117,9 +104,10 @@ impl Player {
             .flex_none()
             .h(px(28.))
             .px_1()
-            .when(lut.applied.is_some() || self.luts.open, |b| {
-                b.text_color(cx.theme().primary)
-            })
+            .when(
+                lut.applied.is_some() || self.panel == Some(VideoPanel::Luts),
+                |b| b.text_color(cx.theme().primary),
+            )
             .child(if lut.pending {
                 "LUT…"
             } else if lut.issue.is_some() {
@@ -131,8 +119,10 @@ impl Player {
                 b.child(div().max_w(px(72.)).truncate().child(name.to_owned()))
             })
             .on_click(cx.listener(|this, _, window, cx| {
-                if !this.close_luts(window, cx) {
-                    this.luts.open = true;
+                if this.panel == Some(VideoPanel::Luts) {
+                    this.close_panel(window, cx);
+                } else {
+                    this.panel = Some(VideoPanel::Luts);
                     this.refresh_luts(false, cx);
                     cx.notify();
                 }

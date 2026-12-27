@@ -370,6 +370,11 @@ unmutes the clip. The speaker button and M restore the last nonzero level
 after muting. Playback starts muted on first use. Gallery and standalone
 videos remember the last volume and mute setting across restarts. Tauri
 and GPUI share these settings when using the same profile.
+
+Click the speed beside the time to select **0.3×**, **0.5×**, **0.7×**,
+**1×**, **1.5×**, **2×** or **4×**. Pausing, seeking and replaying keep
+the selected speed. Each newly opened video starts at **1×**.
+
 Open **LUT** next to the speaker to import a 3D `.cube` or select a file
 by name. Import applies it to this clip. Choose **None** to clear the effect.
 The library is shared and each clip revision remembers its own choice.

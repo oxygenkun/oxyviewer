@@ -438,6 +438,9 @@ impl Session<'_> {
                         mpv.set_flag(c"mute", value.into())?;
                         redraw = true;
                     }
+                    Ok(Control::Speed(value)) => {
+                        mpv.set_number(c"speed", value)?;
+                    }
                     Ok(Control::Volume(value)) => {
                         mpv.set_integer(c"volume", i64::from(value.min(100)))?;
                     }

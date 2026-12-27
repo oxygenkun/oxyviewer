@@ -292,7 +292,7 @@ impl Viewer {
                         window.focus(&self.focus, cx);
                     }
                 }
-                Escape if video.update(cx, |player, cx| player.close_luts(window, cx)) => {}
+                Escape if video.update(cx, |player, cx| player.close_panel(window, cx)) => {}
                 Escape | Grid => self.leave_video(window, cx),
                 MuteVideo => video.update(cx, Player::toggle_mute),
                 ToggleVideo => video.update(cx, Player::toggle),

@@ -97,6 +97,7 @@ pub enum Control {
     Pause(bool),
     Mute(bool),
     Volume(u8),
+    Speed(f64),
     Seek { generation: u64, ms: u64 },
 }
 
