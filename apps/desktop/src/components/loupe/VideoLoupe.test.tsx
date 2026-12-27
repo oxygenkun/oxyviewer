@@ -90,6 +90,23 @@ it("keeps the released seek target when a pre-drag poll finishes late", async ()
   expect(slider.value).toBe("3100");
 });
 
+it("previews and commits the same millisecond on a long timeline", async () => {
+  vi.mocked(updateVideo).mockResolvedValue({ ...ended, durationMs: 7_200_000 });
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const slider = container.querySelector<HTMLInputElement>(".video-seek")!;
+  expect(slider.max).toBe("7199999");
+  expect(slider.step).toBe("1");
+  expect(slider.value).toBe(slider.max);
+  await act(async () => { slider.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 2 })); });
+  await act(async () => changeRange(slider, 3_601_007));
+  expect(slider.getAttribute("aria-valuetext")).toBe("1:00:01.007");
+  expect(container.querySelector("time")?.textContent).toContain("1:00:01.007");
+  expect(updateVideo).toHaveBeenCalledOnce();
+  await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 2 })); });
+  expect(updateVideo).toHaveBeenLastCalledWith(7, { seek: 3_601_007 });
+  expect(slider.getAttribute("aria-valuetext")).toBe("1:00:01");
+});
+
 it("cancels a pointer gesture without swallowing the next keyboard seek", async () => {
   await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
   const slider = container.querySelector<HTMLInputElement>('[aria-label="videoSeek"]')!;

@@ -365,7 +365,8 @@ picture to bring them back. Turn off **Settings → Display → Auto-hide video
 controls** to keep them visible.
 
 Click the picture or the center button, or press Space, to
-pause, resume or replay. Drag the timeline to seek. Raising the volume
+pause, resume or replay. Drag the timeline to preview the target time in
+milliseconds. Release to seek to the corresponding video frame. Raising the volume
 unmutes the clip. The speaker button and M restore the last nonzero level
 after muting. Playback starts muted on first use. Gallery and standalone
 videos remember the last volume and mute setting across restarts. Tauri

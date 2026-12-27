@@ -1,6 +1,7 @@
 //! Video occupies the Loupe stage exclusively. Do not route player keys to
 //! the previously selected photo's rating or file commands.
 mod luts;
+mod timeline;
 use crate::{
     Viewer,
     shell::actions::Command,
@@ -31,6 +32,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const BAR_MAX_WIDTH: f32 = 1040.;
 const CONTROLS_TIMEOUT: Duration = Duration::from_millis(2500);
 
 struct Controls {
@@ -80,6 +82,7 @@ pub(crate) struct Player {
     poster: Option<Arc<RenderImage>>,
     state: VideoState,
     timeline: Entity<SliderState>,
+    timeline_focus: gpui::FocusHandle,
     volume: Entity<SliderState>,
     controls_focus: gpui::FocusHandle,
     controls: Controls,
@@ -184,15 +187,16 @@ impl Player {
         poster: Option<Arc<RenderImage>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let timeline = cx.new(|_| SliderState::new().max(1000.).step(1.));
+        let timeline = cx.new(|_| SliderState::new().max(1.).step(1.));
         let volume = cx.new(|_| SliderState::new().max(100.).step(1.));
         cx.subscribe(&timeline, |this, _, event: &SliderEvent, cx| {
             this.controls.wake(cx);
             this.controls.seeking = matches!(event, SliderEvent::Change(_));
             if let SliderEvent::Release(SliderValue::Single(n)) = event {
-                this.send(VideoAction::Seek(
-                    this.state.duration_ms.saturating_sub(1) * *n as u64 / 1000,
-                ));
+                this.send(VideoAction::Seek(timeline::target_ms(
+                    *n,
+                    this.state.duration_ms,
+                )));
                 // Keep the released thumb at the accepted target through
                 // repaints before the next periodic state refresh.
                 if let Ok(state) = this.session.state() {
@@ -256,6 +260,7 @@ impl Player {
             state,
             poster,
             timeline,
+            timeline_focus: cx.focus_handle().tab_stop(true),
             volume,
             session,
             layout,
@@ -448,20 +453,24 @@ impl Render for Player {
             });
         }
         let position = if self.controls.seeking {
-            s.duration_ms.saturating_sub(1) * self.timeline.read(cx).value().end() as u64 / 1000
+            timeline::target_ms(self.timeline.read(cx).value().end(), s.duration_ms)
         } else if s.ended {
             s.duration_ms
         } else {
             s.position_ms
         };
-        if !self.controls.seeking && s.duration_ms > 0 {
-            self.timeline.update(cx, |slider, cx| {
-                slider.set_value(
-                    (position as f32 / s.duration_ms as f32).min(1.) * 1000.,
-                    window,
-                    cx,
-                );
-            });
+        if !self.controls.seeking {
+            let max = s.duration_ms.saturating_sub(1).max(1) as f32;
+            let value = (position as f32).min(max);
+            let slider = self.timeline.read(cx);
+            if slider.max_value() != max || slider.value().end() != value {
+                self.timeline.update(cx, |slider, cx| {
+                    if slider.max_value() != max {
+                        slider.set_max(max, window, cx);
+                    }
+                    slider.set_value(value, window, cx);
+                });
+            }
         }
         let visible = self.panel.is_some()
             || s.width == 0
@@ -537,7 +546,7 @@ impl Render for Player {
             .gallery
             .as_ref()
             .map_or_else(|| f32::from(window.viewport_size().width), |g| g.width);
-        let compact = (width - 24.).min(720.) < 490. * f32::from(l.font_percent) / 100.;
+        let compact = (width - 24.).min(BAR_MAX_WIDTH) < 490. * f32::from(l.font_percent) / 100.;
         let theme = cx.theme();
         let player = div()
             .size_full()
@@ -597,7 +606,7 @@ impl Render for Player {
                 div()
                     .font_family(MONO)
                     .text_size(CAPTION)
-                    .child(clock(position))
+                    .child(timeline::time_label(position, self.controls.seeking))
                     .when(!compact, |d| {
                         d.child(
                             div()
@@ -607,22 +616,27 @@ impl Render for Player {
                     })
                     .flex(),
             )
-            .child(
-                div()
-                    .w_full()
-                    .truncate()
-                    .text_size(CAPTION)
-                    .text_color(theme.muted_foreground)
-                    .child(if compact && ready {
-                        clock(s.duration_ms)
-                    } else {
-                        info
-                    }),
-            );
-        let time = row()
+            .min_w_0()
+            .overflow_hidden();
+        let detail = div()
             .flex_1()
-            .child(time.min_w_0().overflow_hidden())
-            .child(self.speed_button(ready, cx));
+            .truncate()
+            .text_size(CAPTION)
+            .text_color(theme.muted_foreground)
+            .child(if compact && ready {
+                clock(s.duration_ms)
+            } else {
+                info
+            });
+        let speed = self.speed_button(ready, cx);
+        let time = if compact {
+            time.child(row().w_full().gap_0().child(detail).child(speed.h(px(20.))))
+        } else {
+            row()
+                .flex_1()
+                .child(time.child(detail.w_full().flex_none()))
+                .child(speed)
+        };
         let transport = row()
             .flex_none()
             .gap(px(if compact { 2. } else { 8. }))
@@ -712,7 +726,7 @@ impl Render for Player {
             .flex_col()
             .items_stretch()
             .w_full()
-            .max_w(px(720.))
+            .max_w(px(BAR_MAX_WIDTH))
             .flex_none()
             .rounded(px(oxy_media::video::VIDEO_CONTROL_RADIUS as f32))
             .bg(theme.popover)
@@ -744,12 +758,7 @@ impl Render for Player {
                     .tab_stop(false)
                     .flex_col()
                     .items_stretch()
-                    .child(
-                        Slider::new(&self.timeline)
-                            .accessibility_label(l.text("Seek"))
-                            .disabled(!ready || s.duration_ms == 0)
-                            .text_color(theme.primary),
-                    )
+                    .child(self.seek_bar(ready && s.duration_ms > 0, window, cx))
                     .child(row().mt(px(3.)).child(time).child(transport).child(audio)),
             );
         let overlay = div()

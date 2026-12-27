@@ -233,6 +233,8 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   });
   const duration = state?.durationMs ?? 0;
   const position = drag ?? (state?.ended ? duration : state?.positionMs ?? 0);
+  const seekMax = Math.max(0, duration - 1);
+  const timeLabel = drag == null ? clock(position) : clock(position) + "." + String(position % 1000).padStart(3, "0");
   const toggleLabel = t(state?.ended ? "videoReplay" : !ready || state.paused ? "videoPlay" : "videoPause");
   const muteLabel = t(volume ? "videoMute" : "videoUnmute");
   const Speaker = volume === 0 ? VolumeX : volume < 50 ? Volume1 : Volume2;
@@ -256,21 +258,21 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
             void send({ speed: value });
           }}>{value}×</button>)}
       </div>}
-      <input className="video-seek" aria-label={t("videoSeek")} aria-valuetext={clock(position)} type="range"
-        style={fill(duration ? 100 * position / duration : 0)} disabled={!ready || !duration} max={Math.max(0, duration - 1)}
-        value={position} onChange={event => {
+      <input className="video-seek" aria-label={t("videoSeek")} aria-valuetext={timeLabel} type="range" step={1}
+        style={fill(seekMax ? 100 * position / seekMax : 0)} disabled={!ready || !duration} max={seekMax}
+        value={Math.min(position, seekMax)} onChange={event => {
           const seek = Number(event.currentTarget.value);
           if (!gesture.current) void seekTo(seek);
           else setDrag(seek);
         }} onPointerDown={event => {
           if (event.button !== 0 || gesture.current) return;
           gesture.current = { slider: event.currentTarget, pointerId: event.pointerId };
-          setDrag(position);
+          setDrag(event.currentTarget.valueAsNumber);
         }} />
       <div className="video-controls">
         <div className="video-timing">
           <div className="video-time" title={info}>
-            <time>{clock(position)}<span> / {clock(duration)}</span></time>
+            <time>{timeLabel}<span> / {clock(duration)}</span></time>
             <small>{info}</small>
           </div>
           <button className="video-speed-trigger" ref={speedTrigger} disabled={!ready} aria-expanded={speedOpen}

@@ -423,7 +423,7 @@
   bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
-  width: min(calc(100% - 24px), 720px);
+  width: min(calc(100% - 24px), 1040px);
   padding: 5px 16px 10px;
   border-radius: 12px;
   background: var(--panel);
@@ -500,7 +500,27 @@
     box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 18%, transparent);
   }
 }
-.video-seek { width: 100%; color: var(--accent); }
+/* Keep the native range's full hit area. Match the fill to the thumb's
+   center, which travels between the two half-thumb insets. */
+.loupe--video input.video-seek {
+  width: 100%;
+  height: 22px;
+  color: var(--accent);
+
+  &::-webkit-slider-runnable-track {
+    height: 2px;
+    background: var(--track) center / calc(100% - 4px) 100% no-repeat;
+  }
+  &::-webkit-slider-thumb {
+    width: 4px;
+    margin-top: -5px;
+    border-radius: 2px;
+  }
+  &:enabled:is(:hover, :focus-visible)::-webkit-slider-thumb {
+    background: var(--text);
+    box-shadow: none;
+  }
+}
 .video-audio input { width: 86px; color: var(--text); }
 @container (max-width: 35rem) {
   .video-timing { gap: 0; }
@@ -543,4 +563,11 @@
 @container (max-width: 28rem) {
   .video-audio input { display: none; }
   .video-speed-trigger { min-width: 0; padding: 0 3px; }
+}
+@container (max-width: 26rem) {
+  .video-controls { gap: 3px; }
+  .video-timing { position: relative; }
+  .video-time { font-size: var(--font-size-small); }
+  .video-time span { line-height: 20px; padding-right: 3em; overflow: hidden; text-overflow: ellipsis; }
+  .video-speed-trigger { position: absolute; right: 0; bottom: 0; height: 20px; }
 }
