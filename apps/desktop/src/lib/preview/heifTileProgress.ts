@@ -1,4 +1,5 @@
 import type { HeifTileReady } from "@/types";
+import { covered, type Rect } from "./tileCoverage";
 
 type TileIdentity = Pick<HeifTileReady, "x" | "y">;
 
@@ -24,14 +25,23 @@ export function expectedHeifTiles(width: number, height: number, tileSize: numbe
 export class HeifTileProgressTracker {
   private readonly received = new Set<string>();
   private readonly settled = new Set<string>();
-  private drawn = 0;
+  private readonly drawn: Rect[] = [];
   private failed = 0;
 
   constructor(public expected: number) {}
 
   finishReceiving() {
+    // The decoder may have switched layouts. Count pending work here and
+    // prove the actual coverage separately at presentation time.
     this.expected = this.received.size;
     return this.snapshot();
+  }
+
+  covers({ width, height }: Pick<HeifTileReady, "width" | "height">) {
+    if (this.failed || this.drawn.length !== this.expected) return false;
+    // Row order keeps at most two gaps open for the usual rectangular grid.
+    this.drawn.sort((a, b) => a.top - b.top || a.left - b.left);
+    return covered({ left: 0, top: 0, right: width, bottom: height }, this.drawn);
   }
 
   receive(tile: TileIdentity) {
@@ -44,17 +54,19 @@ export class HeifTileProgressTracker {
     };
   }
 
-  settle(tile: TileIdentity, success: boolean) {
+  settle(tile: Pick<HeifTileReady, "x" | "y" | "width" | "height">, success: boolean) {
     const key = tileKey(tile);
     if (!this.received.has(key) || this.settled.has(key)) {
       return { accepted: false, firstDrawn: false, snapshot: this.snapshot() };
     }
     this.settled.add(key);
-    if (success) this.drawn += 1;
-    else this.failed += 1;
+    if (success) {
+      const { x, y, width, height } = tile;
+      this.drawn.push({ left: x, top: y, right: x + width, bottom: y + height });
+    } else this.failed += 1;
     return {
       accepted: true,
-      firstDrawn: success && this.drawn === 1,
+      firstDrawn: success && this.drawn.length === 1,
       snapshot: this.snapshot(),
     };
   }
@@ -64,9 +76,9 @@ export class HeifTileProgressTracker {
       expected: this.expected,
       received: this.received.size,
       settled: this.settled.size,
-      drawn: this.drawn,
+      drawn: this.drawn.length,
       failed: this.failed,
-      allSettled: this.expected > 0 && this.settled.size >= this.expected,
+      allSettled: this.settled.size === this.expected,
     };
   }
 }

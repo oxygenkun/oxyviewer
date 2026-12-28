@@ -3,7 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
-import { clearBrowserImageResources, markBrowserImageReady } from "@/lib/cache/browserImageCache";
+import { clearBrowserImageResources, isBrowserImageReady, markBrowserImageReady } from "@/lib/cache/browserImageCache";
 import { heifDisplayKey } from "@/lib/preview/preview";
 import { HeifTileCanvas } from "./HeifTileCanvas";
 
@@ -36,6 +36,7 @@ const artifact = {
 let root: Root;
 let container: HTMLDivElement;
 const artifactDisplayed = vi.fn();
+const presentationReady = vi.fn();
 const imageSize = vi.fn();
 const status = vi.fn();
 
@@ -72,6 +73,7 @@ async function render(selected = asset, displaySharpening = true, previewDisplay
     <StrictMode><HeifTileCanvas asset={selected} displaySharpening={displaySharpening}
       previewDisplaySize={previewDisplaySize}
       onArtifactDisplayed={artifactDisplayed}
+      onPresentationReady={presentationReady}
       onImageSize={imageSize} onStatus={status} /></StrictMode>,
   ));
 }
@@ -180,14 +182,53 @@ describe("HEIF full presentation lifecycle", () => {
     expect(imageSize).toHaveBeenCalledWith({ width: 1024, height: 512 });
   });
 
-  it("holds conflicting tile geometry until the complete canvas can replace the preview", async () => {
+  it.each(["empty", "missing", "failed"])("keeps the base when the final tile set is %s", async (scenario) => {
+    const displaySize = { width: 1024, height: 512 };
+    mocks.start.mockResolvedValue({ delivery: "tiles", session: {
+      id: "session", ...displaySize, tileSize: 512, expectedTiles: 2, status: "decoding",
+    } });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class {});
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(new Uint8Array(2 * 1 * 4)))
+      .mockResolvedValueOnce(new Response(new Uint8Array(512 * 512 * 4)))
+      .mockResolvedValueOnce(new Response(null, { status: 404 })));
+    await render();
+    const { receive } = mocks.start.mock.calls[0][5];
+    await act(async () => receive({
+      resource: { resourceId: "base", url: "base" }, width: 2, height: 1, displaySize,
+    }));
+    const [base, canvas] = container.querySelectorAll("canvas");
+    const identity = { sessionId: "session", generation: mocks.start.mock.lastCall![1] };
+    const tileListener = mocks.listen.mock.calls.find(([name]) => name === "heif-tile-ready")![1];
+    const statusListener = mocks.listen.mock.calls.find(([name]) => name === "heif-decode-status")![1];
+    const xs = scenario === "empty" ? [] : scenario === "missing" ? [0] : [0, 512];
+    for (const x of xs) {
+      await act(async () => tileListener({ payload: {
+        ...identity, url: "tile", payload: "rgba", x, y: 0, width: 512, height: 512,
+      } }));
+    }
+    await act(async () => statusListener({ payload: { ...identity, status: "complete" } }));
+    await act(async () => vi.mocked(requestAnimationFrame).mock.lastCall?.[0](0));
+    expect(status.mock.calls.map(([value]) => value)).toEqual(["decoding", "failed"]);
+    expect(presentationReady).not.toHaveBeenCalled();
+    expect(isBrowserImageReady(heifDisplayKey(asset, true))).toBe(false);
+    expect(container.contains(base)).toBe(true);
+    expect(canvas.style.visibility).toBe("hidden");
+    expect(mocks.mark.mock.calls.map(([name]) => name)).not.toContain("heif:all-tiles-painted");
+  });
+
+  it("holds conflicting geometry until a complete canvas replaces the preview exactly once", async () => {
     mocks.start.mockResolvedValue({ delivery: "tiles", session: {
       id: "session", width: 1024, height: 512, tileSize: 512,
       expectedTiles: 2, status: "decoding",
     } });
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: vi.fn() } as unknown as CanvasRenderingContext2D);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["jpeg"]) }));
-    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValue({ close: vi.fn() }));
+    let finish!: (value: { close: () => void }) => void;
+    vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValueOnce({ close: vi.fn() })
+      .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })));
     await render(asset, true, { width: 4672, height: 7008 });
     const generation = mocks.start.mock.lastCall![1];
     const tileListener = mocks.listen.mock.calls.find(([name]) => name === "heif-tile-ready")![1];
@@ -200,9 +241,24 @@ describe("HEIF full presentation lifecycle", () => {
       expect(container.querySelector("canvas")?.style.visibility).toBe("hidden");
     }
     await act(async () => statusListener({ payload: { sessionId: "session", generation, status: "complete" } }));
+    expect(status.mock.calls.map(([value]) => value)).toEqual(["decoding"]);
+    expect(presentationReady).not.toHaveBeenCalled();
+    await act(async () => finish({ close: vi.fn() }));
     const paint = vi.mocked(requestAnimationFrame).mock.lastCall![0];
     await act(async () => paint(0));
     expect(imageSize).toHaveBeenCalledWith({ width: 1024, height: 512 });
+    expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
+    const calls = vi.mocked(requestAnimationFrame).mock.calls.length;
+    for (const late of ["complete", "cancelled", "failed"]) {
+      await act(async () => statusListener({ payload: { sessionId: "session", generation, status: late } }));
+    }
+    await act(async () => tileListener({ payload: {
+      sessionId: "session", generation, url: "late", payload: "jpeg", x: 1, y: 0, width: 512, height: 512,
+    } }));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(requestAnimationFrame).toHaveBeenCalledTimes(calls);
+    expect(presentationReady).toHaveBeenCalledTimes(1);
+    expect(status.mock.calls.map(([value]) => value)).toEqual(["decoding", "complete"]);
     expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
   });
 

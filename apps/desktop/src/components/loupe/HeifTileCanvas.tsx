@@ -208,6 +208,7 @@ export function HeifTileCanvas({
     let progress: HeifTileProgressTracker | undefined;
     let recordDraw: ReturnType<typeof trackLoupeTiles> | undefined;
     let backendComplete = false;
+    let presented = false;
     let backendDiagnostics: HeifDiagnostics | undefined;
     let firstTileFetched = false;
     let firstPaintFrame: number | undefined;
@@ -241,29 +242,33 @@ export function HeifTileCanvas({
       completionPaintFrame = requestAnimationFrame(() => {
         completionPaintFrame = undefined;
         if (tileRequests.signal.aborted) return;
+        const canvas = canvasRef.current;
+        if (!canvas || !progress?.covers(canvas)) {
+          tileRequests.abort();
+          setCanvasVisible(false);
+          onStatus("failed");
+          perfMark("heif:incomplete-tiles", { assetName: asset.name, ...detail?.() });
+          debug?.fail(new Error("HEIF draws did not cover the full canvas"), detail?.());
+          return;
+        }
+        presented = true;
+        // A conflicting geometry cannot be progressively composited over
+        // the old preview. Commit that complete canvas and its size together.
+        flushSync(() => {
+          setCanvasVisible(true);
+          onImageSize({ width: canvas.width, height: canvas.height });
+        });
+        if (disposed) return;
+        markBrowserImageReady(memoryKey, { width: canvas.width, height: canvas.height }, canvas);
+        clearBase();
+        setDisplayedCachedImage(undefined);
+        setCachedImage(undefined);
         const completed = detail?.() ?? {};
         perfMark("heif:all-tiles-painted", { assetName: asset.name, ...completed });
         debug?.mark("all-tiles-painted", completed);
-        if (progress?.snapshot().failed) {
-          onStatus("failed");
-          debug?.fail(new Error("one or more HEIF tiles failed to draw"), completed);
-        } else {
-          const canvas = canvasRef.current;
-          if (canvas) {
-            // A conflicting geometry cannot be progressively composited over
-            // the old preview. Commit that complete canvas and its size together.
-            flushSync(() => {
-              setCanvasVisible(true);
-              onImageSize({ width: canvas.width, height: canvas.height });
-            });
-            markBrowserImageReady(memoryKey, { width: canvas.width, height: canvas.height }, canvas);
-          }
-          clearBase();
-          setDisplayedCachedImage(undefined);
-          setCachedImage(undefined);
-          debug?.complete(completed);
-          onPresentationReady?.();
-        }
+        debug?.complete(completed);
+        onStatus("complete", backendDiagnostics);
+        onPresentationReady?.();
       });
     };
 
@@ -366,7 +371,7 @@ export function HeifTileCanvas({
     };
 
     const handleTile = (tile: HeifTileReady) => {
-      if (tileRequests.signal.aborted) return;
+      if (tileRequests.signal.aborted || backendComplete) return;
       const received = progress?.receive(tile);
       if (received && !received.accepted) return;
       if (received?.first) {
@@ -381,8 +386,10 @@ export function HeifTileCanvas({
     };
 
     const handleStatus = (event: HeifStatusEvent) => {
-      if (tileRequests.signal.aborted) return;
-      onStatus(event.status, event.diagnostics ?? undefined);
+      if (tileRequests.signal.aborted || presented || (backendComplete && event.status === "complete")) return;
+      // Backend completion closes the event stream. Browser reads and draws
+      // may still fail, so only a verified presentation can report Full.
+      if (event.status !== "complete") onStatus(event.status, event.diagnostics ?? undefined);
       perfMark(`heif:backend-${event.status}`, {
         assetName: asset.name,
         diagnostics: event.diagnostics,
