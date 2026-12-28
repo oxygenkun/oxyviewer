@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
-import { clearFolderThumbnails, retainFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
+import { clearFolderThumbnails, discardFolderThumbnail, retainFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import {
   reconcilePreviewSchedule,
   releasePreviewSchedule,
@@ -9,6 +9,7 @@ import {
 import {
   filmstripPreviewIntents,
   PreviewScheduleScope,
+  type PreviewViewportCandidate,
   viewportPreviewIntents,
 } from "./previewScheduling";
 
@@ -95,14 +96,58 @@ describe("preview scheduling policy", () => {
     ], selected)).toHaveLength(1);
   });
 
+  const retain = (photo: AssetSummary) => retainFolderThumbnail(photo,
+    { naturalWidth: 64, naturalHeight: 48, src: "blob:ready" } as HTMLImageElement,
+    undefined, undefined, new Blob());
+
+  it("orders only missing copies without losing rank around a retained selection", async () => {
+    const scope = new PreviewScheduleScope("grid");
+    const [left, active, right, near] = ["left", "active", "right", "near"].map(asset);
+    await Promise.all([retain(active), retain(near), retain({ ...right, modifiedAtMs: 2 })]);
+    const items = [left, active, right, near].map((photo, distance) => ({
+      asset: photo, visible: photo !== near, distance,
+    }));
+    const stop = scope.reconcileViewport(items, window => viewportPreviewIntents(window, active));
+    const latest = async () => {
+      await vi.advanceTimersByTimeAsync(60);
+      return vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2];
+    };
+    const all = viewportPreviewIntents(items, active);
+    expect(await latest()).toEqual(all.slice(1, 3));
+    discardFolderThumbnail(near.path);
+    expect(await latest()).toEqual(all.slice(1));
+    discardFolderThumbnail(active.path);
+    expect(await latest()).toEqual(all);
+    stop?.();
+  });
+
+  it("retains the loupe priority in a partially warm filmstrip across reversal and reset", async () => {
+    const scope = new PreviewScheduleScope("filmstrip");
+    const [active, cold, warm] = ["active", "cold", "warm"].map(asset);
+    await Promise.all([retain(active), retain(warm)]);
+    const items = [active, cold, warm].map((photo, distance) => ({
+      asset: photo, visible: true, distance,
+    }));
+    const order = (window: readonly PreviewViewportCandidate[]) => filmstripPreviewIntents(window, active);
+    const previous = scope.reconcileViewport(items, order);
+    previous?.();
+    const reverse = [...items].reverse();
+    const stop = scope.reconcileViewport(reverse, order);
+    await vi.advanceTimersByTimeAsync(60);
+    const calls = vi.mocked(reconcilePreviewSchedule).mock.calls;
+    expect(calls).toHaveLength(1);
+    expect(calls[0][2]).toEqual(order(reverse).filter(item => item.path !== warm.path));
+    clearFolderThumbnails();
+    await vi.advanceTimersByTimeAsync(60);
+    expect(calls[1][2]).toEqual(order(reverse));
+    stop?.();
+  });
+
   it("keeps the selected filmstrip base while warm and resumes ordering on source replacement", async () => {
     const scope = new PreviewScheduleScope("filmstrip");
     const active = asset("active");
     const visible = asset("visible");
     const items = [{ asset: visible, visible: true, distance: 0 }];
-    const retain = (photo: AssetSummary) => retainFolderThumbnail(photo,
-      { naturalWidth: 64, naturalHeight: 48, src: "blob:ready" } as HTMLImageElement,
-      undefined, undefined, new Blob());
     await retain(visible);
     const stop = scope.reconcileViewport(items, window => filmstripPreviewIntents(window, active));
     await vi.advanceTimersByTimeAsync(60);
@@ -186,6 +231,48 @@ describe("preview scheduling policy", () => {
       snapshot("c"),
       { action: "release", priority: null, placement: null },
     );
+  });
+
+  it("skips a round trip back to the accepted range but preserves intervening point operations", async () => {
+    const scope = new PreviewScheduleScope("grid");
+    const first = viewportPreviewIntents([{ asset: asset("a"), visible: true, distance: 0 }], undefined);
+    const away = viewportPreviewIntents([{ asset: asset("b"), visible: true, distance: 0 }], undefined);
+    scope.reconcile(first);
+    await vi.advanceTimersByTimeAsync(0);
+    scope.reconcile(away);
+    scope.reconcile(first);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(reconcilePreviewSchedule).toHaveBeenCalledTimes(1);
+    scope.releaseTask(first[0].path, "thumbnail");
+    scope.reconcile(first);
+    await vi.advanceTimersByTimeAsync(120);
+    expect(releasePreviewSchedule).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(reconcilePreviewSchedule).mock.calls.map(call => call[1])).toEqual([1, 3]);
+  });
+
+  it.each([true, false])("checks an in-flight reversal against the actual reply (%s)", async accepted => {
+    let finish!: (value: boolean) => void;
+    vi.mocked(reconcilePreviewSchedule).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const scope = new PreviewScheduleScope("grid");
+    const items = viewportPreviewIntents([{ asset: asset("a"), visible: true, distance: 0 }], undefined);
+    scope.reconcile(items);
+    await vi.advanceTimersByTimeAsync(0);
+    scope.reconcile([]);
+    scope.reconcile(items);
+    finish(accepted);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(reconcilePreviewSchedule).toHaveBeenCalledTimes(accepted ? 1 : 2);
+  });
+
+  it("allows the next identical viewport after a failed dispatch without looping on errors", async () => {
+    vi.mocked(reconcilePreviewSchedule).mockRejectedValueOnce(new Error("bridge unavailable"));
+    const scope = new PreviewScheduleScope("grid");
+    scope.reconcile([]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(reconcilePreviewSchedule).toHaveBeenCalledTimes(1);
+    scope.reconcile([]);
+    await vi.advanceTimersByTimeAsync(60);
+    expect(reconcilePreviewSchedule).toHaveBeenCalledTimes(2);
   });
 
   it("drops queued viewport updates when the scope is released", async () => {

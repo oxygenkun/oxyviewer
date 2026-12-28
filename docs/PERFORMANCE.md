@@ -112,7 +112,12 @@ contiguous loaded prefix, including collapsed burst members. Even a filter
 with no results keeps warming the folder as pages arrive.
 See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
 
-The WebView grid sends viewport and overscan priorities on selection changes.
+The WebView ranks the mounted grid or filmstrip before removing retained
+thumbnail paths from the schedule. This preserves order around a cached
+selection and the loupe's own priority. A single invalidation restores
+the missing path. When scrolling reverses before dispatch, an identical
+schedule can be skipped once Core has acknowledged it. See the
+[partial-cache replay](research/2026-12-29-grid-work.md#partially-retained-viewports).
 The sequential folder warmer submits its own background requests. A shared
 foreground thumbnail with only a background subscriber left gets a temporary
 preload priority until it finishes, is cancelled or regains a foreground reader.

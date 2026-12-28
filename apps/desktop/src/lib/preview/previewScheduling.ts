@@ -140,23 +140,36 @@ export class PreviewScheduleScope {
     this.minDispatchIntervalMs = Math.max(0, config.minDispatchIntervalMs ?? 50);
   }
 
-  /** A fully retained window has no thumbnail work to order. Keep any
-   * selection owned by the loupe, then restore the window on the first miss. */
+  /** Order against the full window so a retained selection still anchors
+   * the ranks. Only misses and the loupe's own selection need native work. */
   reconcileViewport(
     candidates: readonly PreviewViewportCandidate[],
     intents: (items: readonly PreviewViewportCandidate[]) => PreviewScheduleIntent[],
   ) {
-    if (!candidates.length || !candidates.every(({ asset }) => getFolderThumbnail(asset))) {
+    const retained = new Set<string>();
+    for (const { asset } of candidates) {
+      if (getFolderThumbnail(asset)) retained.add(asset.path);
+    }
+    if (!retained.size) {
       this.reconcile(intents(candidates));
       return;
     }
-    this.reconcile(intents([]));
-    const stop = onFolderThumbnailInvalidated(path => {
-      if (path !== undefined && !candidates.some(({ asset }) => asset.path === path)) return;
-      stop();
-      this.reconcile(intents(candidates));
+    const pinned = intents([]);
+    const update = () => {
+      if (retained.size === candidates.length) {
+        this.reconcile(pinned);
+        return;
+      }
+      this.reconcile(intents(candidates).filter(intent =>
+        !retained.has(intent.path) || pinned.some(item => item.path === intent.path),
+      ));
+    };
+    update();
+    return onFolderThumbnailInvalidated(path => {
+      if (path === undefined) retained.clear();
+      else if (!retained.delete(path)) return;
+      update();
     });
-    return stop;
   }
 
   reconcile(
@@ -164,8 +177,7 @@ export class PreviewScheduleScope {
     omittedPolicy: PreviewOmittedPolicy = this.omittedPolicy,
   ): void {
     const signature = reconcileSignature(intents, omittedPolicy);
-    if (signature === this.lastAcceptedSignature) return;
-    this.lastAcceptedSignature = signature;
+    if (signature === (this.pending.at(-1)?.signature ?? this.lastAcceptedSignature)) return;
     const operation: PendingScheduleOperation = {
       kind: "reconcile",
       intents: [...intents],
@@ -209,15 +221,13 @@ export class PreviewScheduleScope {
       omittedPolicy: RELEASE_OMITTED,
       signature: reconcileSignature([], RELEASE_OMITTED),
     }];
-    this.lastAcceptedSignature = this.pending[0].signature;
     this.dispatchNext();
   }
 
   private enqueuePointOperation(
     operation: Extract<PendingScheduleOperation, { kind: "upsert" | "releaseTask" }>,
   ): void {
-    if (operation.signature === this.lastAcceptedSignature) return;
-    this.lastAcceptedSignature = operation.signature;
+    if (operation.signature === (this.pending.at(-1)?.signature ?? this.lastAcceptedSignature)) return;
     const previous = this.pending.at(-1);
     const previousPath = previous?.kind === "upsert"
       ? previous.intent.path
@@ -278,6 +288,13 @@ export class PreviewScheduleScope {
     if (this.transportBusy) return;
     const operation = this.pending.shift();
     if (!operation) return;
+    // A → B → A can replace B before it reaches Core. Recheck the actual
+    // reply after backpressure, without skipping intervening point changes.
+    if (operation.signature === this.lastAcceptedSignature) {
+      this.scheduleFlush();
+      return;
+    }
+    this.lastAcceptedSignature = undefined;
     this.lastDispatchAt = performance.now();
     this.epoch += 1;
     const epoch = this.epoch;
@@ -288,7 +305,9 @@ export class PreviewScheduleScope {
         ? upsertPreviewSchedule(this.id, epoch, operation.intent, operation.placement)
         : releasePreviewSchedule(this.id, epoch, operation.path, operation.level);
     void transport
-      .then(() => undefined, () => undefined)
+      .then(accepted => {
+        if (accepted) this.lastAcceptedSignature = operation.signature;
+      }, () => undefined)
       .finally(() => {
         this.transportBusy = false;
         this.scheduleFlush();

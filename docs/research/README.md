@@ -5,7 +5,8 @@ qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-29 Large selections and filtered warming](2026-12-29-grid-work.md)
-  records WebView schedule sizes, overlapping metadata requests,
+  records WebView schedule sizes, partial cache hits, reversals under
+  bridge backpressure, overlapping metadata requests,
   decoded folder retention, lease cleanup,
   GPUI viewport jumps, filtered refreshes, JPEG rotation and tile memory,
   Nikon MPF thumbnail validation, preview queue waits, explicit JPEG zoom

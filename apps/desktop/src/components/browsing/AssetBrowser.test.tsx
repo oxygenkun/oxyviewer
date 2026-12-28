@@ -63,7 +63,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     scanBurstGroups: api.scanBurstGroups,
     startAssetDrag: api.startAssetDrag,
     isTauri: api.isTauri,
-    reconcilePreviewSchedule: vi.fn(() => Promise.resolve()),
+    reconcilePreviewSchedule: vi.fn(() => Promise.resolve(true)),
     releasePreviewSchedule: vi.fn(() => Promise.resolve()),
     upsertPreviewSchedule: vi.fn(() => Promise.resolve()),
     getExternalAppSettings: vi.fn(() => Promise.resolve({ apps: [], defaultAppId: null })),
@@ -225,12 +225,12 @@ it("releases a cold range once during warm scrolling and restores it on invalida
   expect(sizes()).toEqual([4, 0]);
   discardFolderThumbnail(assets[8].path);
   await act(async () => vi.advanceTimersByTimeAsync(60));
-  expect(sizes()).toEqual([4, 0, 4]);
+  expect(sizes()).toEqual([4, 0, 1]);
   expect(schedule.mock.calls.at(-1)?.[2].map(intent => intent.path)).toContain(assets[8].path);
   await scroll(3);
   clearFolderThumbnails();
   await act(async () => vi.advanceTimersByTimeAsync(60));
-  expect(sizes()).toEqual([4, 0, 4, 0, 4]);
+  expect(sizes()).toEqual([4, 0, 1, 0, 4]);
 });
 
 it("does not rescan distant photos or a large selection when scrolling out and back", async () => {
