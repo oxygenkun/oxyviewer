@@ -1,4 +1,5 @@
-import { clearPreviewCache, getMediaResourceStats, updateCacheSettings } from "@/lib/api";
+import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
+import { clearPreviewCache, generatedPreview, getMediaResourceStats, renewMediaResource, updateCacheSettings } from "@/lib/api";
 import { clearImageProjections } from "@/lib/projection/imageProjection";
 import { onPerfMark, perfMark, perfSnapshot } from "./perfProbe";
 import { useWorkspaceStore } from "@/store";
@@ -15,7 +16,9 @@ export async function runResourceStress(
   signal: AbortSignal,
   expectedAssets?: number,
 ): Promise<void> {
-  if (mode === "loupe-early" || mode === "loupe-rapid") return runEarlyZoomProbe(assets(), signal, mode === "loupe-rapid");
+  if (mode === "loupe-early" || mode === "loupe-rapid" || mode === "loupe-tour") {
+    return runEarlyZoomProbe(assets(), signal, mode);
+  }
   if (mode === "loupe-zoom") return runLoupeZoomProbe(assets(), signal);
   if (mode === "folder-thumbnails") return runFolderThumbnailProbe(assets, signal, expectedAssets);
   if (mode === "grid-scroll") return runGridScrollProbe(signal);
@@ -92,7 +95,7 @@ export async function runResourceStress(
   // production commands. The runner supplies isolated data/cache directories.
   const urls = [...new Set(Array.from(document.querySelectorAll<HTMLImageElement>("img"))
     .map((image) => image.src).filter((url) => url.includes("/resource/")))].slice(0, 4);
-  if (!urls.length) throw new Error("No displayed media protocol resources");
+  const release: Array<() => void> = [];
   const read = async (url: string, phase: string) => {
     const response = await fetch(url, { signal });
     if (!response.ok || (await response.arrayBuffer()).byteLength === 0) {
@@ -100,13 +103,29 @@ export async function runResourceStress(
       throw new Error(`Active resource could not be read ${phase}: ${response.status} ${url}; mounted=${mounted.length}; classes=${mounted.map((image) => image.className).join(",")}`);
     }
   };
-  await Promise.all(urls.map((url) => read(url, "before cache maintenance")));
-  await Promise.all([...urls.map((url) => read(url, "during cache clear")), clearPreviewCache()]);
-  // Match SettingsPanel: an explicit cache clear drops the UI cache too.
-  // Mounted presentations retain their own leases while cached-only pins leave.
-  clearImageProjections();
-  await Promise.all([...urls.map((url) => read(url, "after cache clear")), updateCacheSettings(null, 1024 ** 3)]);
-  perfMark("resource:maintenance-read", { count: urls.length });
+  try {
+    // Retained grid thumbnails are browser-owned Blobs. Obtain real native
+    // leases for the maintenance race without replacing those thumbnails.
+    if (!urls.length && mode === "grid") {
+      for (const asset of assets().slice(0, 4)) {
+        const preview = await generatedPreview(asset, "thumbnail", signal);
+        if (!preview?.resource || !preview.url) throw new Error("Missing maintenance resource");
+        release.push(retainMediaResource(preview.resource.resourceId));
+        if (!await renewMediaResource(preview.resource.resourceId)) throw new Error("Maintenance lease expired");
+        urls.push(preview.url);
+      }
+    }
+    if (!urls.length) throw new Error("No media protocol resources");
+    await Promise.all(urls.map((url) => read(url, "before cache maintenance")));
+    await Promise.all([...urls.map((url) => read(url, "during cache clear")), clearPreviewCache()]);
+    // Match SettingsPanel: an explicit cache clear drops the UI cache too.
+    // Mounted presentations retain their own leases while cached-only pins leave.
+    clearImageProjections();
+    await Promise.all([...urls.map((url) => read(url, "after cache clear")), updateCacheSettings(null, 1024 ** 3)]);
+    perfMark("resource:maintenance-read", { count: urls.length });
+  } finally {
+    for (const drop of release) drop();
+  }
   await wait(11_000); // publish grace expires and at least one UI heartbeat runs
   const stats = await snapshot("settled");
   const displayed = document.querySelectorAll("img[src*='/resource/']").length;

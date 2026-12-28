@@ -5,15 +5,20 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 
-const [mode, count, ...files] = process.argv.slice(2);
+const [scenario, count, ...files] = process.argv.slice(2);
+const mode = ({ jump: "scroll", pan: "zoom", tour: "rapid" })[scenario] ?? scenario;
 const runs = Number(count);
 const looping = mode === "loop";
+const dwellMs = looping ? Number(process.env.OXY_GPUI_LOOP_DWELL_MS ?? 0) : 0;
+if (!Number.isSafeInteger(dwellMs) || dwellMs < 0 || dwellMs > 60000) {
+  throw new Error("OXY_GPUI_LOOP_DWELL_MS must be in 0..60000");
+}
 const replay = mode === "rapid" || mode === "zoom";
 const flags = { zoom: "--perf-zoom", rapid: "--perf-rapid", loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", scroll: "--perf-scroll" };
 if (!Object.hasOwn(flags, mode) || !Number.isSafeInteger(runs) || runs < 1 || !files.length ||
     (looping && (files.length < 2 || files.length * runs > 1000)) ||
     (["grid","scroll","heif"].includes(mode) && files.length !== 1)) {
-  throw new Error("pnpm gpui:perf <zoom|rapid|preview|full|loop|heif|grid|scroll> <runs> <files... or directory>");
+  throw new Error("pnpm gpui:perf <zoom|pan|rapid|tour|preview|full|loop|heif|grid|jump|scroll> <runs> <files... or directory>");
 }
 const binary = process.env.OXY_GPUI_BINARY || fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
   (process.platform === "win32" ? ".exe" : ""), import.meta.url));
@@ -24,7 +29,7 @@ const sequence = looping ? Array.from({length: runs}, () => files).flat()
 const reports = process.env.OXY_GPUI_REPORT_DIR || fileURLToPath(new URL("./.reports", import.meta.url));
 mkdirSync(reports, { recursive: true });
 const samples = [];
-const report = join(reports, "gpui-" + mode + ".json");
+const report = join(reports, "gpui-" + scenario + ".json");
 // On macOS /usr/bin/time starts a child. A timeout must also stop the
 // viewer when a locked screen suspends display callbacks.
 async function measure(args, variant) {
@@ -32,7 +37,10 @@ async function measure(args, variant) {
     detached: timed,
     env: {
       ...process.env,
-      OXY_GPUI_SMOKE_DWELL_MS: mode === "heif" ? "2000" : "0",
+      ...(scenario === "pan" ? { OXY_GPUI_PAN: "1" } : {}),
+      ...(scenario === "tour" ? { OXY_GPUI_SLOW_TOUR: "1" } : {}),
+      ...(scenario === "jump" ? { OXY_GPUI_JUMP: "1" } : {}),
+      OXY_GPUI_SMOKE_DWELL_MS: mode === "heif" ? "2000" : String(dwellMs),
       OXY_GPUI_HIF_SHARPEN: variant === "sharpened" ? "1" : "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -64,14 +72,13 @@ async function measure(args, variant) {
         resident.push({ elapsedMs, delivered, bytes: Number(rss) * 1024 });
       }
     });
-  }, 100) : undefined;
-  const timer = setTimeout(stop, 60000 + 20000 * sequence.length);
+  }, dwellMs ? Math.min(1000, Math.max(100, dwellMs / 2)) : 100) : undefined;
+  const timer = setTimeout(stop, 60000 + (20000 + dwellMs) * sequence.length);
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
     const [status, signal] = await once(child, "close");
-    if (signal) throw new Error(`GPUI interrupted (${signal}). Verify the display is unlocked.\n${stdout}\n${stderr}`);
-    return { status, stdout, stderr, resident };
+    return { status, signal, stdout, stderr, resident };
   } finally {
     clearInterval(sampler);
     clearTimeout(timer);
@@ -105,13 +112,24 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       measurements.filter(m => m.delivery).map(m => m.delivery).join(",") === "tiles,artifact";
     const released = mode === "grid" || mode === "scroll" ||
       measurements.some(m => m.leases === 0 && m.reads === 0);
-    if (result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
-      throw new Error(result.stdout + "\n" + result.stderr);
+    if ((scenario === "pan" && measurements.filter(m => m.pan_step).length !== 2 * expected) ||
+        (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
+      const failed = { run, variant, status: result.status, signal: result.signal,
+        measurements, resident: result.resident };
+      writeFileSync(report + ".failed", JSON.stringify(failed, null, 2));
+      const reason = result.signal ? `GPUI interrupted (${result.signal}). Verify the display is unlocked.\n` : "";
+      throw new Error(reason + result.stdout + "\n" + result.stderr);
     }
     const rss = result.stderr.match(/(\d+)\s+maximum resident set size/);
     const sample = { run, variant, peakRss: rss ? Number(rss[1]) : null, measurements };
+    const cpu = result.stderr.match(/([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys/);
+    if (cpu) sample.seconds = { wall: +cpu[1], user: +cpu[2], kernel: +cpu[3] };
+    if (process.env.OXY_PREVIEW_TRACE === "1") {
+      sample.trace = result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace "));
+    }
     if (looping) {
       sample.cycles = runs;
+      sample.dwellMs = dwellMs;
       sample.resident = result.resident;
       sample.sampledPeakRss = result.resident.reduce((max, p) => Math.max(max, p.bytes), 0) || null;
     }

@@ -328,3 +328,18 @@ response、focus 和 viewport 的 proxy_ms 均从 Actual 起算，分别观察�
 可画图层、中心 256 × 256 原始像素和整个可见区域的分块覆盖。它们不测 GPU
 呈现或物理显示延迟。用 OXY_GPUI_BINARY 选择另存的同协议构建，
 OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均应调查。
+
+同一目录用 `loupe-tour` 和 `pnpm gpui:perf tour 1 <照片路径…>` 对照 500 ms
+间隔。GPUI 的 `pan` 在每张 100% 视口就绪后，移至左上角再回中心，
+分别记录覆盖目标区域的应用帧回调。可按顺序重复传入相同路径检查往返。
+`jump` 接受一个目录，依次跳到 45%、末页和 20%，等待可见缩略图齐备，
+再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。
+窗口遮挡会暂停帧回调，各窗口测试应串行。失败的采样另存为 `.json.failed`。
+
+`OXY_GPUI_LOOP_DWELL_MS=2000 pnpm gpui:perf loop 75 <12 个路径>`
+在每次 Full 后额外停留两秒。loop 使用 smoke 模式，关闭推测性邻图。
+macOS 非 loop 记录独立进程的 user、kernel、wall 秒数和峰值 RSS。
+`OXY_PREVIEW_TRACE=1` 单独开启一次追踪回放，Core 最多记录 16,384 条事件。
+用 requestId 和 job 关联入队、合并、实际生产和取消尾时，先检查 dropped。
+GPUI 报告含 trace 和邻图预算、解码数据，WebView 原生事件在 stderr 日志。
+Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏。

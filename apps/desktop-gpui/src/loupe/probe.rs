@@ -7,6 +7,8 @@ pub(crate) struct ZoomProbe {
     selected: Instant,
     input: Option<Instant>,
     rapid: bool,
+    interval: Duration,
+    pan: Option<(usize, Instant)>,
     response: bool,
     focus: bool,
     viewport: bool,
@@ -18,6 +20,12 @@ impl ZoomProbe {
             selected: Instant::now(),
             input: None,
             rapid,
+            interval: if std::env::var_os("OXY_GPUI_SLOW_TOUR").is_some() {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_millis(80)
+            },
+            pan: std::env::var_os("OXY_GPUI_PAN").map(|_| (0, Instant::now())),
             response: false,
             focus: false,
             viewport: false,
@@ -29,7 +37,7 @@ fn covered(view: &Viewer, extent: f32) -> bool {
     let l = &view.loupe;
     let Some((w, h)) = l.size else { return false };
     if l.tiles.is_empty() {
-        return l.done && l.error.is_none() && view.photo.is_some();
+        return l.paged.is_none() && l.done && l.error.is_none() && view.photo.is_some();
     }
     if !l.done && !geometry::can_present_tiles(view.loupe_base(), l.size) {
         return false;
@@ -76,7 +84,7 @@ impl Viewer {
         } else {
             [0, 50, 150, 500][(id - 1) % 4]
         };
-        let mut advance = skipping && elapsed >= Duration::from_millis(80);
+        let mut advance = skipping && elapsed >= probe.interval;
         if let Some(start) = probe.input {
             let ms = start.elapsed().as_secs_f64() * 1000.;
             if !self.zoom || self.loupe.factor != 1. {
@@ -101,6 +109,33 @@ impl Viewer {
                     probe.viewport = true;
                 }
                 advance = probe.focus && probe.viewport && self.loupe.done;
+                if advance && let Some((step, since)) = &mut probe.pan {
+                    advance = false;
+                    if covered(self, f32::INFINITY) {
+                        if *step > 0 {
+                            println!(
+                                "selection={id} pan_step={step} pan_proxy_ms={:.2}",
+                                since.elapsed().as_secs_f64() * 1000.
+                            );
+                        }
+                        if *step == 2 {
+                            advance = true;
+                        } else {
+                            let l = &mut self.loupe;
+                            let (w, h) = l.size.unwrap();
+                            let dims = (w as f32 * l.ratio, h as f32 * l.ratio);
+                            let (x, y) = if *step == 0 {
+                                dims
+                            } else {
+                                (-l.offset.0, -l.offset.1)
+                            };
+                            l.pan(x, y, dims);
+                            *step += 1;
+                            *since = Instant::now();
+                            cx.notify();
+                        }
+                    }
+                }
             }
         } else if !skipping && elapsed >= Duration::from_millis(delay) {
             println!(

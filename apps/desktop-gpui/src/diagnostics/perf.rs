@@ -10,6 +10,7 @@ pub struct GridProbe {
     last: Option<Instant>,
     samples: Vec<f64>,
     requests: usize,
+    jump: Option<(usize, Instant)>,
 }
 
 impl GridProbe {
@@ -21,6 +22,7 @@ impl GridProbe {
             last: None,
             samples: Vec::new(),
             requests: 0,
+            jump: std::env::var_os("OXY_GPUI_JUMP").map(|_| (0, Instant::now())),
         }
     }
 }
@@ -54,7 +56,48 @@ impl Viewer {
     }
 
     fn scroll_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let total = if self.snapshot_grid() {
+            self.library.total
+        } else {
+            self.session.tiles().len()
+        };
         let probe = self.probe.as_mut().unwrap();
+        if let Some((phase, start)) = probe.jump {
+            let cols = self.grid.columns.max(1);
+            let rows = total.div_ceil(cols);
+            let phases = [45, 100, 20];
+            let row = |step: usize| rows.saturating_sub(1) * phases[step] / 100;
+            if total > 0
+                && (phase == 0
+                    || self.grid.viewport.contains(&(row(phase - 1) * cols))
+                        && !self.grid.viewport.is_empty()
+                        && self.grid.viewport.clone().all(|i| {
+                            self.grid_photo(i).is_some_and(|index| {
+                                self.grid.images.get(&index).is_some_and(Option::is_some)
+                            })
+                        }))
+            {
+                let probe = self.probe.as_mut().unwrap();
+                if phase > 0 {
+                    println!(
+                        "jump={phase} ready_proxy_ms={:.2} requests={}",
+                        start.elapsed().as_secs_f64() * 1000.,
+                        self.grid.requests
+                    );
+                }
+                if phase == phases.len() {
+                    probe.jump = None;
+                } else {
+                    self.grid
+                        .scroll
+                        .scroll_to_item(row(phase), ScrollStrategy::Center);
+                    probe.jump = Some((phase + 1, Instant::now()));
+                    cx.notify();
+                }
+            }
+            cx.on_next_frame(window, Self::scroll_probe);
+            return;
+        }
         if !self.library.busy
             && self.library.next.is_none()
             && self.session.len() > 0
@@ -68,7 +111,8 @@ impl Viewer {
             } else {
                 probe.requests = self.grid.requests;
                 println!(
-                    "active={} power={:?} thermal={:?}",
+                    "warm_proxy_ms={:.2} active={} power={:?} thermal={:?}",
+                    probe.start.elapsed().as_secs_f64() * 1000.,
                     window.is_window_active(),
                     cx.power_mode(),
                     cx.thermal_state()
@@ -78,6 +122,11 @@ impl Viewer {
             let i = probe.samples.len();
             if i >= 100 {
                 probe.samples.sort_by(f64::total_cmp);
+                println!(
+                    "over_two_frames_60hz={} over_50_ms={}",
+                    probe.samples.iter().filter(|&&ms| ms > 1000. / 30.).count(),
+                    probe.samples.iter().filter(|&&ms| ms > 50.).count()
+                );
                 let errors = self
                     .grid
                     .images

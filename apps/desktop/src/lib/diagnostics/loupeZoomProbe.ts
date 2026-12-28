@@ -2,6 +2,8 @@ import { flushSync } from "react-dom";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 import { wheelZoomRate } from "@/lib/preview/loupeInput";
+import { imageProjectionKey, useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
 import { perfMark } from "./perfProbe";
 
 /** Real-WebView geometry regression, enabled only by the isolated perf harness. */
@@ -58,7 +60,9 @@ export async function runLoupeZoomProbe(assets: readonly AssetSummary[], signal:
 
 /** Replay a real Actual shortcut before waiting for metadata, a base or Full.
  * The displayed DOM and rAF are proxies. HEIF reports complete coverage only. */
-export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal, rapid: boolean) {
+export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal,
+  mode: "loupe-early" | "loupe-rapid" | "loupe-tour") {
+  const rapid = mode !== "loupe-early";
   const previous = useWorkspaceStore.getState().inputConfig;
   const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   const photos = assets.filter(asset => asset.kind !== "video").slice(0, rapid ? 100 : 30);
@@ -78,7 +82,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       perfMark("zoom:select", { selection, assetName: asset.name });
       flushSync(() => useWorkspaceStore.getState().select(asset.id));
       const skip = rapid && selection < photos.length;
-      const delay = skip ? 80 : rapid ? 0 : [0, 50, 150, 500][index % 4];
+      const delay = skip ? (mode === "loupe-tour" ? 500 : 80) : rapid ? 0 : [0, 50, 150, 500][index % 4];
       if (delay) await new Promise(resolve => setTimeout(resolve, Math.max(0, delay - (performance.now() - selected))));
       signal.throwIfAborted();
       if (skip) continue;
@@ -107,17 +111,31 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         if (full || elapsed > 60_000) {
           const box = render.getBoundingClientRect();
           const final = image();
-          const correct = full && actual && (asset.kind === "heif" || (final
-            && Math.abs(box.width - final.naturalWidth) <= 1 && Math.abs(box.height - final.naturalHeight) <= 1));
+          // A camera crop can display a 4000px square from a 6000px JPEG.
+          // Check the clipped frame and the underlying image independently.
+          const projection = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "full")];
+          const geometry = final && validPreviewGeometry(projection?.result?.geometry, {
+            width: final.naturalWidth, height: final.naturalHeight,
+          });
+          const target = geometry?.displaySize ?? { width: final?.naturalWidth, height: final?.naturalHeight };
+          const near = (value: number, expected?: number) => !!expected && Math.abs(value - expected) <= 1;
+          const frameBox = final?.closest(".thumbnail__content")?.getBoundingClientRect();
+          const rasterBox = final?.getBoundingClientRect();
+          const cropMatches = !geometry || (frameBox && rasterBox && final
+            && near(frameBox.width, target.width) && near(frameBox.height, target.height)
+            && near(rasterBox.width, final.naturalWidth * geometry.displaySize.width / geometry.contentRect.width)
+            && near(rasterBox.height, final.naturalHeight * geometry.displaySize.height / geometry.contentRect.height));
+          const correct = full && actual && (asset.kind === "heif" ||
+            (cropMatches && near(box.width, target.width) && near(box.height, target.height)));
           perfMark("zoom:viewport", { selection, elapsed, full, actual, width: box.width,
-            naturalWidth: final?.naturalWidth, correct: !!correct });
+            naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct });
           if (!correct) failures.push(selection);
           break;
         }
       }
     }
     if (failures.length) throw new Error("Actual zoom failed for selections " + failures.join(","));
-    perfMark("resource:stress-complete", { mode: rapid ? "loupe-rapid" : "loupe-early" });
+    perfMark("resource:stress-complete", { mode });
   } finally {
     useWorkspaceStore.setState({ inputConfig: previous });
   }

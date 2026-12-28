@@ -16,7 +16,10 @@ export async function runNavigationCacheProbe(assets: readonly AssetSummary[], s
     if (document.querySelector<HTMLElement>(".loupe__render")?.dataset.assetId !== asset.id) return false;
     if (asset.kind === "heif") return Boolean(document.querySelector('.statusbar__preview [data-preview-state="complete"]'));
     const image = document.querySelector<HTMLImageElement>(".loupe__render > .thumbnail img:not(.thumbnail__pending-image)");
-    return Boolean(image?.complete && image.naturalWidth);
+    // A retained folder Blob can paint before the full JPEG. Both warmup
+    // and returns must compare the same level under the 150 ms deadline.
+    return Boolean(image?.complete && image.naturalWidth &&
+      image.closest<HTMLElement>(".loupe__render")?.dataset.fullReady === "true");
   };
   for (const displaySharpening of pair[0].kind === "heif" ? [false, true] : [false]) {
     useWorkspaceStore.setState({ view: "loupe", displaySharpening, inspectorOpen: false });
