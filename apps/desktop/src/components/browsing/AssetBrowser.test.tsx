@@ -14,6 +14,8 @@ interface VirtualOptions {
 
 const virtual = vi.hoisted(() => ({
   options: undefined as unknown as VirtualOptions,
+  firstRow: 0,
+  maxRows: Infinity,
   measure: vi.fn(),
   scrollToIndex: vi.fn(),
 }));
@@ -32,9 +34,11 @@ vi.mock("@tanstack/react-virtual", () => {
     getVirtualItems: () => {
       const { count, estimateSize } = virtual.options;
       const size = estimateSize(0);
-      return Array.from({ length: count }, (_, index) => ({
-        index, key: index, start: index * size, end: (index + 1) * size, size, lane: 0,
-      }));
+      const length = Math.min(virtual.maxRows, count - virtual.firstRow);
+      return Array.from({ length }, (_, offset) => {
+        const index = virtual.firstRow + offset;
+        return { index, key: index, start: index * size, end: (index + 1) * size, size, lane: 0 };
+      });
     },
     getTotalSize: () => virtual.options.count * virtual.options.estimateSize(0),
     measure: virtual.measure,
@@ -134,6 +138,8 @@ const switchOrientation = async (orientation: "landscape" | "portrait") => {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  virtual.firstRow = 0;
+  virtual.maxRows = Infinity;
   virtual.measure.mockClear();
   virtual.scrollToIndex.mockClear();
   api.patchMetadata.mockClear();
@@ -176,6 +182,35 @@ function dragTarget(selector: string): HTMLElement {
   target.releasePointerCapture = () => { captured = false; };
   return target;
 }
+
+it("does not rescan distant photos or a large selection when scrolling out and back", async () => {
+  vi.useFakeTimers(); // Keep the independent background preloader outside the measured scroll.
+  let distantReads = 0;
+  const photos = Array.from({ length: 10_000 }, (_, index) => ({
+    ...asset(index),
+    get id() {
+      if (index >= 1000) distantReads++;
+      return `a${index}`;
+    },
+  }));
+  const selectedIds = photos.map(photo => photo.id).reverse();
+  const readLastPhoto = vi.fn(() => "a9999");
+  Object.defineProperty(selectedIds, 0, { get: readLastPhoto });
+  virtual.maxRows = 2;
+  useWorkspaceStore.setState({ activeId: "a9999", selectedIds, burstGroupingEnabled: false });
+  await render("grid", photos);
+  expect(virtual.scrollToIndex).toHaveBeenCalledWith(2499, { align: "center" });
+  distantReads = 0;
+  readLastPhoto.mockClear();
+  virtual.firstRow = 100;
+  await render("grid", photos);
+  expect(host.querySelector('button.is-selected[title="/demo/a400.jpg"]')).not.toBeNull();
+  virtual.firstRow = 0;
+  await render("grid", photos);
+  expect(host.querySelector('button.is-selected[title="/demo/a0.jpg"]')).not.toBeNull();
+  expect(distantReads).toBe(0);
+  expect(readLastPhoto).not.toHaveBeenCalled();
+});
 
 it("shows the pagination status outside the scrollable grid while loading", async () => {
   const firstPage = assets.slice(0, 1);
@@ -392,6 +427,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   client.clear();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 

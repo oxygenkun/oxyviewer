@@ -336,6 +336,7 @@ function VirtualGrid({
   const [folderFocus, setFolderFocus] = useState<string>();
   const activeId = useWorkspaceStore((state) => state.activeId);
   const selectedIds = useWorkspaceStore((state) => state.selectedIds);
+  const selection = useMemo(() => new Set(selectedIds), [selectedIds]);
   const select = useWorkspaceStore((state) => state.select);
   const selectRange = useWorkspaceStore((state) => state.selectRange);
   const setView = useWorkspaceStore((state) => state.setView);
@@ -376,11 +377,11 @@ function VirtualGrid({
   const rowCount = gridRowCount(assetCount, columns);
   const loadedRowCount = gridRowCount(loadedCount, columns);
   const restoreActiveId = useRef(locatedPhoto ? undefined : activeId).current;
-  const restoreAssetIndex = findAsset(restoreActiveId);
+  const restoreAssetIndex = useMemo(() => findAsset(restoreActiveId), [findAsset, restoreActiveId]);
   const restoreRowIndex = restoreAssetIndex === undefined
     ? undefined
     : gridRowForAsset(restoreAssetIndex + folders.length, columns);
-  const locatedIndex = findAsset(locatedPhoto?.id);
+  const locatedIndex = useMemo(() => findAsset(locatedPhoto?.id), [findAsset, locatedPhoto?.id]);
   const locatedRow = locatedIndex === undefined ? undefined : gridRowForAsset(locatedIndex + folders.length, columns);
   const locatedGroup = locatedPhoto && byMember.get(locatedPhoto.path)?.representative;
   const collapsedLocatedGroup = locatedGroup && locatedGroup !== locatedPhoto?.path && !expanded.has(locatedGroup)
@@ -417,7 +418,6 @@ function VirtualGrid({
   const resourcesEnabled = true;
   const viewportCenter = (parentRef.current?.scrollTop ?? 0)
     + (parentRef.current?.clientHeight ?? rowHeight) / 2;
-  const selectedAsset = gridAssets.find((asset) => asset.id === activeId);
   const [viewportSchedule] = useState(() => new PreviewScheduleScope("grid-viewport"));
   const [backgroundSchedule] = useState(() => new PreviewScheduleScope(
     "grid-background",
@@ -431,10 +431,10 @@ function VirtualGrid({
       return asset ? { asset, visible, distance: distance + columnIndex } : undefined;
     }).filter((candidate) => candidate !== undefined);
   }), [getAsset, columns, folders.length, rows, viewportCenter]);
-  const viewportIntents = useMemo(
-    () => viewportPreviewIntents(scheduleCandidates, selectedAsset),
-    [scheduleCandidates, selectedAsset],
-  );
+  const viewportIntents = useMemo(() => {
+    const selected = scheduleCandidates.find(({ asset, visible }) => visible && asset.id === activeId);
+    return viewportPreviewIntents(scheduleCandidates, selected?.asset);
+  }, [scheduleCandidates, activeId]);
   const visibleMetadataPaths = scheduleCandidates
     .filter((candidate) => candidate.visible && candidate.asset.kind !== "video")
     .map((candidate) => candidate.asset.path);
@@ -672,7 +672,7 @@ function VirtualGrid({
                     searchBasePath={searchBasePath}
                     priority={priority}
                     rank={rank}
-                    selected={selectedIds.includes(asset.id)}
+                    selected={selection.has(asset.id)}
                     focused={activeId === asset.id}
                     onSelect={handleSelect}
                     onAssetDrag={onAssetDrag}

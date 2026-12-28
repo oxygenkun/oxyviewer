@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMemo } from "react";
 import type { MarkCommand } from "@/lib/ui/viewerCommands";
 import { patchMetadata } from "@/lib/api";
 import { markingPatchForAction } from "@/lib/assets/assetMarking";
@@ -10,7 +11,10 @@ import type { AssetSummary, MetadataPatch } from "@/types";
 export function useMarkingCommand(assets: AssetSummary[], fallbackActive?: AssetSummary) {
   const queryClient = useQueryClient();
   const activeId = useWorkspaceStore((state) => state.activeId);
-  const activeAsset = assets.find((asset) => asset.id === activeId) ?? fallbackActive;
+  const activeAsset = useMemo(
+    () => activeId ? assets.find((asset) => asset.id === activeId) : undefined,
+    [assets, activeId],
+  ) ?? fallbackActive;
   const projection = useMetadataProjectionStore(
     (state) => activeAsset ? state.records[activeAsset.path] : undefined,
   );
