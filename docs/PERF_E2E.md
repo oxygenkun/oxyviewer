@@ -393,6 +393,14 @@ OXY_GPUI_JUMP=1 cargo run --locked --release -p oxyviewer-gpui --features qualit
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 
+普通 JPEG 原图的方向、镜像、裁剪和分段取消已包含在短测中。
+本地有相机夹具时，以下命令另将三张旋转照片的完整 RGBA
+与原解码、旋转和转换顺序逐字节比较。
+
+```sh
+cargo test --locked --release -p oxy-media --lib rotated_camera_jpegs -- --ignored
+```
+
 已有 GPUI 普通放大回放时，直接按输入延迟、底图是否就绪复算毫秒分布和 Full 就绪率。
 每轮保留第一次和响应、焦点、视口分别最慢的样本。仅修改统计时可只跑第一条。
 

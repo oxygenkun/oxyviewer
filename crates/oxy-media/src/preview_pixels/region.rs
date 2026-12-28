@@ -257,6 +257,17 @@ mod tests {
         rows(orientation, 0, 297)
     }
 
+    #[test]
+    fn rotated_full_can_stop_between_strips_before_applying_icc() {
+        let bytes = sample(6);
+        let polls = Cell::new(0);
+        let result = crate::full_pixels_cancellable(&bytes, None, || {
+            polls.set(polls.get() + 1);
+            polls.get() == 7
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+    }
+
     fn rows(orientation: u8, start: u32, height: u32) -> Vec<u8> {
         let image = RgbImage::from_fn(93, height, |x, y| {
             let y = y + start;

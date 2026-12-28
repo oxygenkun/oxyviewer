@@ -183,7 +183,7 @@ fn resize_halves(source: &RgbImage) -> Result<RgbImage, MediaError> {
 
 /// Transpose small strips of source rows into contiguous RGBA spans. This
 /// avoids a strided write across the entire texture and a second RGB buffer.
-fn transpose_rgba(
+pub(super) fn transpose_rgba(
     source: &RgbImage,
     orientation: Orientation,
     cancelled: &impl Fn() -> bool,

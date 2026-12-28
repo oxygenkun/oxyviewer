@@ -218,16 +218,15 @@ fn pixels(
         return Err(MediaError::Cancelled);
     }
     let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let jpeg_preview = edge == PREVIEW_EDGE
-        && geometry.is_none()
-        && reader.format() == Some(image::ImageFormat::Jpeg);
+    let uncropped_jpeg = geometry.is_none() && reader.format() == Some(image::ImageFormat::Jpeg);
     let mut limits = image::Limits::default();
     limits.max_alloc = Some(MAX_DECODE_BYTES);
     limits.max_image_width = Some(16_384);
     limits.max_image_height = Some(16_384);
     reader.limits(limits);
     let mut decoder = reader.into_decoder()?;
-    let jpeg_preview = jpeg_preview && decoder.color_type() == image::ColorType::Rgb8;
+    let jpeg_preview =
+        edge == PREVIEW_EDGE && uncropped_jpeg && decoder.color_type() == image::ColorType::Rgb8;
     if !jpeg_preview && decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err(MediaError::InvalidMediaRequest);
     }
@@ -239,17 +238,27 @@ fn pixels(
     let pixels = if jpeg_preview {
         jpeg::preview(bytes, decoder, orientation, &cancelled)?
     } else {
-        // Content rectangles are in upright coordinates. Keep their original
-        // orientation-before-crop order, as well as the complete Full path.
         let mut image = DynamicImage::from_decoder(decoder)?;
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        image.apply_orientation(orientation);
-        if cancelled() {
-            return Err(MediaError::Cancelled);
+        // Full retains the portable decoder's native samples. With no crop
+        // or resize, transpose directly into the final opaque RGBA buffer.
+        if uncropped_jpeg
+            && let Some(rgb) = image.as_rgb8()
+            && matches!(orientation.to_exif(), 5..=8)
+            && rgb.width().max(rgb.height()) <= edge
+        {
+            check_pixel_count(rgb.width(), rgb.height())?;
+            jpeg::transpose_rgba(rgb, orientation, &cancelled)?
+        } else {
+            // Content rectangles are in upright coordinates.
+            image.apply_orientation(orientation);
+            if cancelled() {
+                return Err(MediaError::Cancelled);
+            }
+            fit(image, geometry, edge)?
         }
-        fit(image, geometry, edge)?
     };
     finish_pixels(pixels, profile.as_deref(), &cancelled)
 }
@@ -369,9 +378,7 @@ fn fit_image(
     // Display size defines aspect, not the amount of detail in a small embed.
     let edge = image.width().max(image.height()).min(limit);
     let (w, h) = fit_extent(width, height, edge);
-    if u64::from(w) * u64::from(h) > 64 * 1024 * 1024 {
-        return Err(MediaError::InvalidMediaRequest);
-    }
+    check_pixel_count(w, h)?;
     if (w, h) != (image.width(), image.height()) {
         image = match image {
             DynamicImage::ImageRgb8(rgb) => DynamicImage::ImageRgb8(resize_rgb(
@@ -384,6 +391,13 @@ fn fit_image(
         };
     }
     Ok(image)
+}
+
+fn check_pixel_count(w: u32, h: u32) -> Result<(), MediaError> {
+    if u64::from(w) * u64::from(h) > 64 * 1024 * 1024 {
+        return Err(MediaError::InvalidMediaRequest);
+    }
+    Ok(())
 }
 
 pub(crate) fn fit_extent(width: u32, height: u32, edge: u32) -> (u32, u32) {
@@ -645,6 +659,9 @@ mod tests {
             bytes.extend_from_slice(&[code, 0, 0, 0, 0, 0, 0, 0]);
             bytes.extend_from_slice(&jpg[2..]);
             let oriented = full_pixels(&bytes, None).unwrap();
+            let mut reference = image::load_from_memory(&jpg).unwrap();
+            reference.apply_orientation(image::metadata::Orientation::from_exif(code).unwrap());
+            assert_eq!(oriented, reference.into_rgba8(), "EXIF {code}");
             assert_eq!(
                 oriented.dimensions(),
                 if code <= 4 { (16, 8) } else { (8, 16) }
@@ -671,10 +688,38 @@ mod tests {
                     height: 3,
                 },
             };
-            assert_eq!(
-                preview_pixels(&bytes, Some(geometry)).unwrap(),
-                image::imageops::crop_imm(&oriented, 2, 1, 4, 3).to_image()
-            );
+            let crop = image::imageops::crop_imm(&oriented, 2, 1, 4, 3).to_image();
+            assert_eq!(preview_pixels(&bytes, Some(geometry)).unwrap(), crop);
+            assert_eq!(full_pixels(&bytes, Some(geometry)).unwrap(), crop);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local camera fixtures and large native buffers"]
+    fn rotated_camera_jpegs_match_portable_full() {
+        let cameras =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for name in [
+            "canon_eos_rp.JPG",
+            "fujifilm_gfx_50s_ii.JPG",
+            "fujifilm_x100vi.JPG",
+        ] {
+            let bytes = std::fs::read(cameras.join(name)).unwrap();
+            let mut decoder = image::codecs::jpeg::JpegDecoder::new(Cursor::new(&bytes)).unwrap();
+            let orientation = decoder.orientation().unwrap();
+            assert_eq!(orientation.to_exif(), 8, "{name}");
+            let profile =
+                crate::formats::jpeg::color::resolve(&bytes, decoder.icc_profile().unwrap())
+                    .unwrap();
+            let mut reference = DynamicImage::from_decoder(decoder).unwrap();
+            reference.apply_orientation(orientation);
+            let reference = finish_pixels(
+                fit(reference, None, 16_384).unwrap(),
+                profile.as_deref(),
+                &|| false,
+            )
+            .unwrap();
+            assert!(full_pixels(&bytes, None).unwrap() == reference, "{name}");
         }
     }
 
@@ -705,6 +750,8 @@ mod tests {
 
     #[test]
     fn limits_texture_and_rejects_invalid_input() {
+        assert!(check_pixel_count(8192, 8192).is_ok());
+        assert!(check_pixel_count(8193, 8192).is_err());
         assert_eq!(
             fit(DynamicImage::new_rgb8(8192, 32), None, 4096)
                 .unwrap()
