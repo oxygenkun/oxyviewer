@@ -16,7 +16,7 @@ use crate::{
 };
 use std::path::Path;
 
-pub(crate) fn encode_cached_jpeg_thumbnail(
+fn encode_cached_jpeg_thumbnail(
     result: &PreviewResult,
     priority: DecodePriority,
     cancellation: &CancellationToken,
@@ -31,10 +31,19 @@ pub(crate) fn encode_cached_jpeg_thumbnail(
         std::fs::read(&result.path)?
     };
 
-    let mut facts = result
+    let facts = result
         .image_facts
         .clone()
         .ok_or_else(|| MediaError::CacheArtifact("cached derivation has no source facts".into()))?;
+    encode_derived_thumbnail(bytes, facts, priority, cancellation)
+}
+
+pub(super) fn encode_derived_thumbnail(
+    bytes: Vec<u8>,
+    mut facts: crate::types::ArtifactFacts,
+    priority: DecodePriority,
+    cancellation: &CancellationToken,
+) -> Result<EncodedJpegThumbnail, MediaError> {
     let mut encoded = encode_jpeg_thumbnail(bytes, priority, cancellation)?;
     if !facts.is_consistent()
         || encoded.facts.source.encoded_dimensions != Some(facts.encoded_dimensions)

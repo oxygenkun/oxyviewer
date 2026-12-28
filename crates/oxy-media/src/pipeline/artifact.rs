@@ -407,6 +407,31 @@ impl ArtifactCache {
         }
     }
 
+    /// A thumbnail derived from an existing JPEG only needs its input bytes.
+    /// Keep the cache lease through the read without publishing the large image.
+    pub(super) fn read_derivation(
+        &self,
+        request: &CacheRequest,
+    ) -> Result<Option<(Vec<u8>, crate::types::ArtifactFacts)>, MediaError> {
+        if let Some(publisher) = &self.publisher
+            && let Some(hit) = publisher.read_active(request)?
+        {
+            return Ok(Some(hit));
+        }
+        let Some(hit) = self.cache.lookup(request)? else {
+            return Ok(None);
+        };
+        let crate::cache::ArtifactLocation::Managed(path) = &hit.artifact.location else {
+            unreachable!("pipeline cache lookup contains managed artifacts")
+        };
+        let bytes = if let Some(publisher) = &self.publisher {
+            publisher.registry().read_cached_file(path)?
+        } else {
+            std::fs::read(path)?
+        };
+        Ok(Some((bytes, hit.artifact.facts)))
+    }
+
     pub(crate) fn lookup(
         &self,
         request: &CacheRequest,
@@ -1175,6 +1200,67 @@ mod tests {
             ArtifactCache::for_source_revision(artifacts.source.clone(), directory.path()),
             Err(MediaError::StaleSourceRevision)
         ));
+    }
+
+    #[test]
+    fn disk_derivation_reads_under_budget_without_publishing_a_descriptor() {
+        use crate::publication::{ArtifactPublisher, ResourceRegistry, ResourceRegistryLimits};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.arw");
+        std::fs::write(&path, b"opaque source").unwrap();
+        let mut artifacts = ArtifactCache::new(&path, dir.path()).unwrap();
+        let size = (16, 8).into();
+        let request = artifacts.request(
+            DetailRequirement::Display { min_long_edge: 8 },
+            ArtifactRequirement::AnyDisplay,
+            applied_srgb_requirement(),
+            false,
+        );
+        let expected = artifacts
+            .publish(
+                jpeg(),
+                crate::media_source::test_facts(ImageOrigin::EmbeddedPreview, size, false),
+                applied_srgb(),
+                "camera".into(),
+                RenderLevel::Preview,
+                artifacts.cache.generation().unwrap(),
+                &request,
+            )
+            .unwrap();
+        artifacts.async_publication = true;
+        for limit in [1, 1024 * 1024] {
+            let mut limits = ResourceRegistryLimits::new(4, 1024 * 1024);
+            limits.max_materialized_bytes = limit;
+            let registry = ResourceRegistry::new(limits);
+            artifacts.publisher = Some(Arc::new(ArtifactPublisher::new(
+                registry.clone(),
+                Arc::new(artifacts.cache.clone()),
+                1,
+                1024 * 1024,
+                1,
+            )));
+            let result = artifacts.read_derivation(&request);
+            if limit == 1 {
+                assert!(matches!(
+                    result,
+                    Err(MediaError::ResourceBudgetExhausted { .. })
+                ));
+            } else {
+                let (bytes, facts) = result.unwrap().unwrap();
+                assert_eq!(bytes, jpeg().as_ref());
+                assert_eq!(Some(facts), expected.image_facts);
+            }
+            let stats = registry.stats();
+            assert_eq!(
+                (
+                    stats.entries,
+                    stats.materialized_bytes,
+                    stats.materialized_responses
+                ),
+                (0, 0, 0)
+            );
+        }
     }
 
     #[test]

@@ -101,13 +101,17 @@ impl ResourceReadLease {
     /// Recheck a file-backed resource on a worker before reusing decoded
     /// pixels. Encoded payloads are immutable for the lifetime of the lease.
     pub fn validate_current(&self) -> Result<(), MediaError> {
-        if let Some(expected) = &self.file_revision
-            && SourceRevision::observe(&expected.canonical_path)? != *expected
-        {
-            return Err(MediaError::StaleSourceRevision);
-        }
-        Ok(())
+        validate_revision(self.file_revision.as_ref())
     }
+}
+
+fn validate_revision(revision: Option<&SourceRevision>) -> Result<(), MediaError> {
+    if let Some(expected) = revision
+        && SourceRevision::observe(&expected.canonical_path)? != *expected
+    {
+        return Err(MediaError::StaleSourceRevision);
+    }
+    Ok(())
 }
 
 pub struct ResourceLease {
@@ -402,14 +406,28 @@ impl ResourceRegistry {
         resource: &ResourceReadLease,
         wait: Duration,
     ) -> Result<Vec<u8>, MediaError> {
-        let byte_size = match &resource.payload {
+        self.materialize_payload(&resource.payload, resource.file_revision.as_ref(), wait)
+    }
+
+    /// The caller holds the disk cache lease for this read. No descriptor
+    /// crosses the UI boundary, but the same byte and count limits apply.
+    pub(crate) fn read_cached_file(&self, path: &Path) -> Result<Vec<u8>, MediaError> {
+        let revision = SourceRevision::observe(path)?;
+        let payload = ResourcePayload::File(revision.canonical_path.clone());
+        self.materialize_payload(&payload, Some(&revision), Duration::ZERO)
+    }
+
+    fn materialize_payload(
+        &self,
+        payload: &ResourcePayload,
+        revision: Option<&SourceRevision>,
+        wait: Duration,
+    ) -> Result<Vec<u8>, MediaError> {
+        let byte_size = match payload {
             ResourcePayload::Encoded(bytes) => bytes.len(),
             ResourcePayload::File(path) => {
-                // resolve already validated the registered file identity.
-                // Reserve its exact size without another network round trip.
-                let expected = resource
-                    .file_revision
-                    .as_ref()
+                // Reserve the observed size without another network round trip.
+                let expected = revision
                     .filter(|revision| revision.canonical_path == *path)
                     .ok_or(MediaError::StaleSourceRevision)?;
                 usize::try_from(expected.size_bytes).map_err(|_| {
@@ -424,7 +442,7 @@ impl ResourceRegistry {
         };
         let _reservation =
             MaterializedReservation::wait_for_capacity(&self.inner, byte_size, wait)?;
-        let bytes = match &resource.payload {
+        let bytes = match payload {
             ResourcePayload::Encoded(bytes) => bytes.to_vec(),
             ResourcePayload::File(path) => {
                 // Never grow a response beyond its reservation if the original
@@ -452,7 +470,7 @@ impl ResourceRegistry {
                 }
             }
         };
-        resource.validate_current()?;
+        validate_revision(revision)?;
         Ok(bytes)
     }
 
@@ -1337,6 +1355,32 @@ impl ArtifactPublisher {
         &self,
         request: &CacheRequest,
     ) -> Result<Option<ActivePublicationHit>, MediaError> {
+        self.active_hit(request, true)
+    }
+
+    /// Reuse a live producer without extending or ending a UI handoff.
+    /// Resolve only after releasing the active-publication lock.
+    pub(crate) fn read_active(
+        &self,
+        request: &CacheRequest,
+    ) -> Result<Option<(Vec<u8>, crate::types::ArtifactFacts)>, MediaError> {
+        let Some(hit) = self.active_hit(request, false)? else {
+            return Ok(None);
+        };
+        let Some(lease) = self.registry.resolve(&hit.resource.resource_id) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            self.registry.materialize(&lease)?,
+            hit.artifact.facts,
+        )))
+    }
+
+    fn active_hit(
+        &self,
+        request: &CacheRequest,
+        publish: bool,
+    ) -> Result<Option<ActivePublicationHit>, MediaError> {
         let current_generation = self.cache.generation()?;
         let mut active = self
             .active
@@ -1360,13 +1404,14 @@ impl ArtifactPublisher {
             return Ok(None);
         };
         let publication = &mut publications[index];
-        if !self
-            .registry
-            .refresh_publication_grace(&publication.resource.resource_id)
+        if publish
+            && !self
+                .registry
+                .refresh_publication_grace(&publication.resource.resource_id)
         {
             return Ok(None);
         }
-        let completion = if publication.persistence == PersistenceStatus::Scheduled {
+        let completion = if publish && publication.persistence == PersistenceStatus::Scheduled {
             let (sender, receiver) = mpsc::channel();
             publication.subscribers.push(sender);
             Some(receiver)
@@ -2232,18 +2277,34 @@ mod tests {
             policy_revision: MEDIA_CACHE_POLICY_REVISION,
             allow_interim: false,
         };
-        let hit = publisher.lookup_active(&request).unwrap().unwrap();
-        assert_eq!(hit.satisfaction, Satisfaction::Satisfied);
-        assert_eq!(
-            hit.resource.resource_id,
-            published.resource.descriptor.resource_id
-        );
-        assert!(hit.completion.is_some());
+        let registry = publisher.registry();
+        let id = published.resource.descriptor.resource_id.clone();
+        drop(published);
+        let renewed = registry.renew(&id);
+        let first = publisher.read_active(&request);
+        let leased = registry.stats().ui_leased;
+        registry.release(&id);
+        let second = publisher.read_active(&request);
+        let released = registry.stats();
+        let hit = publisher.lookup_active(&request);
         let (gate_lock, notify) = &*gate;
         *gate_lock.lock().unwrap() = true;
         notify.notify_all();
+
+        assert!(renewed);
+        let hit = hit.unwrap().unwrap();
+        assert_eq!(hit.satisfaction, Satisfaction::Satisfied);
+        assert_eq!(hit.resource.resource_id, id);
+        assert!(hit.completion.is_some());
+        let first = first.unwrap().unwrap();
+        let second = second.unwrap().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(first.0, jpeg().as_ref());
+        assert_eq!(first.1, hit.artifact.facts);
+        assert_eq!(leased, 1);
+        assert_eq!((released.ui_leased, released.read_leased), (0, 0));
+        assert_eq!(registry.stats().ui_leased, 1);
         drop(hit);
-        drop(published);
         drop(publisher);
     }
 

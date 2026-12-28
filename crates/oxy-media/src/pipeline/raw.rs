@@ -340,13 +340,18 @@ fn produce_embedded_with_request(
     let revision_id = artifacts.source_revision_id();
     if level == RenderLevel::Thumbnail {
         let derivation = preview_request(artifacts, max_size, false);
-        if let Some(cached) = artifacts.lookup(&derivation, level)? {
+        if let Some((input, input_facts)) = artifacts.read_derivation(&derivation)? {
             let super::jpeg_transform::EncodedJpegThumbnail {
                 facts,
                 bytes,
                 dimensions: _,
                 mut presentation,
-            } = super::thumbnail::encode_cached_jpeg_thumbnail(&cached, priority, cancellation)?;
+            } = super::thumbnail::encode_derived_thumbnail(
+                input,
+                input_facts,
+                priority,
+                cancellation,
+            )?;
             // Preserve the existing RAW cache presentation identity.
             presentation.color = CacheColorState::EmbeddedOrUnknown;
             presentation.geometry = camera_geometry(path, request, &facts)?;
