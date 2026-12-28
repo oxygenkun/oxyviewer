@@ -357,7 +357,8 @@ The 800/150 ms first-preview budgets are unchanged.
 修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。
 只改一端可选 `pnpm test:zoom:web` 或 `pnpm test:zoom:rust`。
 总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、资源恢复、目录缩略图和 HEIF 瓦片，
-后者检查 GPUI 单图、Full 选择与取消、邻图、缩略图租约和索引让行。Rust 复用工作区测试的构建配置，
+后者检查 GPUI 单图、JPEG 区域解码与边缘颜色、Full 选择与取消、邻图、缩略图租约和索引让行。
+Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 
 日常 WebView 改动用 `pnpm perf:zoom` 做一次快速检查。使用包含最新前端的
@@ -444,6 +445,10 @@ pnpm gpui:perf pan-step 1 tests/fixtures/cameras/fujifilm_gfx_100rf.JPG \
 cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui \
   loupe::region -- --include-ignored --nocapture
 ```
+
+只改 JPEG 区域解码时，可先单独运行
+`cargo test --locked --release -p oxy-media --lib -- libjpeg::restart:: preview_pixels::region:: --include-ignored`。
+它额外读取本地 GFX100RF 样片，将靠近底边的区域与从头解码逐像素比较，无需启动 GPUI。
 
 `jump` 接受一个目录，依次跳到 45%、末页和 20%，等待可见缩略图齐备，
 再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。

@@ -678,6 +678,14 @@ In GPUI an absolute percentage or zoom step preserves the panned center
 within the image bounds. Neither host waits for a new IPC response to
 apply the zoom to an available frame.
 
+For oversized JPEGs, GPUI keeps a bounded page of native tiles. A pan
+that needs exactly the same missing tiles reuses the pending decode.
+Returning to Fit releases the page. For validated, restart-aligned 4:2:2
+JPEG strips, the decoder limits the inverse transform and color conversion
+to the requested columns with one extra chroma sample on each side where
+available. It still reads entropy across the row. The extra samples preserve
+edge interpolation and are excluded from the displayed tile.
+
 ## Whole-directory browser thumbnails
 
 After the first ordinary browse page commits, the frontend continues fetching

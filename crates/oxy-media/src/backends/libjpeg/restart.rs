@@ -256,13 +256,16 @@ mod tests {
         assert_eq!(strip.first_row, 128);
         assert_eq!(layout.indexed_strips(), Some(3));
         let full = decode_cancellable(&data, plan_decode(SIZE_422, u32::MAX), &|| false).unwrap();
-        for (x, y, width, height) in [
+        // Single columns expose both phases of chroma interpolation at
+        // every block boundary, including the partial MCU at the right edge.
+        let columns = (0..SIZE_422.0.width).map(|x| (x, 63, 1, 3));
+        for (x, y, width, height) in columns.chain([
             (16, 1, 32, 8),
             (63, 64, 65, 13),
             (64, 101, 16, 36),
             (127, 128, 62, 9),
             (188, 136, 1, 1),
-        ] {
+        ]) {
             let rect = crate::types::PreviewContentRect {
                 x,
                 y,

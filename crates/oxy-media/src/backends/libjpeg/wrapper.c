@@ -151,13 +151,18 @@ int oxy_libjpeg_decode_scaled(const unsigned char *input, unsigned long length,
     }
     decode_progress((j_common_ptr)jpeg);
     jpeg_start_decompress(jpeg);
-    if (entropy_length && jpeg->max_h_samp_factor == 1 && width < jpeg->output_width) {
-        /* Only 4:4:4 can crop without losing chroma interpolation context.
-           libjpeg rounds the left edge down to an MCU boundary. */
-        JDIMENSION left = x, span = width;
+    if (entropy_length && width < jpeg->output_width) {
+        /* For 4:2:2 include one neighboring chroma sample on each side.
+           libjpeg rounds the left edge down to an iMCU boundary, preserving
+           the even/odd phase of the horizontal interpolation. */
+        JDIMENSION guard = jpeg->max_h_samp_factor == 2 ? 2 : 0;
+        JDIMENSION left = x > guard ? x - guard : 0;
+        JDIMENSION right = x + width + guard;
+        if (right > jpeg->output_width) right = jpeg->output_width;
+        JDIMENSION span = right - left;
         jpeg_crop_scanline(jpeg, &left, &span);
         if (left > x || span != jpeg->output_width ||
-            (uint64_t)left + span != (uint64_t)x + width) {
+            (uint64_t)left + span != right) {
             snprintf(message, message_size, "Invalid JPEG crop alignment");
             goto cleanup;
         }
@@ -174,7 +179,7 @@ int oxy_libjpeg_decode_scaled(const unsigned char *input, unsigned long length,
             goto cleanup;
         }
     }
-    /* Keep full-width chroma context at both horizontal edges. Allocate the
+    /* Discard alignment and chroma context at the edges. Allocate the
        one scratch row in the libjpeg pool so longjmp cleanup frees it too. */
     JSAMPROW scratch = NULL;
     if (width != jpeg->output_width) {
