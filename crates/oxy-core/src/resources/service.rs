@@ -16,7 +16,7 @@ use std::{path::PathBuf, sync::Arc};
 mod drag;
 mod heif;
 mod heif_base;
-pub use heif_base::HeifBase;
+pub use heif_base::{HeifBase, ThumbnailLeaseOwner};
 mod loupe;
 pub use heif::{HeifFullInput, PreparedHeifFull};
 pub use loupe::{LoupeOptions, LoupePreviews, LoupeRequest};

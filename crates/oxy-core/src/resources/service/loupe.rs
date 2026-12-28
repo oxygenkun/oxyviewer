@@ -270,7 +270,12 @@ impl LoupePreviews {
                 if cfg!(target_os = "windows") {
                     selection = service.register_heif_base(input, Arc::new(embedded));
                 } else {
-                    service.start_heif_bases(input, options.has_thumbnail, Arc::new(embedded));
+                    service.start_heif_bases(
+                        input,
+                        options.has_thumbnail,
+                        super::ThumbnailLeaseOwner::NativeBase,
+                        Arc::new(embedded),
+                    );
                 }
             },
             move |delivery| {

@@ -17,6 +17,30 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The native base always acquires its own read lease. A WebView also
+/// receives the thumbnail projection independently of the base channel.
+#[derive(Clone, Copy)]
+pub enum ThumbnailLeaseOwner {
+    NativeBase,
+    WebView,
+}
+
+impl ThumbnailLeaseOwner {
+    fn read(
+        self,
+        registry: &oxy_media::ResourceRegistry,
+        key: &str,
+    ) -> Option<oxy_media::ResourceReadLease> {
+        let lease = registry.resolve(key);
+        // Releasing a UI lease also ends its publication grace. The next
+        // base can be registered before the WebView starts its protocol read.
+        if matches!(self, Self::NativeBase) {
+            registry.release(key);
+        }
+        lease
+    }
+}
+
 pub struct HeifBase {
     pub pixels: image::RgbaImage,
     pub display_size: ImageDimensions,
@@ -149,6 +173,7 @@ impl ResourceService {
         self: &Arc<Self>,
         prepared: &PreparedHeifFull,
         has_thumbnail: bool,
+        owner: ThumbnailLeaseOwner,
         receive: Receive,
     ) {
         if !cfg!(target_os = "macos") {
@@ -161,7 +186,7 @@ impl ResourceService {
         let token = selection.token.clone();
         let quick = needs_thumbnail(has_thumbnail, bases.warmed.load(Ordering::Acquire));
         if quick {
-            selection.thumbnail();
+            selection.thumbnail(owner);
         }
         if let Ok(lane) = bases
             .medium
@@ -172,12 +197,12 @@ impl ResourceService {
                 || !token.is_cancelled(),
                 Box::new(move || {
                     if !selection.medium() && !has_thumbnail && !quick && !selection.cancelled() {
-                        selection.thumbnail();
+                        selection.thumbnail(owner);
                     }
                 }),
             );
         } else if !quick && !has_thumbnail {
-            selection.thumbnail();
+            selection.thumbnail(owner);
         }
     }
 }
@@ -242,7 +267,7 @@ impl Selection {
         false
     }
 
-    fn thumbnail(self: &Arc<Self>) {
+    fn thumbnail(self: &Arc<Self>, owner: ThumbnailLeaseOwner) {
         let service = &self.service;
         if let Ok(lane) = service
             .heif_bases
@@ -254,13 +279,13 @@ impl Selection {
                 service,
                 || !self.token.is_cancelled(),
                 Box::new(move || {
-                    selected.load_thumbnail();
+                    selected.load_thumbnail(owner);
                 }),
             );
         }
     }
 
-    fn load_thumbnail(&self) -> Option<()> {
+    fn load_thumbnail(&self, owner: ThumbnailLeaseOwner) -> Option<()> {
         let started = Instant::now();
         if self.cancelled() || self.upgraded.load(Ordering::Acquire) {
             return None;
@@ -281,13 +306,12 @@ impl Selection {
         let size = HeifBase::preview_display_size(&result);
         let key = result.resource?.resource_id;
         let registry = oxy_media::shared_resource_registry();
-        let lease = registry.resolve(&key);
-        registry.release(&key);
+        let lease = owner.read(&registry, &key)?;
         let stale = || self.cancelled() || self.upgraded.load(Ordering::Acquire);
         if stale() {
             return None;
         }
-        let bytes = registry.materialize(&lease?).ok()?;
+        let bytes = registry.materialize(&lease).ok()?;
         let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, stale).ok()?;
         self.publish(source, pixels, size?, started, false);
         Some(())
@@ -349,6 +373,114 @@ mod tests {
         assert!(!needs_thumbnail(false, true));
         assert!(!needs_thumbnail(true, false));
         assert!(!needs_thumbnail(true, true));
+    }
+
+    #[test]
+    fn reading_a_shared_thumbnail_preserves_webview_handoff_and_renewal() {
+        use oxy_media::{ImageOrigin, ResourceRegistry, ResourceRegistryLimits};
+        for renewed in [false, true] {
+            let registry = ResourceRegistry::new(ResourceRegistryLimits::new(2, 1024));
+            let publish = || {
+                registry
+                    .register_encoded(
+                        vec![1, 2, 3, 4].into(),
+                        "image/jpeg",
+                        (1, 1).into(),
+                        ImageOrigin::EmbeddedPreview,
+                    )
+                    .unwrap()
+                    .descriptor
+                    .resource_id
+            };
+            let shared = publish();
+            if renewed {
+                assert!(registry.renew(&shared));
+            }
+            let lease = ThumbnailLeaseOwner::WebView
+                .read(&registry, &shared)
+                .unwrap();
+            assert_eq!(registry.materialize(&lease).unwrap(), [1, 2, 3, 4]);
+            drop(lease);
+            // Publishing the transient base evicts expired descriptors.
+            let native = publish();
+            assert!(registry.renew(&shared), "lost thumbnail, renewed={renewed}");
+            drop(
+                ThumbnailLeaseOwner::NativeBase
+                    .read(&registry, &native)
+                    .unwrap(),
+            );
+            assert_eq!(registry.stats().ui_leased, 1);
+            registry.release(&shared);
+            let stats = registry.stats();
+            assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the local DSC00449.HIF camera fixture"]
+    fn cold_heif_base_and_webview_can_read_the_same_thumbnail() {
+        use crate::{
+            AppPaths, OxyApp,
+            events::CoreEvent,
+            resources::service::{FullPurpose, HeifFullInput},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (app, events) = OxyApp::open(AppPaths::from_roots(
+            dir.path().join("data"),
+            dir.path().join("cache"),
+        ))
+        .unwrap();
+        let service = &app.resource_service;
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00449.HIF")
+            .canonicalize()
+            .unwrap();
+        let prepared = service
+            .prepare_heif_full(HeifFullInput {
+                purpose: FullPurpose::Selected,
+                request_id: "cold".into(),
+                path: path.clone(),
+                generation: 1,
+                display_sharpening: false,
+                priority: PreviewPriority::Loupe,
+            })
+            .unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let registry = app.media_resources.clone();
+        let selection = service
+            .register_heif_base(
+                &prepared,
+                Arc::new(move |frame| {
+                    frame.publish_webview(&registry, |ready| tx.send(ready).is_ok());
+                }),
+            )
+            .unwrap();
+        selection
+            .load_thumbnail(ThumbnailLeaseOwner::WebView)
+            .unwrap();
+        let frame = rx.try_recv().unwrap();
+        let thumbnail = events
+            .try_iter()
+            .find_map(|event| match event {
+                CoreEvent::ImageProjectionUpdated(p)
+                    if p.path == path && p.level == RenderLevel::Thumbnail =>
+                {
+                    Some(p.result?.resource?.resource_id)
+                }
+                _ => None,
+            })
+            .unwrap();
+        // The channel can be handled before the projection event. Renewing
+        // the base performs an expiry sweep after the native reader left.
+        let registry = &app.media_resources;
+        assert!(registry.renew(&frame.resource.resource_id));
+        assert!(registry.renew(&thumbnail));
+        let lease = registry.resolve(&thumbnail).unwrap();
+        assert!(!registry.materialize_protocol(&lease).unwrap().is_empty());
+        drop(lease);
+        registry.release(&thumbnail);
+        registry.release(&frame.resource.resource_id);
+        assert!(app.shutdown(Duration::from_secs(5)));
     }
 
     #[test]

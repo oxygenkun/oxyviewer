@@ -179,6 +179,7 @@ pub(crate) async fn start_heif_full(
         service.start_heif_bases(
             &prepared,
             has_thumbnail,
+            oxy_core::resources::service::ThumbnailLeaseOwner::WebView,
             std::sync::Arc::new(move |frame| {
                 frame.publish_webview(&registry, |ready| channel.send(ready).is_ok());
             }),
