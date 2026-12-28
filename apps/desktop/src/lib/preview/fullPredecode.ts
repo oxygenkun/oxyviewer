@@ -42,6 +42,9 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   const release = id ? retainMediaResource(id) : undefined;
   try {
     if (id && !await renewMediaResource(id)) throw new Error("Full image resource expired");
+    signal.throwIfAborted();
+    const current = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "full")];
+    if (current?.result?.url !== result.url) return;
     await preloadBrowserImage(result.url, signal, id, result);
   } finally {
     release?.();

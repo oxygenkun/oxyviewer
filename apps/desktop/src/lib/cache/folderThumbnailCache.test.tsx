@@ -249,3 +249,46 @@ it("separates Blob bytes, decoded pixels and invalid drawable references", async
   clearFolderThumbnails();
   expect(getFolderThumbnailStats()).toMatchObject({ count: 0, encodedBytes: 0, decodedBytes: 0 });
 });
+
+it("does not let a late fetch replace a newer same-path thumbnail with the same timestamp", async () => {
+  const original = asset("revision");
+  const current = { ...original, sizeBytes: original.sizeBytes + 1 };
+  let finish!: (value: Blob) => void;
+  const late = new Promise<Blob>(resolve => { finish = resolve; });
+  vi.mocked(fetch).mockResolvedValueOnce({ ok: true, blob: () => late } as Response);
+  const stale = preloadFolderThumbnail(original, "https://media/before").catch(error => error.name);
+  await Promise.resolve();
+  await preloadFolderThumbnail(current, "https://media/after");
+  const ready = getFolderThumbnail(current);
+  expect(ready).toBeDefined();
+  finish(new Blob(["old"]));
+  await stale;
+  expect(getFolderThumbnail(current)).toBe(ready);
+  expect(getFolderThumbnail(original)).toBeUndefined();
+  expect(revokeUrl).not.toHaveBeenCalledWith(ready?.url);
+});
+
+it("prevents a retired snapshot from winning a discard and restore of the same source", async () => {
+  const file = asset("undo");
+  let finish!: (value: Blob) => void;
+  const late = new Promise<Blob>(resolve => { finish = resolve; });
+  vi.mocked(fetch).mockResolvedValueOnce({ ok: true, blob: () => late } as Response);
+  const prior = retainFolderThumbnail(file, input());
+  await Promise.resolve();
+  discardFolderThumbnail(file.path);
+  const restored = await retainFolderThumbnail(file, input());
+  finish(new Blob(["retired"]));
+  expect(await prior).toBeUndefined();
+  expect(getFolderThumbnail(file)).toBe(restored);
+  expect(revokeUrl).not.toHaveBeenCalledWith(restored?.url);
+});
+
+it("revokes a failed decode and permits a fresh preload of that thumbnail", async () => {
+  vi.spyOn(DecodedImage.prototype, "decode").mockRejectedValueOnce(new Error("decode failed"));
+  const file = asset("damaged");
+  await expect(preloadFolderThumbnail(file, "https://media/bad")).rejects.toThrow("decode failed");
+  expect(getFolderThumbnail(file)).toBeUndefined();
+  expect(revokeUrl).toHaveBeenCalledOnce();
+  await preloadFolderThumbnail(file, "https://media/retry");
+  expect(getFolderThumbnail(file)).toBeDefined();
+});

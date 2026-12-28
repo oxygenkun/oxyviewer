@@ -32,7 +32,9 @@ const readyImages = new Map<string, BrowserImageResource>();
 let activeResourceScope: string | undefined;
 let retainedDecodedBytes = 0;
 let protectedUrls = new Set<string>();
-let generation = 0;
+// Only speculative loads are cancellable here. Mounted images own their own
+// DOM nodes and leases even when they use the same URL.
+const preloads = new Set<{ url: string; invalidate: () => void }>();
 
 /** Logical RGBA size charged to the general cache. No per-entry walk on input. */
 export function getBrowserImageStats() {
@@ -139,7 +141,7 @@ export function markBrowserImageReady(
 
 /** Discards all retained resources in response to an explicit app update. */
 export function clearBrowserImageResources(): void {
-  generation += 1;
+  for (const preload of preloads) preload.invalidate();
   clearFolderThumbnails();
   for (const resource of readyImages.values()) resource.release?.();
   readyImages.clear();
@@ -157,6 +159,7 @@ export function setBrowserImageResourceScope(scope: string): void {
 
 export function discardBrowserImageResource(url: string | undefined): void {
   if (!url) return;
+  for (const preload of preloads) if (preload.url === url) preload.invalidate();
   const resource = readyImages.get(url);
   if (!resource) return;
   resource.release?.();
@@ -182,7 +185,6 @@ export function preloadBrowserImage(
   }
 
   if (size && !canPreload(size)) return Promise.resolve();
-  const requestGeneration = generation;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
@@ -191,15 +193,20 @@ export function preloadBrowserImage(
     const image = new Image();
     image.crossOrigin = "anonymous";
     const cleanup = () => {
+      preloads.delete(preload);
       image.onload = null;
       image.onerror = null;
       signal?.removeEventListener("abort", abort);
     };
-    const abort = () => {
-      image.src = "";
+    const fail = (error: unknown) => {
+      if (!preloads.has(preload)) return;
       cleanup();
-      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+      image.src = "";
+      reject(error);
     };
+    const abort = () => fail(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    const preload = { url, invalidate: () => fail(new Error("Image preload was invalidated")) };
+    preloads.add(preload);
     image.onload = () => {
       const actual = { width: image.naturalWidth, height: image.naturalHeight };
       if (readyImages.has(url) || !canPreload(actual)) {
@@ -207,27 +214,17 @@ export function preloadBrowserImage(
         resolve();
         return;
       }
-      void image.decode()
-        .catch(() => undefined)
-        .then(() => {
-          if (signal?.aborted) return;
-          if (requestGeneration !== generation) {
-            cleanup();
-            reject(new Error("Image preload was invalidated"));
-            return;
-          }
-          // The selected photo may have completed while this image decoded.
-          if (!readyImages.has(url) && canPreload(actual)) {
-            markBrowserImageReady(url, actual, image, resourceId);
-          }
-          cleanup();
-          resolve();
-        });
+      void image.decode().then(() => {
+        if (!preloads.has(preload)) return;
+        // The selected photo may have completed while this image decoded.
+        if (!readyImages.has(url) && canPreload(actual)) {
+          markBrowserImageReady(url, actual, image, resourceId);
+        }
+        cleanup();
+        resolve();
+      }, fail);
     };
-    image.onerror = () => {
-      cleanup();
-      reject(new Error(`failed to preload ${url}`));
-    };
+    image.onerror = () => fail(new Error(`failed to preload ${url}`));
     signal?.addEventListener("abort", abort, { once: true });
     image.src = url;
   });

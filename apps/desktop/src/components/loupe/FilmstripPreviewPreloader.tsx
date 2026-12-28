@@ -1,3 +1,4 @@
+import { folderThumbnailKey } from "@/lib/cache/folderThumbnailCache";
 import { useEffect, useRef } from "react";
 import { preloadAssetLoupeBase } from "@/lib/preview/loupePreload";
 import { protectBrowserImages } from "@/lib/cache/browserImageCache";
@@ -31,7 +32,7 @@ export function FilmstripPreviewPreloader({ assets }: FilmstripPreviewPreloaderP
     let running = [...tasks.current.values()].filter((task) => !task.done).length;
     for (const [rank, asset] of latestAssets.current.entries()) {
       if (running >= browserImageWorkerCount) break;
-      const key = `${asset.path}\0${asset.modifiedAtMs}`;
+      const key = folderThumbnailKey(asset);
       if (tasks.current.has(key)) continue;
       const task = { controller: new AbortController(), done: false };
       tasks.current.set(key, task);
@@ -45,7 +46,7 @@ export function FilmstripPreviewPreloader({ assets }: FilmstripPreviewPreloaderP
     }
   };
   useEffect(() => {
-    const wanted = new Set(assets.map((asset) => `${asset.path}\0${asset.modifiedAtMs}`));
+    const wanted = new Set(assets.map(folderThumbnailKey));
     for (const [key, task] of tasks.current) {
       if (!wanted.has(key)) {
         task.controller.abort();

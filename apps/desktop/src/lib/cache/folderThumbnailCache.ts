@@ -18,10 +18,29 @@ export interface FolderThumbnail {
 }
 
 const thumbnails = new Map<string, FolderThumbnail>();
-const retentions = new Map<string, Promise<FolderThumbnail | undefined>>();
 interface PendingLoad { promise: Promise<void>; controller: AbortController; consumers: number }
-const loads = new Map<string, PendingLoad>();
-const latestKeys = new Map<string, string>();
+interface PendingSource {
+  key: string;
+  load?: PendingLoad;
+  retention?: Promise<FolderThumbnail | undefined>;
+}
+const pending = new Map<string, PendingSource>();
+
+// Claim the path before the first await. Comparing object identity also fences
+// an old fetch when undo restores the same path, timestamp and size.
+function claim(path: string, key: string): PendingSource {
+  const current = pending.get(path);
+  if (current?.key === key) return current;
+  const source = { key };
+  pending.set(path, source);
+  current?.load?.controller.abort();
+  return source;
+}
+
+function forgetIdle(path: string, source: PendingSource) {
+  if (!source.load && !source.retention && pending.get(path) === source) pending.delete(path);
+}
+
 const listeners = new Map<string, Set<() => void>>();
 const resetListeners = new Set<() => void>();
 let generation = 0;
@@ -80,10 +99,8 @@ export function clearFolderThumbnails(): void {
   const paths = [...thumbnails.keys()];
   for (const thumbnail of thumbnails.values()) release(thumbnail);
   thumbnails.clear();
-  retentions.clear();
-  for (const load of loads.values()) load.controller.abort();
-  loads.clear();
-  latestKeys.clear();
+  for (const source of pending.values()) source.load?.controller.abort();
+  pending.clear();
   for (const path of paths) listeners.get(path)?.forEach((listener) => listener());
   resetListeners.forEach((listener) => listener());
 }
@@ -92,16 +109,9 @@ export function discardFolderThumbnail(path: string): void {
   const thumbnail = thumbnails.get(path);
   if (thumbnail) release(thumbnail);
   thumbnails.delete(path);
-  latestKeys.delete(path);
-  const keyPrefix = `${path}\0`;
-  for (const key of retentions.keys()) {
-    if (key.startsWith(keyPrefix)) retentions.delete(key);
-  }
-  for (const [key, load] of loads) {
-    if (!key.startsWith(keyPrefix)) continue;
-    load.controller.abort();
-    loads.delete(key);
-  }
+  const source = pending.get(path);
+  pending.delete(path);
+  source?.load?.controller.abort();
   listeners.get(path)?.forEach((listener) => listener());
 }
 
@@ -122,10 +132,14 @@ function loadImage(url: string, signal?: AbortSignal): Promise<HTMLImageElement>
       reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
     };
     image.onload = () => {
-      void image.decode().catch(() => undefined).then(() => {
+      void image.decode().then(() => {
         if (signal?.aborted) return;
         cleanup();
         resolve(image);
+      }, error => {
+        cleanup();
+        image.src = "";
+        reject(error);
       });
     };
     image.onerror = () => {
@@ -150,9 +164,8 @@ export function retainFolderThumbnail(
   const cached = getFolderThumbnail(asset);
   if (cached) return Promise.resolve(cached);
   const key = folderThumbnailKey(asset);
-  const pending = retentions.get(key);
-  if (pending) return pending;
-  latestKeys.set(asset.path, key);
+  const source = claim(asset.path, key);
+  if (source.retention) return source.retention;
   const retain = async () => {
     const original = { width: image.naturalWidth, height: image.naturalHeight };
     if (!original.width || !original.height) return undefined;
@@ -175,13 +188,13 @@ export function retainFolderThumbnail(
       if (!response.ok) throw new Error(`Folder thumbnail fetch failed: ${response.status}`);
       const blob = await response.blob();
       if (blob.size > FOLDER_THUMBNAIL_MAX_BYTES) throw new Error("Native thumbnail exceeds the encoded byte limit");
-      if (expectedGeneration !== generation) return undefined;
+      if (pending.get(asset.path) !== source) return undefined;
       encodedBytes = blob.size;
       url = URL.createObjectURL(blob);
       try { retained = await loadImage(url); }
       catch (error) { URL.revokeObjectURL(url); throw error; }
     }
-    if (expectedGeneration !== generation || latestKeys.get(asset.path) !== key) {
+    if (pending.get(asset.path) !== source) {
       retained.src = "";
       URL.revokeObjectURL(url);
       return undefined;
@@ -197,11 +210,11 @@ export function retainFolderThumbnail(
     listeners.get(asset.path)?.forEach((listener) => listener());
     return thumbnail;
   };
-  const promise = retain().finally(() => {
-    if (retentions.get(key) === promise) retentions.delete(key);
+  source.retention = retain().finally(() => {
+    source.retention = undefined;
+    forgetIdle(asset.path, source);
   });
-  retentions.set(key, promise);
-  return promise;
+  return source.retention;
 }
 
 async function loadFolderThumbnail(
@@ -243,14 +256,18 @@ export async function preloadFolderThumbnail(
   signal?.throwIfAborted();
   if (expectedGeneration !== generation || getFolderThumbnail(asset)) return;
   const key = folderThumbnailKey(asset);
-  let load = loads.get(key);
+  const source = claim(asset.path, key);
+  let load = source.load;
   if (!load || load.controller.signal.aborted) {
     const controller = new AbortController();
     const created: PendingLoad = { controller, consumers: 0, promise: Promise.resolve() };
     created.promise = loadFolderThumbnail(asset, url, geometry, controller.signal, expectedGeneration)
-      .finally(() => { if (loads.get(key) === created) loads.delete(key); });
+      .finally(() => {
+        if (source.load === created) source.load = undefined;
+        forgetIdle(asset.path, source);
+      });
     load = created;
-    loads.set(key, created);
+    source.load = created;
   }
   const shared = load;
   shared.consumers += 1;
@@ -265,6 +282,6 @@ export async function preloadFolderThumbnail(
   } finally {
     if (abort) signal?.removeEventListener("abort", abort);
     shared.consumers -= 1;
-    if (!shared.consumers && loads.get(key) === shared) shared.controller.abort();
+    if (!shared.consumers && source.load === shared) shared.controller.abort();
   }
 }

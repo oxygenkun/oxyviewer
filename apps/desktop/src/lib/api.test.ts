@@ -26,7 +26,7 @@ vi.mock("@/lib/diagnostics/previewDebug", () => ({
 }));
 
 import {
-  deletePaths, generatedPreview, heifTileUrl, onLibraryDirectoryIndexFailed, watchInputConfig, editInputConfig,
+  deletePaths, generatedPreview, preloadAssetThumbnail, heifTileUrl, onLibraryDirectoryIndexFailed, watchInputConfig, editInputConfig,
   listAssets, retrySearchIndex, searchDirectories, startAssetDrag, startHeifFull,
 } from "./api";
 import {
@@ -200,6 +200,20 @@ describe("generated preview cancellation", () => {
     mocks.listen.mockReset();
     mocks.beginPreviewDebug.mockClear();
     vi.unstubAllGlobals();
+  });
+
+  it("never fetches a thumbnail replaced during media lease renewal", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const fetcher = vi.fn().mockRejectedValue(new Error("stale fetch"));
+    vi.stubGlobal("fetch", fetcher);
+    mocks.invoke.mockImplementation(async (command: string) => {
+      if (command === "get_preview") return thumbnailProjection("old");
+      if (command === "renew_media_resource") acceptImageProjection(thumbnailProjection("new", 2));
+      return true;
+    });
+    await preloadAssetThumbnail(asset);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(mocks.invoke).toHaveBeenCalledWith("release_media_resource", { resourceId: "old" });
   });
 
   it("does not dispatch a thumbnail abandoned in the same turn", async () => {

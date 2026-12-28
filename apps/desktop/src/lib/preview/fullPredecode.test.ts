@@ -2,8 +2,8 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { create } from "zustand";
 import type { AssetSummary, PreviewResult } from "@/types";
 
-const mocks = vi.hoisted(() => ({ generated: vi.fn(), preload: vi.fn(), release: vi.fn() }));
-vi.mock("@/lib/api", () => ({ generatedPreview: mocks.generated, previewUrl: () => undefined, renewMediaResource: async () => true }));
+const mocks = vi.hoisted(() => ({ generated: vi.fn(), renew: vi.fn(), preload: vi.fn(), release: vi.fn() }));
+vi.mock("@/lib/api", () => ({ generatedPreview: mocks.generated, previewUrl: () => undefined, renewMediaResource: mocks.renew }));
 vi.mock("@/lib/cache/browserImageCache", () => ({ preloadBrowserImage: mocks.preload }));
 vi.mock("@/lib/cache/mediaResourceLease", () => ({ retainMediaResource: () => mocks.release }));
 const store = create<{ records: Record<string, { sourceRevision: string; status: string; result: PreviewResult }> }>(() => ({ records: {} }));
@@ -15,6 +15,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   store.setState({ records: { "/raw": { sourceRevision: "one", status: "loading", result: interim } } });
   mocks.generated.mockResolvedValue(interim);
+  mocks.renew.mockResolvedValue(true);
   mocks.preload.mockResolvedValue(undefined);
 });
 it("holds the sequential slot through an interim RAW result and browser decode", async () => {
@@ -47,4 +48,17 @@ it("cancels an interim waiter without accepting its eventual result", async () =
   await rejected;
   store.setState({ records: { "/raw": { sourceRevision: "one", status: "ready", result: full } } });
   expect(mocks.preload).not.toHaveBeenCalled();
+});
+
+it("does not start speculative decode after a Full disappears during renewal", async () => {
+  const { predecodeFullImage } = await import("./fullPredecode");
+  store.setState({ records: { "/raw": { sourceRevision: "one", status: "ready", result: full } } });
+  mocks.generated.mockResolvedValue(full);
+  mocks.renew.mockImplementationOnce(async () => {
+    store.setState({ records: {} });
+    return true;
+  });
+  await predecodeFullImage(asset, new AbortController().signal);
+  expect(mocks.preload).not.toHaveBeenCalled();
+  expect(mocks.release).toHaveBeenCalledOnce();
 });

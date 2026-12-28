@@ -372,7 +372,10 @@ retain decoded full artifacts in the existing bounded browser cache. The count
 limits work ahead. Before starting a speculative browser decode, known pixel
 cost must fit alongside protected images in the 512 MiB cache. The browser
 checks actual dimensions on load and available bytes again after decoding.
-Mounted images take precedence. The separate folder thumbnail store keeps
+After renewing a native lease, preloads recheck the registered URL before
+fetching. Invalidating a speculative Full cancels its pending browser load.
+A rejected decode cannot populate either image cache. Mounted images keep
+their own leases. The separate folder thumbnail store keeps
 all decoded thumbnails for the active folder.
 
 Metadata summary and detail admission each capture the adjacent XMP once. The worker derives
@@ -674,7 +677,9 @@ descriptor. Loupe can reuse this base while loading full detail separately.
 
 Folder changes and explicit image-cache invalidation release the copies and
 revoke Blob URLs. Source revision changes invalidate the affected thumbnail;
-generation checks discard asynchronous copies finishing after invalidation.
+folder generation and per-path ownership reject asynchronous copies finishing
+after invalidation, including a discard followed by undo at the same revision.
+Filmstrip thumbnail work tracks path, modification time and file size.
 Deleting one asset removes it optimistically from every cached listing and
 invalidates only that asset's metadata, image projections, decoded thumbnail,
 and in-flight thumbnail request. The authoritative directory snapshot and index

@@ -218,3 +218,35 @@ it("declines speculative Full before loading and rechecks protected pixels after
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["discard", "decode error"])("does not publish a speculative Full after %s", async (action) => {
+  const { preloadBrowserImage } = await import("./browserImageCache");
+  clearBrowserImageResources();
+  let image!: DeferredImage;
+  let complete!: () => void;
+  let fail!: (error: Error) => void;
+  class DeferredImage {
+    naturalWidth = 100;
+    naturalHeight = 80;
+    src = "";
+    onload?: () => void;
+    constructor() { image = this; }
+    decode() { return new Promise<void>((resolve, reject) => { complete = resolve; fail = reject; }); }
+  }
+  vi.stubGlobal("Image", DeferredImage);
+  try {
+    const loading = preloadBrowserImage("previous", undefined, "old-id");
+    image.onload!();
+    if (action === "discard") {
+      discardBrowserImageResource("previous");
+      complete();
+    } else {
+      fail(new Error("decode error"));
+    }
+    await expect(loading).rejects.toThrow(action === "discard" ? "invalidated" : "decode error");
+    expect(isBrowserImageReady("previous")).toBe(false);
+    expect(image.src).toBe("");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

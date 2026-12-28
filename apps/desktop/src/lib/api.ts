@@ -146,7 +146,7 @@ function demoEffectiveTagIds(path: string): Set<number> {
 
 import { getFolderThumbnail, getFolderThumbnailGeneration, preloadFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { browserPreloadQueue, orderedPriorityWeight } from "@/lib/preview/previewQueue";
-import { acceptImageProjection } from "@/lib/projection/imageProjection";
+import { acceptImageProjection, imageProjectionKey, useImageProjectionStore } from "@/lib/projection/imageProjection";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 import { acceptMetadataProjection } from "@/lib/projection/metadataProjection";
 import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
@@ -1350,6 +1350,9 @@ export async function preloadAssetThumbnail(
           signal?.throwIfAborted();
           if (generation !== getFolderThumbnailGeneration()) return;
           if (id && !await renewMediaResource(id)) throw new Error("Thumbnail resource expired before preload");
+          // The source may have changed while waiting for a slot or a lease.
+          const current = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "thumbnail")];
+          if (current?.result?.url !== result.url) return;
           await preloadFolderThumbnail(asset, result.url, result.geometry, signal, generation);
         },
       );
