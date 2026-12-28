@@ -101,11 +101,14 @@ export function acceptImageProjection(projection: ImageProjection) {
     // Registered resources have immutable URLs. Persistence/status updates for
     // the same resource must not discard already decoded pixels.
     const sourceChanged = current.sourceRevision !== projection.sourceRevision;
-    const mutablePathReplaced = Boolean(projection.result && !projection.result.resource);
-    if (sourceChanged || mutablePathReplaced) {
+    const unregistered = projection.result && !projection.result.resource;
+    if (sourceChanged || unregistered) {
       discardBrowserImageResource(current.result?.url);
       discardBrowserImageResource(result?.url);
-      discardFolderThumbnail(path);
+      // While native Full is being restored, Loading may carry metadata
+      // without a usable URL. Only a changed source or a replacement
+      // mutable browser URL invalidates the independent folder copy.
+      if (sourceChanged || result?.url) discardFolderThumbnail(path);
     }
   }
   listeners.get(path)?.forEach(listener => listener());

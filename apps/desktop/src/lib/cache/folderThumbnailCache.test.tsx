@@ -198,6 +198,53 @@ it("discarding one asset does not cancel another asset's in-flight retention", a
   expect(getFolderThumbnail(asset("warming"))).toBeDefined();
 });
 
+it("keeps a mounted filmstrip copy while native Full replaces an expired descriptor", async () => {
+  vi.stubGlobal("__TAURI_INTERNALS__", {});
+  const file = { ...asset("filmstrip"), kind: "raw" as const, path: "/photos/photo.NEF", name: "photo.NEF", extension: "nef" };
+  const retained = await retainFolderThumbnail(file, input(512, 339));
+  const full = { path: file.path, level: "full", sourceRevision: "same", validAt: 1 } as const;
+  const result = { path: "", width: 8256, height: 5504, kind: "embedded", renderLevel: "full", persistence: "pending" } as const;
+  const resource = { resourceId: "old", url: "oxy-media://localhost/resource/old", mediaType: "image/jpeg" };
+  acceptImageProjection({ ...full, status: "ready", stateRevision: 1, result: { ...result, resource } });
+  const client = new QueryClient();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Thumbnail asset={file} /></QueryClientProvider>));
+    const image = container.querySelector("img");
+    expect(image?.getAttribute("src")).toBe(retained?.url);
+    await act(async () => {
+      acceptImageProjection({ ...full, validAt: 2, status: "loading", stateRevision: 2, result });
+    });
+    expect(getFolderThumbnail(file)).toBe(retained);
+    expect(container.querySelector("img")).toBe(image);
+    expect(native.request).not.toHaveBeenCalled();
+    expect(revokeUrl).not.toHaveBeenCalled();
+    await act(async () => {
+      acceptImageProjection({ ...full, validAt: 3, status: "loading", stateRevision: 3, sourceRevision: "changed" });
+    });
+    expect(getFolderThumbnail(file)).toBeUndefined();
+    expect(revokeUrl).toHaveBeenCalledWith(retained?.url);
+    expect(native.request).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    clearImageProjections();
+  }
+});
+
+it("invalidates a folder copy when the browser replaces a mutable URL", async () => {
+  const file = asset("mutable");
+  const ready = { path: file.path, level: "thumbnail", status: "ready", sourceRevision: "same",
+    result: { path: "/mutable.jpg", width: 512, height: 384, kind: "embedded", renderLevel: "thumbnail" } } as const;
+  acceptImageProjection({ ...ready, validAt: 1, stateRevision: 1 });
+  const retained = await retainFolderThumbnail(file, input());
+  acceptImageProjection({ ...ready, validAt: 2, stateRevision: 2 });
+  expect(getFolderThumbnail(file)).toBeUndefined();
+  expect(revokeUrl).toHaveBeenCalledWith(retained?.url);
+  clearImageProjections();
+});
+
 it("uses the retained HIF loupe base even after its native thumbnail descriptor expires", async () => {
   const file = asset("loupe-base");
   const retained = await retainFolderThumbnail(file, input(120, 160));
