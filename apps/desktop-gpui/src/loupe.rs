@@ -69,7 +69,8 @@ pub struct Loupe {
     // Steps from Fit can precede both the first frame and the source dimensions.
     pub(super) pending_scale: Option<f32>,
     pub(crate) pending_cycles: usize,
-    pub(super) scale_ready: bool,
+    pub(super) scale_size: Option<(u32, u32)>,
+    pub(super) zoom_anchor: (f32, f32),
     pub(super) pending_percent: bool,
     pub offset: (f32, f32),
     pub drag: Option<Point<Pixels>>,
@@ -92,6 +93,9 @@ impl Loupe {
             && y + ((tile.y + tile.h) as f32) * self.ratio > 0.
     }
     fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
+        if x != 0. || y != 0. {
+            self.zoom_anchor = (0., 0.);
+        }
         let axis = |offset: f32, delta: f32, edge: f32, view: f32| {
             let max = ((edge - view) / 2.).max(0.);
             (offset + delta).clamp(-max, max)
@@ -99,6 +103,15 @@ impl Loupe {
         self.offset = (
             axis(self.offset.0, x, dimensions.0, self.viewport.0),
             axis(self.offset.1, y, dimensions.1, self.viewport.1),
+        );
+    }
+
+    fn center_region(&mut self, r: &focus::Region, size: (u32, u32), ratio: f32) {
+        let dims = (size.0 as f32 * ratio, size.1 as f32 * ratio);
+        self.pan(
+            (0.5 - r.x - r.w / 2.) * dims.0,
+            (0.5 - r.y - r.h / 2.) * dims.1,
+            dims,
         );
     }
 
@@ -133,6 +146,7 @@ impl Loupe {
         self.pending_cycles = 0;
         self.pending_percent = false;
         self.offset = (0., 0.);
+        self.zoom_anchor = (0., 0.);
         self.drag = None;
         self.navigator_drag = None;
     }
@@ -150,9 +164,9 @@ impl Loupe {
     }
 
     pub fn set_percent(&mut self, value: f32, zoom: &mut bool) {
-        let enlarge = !self.scale_ready || value > self.fit;
+        let enlarge = self.scale_size.is_none() || value > self.fit;
         self.set_factor(if enlarge { value } else { self.fit }, *zoom && enlarge);
-        self.pending_percent = !self.scale_ready;
+        self.pending_percent = self.scale_size.is_none();
         *zoom = enlarge;
     }
 
@@ -160,13 +174,17 @@ impl Loupe {
         self.pending_cycles = 0;
         // Until a frame exists, use units of Fit for both sides of the
         // transform. Even the first gesture has a meaningful stage anchor.
-        let relative = !self.scale_ready && (!zoom || self.pending_scale.is_some());
+        let relative = self.scale_size.is_none() && (!zoom || self.pending_scale.is_some());
         let (old, floor) = if relative {
             (self.pending_scale.unwrap_or(1.), 1.)
         } else {
             (
                 if zoom { self.factor } else { self.fit },
-                if self.scale_ready { self.fit } else { 0. },
+                if self.scale_size.is_some() {
+                    self.fit
+                } else {
+                    0.
+                },
             )
         };
         // Even the largest representable source fitted to a single pixel
@@ -187,6 +205,7 @@ impl Loupe {
             return;
         }
         self.offset = if next == floor { (0., 0.) } else { offset };
+        self.zoom_anchor = anchor;
         if relative {
             self.pending_scale = Some(next);
             self.factor = self.fit * next;
@@ -197,11 +216,26 @@ impl Loupe {
 
     // Resolve before drawing so a thumbnail alone cannot choose pixel steps.
     // Return a cycle target only when it needs a shooting-focus anchor.
-    fn resolve_input(&mut self, fit: f32, ready: bool, zoom: &mut bool) -> Option<f32> {
+    fn resolve_input(
+        &mut self,
+        fit: f32,
+        size: Option<(u32, u32)>,
+        zoom: &mut bool,
+    ) -> Option<f32> {
         self.fit = fit;
-        self.scale_ready = ready;
-        if !ready {
-            return None;
+        let previous = std::mem::replace(&mut self.scale_size, size);
+        let size = size?;
+        // A camera preview and Full can cover the same upright crop at
+        // different pixel dimensions. Keep the normalized point under the
+        // last gesture (or the center after panning) until layer clamps it.
+        if *zoom
+            && let Some(old) = previous
+            && old != size
+            && oxy_media::preview_aspect_matches(old, size)
+        {
+            let (x, y) = self.zoom_anchor;
+            self.offset.0 = x + (self.offset.0 - x) * size.0 as f32 / old.0 as f32;
+            self.offset.1 = y + (self.offset.1 - y) * size.1 as f32 / old.1 as f32;
         }
         if let Some(requested) = self.pending_scale.take() {
             let applied = requested.min((4. / fit).max(1.));
@@ -496,15 +530,7 @@ impl Viewer {
         {
             let size = frame.size;
             if let Some(r) = focus::regions(info, size, details.width.zip(details.height)).first() {
-                let dims = (
-                    size.0 as f32 * target / scale,
-                    size.1 as f32 * target / scale,
-                );
-                self.loupe.pan(
-                    (0.5 - r.x - r.w / 2.) * dims.0,
-                    (0.5 - r.y - r.h / 2.) * dims.1,
-                    dims,
-                );
+                self.loupe.center_region(r, size, target / scale);
             }
         }
     }
@@ -651,7 +677,10 @@ impl Viewer {
             let (w, h) = frame.size;
             let fit = fitted_scale(self.loupe.viewport, frame.size, scale);
             let ready = self.photo.is_some() || frame.has_source_size;
-            if let Some(target) = self.loupe.resolve_input(fit, ready, &mut self.zoom) {
+            if let Some(target) =
+                self.loupe
+                    .resolve_input(fit, ready.then_some(frame.size), &mut self.zoom)
+            {
                 self.center_focus(frame, target, scale);
             }
             let (layer, dims) = self.loupe.layer(
@@ -813,7 +842,7 @@ mod tests {
         assert_eq!(thumbnail, (1250., 937.5));
         state.step(0.8, true, (0., 0.));
         let mut zoom = true;
-        state.resolve_input(0.2, true, &mut zoom);
+        state.resolve_input(0.2, Some((4000, 3000)), &mut zoom);
         let (_, preview) = state.layer(Some(&image), (4000, 3000), true, viewport, 1., 0.2);
         assert_eq!(preview, (1000., 750.));
         state.reset();
@@ -831,7 +860,7 @@ mod tests {
         assert_eq!(state.offset, (-80., 60.));
         state.step(8., true, anchor);
         let mut zoom = true;
-        state.resolve_input(0.5, true, &mut zoom);
+        state.resolve_input(0.5, Some((1600, 1200)), &mut zoom);
         assert_eq!(state.pending_scale, None);
         assert_eq!(state.factor, 4.);
         assert_eq!(state.offset, (-560., 420.));
@@ -861,7 +890,7 @@ mod tests {
             let mut zoom = false;
             let fit = fitted_scale(viewport, frame.size, scale);
             assert_eq!(
-                state.resolve_input(fit, frame.has_source_size, &mut zoom),
+                state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom),
                 None
             );
             assert_eq!(state.pending_cycles, presses);
@@ -869,12 +898,12 @@ mod tests {
                 Frame::resolve(Some((&thumbnail, None)), &state, Some((8000, 6000)), None).unwrap();
             let fit = fitted_scale(viewport, frame.size, scale);
             assert_eq!(
-                state.resolve_input(fit, frame.has_source_size, &mut zoom),
+                state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom),
                 expected
             );
             assert_eq!(zoom, expected.is_some());
             assert_eq!(state.pending_cycles, 0);
-            assert_eq!(state.resolve_input(fit, true, &mut zoom), None);
+            assert_eq!(state.resolve_input(fit, Some(frame.size), &mut zoom), None);
             assert_eq!(zoom, expected.is_some());
         }
     }
@@ -884,12 +913,12 @@ mod tests {
         for (fit, enlarged) in [(0.12, true), (0.8, false)] {
             let mut state = Loupe::default();
             let mut zoom = false;
-            state.resolve_input(10., false, &mut zoom);
+            state.resolve_input(10., None, &mut zoom);
             state.pending_cycles = 1;
             state.set_percent(0.73, &mut zoom);
             assert_eq!(state.pending_cycles, 0);
             assert_eq!(state.factor, 0.73);
-            state.resolve_input(fit, true, &mut zoom);
+            state.resolve_input(fit, Some((4000, 3000)), &mut zoom);
             assert_eq!(zoom, enlarged);
             assert_eq!(state.factor, 0.73_f32.max(fit));
         }
@@ -914,7 +943,7 @@ mod tests {
     #[test]
     fn percentage_and_steps_preserve_a_panned_center_until_fit() {
         let mut state = Loupe {
-            scale_ready: true,
+            scale_size: Some((4000, 3000)),
             factor: 0.73,
             fit: 0.08,
             offset: (73., -146.),
@@ -928,6 +957,33 @@ mod tests {
         assert_eq!(state.offset, (100., -200.));
         state.set_factor(state.fit, false);
         assert_eq!(state.offset, (0., 0.));
+    }
+
+    #[test]
+    fn replacing_a_preview_respects_the_last_gesture_and_new_pan_bounds() {
+        let viewport = (688., 456.);
+        for (pan, full, expected) in [
+            ((0., 0.), (3000, 2000), (-400., 320.)),
+            ((100., -20.), (3000, 2000), (-400., 350.)),
+            ((-5000., 5000.), (3000, 2000), (-1156., 772.)),
+            ((5000., -5000.), (3000, 2000), (1156., -772.)),
+            ((0., 0.), (6000, 4000), (-900., 720.)),
+            ((0., 0.), (3000, 1800), (-900., 672.)),
+        ] {
+            let mut loupe = Loupe::default();
+            let mut zoom = false;
+            let preview = (6000, 4000);
+            let fit = fitted_scale(viewport, preview, 1.);
+            loupe.resolve_input(fit, Some(preview), &mut zoom);
+            loupe.step(10., zoom, (100., -80.));
+            zoom = true;
+            let (_, dims) = loupe.layer(None, preview, zoom, viewport, 1., fit);
+            loupe.pan(pan.0, pan.1, dims);
+            let fit = fitted_scale(viewport, full, 1.);
+            loupe.resolve_input(fit, Some(full), &mut zoom);
+            loupe.layer(None, full, zoom, viewport, 1., fit);
+            assert_eq!(loupe.offset, expected, "{pan:?} -> {full:?}");
+        }
     }
 
     #[test]

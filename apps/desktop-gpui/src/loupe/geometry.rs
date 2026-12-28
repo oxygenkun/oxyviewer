@@ -215,4 +215,54 @@ mod tests {
             (6000, 3375),
         );
     }
+
+    #[test]
+    fn upright_raw_focus_stays_centered_at_actual_when_full_replaces_preview() {
+        // DSC00529.ARW, EXIF orientation 6. FocusInfo is already upright.
+        let focus = oxy_core::contracts::FocusInfo {
+            coordinate_width: 4672,
+            coordinate_height: 7008,
+            regions: vec![oxy_media::types::FocusRegion {
+                center_x: 2395,
+                center_y: 1204,
+                width: Some(219),
+                height: Some(219),
+            }],
+        };
+        let viewport = (534., 516.);
+        let scale = 2.;
+        let preview = drawable(RgbaImage::new(341, 512));
+        let metadata = Some((7028, 4688));
+        let mut loupe = Loupe {
+            viewport,
+            pending_cycles: 2,
+            ..Loupe::default()
+        };
+        let mut zoom = false;
+        for full in [None, Some((4672, 7008)), Some((4672, 7008))] {
+            loupe.size = full;
+            let frame = Frame::resolve(
+                Some((&preview, None)),
+                &loupe,
+                metadata,
+                Some(AssetKind::Raw),
+            )
+            .unwrap();
+            assert_eq!(frame.size, full.unwrap_or((4688, 7028)));
+            let fit = fitted_scale(viewport, frame.size, scale);
+            let regions = crate::loupe::focus::regions(&focus, frame.size, metadata);
+            let r = &regions[0];
+            let point = (r.x + r.w / 2., r.y + r.h / 2.);
+            if let Some(target) =
+                loupe.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom)
+            {
+                loupe.center_region(r, frame.size, target / scale);
+            }
+            let (_, dims) = loupe.layer(Some(&preview), frame.size, zoom, viewport, scale, fit);
+            assert_eq!(loupe.factor, 1.);
+            let x = (loupe.origin.0 + point.0 * dims.0 - viewport.0 / 2.) * scale;
+            let y = (loupe.origin.1 + point.1 * dims.1 - viewport.1 / 2.) * scale;
+            assert!(x.abs() <= 0.5 && y.abs() <= 0.5, "{full:?}: ({x}, {y})");
+        }
+    }
 }
