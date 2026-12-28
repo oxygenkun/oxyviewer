@@ -372,6 +372,38 @@ mod tests {
     #[test]
     #[ignore = "requires DSC00529.ARW and DSC00449.HIF"]
     fn mixed_camera_delivery_releases_resources() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        verify_deliveries(
+            ["DSC00529.ARW", "DSC00449.HIF"].map(|file| root.join(file).canonicalize().unwrap()),
+            Duration::ZERO,
+        );
+    }
+
+    // No dependency on an unobscured window. This measures host CPU images and
+    // leases only. Use the window replay independently for GPU and frame times.
+    #[test]
+    #[ignore = "requires OXY_GPUI_SOAK_DIR with twelve ordinary camera JPEGs"]
+    fn repeated_camera_delivery_drains_after_soak() {
+        let root = std::fs::canonicalize(std::env::var_os("OXY_GPUI_SOAK_DIR").unwrap()).unwrap();
+        let mut paths: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("jpg")))
+            .collect();
+        paths.sort();
+        assert_eq!(paths.len(), 12);
+        let seconds = std::env::var("OXY_GPUI_SOAK_SECONDS").map_or(1800, |s| s.parse().unwrap());
+        let start = Instant::now();
+        let sequence = paths
+            .into_iter()
+            .cycle()
+            .enumerate()
+            .take_while(|(i, _)| *i < 12 || start.elapsed().as_secs() < seconds)
+            .map(|(_, p)| p);
+        verify_deliveries(sequence, Duration::from_secs(3));
+    }
+
+    fn verify_deliveries(paths: impl IntoIterator<Item = std::path::PathBuf>, dwell: Duration) {
         let _registry = crate::app::services::isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
@@ -381,12 +413,7 @@ mod tests {
             async_channel::bounded(1).0,
         )
         .unwrap();
-        for (id, file) in ["DSC00529.ARW", "DSC00449.HIF"].into_iter().enumerate() {
-            let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../tests/fixtures")
-                .join(file)
-                .canonicalize()
-                .unwrap();
+        for (id, path) in paths.into_iter().enumerate() {
             let request = Request::new(id + 1, path.clone());
             let photo = services
                 .preview(request.clone())
@@ -407,12 +434,12 @@ mod tests {
                 path
             );
             let mut expected = 0u64;
-            let mut received = 0u64;
+            let mut tiles = Vec::new();
             loop {
                 match updates.recv_blocking().unwrap() {
                     Update::Paged(_) => panic!("Unexpected oversized fixture"),
                     Update::Begin(w, h) => expected = u64::from(w) * u64::from(h),
-                    Update::Pixels(tile) => received += u64::from(tile.w) * u64::from(tile.h),
+                    Update::Pixels(tile) => tiles.push(tile),
                     Update::Finished(result) => {
                         result.unwrap();
                         break;
@@ -420,8 +447,21 @@ mod tests {
                 }
             }
             assert!(expected > 0);
+            let received = tiles
+                .iter()
+                .map(|t| u64::from(t.w) * u64::from(t.h))
+                .sum::<u64>();
             assert_eq!(expected, received);
-            drop((photo, thumb));
+            if !dwell.is_zero() {
+                println!(
+                    "delivery={} tile_bytes={} preview_reused={}",
+                    id + 1,
+                    received * 4,
+                    photo.reused
+                );
+                std::thread::sleep(dwell);
+            }
+            drop((photo, thumb, tiles));
         }
         let registry = &services.core.media_resources;
         let stats = registry.stats();

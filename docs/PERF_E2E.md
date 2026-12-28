@@ -135,6 +135,7 @@ Tauri 在写报告时将当前选择的 `media_opens` 记录到对应的 `.stder
 | 场景 | 图片类型 | 冷/热 | 关键预算 |
 | --- | --- | --- | --- |
 | `folder-open-100k` | 10 万个合成 PNG（列表基准与格式无关） | 冷 | firstPageMs ≤ 300 |
+| `folder-switch` | 起始目录和 20 个子目录各 96 张 PNG | 冷 | 新目录首图可画、旧首图消失、末目录完整保留、租约归零 |
 | `cold-preview-arw` | `tests/fixtures/DSC00529.ARW` | 冷 | firstPreviewMs ≤ 800 |
 | `cold-preview-hif` | `tests/fixtures/DSC00449.HIF` | 冷 | firstPreviewMs ≤ 800 |
 | `cold-preview-jpeg` | 合成 JPEG | 冷 | firstPreviewMs ≤ 800（走受控 original resource 路径） |
@@ -336,10 +337,29 @@ OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均
 再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。
 窗口遮挡会暂停帧回调，各窗口测试应串行。失败的采样另存为 `.json.failed`。
 
+WebView 的 `folder-switch` 通过常规打开入口切换目录。每次检查新目录的
+首个缩略图 URL 已在可画节点上，并记录 `folder-switch:ready`。最后一个目录
+等待所有缩略图就绪，在 5 秒发布保护期和心跳结束后检查租约，最多等 11 秒。
+该检查不测合成器呈现或独立 WebView 进程的内存。
+
 `OXY_GPUI_LOOP_DWELL_MS=2000 pnpm gpui:perf loop 75 <12 个路径>`
 在每次 Full 后额外停留两秒。loop 使用 smoke 模式，关闭推测性邻图。
 macOS 非 loop 记录独立进程的 user、kernel、wall 秒数和峰值 RSS。
 `OXY_PREVIEW_TRACE=1` 单独开启一次追踪回放，Core 最多记录 16,384 条事件。
 用 requestId 和 job 关联入队、合并、实际生产和取消尾时，先检查 dropped。
 GPUI 报告含 trace 和邻图预算、解码数据，WebView 原生事件在 stderr 日志。
+若 GPUI 退出超时，`.json.failed` 中的追踪可包含 `event=shutdown_timeout`。
+这是截止时刻的快照。没有返回事件的请求仍可能在执行，不能按零耗时处理。
 Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏。
+
+窗口会被遮挡时可另跑 GPUI 服务层的 30 分钟循环。准备 12 张无需区域
+加载的普通相机 JPG，使用绝对目录。每次检查预览、元数据、缩略图和
+Full 瓦片覆盖，持有 CPU 瓦片 3 秒，结束检查租约与工作线程。
+该测试未创建 GPU 纹理。可用 `OXY_GPUI_SOAK_SECONDS` 调整时长，
+至少完成一轮。
+
+```sh
+OXY_GPUI_SOAK_DIR=/absolute/path/to/photos cargo test --release --locked \
+  -p oxyviewer-gpui --bin oxyviewer-gpui repeated_camera_delivery_drains_after_soak \
+  -- --ignored --nocapture --test-threads=1
+```
