@@ -384,3 +384,18 @@ OXY_GPUI_SOAK_DIR=/absolute/path/to/photos cargo test --release --locked \
 `tag_steps` 是当前扫描阶段的计数，进入读取内嵌标签阶段时会重新计数。
 `indexing` 表示索引队列仍有待处理或活动项。获取不到新快照时跳过该样本。
 最后一次交付后另等最多 60 秒检查扫描和索引排空，应用关闭仍使用 3 秒上限。
+
+### GPUI 跨页选择与切目录
+
+先用上面的 WebView runner 生成 `folder-open-100k` 和 `folder-switch` 两个场景的夹具，再运行
+
+```sh
+OXY_GPUI_PAGING_FIXTURE="$PWD/tests/perf/generated/folder-open-100k-100000" \
+OXY_GPUI_SWITCH_FIXTURE="$PWD/tests/perf/generated/folder-switch" pnpm gpui:quality
+```
+
+跨页检查从索引 127 开始 Shift 选择，核对筛选和清除筛选后的文件顺序。
+第二个变量开启连续切换 20 个目录的检查。奇数次切换等首图，偶数次等 96 张
+缩略图全部到达。逐项核对已交付缩略图的目录和颜色，最后检查旧图强引用与
+读租约、UI 租约归零。`first_ms` 截止到首张缩略图进入网格，未计入屏幕呈现。
+`retired` 只统计仍有强引用的旧图，不能反映 GPU 驱动实际回收的字节数。
