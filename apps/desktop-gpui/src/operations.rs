@@ -460,9 +460,10 @@ impl Viewer {
         }
         if action == SetZoom {
             if let Some(value) = self.operations.zoom.as_deref().and_then(percent) {
-                self.loupe.reset();
-                self.zoom = value > self.loupe.fit;
-                self.loupe.factor = value.max(self.loupe.fit);
+                let zoom = value > self.loupe.fit;
+                self.loupe
+                    .set_factor(value.max(self.loupe.fit), self.zoom && zoom);
+                self.zoom = zoom;
                 self.operations.zoom = None;
                 self.operations.open = false;
             }

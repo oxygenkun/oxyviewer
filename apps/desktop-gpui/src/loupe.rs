@@ -132,6 +132,18 @@ impl Loupe {
         self.navigator_drag = None;
     }
 
+    // Preserve the source point under the viewport center for the percentage
+    // field, Actual and keyboard steps. Layer clamps it to the new bounds.
+    pub fn set_factor(&mut self, factor: f32, zoom: bool) {
+        let previous = self.factor;
+        let offset = self.offset;
+        self.reset();
+        self.factor = factor;
+        if zoom && previous > 0. {
+            self.offset = (offset.0 * factor / previous, offset.1 * factor / previous);
+        }
+    }
+
     fn step(&mut self, ratio: f32, zoom: bool, loading: bool) {
         let old = if zoom { self.factor } else { self.fit };
         if self.fit == 0. && (!zoom || self.pending_scale.is_some()) {
@@ -144,6 +156,10 @@ impl Loupe {
         } else {
             (old * ratio).clamp(self.fit, self.fit.max(4.))
         };
+        if zoom && old > 0. {
+            self.offset.0 *= self.factor / old;
+            self.offset.1 *= self.factor / old;
+        }
         if self.pending_scale.is_some() || (!zoom && loading) {
             self.pending_scale = Some(self.factor / self.fit);
         }
@@ -391,6 +407,7 @@ impl Viewer {
         if old <= 0. {
             return;
         }
+        let offset = self.loupe.offset;
         self.zoom_by(ratio);
         let scale = self.loupe.factor / old;
         let left = self
@@ -399,10 +416,7 @@ impl Viewer {
             .left;
         let x = f32::from(point.x) - left - self.loupe.viewport.0 * 0.5;
         let y = f32::from(point.y) - HEADER - self.loupe.viewport.1 * 0.5;
-        self.loupe.offset = (
-            x - (x - self.loupe.offset.0) * scale,
-            y - (y - self.loupe.offset.1) * scale,
-        );
+        self.loupe.offset = (x - (x - offset.0) * scale, y - (y - offset.1) * scale);
     }
 
     pub fn can_zoom(&self) -> bool {
@@ -769,6 +783,24 @@ mod tests {
         );
         assert_eq!(super::fitted_scale((888., 800.), (1600, 960), 2.), 1.);
         assert!(super::fitted_scale((70., 50.), (100, 100), 1.) > 0.);
+    }
+
+    #[test]
+    fn percentage_and_steps_preserve_a_panned_center_until_fit() {
+        let mut state = Loupe {
+            factor: 0.73,
+            fit: 0.08,
+            offset: (73., -146.),
+            ..Default::default()
+        };
+        state.set_factor(1., true);
+        assert_eq!(state.offset, (100., -200.));
+        state.set_factor(2., true);
+        assert_eq!(state.offset, (200., -400.));
+        state.step(0.5, true, false);
+        assert_eq!(state.offset, (100., -200.));
+        state.set_factor(state.fit, false);
+        assert_eq!(state.offset, (0., 0.));
     }
 
     #[test]

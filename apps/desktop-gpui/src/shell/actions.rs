@@ -566,7 +566,7 @@ impl Viewer {
             Step(step) if !self.grid.shown => self.zoom_by(1.25_f32.powi(step)),
             CycleZoom if self.can_zoom() => self.cycle_zoom(window.scale_factor()),
             Zoom | Fit | Actual if self.can_zoom() => {
-                self.loupe.reset();
+                self.loupe.set_factor(1., self.zoom && *cmd == Actual);
                 self.zoom = *cmd == Actual || (*cmd == Zoom && !self.zoom);
             }
             Toggle(Panel::Sidebar) => self.layout.sidebar = !self.layout.sidebar,
