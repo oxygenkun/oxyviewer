@@ -33,11 +33,12 @@ pub(super) struct ConversionPlan {
 fn streaming_plan(
     encoded_dimensions: crate::types::EncodedDimensions,
     bytes: u64,
+    metadata_bytes: u64,
 ) -> Result<ConversionPlan, MediaError> {
     let decode = libjpeg::plan_decode(encoded_dimensions, THUMBNAIL_EDGE);
-    // Reserve both encoded inputs, reduced RGB, resampling buffers and scratch.
+    // Reserve the source, metadata copy, reduced RGB, resampling buffers and scratch.
     let inputs = bytes
-        .checked_mul(2)
+        .checked_add(metadata_bytes)
         .ok_or(MediaError::InvalidMediaRequest)?;
     Ok(ConversionPlan {
         cost: super::pixels::estimate(decode.output.0, 6, inputs)?,
@@ -46,11 +47,15 @@ fn streaming_plan(
 }
 
 pub(super) fn plan_conversion(
-    dimensions: crate::types::EncodedDimensions,
+    header: &Header,
     bytes: &[u8],
     cancellation: &CancellationToken,
 ) -> Result<ConversionPlan, MediaError> {
-    let mut plan = streaming_plan(dimensions, bytes.len() as u64)?;
+    let dimensions = header
+        .encoded_dimensions
+        .ok_or(MediaError::InvalidMediaRequest)?;
+    let metadata = header.metadata_prefix(bytes).unwrap_or(bytes);
+    let mut plan = streaming_plan(dimensions, bytes.len() as u64, metadata.len() as u64)?;
     let remaining = decode_control::CONVERSION_BYTES.saturating_sub(plan.cost);
     // Ordinary JPEGs keep the existing 4:4:4 estimate and scratch allowance.
     let estimate = super::pixels::pixel_bytes(dimensions.0, 6)?;
@@ -83,10 +88,10 @@ pub(crate) fn encode_jpeg_thumbnail(
     let header = jpeg::probe(&mut Cursor::new(&bytes), bytes.len() as u64, || {
         cancellation.is_cancelled()
     })?;
-    let dimensions = header
+    header
         .encoded_dimensions
         .ok_or_else(|| MediaError::CacheArtifact("camera JPEG has no dimensions".into()))?;
-    let conversion = plan_conversion(dimensions, &bytes, cancellation)?;
+    let conversion = plan_conversion(&header, &bytes, cancellation)?;
     let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
         cancellation.is_cancelled()
     })?;
@@ -123,8 +128,10 @@ pub(super) fn decode_frame(
 ) -> Result<DecodedJpeg, MediaError> {
     let timing = std::env::var_os("OXY_ANALYSIS_TIMING").is_some();
     let started = std::time::Instant::now();
-    let mut decoder = JpegDecoder::new(Cursor::new(&bytes))?;
-    let mut profile = jpeg::color::profile(embedded.unwrap_or(primary), decoder.icc_profile()?)?;
+    let header = embedded.unwrap_or(primary);
+    let mut decoder =
+        JpegDecoder::new(Cursor::new(header.metadata_prefix(bytes).unwrap_or(bytes)))?;
+    let mut profile = jpeg::color::profile(header, decoder.icc_profile()?)?;
     if let Some(profile) = &profile {
         let profile = lcms2::Profile::new_icc(profile)
             .map_err(|error| MediaError::Color(error.to_string()))?;
@@ -265,15 +272,55 @@ mod tests {
     use super::*;
     use image::DynamicImage;
     #[test]
-    fn large_camera_thumbnail_reserves_reduced_rgb_and_both_inputs() {
+    fn large_camera_thumbnail_reserves_reduced_rgb_source_and_metadata() {
         let source = crate::types::EncodedDimensions((11648, 8736).into());
-        let plan = streaming_plan(source, 68_000_000).unwrap();
+        let plan = streaming_plan(source, 68_000_000, 65536).unwrap();
         assert_eq!(plan.decode.output.0, (1456, 1092).into());
         assert!(plan.cost < decode_control::CONVERSION_BYTES);
-        assert!(plan.cost >= 2 * 68_000_000 + 1456 * 1092 * 6);
-        let large = streaming_plan(source, 128 * 1024 * 1024).unwrap();
+        assert!(plan.cost >= 68_000_000 + 65536 + 1456 * 1092 * 6);
+        let large = streaming_plan(source, 128 * 1024 * 1024, 128 * 1024 * 1024).unwrap();
         assert!(large.cost > decode_control::CONVERSION_BYTES);
-        assert!(streaming_plan(source, u64::MAX).is_err());
+        assert!(streaming_plan(source, u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn thumbnail_charges_entropy_once_and_keeps_exif_and_icc() {
+        let mut bytes = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut bytes);
+        encoder
+            .set_icc_profile(lcms2::Profile::new_srgb().icc().unwrap())
+            .unwrap();
+        encoder
+            .set_exif_metadata(vec![
+                b'I', b'I', 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0,
+                0, 0,
+            ])
+            .unwrap();
+        encoder
+            .encode_image(&DynamicImage::new_rgb8(80, 60))
+            .unwrap();
+        let mut header =
+            jpeg::probe(&mut Cursor::new(&bytes), bytes.len() as u64, || false).unwrap();
+        let cancellation = CancellationToken::default();
+        let plan = plan_conversion(&header, &bytes, &cancellation).unwrap();
+        let prefix = header.metadata_prefix(&bytes).unwrap();
+        assert!(prefix.len() < bytes.len());
+        let decoded = decode_frame(
+            &bytes,
+            &header,
+            None,
+            plan.decode,
+            THUMBNAIL_EDGE,
+            &cancellation,
+        )
+        .unwrap();
+        assert_eq!(decoded.image.width(), 60);
+        assert_eq!(decoded.image.height(), 80);
+        assert!(decoded.profile.is_some());
+
+        header.scan_length_offset = None;
+        let fallback = plan_conversion(&header, &bytes, &cancellation).unwrap();
+        assert_eq!(fallback.cost - plan.cost, bytes.len() - prefix.len());
     }
 
     #[test]
@@ -292,8 +339,9 @@ mod tests {
         bytes[sos + 12] = 0;
         let source = crate::types::EncodedDimensions((9505, 6337).into());
         let cancellation = CancellationToken::default();
-        let plan = plan_conversion(source, &bytes, &cancellation).unwrap();
-        let streaming = streaming_plan(source, bytes.len() as u64).unwrap();
+        let header = jpeg::probe(&mut Cursor::new(&bytes), bytes.len() as u64, || false).unwrap();
+        let plan = plan_conversion(&header, &bytes, &cancellation).unwrap();
+        let streaming = streaming_plan(source, bytes.len() as u64, bytes.len() as u64).unwrap();
         let blocks = 595 * 397 * 6;
         let row_table = 397 * 4 * size_of::<usize>();
         assert_eq!(plan.cost - streaming.cost, blocks * 128 + row_table);
@@ -302,7 +350,7 @@ mod tests {
         // Substituting a 4:4:4 stream with the exact same dimensions must
         // fail before libjpeg allocates coefficients or reads entropy.
         bytes[sof + 11] = 0x11;
-        let rejected = plan_conversion(source, &bytes, &cancellation).unwrap();
+        let rejected = plan_conversion(&header, &bytes, &cancellation).unwrap();
         assert_eq!(rejected.cost, streaming.cost);
         for decode in [plan.decode, rejected.decode] {
             let error = libjpeg::decode_scaled(&bytes, decode, &cancellation).unwrap_err();
@@ -310,7 +358,7 @@ mod tests {
         }
         cancellation.cancel();
         assert!(matches!(
-            plan_conversion(source, &bytes, &cancellation),
+            plan_conversion(&header, &bytes, &cancellation),
             Err(MediaError::Cancelled)
         ));
     }

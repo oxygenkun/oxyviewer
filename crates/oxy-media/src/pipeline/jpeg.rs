@@ -47,7 +47,7 @@ pub(crate) fn thumbnail(
             let length = input.bytes().len() as u64;
             let primary = jpeg::probe(&mut reader, length, || cancellation.is_cancelled())?;
             let probe_ms = started.elapsed().as_millis() as u64;
-            let dimensions = primary.encoded_dimensions.ok_or_else(|| {
+            primary.encoded_dimensions.ok_or_else(|| {
                 MediaError::CacheArtifact("JPEG has no bounded SOF dimensions".into())
             })?;
             if planner::can_deliver_original(&primary, length) {
@@ -64,13 +64,7 @@ pub(crate) fn thumbnail(
             let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
             for (range, candidate) in planner::plan_embedded_candidates(&primary, candidates) {
                 let bytes = jpeg_range(input.bytes(), range.offset, range.length)?;
-                let conversion = plan_conversion(
-                    candidate
-                        .encoded_dimensions
-                        .expect("eligible candidate has dimensions"),
-                    bytes,
-                    cancellation,
-                )?;
+                let conversion = plan_conversion(&candidate, bytes, cancellation)?;
                 let _permit =
                     match decode_control::acquire_conversion(priority, conversion.cost, &|| {
                         cancellation.is_cancelled()
@@ -122,7 +116,7 @@ pub(crate) fn thumbnail(
                     Err(error) => return Err(error),
                 }
             }
-            let conversion = plan_conversion(dimensions, input.bytes(), cancellation)?;
+            let conversion = plan_conversion(&primary, input.bytes(), cancellation)?;
             let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
                 cancellation.is_cancelled()
             })?;

@@ -514,8 +514,11 @@ Use `check.py --scope heif --full --enforce-budgets` for the complete
 HIF and HEIF group with the same first and repeat preview limits.
 The active-frame sweep additionally checks full delivery at the exact
 camera crop, including RW2 files with a native second JPEG.
-The 256 MiB thumbnail conversion pool reserves space for JPEG inputs,
-scaled pixels, scratch and multi-scan coefficients. If the conservative
+The 256 MiB thumbnail conversion pool reserves space for the JPEG source,
+the metadata decoder's copy, scaled pixels, scratch and multi-scan coefficients.
+The copy ends after the first start-of-scan segment. If the probe cannot
+bound that segment, the decoder and its reservation use the entire input.
+The pixel decoder always receives the original byte range. If the conservative
 estimate is too large, the decoder inspects at most 1 MiB of header data
 to price the padded blocks and row tables. It checks that reservation again
 before decompression. A failed probe leaves only single-scan decoding eligible.

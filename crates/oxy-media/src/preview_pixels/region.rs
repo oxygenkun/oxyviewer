@@ -6,14 +6,14 @@ use crate::{
     types::{EncodedDimensions, PixelDimensions, PreviewContentRect, PreviewGeometry},
 };
 use image::{ImageDecoder, RgbaImage, codecs::jpeg::JpegDecoder, metadata::Orientation};
-use std::io::Cursor;
+use std::{io::Cursor, sync::Arc};
 
 const MAX_REGION_PIXELS: u64 = 16 * 1024 * 1024;
 
 /// Immutable encoded source. Concurrent requests have independent decoder and
 /// color-transform state and return upright, opaque sRGB pixels.
 pub struct LargeJpeg {
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     encoded: EncodedDimensions,
     orientation: Orientation,
     content: PreviewContentRect,
@@ -33,6 +33,14 @@ impl LargeJpeg {
     }
 
     pub fn open(bytes: Vec<u8>, geometry: Option<PreviewGeometry>) -> Result<Self, MediaError> {
+        Self::open_shared(Arc::new(bytes), geometry)
+    }
+
+    /// Share one validated original with an in-flight fitted preview.
+    pub fn open_shared(
+        bytes: Arc<Vec<u8>>,
+        geometry: Option<PreviewGeometry>,
+    ) -> Result<Self, MediaError> {
         let mut reader = Cursor::new(bytes.as_slice());
         let header = jpeg::probe(&mut reader, bytes.len() as u64, || false)?;
         let encoded = header
@@ -46,14 +54,9 @@ impl LargeJpeg {
         }
         libjpeg::check_single_scan(&bytes, encoded)?;
 
-        // The JPEG metadata decoder copies its input. Supply only the header
-        // through the first SOS segment, never a copy of the entropy stream.
-        let offset = reader.position() as usize;
-        let size = bytes
-            .get(offset..offset + 2)
+        let prefix = header
+            .metadata_prefix(&bytes)
             .ok_or(MediaError::InvalidMediaRequest)?;
-        let end = offset + usize::from(u16::from_be_bytes([size[0], size[1]]));
-        let prefix = bytes.get(..end).ok_or(MediaError::InvalidMediaRequest)?;
         let restarts = libjpeg::RestartRows::parse(prefix, encoded);
         let mut decoder = JpegDecoder::new(Cursor::new(prefix))?;
         if decoder.dimensions() != (encoded.0.width, encoded.0.height) {
@@ -372,7 +375,9 @@ mod tests {
         assert!(!LargeJpeg::needed(&bytes));
         bytes[sof + 8] = 1;
         assert!(LargeJpeg::needed(&bytes));
-        let source = LargeJpeg::open(bytes.clone(), None).unwrap();
+        let shared = Arc::new(bytes.clone());
+        let source = LargeJpeg::open_shared(Arc::clone(&shared), None).unwrap();
+        assert!(Arc::ptr_eq(&source.bytes, &shared));
         assert!(matches!(
             source.region(0, 0, 4097, 4096, || false),
             Err(MediaError::InvalidMediaRequest)

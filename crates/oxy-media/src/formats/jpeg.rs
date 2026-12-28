@@ -48,6 +48,20 @@ pub(crate) struct Header {
     pub has_icc: bool,
     pub has_edit_metadata: bool,
     pub complete: bool,
+    pub scan_length_offset: Option<u64>,
+}
+
+impl Header {
+    /// The metadata decoder owns its input. Stop after the first scan header
+    /// so it doesn't copy entropy that only the pixel decoder will consume.
+    pub(crate) fn metadata_prefix<'a>(&self, bytes: &'a [u8]) -> Option<&'a [u8]> {
+        let offset = usize::try_from(self.scan_length_offset?).ok()?;
+        let size = usize::from(u16::from_be_bytes(*bytes.get(offset..)?.first_chunk()?));
+        if size < 2 {
+            return None;
+        }
+        bytes.get(..offset.checked_add(size)?)
+    }
 }
 
 /// A reader may be limited to an MPF range. `base` is its absolute start;
@@ -81,6 +95,7 @@ pub(crate) fn probe(
         }
         let marker = magic[1];
         if marker == 0xda {
+            header.scan_length_offset = Some(reader.stream_position()?);
             header.complete = true;
             return Ok(header);
         }
@@ -153,6 +168,22 @@ pub(crate) fn probe(
 mod tests {
     use super::*;
     use std::io::{BufReader, Cursor};
+
+    #[test]
+    fn metadata_prefix_uses_marker_boundaries_and_requires_the_entire_scan_header() {
+        let mut bytes = vec![
+            0xff, 0xd8, 0xff, 0xe0, 0, 4, 0xff, 0xda, 0xff, 0xff, 0xda, 0, 8, 1, 1, 0, 0, 63, 0,
+            42, 43,
+        ];
+        let header = probe(&mut Cursor::new(&bytes), bytes.len() as u64, || false).unwrap();
+        assert_eq!(header.metadata_prefix(&bytes), Some(&bytes[..19]));
+        for end in 0..19 {
+            assert!(header.metadata_prefix(&bytes[..end]).is_none());
+        }
+        bytes[12] = 1;
+        assert!(header.metadata_prefix(&bytes).is_none());
+        assert!(Header::default().metadata_prefix(&bytes).is_none());
+    }
 
     #[test]
     fn metadata_budget_keeps_primary_dimensions_without_reading_entropy() {
