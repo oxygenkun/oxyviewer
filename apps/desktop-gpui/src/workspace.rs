@@ -306,36 +306,71 @@ impl Session {
     }
 
     pub fn refresh_match(&mut self, i: usize) {
-        self.revision += 1;
-        if self.filters == Filters::default() {
+        self.refresh_matches([i]);
+    }
+
+    /// Merge a batch once. A single change still uses the original in-place
+    /// insert/remove path. Preserve the stable photo indices and selection.
+    pub fn refresh_matches(&mut self, indices: impl IntoIterator<Item = usize>) {
+        let mut changed = Vec::new();
+        for i in indices {
+            self.revision += 1;
+            if self.filters != Filters::default()
+                && self.visible.binary_search(&i).is_ok() != self.matches(i)
+            {
+                changed.push(i);
+            }
+        }
+        if changed.is_empty() {
             return;
         }
-        match (self.visible.binary_search(&i), self.matches(i)) {
-            (Ok(pos), false) => {
-                self.visible.remove(pos);
-                self.bursts.invalidate();
+        self.bursts.invalidate();
+        changed.sort_unstable();
+        changed.dedup();
+        let start = self.visible.partition_point(|&i| i < changed[0]);
+        let end = self
+            .visible
+            .partition_point(|&i| i <= changed[changed.len() - 1]);
+        if changed.len() == 1 {
+            if start == end {
+                self.visible.insert(start, changed[0]);
+            } else {
+                self.visible.remove(start);
             }
-            (Err(pos), true) => {
-                self.visible.insert(pos, i);
-                self.bursts.invalidate();
-            }
-            _ => {}
+            return;
         }
+        // Each changed photo toggles membership. Copy only the affected span.
+        let mut merged = Vec::with_capacity(end - start + changed.len());
+        let mut old = self.visible[start..end].iter().copied().peekable();
+        for i in changed {
+            while let Some(index) = old.next_if(|&index| index < i) {
+                merged.push(index);
+            }
+            if old.next_if_eq(&i).is_none() {
+                merged.push(i);
+            }
+        }
+        merged.extend(old);
+        self.visible.splice(start..end, merged);
     }
 
     pub fn project(&mut self, value: &MetadataProjection) {
-        let Some(i) = self.index(&value.path) else {
-            return;
-        };
+        if let Some(i) = self.apply_projection(value) {
+            self.refresh_match(i);
+        }
+    }
+
+    pub fn apply_projection(&mut self, value: &MetadataProjection) -> Option<usize> {
+        let i = self.index(&value.path)?;
         let marks = &mut self.marks[i];
         if value.status != ResourceLoadStatus::Ready || marks.revision > value.state_revision {
-            return;
+            return None;
         }
         marks.revision = value.state_revision;
         marks.rating = value.rating.unwrap_or_default();
         marks.pick = value.pick_label;
         marks.color.clone_from(&value.color_label);
-        self.refresh_match(i);
+        Some(i)
     }
 
     pub fn path(&self, index: usize) -> &Path {
@@ -679,6 +714,33 @@ mod tests {
         layout.inspector = false;
         assert_eq!(layout.columns(1200.).center, 1200.);
     }
+    #[test]
+    fn batch_matches_equal_full_filter_with_duplicate_updates_and_selection() {
+        let mut s = Session::default();
+        s.add((0..100).map(|i| format!("{i}.jpg").into()).collect());
+        s.filters.minimum = 3;
+        for i in (0..100).step_by(2) {
+            s.marks[i].rating = 3;
+        }
+        s.filter(String::new());
+        s.selected = Some(26);
+        for changes in [
+            vec![97, 15, 9, 12, 15, 24, 0],
+            vec![26],
+            vec![26, 26],
+            vec![1, 3, 5],
+        ] {
+            for &i in &changes {
+                s.marks[i].rating = 5 - s.marks[i].rating;
+            }
+            s.refresh_matches(changes);
+            assert_eq!(s.selected, Some(26));
+            let incremental = s.visible.clone();
+            s.filter(String::new());
+            assert_eq!(incremental, s.visible);
+        }
+    }
+
     #[test]
     fn tag_filter_matches_children_and_combines_with_filename() {
         let mut s = Session::default();

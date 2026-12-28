@@ -494,6 +494,7 @@ impl Viewer {
             ));
             self.operations.progress = Some(p);
         }
+        let mut updated = Vec::new();
         for projection in changes.projections.values() {
             if let Some(i) = self.session.index(&projection.path)
                 && projection.state_revision >= self.session.marks[i].revision
@@ -504,8 +505,9 @@ impl Viewer {
                     self.management.failed.remove(&i);
                 }
             }
-            self.session.project(projection);
+            updated.extend(self.session.apply_projection(projection));
         }
+        self.session.refresh_matches(updated);
         for path in changes.tags {
             if let Some(i) = self.session.index(&path) {
                 self.management.dirty.insert(i);
@@ -625,6 +627,7 @@ impl Viewer {
                 match result {
                     Ok((Ok((all, rows, embedded)), failure, failed, projections)) => {
                         view.management.failed.extend(failed);
+                        let mut updated = Vec::new();
                         for p in projections {
                             if p.status == oxy_core::contracts::ResourceLoadStatus::Error
                                 && let Some(i) = view.session.index(&p.path)
@@ -632,9 +635,10 @@ impl Viewer {
                             {
                                 view.management.failed.insert(i);
                             } else {
-                                view.session.project(&p);
+                                updated.extend(view.session.apply_projection(&p));
                             }
                         }
+                        view.session.refresh_matches(updated);
                         // An older summary must not undo a committed edit or restore a deleted tag.
                         if tag_revision != view.management.tag_revision {
                             view.management.dirty.extend(batch);
@@ -674,6 +678,7 @@ impl Viewer {
                         if failure.is_some() {
                             view.management.notice = failure;
                         }
+                        let mut changed_tags = Vec::new();
                         for row in rows {
                             if let Some(i) = view.session.index(&row.path) {
                                 let tags: Vec<_> =
@@ -688,10 +693,11 @@ impl Viewer {
                                         && previous != Some(has_embedded))
                                 {
                                     marks.tags = tags;
-                                    view.session.refresh_match(i);
+                                    changed_tags.push(i);
                                 }
                             }
                         }
+                        view.session.refresh_matches(changed_tags);
                     }
                     Ok((Err(e), ..)) => {
                         view.management.failed.extend(batch);
