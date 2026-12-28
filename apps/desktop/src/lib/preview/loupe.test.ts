@@ -3,6 +3,7 @@ import {
   clampPan,
   clampZoom,
   filmstripItemWidth,
+  filmstripWindow,
   fitSize,
   getNavigatorViewport,
   MAX_PIXEL_ZOOM_PERCENT,
@@ -29,6 +30,20 @@ describe("loupe geometry", () => {
     expect(filmstripItemWidth(116, "portrait")).toBe(70);
     expect(filmstripItemWidth(180, "portrait")).toBe(114);
     expect(filmstripItemWidth(300, "portrait")).toBe(195);
+  });
+
+  it("shares the current sparse page without looking up earlier filmstrip positions", () => {
+    const seen: number[] = [];
+    const items = [{ index: 99997 }, { index: 99998 }, { index: 99999 }];
+    const { slots, byId } = filmstripWindow(items, index => {
+      seen.push(index);
+      return index === 99998 ? undefined : { id: String(index), version: 1 };
+    });
+    expect(slots[1]).toEqual({ item: items[1], asset: undefined });
+    expect(byId.get("99999")).toBe(slots[2].asset);
+    expect(seen).toEqual([99997, 99998, 99999]);
+    const changed = filmstripWindow(items, index => ({ id: String(index), version: 2 }));
+    expect(changed.byId.get("99999")?.version).toBe(2);
   });
 
   it("prioritizes visible filmstrip items from the viewport center", () => {

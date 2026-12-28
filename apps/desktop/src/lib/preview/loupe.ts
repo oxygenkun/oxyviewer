@@ -44,6 +44,19 @@ export function shouldFetchFilmstripPage(
     && !isFetchingNextPage;
 }
 
+/** Resolve only mounted slots, including sparse pages, once for rendering and scheduling. */
+export function filmstripWindow<T extends { index: number }, A extends { id: string }>(
+  items: readonly T[], getAsset: (index: number) => A | undefined,
+) {
+  const byId = new Map<string, A>();
+  const slots = items.map((item) => {
+    const asset = getAsset(item.index);
+    if (asset) byId.set(asset.id, asset);
+    return { item, asset };
+  });
+  return { slots, byId };
+}
+
 export interface FilmstripItemRange {
   id: string;
   start: number;

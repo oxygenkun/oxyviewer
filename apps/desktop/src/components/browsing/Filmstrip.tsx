@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { FILMSTRIP_GAP, filmstripItemWidth, orderVisibleFilmstripItems, shouldFetchFilmstripPage } from "@/lib/preview/loupe";
+import { FILMSTRIP_GAP, filmstripItemWidth, filmstripWindow, orderVisibleFilmstripItems, shouldFetchFilmstripPage } from "@/lib/preview/loupe";
 import { requestMetadata } from "@/lib/api";
 import { getBatchedAssetTags } from "@/lib/assets/assetTagBatch";
 import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
@@ -40,12 +40,11 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
   const filmstripRef = useRef<HTMLDivElement>(null);
   const activeIndex = viewport?.indexOf(active.id) ?? assets.indexOf(active);
   const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : assets[index], [assets, viewport]);
-  const assetIds = useMemo(() => assets.map((asset) => asset.id), [assets]);
   const handleSelect = useCallback((id: string, additive: boolean, range: boolean) => {
     if (range && viewport) viewport.range(id, additive);
-    else if (range) selectRange(assetIds, id, additive);
+    else if (range) selectRange(assets.map((asset) => asset.id), id, additive);
     else select(id, additive);
-  }, [assetIds, select, selectRange, viewport]);
+  }, [assets, select, selectRange, viewport]);
   const [filmstripSchedule] = useState(() => new PreviewScheduleScope("loupe-filmstrip"));
   const filmstripItemSize = filmstripItemWidth(filmstripHeight, thumbnailOrientation);
   const filmstripVirtualizer = useVirtualizer({
@@ -57,11 +56,14 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
     overscan: 12,
   });
   const virtualFilmstripItems = filmstripVirtualizer.getVirtualItems();
+  const { slots, byId } = useMemo(
+    () => filmstripWindow(virtualFilmstripItems, getAsset),
+    [virtualFilmstripItems, getAsset],
+  );
   const filmstripViewportStart = filmstripRef.current?.scrollLeft ?? 0;
   const filmstripViewportEnd = filmstripViewportStart + (filmstripRef.current?.clientWidth ?? 0);
   const nextVisibleFilmstripIds = orderVisibleFilmstripItems(
-    virtualFilmstripItems.flatMap((item) => {
-      const asset = getAsset(item.index);
+    slots.flatMap(({ item, asset }) => {
       return asset ? [{ id: asset.id, start: item.start, end: item.end }] : [];
     }),
     filmstripViewportStart,
@@ -87,9 +89,9 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
   }, []);
   const preloadAssets = useMemo(() => [
     ...nearbyPreviewAssets,
-    ...visibleFilmstripIds.flatMap((id) => assets.find((asset) => asset.id === id) ?? [])
+    ...visibleFilmstripIds.flatMap((id) => byId.get(id) ?? [])
       .filter((asset) => !nearbyPreviewAssets.some((nearby) => nearby.id === asset.id)),
-  ], [assets, nearbyPreviewAssets, visibleFilmstripIds]);
+  ], [byId, nearbyPreviewAssets, visibleFilmstripIds]);
 
   const visibleFilmstripIdSet = useMemo(
     () => new Set(visibleFilmstripIds),
@@ -100,14 +102,10 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
     [visibleFilmstripIds],
   );
   const visibleFilmstripAssets = useMemo(() => {
-    const visibleAssets = new Map(virtualFilmstripItems.flatMap((item) => {
-      const asset = getAsset(item.index);
-      return asset ? [[asset.id, asset] as const] : [];
-    }));
     return [active, ...visibleFilmstripIds
       .filter((id) => id !== active.id)
-      .flatMap((id) => visibleAssets.get(id) ?? [])];
-  }, [active, getAsset, virtualFilmstripItems, visibleFilmstripIds]);
+      .flatMap((id) => byId.get(id) ?? [])];
+  }, [active, byId, visibleFilmstripIds]);
   const visibleMetadataPaths = visibleFilmstripAssets.filter(asset => asset.kind !== "video").map((asset) => asset.path);
   const visibleMetadataSignature = visibleMetadataPaths.join("\u0000");
   useEffect(() => {
@@ -118,8 +116,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
   }, [visibleMetadataSignature]);
 
   const filmstripScheduleIntents = useMemo(() => filmstripPreviewIntents(
-    virtualFilmstripItems.flatMap((item) => {
-      const asset = getAsset(item.index);
+    slots.flatMap(({ item, asset }) => {
       return asset ? [{
         asset,
         visible: visibleFilmstripIdSet.has(asset.id),
@@ -127,7 +124,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
       }] : [];
     }),
     active,
-  ), [active, getAsset, virtualFilmstripItems, visibleFilmstripIdSet, filmstripViewportStart, filmstripViewportEnd]);
+  ), [active, slots, visibleFilmstripIdSet, filmstripViewportStart, filmstripViewportEnd]);
   useEffect(() => {
     filmstripSchedule.reconcile(filmstripScheduleIntents);
   }, [filmstripSchedule, filmstripScheduleIntents]);
@@ -162,8 +159,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
           className="filmstrip__track"
           style={{ width: filmstripVirtualizer.getTotalSize() }}
         >
-          {virtualFilmstripItems.map((item) => {
-            const asset = getAsset(item.index);
+          {slots.map(({ item, asset }) => {
             if (!asset) {
               return (
                 <span
