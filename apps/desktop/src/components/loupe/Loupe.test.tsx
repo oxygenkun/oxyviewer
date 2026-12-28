@@ -298,6 +298,51 @@ it("bounds an early wheel gesture at 400% once the actual image size is known", 
   expect(label()).toBe("400%");
 });
 
+it.each(["wheel", "pinch", "pan"])("keeps the RAW point selected by %s when Full replaces the thumbnail", async input => {
+  const raw = { ...assets[0], kind: "raw" as const, path: "/a.arw", extension: "arw" };
+  await act(async () => {
+    useWorkspaceStore.setState({ loupeZoomSensitivity: 100 });
+    client.setQueryData(["asset-details", raw.id], { width: 4688, height: 7028 });
+  });
+  const publish = (level: "thumbnail" | "full", width: number, height: number) => {
+    acceptImageProjection({
+      path: raw.path, sourceRevision: "same", stateRevision: 1, validAt: 1,
+      level, status: "ready", result: {
+        kind: "embedded", renderLevel: level, path: raw.path, width, height,
+        resource: { resourceId: level, url: "blob:" + level, mediaType: "image/jpeg" },
+      },
+    });
+  };
+  markBrowserImageReady("blob:thumbnail", { width: 341, height: 512 });
+  publish("thumbnail", 341, 512);
+  await render([raw]);
+  await act(async () => layout());
+  const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+  const point = { clientX: 594, clientY: 228 };
+  await act(async () => {
+    if (input === "pinch") {
+      stage.dispatchEvent(new Event("gesturestart"));
+      stage.dispatchEvent(Object.assign(new MouseEvent("gesturechange", point), { scale: 12 }));
+    } else {
+      stage.dispatchEvent(new WheelEvent("wheel", { ...point, deltaY: -Math.log(12) / 0.002, ctrlKey: true }));
+    }
+  });
+  if (input === "pan") await act(async () => stage.dispatchEvent(new WheelEvent("wheel", { deltaX: -50 })));
+  const anchor = input === "pan" ? 0 : 150;
+  const normalizedX = () => {
+    const x = parseFloat(host.querySelector<HTMLElement>(".loupe__image")!.style.transform.split("(")[1]);
+    const width = parseFloat(host.querySelector<HTMLElement>(".loupe__render")!.style.width);
+    return (anchor - x) / width;
+  };
+  const before = normalizedX();
+  expect(before).toBeCloseTo((input === "pan" ? 1600 : 1800) / (12 * 600 * 341 / 512), 5);
+  await act(async () => publish("full", 4672, 7008));
+  const image = host.querySelector<HTMLImageElement>(".loupe__render .thumbnail__pending-image")!;
+  Object.defineProperties(image, { naturalWidth: { value: 4672 }, naturalHeight: { value: 7008 } });
+  await act(async () => image.dispatchEvent(new Event("load")));
+  expect(normalizedX()).toBeCloseTo(before, 5);
+});
+
 it("does not clamp an early vertical anchor to the landscape placeholder", async () => {
   useWorkspaceStore.setState({ loupeZoomSensitivity: 100 });
   await act(async () => layout());

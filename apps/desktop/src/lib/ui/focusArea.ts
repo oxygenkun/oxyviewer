@@ -1,5 +1,5 @@
 import type { FocusInfo } from "@/types";
-import type { Point, Size } from "@/lib/preview/loupe";
+import { aspectMatches, type Point, type Size } from "@/lib/preview/loupe";
 
 export interface MappedFocusRegion {
   left: number;
@@ -24,7 +24,6 @@ interface CropRect {
   height: number;
 }
 
-const ASPECT_EPSILON = 0.005;
 const FALLBACK_FRAME_WIDTH = 0.04;
 const FALLBACK_FRAME_HEIGHT = 0.06;
 
@@ -128,10 +127,6 @@ function centeredCoordinateRect(source: Size, preview: Size, expand: boolean): C
   }
   const height = source.width / previewAspect;
   return { left: 0, top: (source.height - height) / 2, width: source.width, height };
-}
-
-function aspectMatches(left: number, right: number) {
-  return Math.abs(left / right - 1) <= ASPECT_EPSILON;
 }
 
 function clamp01(value: number) {

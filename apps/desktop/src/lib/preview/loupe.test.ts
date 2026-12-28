@@ -218,6 +218,48 @@ describe("loupe geometry", () => {
   });
 });
 
+describe("relative zoom during preview replacement", () => {
+  const preview = { width: 512, height: 341 };
+  const full = { width: 7008, height: 4672 };
+  const view = { zoom: 12, offset: { x: 770, y: -1100 }, anchor: { x: -70, y: 100 } };
+
+  it("records only displayed pixels and keeps the point on both axes after a resize", () => {
+    const fitted = fitSize(stage, preview);
+    expect(resolveLoupeView(view, stage, fitted, full)).toBe(view);
+    const initial = resolveLoupeView(view, stage, fitted, full, { content: stage, display: preview, full: false });
+    const content = { width: 700, height: 500 };
+    const resized = fitSize(content, preview);
+    expect(resolveLoupeView(initial, stage, resized, full, { content, display: preview, full: false })).toBe(initial);
+    const final = fitSize(content, full);
+    const frame = { content, display: full, full: true };
+    const next = resolveLoupeView(initial, stage, final, full, frame);
+    expect(next.offset.x).toBeCloseTo(view.offset.x);
+    expect((next.offset.y - 100) / final.height).toBeCloseTo((view.offset.y - 100) / resized.height);
+    expect(resolveLoupeView(next, stage, final, full, frame)).toBe(next);
+  });
+
+  it.each([{ width: 4672, height: 7008 }, { width: 7008, height: 3942 }])(
+    "does not infer a mapping across a rotation or crop to $width × $height", display => {
+      const frame = { content: stage, display, full: true };
+      const next = resolveLoupeView({ ...view, preview }, stage, fitSize(stage, display), display, frame);
+      expect(next.offset).toEqual(view.offset);
+      expect(next.preview).toBeUndefined();
+    },
+  );
+
+  it("uses the final pixel ceiling before mapping and clamping a handoff", () => {
+    const frame = { content: stage, display: full, full: true };
+    const oldFit = fitSize(stage, preview);
+    const fitted = fitSize(stage, full);
+    const previous = { ...view, preview, zoom: 36, offset: { x: 14_000, y: -3500 } };
+    const next = resolveLoupeView(previous, stage, fitted, full, frame);
+    expect(next.zoom * fitted.width).toBeCloseTo(4 * full.width);
+    expect(next.offset.x * 2 + stage.width).toBeCloseTo(4 * full.width);
+    expect((next.offset.y - 100) / (next.zoom * fitted.height))
+      .toBeCloseTo((previous.offset.y - 100) / (previous.zoom * oldFit.height));
+  });
+});
+
 describe("explicit pixel zoom", () => {
   const fit = { zoom: 1, offset: { x: 0, y: 0 } };
   it.each([73, 100, 200])("keeps both edges flush with a fractional fit at %i%%", percent => {

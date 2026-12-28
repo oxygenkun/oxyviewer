@@ -370,9 +370,11 @@ function PhotoLoupe({
       offset: panFromNavigatorPoint(anchor, next, stageSize, fittedImageSize),
     };
   };
+  const frame = currentNaturalSize
+    ? { display: displaySize, content: layout.content, full: presentation.full } : undefined;
   const resolvedView = view.pendingCycles
     ? applyCycle(view, view.pendingCycles)
-    : resolveLoupeView(view, stageSize, imageBounds, scaleReady ? sourceSize : undefined);
+    : resolveLoupeView(view, stageSize, imageBounds, scaleReady ? sourceSize : undefined, frame);
   if (resolvedView !== view) setView(resolvedView);
   const { zoom, offset } = imageBounds ? resolvedView : FITTED_VIEW;
 
@@ -390,10 +392,12 @@ function PhotoLoupe({
       if (nextZoom === current.zoom) return current;
       return {
         zoom: nextZoom,
+        anchor: pointFromStageCenter,
+        preview: nextZoom > 1 && frame && !frame.full ? frame.display : undefined,
         offset: zoomAtPoint(current.zoom, nextZoom, current.offset, pointFromStageCenter, stageSize, imageBounds),
       };
     });
-  }, [fittedImageSize, stageSize, sourceSize, scaleReady, imageBounds]);
+  }, [fittedImageSize, stageSize, sourceSize, scaleReady, imageBounds, frame]);
 
   const setPixelZoom = (percent: number) => {
     setView(current => {
@@ -496,6 +500,7 @@ function PhotoLoupe({
     // after its cache-hit layout effect and overwrite "complete" with loading.
     const moved = navigation.id !== active.id;
     if (moved) setView(FITTED_VIEW);
+    else if (view.preview) setView({ ...view, preview: undefined, anchor: undefined });
     setRawPreviewStatus({ state: "loadingPreview" });
     setHeifStatus("probing");
     setNaturalSize(undefined);
@@ -519,7 +524,7 @@ function PhotoLoupe({
         y: current.offset.y + delta.y,
       }, current.zoom, stageSize, fittedImageSize);
       if (offset.x === current.offset.x && offset.y === current.offset.y) return current;
-      return { ...current, offset };
+      return { ...current, offset, anchor: undefined };
     });
   });
   useEffect(() => {
@@ -555,7 +560,7 @@ function PhotoLoupe({
       x: drag.offset.x + event.clientX - drag.start.x,
       y: drag.offset.y + event.clientY - drag.start.y,
     };
-    setView((current) => ({ ...current, offset: clampPan(nextOffset, current.zoom, stageSize, fittedImageSize) }));
+    setView((current) => ({ ...current, anchor: undefined, offset: clampPan(nextOffset, current.zoom, stageSize, fittedImageSize) }));
   }, [stageSize, fittedImageSize]);
 
   const finishDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
@@ -575,6 +580,7 @@ function PhotoLoupe({
     drag.last = { x: event.clientX, y: event.clientY };
     setView((current) => ({
       ...current,
+      anchor: undefined,
       offset: panByNavigatorDelta(
         current.offset,
         pointerDelta,

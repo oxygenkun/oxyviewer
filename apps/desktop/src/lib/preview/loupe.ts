@@ -10,6 +10,11 @@ export interface Size {
   height: number;
 }
 
+/** Both focus coordinates and relative zoom tolerate rounding in small previews. */
+export function aspectMatches(left: number, right: number) {
+  return Math.abs(left / right - 1) <= 0.005;
+}
+
 export interface NavigatorViewport {
   left: number;
   top: number;
@@ -254,6 +259,8 @@ export interface LoupeView {
   offset: Point;
   pixels?: { percent: number; width: number; height: number };
   pendingCycles?: number;
+  anchor?: Point;
+  preview?: Size;
 }
 
 /** Preserve an explicit pixel target across the first layout, interim camera
@@ -278,18 +285,43 @@ export function pixelView(current: LoupeView, percent: number, fitted: Size, sou
 }
 
 /** Reconcile zoom and pan in the same layout when the stage or source changes. */
-export function resolveLoupeView(view: LoupeView, stage: Size, fitted: Size | undefined, source?: Size): LoupeView {
+export function resolveLoupeView(
+  view: LoupeView,
+  stage: Size,
+  fitted: Size | undefined,
+  source?: Size,
+  frame?: { display: Size; content: Size; full: boolean },
+): LoupeView {
   if (!fitted?.width || !fitted.height) return view;
   let next = view;
   if (source && view.pixels) {
     next = pixelView(view, view.pixels.percent, fitted, source);
-  } else if (source && view.zoom > 1) {
+  } else if (!view.pixels && view.zoom > 1) {
     // A relative gesture can precede the source dimensions. Apply the real
     // pixel ceiling when available, retaining the gesture's point from Fit.
-    const zoom = clampZoom(view.zoom, zoomForPixelPercent(fitted, source, MAX_PIXEL_ZOOM_PERCENT));
-    if (zoom < view.zoom) {
+    const zoom = source
+      ? clampZoom(view.zoom, zoomForPixelPercent(fitted, source, MAX_PIXEL_ZOOM_PERCENT)) : view.zoom;
+    const old = view.preview;
+    const size = frame?.display;
+    const changed = old && size && (old.width !== size.width || old.height !== size.height);
+    // A thumbnail's rounded aspect can shift a point by several pixels at
+    // high zoom. Fit both in the current content box to exclude resizing.
+    // Use the focus overlay's 0.5% tolerance and never map a rotated crop.
+    if (changed && (old.width > old.height) === (size.width > size.height)
+      && aspectMatches(old.width / old.height, size.width / size.height)) {
+      const previous = fitSize(frame.content, old);
+      const { x, y } = view.anchor ?? { x: 0, y: 0 };
+      next = { ...view, zoom, offset: {
+        x: x + (view.offset.x - x) * (fitted.width * zoom / (previous.width * view.zoom)),
+        y: y + (view.offset.y - y) * (fitted.height * zoom / (previous.height * view.zoom)),
+      } };
+    } else if (zoom < view.zoom) {
       const ratio = (zoom - 1) / (view.zoom - 1);
-      next = { zoom, offset: { x: view.offset.x * ratio, y: view.offset.y * ratio } };
+      next = { ...view, zoom, offset: { x: view.offset.x * ratio, y: view.offset.y * ratio } };
+    }
+    const preview = frame && !frame.full && zoom > 1 ? size : undefined;
+    if (old?.width !== preview?.width || old?.height !== preview?.height) {
+      next = { ...next, preview };
     }
   }
   const offset = clampPan(next.offset, next.zoom, stage, fitted);
