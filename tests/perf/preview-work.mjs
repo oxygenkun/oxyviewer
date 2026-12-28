@@ -45,7 +45,9 @@ const producerKey = row => row.event?.startsWith("session_") ? "session-" + row.
 function recordInterval(samples, start, end) {
   if (Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end >= start) {
     samples.push(end - start);
+    return end - start;
   }
+  return null;
 }
 
 // Full sessions and file producers use the same workers. Compute the time
@@ -136,6 +138,7 @@ export function summarizeTrace(lines) {
   const admissions = new Map();
   const groups = {};
   const active = new Map();
+  let slowestThumbnailWorker = null;
   let peak = 0;
   let unmatchedEnds = 0;
   let ambiguous = 0;
@@ -191,23 +194,34 @@ export function summarizeTrace(lines) {
         if (session) stats.sessions++;
         // Production tier can change after admission. Native sessions do not
         // report one, so never substitute the original consumer's priority.
-        if (["Loupe", "Visible", "Nearby", "Preload"].includes(row.priority)) {
+        const startPriority = ["Loupe", "Visible", "Nearby", "Preload"].includes(row.priority) ? row.priority : null;
+        if (startPriority) {
           const counts = stats.startPriorities ??= {};
-          counts[row.priority] = (counts[row.priority] ?? 0) + 1;
+          counts[startPriority] = (counts[startPriority] ?? 0) + 1;
         }
-        recordInterval(stats.queueWaitUs, Number(admission?.queued_us), Number(row.us));
-        if (active.has(key)) ambiguous++;
-        active.set(key, { stats, started: Number(row.us) });
+        const started = Number(row.us);
+        const queueWaitUs = recordInterval(stats.queueWaitUs, Number(admission?.queued_us), started);
+        const duplicate = active.has(key);
+        if (duplicate) ambiguous++;
+        const thumbnail = !session && !duplicate && row.level === "Thumbnail" && /^\d{1,20}$/.test(row.job)
+          ? { job: row.job, origin: origin(request), startPriority, queueWaitUs,
+              mediaCallUs: null, decodeGateWaitMs: null } : null;
+        active.set(key, { stats, started, thumbnail });
         peak = Math.max(peak, active.size);
         break;
       }
       case "media_return": {
         // The initial media call does not include any later Interim upgrade.
         const stats = group(request);
-        recordInterval(stats.mediaCallUs, active.get(key)?.started, Number(row.us));
+        const producer = active.get(key);
+        const mediaCallUs = recordInterval(stats.mediaCallUs, producer?.started, Number(row.us));
         const bytes = optional(row.read_bytes);
         const decode = optional(row.decode_ms);
         const wait = optional(row.wait_ms);
+        if (producer?.thumbnail) {
+          producer.thumbnail.mediaCallUs = mediaCallUs;
+          producer.thumbnail.decodeGateWaitMs = wait ?? null;
+        }
         if (decode !== undefined) stats.decodeMs.push(decode);
         if (wait !== undefined) stats.decodeGateWaitMs.push(wait);
         if (bytes !== undefined) {
@@ -221,14 +235,20 @@ export function summarizeTrace(lines) {
         const producer = active.get(key);
         if (!producer) { unmatchedEnds++; break; }
         active.delete(key);
-        const { stats, started } = producer;
+        const { stats, started, thumbnail } = producer;
         stats.ends++;
-        recordInterval(stats.workerUs, started, Number(row.us));
+        const workerUs = recordInterval(stats.workerUs, started, Number(row.us));
         // Waiters remaining after cancellation or restart, not delivered images.
         if (!session && /^\d+$/.test(row.consumers)) stats.consumersAtEnd.push(Number(row.consumers));
         if (row.cancelled === "true") stats.cancelled++;
         const tail = optional(row.tail_us);
         if (tail !== undefined) stats.tailsUs.push(tail);
+        // The Core worker interval excludes admission and the host's delivery
+        // after completion. It cannot measure GPUI's entire in-flight slot.
+        if (thumbnail && workerUs !== null && workerUs > (slowestThumbnailWorker?.workerUs ?? -1)) {
+          const cancelled = row.cancelled === "true" ? true : row.cancelled === "false" ? false : null;
+          slowestThumbnailWorker = { ...thumbnail, workerUs, cancelled, tailUs: tail ?? null };
+        }
         break;
       }
     }
@@ -242,7 +262,7 @@ export function summarizeTrace(lines) {
   const dropped = footer.length ? Number(footer[0].dropped) : null;
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
-  return { dropped, peak, fullWaits, peopleAnalysisMs,
+  return { dropped, peak, fullWaits, peopleAnalysisMs, slowestThumbnailWorker,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };
 }
 

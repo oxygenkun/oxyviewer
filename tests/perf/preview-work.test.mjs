@@ -72,6 +72,7 @@ test("a promoted neighbor has one producer, separate waiters and a later cache h
   assert.equal(report.groups.neighbor.readBytes, 2048);
   assert.equal(report.groups.neighbor.consumersAtEnd.max, 2);
   assert.equal(report.groups.neighbor.workerUs.max, 5);
+  assert.equal(report.slowestThumbnailWorker, null);
   assert.equal(report.groups.neighbor.decodeMs.max, 17);
   assert.equal(report.groups.neighbor.decodeGateWaitMs.max, 0);
   assert.deepEqual(report.groups.neighbor.startPriorities, { Loupe: 1 });
@@ -111,6 +112,34 @@ test("keeps a promoted thumbnail's queue, media and gate waits with its original
   assert.equal(selected.queueWaitUs, null);
   assert.equal(selected.mediaCallUs, null);
   assert.equal(selected.startPriorities, null);
+  assert.deepEqual(report.slowestThumbnailWorker, {
+    job: "7", origin: "visible", startPriority: "Loupe", cancelled: false, tailUs: null,
+    workerUs: 90000, queueWaitUs: 59, mediaCallUs: 84000, decodeGateWaitMs: 51,
+  });
+});
+
+test("ranks completed thumbnail workers by occupancy alone and never echoes request IDs or paths", () => {
+  const report = summarizeTrace([
+    "preview_trace us=1 event=request id=private-id level=Thumbnail priority=Preload path=/private/photo",
+    "preview_trace us=2 event=enqueue id=private-id job=12 queued_us=1",
+    "preview_trace us=3 event=start job=12 level=Thumbnail priority=private",
+    "preview_trace us=4 event=start job=13 level=Full priority=Loupe",
+    "preview_trace us=5 event=start job=14 level=Thumbnail priority=Visible",
+    "preview_trace us=9 event=media_return job=12 wait_ms=Some(0)",
+    "preview_trace us=80 event=end job=12 cancelled=true tail_us=Some(31)",
+    "preview_trace us=85 event=enqueue id=other job=15 queued_us=84",
+    "preview_trace us=250 event=start job=15 level=Thumbnail priority=Visible",
+    "preview_trace us=290 event=end job=15 cancelled=false",
+    "preview_trace us=310 event=end job=13 cancelled=false",
+    "preview_trace us=320 event=start job=/private/name level=Thumbnail",
+    "preview_trace us=850 event=end job=/private/name",
+  ]);
+  assert.deepEqual(report.slowestThumbnailWorker, {
+    job: "12", origin: "folder", startPriority: null, cancelled: true, tailUs: 31,
+    workerUs: 77, queueWaitUs: 2, mediaCallUs: 6, decodeGateWaitMs: 0,
+  });
+  assert.equal(report.openAtSnapshot, 1);
+  assert.ok(!JSON.stringify(report).includes("private"));
 });
 
 test("a pending join and departed waiters do not multiply shared work", () => {
@@ -154,6 +183,15 @@ test("does not assign work to the last of two conflicting admission records", ()
   assert.equal(report.groups.unknown.starts, 1);
   assert.equal(report.groups.unknown.queueWaitUs, null);
   assert.equal(report.groups.unknown.mediaCallUs.count, 1);
+  assert.equal(report.slowestThumbnailWorker, null);
+});
+
+test("keeps missing timings unknown on older thumbnail traces", () => {
+  const report = summarizeTrace(trace("start job=11 level=Thumbnail", "end job=11"));
+  assert.deepEqual(report.slowestThumbnailWorker, {
+    job: "11", origin: "unknown", startPriority: null, cancelled: null, tailUs: null,
+    workerUs: 1, queueWaitUs: null, mediaCallUs: null, decodeGateWaitMs: null,
+  });
 });
 
 test("counts HEIF artifact fallback once and separates sessions from queue jobs", () => {
