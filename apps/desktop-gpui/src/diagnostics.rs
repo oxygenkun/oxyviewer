@@ -1,6 +1,8 @@
 //! Window probes and optional offscreen GPU verification.
 #[cfg(any(debug_assertions, feature = "quality-check"))]
 pub(crate) mod dashboard;
+#[cfg(feature = "quality-check")]
+pub(crate) mod offscreen;
 pub(crate) mod perf;
 #[cfg(feature = "quality-check")]
 pub(crate) mod quality;

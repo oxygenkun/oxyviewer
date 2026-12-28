@@ -45,6 +45,13 @@ impl State {
 }
 
 impl Warm {
+    #[cfg(feature = "quality-check")]
+    pub(crate) fn retained_bytes(&self) -> (usize, usize) {
+        let state = self.0.lock().unwrap();
+        let recent = state.recent.bytes();
+        (recent, state.used() - recent)
+    }
+
     pub fn clear(&self) {
         let mut state = self.0.lock().unwrap();
         state.generation += 1;

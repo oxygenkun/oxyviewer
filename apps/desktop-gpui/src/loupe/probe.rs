@@ -67,16 +67,28 @@ fn covered(view: &Viewer, extent: f32) -> bool {
 
 impl Viewer {
     pub(crate) fn replay_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut probe) = self.zoom_probe.take() else {
-            return;
-        };
+        match self.step_zoom(window, cx) {
+            Ok(false) => cx.on_next_frame(window, Self::replay_zoom),
+            Ok(true) => self.finish_smoke(Instant::now(), window, cx),
+            Err(error) => {
+                eprintln!("{error}");
+                self.close_window(window, cx);
+            }
+        }
+    }
+
+    // Both real and simulated frames advance the same selection and zoom commands.
+    pub(crate) fn step_zoom(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<bool, String> {
+        let mut probe = self.zoom_probe.take().ok_or("Missing zoom replay")?;
         let id = self.count;
         let elapsed = probe.selected.elapsed();
         if elapsed > Duration::from_secs(120) || self.error.is_some() || self.loupe.error.is_some()
         {
-            eprintln!("selection={id} failed or timed out");
-            self.close_window(window, cx);
-            return;
+            return Err(format!("selection={id} failed or timed out"));
         }
         let skipping = probe.rapid && !self.paths.is_empty();
         let delay = if probe.rapid {
@@ -88,16 +100,14 @@ impl Viewer {
         if let Some(start) = probe.input {
             let ms = start.elapsed().as_secs_f64() * 1000.;
             if !self.zoom || self.loupe.factor != 1. {
-                eprintln!(
+                return Err(format!(
                     "selection={id} lost actual zoom enabled={} factor={} fit={} offset={:?} grid={}",
                     self.zoom,
                     self.loupe.factor,
                     self.loupe.fit,
                     self.loupe.offset,
                     self.grid.shown,
-                );
-                self.close_window(window, cx);
-                return;
+                ));
             }
             if self.loupe.ratio > 0.
                 && (self.loupe.ratio * window.scale_factor() - 1.).abs() < 0.001
@@ -165,8 +175,7 @@ impl Viewer {
             }
             let Some(next) = self.paths.pop_front() else {
                 self.services.cancel();
-                self.finish_smoke(Instant::now(), window, cx);
-                return;
+                return Ok(true);
             };
             probe = ZoomProbe::new(probe.rapid);
             self.run(
@@ -178,9 +187,9 @@ impl Viewer {
         self.zoom_probe = Some(probe);
         if advance {
             // Dispatch zero-delay Actual in the same turn as Select.
-            self.replay_zoom(window, cx);
+            self.step_zoom(window, cx)
         } else {
-            cx.on_next_frame(window, Self::replay_zoom);
+            Ok(false)
         }
     }
 }

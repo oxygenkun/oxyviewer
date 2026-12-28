@@ -347,6 +347,23 @@ OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均
 若窗口提前关闭，后续采样不会执行。游标表示已派发范围，检查
 `reading` 才能判断最后一批是否已返回。
 
+用 `quality-check` 构建可以在无窗口时复查同一组选择、倍率、覆盖和租约断言。
+保持照片顺序，按需重复路径。两条命令分别跑逐张放大往返和 80 ms 连续切图。
+
+```sh
+OXY_GPUI_PAN=1 cargo run --locked --release -p oxyviewer-gpui --features quality-check \
+  -- --perf-zoom --offscreen path/to/a.JPG path/to/b.JPG
+cargo run --locked --release -p oxyviewer-gpui --features quality-check \
+  -- --perf-rapid --offscreen path/to/a.JPG path/to/b.JPG
+```
+
+指定 `OXY_GPUI_SLOW_TOUR=1` 将快速切图间隔改为 500 ms。每条 `offscreen`
+记录一次采样。近期像素和邻图分别记入 `recent` 和 `neighbors`。
+应用保留的可画像素按 `photo`、`tiles`、`grid` 的顺序对图像 ID 去重，以字节计。
+这些值不含解码临时分配、在途传输或 GPU 纹理。核对 `offscreen_finished`
+的选择总数和两种租约。此模式使用隔离配置、模拟帧和真实工作线程，
+没有真实窗口的事件订阅和刷新节奏。不要把这些耗时混入窗口预算。
+
 WebView 的 `folder-switch` 通过常规打开入口切换目录。每次检查新目录的
 首个缩略图 URL 已在可画节点上，并记录 `folder-switch:ready`。最后一个目录
 等待所有缩略图就绪，在 5 秒发布保护期和心跳结束后检查租约，最多等 11 秒。

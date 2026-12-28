@@ -414,6 +414,19 @@ pub fn run() -> Result<(), String> {
             return Err("Expected photo paths".into());
         }
     }
+    if zoom_probe
+        && paths
+            .front()
+            .is_some_and(|p| p.as_os_str() == "--offscreen")
+    {
+        #[cfg(feature = "quality-check")]
+        {
+            paths.pop_front();
+            return crate::diagnostics::offscreen::run(paths, rapid);
+        }
+        #[cfg(not(feature = "quality-check"))]
+        return Err("Offscreen replay requires the quality-check feature".into());
+    }
     let full_smoke = paths
         .front()
         .is_some_and(|p| p.as_os_str() == "--smoke-full");
