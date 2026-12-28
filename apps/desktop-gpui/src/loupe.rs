@@ -68,6 +68,9 @@ pub struct Loupe {
     pub factor: f32,
     // Steps from Fit can precede both the first frame and the source dimensions.
     pub(super) pending_scale: Option<f32>,
+    pub(crate) pending_cycles: usize,
+    pub(super) scale_ready: bool,
+    pub(super) pending_percent: bool,
     pub offset: (f32, f32),
     pub drag: Option<Point<Pixels>>,
     pub(crate) navigator_drag: Option<Point<Pixels>>,
@@ -127,6 +130,8 @@ impl Loupe {
     pub fn reset(&mut self) {
         self.factor = 1.;
         self.pending_scale = None;
+        self.pending_cycles = 0;
+        self.pending_percent = false;
         self.offset = (0., 0.);
         self.drag = None;
         self.navigator_drag = None;
@@ -144,25 +149,85 @@ impl Loupe {
         }
     }
 
-    fn step(&mut self, ratio: f32, zoom: bool, loading: bool) {
-        let old = if zoom { self.factor } else { self.fit };
-        if self.fit == 0. && (!zoom || self.pending_scale.is_some()) {
-            self.pending_scale = Some(self.pending_scale.unwrap_or(1.) * ratio);
-            self.factor = 0.;
+    pub fn set_percent(&mut self, value: f32, zoom: &mut bool) {
+        let enlarge = !self.scale_ready || value > self.fit;
+        self.set_factor(if enlarge { value } else { self.fit }, *zoom && enlarge);
+        self.pending_percent = !self.scale_ready;
+        *zoom = enlarge;
+    }
+
+    fn step(&mut self, ratio: f32, zoom: bool, anchor: (f32, f32)) {
+        self.pending_cycles = 0;
+        // Until a frame exists, use units of Fit for both sides of the
+        // transform. Even the first gesture has a meaningful stage anchor.
+        let relative = !self.scale_ready && (!zoom || self.pending_scale.is_some());
+        let (old, floor) = if relative {
+            (self.pending_scale.unwrap_or(1.), 1.)
+        } else {
+            (
+                if zoom { self.factor } else { self.fit },
+                if self.scale_ready { self.fit } else { 0. },
+            )
+        };
+        // Even the largest representable source fitted to a single pixel
+        // needs no greater multiplier at 400%.
+        let ceiling = if relative {
+            4. * u32::MAX as f32
+        } else {
+            floor.max(4.)
+        };
+        let next = (old * ratio).clamp(floor, ceiling);
+        let scale = next / old;
+        let (x, y) = anchor;
+        let offset = (
+            x + (self.offset.0 - x) * scale,
+            y + (self.offset.1 - y) * scale,
+        );
+        if !offset.0.is_finite() || !offset.1.is_finite() {
             return;
         }
-        self.factor = if loading {
-            (old * ratio).max(self.fit)
+        self.offset = if next == floor { (0., 0.) } else { offset };
+        if relative {
+            self.pending_scale = Some(next);
+            self.factor = self.fit * next;
         } else {
-            (old * ratio).clamp(self.fit, self.fit.max(4.))
-        };
-        if zoom && old > 0. {
-            self.offset.0 *= self.factor / old;
-            self.offset.1 *= self.factor / old;
+            self.factor = next;
         }
-        if self.pending_scale.is_some() || (!zoom && loading) {
-            self.pending_scale = Some(self.factor / self.fit);
+    }
+
+    // Resolve before drawing so a thumbnail alone cannot choose pixel steps.
+    // Return a cycle target only when it needs a shooting-focus anchor.
+    fn resolve_input(&mut self, fit: f32, ready: bool, zoom: &mut bool) -> Option<f32> {
+        self.fit = fit;
+        self.scale_ready = ready;
+        if !ready {
+            return None;
         }
+        if let Some(requested) = self.pending_scale.take() {
+            let applied = requested.min((4. / fit).max(1.));
+            if applied < requested {
+                let correction = (applied - 1.) / (requested - 1.);
+                self.offset.0 *= correction;
+                self.offset.1 *= correction;
+            }
+            self.factor = fit * applied;
+        }
+        if std::mem::take(&mut self.pending_percent) && self.factor <= fit {
+            self.factor = fit;
+            *zoom = false;
+        }
+        if self.pending_cycles == 0 {
+            return None;
+        }
+        let current = if *zoom { self.factor } else { fit };
+        let mut target = next_zoom(fit, current);
+        for _ in 1..self.pending_cycles {
+            target = next_zoom(fit, target.unwrap_or(fit));
+        }
+        self.reset();
+        *zoom = target.is_some();
+        self.factor = target?;
+        target
     }
 }
 
@@ -399,24 +464,13 @@ impl Viewer {
     }
 
     fn zoom_at(&mut self, ratio: f32, point: Point<Pixels>, window: &gpui::Window) {
-        let old = if self.zoom {
-            self.loupe.factor
-        } else {
-            self.loupe.fit
-        };
-        if old <= 0. {
-            return;
-        }
-        let offset = self.loupe.offset;
-        self.zoom_by(ratio);
-        let scale = self.loupe.factor / old;
         let left = self
             .layout
             .columns(window.viewport_size().width.into())
             .left;
         let x = f32::from(point.x) - left - self.loupe.viewport.0 * 0.5;
         let y = f32::from(point.y) - HEADER - self.loupe.viewport.1 * 0.5;
-        self.loupe.offset = (x - (x - offset.0) * scale, y - (y - offset.1) * scale);
+        self.zoom_around(ratio, (x, y));
     }
 
     pub fn can_zoom(&self) -> bool {
@@ -424,24 +478,19 @@ impl Viewer {
     }
 
     pub fn zoom_by(&mut self, ratio: f32) {
-        if !self.can_zoom() {
+        self.zoom_around(ratio, (0., 0.));
+    }
+
+    fn zoom_around(&mut self, ratio: f32, anchor: (f32, f32)) {
+        if !self.can_zoom() || !ratio.is_finite() || ratio <= 0. {
             return;
         }
-        self.loupe.step(ratio, self.zoom, self.photo.is_none());
+        self.loupe.step(ratio, self.zoom, anchor);
         self.zoom = true;
     }
 
-    pub fn cycle_zoom(&mut self, scale: f32) {
-        let fit = self.loupe.fit;
-        let target = next_zoom(fit, if self.zoom { self.loupe.factor } else { fit });
-        self.loupe.reset();
-        self.zoom = target.is_some();
-        let Some(target) = target else {
-            return;
-        };
-        self.loupe.factor = target;
-        if let Some(frame) = self.loupe_frame()
-            && frame.can_focus
+    fn center_focus(&mut self, frame: &Frame, target: f32, scale: f32) {
+        if frame.can_focus
             && let Some(Ok(details)) = &self.details
             && let Some(info) = &details.focus_info
         {
@@ -463,10 +512,11 @@ impl Viewer {
     pub fn zoom_label(&self) -> String {
         // A temporary thumbnail is smaller than the source. Its display scale
         // is not the photo's fit percentage.
-        if !self.zoom
-            && self.photo.is_none()
-            && self.loupe.size.is_none()
-            && !matches!(&self.details,Some(Ok(details)) if details.width.is_some_and(|w| w>0) && details.height.is_some_and(|h| h>0))
+        if self.loupe.pending_scale.is_some()
+            || (!self.zoom
+                && self.photo.is_none()
+                && self.loupe.size.is_none()
+                && self.metadata_size().is_none())
         {
             return self.layout.text("Fit").into();
         }
@@ -493,16 +543,20 @@ impl Viewer {
         Some((&thumb.image, thumb.display_size))
     }
 
-    fn loupe_frame(&self) -> Option<Frame> {
-        let metadata = self
-            .details
+    fn metadata_size(&self) -> Option<(u32, u32)> {
+        self.details
+            .as_ref()?
             .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .and_then(|details| details.width.zip(details.height));
+            .ok()
+            .and_then(|details| details.width.zip(details.height))
+            .filter(|&(w, h)| w > 0 && h > 0)
+    }
+
+    fn loupe_frame(&self) -> Option<Frame> {
         Frame::resolve(
             self.loupe_base(),
             &self.loupe,
-            metadata,
+            self.metadata_size(),
             self.session.current().and_then(AssetKind::from_path),
         )
     }
@@ -591,28 +645,25 @@ impl Viewer {
         let scale = window.scale_factor();
         let invert_focus = window.modifiers().alt;
         let mut dimensions = None;
+        self.loupe.viewport = (width, area_h);
         let frame = self.loupe_frame();
         let canvas = if let Some(frame) = &frame {
             let (w, h) = frame.size;
-            let fit = fitted_scale((width, area_h), (w, h), scale);
-            if self.photo.is_some()
-                && let Some(value) = &mut self.loupe.pending_scale
-            {
-                *value = value.min(4. / fit);
+            let fit = fitted_scale(self.loupe.viewport, frame.size, scale);
+            let ready = self.photo.is_some() || frame.has_source_size;
+            if let Some(target) = self.loupe.resolve_input(fit, ready, &mut self.zoom) {
+                self.center_focus(frame, target, scale);
             }
             let (layer, dims) = self.loupe.layer(
                 frame.image.as_ref(),
                 (w, h),
-                self.zoom,
+                self.zoom && (ready || self.loupe.pending_scale.is_some()),
                 (width, area_h),
                 scale,
                 fit,
             );
             self.refresh_region(cx);
             dimensions = Some(dims);
-            if self.photo.is_some() {
-                self.loupe.pending_scale = None;
-            }
             let mut layer = layer;
             if self.session.current().and_then(AssetKind::from_path) == Some(AssetKind::Raw) {
                 let (x, y) = self.loupe.origin;
@@ -671,13 +722,6 @@ impl Viewer {
                         }
                     }),
                 )
-                .on_pinch(cx.listener(|view, e: &gpui::PinchEvent, window, cx| {
-                    let factor = (1. + e.delta).powf(f32::from(view.layout.sensitivity) / 100.);
-                    if factor.is_finite() && factor > 0. {
-                        view.zoom_at(factor, e.position, window);
-                    }
-                    cx.notify();
-                }))
         } else {
             self.empty_canvas(cx.theme())
         };
@@ -761,18 +805,100 @@ mod tests {
     #[test]
     fn steps_before_first_frame_follow_fit_until_preview_arrives() {
         let mut state = Loupe::default();
-        state.step(1.25, false, true);
-        state.step(1.25, true, true);
+        state.step(1.25, false, (0., 0.));
+        state.step(1.25, true, (0., 0.));
         let image = crate::app::preview::drawable(image::RgbaImage::new(80, 60));
         let viewport = (800., 600.);
         let (_, thumbnail) = state.layer(Some(&image), (80, 60), true, viewport, 1., 10.);
         assert_eq!(thumbnail, (1250., 937.5));
-        state.step(0.8, true, true);
+        state.step(0.8, true, (0., 0.));
+        let mut zoom = true;
+        state.resolve_input(0.2, true, &mut zoom);
         let (_, preview) = state.layer(Some(&image), (4000, 3000), true, viewport, 1., 0.2);
         assert_eq!(preview, (1000., 750.));
         state.reset();
         assert_eq!(state.pending_scale, None);
         assert_eq!(state.factor, 1.);
+    }
+
+    #[test]
+    fn early_wheel_preserves_the_cursor_through_fit_and_the_pixel_limit() {
+        let mut state = Loupe::default();
+        let anchor = (80., -60.);
+        state.step(0.8, false, anchor);
+        state.step(2., true, anchor);
+        assert_eq!(state.pending_scale, Some(2.));
+        assert_eq!(state.offset, (-80., 60.));
+        state.step(8., true, anchor);
+        let mut zoom = true;
+        state.resolve_input(0.5, true, &mut zoom);
+        assert_eq!(state.pending_scale, None);
+        assert_eq!(state.factor, 4.);
+        assert_eq!(state.offset, (-560., 420.));
+        state.step(0.5, zoom, anchor);
+        assert_eq!(state.offset, (-240., 180.));
+        state.step(0.25, zoom, anchor);
+        assert_eq!(state.offset, (0., 0.));
+    }
+
+    #[test]
+    fn cycles_wait_for_source_pixels_and_apply_once_at_the_display_scale() {
+        let viewport = (888., 656.);
+        let thumbnail = crate::app::preview::drawable(image::RgbaImage::new(80, 60));
+        for (scale, presses, expected) in [
+            (1., 1, Some(0.2)),
+            (1., 2, Some(1.)),
+            (1., 3, None),
+            (2., 1, Some(1.)),
+            (2., 2, None),
+            (2., 9, Some(1.)),
+        ] {
+            let mut state = Loupe {
+                pending_cycles: presses,
+                ..Default::default()
+            };
+            let frame = Frame::resolve(Some((&thumbnail, None)), &state, None, None).unwrap();
+            let mut zoom = false;
+            let fit = fitted_scale(viewport, frame.size, scale);
+            assert_eq!(
+                state.resolve_input(fit, frame.has_source_size, &mut zoom),
+                None
+            );
+            assert_eq!(state.pending_cycles, presses);
+            let frame =
+                Frame::resolve(Some((&thumbnail, None)), &state, Some((8000, 6000)), None).unwrap();
+            let fit = fitted_scale(viewport, frame.size, scale);
+            assert_eq!(
+                state.resolve_input(fit, frame.has_source_size, &mut zoom),
+                expected
+            );
+            assert_eq!(zoom, expected.is_some());
+            assert_eq!(state.pending_cycles, 0);
+            assert_eq!(state.resolve_input(fit, true, &mut zoom), None);
+            assert_eq!(zoom, expected.is_some());
+        }
+    }
+
+    #[test]
+    fn explicit_commands_replace_pending_cycles_and_ignore_thumbnail_percentages() {
+        for (fit, enlarged) in [(0.12, true), (0.8, false)] {
+            let mut state = Loupe::default();
+            let mut zoom = false;
+            state.resolve_input(10., false, &mut zoom);
+            state.pending_cycles = 1;
+            state.set_percent(0.73, &mut zoom);
+            assert_eq!(state.pending_cycles, 0);
+            assert_eq!(state.factor, 0.73);
+            state.resolve_input(fit, true, &mut zoom);
+            assert_eq!(zoom, enlarged);
+            assert_eq!(state.factor, 0.73_f32.max(fit));
+        }
+        let mut state = Loupe {
+            pending_cycles: 2,
+            ..Default::default()
+        };
+        state.reset();
+        assert_eq!(state.pending_cycles, 0);
     }
 
     #[test]
@@ -788,6 +914,7 @@ mod tests {
     #[test]
     fn percentage_and_steps_preserve_a_panned_center_until_fit() {
         let mut state = Loupe {
+            scale_ready: true,
             factor: 0.73,
             fit: 0.08,
             offset: (73., -146.),
@@ -797,7 +924,7 @@ mod tests {
         assert_eq!(state.offset, (100., -200.));
         state.set_factor(2., true);
         assert_eq!(state.offset, (200., -400.));
-        state.step(0.5, true, false);
+        state.step(0.5, true, (0., 0.));
         assert_eq!(state.offset, (100., -200.));
         state.set_factor(state.fit, false);
         assert_eq!(state.offset, (0., 0.));

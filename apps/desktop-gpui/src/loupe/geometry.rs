@@ -11,6 +11,7 @@ pub(super) struct Frame {
     pub size: (u32, u32),
     pub image: Option<Arc<RenderImage>>,
     pub can_focus: bool,
+    pub has_source_size: bool,
 }
 
 fn raster(image: &RenderImage) -> (u32, u32) {
@@ -55,6 +56,9 @@ impl Frame {
             size,
             image,
             can_focus: aligned || full_ready,
+            has_source_size: loupe.size.is_some()
+                || base.is_some_and(|(_, reference)| reference.is_some())
+                || metadata.is_some_and(|(w, h)| w > 0 && h > 0),
         })
     }
 }

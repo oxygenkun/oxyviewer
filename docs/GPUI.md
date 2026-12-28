@@ -49,6 +49,12 @@ viewport to pan. Double-click to toggle 100%. Space cycles through Fit, 20%
 and 100%, skipping levels at or below Fit. Click the percentage for precise
 zoom up to 400%. F toggles camera focus areas and Alt temporarily inverts them.
 
+You can scroll, pinch, enter a percentage or press Space while a photo loads.
+Scroll and pinch keep the point under the pointer within the photo bounds.
+Space uses the first available photo dimensions to skip unreachable levels.
+It centers on the shooting focus if available, or on the photo center.
+Choosing Fit or switching photos clears pending input.
+
 ## Play a video
 
 Double-click a video in the grid. For an unrecognized extension, choose

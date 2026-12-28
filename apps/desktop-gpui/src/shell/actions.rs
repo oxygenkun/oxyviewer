@@ -564,7 +564,7 @@ impl Viewer {
                 }
             }
             Step(step) if !self.grid.shown => self.zoom_by(1.25_f32.powi(step)),
-            CycleZoom if self.can_zoom() => self.cycle_zoom(window.scale_factor()),
+            CycleZoom if self.can_zoom() => self.loupe.pending_cycles += 1,
             Zoom | Fit | Actual if self.can_zoom() => {
                 self.loupe.set_factor(1., self.zoom && *cmd == Actual);
                 self.zoom = *cmd == Actual || (*cmd == Zoom && !self.zoom);
@@ -621,7 +621,9 @@ impl Viewer {
             }
             Escape if !self.session.query.is_empty() => self.filter(String::new()),
             Escape if self.shortcuts => self.shortcuts = false,
-            Escape if !self.zoom && self.session.len() > 0 => self.grid.shown = true,
+            Escape if !self.zoom && self.loupe.pending_cycles == 0 && self.session.len() > 0 => {
+                self.grid.shown = true;
+            }
             Escape => {
                 self.loupe.reset();
                 self.zoom = false;

@@ -36,6 +36,11 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> Div {
         canvas
+            .on_pinch(cx.listener(|view, e: &gpui::PinchEvent, window, cx| {
+                let factor = (1. + e.delta).powf(f32::from(view.layout.sensitivity) / 100.);
+                view.zoom_at(factor, e.position, window);
+                cx.notify();
+            }))
             .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
                 match motion(event, view.layout.wheel_zoom) {
                     Some(Motion::Zoom(amount)) => {
@@ -45,11 +50,7 @@ impl Viewer {
                             1.
                         };
                         let ratio = (amount * sensitivity).exp();
-                        if dimensions.is_some() {
-                            view.zoom_at(ratio, event.position, window);
-                        } else {
-                            view.zoom_by(ratio);
-                        }
+                        view.zoom_at(ratio, event.position, window);
                         cx.notify();
                     }
                     Some(Motion::Pan(x, y)) => {
