@@ -55,6 +55,11 @@ use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, r
 use oxy_core::contracts::AssetKind;
 use std::{sync::Arc, time::Instant};
 
+pub(super) enum PendingFactor {
+    Percent,
+    Step,
+}
+
 #[derive(Default)]
 pub struct Loupe {
     pub size: Option<(u32, u32)>,
@@ -71,7 +76,7 @@ pub struct Loupe {
     pub(crate) pending_cycles: usize,
     pub(super) scale_size: Option<(u32, u32)>,
     pub(super) zoom_anchor: (f32, f32),
-    pub(super) pending_percent: bool,
+    pub(super) pending_factor: Option<PendingFactor>,
     pub offset: (f32, f32),
     pub drag: Option<Point<Pixels>>,
     pub(crate) navigator_drag: Option<Point<Pixels>>,
@@ -149,7 +154,7 @@ impl Loupe {
         self.factor = 1.;
         self.pending_scale = None;
         self.pending_cycles = 0;
-        self.pending_percent = false;
+        self.pending_factor = None;
         self.offset = (0., 0.);
         self.zoom_anchor = (0., 0.);
         self.drag = None;
@@ -171,7 +176,7 @@ impl Loupe {
     pub fn set_percent(&mut self, value: f32, zoom: &mut bool) {
         let enlarge = self.scale_size.is_none() || value > self.fit;
         self.set_factor(if enlarge { value } else { self.fit }, *zoom && enlarge);
-        self.pending_percent = self.scale_size.is_none();
+        self.pending_factor = self.scale_size.is_none().then_some(PendingFactor::Percent);
         *zoom = enlarge;
     }
 
@@ -223,6 +228,8 @@ impl Loupe {
             self.pending_scale = Some(next);
             self.factor = self.fit * next;
         } else {
+            // A step from Actual or a percentage needs the real Fit floor.
+            self.pending_factor = self.scale_size.is_none().then_some(PendingFactor::Step);
             self.factor = next;
         }
         true
@@ -261,8 +268,15 @@ impl Loupe {
             self.factor = fit * applied;
             *zoom = applied > 1.;
         }
-        if std::mem::take(&mut self.pending_percent) && self.factor <= fit {
+        let at_fit = match self.pending_factor.take() {
+            Some(PendingFactor::Step) => self.factor <= fit.next_up(),
+            Some(PendingFactor::Percent) => self.factor <= fit,
+            None => false,
+        };
+        if at_fit {
             self.factor = fit;
+            self.offset = (0., 0.);
+            self.zoom_anchor = (0., 0.);
             *zoom = false;
         }
         if self.pending_cycles == 0 {
@@ -924,7 +938,8 @@ mod tests {
             Some(0.2)
         );
 
-        for percent in [None, Some(0.75)] {
+        let anchor = (80., -60.);
+        for (percent, ratio) in [(None, 0.5), (None, 2.), (Some(0.75), 0.5)] {
             let mut state = Loupe::default();
             let mut zoom = false;
             state.resolve_input(10., None, &mut zoom);
@@ -934,11 +949,42 @@ mod tests {
                 state.set_factor(1., false);
                 zoom = true;
             }
-            zoom = state.step(0.5, zoom, center);
+            zoom = state.step(ratio, zoom, anchor);
             state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
             assert!(zoom);
-            assert_eq!(state.factor, percent.unwrap_or(1.) * 0.5);
+            assert_eq!(state.factor, percent.unwrap_or(1.) * ratio);
+            assert_eq!(state.zoom_anchor, anchor);
+            assert_eq!(state.offset, (80. * (1. - ratio), -60. * (1. - ratio)));
         }
+    }
+
+    #[test]
+    fn steps_from_actual_wait_for_source_fit_and_clear_the_anchor_at_fit() {
+        let size = (8736, 11648);
+        let fit = fitted_scale((888., 596.), size, 2.);
+        let anchor = (80., -60.);
+        for ratio in [1.25_f32.powi(-32), fit.next_up()] {
+            let mut state = Loupe::default();
+            state.set_factor(1., false);
+            let mut zoom = state.step(ratio, true, anchor);
+            state.resolve_input(10., None, &mut zoom);
+            assert!(zoom);
+            assert_eq!(state.factor, ratio);
+            state.resolve_input(fit, Some(size), &mut zoom);
+            assert!(!zoom);
+            assert_eq!(state.factor, fit);
+            assert_eq!(state.offset, (0., 0.));
+            assert_eq!(state.zoom_anchor, (0., 0.));
+        }
+
+        let mut state = Loupe::default();
+        state.set_factor(1., false);
+        let mut zoom = state.step(0.5, true, anchor);
+        // A fresh Actual command cancels the pending step even on a small image.
+        state.set_factor(1., zoom);
+        state.resolve_input(2., Some((400, 300)), &mut zoom);
+        assert!(zoom);
+        assert_eq!(state.factor, 1.);
     }
 
     #[test]
@@ -981,7 +1027,7 @@ mod tests {
 
     #[test]
     fn explicit_commands_replace_pending_cycles_and_ignore_thumbnail_percentages() {
-        for (fit, enlarged) in [(0.12, true), (0.8, false)] {
+        for (fit, enlarged) in [(0.12, true), (0.73_f32.next_down(), true), (0.8, false)] {
             let mut state = Loupe::default();
             let mut zoom = false;
             state.resolve_input(10., None, &mut zoom);
