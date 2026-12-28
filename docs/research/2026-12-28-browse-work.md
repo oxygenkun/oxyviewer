@@ -1045,3 +1045,109 @@ on clear. The test counts browser calls, not internal JPEG decodes.
 interim, native ownership, lease and cache reset checks. TypeScript,
 Vite and the embedded Release build passed. Repeat the short window
 case when available before drawing timing conclusions.
+
+### Window handoff check
+
+After unlock, replay the same nine JPEGs in fresh profiles with 6d4b344
+(A) and d6278d7 (B). On the same 60 Hz M1 with local SSD, leave the OS
+cache alone and reverse the second pair. All six runs completed all nine
+geometry checks. F means Full ready, b means a drawable base only and
+a dash means neither. Values in selection order are ms from Actual.
+Focus, visible coverage and Full coincided on these JPEGs.
+
+| Run | Input | Preload submissions | Response | Viewport |
+| --- | --- | ---: | --- | --- |
+| A1 | --bFFbbFb | 9 | 195 33 2 2 96 11 2 4 37 | 327 233 49 2 96 93 117 4 182 |
+| B1 | --bFFbbFb | 8 | 237 33 15 3 92 14 16 6 38 | 271 218 49 3 92 164 116 6 198 |
+| B2 | -bbFFFbFb | 9 | 143 16 3 2 226 7 6 3 30 | 276 232 66 2 226 7 73 3 188 |
+| A2 | --bFFFbFb | 9 | 152 98 2 2 93 2 14 5 37 | 268 215 50 2 93 2 47 5 213 |
+| A3 | --bFFFbFb | 10 | 278 182 16 2 243 7 5 4 35 | 311 215 49 2 243 7 89 4 199 |
+| B3 | -bbFFFbFb | 8 | 236 18 16 2 91 2 17 2 34 | 248 216 52 2 91 2 66 2 190 |
+
+Selection 6 was submitted twice in every A run and once in every B
+run. Selection 7 still had a repeated submission in B2 and A3. Total
+submissions fell from 28 to 25. The first pair's 93 to 164 ms increase
+at selection 6 remains unexplained. In both later pairs this photo was
+ready before input. At selection 5 both builds sometimes took over
+200 ms even with Full ready. All six responses occurred at callback one
+with dispatch at most 1 ms. Keep the narrower reuse for the measured
+reduction in submissions. These short runs establish neither timing
+equivalence nor a pass on the two-frame target.
+
+## Overlapping JPEG pages
+
+In `b40475f`, a GPUI page change keeps exact native tiles. The worker
+decodes one bounding rectangle and builds only the missing images. An
+already covered page needs no worker job. A change of target invalidates
+the receiver and its viewport revision. Unit checks cover cropped edges,
+shifted grids, cancellation partway through conversion, reversal and Fit.
+
+On the same M1, [the short Release check](../PERF_E2E.md#选择后立即放大)
+uses two local 101,756,928-pixel originals with different orientations.
+Starting with a 3072 × 2048 page, move right 1024 pixels, then down 1024,
+then diagonally back. Compare every byte of all six resulting tiles at
+each step with rebuilding the whole page. No differences. Times below
+are one worker sample in ms, patch first and full reconstruction second.
+
+| Step | New tiles | GFX100RF patch / full | GFX100 II patch / full |
+| --- | ---: | ---: | ---: |
+| Right | 2/6 | 164.8 / 162.9 | 77.2 / 212.3 |
+| Down | 3/6 | 87.7 / 176.1 | 207.7 / 212.9 |
+| Return | 4/6 | 167.5 / 167.8 | 210.9 / 218.9 |
+
+Per photo the three steps generated 36 instead of 72 MiB of BGRA tiles.
+The decoded rectangles contained 44 instead of 72 MiB of RGBA. Diagonal
+return still requires the full rectangle. These are pixel buffer sizes.
+JPEG scan work, GPU traffic and RSS can differ.
+
+In one normal Release window at scale 1, selection delays were 1 and
+50 ms. The GFX100RF had no base at input and responded at 782.6 ms.
+The GFX100 II had a base and responded at 16.7 ms. Focus and viewport
+were ready at 1199.2 and 716.7 ms respectively. Horizontal pan and
+return reached source offsets 1024 and 0 in 166.7/166.6 and 83.3/83.3 ms.
+The process stopped with zero UI and read leases. These frame callbacks
+do not measure physical presentation. There is no paired window speed claim.
+
+Both full camera checks passed on Metal, including 9 pages and 108 tiles
+per photo. The first run overlapped frontend tests. GFX100RF cold preview
+took 1429 ms and its slowest subsequent page took 807 ms, above 800 and
+500 ms respectively. The same binary alone with fresh state measured
+743 ms cold, 2.9 ms repeat and 385 ms for the slowest subsequent page.
+GFX100 II recorded 571, 5.6 and 355 ms. The isolated rerun does not
+explain the earlier miss. GPUI quality checks passed. The sample is too
+small for the camera group's P95. Keep the reduction in tile work.
+
+## Neighbor migration replay
+
+To distinguish migration from later cache changes, compare the sources
+in `122a10a` and `9b422f9` directly. Reuse the nine checked-in
+[adapter cases](../../tests/shared/full-neighbors.json) with a count
+of two, no cache hits and no source changes. A temporary React/jsdom
+harness mounted each historical LoupePredecoder with its own candidate
+expression or generated plan. Hold each mocked predecode promise until
+the preceding queue assertion finishes. A second temporary harness
+compiled each historical GPUI predecode and Session::neighbor method
+with the same displayed positions and a recording channel. The old GPUI
+caller only invokes the method on success, so the pending case has no
+call. Compare the emitted batch before filtering its video slot.
+Inspect priority and rank at the subsequent service call in both revisions.
+
+| Trace | WebView calls in both versions | GPUI eligible positions in both versions |
+| --- | --- | --- |
+| Pending, start, end | none | none |
+| Forward | b, c | b at 0, c at 1 |
+| Reverse | b, a | b at 0, a at 1 |
+| Video then JPEG | c | c at 1 |
+| Filter | three, four | three at 0, four at 1 |
+| Page gap | c | none |
+| Reverse after jump | c | c at 0 |
+
+All WebView sequences contained nine calls in total per revision.
+GPUI had eight eligible positions and one skipped video. Both retained
+Preload for generated Full. WebView advanced when the preceding request
+settled and GPUI still submitted one batch to the existing worker.
+The temporary harnesses isolate ordering and count. They do not
+exercise native queue timing. Existing Core tables cover the readiness,
+direction, bounds and admission decisions, including zero and the cap.
+The two current workspace configurations each passed 1247 tests with
+73 ignored. The frontend passed 655 tests.
