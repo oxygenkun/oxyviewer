@@ -2,7 +2,11 @@
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
-import { protectBrowserImages } from "@/lib/cache/browserImageCache";
+import {
+  canPreloadBrowserImage, clearBrowserImageResources, markBrowserImageReady, protectBrowserImages,
+} from "@/lib/cache/browserImageCache";
+import { heifDisplayKey } from "@/lib/preview/preview";
+import { useWorkspaceStore } from "@/store";
 import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
 import { FilmstripPreviewPreloader } from "./FilmstripPreviewPreloader";
 import type { AssetSummary } from "@/types";
@@ -10,10 +14,10 @@ import type { AssetSummary } from "@/types";
 const preload = vi.hoisted(() => vi.fn(() => new Promise<void>(() => {})));
 vi.mock("@/lib/preview/loupePreload", () => ({ preloadAssetLoupeBase: preload }));
 vi.mock("@/lib/preview/previewQueue", () => ({ browserImageWorkerCount: 4 }));
-vi.mock("@/lib/cache/browserImageCache", () => ({
-  protectBrowserImages: vi.fn(),
-  clearBrowserImageResources: vi.fn(),
-}));
+vi.mock(import("@/lib/cache/browserImageCache"), async (importOriginal) => {
+  const cache = await importOriginal();
+  return { ...cache, protectBrowserImages: vi.fn(cache.protectBrowserImages) };
+});
 vi.mock("@/lib/api", () => ({ previewUrl: () => undefined }));
 
 it("updates protection only for the first five paths and detaches on unmount", async () => {
@@ -38,6 +42,37 @@ it("updates protection only for the first five paths and detaches on unmount", a
     expect(protectBrowserImages).toHaveBeenLastCalledWith([]);
   } finally {
     clearImageProjections();
+    preload.mockClear();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("counts only the current HEIF display version against the neighbor budget", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const file = { id: "a", kind: "heif", path: "a.HIF", modifiedAtMs: 1, sizeBytes: 24 } as AssetSummary;
+  const neighbor = { ...file, path: "b.HIF", id: "b" };
+  const assets = [file, neighbor];
+  const size = { width: 9504, height: 6336 };
+  const original = useWorkspaceStore.getState().displaySharpening;
+  const candidate = { width: 7008, height: 4672 };
+  try {
+    markBrowserImageReady(heifDisplayKey(file, original), size);
+    markBrowserImageReady(heifDisplayKey(neighbor, original), size);
+    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} />));
+    expect(canPreloadBrowserImage(candidate)).toBe(false);
+    await act(async () => useWorkspaceStore.setState({ displaySharpening: !original }));
+    expect(canPreloadBrowserImage(candidate)).toBe(true);
+    expect(preload).toHaveBeenCalledTimes(2);
+    await act(async () => useWorkspaceStore.setState({ displaySharpening: original }));
+    await act(async () => root.render(
+      <FilmstripPreviewPreloader assets={[{ ...file, sizeBytes: 25 }, neighbor]} />,
+    ));
+    expect(canPreloadBrowserImage(candidate)).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    useWorkspaceStore.setState({ displaySharpening: original });
+    clearBrowserImageResources();
     preload.mockClear();
     vi.unstubAllGlobals();
   }

@@ -3,7 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
-import { clearBrowserImageResources, isBrowserImageReady, markBrowserImageReady } from "@/lib/cache/browserImageCache";
+import { clearBrowserImageResources, isBrowserImageReady, markBrowserImageReady, protectBrowserImages } from "@/lib/cache/browserImageCache";
 import { heifDisplayKey } from "@/lib/preview/preview";
 import { HeifTileCanvas } from "./HeifTileCanvas";
 
@@ -68,15 +68,140 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function render(selected = asset, displaySharpening = true, previewDisplaySize?: { width: number; height: number }) {
+async function render(selected = asset, displaySharpening = true, previewDisplaySize?: { width: number; height: number },
+  priority: "loupe" | "preload" = "loupe") {
   await act(async () => root.render(
     <StrictMode><HeifTileCanvas asset={selected} displaySharpening={displaySharpening}
-      previewDisplaySize={previewDisplaySize}
+      previewDisplaySize={previewDisplaySize} priority={priority}
       onArtifactDisplayed={artifactDisplayed}
       onPresentationReady={presentationReady}
       onImageSize={imageSize} onStatus={status} /></StrictMode>,
   ));
 }
+
+describe("HEIF speculative Full budget", () => {
+  const preload = () => render(asset, true, undefined, "preload");
+  const key = heifDisplayKey(asset, true);
+  function protectCurrent(height = 8192) {
+    protectBrowserImages(["current"]);
+    markBrowserImageReady("current", { width: 16384, height });
+  }
+
+  it("uses a memory hit without moving the mounted image or renewing it", async () => {
+    const host = document.createElement("div");
+    const image = document.createElement("img");
+    host.appendChild(image);
+    protectBrowserImages([key]);
+    markBrowserImageReady(key, { width: 16384, height: 8192 }, image, "full");
+    await preload();
+    expect(image.parentElement).toBe(host);
+    expect(presentationReady).toHaveBeenCalledOnce();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.renew).not.toHaveBeenCalled();
+  });
+
+  it("skips IPC if no protected space remains but still loads a selected photo", async () => {
+    protectCurrent();
+    await preload();
+    expect(mocks.listen).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(status).toHaveBeenCalledExactlyOnceWith("cancelled");
+    await render();
+    expect(mocks.start).toHaveBeenCalledOnce();
+    expect(container.querySelector("canvas")?.width).toBe(6000);
+  });
+
+  it("can still withdraw after installing listeners but before starting native work", async () => {
+    const stop = vi.fn();
+    mocks.listen.mockResolvedValueOnce(stop).mockImplementationOnce(async () => {
+      protectCurrent();
+      return stop;
+    });
+    await preload();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(status).toHaveBeenCalledExactlyOnceWith("cancelled");
+  });
+
+  it.each(["artifact", "tiles"])("declines a large %s reply before reading pixels", async delivery => {
+    protectCurrent(8191);
+    const stop = vi.fn();
+    mocks.listen.mockResolvedValue(stop);
+    if (delivery === "artifact") mocks.start.mockResolvedValueOnce(artifact);
+    await preload();
+    expect(mocks.start).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(status).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(presentationReady).not.toHaveBeenCalled();
+    expect(container.querySelector("img")).toBeNull();
+    expect(mocks.renew).not.toHaveBeenCalled();
+    expect(container.querySelector("canvas")?.width).not.toBe(6000);
+    await act(async () => root.render(null));
+    if (delivery === "artifact") expect(mocks.release).toHaveBeenCalledExactlyOnceWith("full");
+    else expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith("session");
+  });
+
+  it("rechecks the decoded JPEG dimensions and returns its lease on a late budget change", async () => {
+    mocks.start.mockResolvedValueOnce(artifact);
+    await preload();
+    const image = container.querySelector("img")!;
+    Object.defineProperties(image, { naturalWidth: { value: 6000 }, naturalHeight: { value: 4000 } });
+    expect(mocks.renew).toHaveBeenCalledWith("full");
+    protectCurrent();
+    await act(async () => image.dispatchEvent(new Event("load")));
+    expect(status).toHaveBeenCalledExactlyOnceWith("cancelled");
+    expect(mocks.release).toHaveBeenCalledExactlyOnceWith("full");
+    expect(container.querySelector("img")).toBeNull();
+    expect(isBrowserImageReady(key)).toBe(false);
+    expect(presentationReady).not.toHaveBeenCalled();
+  });
+
+  it("keeps a fitting neighbor leased and ready for the foreground", async () => {
+    protectCurrent(6000);
+    mocks.start.mockResolvedValueOnce(artifact);
+    // LoupePredecoder advances in the load callback, in the same commit
+    // that would otherwise remove the pending image's hidden style.
+    presentationReady.mockImplementationOnce(() => root.render(null));
+    await preload();
+    const image = container.querySelector("img")!;
+    Object.defineProperties(image, { naturalWidth: { value: 6000 }, naturalHeight: { value: 4000 } });
+    await act(async () => image.dispatchEvent(new Event("load")));
+    expect(presentationReady).toHaveBeenCalledOnce();
+    expect(container.contains(image)).toBe(false);
+    expect(isBrowserImageReady("current")).toBe(true);
+    expect(isBrowserImageReady(key)).toBe(true);
+    expect(mocks.release).not.toHaveBeenCalledWith("full");
+    await render();
+    expect(container.contains(image)).toBe(true);
+    expect(getComputedStyle(image).visibility).toBe("visible");
+    expect(mocks.start).toHaveBeenCalledOnce();
+  });
+
+  it("drops the finished tile canvas if the protected set grows before its paint frame", async () => {
+    mocks.start.mockResolvedValueOnce({ delivery: "tiles", session: {
+      id: "session", width: 512, height: 512, tileSize: 512, expectedTiles: 1, status: "decoding",
+    } });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class {});
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(new Uint8Array(512 * 512 * 4))));
+    await preload();
+    const identity = { sessionId: "session", generation: mocks.start.mock.lastCall![1] };
+    const tile = mocks.listen.mock.calls.find(([name]) => name === "heif-tile-ready")![1];
+    const update = mocks.listen.mock.calls.find(([name]) => name === "heif-decode-status")![1];
+    await act(async () => tile({ payload: {
+      ...identity, url: "tile", payload: "rgba", x: 0, y: 0, width: 512, height: 512,
+    } }));
+    await act(async () => update({ payload: { ...identity, status: "complete" } }));
+    protectCurrent();
+    const paint = vi.mocked(requestAnimationFrame).mock.lastCall![0];
+    await act(async () => paint(0));
+    expect(status).toHaveBeenLastCalledWith("cancelled");
+    expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith("session");
+    expect(isBrowserImageReady(key)).toBe(false);
+    expect(presentationReady).not.toHaveBeenCalled();
+  });
+});
 
 describe("HEIF full presentation lifecycle", () => {
   it("keeps the upright extent when the two HIF rasters have different rounded aspects", async () => {

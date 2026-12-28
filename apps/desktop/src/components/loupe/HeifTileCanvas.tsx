@@ -8,7 +8,9 @@ import {
   renewMediaResource,
   startHeifFull,
 } from "@/lib/api";
-import { getBrowserImageDrawable, getBrowserImageResourceId, markBrowserImageReady } from "@/lib/cache/browserImageCache";
+import {
+  canPreloadBrowserImage, getBrowserImageDrawable, getBrowserImageResourceId, markBrowserImageReady,
+} from "@/lib/cache/browserImageCache";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
 import { getFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { heifDisplayKey } from "@/lib/preview/preview";
@@ -30,6 +32,14 @@ import type {
 let nextGeneration = 0;
 
 type DisplaySize = HeifBaseReady["displaySize"];
+
+// Summaries have no dimensions. Before IPC, only a full protected set rules
+// out every miss. Check again on the native reply and on browser delivery.
+function fitsPreload(assetName: string, size?: DisplaySize) {
+  if (canPreloadBrowserImage(size ?? { width: 1, height: 1 })) return true;
+  perfMark("heif:preload-budget", { assetName, width: size?.width, height: size?.height });
+  return false;
+}
 
 function fitsCanvas(size: DisplaySize, reference?: DisplaySize) {
   return !reference || (size.width === reference.width && size.height === reference.height);
@@ -74,6 +84,8 @@ export function HeifTileCanvas({
   const [retainedPresentation, setRetainedPresentation] = useState<{ identity: string; resourceId?: string }>();
   useLayoutEffect(() => {
     restored.current = false;
+    // A speculative hit must not reparent a canvas mounted by the viewer.
+    if (priority === "preload") return;
     const image = getBrowserImageDrawable(memoryKey);
     const host = memoryHostRef.current;
     if (!image || !host) return;
@@ -82,6 +94,9 @@ export function HeifTileCanvas({
     // Reattach the retained presentation itself. Drawing a 33 MP image into
     // a fresh canvas on every return costs hundreds of milliseconds in WebKit.
     image.className = "loupe__heif-canvas";
+    // A finished preload can unmount while its node still has the pending
+    // style. Only completed drawables enter this cache.
+    image.style.visibility = "visible";
     host.appendChild(image);
     restored.current = true;
     const resourceId = getBrowserImageResourceId(memoryKey);
@@ -96,7 +111,7 @@ export function HeifTileCanvas({
     onArtifactDisplayed?.();
     onPresentationReady?.();
     return () => { if (image.parentElement === host) image.remove(); };
-  }, [asset.name, memoryKey, onImageSize, onStatus, onArtifactDisplayed, onPresentationReady]);
+  }, [asset.name, memoryKey, priority, onImageSize, onStatus, onArtifactDisplayed, onPresentationReady]);
   const [cachedImage, setCachedImage] = useState<{
     identity: string;
     result: PreviewResult;
@@ -203,6 +218,25 @@ export function HeifTileCanvas({
     const stopListeners = () => {
       for (const stop of unlisten.splice(0)) stop();
     };
+    const skipPreload = (size?: DisplaySize) => {
+      if (priority !== "preload") return false;
+      const hit = getBrowserImageDrawable(memoryKey);
+      if (!hit && fitsPreload(asset.name, size)) return false;
+      stopListeners();
+      tileRequests.abort();
+      if (sessionId) {
+        void cancelHeifDecode(sessionId);
+        sessionId = undefined;
+      }
+      if (hit) {
+        debug?.complete({ retained: true });
+        onPresentationReady?.();
+      } else {
+        debug?.cancel();
+        onStatus("cancelled");
+      }
+      return true;
+    };
     const pendingTiles: HeifTileReady[] = [];
     const pendingStatuses: HeifStatusEvent[] = [];
     let progress: HeifTileProgressTracker | undefined;
@@ -251,10 +285,11 @@ export function HeifTileCanvas({
           debug?.fail(new Error("HEIF draws did not cover the full canvas"), detail?.());
           return;
         }
+        if (skipPreload(canvas)) return;
         presented = true;
         // A conflicting geometry cannot be progressively composited over
         // the old preview. Commit that complete canvas and its size together.
-        flushSync(() => {
+        if (priority !== "preload") flushSync(() => {
           setCanvasVisible(true);
           onImageSize({ width: canvas.width, height: canvas.height });
         });
@@ -321,7 +356,7 @@ export function HeifTileCanvas({
         }
         const settled = progress?.settle(tile, true);
         if (settled?.accepted) recordDraw?.(tile);
-        if (settled?.firstDrawn) {
+        if (settled?.firstDrawn && priority !== "preload") {
           const canvas = canvasRef.current;
           if (canvas && fitsCanvas(canvas, baseSize ?? previewSizeRef.current)) {
             // Canvas pixels are written outside React. Commit their visibility
@@ -419,8 +454,9 @@ export function HeifTileCanvas({
     };
 
     const start = async () => {
+      if (skipPreload()) return;
       unlisten.push(await listen<HeifTileReady>("heif-tile-ready", ({ payload }) => {
-        if (disposed || payload.generation !== generation) return;
+        if (tileRequests.signal.aborted || payload.generation !== generation) return;
         if (!sessionId) {
           pendingTiles.push(payload);
           return;
@@ -432,7 +468,7 @@ export function HeifTileCanvas({
         return;
       }
       unlisten.push(await listen<HeifStatusEvent>("heif-decode-status", ({ payload }) => {
-        if (disposed || payload.generation !== generation) return;
+        if (tileRequests.signal.aborted || payload.generation !== generation) return;
         if (!sessionId) {
           pendingStatuses.push(payload);
           return;
@@ -443,6 +479,7 @@ export function HeifTileCanvas({
         stopListeners();
         return;
       }
+      if (skipPreload()) return;
       if (__OXY_DEBUG__) debug?.mark("listeners-ready");
       const presentation = await startHeifFull(
         asset.path,
@@ -457,7 +494,8 @@ export function HeifTileCanvas({
       );
       if (presentation.delivery === "artifact") {
         const result = presentation.result;
-        if (disposed) {
+        if (priority === "preload") stopListeners();
+        if (disposed || skipPreload(result)) {
           if (result.resource) releaseUnretainedMediaResource(result.resource.resourceId);
           return;
         }
@@ -486,6 +524,7 @@ export function HeifTileCanvas({
         handleStatus(stopped);
         return;
       }
+      if (skipPreload(session)) return;
       progress = new HeifTileProgressTracker(
         session.expectedTiles
           ?? expectedHeifTiles(session.width, session.height, session.tileSize),
@@ -578,9 +617,14 @@ export function HeifTileCanvas({
       draggable={false}
       onError={() => { setCachedImage(undefined); onStatus("failed"); }}
       onLoad={(event) => {
-        markBrowserImageReady(memoryKey, {
-          width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight,
-        }, event.currentTarget, pendingCachedImage.resource?.resourceId);
+        const size = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight };
+        if (priority === "preload" && (getBrowserImageDrawable(memoryKey) || !fitsPreload(asset.name, size))) {
+          // The mounted candidate owns this lease until the layout cleanup.
+          setCachedImage(undefined);
+          onStatus("cancelled");
+          return;
+        }
+        markBrowserImageReady(memoryKey, size, event.currentTarget, pendingCachedImage.resource?.resourceId);
         endBase.current?.();
         setDisplayedCachedImage({ identity: memoryKey, result: pendingCachedImage });
         onImageSize({ width: pendingCachedImage.width, height: pendingCachedImage.height });

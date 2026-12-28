@@ -183,7 +183,7 @@ export function discardBrowserImageResource(url: string | undefined): void {
 
 // Only speculative Full uses this gate. A mounted consumer always has priority.
 // The filmstrip bounds the protected set, so this never scans the entire cache.
-function canPreload(size: BrowserImageSize): boolean {
+export function canPreloadBrowserImage(size: BrowserImageSize): boolean {
   let available = BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes;
   for (const url of protectedUrls) available -= readyImages.get(url)?.decodedBytes ?? 0;
   return estimateDecodedBytes(size) <= available;
@@ -207,7 +207,7 @@ export function preloadBrowserImage(
     return Promise.resolve();
   }
 
-  if (size && !canPreload(size)) return Promise.resolve();
+  if (size && !canPreloadBrowserImage(size)) return Promise.resolve();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
@@ -232,7 +232,7 @@ export function preloadBrowserImage(
     preloads.add(preload);
     image.onload = () => {
       const actual = { width: image.naturalWidth, height: image.naturalHeight };
-      if (readyImages.has(url) || !canPreload(actual)) {
+      if (readyImages.has(url) || !canPreloadBrowserImage(actual)) {
         cleanup();
         resolve();
         return;
@@ -240,7 +240,7 @@ export function preloadBrowserImage(
       void image.decode().then(() => {
         if (!preloads.has(preload)) return;
         // The selected photo may have completed while this image decoded.
-        if (!readyImages.has(url) && canPreload(actual)) {
+        if (!readyImages.has(url) && canPreloadBrowserImage(actual)) {
           markBrowserImageReady(url, actual, image, resourceId);
         }
         cleanup();

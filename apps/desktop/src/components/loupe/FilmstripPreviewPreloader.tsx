@@ -1,10 +1,12 @@
 import { folderThumbnailKey } from "@/lib/cache/folderThumbnailCache";
 import { useEffect, useRef } from "react";
 import { preloadAssetLoupeBase } from "@/lib/preview/loupePreload";
+import { heifDisplayKey } from "@/lib/preview/preview";
 import { protectBrowserImages } from "@/lib/cache/browserImageCache";
 import { getImageProjection, subscribeImagePath } from "@/lib/projection/imageProjection";
 import { browserImageWorkerCount } from "@/lib/preview/previewQueue";
 import { previewUrl } from "@/lib/api";
+import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 
 interface FilmstripPreviewPreloaderProps {
@@ -13,10 +15,12 @@ interface FilmstripPreviewPreloaderProps {
 
 /** Reconcile neighbors without restarting requests shared by consecutive viewports. */
 export function FilmstripPreviewPreloader({ assets }: FilmstripPreviewPreloaderProps) {
+  const displaySharpening = useWorkspaceStore((state) => state.displaySharpening);
   useEffect(() => {
     const protectedAssets = assets.slice(0, 5);
     const protect = () => protectBrowserImages(protectedAssets.flatMap((asset) => [
       previewUrl(asset),
+      asset.kind === "heif" ? heifDisplayKey(asset, displaySharpening) : undefined,
       ...(["thumbnail", "preview", "full"] as const).map(
         (level) => getImageProjection(asset.path, level)?.result?.url,
       ),
@@ -27,7 +31,7 @@ export function FilmstripPreviewPreloader({ assets }: FilmstripPreviewPreloaderP
       stops.forEach(stop => stop());
       protectBrowserImages([]);
     };
-  }, [assets]);
+  }, [assets, displaySharpening]);
 
   const tasks = useRef(new Map<string, { controller: AbortController; done: boolean }>());
   const latestAssets = useRef(assets);
