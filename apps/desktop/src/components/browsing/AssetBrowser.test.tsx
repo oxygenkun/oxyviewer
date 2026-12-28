@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { reconcilePreviewSchedule } from "@/lib/api";
 import { AssetBrowser } from "./AssetBrowser";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary, ViewMode } from "@/types";
@@ -182,6 +183,21 @@ function dragTarget(selector: string): HTMLElement {
   target.releasePointerCapture = () => { captured = false; };
   return target;
 }
+
+it("only sends viewport work when changing selection in a 100k folder", async () => {
+  vi.useFakeTimers();
+  virtual.maxRows = 2;
+  useWorkspaceStore.setState({ activeId: "a0", burstGroupingEnabled: false });
+  const schedule = vi.mocked(reconcilePreviewSchedule);
+  schedule.mockClear();
+  await render("grid", Array.from({ length: 100_000 }, (_, i) => asset(i)));
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  await select("a2");
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  const sizes = schedule.mock.calls.map(([, , intents]) => intents.length);
+  expect(sizes.length).toBeGreaterThan(0);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(8);
+});
 
 it("does not rescan distant photos or a large selection when scrolling out and back", async () => {
   vi.useFakeTimers(); // Keep the independent background preloader outside the measured scroll.

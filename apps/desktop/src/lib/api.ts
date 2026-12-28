@@ -1171,8 +1171,14 @@ export async function generatedPreview(
   if (!isTauri()) return undefined;
   if (crossFolder) return requestGeneratedPreview(asset, level, signal, priority, rank, true);
   if (level === "thumbnail") {
-    return sharedThumbnailRequests.request(asset, signal, priority, rank, (sharedSignal, sharedPriority, sharedRank) =>
-      requestGeneratedPreview(asset, level, sharedSignal, sharedPriority, sharedRank));
+    return sharedThumbnailRequests.request(
+      asset, signal, priority, rank,
+      (sharedSignal, sharedPriority, sharedRank) =>
+        requestGeneratedPreview(asset, level, sharedSignal, sharedPriority, sharedRank),
+      (scope, epoch, paths) => reconcilePreviewSchedule(scope, epoch,
+        paths.map(path => ({ path, level, priority: "preload", rank: 0 })),
+        { action: "release", priority: null, placement: null }),
+    );
   }
   return requestGeneratedPreview(asset, level, signal, priority, rank);
 }

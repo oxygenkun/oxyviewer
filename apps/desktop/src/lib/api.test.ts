@@ -318,6 +318,34 @@ describe("generated preview cancellation", () => {
     expect(mocks.invoke).not.toHaveBeenCalledWith("release_media_resource", { resourceId: "shared" });
   });
 
+  it("demotes only in-flight thumbnails left with a background subscriber", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    let resolve!: (projection: ImageProjection) => void;
+    mocks.invoke.mockImplementation((command: string) => command === "get_preview"
+      ? new Promise((done) => { resolve = done; }) : Promise.resolve(true));
+    const tile = new AbortController();
+    const visible = generatedPreview(asset, "thumbnail", tile.signal, "visible", 2);
+    const warm = generatedPreview(asset, "thumbnail", undefined, "preload", 0);
+    const changes = () => mocks.invoke.mock.calls.filter(([name]) => name === "reconcile_preview_schedule")
+      .map(([, args]) => args);
+    await Promise.resolve();
+    expect(changes()).toHaveLength(0);
+    tile.abort();
+    await expect(visible).rejects.toMatchObject({ name: "AbortError" });
+    const intent = { path: asset.path, level: "thumbnail", priority: "preload", rank: 0 };
+    expect(changes()).toMatchObject([{ intents: [intent] }]);
+    const back = new AbortController();
+    const rejoined = generatedPreview(asset, "thumbnail", back.signal, "visible", 0);
+    expect(changes()).toMatchObject([{ intents: [intent] }, { intents: [] }]);
+    back.abort();
+    await expect(rejoined).rejects.toMatchObject({ name: "AbortError" });
+    resolve(thumbnailProjection("warm"));
+    await warm;
+    expect(changes()).toMatchObject([{ intents: [intent] }, { intents: [] }, { intents: [intent] }, { intents: [] }]);
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "get_preview")).toHaveLength(1);
+    expect(mocks.invoke).not.toHaveBeenCalledWith("cancel_preview_request", expect.anything());
+  });
+
   it("reuses a dispatched thumbnail across a StrictMode subscription replacement", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
     let resolve!: (projection: ImageProjection) => void;

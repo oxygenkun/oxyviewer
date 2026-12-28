@@ -172,11 +172,6 @@ impl RenderQueue {
                 OmittedIntentPolicy::Release,
             );
         }
-        let effective_position = work
-            .schedule
-            .effective_position(&schedule_key)
-            .unwrap_or(requested_position);
-
         // A live Full may already be developing an interim image. Join it.
         // Smaller requests can restart at the foreground decode gate. Carry
         // every subscriber across any replacement, including a cancelled Full.
@@ -293,10 +288,11 @@ impl RenderQueue {
                 .retain(|key, projection| key != &state_key || projection.valid_at != valid_at);
             return Err(error);
         }
+        // The viewport can release a promotion while the projection is written.
         let effective_position = work
             .schedule
             .effective_position(&schedule_key)
-            .unwrap_or(effective_position);
+            .unwrap_or(requested_position);
         carried_waiters.retain(|waiter| !work.take_early_cancellation(&waiter.id));
         let request = WorkRequest {
             source_revision,

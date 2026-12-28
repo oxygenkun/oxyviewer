@@ -10,7 +10,7 @@ import {
   releasePreviewSchedule,
   upsertPreviewSchedule,
 } from "@/lib/api";
-import { orderBalancedAroundSelection, orderBySelectionPriority } from "@/lib/assets/selectionPriority";
+import { orderBySelectionPriority } from "@/lib/assets/selectionPriority";
 
 export interface PreviewViewportCandidate {
   asset: AssetSummary;
@@ -108,22 +108,6 @@ export function viewportPreviewIntents(
       rank,
     })),
   ];
-}
-
-export function backgroundPreviewIntents(
-  assets: readonly AssetSummary[],
-  selectedId: string | undefined,
-  level: RenderLevel = "thumbnail",
-): PreviewScheduleIntent[] {
-  const ordered = selectedId
-    ? orderBalancedAroundSelection(assets, selectedId, (asset) => asset.id)
-    : [...assets];
-  return ordered.map((asset, rank) => ({
-    path: asset.path,
-    level,
-    priority: "preload",
-    rank,
-  }));
 }
 
 /** Loupe still owns its selected base while the filmstrip scrolls elsewhere. */

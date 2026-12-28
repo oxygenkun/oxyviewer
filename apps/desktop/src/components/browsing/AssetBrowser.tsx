@@ -16,7 +16,6 @@ import { AssetContextMenu, type AssetMenuTarget, type FolderMenuTarget } from ".
 import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
 import { useViewerCommands } from "@/lib/hooks/useViewerCommands";
 import {
-  backgroundPreviewIntents,
   PreviewScheduleScope,
   viewportPreviewIntents,
 } from "@/lib/preview/previewScheduling";
@@ -419,10 +418,6 @@ function VirtualGrid({
   const viewportCenter = (parentRef.current?.scrollTop ?? 0)
     + (parentRef.current?.clientHeight ?? rowHeight) / 2;
   const [viewportSchedule] = useState(() => new PreviewScheduleScope("grid-viewport"));
-  const [backgroundSchedule] = useState(() => new PreviewScheduleScope(
-    "grid-background",
-    { minDispatchIntervalMs: 200 },
-  ));
   const scheduleCandidates = useMemo(() => rows.flatMap((row) => {
     const visible = isVisible(row.start, row.end, parentRef.current);
     const distance = Math.abs((row.start + row.end) / 2 - viewportCenter);
@@ -451,18 +446,7 @@ function VirtualGrid({
     viewportSchedule.reconcile(viewportIntents);
   }, [viewportIntents, viewportSchedule]);
 
-  useEffect(() => {
-    if (onOpenFolder) return;
-    const timer = window.setTimeout(() => {
-      backgroundSchedule.reconcile(backgroundPreviewIntents(gridAssets, activeId));
-    }, 150);
-    return () => window.clearTimeout(timer);
-  }, [activeId, gridAssets, backgroundSchedule, onOpenFolder]);
-
-  useEffect(() => () => {
-    viewportSchedule.release();
-    backgroundSchedule.release();
-  }, [backgroundSchedule, viewportSchedule]);
+  useEffect(() => () => viewportSchedule.release(), [viewportSchedule]);
 
   useEffect(() => {
     if (!parentRef.current) return;

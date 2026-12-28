@@ -6,7 +6,6 @@ import {
   upsertPreviewSchedule,
 } from "@/lib/api";
 import {
-  backgroundPreviewIntents,
   filmstripPreviewIntents,
   PreviewScheduleScope,
   viewportPreviewIntents,
@@ -75,18 +74,6 @@ describe("preview scheduling policy", () => {
     expect(intents.map((intent) => [intent.path, intent.priority, intent.rank])).toEqual([
       ["/photos/new-visible.arw", "visible", 0],
       ["/photos/old-selection.arw", "nearby", 0],
-    ]);
-  });
-
-  it("uses balanced selection-relative ordering for background work", () => {
-    const intents = backgroundPreviewIntents(
-      [asset("l2"), asset("l1"), asset("selected"), asset("r1")],
-      "selected",
-    );
-    expect(intents.map((intent) => intent.path)).toEqual([
-      "/photos/r1.arw",
-      "/photos/l1.arw",
-      "/photos/l2.arw",
     ]);
   });
 
