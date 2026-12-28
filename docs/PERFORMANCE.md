@@ -1683,3 +1683,18 @@ filtered pages refresh or the reviewed photo leaves the current pending filter.
 This does not insert the photo into Grid/filmstrip results, enqueue background
 work, or preserve more than one display selection. It prevents transient page
 replacement from selecting the first different photo; folder/group changes clear it.
+
+### Full selection and admission
+
+`ResourceService` captures the Full selection before blocking dispatch.
+Only `FullPurpose::Selected` changes the path. A neighbor requires an existing
+selection and borrows its epoch even at Loupe priority. Neither purpose nor
+priority participates in artifact identity. GPUI requests neighbors explicitly.
+The Tauri adapter maps its existing Preload convention at command admission,
+so its callers must keep speculative Full at Preload.
+
+`LoupePreviews` replaces pending host submissions. The preview queue handles
+same-source admission, validation after I/O, consumers and cancellation.
+Schedule intents change ordering without starting a producer. HEIF base
+callbacks belong to the selected consumer. A native call holds its execution
+permit until return. Presentation readiness belongs to the host.

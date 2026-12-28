@@ -3,8 +3,17 @@ use oxy_core::contracts::{
     CacheSettings, CacheSettingsUpdate, HeifCapabilities, HeifFullPresentation,
     PreviewOmittedPolicy, PreviewPriority, PreviewScheduleIntent, RenderLevel, SchedulePlacement,
 };
+use oxy_core::resources::service::FullPurpose;
 use std::path::PathBuf;
 use tauri::State;
+
+// The existing WebView wire format uses Preload for speculative Full only.
+fn full_purpose(priority: PreviewPriority) -> FullPurpose {
+    match priority {
+        PreviewPriority::Preload => FullPurpose::Neighbor,
+        _ => FullPurpose::Selected,
+    }
+}
 
 #[tauri::command]
 pub(crate) async fn get_preview(
@@ -17,14 +26,17 @@ pub(crate) async fn get_preview(
     state: State<'_, AppState>,
 ) -> Result<oxy_core::contracts::ImageProjection, String> {
     let service = state.resource_service.clone();
-    let prepared = service.prepare_preview(oxy_core::resources::service::PreviewInput {
-        request_id,
-        path,
-        level,
-        priority,
-        rank: rank.unwrap_or_default(),
-        cross_folder: cross_folder.unwrap_or(false),
-    })?;
+    let prepared = service.prepare_preview_for(
+        oxy_core::resources::service::PreviewInput {
+            request_id,
+            path,
+            level,
+            priority,
+            rank: rank.unwrap_or_default(),
+            cross_folder: cross_folder.unwrap_or(false),
+        },
+        full_purpose(priority),
+    )?;
     tauri::async_runtime::spawn_blocking(move || service.resolve_preview(prepared))
         .await
         .map_err(|error| error.to_string())?
@@ -152,12 +164,14 @@ pub(crate) async fn start_heif_full(
     use tauri::Manager;
     let state = webview.state::<AppState>();
     let service = state.resource_service.clone();
+    let priority = priority.unwrap_or(PreviewPriority::Loupe);
     let prepared = service.prepare_heif_full(oxy_core::resources::service::HeifFullInput {
         request_id,
         path,
         generation,
         display_sharpening,
-        priority: priority.unwrap_or(PreviewPriority::Loupe),
+        priority,
+        purpose: full_purpose(priority),
     })?;
     if let Some((has_thumbnail, channel)) = base {
         let registry = state.media_resources.clone();

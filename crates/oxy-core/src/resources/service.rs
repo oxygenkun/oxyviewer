@@ -30,6 +30,13 @@ pub struct ResourceService {
     pub(crate) heif_bases: heif_base::HeifBases,
 }
 
+/// Consumer ownership is independent of queue order and artifact identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FullPurpose {
+    Selected,
+    Neighbor,
+}
+
 pub struct PreviewInput {
     pub request_id: String,
     pub path: PathBuf,
@@ -47,14 +54,19 @@ pub struct PreparedPreview {
 
 impl ResourceService {
     pub fn prepare_preview(&self, input: PreviewInput) -> Result<PreparedPreview, String> {
+        self.prepare_preview_for(input, FullPurpose::Selected)
+    }
+
+    pub fn prepare_preview_for(
+        &self,
+        input: PreviewInput,
+        purpose: FullPurpose,
+    ) -> Result<PreparedPreview, String> {
         if self.runtime.is_stopping() {
             return Err("application is shutting down".into());
         }
         let selection = (input.level == RenderLevel::Full)
-            .then(|| {
-                self.queue
-                    .full_request_selection(&input.path, input.priority)
-            })
+            .then(|| self.queue.full_request_selection(&input.path, purpose))
             .transpose()?;
         Ok(PreparedPreview {
             request: PreviewRequest {
@@ -193,7 +205,10 @@ mod tests {
         };
         assert!(
             app.resource_service
-                .prepare_preview(input(neighbor.clone(), PreviewPriority::Preload))
+                .prepare_preview_for(
+                    input(neighbor.clone(), PreviewPriority::Preload),
+                    FullPurpose::Neighbor
+                )
                 .is_err()
         );
         let foreground = app
@@ -202,17 +217,45 @@ mod tests {
             .unwrap();
         let background = app
             .resource_service
-            .prepare_preview(input(neighbor.clone(), PreviewPriority::Preload))
+            .prepare_preview_for(
+                input(neighbor.clone(), PreviewPriority::Preload),
+                FullPurpose::Neighbor,
+            )
             .unwrap();
         assert_eq!(foreground.request.selection, background.request.selection);
         assert_eq!(foreground.request.priority, PreviewPriority::Loupe);
         assert_eq!(background.request.priority, PreviewPriority::Preload);
         assert_eq!(background.request.level, RenderLevel::Full);
         assert_eq!(background.request.path, neighbor);
+        for priority in [
+            PreviewPriority::Nearby,
+            PreviewPriority::Visible,
+            PreviewPriority::Loupe,
+        ] {
+            let promoted = app
+                .resource_service
+                .prepare_preview_for(input(neighbor.clone(), priority), FullPurpose::Neighbor)
+                .unwrap();
+            assert_eq!(foreground.request.selection, promoted.request.selection);
+            assert_eq!(promoted.request.priority, priority);
+            let heif = app
+                .resource_service
+                .prepare_heif_full(HeifFullInput {
+                    request_id: "promoted-heif".into(),
+                    path: neighbor.clone(),
+                    generation: 1,
+                    display_sharpening: true,
+                    priority,
+                    purpose: FullPurpose::Neighbor,
+                })
+                .unwrap();
+            assert_eq!(Some(heif.selection), foreground.request.selection);
+        }
         let heif_background = app
             .resource_service
             .prepare_heif_full(HeifFullInput {
                 request_id: "heif-background".into(),
+                purpose: FullPurpose::Neighbor,
                 path: neighbor.clone(),
                 generation: 1,
                 display_sharpening: true,
@@ -230,7 +273,7 @@ mod tests {
         );
         let selected_b = app
             .resource_service
-            .prepare_preview(input(neighbor, PreviewPriority::Loupe))
+            .prepare_preview(input(neighbor, PreviewPriority::Preload))
             .unwrap();
         let return_a = app
             .resource_service

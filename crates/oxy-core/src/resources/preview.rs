@@ -5,7 +5,7 @@ mod admission;
 mod projection;
 mod worker;
 
-use super::projections::ResourceProjections;
+use super::{projections::ResourceProjections, service::FullPurpose};
 use crate::jobs::{
     CancellationToken, CoalescingPriorityQueue, EffectiveScheduleChange, OmittedIntentPolicy,
     QueuePlacement, SchedulePosition, ScopedIntentScheduler,
@@ -372,9 +372,9 @@ impl PreviewQueue {
     pub fn full_request_selection(
         &self,
         path: &std::path::Path,
-        priority: PreviewPriority,
+        purpose: FullPurpose,
     ) -> Result<u64, String> {
-        if priority != PreviewPriority::Preload {
+        if purpose == FullPurpose::Selected {
             return Ok(self.select_full(path));
         }
         let work = self

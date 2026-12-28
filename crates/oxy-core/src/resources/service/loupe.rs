@@ -196,6 +196,7 @@ impl LoupePreviews {
         let priority = PreviewPriority::Loupe;
         let load: Load = if request.parallel_full() {
             let prepared = service.prepare_heif_full(HeifFullInput {
+                purpose: crate::resources::service::FullPurpose::Selected,
                 request_id,
                 path: request.path,
                 generation: request.id as u64,

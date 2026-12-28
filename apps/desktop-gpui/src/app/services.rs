@@ -345,14 +345,17 @@ impl Services {
                             Err(_) => break,
                         }
                     } else {
-                        let Ok(input) = service.prepare_preview(PreviewInput {
-                            request_id,
-                            path,
-                            level: RenderLevel::Full,
-                            priority,
-                            rank: rank as u32,
-                            cross_folder: false,
-                        }) else {
+                        let Ok(input) = service.prepare_preview_for(
+                            PreviewInput {
+                                request_id,
+                                path,
+                                level: RenderLevel::Full,
+                                priority,
+                                rank: rank as u32,
+                                cross_folder: false,
+                            },
+                            oxy_core::resources::service::FullPurpose::Neighbor,
+                        ) else {
                             break;
                         };
                         if !neighbor_selection.current(id) {

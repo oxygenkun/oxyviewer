@@ -1,5 +1,5 @@
 //! HEIF presentation policy and callbacks over the existing owned full queue.
-use super::{PreparedPreview, ResourceService};
+use super::{FullPurpose, PreparedPreview, ResourceService};
 use crate::{
     events::CoreEvent,
     resources::{
@@ -13,6 +13,7 @@ use oxy_media::types::{
 use std::path::{Path, PathBuf};
 
 pub struct HeifFullInput {
+    pub purpose: FullPurpose,
     pub request_id: String,
     pub path: PathBuf,
     pub generation: u64,
@@ -34,7 +35,7 @@ impl ResourceService {
         }
         let selection = self
             .queue
-            .full_request_selection(&input.path, input.priority)?;
+            .full_request_selection(&input.path, input.purpose)?;
         Ok(PreparedHeifFull {
             input,
             selection,
@@ -54,7 +55,7 @@ impl ResourceService {
         }
         let selection = self
             .queue
-            .full_request_selection(path, PreviewPriority::Preload)?;
+            .full_request_selection(path, FullPurpose::Neighbor)?;
         if self.files.get_asset(path).map_err(|e| e.to_string())?.kind != AssetKind::Heif {
             return Err("expected HEIF neighbor".into());
         }
@@ -114,6 +115,7 @@ impl ResourceService {
             mut upgrade,
         } = prepared;
         let HeifFullInput {
+            purpose: _,
             request_id,
             path,
             generation,
@@ -288,6 +290,7 @@ mod tests {
         })
         .unwrap();
         let input = |id: &str| HeifFullInput {
+            purpose: FullPurpose::Selected,
             request_id: id.into(),
             path: path.clone(),
             generation: 77,

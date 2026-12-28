@@ -109,7 +109,8 @@ impl ResourceService {
         prepared: &PreparedHeifFull,
         receive: Receive,
     ) -> Option<Arc<Selection>> {
-        if prepared.input.priority != PreviewPriority::Loupe
+        if prepared.input.purpose != super::FullPurpose::Selected
+            || prepared.input.priority != PreviewPriority::Loupe
             || AssetKind::from_path(&prepared.input.path) != Some(AssetKind::Heif)
             || self.runtime.is_stopping()
         {
@@ -299,7 +300,10 @@ mod tests {
 
     #[test]
     fn delayed_registration_cannot_cancel_the_new_selection() {
-        use crate::{AppPaths, OxyApp, resources::service::HeifFullInput};
+        use crate::{
+            AppPaths, OxyApp,
+            resources::service::{FullPurpose, HeifFullInput},
+        };
         let dir = tempfile::tempdir().unwrap();
         let (app, _) = OxyApp::open(AppPaths::from_roots(
             dir.path().join("data"),
@@ -307,9 +311,10 @@ mod tests {
         ))
         .unwrap();
         let service = &app.resource_service;
-        let prepare = |id: &str| {
+        let prepare = |id: &str, purpose| {
             service
                 .prepare_heif_full(HeifFullInput {
+                    purpose,
                     request_id: id.into(),
                     path: dir.path().join(format!("{id}.HIF")),
                     generation: 1,
@@ -318,12 +323,19 @@ mod tests {
                 })
                 .unwrap()
         };
-        let old = prepare("old");
-        let current = prepare("current");
+        let old = prepare("old", FullPurpose::Selected);
+        let current = prepare("current", FullPurpose::Selected);
         let selection = service
             .register_heif_base(&current, Arc::new(|_| {}))
             .unwrap();
         assert!(service.register_heif_base(&old, Arc::new(|_| {})).is_none());
+        let promoted = prepare("neighbor", FullPurpose::Neighbor);
+        assert_eq!(promoted.selection, current.selection);
+        assert!(
+            service
+                .register_heif_base(&promoted, Arc::new(|_| {}))
+                .is_none()
+        );
         service.heif_bases.cancel("old");
         assert!(!selection.cancelled());
         service.heif_bases.cancel("current");
