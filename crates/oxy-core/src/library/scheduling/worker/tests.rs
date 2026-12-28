@@ -14,6 +14,18 @@ fn manual_queue(roots: &[&Path]) -> LibraryIndexQueue {
     queue
 }
 
+fn committed_assets(queue: &LibraryIndexQueue, scan_id: i64) -> usize {
+    queue
+        .library
+        .write()
+        .query_row(
+            "SELECT COUNT(*) FROM indexed_assets WHERE scan_id=?1",
+            [scan_id],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 #[test]
 fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_directory() {
     let temp = tempdir().unwrap();
@@ -53,15 +65,7 @@ fn inserts_discovery_between_commits_without_reenumerating_the_interrupted_direc
         if interrupted {
             return false;
         }
-        let committed: usize = queue
-            .library
-            .write()
-            .query_row(
-                "SELECT COUNT(*) FROM indexed_assets WHERE scan_id=?1",
-                [scan_id],
-                |row| row.get(0),
-            )
-            .unwrap();
+        let committed = committed_assets(&queue, scan_id);
         if committed == 0 {
             return false;
         }
@@ -301,6 +305,60 @@ fn fill_directory(root: &Path, count: usize) {
     for index in 0..count {
         fs::File::create(root.join(format!("{index:05}.jpg"))).unwrap();
     }
+}
+
+#[test]
+fn single_root_yields_to_foreground_between_commits() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let count = INDEX_WRITE_BATCH_SIZE + 1;
+    fill_directory(&root, count);
+    let queue = manual_queue(&[&root]);
+    let (app, events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    queue.schedule(app.clone(), root.clone());
+    worker.run_turn(queue.next().unwrap());
+    let turn = queue.next().unwrap();
+    let mut plan = worker.plans.remove(&root).unwrap();
+    let scan_id = plan.progress().scan_id;
+    let gate = queue.library.index_gate.lock();
+    let mut foreground = None;
+    let step = queue
+        .library
+        .index_asset_directory(
+            &gate,
+            &mut plan,
+            |progress| queue.update_progress(progress),
+            || {
+                if foreground.is_none() && committed_assets(&queue, scan_id) > 0 {
+                    foreground = Some(queue.library.foreground.enter_continuation());
+                }
+                false
+            },
+            &|| false,
+        )
+        .unwrap();
+    assert!(matches!(step, AssetStep::More));
+    assert!(plan.has_buffered_directory());
+    let written = plan.progress().asset_count;
+    assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&written));
+    assert_eq!(committed_assets(&queue, scan_id), written);
+    worker.finish(turn, Ok(Outcome::Ready(plan)));
+    drop(gate);
+    drop(foreground);
+
+    // Resume the original listing without pulling in a later arrival.
+    fs::File::create(root.join("arrived-late.jpg")).unwrap();
+    worker.run_turn(queue.next().unwrap());
+    assert!(queue.next().is_none());
+    assert_eq!(committed_assets(&queue, scan_id), count);
+    assert!(events.try_iter().any(|event| {
+        matches!(event, CoreEvent::LibraryIndexed(update) if update.asset_count == count)
+    }));
 }
 
 #[test]

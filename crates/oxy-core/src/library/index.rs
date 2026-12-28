@@ -443,8 +443,8 @@ impl Library {
         Ok(true)
     }
 
-    /// Returns the committed prefix. With no competing roots, keep writing
-    /// from this slice without leaving the current turn or reacquiring its gate.
+    /// Returns the committed prefix. With no competing roots or foreground
+    /// work, keep writing in this turn without reacquiring its gate.
     fn write_asset_slices(
         &self,
         root: &Path,

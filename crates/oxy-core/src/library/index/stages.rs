@@ -274,7 +274,9 @@ impl Library {
                     plan.scan_id,
                     &buffered.assets[buffered.committed..],
                     &stopped,
-                    checkpoint,
+                    // Reuse the committed prefix on the next turn if browsing
+                    // resumed during this slice, even with only one root.
+                    || checkpoint() || self.foreground.is_busy(),
                 )?
                 else {
                     return Ok(AssetStep::Cancelled);
