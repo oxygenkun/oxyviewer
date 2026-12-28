@@ -189,8 +189,32 @@ impl Paged {
         self.revision
     }
 
-    fn accepts(&self, revision: u64, region: Region) -> bool {
-        self.revision == revision && self.requested == Some(region)
+    fn retarget(
+        &mut self,
+        region: Region,
+        current: &[Tile],
+        pending: bool,
+    ) -> Option<(u64, Vec<Region>)> {
+        if self.requested == Some(region) {
+            return None;
+        }
+        let missing = region.missing(current);
+        // Only the installed margins changed. Until this job returns the
+        // displayed page is unchanged, so the same patch serves either view.
+        if pending
+            && !missing.is_empty()
+            && self
+                .requested
+                .is_some_and(|old| old.missing(current) == missing)
+        {
+            self.requested = Some(region);
+            return None;
+        }
+        Some((self.replace_target(Some(region)), missing))
+    }
+
+    fn target_for(&self, revision: u64) -> Option<Region> {
+        self.requested.filter(|_| self.revision == revision)
     }
 
     pub(super) fn new(source: Arc<LargeJpeg>) -> Self {
@@ -205,13 +229,12 @@ impl Paged {
 
 impl Viewer {
     pub(super) fn refresh_region(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = &self.loupe.paged else {
+        let Some(page) = &mut self.loupe.paged else {
             return;
         };
         if !self.zoom {
             // The compressed native source is ready. Fit uses the existing
             // uniform preview and does not need any native tiles.
-            let page = self.loupe.paged.as_mut().unwrap();
             if page.requested.is_some() {
                 page.replace_target(None);
             }
@@ -224,13 +247,15 @@ impl Viewer {
         if self.loupe.ratio <= 0. {
             return;
         }
-        let region = Region::viewport(&self.loupe, page.source.dimensions());
-        if page.requested == Some(region) {
+        let size = page.source.dimensions();
+        let region = Region::viewport(&self.loupe, size);
+        let Some(page) = &mut self.loupe.paged else {
             return;
-        }
-        let page = self.loupe.paged.as_mut().unwrap();
-        let revision = page.replace_target(Some(region));
-        let missing = region.missing(&self.loupe.tiles);
+        };
+        let Some((revision, missing)) = page.retarget(region, &self.loupe.tiles, !self.loupe.done)
+        else {
+            return;
+        };
         self.loupe.error = None;
         self.loupe.done = missing.is_empty();
         if self.loupe.done {
@@ -256,15 +281,17 @@ impl Viewer {
                 return;
             };
             let _ = this.update(cx, |view, cx| {
-                if id != view.count
-                    || !view
-                        .loupe
-                        .paged
-                        .as_ref()
-                        .is_some_and(|page| page.accepts(revision, region))
-                {
+                if id != view.count {
                     return;
                 }
+                let Some(region) = view
+                    .loupe
+                    .paged
+                    .as_ref()
+                    .and_then(|page| page.target_for(revision))
+                else {
+                    return;
+                };
                 view.loupe.done = true;
                 match result {
                     Ok(tiles) => {
@@ -339,27 +366,65 @@ mod tests {
         region.tiles(&pixels, region.parts(), || false).unwrap()
     }
 
-    #[test]
-    fn late_patch_for_same_target_cannot_cross_reversal_or_fit() {
+    fn page() -> Paged {
         use image::codecs::jpeg::JpegEncoder;
         let mut bytes = Vec::new();
         JpegEncoder::new(&mut bytes)
             .encode_image(&image::RgbImage::new(8, 8))
             .unwrap();
-        let mut page = Paged::new(Arc::new(LargeJpeg::open(bytes, None).unwrap()));
+        Paged::new(Arc::new(LargeJpeg::open(bytes, None).unwrap()))
+    }
+
+    #[test]
+    fn pending_strip_follows_margin_changes_but_not_a_reversal() {
+        let mut page = page();
+        let viewport = |left: f32| {
+            let loupe = Loupe {
+                viewport: (700., 600.),
+                origin: (-left, 0.),
+                ratio: 1.,
+                ..Default::default()
+            };
+            Region::viewport(&loupe, (8736, 11648))
+        };
+        let first = viewport(0.);
+        let wide = viewport(400.);
+        let second = viewport(1152.);
+        let mut current = fill(first);
+        let (revision, missing) = page.retarget(wide, &current, false).unwrap();
+        assert_eq!(missing, [second]);
+        assert!(page.retarget(second, &current, true).is_none());
+        assert_eq!(page.target_for(revision), Some(second));
+        assert!(page.retarget(wide, &current, true).is_none());
+        assert_eq!(page.target_for(revision), Some(wide));
+
+        let (_, missing) = page.retarget(first, &current, true).unwrap();
+        assert!(missing.is_empty());
+        assert_eq!(page.target_for(revision), None);
+        let (revision, _) = page.retarget(wide, &current, false).unwrap();
+        assert!(page.retarget(second, &current, true).is_none());
+        let target = page.target_for(revision).unwrap();
+        target.install(&mut current, fill(second), |_| {});
+        assert_eq!(current.len(), 1);
+        assert!(second.covered_by(&current));
+    }
+
+    #[test]
+    fn late_patch_for_same_target_cannot_cross_reversal_or_fit() {
+        let mut page = page();
         let a = Region {
             x: 0,
             y: 0,
             w: 4,
             h: 8,
         };
-        let first = page.replace_target(Some(a));
-        page.replace_target(Some(Region { x: 4, ..a }));
-        let latest = page.replace_target(Some(a));
-        assert!(!page.accepts(first, a));
-        assert!(page.accepts(latest, a));
+        let (first, _) = page.retarget(a, &[], false).unwrap();
+        page.retarget(Region { x: 4, ..a }, &[], true).unwrap();
+        let (latest, _) = page.retarget(a, &[], true).unwrap();
+        assert_eq!(page.target_for(first), None);
+        assert_eq!(page.target_for(latest), Some(a));
         page.replace_target(None);
-        assert!(!page.accepts(latest, a));
+        assert_eq!(page.target_for(latest), None);
     }
 
     #[test]
@@ -479,11 +544,21 @@ mod tests {
                 y: 4 * TILE,
                 ..right
             };
+            let mut page = Paged::new(Arc::clone(&source));
             for (target, expected_count) in [(right, 2), (down, 3), (center, 4)] {
-                let missing = target.missing(&current);
+                let (revision, missing) = page.retarget(target, &current, false).unwrap();
                 let count = missing.len();
                 assert_eq!(count, expected_count);
+                // Narrow to the incoming strip and back before delivery.
+                // Both viewport changes must share the original decode.
+                if target != center {
+                    let strip = missing.iter().copied().reduce(Region::union).unwrap();
+                    assert!(page.retarget(strip, &current, true).is_none());
+                    assert_eq!(page.target_for(revision), Some(strip));
+                    assert!(page.retarget(target, &current, true).is_none());
+                }
                 let (patch, partial) = decode(missing);
+                assert_eq!(page.target_for(revision), Some(target));
                 target.install(&mut current, patch, |_| {});
                 let (reference, full) = decode(target.missing(&[]));
                 assert_eq!(current.len(), reference.len());
