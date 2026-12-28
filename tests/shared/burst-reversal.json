@@ -1,0 +1,9 @@
+{
+  "files": ["a.jpg", "b.jpg", "c.jpg"],
+  "burst": { "representative": "a.jpg", "members": ["a.jpg", "b.jpg"] },
+  "grid": ["a.jpg", "c.jpg"],
+  "steps": [
+    { "current": "a.jpg", "backward": false, "expected": ["b.jpg", "c.jpg"] },
+    { "current": "c.jpg", "backward": true, "expected": ["b.jpg", "a.jpg"] }
+  ]
+}

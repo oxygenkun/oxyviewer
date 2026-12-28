@@ -3,6 +3,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
+import { collapsedBurstPaths } from "@/lib/browse/burstGroups";
+import reversal from "../../../../../tests/shared/burst-reversal.json";
 import cases from "../../../../../tests/shared/full-neighbors.json";
 import { LoupePredecoder } from "./LoupePredecoder";
 
@@ -109,4 +111,26 @@ it.each(cases)("submits the displayed Full neighbors in order for $name", async 
     ready={step.ready ?? true} displaySharpening />));
   for (const index of step.expected.keys()) await act(async () => pending[index].resolve());
   expect(mock.decode.mock.calls.map(([candidate]) => candidate.id)).toEqual(step.expected);
+});
+
+it("cancels the hidden burst member and starts it again after reversing the selection", async () => {
+  const { files, burst, grid, steps } = reversal;
+  const hidden = collapsedBurstPaths([burst], new Set());
+  expect(files.filter(file => !hidden.has(file))).toEqual(grid);
+  const items = files.map(file => asset(file));
+  const select = async ({ current, backward }: typeof steps[number]) => {
+    await act(async () => root.render(<LoupePredecoder key={current} activeIndex={files.indexOf(current)}
+      getAsset={index => items[index]} backward={backward} count={2} ready displaySharpening />));
+  };
+  const submitted = () => mock.decode.mock.calls.map(([candidate]) => candidate.id);
+  await select(steps[0]);
+  const first = steps[0].expected[0];
+  expect(submitted()).toEqual([first]);
+  await select(steps[1]);
+  expect(pending[0].signal.aborted).toBe(true);
+  await act(async () => pending[0].resolve());
+  expect(submitted()).toEqual([first, steps[1].expected[0]]);
+  expect(pending[1].signal.aborted).toBe(false);
+  await act(async () => pending[1].resolve());
+  expect(submitted()).toEqual([first, ...steps[1].expected]);
 });

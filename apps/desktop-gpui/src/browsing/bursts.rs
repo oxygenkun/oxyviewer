@@ -226,6 +226,64 @@ mod tests {
     }
 
     #[test]
+    fn reversing_after_a_burst_rejects_the_old_decode_of_the_same_neighbor() {
+        use crate::loupe::warm::Warm;
+        use oxy_core::resources::neighbors;
+        use std::path::PathBuf;
+
+        #[derive(serde::Deserialize)]
+        struct Step {
+            current: PathBuf,
+            backward: bool,
+            expected: Vec<PathBuf>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Trace {
+            files: Vec<PathBuf>,
+            burst: BurstGroup,
+            grid: Vec<PathBuf>,
+            steps: [Step; 2],
+        }
+        let trace: Trace =
+            serde_json::from_str(include_str!("../../../../tests/shared/burst-reversal.json"))
+                .unwrap();
+        let mut s = Session::default();
+        s.add(trace.files);
+        s.bursts.enabled = true;
+        s.accept_groups(0, s.len(), s.len(), vec![trace.burst]);
+        assert_eq!(
+            s.tiles()
+                .iter()
+                .map(|&i| s.path(i).to_owned())
+                .collect::<Vec<_>>(),
+            trace.grid
+        );
+
+        let cache = Warm::default();
+        let [(old, previous), (new, next)] = trace.steps.map(|step| {
+            s.selected = s.index(&step.current);
+            let paths: Vec<_> = neighbors::offsets(true, step.backward, neighbors::DEFAULT_COUNT)
+                .map_while(|delta| s.neighbor(delta))
+                .map(|i| s.path(i).to_owned())
+                .collect();
+            assert_eq!(paths, step.expected);
+            (cache.begin(&paths), paths[0].clone())
+        });
+        assert_eq!(previous, next);
+        assert_eq!(cache.available(old), None);
+        cache.put(old, previous, b"jpeg", None, image::RgbaImage::new(1, 1));
+        assert!(!cache.contains(&next));
+        cache.put(
+            new,
+            next.clone(),
+            b"jpeg",
+            None,
+            image::RgbaImage::new(1, 1),
+        );
+        assert!(cache.take(&next, b"jpeg", None).is_some());
+    }
+
+    #[test]
     fn collapsed_tiles_do_not_change_loupe_or_accept_stale_scans() {
         let mut s = Session::default();
         s.add(vec!["a.jpg".into(), "b.jpg".into(), "c.jpg".into()]);
