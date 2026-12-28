@@ -5,7 +5,8 @@ qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-29 WebView pan bounds and HEIF leases](2026-12-29-loupe-pan.md)
-  compares the fitted image with its pan limits and checks shared thumbnail handoff.
+  covers fractional pan limits, shared thumbnail transfers, occupied Full
+  workers and late requests after a directory change.
 - [2026-12-28 selection and paging](2026-12-28-browse-work.md) covers
   shared neighbor cases, foreground delivery costs, cancelled Full workers,
   WebView image ownership, zoom response and background progress.
