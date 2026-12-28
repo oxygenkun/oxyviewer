@@ -187,7 +187,9 @@ impl RenderQueue {
             priority_from_position(position),
             source_revision.kind,
             &cancellation,
-        ) {
+        )
+        .and_then(|preview| source_revision.validate_preview(preview))
+        {
             Ok(preview) => (Ok(preview.result), preview.completions),
             Err(error) => (Err(error.to_string()), Vec::new()),
         };
@@ -225,6 +227,7 @@ impl RenderQueue {
         let (projection, accepted) = match projection {
             Ok(projection)
                 if projection.status == ResourceLoadStatus::Ready
+                    && projection.source_revision == source_revision.token()
                     && projection.result.is_some() =>
             {
                 (Some(projection.clone()), Ok(projection))
@@ -327,7 +330,9 @@ impl RenderQueue {
             priority,
             source_revision.kind,
             cancellation,
-        ) {
+        )
+        .and_then(|preview| source_revision.validate_preview(preview))
+        {
             Ok(upgrade) => upgrade,
             Err(_) if cancellation.is_cancelled() => return Ok(None),
             Err(error) => {
@@ -364,6 +369,9 @@ impl RenderQueue {
             error: None,
         });
         let projection = projection?;
+        if projection.source_revision != source_revision.token() {
+            return Err("image request was superseded".into());
+        }
         let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(
             projection.clone(),
         )));
@@ -445,6 +453,55 @@ mod tests {
     use super::super::{PreviewRequest, tests::thumbnail_queue};
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn replacing_a_file_after_enqueue_rejects_the_old_request_and_allows_a_retry() {
+        let directory = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(directory.path());
+        let app = CoreRuntime::default();
+        let path = directory.path().join("changed.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let request = |id: &str| {
+            queue
+                .request(
+                    &app,
+                    PreviewRequest {
+                        selection: None,
+                        request_id: id.into(),
+                        path: path.clone(),
+                        preview_dir: directory.path().join("previews"),
+                        level: RenderLevel::Full,
+                        priority: PreviewPriority::Loupe,
+                        rank: 0,
+                    },
+                )
+                .unwrap()
+        };
+        let run = || {
+            let Some(WorkerTask::Preview(key, active, position)) =
+                queue.work.0.lock().unwrap().start_task()
+            else {
+                panic!("missing producer")
+            };
+            queue.run_preview(&app, key, active, position);
+        };
+        let (original, first) = request("before");
+        image::RgbImage::new(32, 16).save(&path).unwrap();
+        run();
+        assert!(first.recv_timeout(Duration::from_secs(2)).unwrap().is_err());
+        let (changed, second) = request("after");
+        assert_ne!(original.source_revision, changed.source_revision);
+        run();
+        let reply = second
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply.source_revision, changed.source_revision);
+        let result = reply.result.unwrap();
+        assert_eq!((result.width, result.height), (32, 16));
+        oxy_media::shared_resource_registry().release(&result.resource.unwrap().resource_id);
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
 
     #[test]
     fn promoted_full_joins_the_active_producer_and_keeps_both_waiters() {

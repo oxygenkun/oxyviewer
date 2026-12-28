@@ -60,6 +60,24 @@ impl ProjectionSourceRevision {
     pub(super) fn token(&self) -> &str {
         &self.token
     }
+
+    /// A queued path can name a different file by the time a decoder opens
+    /// it. Check the returned pixels' identity without reopening the path.
+    pub(super) fn validate_preview(
+        &self,
+        preview: oxy_media::AppPreview,
+    ) -> Result<oxy_media::AppPreview, oxy_media::MediaError> {
+        if preview
+            .result
+            .image_facts
+            .as_ref()
+            .is_none_or(|facts| facts.source.revision_id != self.media_revision.revision_id)
+        {
+            // As on cancellation, another subscriber may own this resource.
+            return Err(oxy_media::MediaError::StaleSourceRevision);
+        }
+        Ok(preview)
+    }
 }
 
 fn update_revision_component(hasher: &mut Sha256, value: &[u8]) {
