@@ -460,7 +460,7 @@ impl Default for Layout {
             grid_metadata: true,
             loupe_metadata: true,
             sharpen: oxy_core::resources::service::LoupeOptions::default().display_sharpening,
-            prefetch: 2,
+            prefetch: oxy_core::resources::neighbors::DEFAULT_COUNT,
             thumb_size: 1,
             portrait: false,
             sort: Default::default(),
@@ -484,7 +484,7 @@ impl Layout {
     pub fn validated(mut self) -> Self {
         self.sensitivity = ((self.sensitivity.clamp(50, 400) + 12) / 25) * 25;
         self.filmstrip_height = self.filmstrip_height.clamp(84., 300.);
-        self.prefetch = self.prefetch.min(20);
+        self.prefetch = self.prefetch.min(oxy_core::resources::neighbors::MAX_COUNT);
         self.thumb_size = self.thumb_size.min(3);
         self.font_percent = self.font_percent.clamp(80, 175);
         self.video_controls_opacity = self.video_controls_opacity.clamp(10, 100);

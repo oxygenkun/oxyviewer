@@ -325,7 +325,9 @@ impl Services {
                         break;
                     }
                     use oxy_core::contracts::MediaSatisfaction;
-                    if oxy_media::video::is_video_candidate(&path) || cache.contains(&path) {
+                    if AssetKind::from_path(&path) == Some(oxy_core::resources::neighbors::SKIP)
+                        || cache.contains(&path)
+                    {
                         continue;
                     }
                     let request_id = format!("neighbor-{id}-{rank}");

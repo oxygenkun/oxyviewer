@@ -1698,3 +1698,13 @@ same-source admission, validation after I/O, consumers and cancellation.
 Schedule intents change ordering without starting a producer. HEIF base
 callbacks belong to the selected consumer. A native call holds its execution
 permit until return. Presentation readiness belongs to the host.
+
+Core supplies the bounded forward and reverse Full offsets, default count,
+limit and excluded video kind in `resources::neighbors`. The contract generator
+exports the same finite choices to the WebView. A host resolves positions in
+its current Loupe order only after the current presentation is ready. A video
+uses a slot and does not extend the window. GPUI stops at an unloaded gap.
+The WebView can resolve independently loaded positions on the far side.
+Grid burst collapse does not change the filmstrip's order. Only one speculative
+consumer runs at a time per host. Scrolling the strip does not change Full
+ownership.

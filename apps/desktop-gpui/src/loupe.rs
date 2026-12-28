@@ -236,16 +236,19 @@ impl Viewer {
     }
 
     fn predecode(&self) {
-        if self.smoke
-            || self.grid.shown
-            || self.layout.prefetch == 0
-            || self.session.position().is_none()
-        {
+        let ready = !self.smoke
+            && !self.grid.shown
+            && self.session.position().is_some()
+            && self.loupe.done
+            && self.loupe.error.is_none();
+        let mut offsets =
+            oxy_core::resources::neighbors::offsets(ready, self.backward, self.layout.prefetch)
+                .peekable();
+        if offsets.peek().is_none() {
             return;
         }
-        let direction = if self.backward { -1 } else { 1 };
-        let paths: Vec<_> = (1..=self.layout.prefetch)
-            .map_while(|n| self.session.neighbor(n as isize * direction))
+        let paths: Vec<_> = offsets
+            .map_while(|delta| self.session.neighbor(delta))
             .map(|i| self.session.path(i).to_owned())
             .collect();
         let generation = self.services.warm.begin(&paths);

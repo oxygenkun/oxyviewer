@@ -88,7 +88,9 @@ impl Warm {
     ) {
         let digest = Sha256::digest(bytes).into();
         let mut state = self.0.lock().unwrap();
-        if state.generation != generation || state.entries.len() >= 20 {
+        if state.generation != generation
+            || state.entries.len() >= oxy_core::resources::neighbors::MAX_COUNT
+        {
             return;
         }
         if pixels.as_raw().len() <= state.remaining() {

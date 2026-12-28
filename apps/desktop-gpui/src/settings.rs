@@ -1123,10 +1123,16 @@ impl Viewer {
                         view.layout.sensitivity = n as u16;
                     },
                 ),
-                prefetch: slider(0., 20., 1., self.layout.prefetch as f32, |view, n| {
-                    view.layout.prefetch = n as usize;
-                    view.services.warm.begin(&[]);
-                }),
+                prefetch: slider(
+                    0.,
+                    oxy_core::resources::neighbors::MAX_COUNT as f32,
+                    1.,
+                    self.layout.prefetch as f32,
+                    |view, n| {
+                        view.layout.prefetch = n as usize;
+                        view.services.warm.begin(&[]);
+                    },
+                ),
                 video_opacity: slider(
                     10.,
                     100.,

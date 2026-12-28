@@ -1,3 +1,4 @@
+import { FULL_NEIGHBORS } from "@/generated/contracts";
 import type { FolderRestoreState } from "./folderRestoration";
 import type { FolderSort } from "./folderOrdering";
 import { clampLayoutSize, LAYOUT_SIZE_LIMITS, type LayoutRegion } from "@/lib/ui/layoutSizing";
@@ -424,20 +425,20 @@ export function saveMetadataVisibility(
 }
 
 
-export const MAX_FULL_PREDECODE_COUNT = 20;
+export const MAX_FULL_PREDECODE_COUNT = FULL_NEIGHBORS.forward.length;
 const FULL_PREDECODE_KEY = "oxyviewer.full-predecode-count.v1";
 
 export function normalizeFullPredecodeCount(value: number): number {
-  return Number.isFinite(value) ? Math.min(MAX_FULL_PREDECODE_COUNT, Math.max(0, Math.trunc(value))) : 2;
+  return Number.isFinite(value) ? Math.min(MAX_FULL_PREDECODE_COUNT, Math.max(0, Math.trunc(value))) : FULL_NEIGHBORS.defaultCount;
 }
 
 export function loadFullPredecodeCount(storage?: StorageLike): number {
   try {
     const resolved = storage ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const stored = resolved?.getItem(FULL_PREDECODE_KEY);
-    return stored == null ? 2 : normalizeFullPredecodeCount(Number(stored));
+    return stored == null ? FULL_NEIGHBORS.defaultCount : normalizeFullPredecodeCount(Number(stored));
   } catch {
-    return 2;
+    return FULL_NEIGHBORS.defaultCount;
   }
 }
 

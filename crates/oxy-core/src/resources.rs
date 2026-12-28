@@ -1,5 +1,6 @@
 pub mod cache;
 pub mod diagnostics;
+pub mod neighbors;
 pub(crate) mod embedded_metadata;
 pub(crate) mod metadata;
 pub(crate) mod preview;

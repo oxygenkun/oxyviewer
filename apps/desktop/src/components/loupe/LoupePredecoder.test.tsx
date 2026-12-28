@@ -22,8 +22,9 @@ beforeEach(() => {
   root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.unstubAllGlobals(); });
-const render = async (assets: AssetSummary[], ready: boolean) => {
-  await act(async () => root.render(<LoupePredecoder assets={assets} ready={ready} displaySharpening />));
+const render = async (assets: AssetSummary[], ready: boolean, count = assets.length, backward = false) => {
+  await act(async () => root.render(<LoupePredecoder activeIndex={backward ? assets.length : 0}
+    getAsset={index => assets[backward ? index : index - 1]} count={count} backward={backward} ready={ready} displaySharpening />));
 };
 it("waits for the current presentation and advances one full image at a time", async () => {
   const assets = [asset("a"), asset("b"), asset("c")];
@@ -52,5 +53,16 @@ it("waits for HEIF presentation rather than native completion", async () => {
   await act(async () => props.onStatus("complete"));
   expect(mock.decode).not.toHaveBeenCalled();
   await act(async () => props.onPresentationReady());
+  expect(mock.decode).toHaveBeenCalledTimes(1);
+});
+
+it("resolves backward slots in displayed order and does not replace a skipped video", async () => {
+  const photos = [asset("outside"), asset("target"), asset("clip", "video")];
+  await render(photos, true, 0, true);
+  await render(photos, true, 1, true);
+  expect(mock.decode).not.toHaveBeenCalled();
+  await render(photos, true, 2, true);
+  expect(mock.decode.mock.calls[0][0].id).toBe("target");
+  await act(async () => pending[0].resolve());
   expect(mock.decode).toHaveBeenCalledTimes(1);
 });

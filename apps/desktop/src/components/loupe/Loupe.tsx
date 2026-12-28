@@ -495,10 +495,6 @@ function PhotoLoupe({
     [0, navigation.direction, -navigation.direction, 2 * navigation.direction, -2 * navigation.direction]
       .flatMap((delta) => getAsset(activeIndex + delta) ?? [])
   ), [activeIndex, getAsset, navigation.direction]);
-  const predecodeAssets = useMemo(() => activeIndex < 0 ? [] : (
-    Array.from({ length: fullPredecodeCount }, (_, index) => getAsset(activeIndex + (index + 1) * navigation.direction))
-      .filter((asset): asset is AssetSummary => asset !== undefined && asset.kind !== "video")
-  ), [activeIndex, getAsset, fullPredecodeCount, navigation.direction]);
   const handleInputZoom = useEffectEvent((factor: number, point: Point) => {
     setZoomAroundPoint((current) => current * factor, point);
   });
@@ -834,7 +830,9 @@ function PhotoLoupe({
         statusTarget,
       ) : null}
       <FilmstripResize targetRef={loupeRef} t={t} />
-      <LoupePredecoder key={decodeIdentity} assets={predecodeAssets} ready={fullyDecoded === decodeIdentity} displaySharpening={displaySharpening} />
+      <LoupePredecoder key={decodeIdentity} getAsset={getAsset} activeIndex={activeIndex}
+        backward={navigation.direction < 0} count={fullPredecodeCount}
+        ready={fullyDecoded === decodeIdentity} displaySharpening={displaySharpening} />
       <Filmstrip active={active} assets={assets} viewport={viewport} nearbyPreviewAssets={nearbyPreviewAssets} total={total}
         fetchNextPage={fetchNextPage} hasNextPage={hasNextPage} isFetchingNextPage={isFetchingNextPage}
         onAssetContextMenu={onAssetContextMenu} onAssetDrag={onAssetDrag} />

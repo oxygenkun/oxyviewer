@@ -151,6 +151,7 @@ export type FolderMigrationPhase = "checking" | "copying" | "switching" | "clean
 export type FolderMigrationStatus = { id: string, source: string, destination: string, staging: string | null, recovery: string | null, phase: FolderMigrationPhase, switched: boolean, copiedBytes: number, totalBytes: number, detail: string | null, canRestoreSource: boolean, };
 export type FolderPeopleWorkspace = { folderPath: string, revision: string, groups: Array<PersonTupleGroup>, unknownCount: number, knownCount: number, noFaceCount: number, unavailableCount: number, hasAnalysis: boolean, notice: string | null, };
 export type FolderSession = { id: string, rootPath: string, displayName: string, openedAtMs: number, deletionMode: FileDeletionMode, };
+export const FULL_NEIGHBORS = {"backward":[-1,-2,-3,-4,-5,-6,-7,-8,-9,-10,-11,-12,-13,-14,-15,-16,-17,-18,-19,-20],"defaultCount":2,"forward":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20],"skip":"video","waiting":[]} as const;
 export type GlobalPerson = { id: string, displayName: string, revision: number, referenceInstanceIds: Array<string>, tagId: number | null, };
 export type GlobalPersonFolder = { folderPath: string, coverAssetPath: string, photoCount: number, instanceCount: number, };
 export type GlobalPersonFolders = { folders: Array<GlobalPersonFolder>, total: number, };
