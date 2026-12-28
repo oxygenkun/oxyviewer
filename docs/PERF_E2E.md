@@ -356,7 +356,18 @@ The 800/150 ms first-preview budgets are unchanged.
 
 运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选
 `pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
-视口和共享请求优先级、取消后补取、筛选与摘要唤醒。首次 Rust 编译另计。
+视口和共享请求优先级、目录副本传输与失效、取消后补取、筛选与摘要唤醒、
+JPEG 缩略图转换和准入。首次 Rust 编译另计。
+复查真实内嵌 JPEG 与渐进 JPEG 时，在相机夹具齐全的环境运行
+
+```sh
+OXY_JPEG_FIXTURE="$PWD/tests/fixtures/cameras/canon_eos_r5.JPG" cargo test --locked \
+  --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  large_progressive_thumbnail external_jpeg_fixture --include-ignored
+```
+
+该检查要求首张实拍可用 MPF 内嵌预览，并用 `L0104435.JPG` 检查过期偏移回退。
+两条路径的转换排队时间都应包含在服务总时间中。
 检查单图缓存、放大和邻图时继续用下节的 `pnpm test:zoom`。
 
 只需确认滚动和目录排空时，可用隔离配置执行一次离屏 Release 回放。
@@ -381,6 +392,20 @@ OXY_GPUI_JUMP=1 cargo run --locked --release -p oxyviewer-gpui --features qualit
 后者检查 GPUI 单图、JPEG 区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
+
+已有 GPUI 普通放大回放时，直接按输入延迟、底图是否就绪复算毫秒分布和 Full 就绪率。
+每轮保留第一次和响应、焦点、视口分别最慢的样本。仅修改统计时可只跑第一条。
+
+```sh
+node --test tests/perf/gpui-zoom-report.test.mjs
+node tests/perf/gpui-zoom-report.mjs tests/perf/.reports/gpui-zoom.json
+node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
+```
+
+窗口报告检查文件顺序。离屏输入是 `--perf-zoom --offscreen` 的完整日志，
+只含选择编号和数量，需确保照片和顺序相同。两种输入分开运行，使用同一版本、
+场景和缓存条件，保留对应命令。不能用快速切换、平移或缺少退出记录的日志。
+报告会拒绝错序、阶段缺失或重复、取消和退出租约未归零的记录。
 
 只改超大 JPEG 区域解码时，以下命令使用五张本地 GFX 100 系列样片，
 在 Release 下核对 30 个视口与顺序解码的逐字节差异，并覆盖取消和奇数边界。
