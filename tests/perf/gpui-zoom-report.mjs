@@ -58,27 +58,30 @@ function offscreenResources(text, measurements) {
 // reports an artifact, independently of GPUI reusing decoded preview pixels.
 function loupeRequests(trace) {
   const requests = new Map();
-  const outcomes = new Map();
   const footers = trace.filter(line => line.startsWith("preview_trace dropped="));
-  if (footers.length !== 1 || footers[0] !== "preview_trace dropped=0") return outcomes;
+  if (footers.length !== 1 || footers[0] !== "preview_trace dropped=0") return requests;
   for (const line of trace) {
     if (!line.startsWith("preview_trace ")) continue;
-    const id = / id=loupe-(\d+)(?: |$)/.exec(line)?.[1];
+    const [, kind, id] = / id=(loupe|full)-(\d+)(?: |$)/.exec(line) ?? [];
     if (!id) continue;
     const event = / event=(\w+)(?: |$)/.exec(line)?.[1];
-    if (event === "request") requests.set(id, (requests.get(id) ?? 0) + 1);
-    if (["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
-      outcomes.set(id, outcomes.has(id) ? "unknown" : event);
+    const pair = requests.get(id) ?? {};
+    if (event === "request" || event === "heif_request") {
+      // A HEIF fallback can submit a second request with the same ID.
+      const us = Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
+      pair[kind] = kind in pair || event !== "request" ? null : us;
+    } else if (kind === "loupe" && ["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
+      pair.outcome = pair.outcome ? "unknown" : event;
     }
+    requests.set(id, pair);
   }
-  for (const id of outcomes.keys()) if (requests.get(id) !== 1) outcomes.delete(id);
-  return outcomes;
+  return requests;
 }
 
 function selections(measurements, expected, run, trace = []) {
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
-    ("selection" in row && !("neighbor" in row)) || stages.some(stage => stage in row));
+    ("selection" in row && !("neighbor" in row) && !("original" in row)) || stages.some(stage => stage in row));
   const end = events.pop();
   if (end?.leases !== 0 || end.reads !== 0 || "selection" in end ||
       ("offscreen_finished" in end) !== (expected === undefined)) {
@@ -89,6 +92,7 @@ function selections(measurements, expected, run, trace = []) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
   const requests = loupeRequests(trace);
+  const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
   const previews = Map.groupBy(measurements.filter(row => Number.isSafeInteger(row.sample)), row => row.sample);
   return Array.from({ length: count }, (_, i) => {
     const selection = i + 1;
@@ -107,8 +111,13 @@ function selections(measurements, expected, run, trace = []) {
     }
     const samples = previews.get(selection);
     const reused = samples?.length === 1 ? samples[0].preview_reused : undefined;
+    const { loupe, full, outcome } = requests.get(String(selection)) ?? {};
+    // Both endpoints are Core timestamps. GPUI input and delivery use other clocks.
+    const paired = Number.isSafeInteger(loupe) && Number.isSafeInteger(full) && full >= loupe;
     return { run, selection, delay, base: base === "true", fullReady: ready === "true",
-      loupeRequest: requests.get(String(selection)) ?? "unknown",
+      loupeRequest: loupe != null && outcome ? outcome : "unknown",
+      loupeToFullRequestMs: paired ? (full - loupe) / 1000 : null,
+      originalShared: shared.has(selection) ? true : null,
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, leave };
   });
@@ -117,6 +126,8 @@ function selections(measurements, expected, run, trace = []) {
 function summarize(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
+    loupeToFullRequestMs: distribution(rows.map(row => row.loupeToFullRequestMs).filter(Number.isFinite)),
+    originalSharedCount: rows.filter(row => row.originalShared).length || null,
     ...Object.fromEntries(["input", "response", "focus", "viewport", "leave"].map(key =>
       [key, distribution(rows.map(row => row[key]))])) };
 }

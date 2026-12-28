@@ -435,6 +435,11 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 `byPreview` 另按适屏帧的 `sample` 和 `preview_reused` 区分已解码像素复用。
 无记录或多条记录时仍计入总数。Core 命中不保证已解码，也不能证明磁盘缓存温度。
 
+`loupeToFullRequestMs` 统计同轮同次选择从 `loupe-N` 到 `full-N` 的 Core 请求启动间隔。
+只使用同一时钟下唯一、顺序有效且追踪无丢行的普通请求。HEIF 独立启动和回退不参与。
+`originalSharedCount` 按选择去重统计明确记录 `original=shared` 的原始压缩字节复用。
+没有证据时为 `null`，不能将缺失记录推断为未复用，也不能把它计为已解码像素命中。
+
 每轮 `resources` 分开列出进程峰值 RSS、耗时和离屏像素。macOS 可用
 `/usr/bin/time -l` 包住离屏命令。分别捕获标准输出与错误输出，进程退出后再拼接。
 直接重定向到同一文件可能把诊断行插进选择事件。

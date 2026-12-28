@@ -118,3 +118,45 @@ test("keeps artifact hits distinct from decoded preview reuse for each selection
   assert.equal(report.sessions[1].first.preview, "reused");
   assert.equal(report.byLoupeRequest.hit.count, 1);
 });
+
+test("pairs only unique Core request timestamps and counts positive sharing evidence per selection", () => {
+  const recorded = [
+    log, "selection=1 original=shared", "selection=1 original=shared", "selection=3 original=shared",
+    "preview_trace us=69 event=request id=loupe-1 level=Full",
+    "preview_trace us=94617 event=request id=full-1 level=Full",
+    "preview_trace us=95000 event=request id=loupe-2 level=Preview",
+    "preview_trace us=95000 event=request id=full-2 level=Full",
+    "preview_trace us=96000 event=request id=loupe-3 level=Full",
+    "preview_trace us=97000 event=request id=full-3 level=Full",
+    "preview_trace us=98000 event=request id=full-3 level=Full",
+    "preview_trace us=99000 event=request id=loupe-4 level=Preview",
+    "preview_trace us=99500 event=heif_request id=full-4 purpose=Selected",
+    "preview_trace us=99900 event=request id=full-4 level=Full",
+    "preview_trace dropped=0",
+  ].join("\n");
+  const report = gpuiZoomReport([recorded]);
+  assert.deepEqual(report.total.loupeToFullRequestMs, { count: 2, p50: 0, p95: 94.548, max: 94.548 });
+  assert.equal(report.total.originalSharedCount, 2);
+  assert.equal(report.sessions[0].first.originalShared, true);
+  assert.equal(report.sessions[0].first.loupeToFullRequestMs, 94.548);
+  assert.equal(report.sessions[0].slowestViewport.originalShared, null);
+  assert.equal(report.byDelay[50].originalSharedCount, null);
+  const dropped = gpuiZoomReport([recorded.replace("dropped=0", "dropped=1")]);
+  assert.equal(dropped.total.loupeToFullRequestMs, null);
+  assert.equal(dropped.total.originalSharedCount, 2);
+});
+
+test("does not pair across window processes or turn absent markers into zeros", () => {
+  const win = JSON.parse(windowReport);
+  win.samples[0].trace = ["preview_trace us=1 event=request id=loupe-1", "preview_trace dropped=0"];
+  win.samples[1].trace = ["preview_trace us=40 event=request id=full-1",
+    "preview_trace us=50 event=request id=loupe-2", "preview_trace us=49 event=request id=full-2",
+    "preview_trace dropped=0"];
+  win.samples[1].measurements.push({ selection: 1, original: "shared" });
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  assert.equal(report.total.loupeToFullRequestMs, null);
+  assert.equal(report.total.originalSharedCount, 1);
+  assert.equal(report.sessions[0].first.originalShared, null);
+  assert.equal(report.sessions[1].first.originalShared, true);
+  assert.equal(gpuiZoomReport([log]).total.originalSharedCount, null);
+});
