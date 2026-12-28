@@ -289,10 +289,14 @@ describe("HEIF full presentation lifecycle", () => {
     expect(fetchTile.mock.calls[0][1].signal.aborted).toBe(true);
   });
 
-  it("hides partial tiles on backend failure and rejects in-flight and late tiles", async () => {
+  it.each(["failed", "cancelled"])("drops partial, in-flight, queued and late tiles when %s", async (terminal) => {
     const drawImage = vi.fn();
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
-    const fetchTile = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["jpeg"]) });
+    const response = { ok: true, blob: vi.fn(async () => new Blob(["jpeg"])) };
+    let resolveFetch!: (value: typeof response) => void;
+    const delayed = new Promise<typeof response>((resolve) => { resolveFetch = resolve; });
+    const fetchTile = vi.fn().mockResolvedValueOnce(response).mockResolvedValueOnce(response)
+      .mockReturnValue(delayed);
     vi.stubGlobal("fetch", fetchTile);
     let resolvePending!: (value: ImageBitmap) => void;
     const pending = { close: vi.fn() } as unknown as ImageBitmap;
@@ -308,22 +312,60 @@ describe("HEIF full presentation lifecycle", () => {
     } });
     await act(async () => tileListener(tile(0)));
     expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
-    await act(async () => tileListener(tile(512)));
+    await act(async () => {
+      for (let x = 512; x <= 5 * 512; x += 512) tileListener(tile(x));
+    });
+    expect(fetchTile).toHaveBeenCalledTimes(5); // First tile drawn, four active, one queued.
     await act(async () => statusListener({ payload: {
-      sessionId: "session", generation, status: "failed", message: "decoder failed after first tile",
+      sessionId: "session", generation, status: terminal,
     } }));
-    expect(container.querySelector("canvas")?.style.visibility).toBe("hidden");
-    expect(fetchTile.mock.calls[1][1].signal.aborted).toBe(true);
+    await act(async () => resolveFetch(response));
     await act(async () => resolvePending(pending));
-    await act(async () => tileListener(tile(1024)));
+    await act(async () => tileListener(tile(6 * 512)));
+    await act(async () => statusListener({ payload: { sessionId: "session", generation, status: "complete" } }));
     const scheduledPaint = vi.mocked(requestAnimationFrame).mock.lastCall![0];
     await act(async () => scheduledPaint(0));
+    expect(fetchTile).toHaveBeenCalledTimes(5);
+    expect(response.blob).toHaveBeenCalledTimes(2);
+    expect(status).toHaveBeenLastCalledWith(terminal, undefined);
+    expect(fetchTile.mock.calls[1][1].signal.aborted).toBe(true);
     expect(drawImage).toHaveBeenCalledTimes(1);
     expect(pending.close).toHaveBeenCalledTimes(1);
-    expect(fetchTile).toHaveBeenCalledTimes(2);
     expect(mocks.mark.mock.calls.map(([name]) => name)).not.toContain("heif:all-tiles-painted");
     expect(mocks.mark.mock.calls.map(([name]) => name)).not.toContain("heif:first-tile-painted");
     expect(container.querySelector("canvas")?.style.visibility).toBe("hidden");
+  });
+
+  it("skips buffered tiles but keeps the independent base if cancellation beats the session reply", async () => {
+    const resize = vi.spyOn(HTMLCanvasElement.prototype, "width", "set");
+    vi.stubGlobal("fetch", vi.fn());
+    mocks.start.mockImplementationOnce(async (_, generation) => {
+      const sessionId = "cancelled-session";
+      const event = { generation, sessionId };
+      mocks.listen.mock.calls.find(([name]) => name === "heif-tile-ready")![1]({
+        payload: { ...event, x: 0, y: 0, width: 512, height: 512, url: "tile", payload: "jpeg" },
+      });
+      mocks.listen.mock.calls.find(([name]) => name === "heif-decode-status")![1]({
+        payload: { ...event, status: "cancelled" },
+      });
+      return { delivery: "tiles", session: {
+        id: sessionId, width: 6000, height: 4000, tileSize: 512, status: "decoding",
+      } };
+    });
+    await render();
+    expect(status).toHaveBeenLastCalledWith("cancelled", undefined);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(resize).not.toHaveBeenCalled();
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class {});
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(new Uint8Array(3 * 2 * 4)));
+    await act(async () => mocks.start.mock.calls[0][5].receive({
+      resource: { resourceId: "base", url: "base" }, width: 3, height: 2,
+      displaySize: { width: 6000, height: 4000 },
+    }));
+    expect(container.querySelector("canvas")?.width).toBe(3);
+    expect(mocks.release).toHaveBeenCalledWith("base");
   });
 
   it("ignores a disposed session's late startup failure", async () => {

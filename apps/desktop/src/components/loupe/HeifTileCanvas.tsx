@@ -208,7 +208,6 @@ export function HeifTileCanvas({
     let progress: HeifTileProgressTracker | undefined;
     let recordDraw: ReturnType<typeof trackLoupeTiles> | undefined;
     let backendComplete = false;
-    let backendFailed = false;
     let backendDiagnostics: HeifDiagnostics | undefined;
     let firstTileFetched = false;
     let firstPaintFrame: number | undefined;
@@ -234,15 +233,14 @@ export function HeifTileCanvas({
 
     const maybeComplete = () => {
       if (
-        disposed
-        || backendFailed
+        tileRequests.signal.aborted
         || !backendComplete
         || !progress?.snapshot().allSettled
         || completionPaintFrame !== undefined
       ) return;
       completionPaintFrame = requestAnimationFrame(() => {
         completionPaintFrame = undefined;
-        if (disposed || backendFailed) return;
+        if (tileRequests.signal.aborted) return;
         const completed = detail?.() ?? {};
         perfMark("heif:all-tiles-painted", { assetName: asset.name, ...completed });
         debug?.mark("all-tiles-painted", completed);
@@ -274,12 +272,13 @@ export function HeifTileCanvas({
       const fetchStarted = tileStarted;
       try {
         const response = await fetch(heifTileUrl(tile.url), { signal: tileRequests.signal });
+        if (tileRequests.signal.aborted) return;
         if (!response.ok) throw new Error(`tile fetch returned ${response.status}`);
         const encoded = tile.payload === "jpeg";
         const payload = encoded
           ? await response.blob()
           : new Uint8ClampedArray(await response.arrayBuffer());
-        if (disposed || backendFailed) return;
+        if (tileRequests.signal.aborted) return;
         const fetchedAt = track ? performance.now() : 0;
         if (track) frontendFetchWorkMs += fetchedAt - fetchStarted;
         if (track && !firstTileFetched) {
@@ -292,14 +291,13 @@ export function HeifTileCanvas({
         }
         const context = canvasRef.current?.getContext("2d");
         if (!context) throw new Error("HEIF canvas 2D context is unavailable");
-        if (disposed) return;
         const drawStarted = track ? performance.now() : 0;
         if (payload instanceof Blob) {
           const bitmap = await createImageBitmap(payload);
           try {
             // The same canvas may now belong to a different selection. Decoding
             // is asynchronous even after the network response has completed.
-            if (disposed || backendFailed) return;
+            if (tileRequests.signal.aborted) return;
             context.drawImage(bitmap, tile.x, tile.y, tile.width, tile.height);
           } finally {
             bitmap.close();
@@ -332,7 +330,7 @@ export function HeifTileCanvas({
         if (track && settled?.firstDrawn && firstPaintFrame === undefined) {
           firstPaintFrame = requestAnimationFrame(() => {
             firstPaintFrame = undefined;
-            if (disposed || backendFailed) return;
+            if (tileRequests.signal.aborted) return;
             perfMark("heif:first-tile-painted", { assetName: asset.name, ...detail?.() });
             if (__OXY_DEBUG__) debug?.mark("first-tile-painted", detail?.());
           });
@@ -341,7 +339,7 @@ export function HeifTileCanvas({
           debug?.mark("all-tiles-drawn", detail?.());
         }
       } catch (error) {
-        if (!disposed) {
+        if (!tileRequests.signal.aborted) {
           const settled = progress?.settle(tile, false);
           perfMark("heif:tile-error", { assetName: asset.name, x: tile.x, y: tile.y });
           debug?.mark("tile-error", {
@@ -359,7 +357,7 @@ export function HeifTileCanvas({
     };
 
     const pumpTileQueue = () => {
-      while (!disposed && !backendFailed && activeTileFetches < maxConcurrentTileFetches) {
+      while (!tileRequests.signal.aborted && activeTileFetches < maxConcurrentTileFetches) {
         const tile = tileQueue.shift();
         if (!tile) return;
         activeTileFetches += 1;
@@ -368,7 +366,7 @@ export function HeifTileCanvas({
     };
 
     const handleTile = (tile: HeifTileReady) => {
-      if (backendFailed) return;
+      if (tileRequests.signal.aborted) return;
       const received = progress?.receive(tile);
       if (received && !received.accepted) return;
       if (received?.first) {
@@ -383,6 +381,7 @@ export function HeifTileCanvas({
     };
 
     const handleStatus = (event: HeifStatusEvent) => {
+      if (tileRequests.signal.aborted) return;
       onStatus(event.status, event.diagnostics ?? undefined);
       perfMark(`heif:backend-${event.status}`, {
         assetName: asset.name,
@@ -399,16 +398,16 @@ export function HeifTileCanvas({
         backendDiagnostics = event.diagnostics ?? undefined;
         progress?.finishReceiving();
         maybeComplete();
-      } else if (event.status === "failed") {
-        backendFailed = true;
+      } else if (event.status === "failed" || event.status === "cancelled") {
         tileQueue.length = 0;
         tileRequests.abort();
         setCanvasVisible(false);
         if (firstPaintFrame !== undefined) cancelAnimationFrame(firstPaintFrame);
         if (completionPaintFrame !== undefined) cancelAnimationFrame(completionPaintFrame);
-        if (__OXY_DEBUG__) debug?.fail(event.message ?? "HEIF backend decode failed", detail?.());
-      } else if (event.status === "cancelled") {
-        if (__OXY_DEBUG__) debug?.cancel(detail?.());
+        if (__OXY_DEBUG__) {
+          if (event.status === "cancelled") debug?.cancel(detail?.());
+          else debug?.fail(event.message ?? "HEIF backend decode failed", detail?.());
+        }
       }
     };
 
@@ -472,6 +471,14 @@ export function HeifTileCanvas({
       }
       sessionId = session.id;
       sessionSize = session;
+      // Events can beat the session reply. Don't size a full canvas or start
+      // buffered reads for a session that already stopped.
+      const stopped = pendingStatuses.find((event) => event.sessionId === session.id
+        && (event.status === "failed" || event.status === "cancelled"));
+      if (stopped) {
+        handleStatus(stopped);
+        return;
+      }
       progress = new HeifTileProgressTracker(
         session.expectedTiles
           ?? expectedHeifTiles(session.width, session.height, session.tileSize),
