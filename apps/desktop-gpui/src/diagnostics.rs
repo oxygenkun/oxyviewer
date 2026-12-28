@@ -197,7 +197,7 @@ impl Viewer {
     // Core can republish a descriptor during persistence or cache lookup. Report
     // both observations and allow only the registry's publication grace, never
     // renew or release somebody else's lease to make a probe pass.
-    fn finish_smoke(&mut self, start: Instant, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finish_smoke(&mut self, start: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let registry = &self.services.core.media_resources;
         let stats = registry.stats();
         if stats.ui_leased != 0 || stats.read_leased != 0 {

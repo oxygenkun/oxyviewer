@@ -8,13 +8,14 @@ import { once } from "node:events";
 const [mode, count, ...files] = process.argv.slice(2);
 const runs = Number(count);
 const looping = mode === "loop";
-const flags = { loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", scroll: "--perf-scroll" };
+const replay = mode === "rapid" || mode === "zoom";
+const flags = { zoom: "--perf-zoom", rapid: "--perf-rapid", loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", scroll: "--perf-scroll" };
 if (!Object.hasOwn(flags, mode) || !Number.isSafeInteger(runs) || runs < 1 || !files.length ||
     (looping && (files.length < 2 || files.length * runs > 1000)) ||
     (["grid","scroll","heif"].includes(mode) && files.length !== 1)) {
-  throw new Error("pnpm gpui:perf <preview|full|loop|heif|grid|scroll> <runs> <files... or directory>");
+  throw new Error("pnpm gpui:perf <zoom|rapid|preview|full|loop|heif|grid|scroll> <runs> <files... or directory>");
 }
-const binary = fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
+const binary = process.env.OXY_GPUI_BINARY || fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
   (process.platform === "win32" ? ".exe" : ""), import.meta.url));
 const timed = process.platform === "darwin" && !looping;
 // Loop mode reuses the same viewer and profile across every pass.
@@ -86,7 +87,11 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     const lines = result.stdout.trim().split(/\r?\n/);
     const measurements = lines.map(line => Object.fromEntries([...line.matchAll(/(\w+)=([^ ]+)/g)]
       .map(([,k,v]) => [k,Number.isFinite(+v) ? +v : v]))).filter(row => Object.keys(row).length);
-    const ok = mode === "grid" ? measurements.some(m => m.grid_first_ms && m.rows > 0)
+    const expected = mode === "rapid" ? 1 : sequence.length;
+    const ok = replay ? lines.includes("smoke complete: " + sequence.length + " previews") &&
+      ["response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms"].every(key =>
+        measurements.filter(m => Number.isFinite(m[key])).length === expected)
+      : mode === "grid" ? measurements.some(m => m.grid_first_ms && m.rows > 0)
       : mode === "scroll" ? measurements.some(m => m.scroll_p95_ms && m.errors === 0 && m.repeat_requests === 0)
       : lines.includes("smoke complete: " + sequence.length + " previews") &&
         measurements.filter(m => m.metadata).length === sequence.length &&
@@ -94,7 +99,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     // Fixed fixtures can be served entirely from caches. A second content
     // open for an unchanged selection indicates a lost shared input.
     const opens = measurements.filter(m => m.media_opens !== undefined);
-    const shared = mode === "grid" || mode === "scroll" ||
+    const shared = replay || mode === "grid" || mode === "scroll" ||
       (opens.length === sequence.length && opens.every(m => m.media_opens <= 1));
     const delivery = mode !== "heif" ||
       measurements.filter(m => m.delivery).map(m => m.delivery).join(",") === "tiles,artifact";

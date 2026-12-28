@@ -64,6 +64,7 @@ impl Viewer {
             metadata: None,
             details: None,
             paths: VecDeque::new(),
+            zoom_probe: None,
             smoke: false,
             closing: None,
             full_smoke: false,
@@ -400,6 +401,19 @@ pub fn run() -> Result<(), String> {
             mode.as_os_str() == "--camera-quality-full",
         );
     }
+    let rapid = paths
+        .front()
+        .is_some_and(|p| p.as_os_str() == "--perf-rapid");
+    let zoom_probe = rapid
+        || paths
+            .front()
+            .is_some_and(|p| p.as_os_str() == "--perf-zoom");
+    if zoom_probe {
+        paths.pop_front();
+        if paths.is_empty() {
+            return Err("Expected photo paths".into());
+        }
+    }
     let full_smoke = paths
         .front()
         .is_some_and(|p| p.as_os_str() == "--smoke-full");
@@ -449,7 +463,7 @@ pub fn run() -> Result<(), String> {
         .map(std::path::absolute)
         .collect::<Result<VecDeque<_>, _>>()
         .map_err(|e| e.to_string())?;
-    let profile = Profile::new(smoke || temporary || perf)?;
+    let profile = Profile::new(smoke || temporary || perf || zoom_probe)?;
     let (app, events) = OxyApp::open(profile.paths())?;
     let app = Arc::new(app);
     let layout = profile.preferences();
@@ -541,6 +555,7 @@ pub fn run() -> Result<(), String> {
                     window.set_window_title("OxyViewer · GPUI");
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
+                    let probe_window = &mut *window;
                     let entity = cx.new(move |cx: &mut Context<Viewer>| {
                         let mut view = Viewer::new(services, layout, focus, cx);
                         view.library.roots = roots;
@@ -548,7 +563,7 @@ pub fn run() -> Result<(), String> {
                         view.history = history;
                         view.smoke = smoke;
                         view.full_smoke = full_smoke;
-                        if !smoke && !temporary && !perf {
+                        if !smoke && !temporary && !perf && !zoom_probe {
                             cx.spawn(async move |this, cx| {
                                 cx.background_executor()
                                     .timer(Duration::from_secs(60))
@@ -563,7 +578,12 @@ pub fn run() -> Result<(), String> {
                         }
                         view.paths = paths;
                         view.probe = perf.then(|| perf::GridProbe::new(scroll_probe));
-                        let initial: Vec<_> = if smoke {
+                        let initial: Vec<_> = if zoom_probe {
+                            let paths = view.paths.iter().cloned().collect();
+                            view.paths.pop_front();
+                            view.zoom_probe = Some(crate::loupe::probe::ZoomProbe::new(rapid));
+                            paths
+                        } else if smoke {
                             view.paths.pop_front().into_iter().collect()
                         } else {
                             view.paths.drain(..).collect()
@@ -623,6 +643,9 @@ pub fn run() -> Result<(), String> {
                                 return view;
                             }
                             view.add(initial, cx);
+                            if zoom_probe {
+                                view.replay_zoom(probe_window, cx);
+                            }
                         }
                         view
                     });

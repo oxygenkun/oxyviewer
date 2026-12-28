@@ -1,0 +1,144 @@
+//! Isolated window replay. The frame callback is an application proxy, not GPU presentation.
+use super::{Command, Viewer, geometry};
+use gpui::{Context, Window};
+use std::time::{Duration, Instant};
+
+pub(crate) struct ZoomProbe {
+    selected: Instant,
+    input: Option<Instant>,
+    rapid: bool,
+    response: bool,
+    focus: bool,
+    viewport: bool,
+}
+
+impl ZoomProbe {
+    pub fn new(rapid: bool) -> Self {
+        Self {
+            selected: Instant::now(),
+            input: None,
+            rapid,
+            response: false,
+            focus: false,
+            viewport: false,
+        }
+    }
+}
+
+fn covered(view: &Viewer, extent: f32) -> bool {
+    let l = &view.loupe;
+    let Some((w, h)) = l.size else { return false };
+    if l.tiles.is_empty() {
+        return l.done && l.error.is_none() && view.photo.is_some();
+    }
+    if !l.done && !geometry::can_present_tiles(view.loupe_base(), l.size) {
+        return false;
+    }
+    let axis = |origin: f32, span: f32, limit: u32| {
+        let center = (span * 0.5 - origin) / l.ratio;
+        let half = (span * 0.5 / l.ratio).min(extent);
+        (
+            (center - half).floor().max(0.) as u32,
+            ((center + half).ceil() as u32).min(limit),
+        )
+    };
+    let (x, r) = axis(l.origin.0, l.viewport.0, w);
+    let (y, b) = axis(l.origin.1, l.viewport.1, h);
+    // Delivery tiles are disjoint in source coordinates.
+    let area = l
+        .tiles
+        .iter()
+        .map(|t| {
+            let dx = r.min(t.x + t.w).saturating_sub(x.max(t.x));
+            let dy = b.min(t.y + t.h).saturating_sub(y.max(t.y));
+            u64::from(dx) * u64::from(dy)
+        })
+        .sum::<u64>();
+    area > 0 && area == u64::from(r.saturating_sub(x)) * u64::from(b.saturating_sub(y))
+}
+
+impl Viewer {
+    pub(crate) fn replay_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(mut probe) = self.zoom_probe.take() else {
+            return;
+        };
+        let id = self.count;
+        let elapsed = probe.selected.elapsed();
+        if elapsed > Duration::from_secs(120) || self.error.is_some() || self.loupe.error.is_some()
+        {
+            eprintln!("selection={id} failed or timed out");
+            self.close_window(window, cx);
+            return;
+        }
+        let skipping = probe.rapid && !self.paths.is_empty();
+        let delay = if probe.rapid {
+            0
+        } else {
+            [0, 50, 150, 500][(id - 1) % 4]
+        };
+        let mut advance = skipping && elapsed >= Duration::from_millis(80);
+        if let Some(start) = probe.input {
+            let ms = start.elapsed().as_secs_f64() * 1000.;
+            if !self.zoom || self.loupe.factor != 1. {
+                eprintln!("selection={id} lost actual zoom");
+                self.close_window(window, cx);
+                return;
+            }
+            if self.loupe.ratio > 0.
+                && (self.loupe.ratio * window.scale_factor() - 1.).abs() < 0.001
+            {
+                let focus = covered(self, 128.);
+                if !probe.response && (self.loupe_base().is_some() || focus) {
+                    println!("selection={id} response_proxy_ms={ms:.2}");
+                    probe.response = true;
+                }
+                if !probe.focus && focus {
+                    println!("selection={id} focus_proxy_ms={ms:.2}");
+                    probe.focus = true;
+                }
+                if !probe.viewport && covered(self, f32::INFINITY) {
+                    println!("selection={id} viewport_proxy_ms={ms:.2}");
+                    probe.viewport = true;
+                }
+                advance = probe.focus && probe.viewport && self.loupe.done;
+            }
+        } else if !skipping && elapsed >= Duration::from_millis(delay) {
+            println!(
+                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={}",
+                elapsed.as_secs_f64() * 1000.,
+                self.loupe_base().is_some(),
+                self.loupe.done
+            );
+            probe.input = Some(Instant::now());
+            self.run(&Command::Actual, window, cx);
+        }
+        if advance {
+            println!(
+                "selection={id} leave_ms={:.2} cancelled={}",
+                elapsed.as_secs_f64() * 1000.,
+                !self.loupe.done
+            );
+            if !skipping {
+                self.run(&Command::Fit, window, cx);
+            }
+            let Some(next) = self.paths.pop_front() else {
+                self.services.cancel();
+                self.finish_smoke(Instant::now(), window, cx);
+                return;
+            };
+            probe = ZoomProbe::new(probe.rapid);
+            self.run(
+                &Command::Select(self.session.index(&next).unwrap()),
+                window,
+                cx,
+            );
+        }
+        self.zoom_probe = Some(probe);
+        if advance {
+            // Dispatch zero-delay Actual in the same turn as Select.
+            self.replay_zoom(window, cx);
+        } else {
+            cx.on_next_frame(window, Self::replay_zoom);
+        }
+    }
+}

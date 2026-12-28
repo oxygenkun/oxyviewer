@@ -1,3 +1,4 @@
+import { flushSync } from "react-dom";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 import { wheelZoomRate } from "@/lib/preview/loupeInput";
@@ -53,4 +54,71 @@ export async function runLoupeZoomProbe(assets: readonly AssetSummary[], signal:
   perfMark("resource:stress-complete", {
     mode: "loupe-zoom", assetName: asset.name,
   });
+}
+
+/** Replay a real Actual shortcut before waiting for metadata, a base or Full.
+ * The displayed DOM and rAF are proxies. HEIF reports complete coverage only. */
+export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal, rapid: boolean) {
+  const previous = useWorkspaceStore.getState().inputConfig;
+  const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+  const photos = assets.filter(asset => asset.kind !== "video").slice(0, rapid ? 100 : 30);
+  if (!photos.length) throw new Error("Early zoom requires photos");
+  const failures: number[] = [];
+  try {
+    flushSync(() => useWorkspaceStore.setState({
+      view: "loupe", inputConfig: { path: "", issues: [], bindings: [{
+        scope: "loupe", commands: ["loupe.actual"], repeat: false,
+        input: { key: "1", ctrl: false, alt: false, shift: false, meta: false },
+      }] },
+    }));
+    for (const [index, asset] of photos.entries()) {
+      signal.throwIfAborted();
+      const selection = index + 1;
+      const selected = performance.now();
+      perfMark("zoom:select", { selection, assetName: asset.name });
+      flushSync(() => useWorkspaceStore.getState().select(asset.id));
+      const skip = rapid && selection < photos.length;
+      const delay = skip ? 80 : rapid ? 0 : [0, 50, 150, 500][index % 4];
+      if (delay) await new Promise(resolve => setTimeout(resolve, Math.max(0, delay - (performance.now() - selected))));
+      signal.throwIfAborted();
+      if (skip) continue;
+      const render = document.querySelector<HTMLElement>(".loupe__render");
+      if (!render || render.dataset.assetId !== asset.id) throw new Error("Wrong zoom selection");
+      const image = () => render.querySelector<HTMLImageElement>("img:not(.thumbnail__pending-image)");
+      const ready = () => render.dataset.fullReady === "true"
+        && (asset.kind === "heif" || !!image()?.naturalWidth);
+      const input = performance.now();
+      perfMark("zoom:input", { selection, delay, inputMs: input - selected, fullReady: ready(), base: !!image()?.naturalWidth });
+      if (window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }))) {
+        throw new Error("Actual shortcut was ignored");
+      }
+      let response = false;
+      while (true) {
+        await frame();
+        signal.throwIfAborted();
+        if (!render.isConnected || render.dataset.assetId !== asset.id) throw new Error("Stale zoom target");
+        const elapsed = performance.now() - input;
+        const full = ready();
+        const actual = document.querySelector(".loupe__zoom-label")?.textContent?.trim() === "100%";
+        if (actual && !response && (image()?.naturalWidth || full)) {
+          response = true;
+          perfMark("zoom:response", { selection, elapsed });
+        }
+        if (full || elapsed > 60_000) {
+          const box = render.getBoundingClientRect();
+          const final = image();
+          const correct = full && actual && (asset.kind === "heif" || (final
+            && Math.abs(box.width - final.naturalWidth) <= 1 && Math.abs(box.height - final.naturalHeight) <= 1));
+          perfMark("zoom:viewport", { selection, elapsed, full, actual, width: box.width,
+            naturalWidth: final?.naturalWidth, correct: !!correct });
+          if (!correct) failures.push(selection);
+          break;
+        }
+      }
+    }
+    if (failures.length) throw new Error("Actual zoom failed for selections " + failures.join(","));
+    perfMark("resource:stress-complete", { mode: rapid ? "loupe-rapid" : "loupe-early" });
+  } finally {
+    useWorkspaceStore.setState({ inputConfig: previous });
+  }
 }

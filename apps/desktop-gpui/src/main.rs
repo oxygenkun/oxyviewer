@@ -45,6 +45,7 @@ struct Viewer {
     metadata: Option<MetadataProjection>,
     details: Option<Result<AssetDetails, String>>,
     paths: VecDeque<PathBuf>,
+    zoom_probe: Option<loupe::probe::ZoomProbe>,
     smoke: bool,
     closing: Option<bool>,
     full_smoke: bool,

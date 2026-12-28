@@ -1,3 +1,4 @@
+import { isPerfActive } from "@/lib/diagnostics/perfProbe";
 import { GlobalPersonBoxes } from "@/components/people/GlobalPersonBoxes";
 import type { DisplayedPreviewSize } from "@/lib/preview/previewGeometry";
 import {
@@ -650,6 +651,7 @@ function PhotoLoupe({
           <div
             className="loupe__render"
             data-asset-id={active.id}
+            data-full-ready={isPerfActive() ? fullyDecoded === decodeIdentity : undefined}
             style={{
               width: fittedImageSize.width ? fittedImageSize.width * zoom : undefined,
               height: fittedImageSize.height ? fittedImageSize.height * zoom : undefined,

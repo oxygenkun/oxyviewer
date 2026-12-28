@@ -38,6 +38,7 @@ fn next_zoom(fit: f32, current: f32) -> Option<f32> {
 pub(crate) mod focus;
 pub(crate) mod full;
 mod geometry;
+pub(crate) mod probe;
 pub(crate) mod region;
 pub(crate) mod scroll;
 pub(crate) mod warm;

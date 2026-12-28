@@ -308,3 +308,23 @@ The 800/150 ms first-preview budgets are unchanged.
 解码就绪，随后开始第二次扫描并测量 Loupe 切图。报告会记录切图开始时扫描
 是否仍在运行。最后切换到树形视图，验证根目录和逐层导航后切回平铺。
 自动采样的 `tags:tree-*` 和 `tags:page-*` 包括 IPC 往返。
+
+### 选择后立即放大
+
+`pnpm perf:e2e --scenario loupe-early-raw --scenario loupe-rapid-hif` 使用隔离配置中的
+Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者每 80 ms 切图，
+最后一次选择立即放大。内置场景重复同一文件，仅供回归。对照不同照片时用
+`--config` 将 fixture 改为 `directory` 并保留 `resourceStress` 值
+`loupe-early`（前 30 张）或 `loupe-rapid`（前 100 张）。按 selection 关联
+`zoom:select`、`zoom:input`、`zoom:response` 和 `zoom:viewport`。
+inputMs 包括提交选择的时间。response 是首次可画且标签为 100% 的 rAF，
+viewport 复核最终图像尺寸和倍率。HEIF 用完整呈现状态，不能推断单块焦点延迟。
+
+GPUI Release 可用 `pnpm gpui:perf zoom 3 <照片路径…>` 和
+`pnpm gpui:perf rapid 3 <照片路径…>`。默认用正式窗口和临时数据目录，
+保留邻图预读。rapid 在首个达到 80 ms 的帧回调切图，仅最后一张放大。
+检查实际 input_ms 和 leave_ms，不将目标间隔当成实测间隔。
+response、focus 和 viewport 的 proxy_ms 均从 Actual 起算，分别观察应用帧回调中的
+可画图层、中心 256 × 256 原始像素和整个可见区域的分块覆盖。它们不测 GPU
+呈现或物理显示延迟。用 OXY_GPUI_BINARY 选择另存的同协议构建，
+OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均应调查。

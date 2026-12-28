@@ -205,11 +205,15 @@ mod tests {
             .prepare_preview(input(neighbor.clone(), PreviewPriority::Preload))
             .unwrap();
         assert_eq!(foreground.request.selection, background.request.selection);
+        assert_eq!(foreground.request.priority, PreviewPriority::Loupe);
+        assert_eq!(background.request.priority, PreviewPriority::Preload);
+        assert_eq!(background.request.level, RenderLevel::Full);
+        assert_eq!(background.request.path, neighbor);
         let heif_background = app
             .resource_service
             .prepare_heif_full(HeifFullInput {
                 request_id: "heif-background".into(),
-                path: neighbor,
+                path: neighbor.clone(),
                 generation: 1,
                 display_sharpening: true,
                 priority: PreviewPriority::Preload,
@@ -218,18 +222,30 @@ mod tests {
         // Preparing a HEIF neighbor must not replace the selected image either.
         let still_selected = app
             .resource_service
-            .prepare_preview(input(selected, PreviewPriority::Loupe))
+            .prepare_preview(input(selected.clone(), PreviewPriority::Loupe))
             .unwrap();
         assert_eq!(
             foreground.request.selection,
             still_selected.request.selection
         );
-        app.resource_service
-            .prepare_preview(input(
-                directory.path().join("next.jpg"),
-                PreviewPriority::Loupe,
-            ))
+        let selected_b = app
+            .resource_service
+            .prepare_preview(input(neighbor, PreviewPriority::Loupe))
             .unwrap();
+        let return_a = app
+            .resource_service
+            .prepare_preview(input(selected, PreviewPriority::Loupe))
+            .unwrap();
+        assert_ne!(return_a.request.selection, foreground.request.selection);
+        assert_ne!(return_a.request.selection, selected_b.request.selection);
+        for stale in [foreground, selected_b] {
+            assert!(
+                app.resource_service
+                    .resolve_preview(stale)
+                    .unwrap_err()
+                    .contains("selection")
+            );
+        }
         assert!(
             app.resource_service
                 .resolve_preview(background)
