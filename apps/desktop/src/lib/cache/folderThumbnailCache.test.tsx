@@ -153,6 +153,56 @@ it("shares visible and background fetches while preserving another consumer on a
   expect(getFolderThumbnail(asset("shared"))).toBeDefined();
 });
 
+it.each(["ready", "failed", "unmounted", "discarded", "reset", "modified"])(
+  "joins an in-flight folder copy when a thumbnail mounts (%s)", async state => {
+    const file = asset("joining");
+    let finish!: () => void;
+    const pending = new Promise<Blob>((resolve, reject) => {
+      finish = () => state === "failed" ? reject(new Error("read failed")) : resolve(new Blob(["jpeg"]));
+    });
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: true, blob: () => pending } as Response);
+    const resource = { resourceId: "joining", url: "oxy-media://localhost/resource/joining", mediaType: "image/jpeg" };
+    acceptImageProjection({
+      path: file.path, level: "thumbnail", sourceRevision: "first", validAt: 1, stateRevision: 1, status: "ready",
+      result: { path: "", width: 512, height: 384, kind: "embedded", renderLevel: "thumbnail", resource },
+    });
+    native.renew.mockResolvedValue(true);
+    const url = getImageProjection(file.path, "thumbnail")!.result!.url;
+    const warming = preloadFolderThumbnail(file, url).catch(error => error.name);
+    const client = new QueryClient();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const displayed = state === "modified" ? { ...file, sizeBytes: file.sizeBytes + 1 } : file;
+    try {
+      await act(async () => root.render(
+        <QueryClientProvider client={client}><Thumbnail asset={displayed} /></QueryClientProvider>,
+      ));
+      expect(native.request).toHaveBeenCalledTimes(state === "modified" ? 1 : 0);
+      if (state === "ready") expect(container.querySelector("img")?.getAttribute("src")).toBe(url);
+      if (state === "unmounted") await act(async () => root.render(null));
+      if (state === "discarded") discardFolderThumbnail(file.path);
+      if (state === "reset") clearFolderThumbnails();
+      await act(async () => {
+        finish();
+        await warming;
+      });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(native.request).toHaveBeenCalledTimes(state === "failed" || state === "modified" ? 1 : 0);
+      if (state === "ready") {
+        expect(container.querySelector("img")?.getAttribute("src")).toBe(getFolderThumbnail(file)?.url);
+        await act(async () => discardFolderThumbnail(file.path));
+        expect(native.request).toHaveBeenCalledOnce();
+      }
+      if (state === "unmounted") expect(getFolderThumbnail(file)).toBeDefined();
+      if (state === "discarded" || state === "reset") expect(getFolderThumbnail(file)).toBeUndefined();
+    } finally {
+      await act(async () => root.unmount());
+      client.clear();
+      clearImageProjections();
+    }
+  },
+);
+
 it("reuses the same decoded thumbnail across virtual mounts without re-requesting native media", async () => {
   const file = asset("cached");
   const retained = await retainFolderThumbnail(file, input(160, 120));

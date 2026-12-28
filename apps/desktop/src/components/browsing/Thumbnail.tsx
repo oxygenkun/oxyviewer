@@ -30,7 +30,9 @@ import { beginPreviewDebug, type PreviewDebugHandle } from "@/lib/diagnostics/pr
 import { previewContentStyles, validPreviewGeometry, type DisplayedPreviewSize } from "@/lib/preview/previewGeometry";
 import { nextProgressiveStage } from "@/lib/preview/progressiveImage";
 import { rawPreviewStatus, type RawPreviewStatus } from "@/lib/media/rawPreview";
-import { getFolderThumbnail, preloadFolderThumbnail, useFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
+import {
+  getFolderThumbnail, joinFolderThumbnailLoad, preloadFolderThumbnail, useFolderThumbnail,
+} from "@/lib/cache/folderThumbnailCache";
 import type {
   AssetSummary,
   PreviewPriority,
@@ -145,10 +147,25 @@ export function Thumbnail({
   const previewQuery = useQuery({
     queryKey: previewKey,
     queryFn: async ({ signal }) => {
+      const requestSignal = previewRequestSignal(previewLifetimeKey, signal);
+      // The native request may have finished while the folder copy is still
+      // decoding. Only join that transfer, leaving queued native work promotable.
+      const transfer = !large && !crossFolder && previewLevel === "thumbnail"
+        ? joinFolderThumbnailLoad(asset, requestSignal) : undefined;
+      if (transfer) {
+        try {
+          await transfer;
+          return "folder";
+        } catch (error) {
+          // A retired source must not reopen. A failed read can retry natively.
+          const aborted = error && typeof error === "object" && "name" in error && error.name === "AbortError";
+          if (requestSignal.aborted || aborted || getFolderThumbnail(asset)) return "folder";
+        }
+      }
       await generatedPreview(
         asset,
         previewLevel ?? previewStep.level,
-        previewRequestSignal(previewLifetimeKey, signal),
+        requestSignal,
         requestPriority,
         rank,
         crossFolder,
@@ -158,7 +175,8 @@ export function Thumbnail({
       return null;
     },
     enabled: enabled && !large && !folderThumbnail && isTauri() && Boolean(previewLevel),
-    staleTime: Infinity,
+    // A folder-only hit must not suppress a new request after the copy is discarded.
+    staleTime: query => query.state.data === "folder" ? 0 : Infinity,
     retry: 0,
   });
   const fullQuery = useQuery({
