@@ -93,7 +93,23 @@ impl Viewer {
             [0, 50, 150, 500][(id - 1) % 4]
         };
         let mut advance = skipping && elapsed >= probe.interval;
-        if let Some(start) = probe.input {
+        if let Some((3, since)) = probe.pan {
+            // Wait for the normal render to withdraw the native page.
+            if self.zoom {
+                return Err(format!(
+                    "selection={id} relative zoom did not return to Fit"
+                ));
+            }
+            advance = self.loupe.done
+                && self.loupe.tiles.is_empty()
+                && (self.loupe.ratio * window.scale_factor() - self.loupe.fit).abs() < 0.001;
+            if advance {
+                println!(
+                    "selection={id} fit_proxy_ms={:.2} fit_tiles=0",
+                    since.elapsed().as_secs_f64() * 1000.
+                );
+            }
+        } else if let Some(start) = probe.input {
             let ms = start.elapsed().as_secs_f64() * 1000.;
             if !self.zoom || self.loupe.factor != 1. {
                 return Err(format!(
@@ -132,7 +148,12 @@ impl Viewer {
                                 self.loupe.offset.0 / self.loupe.ratio
                             );
                         }
-                        if *step == 2 {
+                        let single_step = std::env::var("OXY_GPUI_PAN").as_deref() == Ok("step");
+                        if *step == 2 && single_step && self.loupe.paged.is_some() {
+                            *step += 1;
+                            *since = Instant::now();
+                            self.run(&Command::Step(-32), window, cx);
+                        } else if *step == 2 {
                             advance = true;
                         } else {
                             let l = &mut self.loupe;
@@ -140,7 +161,7 @@ impl Viewer {
                             let dims = (w as f32 * l.ratio, h as f32 * l.ratio);
                             let (x, y) = if *step != 0 {
                                 (-l.offset.0, -l.offset.1)
-                            } else if std::env::var("OXY_GPUI_PAN").as_deref() == Ok("step") {
+                            } else if single_step {
                                 (region::TILE as f32 * l.ratio, 0.)
                             } else {
                                 dims

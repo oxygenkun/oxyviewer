@@ -170,7 +170,7 @@ impl Loupe {
         *zoom = enlarge;
     }
 
-    fn step(&mut self, ratio: f32, zoom: bool, anchor: (f32, f32)) {
+    fn step(&mut self, ratio: f32, zoom: bool, anchor: (f32, f32)) -> bool {
         self.pending_cycles = 0;
         // Until a frame exists, use units of Fit for both sides of the
         // transform. Even the first gesture has a meaningful stage anchor.
@@ -195,6 +195,14 @@ impl Loupe {
             floor.max(4.)
         };
         let next = (old * ratio).clamp(floor, ceiling);
+        // A +/− pair can land one float above Fit. Exit zoom here so
+        // paged JPEGs cancel the region instead of decoding the center.
+        // A zero floor means an explicit target still awaits source pixels.
+        if floor > 0. && next <= floor.next_up() {
+            self.reset();
+            self.factor = self.fit;
+            return false;
+        }
         let scale = next / old;
         let (x, y) = anchor;
         let offset = (
@@ -202,9 +210,9 @@ impl Loupe {
             y + (self.offset.1 - y) * scale,
         );
         if !offset.0.is_finite() || !offset.1.is_finite() {
-            return;
+            return zoom;
         }
-        self.offset = if next == floor { (0., 0.) } else { offset };
+        self.offset = offset;
         self.zoom_anchor = anchor;
         if relative {
             self.pending_scale = Some(next);
@@ -212,6 +220,7 @@ impl Loupe {
         } else {
             self.factor = next;
         }
+        true
     }
 
     // Resolve before drawing so a thumbnail alone cannot choose pixel steps.
@@ -245,6 +254,7 @@ impl Loupe {
                 self.offset.1 *= correction;
             }
             self.factor = fit * applied;
+            *zoom = applied > 1.;
         }
         if std::mem::take(&mut self.pending_percent) && self.factor <= fit {
             self.factor = fit;
@@ -519,8 +529,7 @@ impl Viewer {
         if !self.can_zoom() || !ratio.is_finite() || ratio <= 0. {
             return;
         }
-        self.loupe.step(ratio, self.zoom, anchor);
-        self.zoom = true;
+        self.zoom = self.loupe.step(ratio, self.zoom, anchor);
     }
 
     fn center_focus(&mut self, frame: &Frame, target: f32, scale: f32) {
@@ -854,8 +863,10 @@ mod tests {
     fn early_wheel_preserves_the_cursor_through_fit_and_the_pixel_limit() {
         let mut state = Loupe::default();
         let anchor = (80., -60.);
-        state.step(0.8, false, anchor);
-        state.step(2., true, anchor);
+        let zoom = state.step(0.8, false, anchor);
+        assert!(!zoom);
+        assert_eq!(state.pending_scale, None);
+        assert!(state.step(2., zoom, anchor));
         assert_eq!(state.pending_scale, Some(2.));
         assert_eq!(state.offset, (-80., 60.));
         state.step(8., true, anchor);
@@ -866,8 +877,64 @@ mod tests {
         assert_eq!(state.offset, (-560., 420.));
         state.step(0.5, zoom, anchor);
         assert_eq!(state.offset, (-240., 180.));
-        state.step(0.25, zoom, anchor);
+        assert!(!state.step(0.25, zoom, anchor));
         assert_eq!(state.offset, (0., 0.));
+    }
+
+    #[test]
+    fn stepping_back_to_fit_stops_region_demand_and_follows_resizes() {
+        let size = (8736, 11648);
+        let viewport = (888., 596.);
+        let fit = fitted_scale(viewport, size, 1.);
+        let mut state = Loupe::default();
+        let mut zoom = false;
+        state.resolve_input(fit, Some(size), &mut zoom);
+        let anchor = (80., -60.);
+        assert!(!state.step(0.8, zoom, anchor));
+        zoom = state.step(1.25, zoom, anchor);
+        assert!(zoom);
+        // At this viewport height the inverse step rounds just above Fit.
+        zoom = state.step(0.8, zoom, anchor);
+        assert!(!zoom);
+        assert_eq!(state.offset, (0., 0.));
+        assert_eq!(state.factor, fit);
+        let resized = (888., 656.);
+        let fit = fitted_scale(resized, size, 1.);
+        state.layer(None, size, zoom, resized, 1., fit);
+        assert_eq!(state.ratio, fit);
+    }
+
+    #[test]
+    fn steps_before_source_size_distinguish_fit_from_explicit_targets() {
+        let mut state = Loupe::default();
+        let mut zoom = false;
+        let center = (0., 0.);
+        state.resolve_input(10., None, &mut zoom);
+        zoom = state.step(1.25, zoom, center);
+        zoom = state.step(0.8, zoom, center);
+        assert!(!zoom);
+        assert_eq!(state.pending_scale, None);
+        state.pending_cycles = 1;
+        assert_eq!(
+            state.resolve_input(0.1, Some((8000, 6000)), &mut zoom),
+            Some(0.2)
+        );
+
+        for percent in [None, Some(0.75)] {
+            let mut state = Loupe::default();
+            let mut zoom = false;
+            state.resolve_input(10., None, &mut zoom);
+            if let Some(value) = percent {
+                state.set_percent(value, &mut zoom);
+            } else {
+                state.set_factor(1., false);
+                zoom = true;
+            }
+            zoom = state.step(0.5, zoom, center);
+            state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+            assert!(zoom);
+            assert_eq!(state.factor, percent.unwrap_or(1.) * 0.5);
+        }
     }
 
     #[test]
@@ -975,8 +1042,7 @@ mod tests {
             let preview = (6000, 4000);
             let fit = fitted_scale(viewport, preview, 1.);
             loupe.resolve_input(fit, Some(preview), &mut zoom);
-            loupe.step(10., zoom, (100., -80.));
-            zoom = true;
+            zoom = loupe.step(10., zoom, (100., -80.));
             let (_, dims) = loupe.layer(None, preview, zoom, viewport, 1., fit);
             loupe.pan(pan.0, pan.1, dims);
             let fit = fitted_scale(viewport, full, 1.);
