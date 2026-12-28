@@ -183,6 +183,12 @@ impl Grid {
         };
     }
 
+    // Every loaded index gets one slot, including failed and retired photos.
+    // Filters and snapshot gaps make the visible count and prefix unsuitable.
+    pub(crate) fn thumbnails_complete(&self, session: &crate::workspace::Session) -> bool {
+        self.images.len() == session.len()
+    }
+
     fn order_for_thumbnails<'a>(&self, session: &'a crate::workspace::Session) -> &'a [usize] {
         if self.shown {
             session.tiles()
@@ -511,20 +517,21 @@ impl Viewer {
                     // Only the actual visible rows reach prepaint.
                     let visible = range.clone();
                     let mut report = Some(cx.processor(move |view, _, _, cx| {
-                        {
+                        if visible.end + 1 >= rows && view.catalog.request_next_page() {
+                            cx.notify();
+                        }
+                        view.photo_viewport(view.grid.visible_photos(visible.clone(), count));
+                        view.grid.max_rows = view.grid.max_rows.max(visible.len());
+                        if !view.grid.thumbnails_complete(&view.session) {
                             let scroll = view.grid.scroll.0.borrow();
                             view.grid.thumbnails.grid_motion.observe(
                                 -f32::from(scroll.base_handle.offset().y),
                                 scroll.base_handle.bounds().size.height.into(),
                                 Instant::now(),
                             );
+                            drop(scroll);
+                            view.pump(cx);
                         }
-                        if visible.end + 1 >= rows && view.catalog.request_next_page() {
-                            cx.notify();
-                        }
-                        view.photo_viewport(view.grid.visible_photos(visible.clone(), count));
-                        view.grid.max_rows = view.grid.max_rows.max(visible.len());
-                        view.pump(cx);
                         view.summaries(cx);
                     }));
                     range
@@ -1093,6 +1100,28 @@ mod tests {
         }
         assert!(grid.thumbnails.grid_motion.current(now).is_none());
         assert_eq!(grid.next(&order, 12, None), None);
+    }
+
+    #[test]
+    fn warm_grid_skips_scheduling_until_more_photos_arrive() {
+        let mut session = crate::workspace::Session::default();
+        session.add(vec!["a.jpg".into(), "b.png".into()]);
+        session.filter("jpg".into());
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        grid.images.insert(0, None);
+        // All matching cards are warm. The filtered-out photo still needs work.
+        assert!(!grid.thumbnails_complete(&session));
+        grid.images.insert(1, None);
+        assert!(grid.thumbnails_complete(&session));
+        session.append(vec!["c.png".into()]);
+        assert!(!grid.thumbnails_complete(&session));
+        assert_eq!(
+            grid.next(session.tiles(), session.prefix(), Some(&session.visible)),
+            Some((2, PreviewPriority::Preload))
+        );
     }
 
     #[test]

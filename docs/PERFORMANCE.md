@@ -122,6 +122,9 @@ GPUI checks the leading side first and extends it to one visible range
 at low speed. Background work prefers matching photos within the
 contiguous loaded prefix, including collapsed burst members. Even a filter
 with no results keeps warming the folder as pages arrive.
+Once [all loaded photo slots have completed](research/2026-12-29-grid-work.md#warm-grid-prepaint),
+prepaint skips motion sampling and thumbnail scheduling. It still
+reports the viewport, requests more pages and updates metadata.
 See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
 
 The WebView ranks the mounted grid or filmstrip before removing retained

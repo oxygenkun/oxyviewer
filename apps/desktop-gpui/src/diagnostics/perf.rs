@@ -151,7 +151,7 @@ impl Viewer {
         !self.library.busy
             && self.library.next.is_none()
             && self.session.len() > 0
-            && self.grid.images.len() == self.session.len()
+            && self.grid.thumbnails_complete(&self.session)
             && !self.management.reading
             && self.management.cursor == self.session.len()
     }
