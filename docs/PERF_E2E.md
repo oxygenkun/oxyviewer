@@ -373,3 +373,14 @@ OXY_GPUI_SOAK_DIR=/absolute/path/to/photos cargo test --release --locked \
   -p oxyviewer-gpui --bin oxyviewer-gpui repeated_camera_delivery_drains_after_soak \
   -- --ignored --nocapture --test-threads=1
 ```
+
+`OXY_GPUI_SOAK_DWELL_MS` 调整每次交付后的停留时间，默认 3000。
+设 `OXY_GPUI_SOAK_SECONDS=0` 只跑一轮 12 张。另设
+`OXY_GPUI_SOAK_SCAN_DIR` 指向独立、非空的测试目录，可在临时配置里
+同时启动该目录的索引和标签扫描。选用支持读取标签的有效照片。
+不设置这个变量即可跑相同前台序列的空载对照。
+
+`ready_ms` 包括预览、详情、缩略图和 Full 的 CPU 交付，不能代替窗口放大时延。
+`tag_steps` 是当前扫描阶段的计数，进入读取内嵌标签阶段时会重新计数。
+`indexing` 表示索引队列仍有待处理或活动项。获取不到新快照时跳过该样本。
+最后一次交付后另等最多 60 秒检查扫描和索引排空，应用关闭仍使用 3 秒上限。

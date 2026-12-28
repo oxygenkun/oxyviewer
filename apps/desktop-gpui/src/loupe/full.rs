@@ -376,6 +376,7 @@ mod tests {
         verify_deliveries(
             ["DSC00529.ARW", "DSC00449.HIF"].map(|file| root.join(file).canonicalize().unwrap()),
             Duration::ZERO,
+            None,
         );
     }
 
@@ -393,6 +394,8 @@ mod tests {
         paths.sort();
         assert_eq!(paths.len(), 12);
         let seconds = std::env::var("OXY_GPUI_SOAK_SECONDS").map_or(1800, |s| s.parse().unwrap());
+        let dwell = std::env::var("OXY_GPUI_SOAK_DWELL_MS").map_or(3000, |s| s.parse().unwrap());
+        let scan = std::env::var_os("OXY_GPUI_SOAK_SCAN_DIR").map(std::path::PathBuf::from);
         let start = Instant::now();
         let sequence = paths
             .into_iter()
@@ -400,10 +403,39 @@ mod tests {
             .enumerate()
             .take_while(|(i, _)| *i < 12 || start.elapsed().as_secs() < seconds)
             .map(|(_, p)| p);
-        verify_deliveries(sequence, Duration::from_secs(3));
+        verify_deliveries(sequence, Duration::from_millis(dwell), scan);
     }
 
-    fn verify_deliveries(paths: impl IntoIterator<Item = std::path::PathBuf>, dwell: Duration) {
+    // Reuse nonblocking diagnostics. A contended queue must not look drained.
+    fn background_drained(app: &OxyApp, start: Instant) -> bool {
+        let tags = app.tag_scan.status();
+        assert!(!tags.cancelled && tags.failed == 0);
+        let snapshot = app.queue_diagnostics.collect(Instant::now()).unwrap();
+        if snapshot.stale_queues.iter().any(|q| q == "libraryIndex") {
+            return false;
+        }
+        let index = snapshot
+            .queues
+            .iter()
+            .find(|q| q.name == "libraryIndex")
+            .unwrap();
+        let drained = index.active.is_empty() && index.pending.is_empty();
+        println!(
+            "elapsed_ms={} tag_steps={} embedded={} scanning={} indexing={}",
+            start.elapsed().as_millis(),
+            tags.processed,
+            tags.reading_embedded,
+            tags.running,
+            !drained,
+        );
+        !tags.running && tags.processed > 0 && drained
+    }
+
+    fn verify_deliveries(
+        paths: impl IntoIterator<Item = std::path::PathBuf>,
+        dwell: Duration,
+        scan: Option<std::path::PathBuf>,
+    ) {
         let _registry = crate::app::services::isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
@@ -413,7 +445,13 @@ mod tests {
             async_channel::bounded(1).0,
         )
         .unwrap();
+        let start = Instant::now();
+        if let Some(root) = &scan {
+            services.core.library_service.add_root(root).unwrap();
+            services.core.tag_scan.start(None).unwrap();
+        }
         for (id, path) in paths.into_iter().enumerate() {
+            let selected = Instant::now();
             let request = Request::new(id + 1, path.clone());
             let photo = services
                 .preview(request.clone())
@@ -452,15 +490,17 @@ mod tests {
                 .map(|t| u64::from(t.w) * u64::from(t.h))
                 .sum::<u64>();
             assert_eq!(expected, received);
-            if !dwell.is_zero() {
-                println!(
-                    "delivery={} tile_bytes={} preview_reused={}",
-                    id + 1,
-                    received * 4,
-                    photo.reused
-                );
-                std::thread::sleep(dwell);
+            println!(
+                "delivery={} tile_bytes={} preview_reused={} ready_ms={:.2}",
+                id + 1,
+                received * 4,
+                photo.reused,
+                selected.elapsed().as_secs_f64() * 1000.,
+            );
+            if scan.is_some() {
+                background_drained(&services.core, start);
             }
+            std::thread::sleep(dwell);
             drop((photo, thumb, tiles));
         }
         let registry = &services.core.media_resources;
@@ -469,6 +509,13 @@ mod tests {
             "immediate leases={} reads={}",
             stats.ui_leased, stats.read_leased
         );
+        if scan.is_some() {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !background_drained(&services.core, start) {
+                assert!(Instant::now() < deadline, "background work did not drain");
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
         if stats.ui_leased > 0 || stats.read_leased > 0 {
             std::thread::sleep(registry.limits().publish_grace + Duration::from_millis(250));
         }
