@@ -390,8 +390,10 @@ all decoded thumbnails for the active folder.
 The WebView indexes Rust image projections by path and render level. Each
 accepted revision publishes a new snapshot for that level. A single result
 or file removal wakes only that path's subscribers and avoids copying the
-directory. The filmstrip watches its first five paths for changes to
-protected URLs. An interim RAW waiter watches its own path until Full,
+directory. The filmstrip watches the selected photo and up to two
+neighbors in each direction for changes to protected URLs. Other visible
+thumbnails continue to load without reserving space for their Full images.
+An interim RAW waiter watches its own path until Full,
 failure or invalidation. Directory invalidation and cache clearing still
 notify all mounted paths and advance the Loupe generation.
 

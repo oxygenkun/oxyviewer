@@ -11,27 +11,29 @@ import type { AssetSummary } from "@/types";
 
 interface FilmstripPreviewPreloaderProps {
   assets: AssetSummary[];
+  nearbyAssets: AssetSummary[];
 }
 
 /** Reconcile neighbors without restarting requests shared by consecutive viewports. */
-export function FilmstripPreviewPreloader({ assets }: FilmstripPreviewPreloaderProps) {
+export function FilmstripPreviewPreloader({ assets, nearbyAssets }: FilmstripPreviewPreloaderProps) {
   const displaySharpening = useWorkspaceStore((state) => state.displaySharpening);
   useEffect(() => {
-    const protectedAssets = assets.slice(0, 5);
-    const protect = () => protectBrowserImages(protectedAssets.flatMap((asset) => [
+    // The list ends may have fewer than five neighbors. Extra visible
+    // thumbnails must not reserve space for their Full images.
+    const protect = () => protectBrowserImages(nearbyAssets.flatMap((asset) => [
       previewUrl(asset),
       asset.kind === "heif" ? heifDisplayKey(asset, displaySharpening) : undefined,
       ...(["thumbnail", "preview", "full"] as const).map(
         (level) => getImageProjection(asset.path, level)?.result?.url,
       ),
     ].filter((url): url is string => Boolean(url))));
-    const stops = protectedAssets.map(asset => subscribeImagePath(asset.path, protect));
+    const stops = nearbyAssets.map(asset => subscribeImagePath(asset.path, protect));
     protect();
     return () => {
       stops.forEach(stop => stop());
       protectBrowserImages([]);
     };
-  }, [assets, displaySharpening]);
+  }, [nearbyAssets, displaySharpening]);
 
   const tasks = useRef(new Map<string, { controller: AbortController; done: boolean }>());
   const latestAssets = useRef(assets);

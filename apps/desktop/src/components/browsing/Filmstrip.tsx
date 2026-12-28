@@ -150,7 +150,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
   }, [assets.length, fetchNextPage, hasNextPage, isFetchingNextPage, virtualFilmstripItems, viewport]);
 
   return (<>
-    <FilmstripPreviewPreloader assets={preloadAssets} />
+    <FilmstripPreviewPreloader assets={preloadAssets} nearbyAssets={nearbyPreviewAssets} />
       <div
         className={`filmstrip filmstrip--${thumbnailOrientation}`}
         ref={filmstripRef}

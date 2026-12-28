@@ -20,25 +20,25 @@ vi.mock(import("@/lib/cache/browserImageCache"), async (importOriginal) => {
 });
 vi.mock("@/lib/api", () => ({ previewUrl: () => undefined }));
 
-it("updates protection only for the first five paths and detaches on unmount", async () => {
+it("watches only actual neighbors even when the filmstrip shows more paths", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot(document.createElement("div"));
-  const assets = Array.from({ length: 6 }, (_, i) => ({ id: String(i), path: String(i) } as AssetSummary));
+  const assets = Array.from({ length: 5 }, (_, i) => ({ id: String(i), path: String(i) } as AssetSummary));
   const publish = (path: string) => acceptImageProjection({
     path, level: "full", status: "ready", sourceRevision: "1", stateRevision: 1, validAt: 1,
     result: { path, width: 640, height: 480, kind: "embedded", renderLevel: "full" },
   });
   try {
-    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} />));
+    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} nearbyAssets={assets.slice(0, 4)} />));
     vi.mocked(protectBrowserImages).mockClear();
-    publish("5");
-    expect(protectBrowserImages).not.toHaveBeenCalled();
     publish("4");
-    expect(protectBrowserImages).toHaveBeenLastCalledWith(["4"]);
-    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets.slice(1)} />));
-    expect(protectBrowserImages).toHaveBeenLastCalledWith(["4", "5"]);
-    await act(async () => root.unmount());
+    expect(protectBrowserImages).not.toHaveBeenCalled();
     publish("3");
+    expect(protectBrowserImages).toHaveBeenLastCalledWith(["3"]);
+    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} nearbyAssets={assets} />));
+    expect(protectBrowserImages).toHaveBeenLastCalledWith(["3", "4"]);
+    await act(async () => root.unmount());
+    publish("1");
     expect(protectBrowserImages).toHaveBeenLastCalledWith([]);
   } finally {
     clearImageProjections();
@@ -59,14 +59,15 @@ it("counts only the current HEIF display version against the neighbor budget", a
   try {
     markBrowserImageReady(heifDisplayKey(file, original), size);
     markBrowserImageReady(heifDisplayKey(neighbor, original), size);
-    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} />));
+    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} nearbyAssets={assets} />));
     expect(canPreloadBrowserImage(candidate)).toBe(false);
     await act(async () => useWorkspaceStore.setState({ displaySharpening: !original }));
     expect(canPreloadBrowserImage(candidate)).toBe(true);
     expect(preload).toHaveBeenCalledTimes(2);
     await act(async () => useWorkspaceStore.setState({ displaySharpening: original }));
+    const changed = [{ ...file, sizeBytes: 25 }, neighbor];
     await act(async () => root.render(
-      <FilmstripPreviewPreloader assets={[{ ...file, sizeBytes: 25 }, neighbor]} />,
+      <FilmstripPreviewPreloader assets={changed} nearbyAssets={changed} />,
     ));
     expect(canPreloadBrowserImage(candidate)).toBe(true);
   } finally {
@@ -84,7 +85,7 @@ it("keeps shared neighbors in flight and cancels only assets leaving the window"
   const asset = (id: string) => ({ id, path: id, modifiedAtMs: 1, name: id } as AssetSummary);
   const a = asset("a"), b = asset("b"), c = asset("c");
   const render = (assets: AssetSummary[]) => act(async () => root.render(
-    <StrictMode><FilmstripPreviewPreloader assets={assets} /></StrictMode>,
+    <StrictMode><FilmstripPreviewPreloader assets={assets} nearbyAssets={assets} /></StrictMode>,
   ));
   try {
     await render([a, b]);
@@ -112,7 +113,7 @@ it("refreshes a size-only revision without cancelling the other filmstrip reques
   const file = { id: "a", path: "a", modifiedAtMs: 1, sizeBytes: 24 } as AssetSummary;
   const stable = { ...file, id: "b", path: "b" };
   const render = (first: AssetSummary) => act(async () => root.render(
-    <FilmstripPreviewPreloader assets={[first, stable]} />,
+    <FilmstripPreviewPreloader assets={[first, stable]} nearbyAssets={[first, stable]} />,
   ));
   try {
     await render(file);
