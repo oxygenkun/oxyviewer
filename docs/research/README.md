@@ -10,7 +10,8 @@ measurement limits; they do not define current product behavior by themselves.
   before the first frame, RAW thumbnail derivation, navigator reuse, HEIF
   coverage checks, the rejected WebKit bitmap transfer, resource restoration,
   single-root indexing under mixed load, relative zoom across rounded previews,
-  neighbor retention and eviction, and GPUI JPEG pan and return to Fit.
+  neighbor retention and eviction, scrolling a large selection, cache
+  maintenance admission and sharing a JPEG original during GPUI zoom.
 - [2026-12-28 selection and paging](2026-12-28-browse-work.md) covers
   shared neighbor cases, foreground delivery costs, cancelled Full workers,
   WebView image ownership, zoom response and background progress.
