@@ -1,5 +1,5 @@
 import { generatedPreview, previewUrl, renewMediaResource } from "@/lib/api";
-import { preloadBrowserImage } from "@/lib/cache/browserImageCache";
+import { isBrowserImagePreloading, preloadBrowserImage } from "@/lib/cache/browserImageCache";
 import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
 import { getImageProjection, subscribeImagePath } from "@/lib/projection/imageProjection";
 import type { AssetSummary, PreviewResult } from "@/types";
@@ -28,6 +28,13 @@ function waitForFull(asset: AssetSummary, signal: AbortSignal): Promise<PreviewR
     if (signal.aborted) abort();
     else check();
   });
+}
+
+// Native Full requests (including interim upgrades) belong to their original
+// selection epoch. Only the already leased, current browser source can move.
+export function canContinueFullPredecode(asset: AssetSummary, signal: AbortSignal) {
+  const url = previewUrl(asset) ?? getImageProjection(asset.path, "full")?.result?.url;
+  return !!url && isBrowserImagePreloading(url, signal);
 }
 
 export async function predecodeFullImage(asset: AssetSummary, signal: AbortSignal): Promise<void> {

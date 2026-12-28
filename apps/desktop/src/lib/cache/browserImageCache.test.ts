@@ -8,6 +8,7 @@ import {
   getBrowserImageSize,
   getBrowserImageStats,
   isBrowserImageReady,
+  isBrowserImagePreloading,
   firstReadyBrowserImage,
   markBrowserImageReady,
   protectBrowserImages,
@@ -218,10 +219,15 @@ it("does not repopulate a cleared cache from a late browser decode", async () =>
   }
   vi.stubGlobal("Image", DeferredImage);
   try {
-    const loading = preloadBrowserImage("late:full");
+    const { signal } = new AbortController();
+    const loading = preloadBrowserImage("late:full", signal);
+    expect(isBrowserImagePreloading("late:full", signal)).toBe(true);
+    expect(isBrowserImagePreloading("other", signal)).toBe(false);
+    expect(isBrowserImagePreloading("late:full", new AbortController().signal)).toBe(false);
     const rejected = expect(loading).rejects.toThrow("invalidated");
     image.onload!();
     clearBrowserImageResources();
+    expect(isBrowserImagePreloading("late:full", signal)).toBe(false);
     decoded();
     await rejected;
     expect(isBrowserImageReady("late:full")).toBe(false);

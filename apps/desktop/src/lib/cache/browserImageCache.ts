@@ -37,7 +37,7 @@ let retainedDecodedBytes = 0;
 let protectedUrls = new Set<string>();
 // Only speculative loads are cancellable here. Mounted images own their own
 // DOM nodes and leases even when they use the same URL.
-const preloads = new Set<{ url: string; invalidate: () => void }>();
+const preloads = new Set<{ url: string; signal?: AbortSignal; invalidate: () => void }>();
 
 /** Logical RGBA size charged to the general cache. No per-entry walk on input. */
 export function getBrowserImageStats() {
@@ -189,6 +189,15 @@ function canPreload(size: BrowserImageSize): boolean {
   return estimateDecodedBytes(size) <= available;
 }
 
+/** The speculative slot can outlive a selection only during browser delivery
+ * of the same registered URL. Invalidation removes it synchronously. */
+export function isBrowserImagePreloading(url: string, signal: AbortSignal) {
+  for (const preload of preloads) {
+    if (preload.signal === signal && preload.url === url) return true;
+  }
+  return false;
+}
+
 /** Loads and decodes an image so a later loupe switch can paint it immediately. */
 export function preloadBrowserImage(
   url: string, signal?: AbortSignal, resourceId?: string, size?: BrowserImageSize,
@@ -219,7 +228,7 @@ export function preloadBrowserImage(
       reject(error);
     };
     const abort = () => fail(signal?.reason ?? new DOMException("Aborted", "AbortError"));
-    const preload = { url, invalidate: () => fail(new Error("Image preload was invalidated")) };
+    const preload = { url, signal, invalidate: () => fail(new Error("Image preload was invalidated")) };
     preloads.add(preload);
     image.onload = () => {
       const actual = { width: image.naturalWidth, height: image.naturalHeight };

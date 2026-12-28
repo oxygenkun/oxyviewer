@@ -240,6 +240,7 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
 }
 
 function PhotoLoupe({
+  sessionId,
   assets,
   viewport,
   heldAsset,
@@ -844,7 +845,8 @@ function PhotoLoupe({
         statusTarget,
       ) : null}
       <FilmstripResize targetRef={loupeRef} t={t} />
-      <LoupePredecoder key={decodeIdentity} getAsset={getAsset} activeIndex={activeIndex}
+      <LoupePredecoder key={JSON.stringify([sessionId, imageGeneration, displaySharpening, navigation.direction])}
+        selection={sourceKey} getAsset={getAsset} activeIndex={activeIndex}
         backward={navigation.direction < 0} count={fullPredecodeCount}
         ready={fullyDecoded === decodeIdentity} displaySharpening={displaySharpening} />
       <Filmstrip active={active} assets={assets} viewport={viewport} nearbyPreviewAssets={nearbyPreviewAssets} total={total}

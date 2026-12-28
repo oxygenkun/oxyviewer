@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, StrictMode } from "react";
+import { act, StrictMode, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -107,6 +107,24 @@ afterEach(async () => {
 });
 
 describe("filmstrip thumbnail display retention", () => {
+  it.each(["interim", "satisfied"] as const)("reports cached %s readiness during layout only for Full", async satisfaction => {
+    const raw = { ...asset, kind: "raw" as const, path: "/photos/next.arw" };
+    acceptImageProjection({ path: raw.path, sourceRevision: "source", stateRevision: 1,
+      validAt: 1, status: "ready", level: "full", result: {
+        path: url, width: 4000, height: 6000, kind: "embedded", renderLevel: "full", satisfaction,
+      } });
+    markBrowserImageReady(url, { width: 4000, height: 6000 });
+    const full = vi.fn();
+    let readyAtLayout = false;
+    function Viewer() {
+      useLayoutEffect(() => { readyAtLayout = full.mock.calls.length > 0; }, []);
+      return <Thumbnail asset={raw} large onFullReady={full} />;
+    }
+    await act(async () => root.render(<QueryClientProvider client={client}><Viewer /></QueryClientProvider>));
+    expect(readyAtLayout).toBe(satisfaction === "satisfied");
+    if (satisfaction === "interim") expect(full).not.toHaveBeenCalled();
+  });
+
   it("keeps the largest Interim above the folder thumbnail until final browser decode completes", async () => {
     apiMocks.folderThumbnail = { url: "blob:retained-small", width: 341, height: 512 };
     const raw = { ...asset, kind: "raw" as const, path: "/photos/interim.rw2" };

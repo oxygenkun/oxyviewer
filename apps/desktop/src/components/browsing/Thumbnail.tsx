@@ -402,7 +402,9 @@ export function Thumbnail({
     }
   }, [asset.id, fullSource?.path, fullSource?.satisfaction, loaded, previewSource?.path]);
 
-  useEffect(() => {
+  // Report the committed Full alongside its size. On a cache hit the new
+  // selection can retain its next browser decode before the old owner leaves.
+  useLayoutEffect(() => {
     if (!large || !visibleImage || !onFullReady) return;
     if (directSource === visibleImage.source
       || (fullSource?.url === visibleImage.source && fullSource.satisfaction !== "interim")) {

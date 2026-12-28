@@ -2,9 +2,9 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { acceptImageProjection, clearImageProjections, invalidateImageAsset } from "@/lib/projection/imageProjection";
 import type { AssetSummary, PreviewResult } from "@/types";
 
-const mocks = vi.hoisted(() => ({ generated: vi.fn(), renew: vi.fn(), preload: vi.fn(), release: vi.fn() }));
+const mocks = vi.hoisted(() => ({ generated: vi.fn(), renew: vi.fn(), preload: vi.fn(), loading: vi.fn(), release: vi.fn() }));
 vi.mock("@/lib/api", () => ({ generatedPreview: mocks.generated, previewUrl: () => undefined, renewMediaResource: mocks.renew }));
-vi.mock("@/lib/cache/browserImageCache", () => ({ preloadBrowserImage: mocks.preload, clearBrowserImageResources: vi.fn(), discardBrowserImageResource: vi.fn() }));
+vi.mock("@/lib/cache/browserImageCache", () => ({ isBrowserImagePreloading: mocks.loading, preloadBrowserImage: mocks.preload, clearBrowserImageResources: vi.fn(), discardBrowserImageResource: vi.fn() }));
 vi.mock("@/lib/cache/mediaResourceLease", () => ({ retainMediaResource: () => mocks.release, releaseUnretainedMediaResource: vi.fn() }));
 const asset = { id: "raw", path: "/raw", kind: "raw" } as AssetSummary;
 function publish(ready: boolean, path = asset.path) {
@@ -74,4 +74,16 @@ it("does not start speculative decode after a Full disappears during renewal", a
   await predecodeFullImage(asset, new AbortController().signal);
   expect(mocks.preload).not.toHaveBeenCalled();
   expect(mocks.release).toHaveBeenCalledOnce();
+});
+
+it("only hands off the browser consumer for the current published URL", async () => {
+  const { canContinueFullPredecode } = await import("./fullPredecode");
+  const { signal } = new AbortController();
+  mocks.loading.mockImplementation((url, owner) => url === "full" && owner === signal);
+  expect(canContinueFullPredecode(asset, signal)).toBe(false);
+  publish(true);
+  expect(canContinueFullPredecode(asset, signal)).toBe(true);
+  expect(canContinueFullPredecode(asset, new AbortController().signal)).toBe(false);
+  invalidateImageAsset(asset.path);
+  expect(canContinueFullPredecode(asset, signal)).toBe(false);
 });

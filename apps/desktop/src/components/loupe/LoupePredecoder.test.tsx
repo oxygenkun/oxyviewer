@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useLayoutEffect, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
@@ -8,8 +8,8 @@ import reversal from "../../../../../tests/shared/burst-reversal.json";
 import cases from "../../../../../tests/shared/full-neighbors.json";
 import { LoupePredecoder } from "./LoupePredecoder";
 
-const mock = vi.hoisted(() => ({ decode: vi.fn(), heif: vi.fn() }));
-vi.mock("@/lib/preview/fullPredecode", () => ({ predecodeFullImage: mock.decode }));
+const mock = vi.hoisted(() => ({ decode: vi.fn(), heif: vi.fn(), reusable: vi.fn() }));
+vi.mock("@/lib/preview/fullPredecode", () => ({ predecodeFullImage: mock.decode, canContinueFullPredecode: mock.reusable }));
 vi.mock("@/lib/api", () => ({ isTauri: () => true }));
 vi.mock("./HeifTileCanvas", () => ({ HeifTileCanvas: (props: unknown) => { mock.heif(props); return null; } }));
 const asset = (id: string, kind = "jpeg") => ({ id, path: `/photos/${id}`, modifiedAtMs: 1, kind } as AssetSummary);
@@ -21,12 +21,13 @@ beforeEach(() => {
   pending = [];
   mock.decode.mockReset().mockImplementation((_asset: AssetSummary, signal: AbortSignal) => new Promise<void>((resolve) => pending.push({ signal, resolve })));
   mock.heif.mockReset();
+  mock.reusable.mockReturnValue(true);
   host = document.createElement("div");
   root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); vi.unstubAllGlobals(); });
 const render = async (assets: AssetSummary[], ready: boolean, count = assets.length, backward = false) => {
-  await act(async () => root.render(<LoupePredecoder activeIndex={backward ? assets.length : 0}
+  await act(async () => root.render(<LoupePredecoder selection="current" activeIndex={backward ? assets.length : 0}
     getAsset={index => assets[backward ? index : index - 1]} count={count} backward={backward} ready={ready} displaySharpening />));
 };
 it("waits for the current presentation and advances one full image at a time", async () => {
@@ -106,7 +107,7 @@ it.each(cases)("submits the displayed Full neighbors in order for $name", async 
   const { filter } = step;
   const files = filter ? step.files.filter(file => file?.includes(filter)) : step.files;
   const items = files.map(file => file ? asset(file, file.endsWith(".mp4") ? "video" : "jpeg") : undefined);
-  await act(async () => root.render(<LoupePredecoder activeIndex={files.indexOf(step.current)}
+  await act(async () => root.render(<LoupePredecoder selection={step.current} activeIndex={files.indexOf(step.current)}
     getAsset={index => items[index]} backward={!!step.backward} count={2}
     ready={step.ready ?? true} displaySharpening />));
   for (const index of step.expected.keys()) await act(async () => pending[index].resolve());
@@ -119,7 +120,7 @@ it("cancels the hidden burst member and starts it again after reversing the sele
   expect(files.filter(file => !hidden.has(file))).toEqual(grid);
   const items = files.map(file => asset(file));
   const select = async ({ current, backward }: typeof steps[number]) => {
-    await act(async () => root.render(<LoupePredecoder key={current} activeIndex={files.indexOf(current)}
+    await act(async () => root.render(<LoupePredecoder key={String(backward)} selection={current} activeIndex={files.indexOf(current)}
       getAsset={index => items[index]} backward={backward} count={2} ready displaySharpening />));
   };
   const submitted = () => mock.decode.mock.calls.map(([candidate]) => candidate.id);
@@ -133,4 +134,61 @@ it("cancels the hidden burst member and starts it again after reversing the sele
   expect(pending[1].signal.aborted).toBe(false);
   await act(async () => pending[1].resolve());
   expect(submitted()).toEqual([first, ...steps[1].expected]);
+});
+
+it("keeps the second neighbor when it becomes first on a ready forward step", async () => {
+  const items = ["a", "b", "c", "d"].map(id => asset(id));
+  const select = async (index: number, ready = true, scope = "folder") => {
+    await act(async () => root.render(<LoupePredecoder key={scope} selection={items[index].id}
+      activeIndex={index} getAsset={i => items[i]} backward={false} count={2} ready={ready} displaySharpening />));
+  };
+  const submitted = () => mock.decode.mock.calls.map(([candidate]) => candidate.id);
+  await select(0);
+  await act(async () => pending[0].resolve());
+  expect(submitted()).toEqual(["b", "c"]);
+  await select(1);
+  expect(pending[1].signal.aborted).toBe(false);
+  expect(submitted()).toEqual(["b", "c"]);
+  await act(async () => pending[1].resolve());
+  expect(submitted()).toEqual(["b", "c", "d"]);
+  await select(2, false);
+  expect(pending[2].signal.aborted).toBe(true);
+  await select(2);
+  expect(submitted()).toEqual(["b", "c", "d", "d"]);
+  await select(2, true, "cleared");
+  expect(pending[3].signal.aborted).toBe(true);
+  expect(pending[4].signal.aborted).toBe(false);
+  await select(0);
+  expect(submitted().at(-1)).toBe("b");
+});
+
+it("hands off a pending file through a cache-hit readiness update in the same commit cycle", async () => {
+  const items = ["a", "b", "c"].map(id => asset(id));
+  function Viewer({ index }: { index: number }) {
+    const [ready, setReady] = useState(index);
+    useLayoutEffect(() => setReady(index), [index]);
+    return <LoupePredecoder selection={items[index].id} activeIndex={index}
+      getAsset={i => items[i]} backward={false} count={2} ready={ready === index} displaySharpening />;
+  }
+  await act(async () => root.render(<Viewer index={0} />));
+  await act(async () => pending[0].resolve());
+  await act(async () => root.render(<Viewer index={1} />));
+  expect(mock.decode.mock.calls.map(([candidate]) => candidate.id)).toEqual(["b", "c"]);
+  expect(pending[1].signal.aborted).toBe(false);
+});
+
+it("reissues a native request tied to the previous selection even when the neighbor matches", async () => {
+  const items = ["a", "b", "c"].map(id => asset(id));
+  const select = async (index: number) => act(async () => root.render(
+    <LoupePredecoder selection={items[index].id} activeIndex={index}
+      getAsset={i => items[i]} backward={false} count={2} ready displaySharpening />,
+  ));
+  mock.reusable.mockReturnValue(false);
+  await select(0);
+  await act(async () => pending[0].resolve());
+  await select(1);
+  expect(mock.decode.mock.calls.map(([candidate]) => candidate.id)).toEqual(["b", "c", "c"]);
+  expect(pending[1].signal.aborted).toBe(true);
+  await act(async () => pending[1].resolve());
+  expect(pending[2].signal.aborted).toBe(false);
 });
