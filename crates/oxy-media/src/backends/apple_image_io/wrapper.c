@@ -129,12 +129,19 @@ static bool oxy_try_hdr_draw(CGImageRef image, CGColorSpaceRef space,
 int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
                                         const uint8_t *extension, size_t extension_len,
                                         uint32_t max_size, bool embedded_only,
-                                        uint32_t hdr_min_pixels, uint8_t **pixels,
+                                        uint32_t hdr_min_pixels,
+                                        const void *context, bool (*cancelled)(const void *),
+                                        uint8_t **pixels,
                                         size_t *pixels_len, uint32_t *width,
                                         uint32_t *height) {
   CGImageSourceRef source = oxy_image_source(bytes, bytes_len, extension, extension_len);
   if (source == NULL) {
     return 1;
+  }
+  // Poll only on the caller's thread. Status 7 transfers no output buffer.
+  if (cancelled(context)) {
+    CFRelease(source);
+    return 7;
   }
 
   CFNumberRef size = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt32Type,
@@ -159,6 +166,12 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
   CFRelease(source);
   if (image == NULL) {
     return 2;
+  }
+  // ColorSync can take longer than the HEVC decode. A superseded Full
+  // should release the image before allocating or drawing its RGBA raster.
+  if (cancelled(context)) {
+    CGImageRelease(image);
+    return 7;
   }
 
   size_t image_width = CGImageGetWidth(image);

@@ -1,6 +1,7 @@
 use crate::MediaError;
 use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
 use std::{
+    ffi::c_void,
     fs::File,
     io::{Read, Seek, SeekFrom},
     os::unix::ffi::OsStrExt,
@@ -46,6 +47,8 @@ unsafe extern "C" {
         max_size: u32,
         embedded_only: bool,
         hdr_min_pixels: u32,
+        context: *const c_void,
+        cancelled: extern "C" fn(*const c_void) -> bool,
         pixels: *mut *mut u8,
         pixels_len: *mut usize,
         width: *mut u32,
@@ -231,12 +234,19 @@ impl Drop for NativePixels {
     }
 }
 
-fn read_rgba8_bytes(
+extern "C" fn poll_cancelled<F: Fn() -> bool>(context: *const c_void) -> bool {
+    // SAFETY: The synchronous wrapper only polls this borrowed F on its
+    // calling thread. Never let a panic unwind across the native boundary.
+    let poll = unsafe { &*context.cast::<F>() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(poll)).unwrap_or(true)
+}
+
+fn read_rgba8_bytes<F: Fn() -> bool>(
     bytes: &[u8],
     extension: &[u8],
     max_size: u32,
     mode: DecodeMode,
-    cancelled: &impl Fn() -> bool,
+    cancelled: &F,
 ) -> Result<DynamicImage, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
@@ -245,6 +255,8 @@ fn read_rgba8_bytes(
     let mut pixels_len = 0;
     let mut width = 0;
     let mut height = 0;
+    // SAFETY: All buffers, outputs and the cancellation callback context
+    // outlive this call. No dispatched color conversion retains the callback.
     let status = unsafe {
         oxy_apple_image_io_decode_rgba8(
             bytes.as_ptr(),
@@ -262,12 +274,17 @@ fn read_rgba8_bytes(
                 #[cfg(test)]
                 DecodeMode::SerialReference => 0,
             },
+            ptr::from_ref(cancelled).cast(),
+            poll_cancelled::<F>,
             &mut pixels,
             &mut pixels_len,
             &mut width,
             &mut height,
         )
     };
+    if status == 7 {
+        return Err(MediaError::Cancelled);
+    }
     if status != 0 {
         return Err(native_error(format!(
             "decode failed at native stage {status}"
@@ -460,12 +477,17 @@ mod tests {
             Err(MediaError::Cancelled)
         ));
         RgbaImage::new(8, 8).save(&path).unwrap();
-        let checks = std::cell::Cell::new(0);
-        let result = decode_rgba8_cancellable(&path, 8, &|| {
-            checks.set(checks.get() + 1);
-            checks.get() == 3
-        });
-        assert!(matches!(result, Err(MediaError::Cancelled)));
+        // After mapping, after opening ImageIO, before the sRGB draw and
+        // before copying the completed native buffer into Rust.
+        for stop in 2..=5 {
+            let checks = std::cell::Cell::new(0);
+            let result = decode_rgba8_cancellable(&path, 8, &|| {
+                checks.set(checks.get() + 1);
+                checks.get() == stop
+            });
+            assert!(matches!(result, Err(MediaError::Cancelled)), "{stop}");
+            assert_eq!(checks.get(), stop);
+        }
         assert_eq!(decode_rgba8(&path, 8).unwrap().width(), 8);
     }
 
