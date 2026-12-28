@@ -509,6 +509,16 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 `byPreview` 另按适屏帧的 `sample` 和 `preview_reused` 区分已解码像素复用。
 无记录或多条记录时仍计入总数。Core 命中不保证已解码，也不能证明磁盘缓存温度。
 
+离屏放大现在先打开空窗口，再在同一次更新内选中首张并执行立即放大。
+新日志标记 `offscreen_zoom_start=after_open`，旧日志按 `legacy` 单独复算。
+[两种启动时序](research/2026-12-29-grid-work.md#first-drawable-layer-and-immediate-input)不能混算。
+开启追踪后，`selectedToInputMs` 从选中算到实际放大指令，`byDelay` 仍按计划延迟分组。
+`selectedToFirstLayerMs` 统计选中到构建首个有底图或完整瓦片的图层。
+`byFirstLayer` 区分 `thumbnail`、机内临时预览 `interim`、主图 `photo` 和单独完整瓦片 `full`。
+单个局部瓦片不算底图。`selectedToBaseReadyMs` 只统计首个主图合并，可能晚于首个图层或缺失。
+`zoomInputToResponseProxyMs` 从放大指令算到首次有效响应回调。
+以上区间只用同一次选择的唯一追踪端点，不能代表屏幕实际呈现。
+
 `loupeToFullRequestMs` 统计同轮同次选择从 `loupe-N` 到 `full-N` 的 Core 请求启动间隔。
 只使用同一时钟下唯一、顺序有效且追踪无丢行的普通请求。HEIF 独立启动和回退不参与。
 `originalSharedCount` 按选择去重统计明确记录 `original=shared` 的原始压缩字节复用。

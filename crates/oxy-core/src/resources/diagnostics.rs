@@ -17,7 +17,12 @@ use std::{
 pub enum LoupeStage {
     Selected,
     BaseReady,
+    FirstThumbnailLayer,
+    FirstInterimLayer,
+    FirstPhotoLayer,
+    FirstFullLayer,
     ZoomInput,
+    ResponseProxy,
     FirstTileMerged,
     FullMerged,
     FocusProxy,

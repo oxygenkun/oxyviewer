@@ -140,6 +140,18 @@ mod tests {
         assert_eq!(frame.size, (160, 90));
         assert!(frame.can_focus && frame.has_source_size);
         assert!(Arc::ptr_eq(&frame.image.unwrap(), &thumb));
+        loupe.done = true;
+        loupe.tiles.push(Tile {
+            x: 0,
+            y: 0,
+            w: 160,
+            h: 90,
+            image: drawable(RgbaImage::new(160, 90)),
+        });
+        let padded = drawable(RgbaImage::new(16, 16));
+        assert!(loupe.draws_base(&thumb, frame.size, true));
+        assert!(loupe.draws_base(&padded, frame.size, false));
+        assert!(!loupe.draws_base(&padded, frame.size, true));
     }
 
     #[test]
@@ -161,7 +173,9 @@ mod tests {
             image: drawable(RgbaImage::new(160, 90)),
         });
         assert!(Frame::resolve(None, &loupe, None, kind).is_none());
+        assert!(loupe.draws_base(&thumb, (160, 90), true));
         loupe.done = true;
+        assert!(!loupe.draws_base(&thumb, (160, 90), true));
         assert!(Frame::resolve(None, &loupe, None, kind).unwrap().can_focus);
     }
 

@@ -9,6 +9,7 @@ pub(crate) struct ZoomProbe {
     rapid: bool,
     interval: Duration,
     pan: Option<(usize, Instant)>,
+    first_layer: bool,
     response: bool,
     focus: bool,
     viewport: bool,
@@ -26,10 +27,47 @@ impl ZoomProbe {
                 Duration::from_millis(80)
             },
             pan: std::env::var_os("OXY_GPUI_PAN").map(|_| (0, Instant::now())),
+            first_layer: false,
             response: false,
             focus: false,
             viewport: false,
         }
+    }
+
+    // Observe the constructed layer before a page retarget can change its state.
+    // A partial tile alone does not establish a drawable base.
+    pub(super) fn observe_layer(
+        &mut self,
+        id: usize,
+        loupe: &super::Loupe,
+        frame: &geometry::Frame,
+        zoom: bool,
+        photo: bool,
+    ) {
+        if self.first_layer {
+            return;
+        }
+        let stage = if let Some(image) = &frame.image
+            && loupe.draws_base(image, frame.size, zoom)
+        {
+            if photo {
+                LoupeStage::FirstPhotoLayer
+            } else if loupe
+                .interim
+                .as_ref()
+                .is_some_and(|i| std::sync::Arc::ptr_eq(i, image))
+            {
+                LoupeStage::FirstInterimLayer
+            } else {
+                LoupeStage::FirstThumbnailLayer
+            }
+        } else if loupe.done && !loupe.tiles.is_empty() && loupe.error.is_none() {
+            LoupeStage::FirstFullLayer
+        } else {
+            return;
+        };
+        stage.record(id);
+        self.first_layer = true;
     }
 }
 
@@ -151,6 +189,7 @@ impl Viewer {
             {
                 let focus = covered(self, 128.);
                 if !probe.response && (self.loupe_base().is_some() || focus) {
+                    LoupeStage::ResponseProxy.record(id);
                     println!("selection={id} response_proxy_ms={ms:.2}");
                     probe.response = true;
                 }

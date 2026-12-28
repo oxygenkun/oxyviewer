@@ -5,6 +5,10 @@ import { distribution, zoomResponses } from "./preview-work.mjs";
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const delays = [0, 50, 150, 500];
 
+function elapsedMs(start, end) {
+  return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? (end - start) / 1000 : null;
+}
+
 function offscreenRows(lines) {
   return lines.filter(line => /^(selection|sample|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
     const row = {};
@@ -58,6 +62,7 @@ function offscreenResources(text, measurements) {
 // reports an artifact, independently of GPUI reusing decoded preview pixels.
 function loupeRequests(trace) {
   const requests = new Map();
+  if (!Array.isArray(trace) || trace.some(line => typeof line !== "string")) return requests;
   const footers = trace.filter(line => line.startsWith("preview_trace dropped="));
   if (footers.length !== 1 || footers[0] !== "preview_trace dropped=0") return requests;
   for (const line of trace) {
@@ -66,7 +71,16 @@ function loupeRequests(trace) {
     if (!id) continue;
     const event = / event=(\w+)(?: |$)/.exec(line)?.[1];
     const pair = requests.get(id) ?? {};
-    if (event === "request" || event === "heif_request") {
+    if (kind === "full" && event === "loupe_stage") {
+      const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
+      const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
+      if (!layer && !["Selected", "BaseReady", "ZoomInput", "ResponseProxy"].includes(stage)) continue;
+      // These layers are mutually exclusive. Even two different types
+      // invalidate the sample, regardless of the order of the trace lines.
+      const key = layer ? "FirstLayer" : stage;
+      pair[key] = key in pair ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
+      if (layer) pair.firstLayer = layer.toLowerCase();
+    } else if (event === "request" || event === "heif_request") {
       // A HEIF fallback can submit a second request with the same ID.
       const us = Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       pair[kind] = kind in pair || event !== "request" ? null : us;
@@ -111,12 +125,17 @@ function selections(measurements, expected, run, trace = []) {
     }
     const samples = previews.get(selection);
     const reused = samples?.length === 1 ? samples[0].preview_reused : undefined;
-    const { loupe, full, outcome } = requests.get(String(selection)) ?? {};
-    // Both endpoints are Core timestamps. GPUI input and delivery use other clocks.
-    const paired = Number.isSafeInteger(loupe) && Number.isSafeInteger(full) && full >= loupe;
+    const pair = requests.get(String(selection)) ?? {};
+    // Compare only trace timestamps. Never substitute a rounded probe measurement.
+    const selectedToFirstLayerMs = elapsedMs(pair.Selected, pair.FirstLayer);
     return { run, selection, delay, base: base === "true", fullReady: ready === "true",
-      loupeRequest: loupe != null && outcome ? outcome : "unknown",
-      loupeToFullRequestMs: paired ? (full - loupe) / 1000 : null,
+      loupeRequest: Number.isSafeInteger(pair.loupe) && pair.outcome ? pair.outcome : "unknown",
+      loupeToFullRequestMs: elapsedMs(pair.loupe, pair.full),
+      firstLayer: selectedToFirstLayerMs === null ? "unknown" : pair.firstLayer,
+      selectedToInputMs: elapsedMs(pair.Selected, pair.ZoomInput),
+      selectedToFirstLayerMs,
+      selectedToBaseReadyMs: elapsedMs(pair.Selected, pair.BaseReady),
+      zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
       originalShared: shared.has(selection) ? true : null,
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, leave };
@@ -127,10 +146,10 @@ function summarize(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
     ...zoomResponses(rows),
-    loupeToFullRequestMs: distribution(rows.map(row => row.loupeToFullRequestMs).filter(Number.isFinite)),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
-    ...Object.fromEntries(["input", "response", "focus", "viewport", "leave"].map(key =>
-      [key, distribution(rows.map(row => row[key]))])) };
+    ...Object.fromEntries(["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
+      "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"].map(key =>
+      [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))])) };
 }
 
 export function gpuiZoomReport(inputs) {
@@ -139,10 +158,18 @@ export function gpuiZoomReport(inputs) {
   const runs = [];
   const resources = [];
   let sequence;
+  let offscreenZoomStart;
   for (const text of inputs) {
     if (text.trimStart().startsWith("{") !== windowed) throw new Error("Cannot mix window and offscreen runs");
     if (!windowed) {
       const lines = text.split(/\r?\n/);
+      const markers = lines.filter(line => line.startsWith("offscreen_zoom_start="));
+      if (markers.length > 1 || (markers.length && markers[0] !== "offscreen_zoom_start=after_open")) {
+        throw new Error("Invalid offscreen zoom start");
+      }
+      const start = markers.length ? "after_open" : "legacy";
+      offscreenZoomStart ??= start;
+      if (start !== offscreenZoomStart) throw new Error("Cannot mix offscreen zoom starts");
       const measurements = offscreenRows(lines);
       runs.push(selections(measurements, undefined, runs.length + 1, lines));
       resources.push(offscreenResources(text, measurements));
@@ -165,9 +192,10 @@ export function gpuiZoomReport(inputs) {
   const group = key => Object.fromEntries(Array.from(Map.groupBy(rows, key),
     ([name, subset]) => [name, summarize(subset)]));
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
-  return { mode: windowed ? "window" : "offscreen", timeUnit: "ms", total: summarize(rows),
+  return { mode: windowed ? "window" : "offscreen", offscreenZoomStart, timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
+    byFirstLayer: group(row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], slowestResponse: slowest(run, "response"),
       slowestFocus: slowest(run, "focus"), slowestViewport: slowest(run, "viewport") })) };
 }

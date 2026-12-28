@@ -91,6 +91,14 @@ pub struct Loupe {
 }
 
 impl Loupe {
+    // At 1:1 keep a base under partial pages only when both crops align.
+    fn draws_base(&self, preview: &Arc<gpui::RenderImage>, size: (u32, u32), zoom: bool) -> bool {
+        !self.done
+            || self.tiles.is_empty()
+            || (self.paged.is_some()
+                && (!zoom || geometry::can_present_tiles(Some((preview, None)), Some(size))))
+    }
+
     pub(crate) fn set_page(&mut self, source: Arc<oxy_media::LargeJpeg>) {
         self.size = Some(source.dimensions());
         self.paged = Some(region::Paged::new(source));
@@ -325,11 +333,8 @@ fn image_layer(
     let (x, y) = loupe.origin;
     let snap = |v: f32| (v * scale).round() / scale;
     let paged = loupe.paged.is_some();
-    let ready = loupe.done && !loupe.tiles.is_empty();
-    // At 1:1 keep a base under partial pages only when both crops align.
     if let Some(preview) = preview
-        && (!ready
-            || (paged && (!zoom || geometry::can_present_tiles(Some((preview, None)), Some(size)))))
+        && loupe.draws_base(preview, size, zoom)
     {
         let fit = geometry::base_fit(preview, size);
         let aligned = matches!(fit, ObjectFit::Fill);
@@ -761,14 +766,18 @@ impl Viewer {
             {
                 self.center_focus(frame, target, scale);
             }
+            let zoom = self.zoom && (ready || self.loupe.pending_scale.is_some());
             let (layer, dims) = self.loupe.layer(
                 frame.image.as_ref(),
                 (w, h),
-                self.zoom && (ready || self.loupe.pending_scale.is_some()),
+                zoom,
                 (width, area_h),
                 scale,
                 fit,
             );
+            if let Some(probe) = &mut self.zoom_probe {
+                probe.observe_layer(self.count, &self.loupe, frame, zoom, self.photo.is_some());
+            }
             self.refresh_region(cx);
             dimensions = Some(dims);
             let mut layer = layer;

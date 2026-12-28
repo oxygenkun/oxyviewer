@@ -173,3 +173,75 @@ test("does not pair across window processes or turn absent markers into zeros", 
   assert.equal(report.sessions[1].first.originalShared, true);
   assert.equal(gpuiZoomReport([log]).total.originalSharedCount, null);
 });
+
+function stage(selection, us, name) {
+  return `preview_trace us=${us} event=loupe_stage id=full-${selection} stage=${name}`;
+}
+
+test("separates first submitted layer, base readiness and trace response from probe timings", () => {
+  const trace = ["Photo", "Thumbnail", "Interim", "Full"].flatMap((type, i) => [
+    stage(i + 1, 100, "Selected"), stage(i + 1, 100 + i * 1250, `First${type}Layer`),
+    stage(i + 1, 4210, "BaseReady"), stage(i + 1, 150, "ZoomInput"), stage(i + 1, 321, "ResponseProxy"),
+  ]);
+  const report = gpuiZoomReport([[log, ...trace, "preview_trace dropped=0"].join("\n")]);
+  assert.deepEqual(report.total.selectedToFirstLayerMs, { count: 4, p50: 1.25, p95: 3.75, max: 3.75 });
+  assert.equal(report.sessions[0].first.firstLayer, "photo");
+  assert.equal(report.sessions[0].first.selectedToFirstLayerMs, 0);
+  assert.equal(report.byFirstLayer.thumbnail.selectedToFirstLayerMs.max, 1.25);
+  assert.equal(report.byFirstLayer.interim.selectedToFirstLayerMs.max, 2.5);
+  assert.equal(report.byFirstLayer.full.selectedToFirstLayerMs.max, 3.75);
+  assert.equal(report.byDelay[0].selectedToBaseReadyMs.max, 4.11);
+  assert.equal(report.byDelay[0].selectedToInputMs.max, 0.05);
+  assert.equal(report.total.zoomInputToResponseProxyMs.p50, 0.171);
+  assert.equal(report.total.response.p50, 10);
+});
+
+test("invalidates only ambiguous, missing or invalid endpoint pairs within a selection", () => {
+  const trace = [
+    stage(1, 20, "Selected"), stage(1, 40, "FirstFullLayer"), stage(1, 41, "FirstPhotoLayer"),
+    stage(1, 50, "BaseReady"), stage(1, 42, "ZoomInput"), stage(1, 41, "ResponseProxy"),
+    stage(2, 30, "Selected"), stage(2, 30, "Selected"), stage(2, 31, "FirstPhotoLayer"),
+    stage(2, 34, "BaseReady"), stage(2, 31, "ZoomInput"), stage(2, 39, "ResponseProxy"),
+    stage(3, 40, "Selected"), stage(3, 39, "FirstInterimLayer"), stage(3, "bad", "BaseReady"),
+    stage(3, 50, "ZoomInput"), stage(3, 51, "ResponseProxy"), stage(3, 52, "ResponseProxy"),
+    stage(4, 60, "Selected"), stage(4, 2 ** 53, "FirstThumbnailLayer"),
+    stage(4, 61, "BaseReady"), stage(4, 62, "BaseReady"), stage(4, 65, "ZoomInput"),
+    stage(4, 66, "ResponseProxy").replace("full-", "loupe-"), "preview_trace dropped=0",
+  ];
+  const report = gpuiZoomReport([[log, ...trace].join("\n")]);
+  assert.equal(report.byFirstLayer.unknown.count, 4);
+  assert.equal(report.total.selectedToFirstLayerMs, null);
+  assert.equal(report.sessions[0].first.selectedToBaseReadyMs, 0.03);
+  assert.equal(report.total.selectedToBaseReadyMs.count, 1);
+  assert.equal(report.total.zoomInputToResponseProxyMs.count, 1);
+  assert.equal(report.byDelay[50].zoomInputToResponseProxyMs.max, 0.008);
+});
+
+test("never fills missing stage markers from a different process or an incomplete trace", () => {
+  const win = JSON.parse(windowReport);
+  const start = [stage(1, 10, "Selected"), stage(1, 11, "ZoomInput")];
+  const end = [stage(1, 12, "FirstPhotoLayer"), stage(1, 13, "BaseReady"), stage(1, 14, "ResponseProxy")];
+  const footer = "preview_trace dropped=0";
+  win.samples[0].trace = [...start, footer];
+  win.samples[1].trace = [...end, footer];
+  const complete = [log, ...start, ...end].join("\n");
+  for (const source of [JSON.stringify(win), log, complete, complete + "\npreview_trace dropped=1",
+    [complete, footer, footer].join("\n")]) {
+    const report = gpuiZoomReport([source]);
+    assert.equal(report.sessions[0].first.firstLayer, "unknown");
+    assert.equal(report.total.selectedToFirstLayerMs, null);
+    assert.equal(report.total.selectedToBaseReadyMs, null);
+    assert.equal(report.total.zoomInputToResponseProxyMs, null);
+  }
+  win.samples[1].trace = [...start, ...end, footer];
+  assert.equal(gpuiZoomReport([JSON.stringify(win)]).total.selectedToFirstLayerMs.count, 1);
+});
+
+test("separates first selections made before and after opening the headless window", () => {
+  const marker = "offscreen_zoom_start=after_open\n";
+  assert.equal(gpuiZoomReport([log]).offscreenZoomStart, "legacy");
+  assert.equal(gpuiZoomReport([marker + log]).offscreenZoomStart, "after_open");
+  assert.throws(() => gpuiZoomReport([log, marker + log]), /mix offscreen/);
+  assert.throws(() => gpuiZoomReport([marker + marker + log]), /Invalid offscreen/);
+  assert.throws(() => gpuiZoomReport([marker.replace("after_open", "invalid") + log]), /Invalid offscreen/);
+});

@@ -257,12 +257,7 @@ fn replay(mode: Replay) -> Result<(), String> {
                     window.focus(&focus, cx);
                     let mut v = Viewer::new(services, Default::default(), focus, cx);
                     match &mode {
-                        Replay::Zoom { paths, rapid } => {
-                            v.grid.shown = false;
-                            v.paths = paths.iter().skip(1).cloned().collect();
-                            v.zoom_probe = Some(ZoomProbe::new(*rapid));
-                            v.add(paths.clone(), cx);
-                        }
+                        Replay::Zoom { .. } => v.grid.shown = false,
                         Replay::Scroll(root) => {
                             let mut probe = super::perf::GridProbe::offscreen();
                             probe.scroll = !matches!(setup, ScrollSetup::Jump);
@@ -326,7 +321,15 @@ fn replay(mode: Replay) -> Result<(), String> {
                             }
                             Ok(done)
                         }
-                        Replay::Zoom { paths, .. } => {
+                        Replay::Zoom { paths, rapid } => {
+                            // Keep opening the headless window outside the first
+                            // Select → Actual interval, just like subsequent steps.
+                            if first {
+                                println!("offscreen_zoom_start=after_open");
+                                v.paths = paths.iter().skip(1).cloned().collect();
+                                v.zoom_probe = Some(ZoomProbe::new(*rapid));
+                                v.add(paths.clone(), cx);
+                            }
                             count = paths.len();
                             let index = v.session.selected.ok_or("Lost selection")?;
                             if v.count == 0
