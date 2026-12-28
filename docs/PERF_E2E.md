@@ -456,6 +456,12 @@ node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json te
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 
+只改 GPUI 首帧前的缩放输入时，先覆盖相对倍率、显式百分比、适屏和临时缩略图。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- steps_before_source_size steps_from_actual explicit_commands_replace
+```
+
 仅修改 WebView 单图交接时，可先验证底图加载、解码或续租失败，Full 迟到及已显示底图保留。
 
 ```sh

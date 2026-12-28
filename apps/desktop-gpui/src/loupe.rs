@@ -145,9 +145,15 @@ impl Loupe {
         let ratio = if zoom { self.factor } else { self.fit } / scale;
         let dims = (w as f32 * ratio, h as f32 * ratio);
         self.viewport = (width, area_h);
-        self.pan(0., 0., dims);
-        let x = (((width - dims.0) * 0.5 + self.offset.0) * scale).round() / scale;
-        let y = (((area_h - dims.1) * 0.5 + self.offset.1) * scale).round() / scale;
+        let offset = if !zoom && self.pending_factor.is_some() {
+            // Center the fitted thumbnail without clamping a pending source-pixel zoom.
+            (0., 0.)
+        } else {
+            self.pan(0., 0., dims);
+            self.offset
+        };
+        let x = (((width - dims.0) * 0.5 + offset.0) * scale).round() / scale;
+        let y = (((area_h - dims.1) * 0.5 + offset.1) * scale).round() / scale;
         self.ratio = ratio;
         self.origin = (x, y);
         let layer = image_layer(self, preview, (w, h), dims, scale, zoom);
@@ -990,7 +996,13 @@ mod tests {
                 zoom = true;
             }
             zoom = state.step(ratio, zoom, anchor);
+            // A thumbnail without source dimensions still draws at Fit.
+            let viewport = (888., 656.);
+            state.resolve_input(10., None, &mut zoom);
+            state.layer(None, (80, 60), false, viewport, 1., 10.);
+            assert_eq!(state.origin, (44., 28.));
             state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+            state.layer(None, (8000, 6000), zoom, viewport, 1., 0.1);
             assert!(zoom);
             assert_eq!(state.factor, percent.unwrap_or(1.) * ratio);
             assert_eq!(state.zoom_anchor, anchor);
