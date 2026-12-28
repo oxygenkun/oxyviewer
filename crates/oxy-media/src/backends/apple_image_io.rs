@@ -464,6 +464,16 @@ mod tests {
             assert_eq!((preview.width(), preview.height()), (4096, 2730));
             assert_eq!(preview.width(), serial.width());
             assert_eq!(preview.height(), serial.height());
+            // A restricted ImageIO decoder can return two equal black frames.
+            assert!(
+                serial
+                    .as_bytes()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .any(|p| p[..3] != [0; 3]),
+                "no color samples in {name}"
+            );
             assert!(preview.as_bytes() == serial.as_bytes(), "{name}");
         }
     }
