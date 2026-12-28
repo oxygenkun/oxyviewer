@@ -2,6 +2,7 @@
 // completion explicitly. Some native event loops exit with status 0 on quit.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { checkWindowDisplay } from "./gpui-display.mjs";
 
 const photos = process.argv.slice(2);
 if (!photos.length) throw new Error("Usage: pnpm gpui:smoke <photo> [photo ...]");
@@ -9,6 +10,7 @@ const binary = fileURLToPath(new URL(
   "../../target/release/oxyviewer-gpui" + (process.platform === "win32" ? ".exe" : ""),
   import.meta.url,
 ));
+checkWindowDisplay();
 const result = spawnSync(binary, ["--smoke", ...photos], {
   encoding: "utf8",
   timeout: 15000 + 15000 * photos.length,

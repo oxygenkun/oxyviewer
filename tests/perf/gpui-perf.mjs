@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
+import { checkWindowDisplay } from "./gpui-display.mjs";
 
 const [scenario, count, ...files] = process.argv.slice(2);
 const mode = ({ jump: "scroll", pan: "zoom", "pan-step": "zoom", tour: "rapid" })[scenario] ?? scenario;
@@ -34,6 +35,7 @@ const report = join(reports, "gpui-" + scenario + ".json");
 // On macOS /usr/bin/time starts a child. A timeout must also stop the
 // viewer when a locked screen suspends display callbacks.
 async function measure(args, variant) {
+  checkWindowDisplay();
   const child = spawn(timed ? "/usr/bin/time" : binary, timed ? ["-l", binary, ...args] : args, {
     detached: timed,
     env: {

@@ -458,6 +458,8 @@ cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui \
 若窗口提前关闭，后续采样不会执行。游标表示已派发范围，检查
 `reading` 才能判断最后一批是否已返回。
 
+在 macOS 上，`gpui:perf` 和 `gpui:smoke` 启动窗口前检查当前控制台的锁屏状态。
+确认锁屏时直接报错，保留已有报告。无法确认时照常运行。运行中锁屏仍可能导致超时。
 用 `quality-check` 构建可以在无窗口时复查同一组选择、倍率、覆盖和租约断言。
 保持照片顺序，按需重复路径。两条命令分别跑逐张放大往返和 80 ms 连续切图。
 
@@ -468,6 +470,7 @@ cargo run --locked --release -p oxyviewer-gpui --features quality-check \
   -- --perf-rapid --offscreen path/to/a.JPG path/to/b.JPG
 ```
 
+指定 `OXY_GPUI_PAN=step` 可离屏复查大图横移、折返和适屏回收。
 指定 `OXY_GPUI_SLOW_TOUR=1` 将快速切图间隔改为 500 ms。每条 `offscreen`
 记录一次采样。近期像素和邻图分别记入 `recent` 和 `neighbors`。
 应用保留的可画像素按 `photo`、`tiles`、`grid` 的顺序对图像 ID 去重，以字节计。

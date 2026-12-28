@@ -2,6 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
 import { zoomReport } from "./zoom-report.mjs";
+import { checkWindowDisplay } from "./gpui-display.mjs";
+
+test("GPUI only stops for a confirmed lock on the active macOS console", () => {
+  const locked = { kCGSSessionOnConsoleKey: true, CGSSessionScreenIsLocked: true };
+  const read = users => () => JSON.stringify(users);
+  assert.throws(() => checkWindowDisplay("darwin", read([null, locked])), /display locked/);
+  checkWindowDisplay("darwin", read([
+    { ...locked, kCGSSessionOnConsoleKey: false },
+    { ...locked, CGSSessionScreenIsLocked: false },
+  ]));
+  checkWindowDisplay("darwin", () => "invalid");
+  checkWindowDisplay("darwin", () => { throw new Error("probe unavailable"); });
+  let calls = 0;
+  checkWindowDisplay("linux", () => { calls++; });
+  assert.equal(calls, 0);
+});
 
 function sample(selection = 1, file = "one.HIF", delay = 0) {
   const mark = (stage, detail) => ({ name: `zoom:${stage}`, detail: { selection, ...detail } });
