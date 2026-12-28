@@ -57,26 +57,31 @@ pub(super) fn plan_conversion(
     let metadata = header.metadata_prefix(bytes).unwrap_or(bytes);
     let mut plan = streaming_plan(dimensions, bytes.len() as u64, metadata.len() as u64)?;
     let remaining = decode_control::CONVERSION_BYTES.saturating_sub(plan.cost);
-    // Ordinary JPEGs keep the existing 4:4:4 estimate and scratch allowance.
     let estimate = super::pixels::pixel_bytes(dimensions.0, 6)?;
-    if estimate <= remaining as u64 {
+    // Small reservations can share both conversion slots even at the
+    // conservative 4:4:4 estimate. Avoid a second header parse for them.
+    let fits = estimate <= remaining as u64;
+    if fits && plan.cost + estimate as usize <= decode_control::CONVERSION_BYTES / 2 {
         plan.cost += estimate as usize;
         return Ok(plan);
     }
-    // For large images ask libjpeg how many blocks the actual scans need.
-    // A failed bounded probe cannot authorize a multi-scan decode.
-    plan.decode = plan.decode.single_scan_only();
-    if remaining > 0 {
-        let prefix = &bytes[..bytes.len().min(1024 * 1024)];
-        match libjpeg::coefficient_bytes(prefix, dimensions, cancellation) {
-            Ok(cost) if cost <= remaining as u64 => {
-                plan.cost += cost as usize;
-                plan.decode = plan.decode.with_coefficient_limit(cost);
-            }
-            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
-            _ => {}
+
+    // A single-scan camera JPEG needs no whole-image coefficients. Otherwise
+    // preserve ordinary multi-scan admission, including on an inconclusive
+    // probe. Oversized estimates still require a proven bounded block count.
+    let prefix = &bytes[..bytes.len().min(1024 * 1024)];
+    let cost = match libjpeg::coefficient_bytes(prefix, dimensions, cancellation) {
+        Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+        Ok(0) => 0,
+        _ if fits => {
+            plan.cost += estimate as usize;
+            return Ok(plan);
         }
-    }
+        Ok(cost) if cost <= remaining as u64 => cost,
+        _ => 0,
+    };
+    plan.cost += cost as usize;
+    plan.decode = plan.decode.with_coefficient_limit(cost);
     Ok(plan)
 }
 
@@ -321,6 +326,53 @@ mod tests {
         header.scan_length_offset = None;
         let fallback = plan_conversion(&header, &bytes, &cancellation).unwrap();
         assert_eq!(fallback.cost - plan.cost, bytes.len() - prefix.len());
+    }
+
+    #[test]
+    fn two_streaming_camera_thumbnails_fit_without_weakening_multiscan_admission() {
+        // Simulate a 24 MP camera header without allocating the original pixels.
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode_image(&DynamicImage::new_rgb8(64, 32))
+            .unwrap();
+        let sof = bytes.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
+        let sos = bytes.windows(2).position(|m| m == [0xff, 0xda]).unwrap();
+        bytes.truncate(sos + 14);
+        bytes[sof + 5..sof + 7].copy_from_slice(&4000_u16.to_be_bytes());
+        bytes[sof + 7..sof + 9].copy_from_slice(&6000_u16.to_be_bytes());
+        let header = jpeg::probe(&mut Cursor::new(&bytes), bytes.len() as u64, || false).unwrap();
+        let cancel = CancellationToken::default();
+        let plan = plan_conversion(&header, &bytes, &cancel).unwrap();
+        let streaming = streaming_plan(
+            header.encoded_dimensions.unwrap(),
+            bytes.len() as u64,
+            bytes.len() as u64,
+        )
+        .unwrap();
+        assert_eq!(plan.cost, streaming.cost);
+        assert!(plan.cost * 2 <= decode_control::CONVERSION_BYTES);
+
+        // Replacing the input with a multi-scan stream after the probe must
+        // be rejected by libjpeg before allocating the coefficient arrays.
+        bytes[sof + 1] = 0xc2;
+        bytes[sos + 12] = 0;
+        let error = libjpeg::decode_scaled(&bytes, plan.decode, &cancel).unwrap_err();
+        assert!(error.to_string().contains("Multiple JPEG scans"), "{error}");
+        let conservative = streaming.cost + 6000 * 4000 * 6;
+        assert_eq!(
+            plan_conversion(&header, &bytes, &cancel).unwrap().cost,
+            conservative
+        );
+        // An incomplete prefix still has the original conservative path.
+        let removed = bytes.len() - sos;
+        bytes.truncate(sos);
+        let fallback = plan_conversion(&header, &bytes, &cancel).unwrap();
+        assert_eq!(fallback.cost + 2 * removed, conservative);
+        cancel.cancel();
+        assert!(matches!(
+            plan_conversion(&header, &bytes, &cancel),
+            Err(MediaError::Cancelled)
+        ));
     }
 
     #[test]

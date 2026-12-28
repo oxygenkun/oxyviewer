@@ -321,11 +321,23 @@ impl Viewer {
         if let Some(first) = self.session.matches_changed_from.take() {
             self.grid.thumbnails.matches_changed(first);
         }
-        while let Some((index, priority)) = self.grid.next(
-            self.grid.order_for_thumbnails(&self.session),
-            self.session.prefix(),
-            self.session.filtered().then_some(&self.session.visible),
-        ) {
+        let waiting_for = if !self.grid.shown
+            && self.error.is_none()
+            && (self.loupe_base().is_none() || (self.zoom && !self.loupe.done))
+        {
+            self.session
+                .current()
+                .and_then(oxy_core::contracts::AssetKind::from_path)
+        } else {
+            None
+        };
+        while !self.grid.thumbnails.defer_filmstrip(waiting_for)
+            && let Some((index, priority)) = self.grid.next(
+                self.grid.order_for_thumbnails(&self.session),
+                self.session.prefix(),
+                self.session.filtered().then_some(&self.session.visible),
+            )
+        {
             if !self.start_thumbnail(index, priority, cx) {
                 break;
             }

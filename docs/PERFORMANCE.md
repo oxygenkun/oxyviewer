@@ -532,10 +532,19 @@ The copy ends after the first start-of-scan segment. If the probe cannot
 bound that segment, the decoder and its reservation use the entire input.
 Original JPEG dimension and orientation reads also use the scan header
 for inputs over 64 KiB when the segment boundary is available.
-The pixel decoder always receives the original byte range. If the conservative
-estimate is too large, the decoder inspects at most 1 MiB of header data
-to price the padded blocks and row tables. It checks that reservation again
-before decompression. A failed probe leaves only single-scan decoding eligible.
+The pixel decoder always receives the original byte range. If a conservative
+reservation would use over half the pool, inspect at most 1 MiB of header data.
+A verified single-scan stream needs no whole-image coefficient array. For
+other inputs keep the conservative reservation when it fits. Beyond the pool
+limit, multi-scan decoding still requires a proven bound for padded blocks
+and row tables. The native decoder checks the bound again before decompression.
+JPEG thumbnail diagnostics report conversion queue time across trials,
+excluding header inspection and publication.
+
+GPUI keeps the grid's four request slots. While a selected JPEG lacks a
+drawable base or zoom detail is pending, the filmstrip refills one request
+at a time. Existing reads may finish and the selected photo may still take
+the next free slot. See the [paired measurements](research/2026-12-29-grid-work.md#jpeg-conversion-waits).
 Large-image region reads still require single-scan JPEGs.
 See [CR3/RW2 focus and preview validation](research/raw-focus-preview-2026-09-13.md).
 

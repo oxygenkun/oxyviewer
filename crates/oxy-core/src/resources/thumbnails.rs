@@ -1,7 +1,7 @@
 //! Per-view scheduling over stable photo indices. The host owns the display
 //! order and retained images. Only outstanding paths and displaced indices are retained here.
 use super::{service::ResourceService, types::SchedulePlacement};
-use oxy_media::types::{PreviewPriority, RenderLevel};
+use oxy_media::types::{AssetKind, PreviewPriority, RenderLevel};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
@@ -113,6 +113,18 @@ impl ThumbnailSchedule {
         self.preferred = self.preferred.min(first);
     }
 
+    /// Let the filmstrip continue one request at a time while the loupe
+    /// needs its first frame or zoom detail. Always let the next selection
+    /// take the freed slot, even when other reads are still retiring.
+    pub fn defer_filmstrip(&self, waiting_for: Option<AssetKind>) -> bool {
+        waiting_for == Some(AssetKind::Jpeg)
+            && !self.pending.is_empty()
+            && self
+                .selected
+                .as_ref()
+                .is_none_or(|(index, _)| self.pending.contains_key(index))
+    }
+
     pub fn next(
         &mut self,
         order: &[usize],
@@ -205,6 +217,34 @@ mod tests {
 
     fn target(i: usize) -> (usize, PathBuf) {
         (i, format!("{i}.HIF").into())
+    }
+
+    #[test]
+    fn filmstrip_can_keep_warming_under_pressure_without_blocking_selection() {
+        with_service(|service| {
+            let mut schedule = ThumbnailSchedule::default();
+            assert!(!schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            for i in 0..4 {
+                schedule.started(i, target(i).1, i.to_string());
+                assert!(schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            }
+            assert!(!schedule.defer_filmstrip(None));
+            assert!(!schedule.defer_filmstrip(Some(AssetKind::Heif)));
+            assert_eq!(schedule.select(service, Some(target(1)), &[]), None);
+            assert!(schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            assert_eq!(schedule.select(service, Some(target(4)), &[]), None);
+            assert!(!schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            assert!(!schedule.finish(service, 0, false));
+            let (i, _) = schedule.next(&[1, 2], 0..2, 1, 5, None, |_| false).unwrap();
+            assert_eq!(i, 4);
+            schedule.started(i, target(i).1, "new".into());
+            for i in [4, 3, 2, 1] {
+                assert!(schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+                assert!(schedule.finish(service, i, i != 4));
+            }
+            assert!(!schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            schedule.clear(service);
+        });
     }
 
     #[test]
