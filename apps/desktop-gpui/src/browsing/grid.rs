@@ -190,12 +190,18 @@ impl Grid {
         }
     }
 
-    fn next(&mut self, order: &[usize], len: usize) -> Option<(usize, PreviewPriority)> {
+    fn next(
+        &mut self,
+        order: &[usize],
+        len: usize,
+        matches: Option<&[usize]>,
+    ) -> Option<(usize, PreviewPriority)> {
         self.thumbnails.next(
             order,
             self.visible.clone(),
             if self.shown { self.columns.max(1) } else { 2 },
             len,
+            matches,
             |i| self.images.contains_key(&i),
         )
     }
@@ -312,9 +318,13 @@ impl Viewer {
     }
 
     pub fn pump(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.session.matches_changed_from.take() {
+            self.grid.thumbnails.matches_changed(first);
+        }
         while let Some((index, priority)) = self.grid.next(
             self.grid.order_for_thumbnails(&self.session),
             self.session.prefix(),
+            self.session.filtered().then_some(&self.session.visible),
         ) {
             if !self.start_thumbnail(index, priority, cx) {
                 break;
@@ -1014,7 +1024,7 @@ mod tests {
         grid.visible = grid.visible_photos(2..3, 4);
         assert_eq!(grid.visible, 2..4);
         assert_eq!(
-            grid.next(&[0, 1, 3, 4], 5),
+            grid.next(&[0, 1, 3, 4], 5, None),
             Some((3, PreviewPriority::Visible))
         );
     }
@@ -1034,7 +1044,7 @@ mod tests {
             (4, PreviewPriority::Nearby),
             (0, PreviewPriority::Preload),
         ] {
-            assert_eq!(grid.next(&order, 10), Some((i, priority)));
+            assert_eq!(grid.next(&order, 10, None), Some((i, priority)));
             grid.thumbnails.started(i, PathBuf::new(), String::new());
         }
     }
@@ -1104,9 +1114,12 @@ mod tests {
             ..Grid::default()
         };
         let visible = [0, 2, 4, 8];
-        assert_eq!(grid.next(&visible, 10), Some((4, PreviewPriority::Visible)));
+        assert_eq!(
+            grid.next(&visible, 10, None),
+            Some((4, PreviewPriority::Visible))
+        );
         grid.images.insert(4, None);
-        assert_eq!(grid.next(&visible, 10).unwrap().0, 8);
+        assert_eq!(grid.next(&visible, 10, None).unwrap().0, 8);
         grid.select(&visible, 2, false, false);
         grid.select(&visible, 8, true, false);
         assert_eq!(grid.selected, HashSet::from([2, 4, 8]));

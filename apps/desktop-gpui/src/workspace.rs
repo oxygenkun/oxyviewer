@@ -124,6 +124,7 @@ pub struct Session {
     retired: std::collections::HashSet<usize>,
     needle: String,
     pub visible: Vec<usize>,
+    pub(crate) matches_changed_from: Option<usize>,
     pub selected: Option<usize>,
     pub query: String,
 }
@@ -202,6 +203,7 @@ impl Session {
                 && let Err(pos) = self.visible.binary_search(&i)
             {
                 self.visible.insert(pos, i);
+                self.mark_matches_changed(i);
                 self.revision += 1;
             }
         } else {
@@ -297,7 +299,12 @@ impl Session {
             && self.filters.accepts(&self.marks[i], file, &self.parents)
     }
 
+    fn mark_matches_changed(&mut self, first: usize) {
+        self.matches_changed_from = Some(self.matches_changed_from.unwrap_or(first).min(first));
+    }
+
     pub fn filter(&mut self, query: String) {
+        self.mark_matches_changed(0);
         self.revision += 1;
         self.needle = crate::browsing::search::split(&query).0.to_lowercase();
         self.query = query;
@@ -327,6 +334,7 @@ impl Session {
         self.bursts.invalidate();
         changed.sort_unstable();
         changed.dedup();
+        self.mark_matches_changed(changed[0]);
         let start = self.visible.partition_point(|&i| i < changed[0]);
         let end = self
             .visible

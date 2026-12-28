@@ -128,6 +128,26 @@ impl Library {
         self.navigating.as_ref().or(self.directory.as_ref())
     }
 
+    fn thumbnail_range(
+        &self,
+        grid: &super::grid::Grid,
+        session: &crate::workspace::Session,
+        more: bool,
+    ) -> Option<std::ops::Range<usize>> {
+        if !grid.shown {
+            return None;
+        }
+        let count = session.tiles().len();
+        // An empty filter result has no virtual rows to restart the warm
+        // cursor. The previous page may have drained before this one arrived.
+        if count == 0 {
+            return (session.prefix() > 0).then_some(0..0);
+        }
+        // Seed a fresh grid at the top until layout supplies the real range.
+        (!more && session.selected.is_none() && self.restore.is_none() && grid.migrated.empty())
+            .then_some(0..count.min(oxy_core::resources::thumbnails::THUMBNAIL_SLOTS))
+    }
+
     // Validation can finish before the page worker returns. Match notifications
     // against the accepted first page, never the previously displayed folder.
     fn take_update(&mut self) -> Option<Operation> {
@@ -490,18 +510,6 @@ impl crate::Viewer {
                             view.load(i, cx);
                         }
                         view.restore_paths(start, view.library.next.is_none(), cx);
-                        // A fresh grid starts at the top. Start the first thumbnails
-                        // before layout, then let the virtual list supply the real range.
-                        if !more
-                            && view.grid.shown
-                            && view.session.selected.is_none()
-                            && view.library.restore.is_none()
-                            && view.grid.migrated.empty()
-                            && !view.session.tiles().is_empty()
-                        {
-                            view.grid.visible = 0..view.session.tiles().len().min(4);
-                            view.pump(cx);
-                        }
                         if !view.grid.shown
                             && view.library.restore.is_none()
                             && view.session.selected.is_none()
@@ -514,6 +522,13 @@ impl crate::Viewer {
                             } else if view.library.next.is_none() {
                                 view.grid.shown = true;
                             }
+                        }
+                        if let Some(range) =
+                            view.library
+                                .thumbnail_range(&view.grid, &view.session, more)
+                        {
+                            view.grid.visible = range;
+                            view.pump(cx);
                         }
                     }
                     Err(_) if fallback.is_some() => {
@@ -616,6 +631,46 @@ mod tests {
     use super::*;
     use crate::app::profile::Profile;
     use std::time::Duration;
+
+    #[test]
+    fn empty_filter_restarts_folder_warming_after_each_page_drains() {
+        use crate::{browsing::grid::Grid, inspector::management::Management, workspace::Session};
+        use oxy_core::contracts::PreviewPriority;
+
+        let library = Library::default();
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        let mut session = Session::default();
+        let mut summaries = Management::default();
+        session.filter("missing".into());
+        assert_eq!(library.thumbnail_range(&grid, &session, false), None);
+        for (i, name) in ["a.jpg", "b.jpg"].into_iter().enumerate() {
+            session.append(vec![name.into()]);
+            let range = library.thumbnail_range(&grid, &session, i != 0).unwrap();
+            assert_eq!(range, 0..0);
+            let prefix = session.prefix();
+            let next = |grid: &mut Grid| {
+                grid.thumbnails.next(
+                    session.tiles(),
+                    range.clone(),
+                    1,
+                    prefix,
+                    Some(&session.visible),
+                    |j| grid.images.contains_key(&j),
+                )
+            };
+            assert_eq!(next(&mut grid), Some((i, PreviewPriority::Preload)));
+            grid.images.insert(i, None);
+            assert_eq!(next(&mut grid), None);
+            assert!(summaries.summaries_due(grid.images.len(), prefix));
+            summaries.cursor = prefix;
+        }
+        session.filter(String::new());
+        assert_eq!(library.thumbnail_range(&grid, &session, true), None);
+        assert_eq!(library.thumbnail_range(&grid, &session, false), Some(0..2));
+    }
 
     #[test]
     fn cached_page_survives_disconnection_and_tree_reports_failed_expansion() {

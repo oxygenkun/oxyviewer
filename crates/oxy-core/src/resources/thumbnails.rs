@@ -1,8 +1,12 @@
 //! Per-view scheduling over stable photo indices. The host owns the display
-//! order and retained images. Only the four outstanding paths are tracked here.
+//! order and retained images. Only outstanding paths and displaced indices are retained here.
 use super::{service::ResourceService, types::SchedulePlacement};
 use oxy_media::types::{PreviewPriority, RenderLevel};
-use std::{collections::HashMap, ops::Range, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+    path::PathBuf,
+};
 
 /// Request slots shared by the grid and filmstrip, including retiring reads.
 pub const THUMBNAIL_SLOTS: usize = 4;
@@ -14,6 +18,8 @@ pub struct ThumbnailSchedule {
     selected: Option<(usize, PathBuf)>,
     retiring: Option<usize>,
     warm: usize,
+    preferred: usize,
+    retries: BTreeSet<usize>,
 }
 
 impl ThumbnailSchedule {
@@ -24,6 +30,8 @@ impl ThumbnailSchedule {
         }
         self.retiring = None;
         self.warm = 0;
+        self.preferred = 0;
+        self.retries.clear();
     }
 
     fn release(&mut self, service: &ResourceService) {
@@ -85,7 +93,11 @@ impl ThumbnailSchedule {
         if self.retiring == Some(index) {
             self.retiring = None;
             if !success {
-                self.warm = self.warm.min(index);
+                // Remember only holes behind the cursor. Rewinding for one
+                // slow file would recheck the entire warmed prefix on the UI thread.
+                if index < self.warm.max(self.preferred) {
+                    self.retries.insert(index);
+                }
                 return false;
             }
         }
@@ -95,12 +107,19 @@ impl ThumbnailSchedule {
         true
     }
 
+    /// Reconsider membership after a filter edit. Appending a page of stable
+    /// indices never needs to revisit the existing prefix.
+    pub fn matches_changed(&mut self, first: usize) {
+        self.preferred = self.preferred.min(first);
+    }
+
     pub fn next(
         &mut self,
         order: &[usize],
         visible: Range<usize>,
         margin: usize,
         len: usize,
+        matches: Option<&[usize]>,
         retained: impl Fn(usize) -> bool,
     ) -> Option<(usize, PreviewPriority)> {
         if self.pending.len() >= THUMBNAIL_SLOTS {
@@ -128,6 +147,33 @@ impl ThumbnailSchedule {
                 .find(missing)
         {
             return Some((index, PreviewPriority::Nearby));
+        }
+        // The matching list includes collapsed burst members. A far page
+        // may be visible before its intervening pages have arrived. Do not
+        // let speculative reads cross that gap or skip a later insertion.
+        if let Some(indices) = matches {
+            let from = self.preferred.max(self.warm);
+            if from < len {
+                let pos = indices.partition_point(|&i| i < from);
+                for &i in indices[pos..].iter().take_while(|&&i| i < len) {
+                    self.preferred = i + 1;
+                    if i == self.warm {
+                        self.warm += 1;
+                    }
+                    if missing(&i) {
+                        return Some((i, PreviewPriority::Preload));
+                    }
+                }
+                self.preferred = len;
+            }
+        }
+        while let Some(&i) = self.retries.first()
+            && i < len
+        {
+            self.retries.pop_first();
+            if missing(&i) {
+                return Some((i, PreviewPriority::Preload));
+            }
         }
         while self.warm < len {
             let i = self.warm;
@@ -175,11 +221,11 @@ mod tests {
             for i in [11, 10] {
                 assert_eq!(schedule.select(service, Some(target(i)), &visible), None);
                 assert_eq!(schedule.retiring, Some(8));
-                assert_eq!(schedule.next(&visible, 0..3, 1, 12, |_| false), None);
+                assert_eq!(schedule.next(&visible, 0..3, 1, 12, None, |_| false), None);
             }
             assert!(!schedule.finish(service, 8, false));
             assert_eq!(
-                schedule.next(&visible, 0..3, 1, 12, |_| false),
+                schedule.next(&visible, 0..3, 1, 12, None, |_| false),
                 Some((10, PreviewPriority::Visible))
             );
             schedule.started(10, target(10).1, "latest".into());
@@ -191,21 +237,64 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_warm_request_is_retried_even_after_the_cursor_passes_it() {
+    fn filtered_warmth_follows_new_matches_before_excluded_photos_without_crossing_holes() {
+        let mut schedule = ThumbnailSchedule::default();
+        let retained = std::cell::RefCell::new(BTreeSet::new());
+        let next = |schedule: &mut ThumbnailSchedule, len, matches: &[usize]| {
+            let (index, priority) = schedule
+                .next(&[], 0..0, 0, len, Some(matches), |i| {
+                    retained.borrow().contains(&i)
+                })
+                .unwrap();
+            assert_eq!(priority, PreviewPriority::Preload);
+            assert!(retained.borrow_mut().insert(index));
+            index
+        };
+        assert_eq!(next(&mut schedule, 5, &[3, 9]), 3);
+        assert_eq!(next(&mut schedule, 5, &[3, 9]), 0);
+        // Replace one match with another behind the preferred cursor.
+        schedule.matches_changed(2);
+        assert_eq!(next(&mut schedule, 5, &[2, 9]), 2);
+        assert_eq!(next(&mut schedule, 10, &[2, 6, 9]), 6);
+        assert_eq!(next(&mut schedule, 10, &[2, 6, 9]), 9);
+        for i in [1, 4, 5, 7, 8] {
+            assert_eq!(next(&mut schedule, 10, &[2, 6, 9]), i);
+        }
+    }
+
+    #[test]
+    fn cancelled_warm_requests_retry_without_rescanning_the_retained_prefix() {
         with_service(|service| {
+            let prefix = 100_000;
             let mut schedule = ThumbnailSchedule {
-                retiring: Some(1),
-                warm: 3,
+                warm: prefix,
                 ..Default::default()
             };
-            schedule.started(1, target(1).1, "warm".into());
-            assert!(!schedule.finish(service, 1, false));
+            // Two slow requests are displaced before the next idle slot.
+            for i in [8, 1] {
+                schedule.started(i, target(i).1, i.to_string());
+                schedule.retiring = Some(i);
+                assert!(!schedule.finish(service, i, false));
+            }
+            let checks = std::cell::Cell::new(0);
+            let retained = |i| {
+                checks.set(checks.get() + 1);
+                i < prefix && !matches!(i, 1 | 8)
+            };
+            for i in [1, 8] {
+                assert_eq!(
+                    schedule.next(&[], 0..0, 1, prefix, None, retained),
+                    Some((i, PreviewPriority::Preload))
+                );
+                schedule.started(i, target(i).1, "retry".into());
+                assert!(schedule.finish(service, i, false));
+            }
+            assert_eq!(schedule.next(&[], 0..0, 1, prefix, None, retained), None);
             assert_eq!(
-                schedule.next(&[], 0..0, 1, 3, |_| false),
-                Some((1, PreviewPriority::Preload))
+                schedule.next(&[], 0..0, 1, prefix + 1, None, retained),
+                Some((prefix, PreviewPriority::Preload))
             );
-            schedule.started(1, target(1).1, "retry".into());
-            assert!(schedule.finish(service, 1, false));
+            assert_eq!(checks.get(), 3);
         });
     }
 
@@ -215,16 +304,21 @@ mod tests {
             for success in [true, false] {
                 let mut schedule = ThumbnailSchedule {
                     retiring: Some(6),
+                    warm: 7,
                     ..Default::default()
                 };
                 schedule.started(6, target(6).1, "previous".into());
                 assert_eq!(schedule.select(service, Some(target(6)), &[4]), None);
                 assert_eq!(schedule.finish(service, 6, success), success);
-                let next = schedule.next(&[4, 6], 0..1, 2, 7, |i| i == 6 && success);
+                let next = schedule.next(&[4, 6], 0..1, 2, 7, None, |i| i == 6 && success);
                 assert_eq!(
                     next,
                     Some((if success { 4 } else { 6 }, PreviewPriority::Visible))
                 );
+                if !success {
+                    schedule.started(6, target(6).1, "selected".into());
+                    assert_eq!(schedule.next(&[], 0..0, 1, 7, None, |_| false), None);
+                }
                 schedule.clear(service);
             }
         });

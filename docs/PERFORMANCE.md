@@ -105,9 +105,17 @@ before layout reports the new viewport. A temporary Loupe priority applies
 only to that thumbnail. Queued work is promoted in place and active reads
 can finish. With all four slots occupied, one request yields, preferring an
 offscreen photo. The latest selection gets the next free slot. Cancelled
-thumbnails remain eligible for warming. Other requests cover the visible
-range, then one grid row or two filmstrip neighbors on each side, then
-the rest of the folder. See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
+thumbnails remain eligible for retry without rewinding the folder cursor.
+Other requests cover the visible range, then one grid row or two filmstrip
+neighbors on each side. Background work prefers matching photos within the
+contiguous loaded prefix, including collapsed burst members. Even a filter
+with no results keeps warming the folder as pages arrive.
+See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
+
+The WebView grid sends viewport and overscan priorities on selection changes.
+The sequential folder warmer submits its own background requests. A shared
+foreground thumbnail with only a background subscriber left gets a temporary
+preload priority until it finishes, is cancelled or regains a foreground reader.
 
 GPUI reads filmstrip labels from the same tag summaries as the inspector.
 A committed assignment updates the affected photos without reloading camera
@@ -232,7 +240,9 @@ decoded image. The HEIF base timings do not apply to these other paths.
 **Repeated JPEG, RAW and HEIF selections in GPUI**
 
 The foreground preview and directional predecode share a 256 MiB CPU pixel
-budget. Foreground previews have priority. GPUI checks known neighbor dimensions
+budget. When a prefetched Full awaits validation for the selected path, GPUI
+may skip caching its fitted copy to keep that Full and previous visits within
+the budget. The fitted frame still displays. GPUI checks known neighbor dimensions
 against the remaining bytes before requesting Full, then checks the delivered
 dimensions again before decoding. Unknown-cost RAW and TIFF neighbors, and
 all HEIF neighbors, require an existing matching artifact. A selection or
@@ -372,6 +382,8 @@ retain decoded full artifacts in the existing bounded browser cache. The count
 limits work ahead. Before starting a speculative browser decode, known pixel
 cost must fit alongside protected images in the 512 MiB cache. The browser
 checks actual dimensions on load and available bytes again after decoding.
+When a selected image alone exceeds the budget, only a stale entry for
+the same URL is removed. The mounted image retains its own lease.
 The filmstrip protects HEIF drawables by source revision and sharpening
 setting alongside the ordinary image URLs. An HEIF neighbor can reuse a
 retained node without moving it. Before requesting a neighbor, the browser

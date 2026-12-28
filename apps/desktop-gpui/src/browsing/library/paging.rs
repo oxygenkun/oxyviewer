@@ -204,7 +204,9 @@ mod tests {
         };
         assert_eq!(
             grid.thumbnails
-                .next(session.tiles(), visible, 4, session.prefix(), |_| false),
+                .next(session.tiles(), visible, 4, session.prefix(), None, |_| {
+                    false
+                }),
             Some((90_000, PreviewPriority::Visible))
         );
         grid.select(session.tiles(), 90_000, false, false);
