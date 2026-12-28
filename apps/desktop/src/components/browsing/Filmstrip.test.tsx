@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Filmstrip } from "./Filmstrip";
+import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 
@@ -15,6 +16,7 @@ interface VirtualOptions {
 
 const virtual = vi.hoisted(() => ({
   options: undefined as unknown as VirtualOptions,
+  first: 0,
   measure: vi.fn(),
   scrollToIndex: vi.fn(),
 }));
@@ -25,9 +27,10 @@ vi.mock("@tanstack/react-virtual", () => {
     getVirtualItems: () => {
       const { count, estimateSize, gap = 0 } = virtual.options;
       const size = estimateSize(0) + gap;
-      return Array.from({ length: count }, (_, index) => ({
-        index, key: index, start: index * size, end: (index + 1) * size, size, lane: 0,
-      }));
+      return Array.from({ length: Math.min(40, count - virtual.first) }, (_, offset) => {
+        const index = virtual.first + offset;
+        return { index, key: index, start: index * size, end: (index + 1) * size, size, lane: 0 };
+      });
     },
     getTotalSize: () => virtual.options.count * virtual.options.estimateSize(0),
     measure: virtual.measure,
@@ -70,14 +73,15 @@ let root: Root;
 let host: HTMLDivElement;
 let client: QueryClient;
 
-const render = async (active: AssetSummary) => {
+const render = async (active: AssetSummary, photos = assets, viewport?: ViewportAssets) => {
   await act(async () => root.render(
     <QueryClientProvider client={client}>
       <Filmstrip
         active={active}
-        assets={assets}
+        assets={photos}
+        viewport={viewport}
         nearbyPreviewAssets={[]}
-        total={assets.length}
+        total={photos.length}
         fetchNextPage={vi.fn()}
         hasNextPage={false}
         isFetchingNextPage={false}
@@ -94,6 +98,7 @@ const switchOrientation = async (orientation: "landscape" | "portrait") => {
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  virtual.first = 0;
   virtual.measure.mockClear();
   virtual.scrollToIndex.mockClear();
   useWorkspaceStore.setState({
@@ -137,4 +142,37 @@ it("frames the active item when the selection moves", async () => {
   await render(assets[30]);
 
   expect(virtual.scrollToIndex).toHaveBeenCalledWith(30, { align: "auto" });
+});
+
+it("reuses the active position and selection through a 100,000-item jump and reversal", async () => {
+  const photos = Array.from({ length: 100_000 }, (_, i) => asset(i));
+  const active = photos[99_999];
+  const selectedIds = photos.map(photo => photo.id).reverse();
+  const readSelection = vi.fn(() => active.id);
+  Object.defineProperty(selectedIds, 0, { get: readSelection });
+  const viewport: ViewportAssets = {
+    loaded: photos,
+    at: index => photos[index],
+    indexOf: vi.fn((id?: string) => photos.findIndex(photo => photo.id === id)),
+    request: vi.fn(), step: vi.fn(), range: vi.fn(), retry: vi.fn(), busy: false,
+  };
+  useWorkspaceStore.setState({ activeId: active.id, selectedIds });
+  await render(active, photos, viewport);
+  expect(virtual.scrollToIndex).toHaveBeenCalledWith(99_999, { align: "auto" });
+  virtual.scrollToIndex.mockClear();
+  readSelection.mockClear();
+  for (const first of [50_000, 0]) {
+    virtual.first = first;
+    await render(active, photos, { ...viewport, busy: first > 0 });
+    expect(host.querySelector(`[data-filmstrip-asset-id="a${first}"].is-selected`)).not.toBeNull();
+  }
+  expect(virtual.scrollToIndex).not.toHaveBeenCalled();
+  expect(viewport.indexOf).toHaveBeenCalledTimes(1);
+  expect(readSelection).not.toHaveBeenCalled();
+
+  await act(async () => useWorkspaceStore.setState({ activeId: "a2", selectedIds: ["a1", "a2"] }));
+  await render(photos[2], photos, viewport);
+  expect(virtual.scrollToIndex).toHaveBeenCalledWith(2, { align: "auto" });
+  expect(host.querySelectorAll(".is-selected")).toHaveLength(2);
+  expect(host.querySelector('[data-filmstrip-asset-id="a2"].is-active.is-selected')).not.toBeNull();
 });

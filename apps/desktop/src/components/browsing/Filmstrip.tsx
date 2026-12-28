@@ -34,11 +34,13 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
   const select = useWorkspaceStore((state) => state.select);
   const selectRange = useWorkspaceStore((state) => state.selectRange);
   const selectedIds = useWorkspaceStore((state) => state.selectedIds);
+  const selection = useMemo(() => new Set(selectedIds), [selectedIds]);
   const filmstripHeight = useWorkspaceStore((state) => state.filmstripHeight);
   const thumbnailOrientation = useWorkspaceStore((state) => state.thumbnailOrientation);
   const loupeMetadataVisible = useWorkspaceStore((state) => state.loupeMetadataVisible);
   const filmstripRef = useRef<HTMLDivElement>(null);
-  const activeIndex = viewport?.indexOf(active.id) ?? assets.indexOf(active);
+  const indexOf = viewport?.indexOf;
+  const activeIndex = useMemo(() => indexOf?.(active.id) ?? assets.indexOf(active), [indexOf, active, assets]);
   const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : assets[index], [assets, viewport]);
   const handleSelect = useCallback((id: string, additive: boolean, range: boolean) => {
     if (range && viewport) viewport.range(id, additive);
@@ -178,7 +180,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
                 key={asset.id}
                 active={active.id === asset.id}
                 asset={asset}
-                selected={selectedIds.includes(asset.id)}
+                selected={selection.has(asset.id)}
                 onSelect={handleSelect}
                 onContextMenu={onAssetContextMenu}
                 onAssetDrag={onAssetDrag}
