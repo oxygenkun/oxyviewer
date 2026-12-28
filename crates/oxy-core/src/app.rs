@@ -103,10 +103,11 @@ impl OxyApp {
         ));
         let metadata_provider = Arc::new(ProviderManager::load(paths.data_dir.clone()));
         let metadata = metadata_provider.facade();
-        let cache = Arc::new(CacheManager::load(
+        let cache = Arc::new(CacheManager::load_with_foreground(
             runtime.clone(),
             paths.preview_dir,
             paths.data_dir.join("cache-settings.json"),
+            Arc::clone(&library.foreground),
         )?);
         let files = Arc::new(FsCatalog::default());
         let person_operations = Arc::new(PersonOperations::default());

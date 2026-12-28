@@ -1,3 +1,4 @@
+use crate::jobs::ForegroundGate;
 use crate::resources::types::{CacheSettings, CacheSettingsUpdate};
 use crate::runtime::CoreRuntime;
 use oxy_media::{MediaCache, MediaError};
@@ -9,7 +10,7 @@ use std::{
         Arc, RwLock,
         atomic::{AtomicU8, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const DEFAULT_MAX_SIZE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
@@ -36,6 +37,7 @@ fn default_max_size_bytes() -> u64 {
 
 pub struct CacheManager {
     runtime: CoreRuntime,
+    foreground: Arc<ForegroundGate>,
     default_preview_dir: PathBuf,
     config_path: PathBuf,
     config: RwLock<PersistedCacheConfig>,
@@ -47,6 +49,15 @@ impl CacheManager {
         runtime: CoreRuntime,
         default_preview_dir: PathBuf,
         config_path: PathBuf,
+    ) -> Result<Self, String> {
+        Self::load_with_foreground(runtime, default_preview_dir, config_path, Arc::default())
+    }
+
+    pub(crate) fn load_with_foreground(
+        runtime: CoreRuntime,
+        default_preview_dir: PathBuf,
+        config_path: PathBuf,
+        foreground: Arc<ForegroundGate>,
     ) -> Result<Self, String> {
         let mut config = fs::read(&config_path)
             .ok()
@@ -72,6 +83,7 @@ impl CacheManager {
         oxy_media::DiskMediaCache::new(&preview_dir, 256).map_err(|error| error.to_string())?;
         let manager = Self {
             runtime,
+            foreground,
             default_preview_dir,
             config_path,
             config: RwLock::new(config),
@@ -166,7 +178,9 @@ impl CacheManager {
             .runtime
             .spawn_named("oxy-cache-maintenance".into(), move || {
                 loop {
-                    if cache.runtime.wait_for_stop(PRUNE_INTERVAL) {
+                    if cache.runtime.wait_for_stop(PRUNE_INTERVAL)
+                        || !cache.admit_prune(PRUNE_INTERVAL)
+                    {
                         cache.prune_state.store(PRUNE_IDLE, Ordering::Release);
                         return;
                     }
@@ -182,6 +196,16 @@ impl CacheManager {
         if result.is_err() {
             self.prune_state.store(PRUNE_IDLE, Ordering::Release);
         }
+    }
+
+    // Yield for at most one more interval before opening the cache. Never
+    // wait under media locks or restart an enumeration on foreground activity.
+    fn admit_prune(&self, budget: Duration) -> bool {
+        let deadline = Instant::now() + budget;
+        self.foreground.wait_for_background_or_cancel(&|| {
+            self.runtime.is_stopping() || Instant::now() >= deadline
+        });
+        !self.runtime.is_stopping() && !self.foreground.is_stopped()
     }
 
     fn try_start_prune(&self) -> bool {
@@ -303,7 +327,7 @@ fn valid_limit(value: u64) -> bool {
 mod tests {
     use super::*;
     use std::{
-        sync::{Arc, Barrier},
+        sync::{Arc, Barrier, mpsc},
         thread,
     };
 
@@ -336,6 +360,48 @@ mod tests {
                 .join("previews")
         );
         assert!(settings.is_custom_location);
+    }
+
+    #[test]
+    fn prune_admission_yields_until_release_or_stop_and_bounds_continuous_pressure() {
+        let parent = tempfile::tempdir().unwrap();
+        let runtime = CoreRuntime::default();
+        let foreground = Arc::new(ForegroundGate::default());
+        let manager = CacheManager::load_with_foreground(
+            runtime.clone(),
+            parent.path().join("previews"),
+            parent.path().join("settings.json"),
+            Arc::clone(&foreground),
+        )
+        .unwrap();
+
+        thread::scope(|scope| {
+            let wait = |budget| {
+                let (tx, rx) = mpsc::channel();
+                let cache = &manager;
+                scope.spawn(move || tx.send(cache.admit_prune(budget)).unwrap());
+                rx
+            };
+            let timeout = Duration::from_secs(1);
+            let reading = foreground.enter_continuation();
+            let first = wait(PRUNE_INTERVAL);
+            assert_eq!(
+                first.recv_timeout(Duration::from_millis(20)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            );
+            drop(reading);
+            assert!(first.recv_timeout(timeout).unwrap());
+
+            let _held = foreground.enter_continuation();
+            let budget = Duration::from_millis(30);
+            let start = Instant::now();
+            assert!(wait(budget).recv_timeout(timeout).unwrap());
+            assert!(start.elapsed() >= budget);
+
+            let stopping = wait(PRUNE_INTERVAL);
+            runtime.stop();
+            assert!(!stopping.recv_timeout(timeout).unwrap());
+        });
     }
 
     #[test]
