@@ -14,6 +14,7 @@ import { getFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { heifDisplayKey } from "@/lib/preview/preview";
 import { expectedHeifTiles, HeifTileProgressTracker } from "@/lib/preview/heifTileProgress";
 import { perfMark, isPerfActive } from "@/lib/diagnostics/perfProbe";
+import { trackLoupeTiles } from "@/lib/diagnostics/loupeTileCoverage";
 import { beginPreviewDebug } from "@/lib/diagnostics/previewDebug";
 import type {
   AssetSummary,
@@ -205,6 +206,7 @@ export function HeifTileCanvas({
     const pendingTiles: HeifTileReady[] = [];
     const pendingStatuses: HeifStatusEvent[] = [];
     let progress: HeifTileProgressTracker | undefined;
+    let recordDraw: ReturnType<typeof trackLoupeTiles> | undefined;
     let backendComplete = false;
     let backendFailed = false;
     let backendDiagnostics: HeifDiagnostics | undefined;
@@ -315,6 +317,7 @@ export function HeifTileCanvas({
           slowestTileMs = Math.max(slowestTileMs, drawnAt - tileStarted);
         }
         const settled = progress?.settle(tile, true);
+        if (settled?.accepted) recordDraw?.(tile);
         if (settled?.firstDrawn) {
           const canvas = canvasRef.current;
           if (canvas && fitsCanvas(canvas, baseSize ?? previewSizeRef.current)) {
@@ -477,6 +480,7 @@ export function HeifTileCanvas({
       if (canvas) {
         canvas.width = session.width;
         canvas.height = session.height;
+        if (isPerfActive()) recordDraw = trackLoupeTiles(canvas);
       }
       // A session describes pending pixels; it must not move the focus overlay.
       if (__OXY_DEBUG__) {

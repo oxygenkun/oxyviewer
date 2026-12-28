@@ -5,6 +5,7 @@ import type { AssetSummary } from "@/types";
 import { wheelZoomRate } from "@/lib/preview/loupeInput";
 import { getImageProjection } from "@/lib/projection/imageProjection";
 import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
+import { centerTilesReady, loupeTileCoverage } from "./loupeTileCoverage";
 import { perfMark } from "./perfProbe";
 
 /** Real-WebView geometry regression, enabled only by the isolated perf harness. */
@@ -60,7 +61,7 @@ export async function runLoupeZoomProbe(assets: readonly AssetSummary[], signal:
 }
 
 /** Replay a real Actual shortcut before waiting for metadata, a base or Full.
- * The displayed DOM and rAF are proxies. HEIF reports complete coverage only. */
+ * The displayed DOM and rAF are proxies. Tile coverage excludes the temporary HEIF base. */
 export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal,
   mode: "loupe-early" | "loupe-rapid" | "loupe-tour", offset = 0) {
   const rapid = mode !== "loupe-early";
@@ -89,11 +90,23 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       if (skip) continue;
       const render = document.querySelector<HTMLElement>(".loupe__render");
       if (!render || render.dataset.assetId !== asset.id) throw new Error("Wrong zoom selection");
-      const image = () => render.querySelector<HTMLImageElement>("img:not(.thumbnail__pending-image)");
-      const ready = () => render.dataset.fullReady === "true"
-        && (asset.kind === "heif" || !!image()?.naturalWidth);
+      const heif = asset.kind === "heif";
+      const stage = render.closest<HTMLElement>(".loupe__stage");
+      const image = () => render.querySelector<HTMLImageElement>(
+        "img:not(.thumbnail__pending-image):not(.loupe__heif-canvas)",
+      );
+      // A hidden, loading artifact or an empty session canvas is not a base.
+      const presentation = () => heif ? Array.from(render.querySelectorAll<HTMLImageElement | HTMLCanvasElement>(
+        ".loupe__heif-canvas",
+      )).reverse().find(layer => layer.style.visibility !== "hidden"
+        && (layer instanceof HTMLCanvasElement ? layer.width : layer.naturalWidth)) : undefined;
+      const initial = presentation();
+      const base = !!(initial || image()?.naturalWidth);
+      const fullReady = render.dataset.fullReady === "true" && base;
+      const focusReady = fullReady || (initial instanceof HTMLCanvasElement && centerTilesReady(initial));
       const input = performance.now();
-      perfMark("zoom:input", { selection, delay, browserImages: getBrowserImageStats(), inputMs: input - selected, fullReady: ready(), base: !!image()?.naturalWidth });
+      perfMark("zoom:input", { selection, delay, browserImages: getBrowserImageStats(), inputMs: input - selected,
+        fullReady, base, focusReady });
       const dispatch = performance.now();
       if (window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }))) {
         throw new Error("Actual shortcut was ignored");
@@ -102,6 +115,14 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       let frames = 0;
       let firstFrameMs = 0;
       let response = false;
+      let focus = false;
+      let visible = false;
+      const markCoverage = (elapsed: number, source: "tiles" | "full", viewport: boolean) => {
+        if (!focus) perfMark("zoom:focus", { selection, elapsed, source });
+        focus = true;
+        if (!visible && viewport) perfMark("zoom:visible", { selection, elapsed, source });
+        visible ||= viewport;
+      };
       while (true) {
         await frame();
         signal.throwIfAborted();
@@ -109,22 +130,30 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         const elapsed = performance.now() - input;
         frames++;
         if (frames === 1) firstFrameMs = elapsed;
-        const full = ready();
         const actual = document.querySelector(".loupe__zoom-label")?.textContent?.trim() === "100%";
-        if (actual && !response && (image()?.naturalWidth || full)) {
+        const layer = presentation();
+        const drawable = !!(layer || image()?.naturalWidth);
+        const full = render.dataset.fullReady === "true" && drawable;
+        if (actual && !response && drawable) {
           response = true;
           perfMark("zoom:response", { selection, elapsed, dispatchMs, firstFrameMs, frames });
         }
-        if (full || elapsed > 60_000) {
+        if (actual && !visible && stage && layer instanceof HTMLCanvasElement) {
+          const coverage = loupeTileCoverage(layer, stage);
+          if (coverage?.focus) markCoverage(elapsed, "tiles", coverage.visible);
+        }
+        if ((full && actual) || elapsed > 60_000) {
           const box = render.getBoundingClientRect();
-          const final = image();
+          const final = heif ? undefined : image();
           // A camera crop can display a 4000px square from a 6000px JPEG.
           // Check the clipped frame and the underlying image independently.
           const projection = getImageProjection(asset.path, "full");
           const geometry = final && validPreviewGeometry(projection?.result?.geometry, {
             width: final.naturalWidth, height: final.naturalHeight,
           });
-          const target = geometry?.displaySize ?? { width: final?.naturalWidth, height: final?.naturalHeight };
+          const raster = layer ?? final;
+          const target = geometry?.displaySize ?? (raster instanceof HTMLCanvasElement ? raster
+            : { width: raster?.naturalWidth, height: raster?.naturalHeight });
           const near = (value: number, expected?: number) => !!expected && Math.abs(value - expected) <= 1;
           const frameBox = final?.closest(".thumbnail__content")?.getBoundingClientRect();
           const rasterBox = final?.getBoundingClientRect();
@@ -132,11 +161,11 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
             && near(frameBox.width, target.width) && near(frameBox.height, target.height)
             && near(rasterBox.width, final.naturalWidth * geometry.displaySize.width / geometry.contentRect.width)
             && near(rasterBox.height, final.naturalHeight * geometry.displaySize.height / geometry.contentRect.height));
-          const correct = full && actual && (asset.kind === "heif" ||
-            (cropMatches && near(box.width, target.width) && near(box.height, target.height)));
+          const correct = full && actual && cropMatches && near(box.width, target.width) && near(box.height, target.height);
+          if (correct && !(layer instanceof HTMLCanvasElement)) markCoverage(elapsed, "full", true);
           perfMark("zoom:viewport", { selection, elapsed, full, actual, browserImages: getBrowserImageStats(), width: box.width,
-            naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct });
-          if (!correct) failures.push(selection);
+            naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct && visible });
+          if (!correct || !visible) failures.push(selection);
           break;
         }
       }

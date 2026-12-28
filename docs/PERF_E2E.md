@@ -350,9 +350,18 @@ Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者
 最后一次选择立即放大。内置场景重复同一文件，仅供回归。对照不同照片时用
 `--config` 将 fixture 改为 `directory` 并保留 `resourceStress` 值
 `loupe-early`（前 30 张）或 `loupe-rapid`（前 100 张）。按 selection 关联
-`zoom:select`、`zoom:input`、`zoom:response` 和 `zoom:viewport`。
-inputMs 包括提交选择的时间。response 是首次可画且标签为 100% 的 rAF，
-viewport 复核最终图像尺寸和倍率。HEIF 用完整呈现状态，不能推断单块焦点延迟。
+以下事件。耗时从 Actual 输入起算，所有画面数据都是应用帧回调中的代理值。
+
+| 事件 | 口径 |
+|---|---|
+| `zoom:select`、`zoom:input` | `inputMs` 包括提交选择的时间。输入时分别记录可画底图、中心细节 `focusReady` 及整图 `fullReady`。 |
+| `zoom:response` | 首次可画且标签为 100% 的 rAF。HEIF 也计入可见的临时底图。 |
+| `zoom:focus` | 100% 下舞台中心 256 × 256 设备像素与有效画面相交区域首次具备原始细节。探针不平移，输入前按原图中心判断。 |
+| `zoom:visible` | 100% 下整个可见区域具备原始细节。HEIF 按当前画布上成功绘制且可见的瓦片矩形并集判断，排除临时底图。整图交付在最终几何通过时同时记录焦点与可见区域。 |
+| `zoom:viewport` | 延续已有字段，等待 Full 并复核最终图像尺寸、倍率和视口覆盖。比较视口首次清晰用 `zoom:visible`。 |
+
+覆盖检查不验证颜色或锐化，像素一致性仍由相机套件检查。旧报告没有独立的焦点与可见区域时间。
+
 `zoom:response` 的 `dispatchMs` 只测同步派发快捷键的耗时，
 `firstFrameMs` 与 `elapsed` 均从输入起算，分别到首个回调和满足响应条件的回调。
 `frames` 是到响应时实际收到的 rAF 回调次数。即使只收到一次回调也可能
