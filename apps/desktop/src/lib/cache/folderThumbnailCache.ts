@@ -45,7 +45,14 @@ function forgetIdle(path: string, source: PendingSource) {
 
 const listeners = new Map<string, Set<() => void>>();
 const resetListeners = new Set<() => void>();
+const invalidationListeners = new Set<(path?: string) => void>();
 let generation = 0;
+
+/** A reset invalidates every path at once. First-time retention is not an invalidation. */
+export function onFolderThumbnailInvalidated(listener: (path?: string) => void) {
+  invalidationListeners.add(listener);
+  return () => { invalidationListeners.delete(listener); };
+}
 
 export const folderThumbnailKey = (asset: AssetSummary) =>
   `${asset.path}\0${asset.modifiedAtMs}\0${asset.sizeBytes}`;
@@ -103,6 +110,7 @@ export function clearFolderThumbnails(): void {
   thumbnails.clear();
   for (const source of pending.values()) source.load?.controller.abort();
   pending.clear();
+  invalidationListeners.forEach(listener => listener());
   for (const path of paths) listeners.get(path)?.forEach((listener) => listener());
   resetListeners.forEach((listener) => listener());
 }
@@ -114,6 +122,7 @@ export function discardFolderThumbnail(path: string): void {
   const source = pending.get(path);
   pending.delete(path);
   source?.load?.controller.abort();
+  if (thumbnail) invalidationListeners.forEach(listener => listener(path));
   listeners.get(path)?.forEach((listener) => listener());
 }
 
@@ -210,6 +219,7 @@ export function retainFolderThumbnail(
     const previous = thumbnails.get(asset.path);
     if (previous) release(previous);
     thumbnails.set(asset.path, thumbnail);
+    if (previous) invalidationListeners.forEach(listener => listener(asset.path));
     perfMark("thumbnail:retained", { assetName: asset.name, width, height, count: thumbnails.size });
     listeners.get(asset.path)?.forEach((listener) => listener());
     return thumbnail;

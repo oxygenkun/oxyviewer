@@ -11,6 +11,7 @@ import {
   upsertPreviewSchedule,
 } from "@/lib/api";
 import { orderBySelectionPriority } from "@/lib/assets/selectionPriority";
+import { getFolderThumbnail, onFolderThumbnailInvalidated } from "@/lib/cache/folderThumbnailCache";
 
 export interface PreviewViewportCandidate {
   asset: AssetSummary;
@@ -137,6 +138,25 @@ export class PreviewScheduleScope {
     this.id = `${name}:${crypto.randomUUID()}`;
     this.omittedPolicy = config.omittedPolicy ?? RELEASE_OMITTED;
     this.minDispatchIntervalMs = Math.max(0, config.minDispatchIntervalMs ?? 50);
+  }
+
+  /** A fully retained window has no thumbnail work to order. Keep any
+   * selection owned by the loupe, then restore the window on the first miss. */
+  reconcileViewport(
+    candidates: readonly PreviewViewportCandidate[],
+    intents: (items: readonly PreviewViewportCandidate[]) => PreviewScheduleIntent[],
+  ) {
+    if (!candidates.length || !candidates.every(({ asset }) => getFolderThumbnail(asset))) {
+      this.reconcile(intents(candidates));
+      return;
+    }
+    this.reconcile(intents([]));
+    const stop = onFolderThumbnailInvalidated(path => {
+      if (path !== undefined && !candidates.some(({ asset }) => asset.path === path)) return;
+      stop();
+      this.reconcile(intents(candidates));
+    });
+    return stop;
   }
 
   reconcile(

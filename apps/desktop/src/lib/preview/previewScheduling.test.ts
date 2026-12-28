@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
+import { clearFolderThumbnails, retainFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import {
   reconcilePreviewSchedule,
   releasePreviewSchedule,
@@ -43,6 +44,7 @@ describe("preview scheduling policy", () => {
   });
 
   afterEach(() => {
+    clearFolderThumbnails();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -91,6 +93,25 @@ describe("preview scheduling policy", () => {
     expect(filmstripPreviewIntents([
       { asset: selected, visible: true, distance: 0 },
     ], selected)).toHaveLength(1);
+  });
+
+  it("keeps the selected filmstrip base while warm and resumes ordering on source replacement", async () => {
+    const scope = new PreviewScheduleScope("filmstrip");
+    const active = asset("active");
+    const visible = asset("visible");
+    const items = [{ asset: visible, visible: true, distance: 0 }];
+    const retain = (photo: AssetSummary) => retainFolderThumbnail(photo,
+      { naturalWidth: 64, naturalHeight: 48, src: "blob:ready" } as HTMLImageElement,
+      undefined, undefined, new Blob());
+    await retain(visible);
+    const stop = scope.reconcileViewport(items, window => filmstripPreviewIntents(window, active));
+    await vi.advanceTimersByTimeAsync(60);
+    const calls = vi.mocked(reconcilePreviewSchedule).mock.calls;
+    expect(calls[0][2]).toEqual([{ path: active.path, level: "thumbnail", priority: "loupe", rank: 0 }]);
+    await retain({ ...visible, modifiedAtMs: 2 });
+    await vi.advanceTimersByTimeAsync(60);
+    expect(calls[1][2]).toEqual(filmstripPreviewIntents(items, active));
+    stop?.();
   });
 
   it("coalesces same-frame snapshots and skips identical content", async () => {

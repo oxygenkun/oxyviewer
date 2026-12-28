@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { reconcilePreviewSchedule } from "@/lib/api";
+import { clearFolderThumbnails, discardFolderThumbnail, retainFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { AssetBrowser } from "./AssetBrowser";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary, ViewMode } from "@/types";
@@ -197,6 +198,39 @@ it("only sends viewport work when changing selection in a 100k folder", async ()
   const sizes = schedule.mock.calls.map(([, , intents]) => intents.length);
   expect(sizes.length).toBeGreaterThan(0);
   expect(Math.max(...sizes)).toBeLessThanOrEqual(8);
+});
+
+it("releases a cold range once during warm scrolling and restores it on invalidation", async () => {
+  vi.useFakeTimers();
+  virtual.maxRows = 1;
+  useWorkspaceStore.setState({ burstGroupingEnabled: false });
+  const schedule = vi.mocked(reconcilePreviewSchedule);
+  schedule.mockClear();
+  const scroll = async (row: number) => {
+    virtual.firstRow = row;
+    await render("grid");
+    await act(async () => vi.advanceTimersByTimeAsync(60));
+  };
+  await scroll(0);
+  for (const photo of assets.slice(4)) {
+    const image = document.createElement("img");
+    Object.defineProperties(image, { naturalWidth: { value: 64 }, naturalHeight: { value: 48 } });
+    await retainFolderThumbnail(photo, image, undefined, undefined, new Blob());
+  }
+  for (const row of [1, 2, 3, 4, 5, 4, 3, 2, 1, 2]) await scroll(row);
+  const sizes = () => schedule.mock.calls.map(([, , intents]) => intents.length);
+  expect(sizes()).toEqual([4, 0]);
+  discardFolderThumbnail(assets[4].path);
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(sizes()).toEqual([4, 0]);
+  discardFolderThumbnail(assets[8].path);
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(sizes()).toEqual([4, 0, 4]);
+  expect(schedule.mock.calls.at(-1)?.[2].map(intent => intent.path)).toContain(assets[8].path);
+  await scroll(3);
+  clearFolderThumbnails();
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(sizes()).toEqual([4, 0, 4, 0, 4]);
 });
 
 it("does not rescan distant photos or a large selection when scrolling out and back", async () => {
@@ -441,6 +475,7 @@ it("shows native drag failures and permits another attempt", async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  clearFolderThumbnails();
   host.remove();
   client.clear();
   vi.useRealTimers();

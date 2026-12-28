@@ -426,10 +426,6 @@ function VirtualGrid({
       return asset ? { asset, visible, distance: distance + columnIndex } : undefined;
     }).filter((candidate) => candidate !== undefined);
   }), [getAsset, columns, folders.length, rows, viewportCenter]);
-  const viewportIntents = useMemo(() => {
-    const selected = scheduleCandidates.find(({ asset, visible }) => visible && asset.id === activeId);
-    return viewportPreviewIntents(scheduleCandidates, selected?.asset);
-  }, [scheduleCandidates, activeId]);
   const visibleMetadataPaths = scheduleCandidates
     .filter((candidate) => candidate.visible && candidate.asset.kind !== "video")
     .map((candidate) => candidate.asset.path);
@@ -440,11 +436,10 @@ function VirtualGrid({
       .then(acceptMetadataProjections)
       .catch(() => undefined);
   }, [visibleMetadataSignature]);
-  useEffect(() => {
-    // Visible and overscan requests remain active during scrolling. Rust
-    // prioritizes the latest viewport and cancels requests after unmount.
-    viewportSchedule.reconcile(viewportIntents);
-  }, [viewportIntents, viewportSchedule]);
+  useEffect(() => viewportSchedule.reconcileViewport(scheduleCandidates, items => {
+    const selected = items.find(({ asset, visible }) => visible && asset.id === activeId);
+    return viewportPreviewIntents(items, selected?.asset);
+  }), [scheduleCandidates, activeId, viewportSchedule]);
 
   useEffect(() => () => viewportSchedule.release(), [viewportSchedule]);
 

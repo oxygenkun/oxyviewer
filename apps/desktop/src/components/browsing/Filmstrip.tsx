@@ -117,7 +117,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
       .catch(() => undefined);
   }, [visibleMetadataSignature]);
 
-  const filmstripScheduleIntents = useMemo(() => filmstripPreviewIntents(
+  useEffect(() => filmstripSchedule.reconcileViewport(
     slots.flatMap(({ item, asset }) => {
       return asset ? [{
         asset,
@@ -125,11 +125,8 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
         distance: Math.abs((item.start + item.end) / 2 - (filmstripViewportStart + filmstripViewportEnd) / 2),
       }] : [];
     }),
-    active,
-  ), [active, slots, visibleFilmstripIdSet, filmstripViewportStart, filmstripViewportEnd]);
-  useEffect(() => {
-    filmstripSchedule.reconcile(filmstripScheduleIntents);
-  }, [filmstripSchedule, filmstripScheduleIntents]);
+    items => filmstripPreviewIntents(items, active),
+  ), [filmstripSchedule, active, slots, visibleFilmstripIdSet, filmstripViewportStart, filmstripViewportEnd]);
 
   useEffect(() => () => {
     filmstripSchedule.release();
