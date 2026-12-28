@@ -484,4 +484,56 @@ mod tests {
         let incomplete = LargeJpeg::open(bytes, None).unwrap();
         assert!(incomplete.region(0, 260, 16, 37, || false).is_err());
     }
+
+    #[test]
+    #[ignore = "requires the five local GFX camera JPEGs"]
+    fn gfx_interval_windows_match_sequential() {
+        for suffix in ["", "_ii", "rf", "s", "s_ii"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../tests/fixtures/cameras/fujifilm_gfx_100{suffix}.JPG"
+            ));
+            let mut source = LargeJpeg::open(std::fs::read(path).unwrap(), None).unwrap();
+            let rotated = matches!(suffix, "_ii" | "s");
+            assert_eq!(source.orientation.to_exif(), if rotated { 8 } else { 1 });
+            assert!(source.restarts.is_some(), "GFX 100{suffix}");
+
+            // Use encoded coordinates for the 64-pixel restart intervals,
+            // then map the half-open windows into upright display space.
+            let (width, height) = (11648, 8736);
+            let upright = |(x, y, w, h)| {
+                if rotated {
+                    (y, width - x - w, h, w)
+                } else {
+                    (x, y, w, h)
+                }
+            };
+            let center = (width / 2 - 1, height / 2 - 1, 515, 137);
+            let (x, y, w, h) = upright(center);
+            let polls = Cell::new(0);
+            let cancelled = source.region(x, y, w, h, || {
+                polls.set(polls.get() + 1);
+                polls.get() >= 4
+            });
+            assert!(matches!(cancelled, Err(MediaError::Cancelled)));
+
+            // Retry the cancelled viewport first. Keep most seam probes near
+            // the top so only two sequential reads need a long scanline skip.
+            for window in [
+                center,
+                (0, 0, 65, 9),
+                (64, 64, 64, 64),
+                (127, 127, 131, 69),
+                (width - 131, 191, 131, 17),
+                (width - 129, height - 33, 129, 33),
+            ] {
+                let (x, y, w, h) = upright(window);
+                let indexed = source.region(x, y, w, h, || false).unwrap();
+                let restarts = source.restarts.take();
+                let sequential = source.region(x, y, w, h, || false).unwrap();
+                source.restarts = restarts;
+                assert_eq!(indexed.dimensions(), (w, h));
+                assert!(indexed == sequential, "GFX 100{suffix} at {window:?}");
+            }
+        }
+    }
 }

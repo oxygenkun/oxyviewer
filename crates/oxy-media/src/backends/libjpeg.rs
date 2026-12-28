@@ -157,8 +157,13 @@ pub(crate) fn decode_region(
         output: crate::types::EncodedDimensions((rect.width, rect.height).into()),
     };
     if let Some(restarts) = restarts
-        && let Some(strip) = restarts.strip(bytes, rect.y, cancellation)?
+        && let Some(mut strip) = restarts.strip(bytes, rect.y, cancellation)?
     {
+        if let Some(window) = restarts.window(bytes, &mut strip, rect, source, cancellation)? {
+            plan.source = window.size;
+            plan.origin = window.origin;
+            return decode_image(&strip.header, &window.entropy, plan, cancellation);
+        }
         plan.source.0.height -= strip.first_row;
         plan.origin.1 -= strip.first_row;
         return decode_image(&strip.header, strip.entropy, plan, cancellation);

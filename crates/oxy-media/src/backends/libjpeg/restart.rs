@@ -2,7 +2,12 @@
 //! Every eight MCU rows start a new RST0..RST7 cycle, even when a row
 //! contains several restart intervals.
 
-use crate::{MediaError, types::EncodedDimensions};
+mod columns;
+
+use crate::{
+    MediaError,
+    types::{EncodedDimensions, PreviewContentRect},
+};
 use std::{borrow::Cow, sync::OnceLock};
 
 const MCU_HEIGHT: u32 = 8;
@@ -13,9 +18,17 @@ pub(crate) struct RestartRows {
     height_offset: usize,
     height: u32,
     intervals_per_row: u32,
+    interval_width: u32,
     // A malformed or unsupported entropy layout is a cached fallback.
     // Cancellation must leave the index uninitialized for the next viewport.
-    offsets: OnceLock<Option<Vec<usize>>>,
+    offsets: OnceLock<Option<Index>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Index {
+    strips: Vec<usize>,
+    // Optional interval boundaries including the end marker, relative to SOS.
+    intervals: Vec<u32>,
 }
 
 pub(super) struct Strip<'a> {
@@ -77,6 +90,7 @@ impl RestartRows {
                         height_offset,
                         height: size.height,
                         intervals_per_row: columns / interval,
+                        interval_width: interval * mcu_width,
                         offsets: OnceLock::new(),
                     });
                 }
@@ -91,15 +105,25 @@ impl RestartRows {
         &self,
         entropy: &[u8],
         cancelled: &impl Fn() -> bool,
-    ) -> Result<Option<Vec<usize>>, MediaError> {
+    ) -> Result<Option<Index>, MediaError> {
         let Some(data) = entropy.strip_suffix(&[0xff, 0xd9]) else {
             return Ok(None);
         };
         // The final interval ends with EOI, not a restart marker. Count all
-        // markers but retain only strip boundaries, never an entry per MCU.
+        // markers even when the interval table would exceed its budget.
         let expected = self.height.div_ceil(MCU_HEIGHT) * self.intervals_per_row - 1;
         let intervals_per_strip = (STRIP_HEIGHT / MCU_HEIGHT) * self.intervals_per_row;
-        let mut offsets = vec![0];
+        let mut strips = vec![0];
+        let mut intervals = Vec::new();
+        // Cap the optional table at 1 MiB and never index individual MCUs.
+        if self.intervals_per_row > 1
+            && self.interval_width >= 64
+            && expected + 2 <= 256 * 1024
+            && u32::try_from(entropy.len()).is_ok()
+        {
+            intervals.reserve_exact(expected as usize + 2);
+            intervals.push(0);
+        }
         let mut count = 0;
         let mut marker = false;
         let mut start = 0;
@@ -123,17 +147,23 @@ impl RestartRows {
                 }
                 start = pos;
                 count += 1;
+                if !intervals.is_empty() {
+                    intervals.push(pos as u32);
+                }
                 if count.is_multiple_of(intervals_per_strip) {
-                    offsets.push(pos);
+                    strips.push(pos);
                 }
             }
         }
-        Ok((!marker && count == expected && start < pos).then_some(offsets))
+        if !intervals.is_empty() {
+            intervals.push(entropy.len() as u32);
+        }
+        Ok((!marker && count == expected && start < pos).then_some(Index { strips, intervals }))
     }
 
     #[cfg(test)]
     pub(crate) fn indexed_strips(&self) -> Option<usize> {
-        self.offsets.get()?.as_ref().map(Vec::len)
+        self.offsets.get()?.as_ref().map(|index| index.strips.len())
     }
 
     pub(super) fn strip<'a>(
@@ -160,7 +190,10 @@ impl RestartRows {
             let index = self.index(entropy, cancelled)?;
             self.offsets.get_or_init(|| index)
         };
-        let Some(&offset) = offsets.as_ref().and_then(|rows| rows.get(strip as usize)) else {
+        let Some(&offset) = offsets
+            .as_ref()
+            .and_then(|rows| rows.strips.get(strip as usize))
+        else {
             return Ok(None);
         };
         let first_row = strip * STRIP_HEIGHT;
@@ -189,6 +222,7 @@ mod tests {
             height_offset: 0,
             height: 72,
             intervals_per_row: 1,
+            interval_width: 8,
             offsets: OnceLock::new(),
         }
     }
@@ -275,6 +309,44 @@ mod tests {
             let region = decode_region(&data, SIZE_422, rect, Some(&layout), &|| false).unwrap();
             assert_eq!(region, full.crop_imm(x, y, width, height));
         }
+    }
+
+    #[test]
+    fn interval_window_keeps_chroma_context_and_renumbers_markers() {
+        let (layout, bytes) = sample_422();
+        let mut strip = layout.strip(&bytes, 64, &|| false).unwrap().unwrap();
+        let mut rect = PreviewContentRect {
+            x: 66,
+            y: 65,
+            width: 60,
+            height: 70,
+        };
+        assert!(matches!(
+            layout.window(&bytes, &mut strip, rect, SIZE_422, &|| true),
+            Err(MediaError::Cancelled)
+        ));
+        let window = layout
+            .window(&bytes, &mut strip, rect, SIZE_422, &|| false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(window.origin, (2, 1));
+        assert_eq!(window.size.0, (64, 72).into());
+        assert_eq!(window.entropy.len(), 9 * 22);
+        for (i, row) in window.entropy.as_chunks::<22>().0.iter().enumerate() {
+            assert_eq!(
+                row[20..],
+                [0xff, if i == 8 { 0xd9 } else { 0xd0 + i as u8 }]
+            );
+        }
+        // One pixel closer needs the preceding interval for interpolation.
+        // The two intervals together exceed half the scan, so use the strip.
+        rect.x -= 1;
+        assert!(
+            layout
+                .window(&bytes, &mut strip, rect, SIZE_422, &|| false)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
