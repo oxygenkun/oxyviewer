@@ -12,7 +12,7 @@ const asset = (id: number, hasSidecar = true): AssetSummary => ({
   kind: "heif", sizeBytes: 100, modifiedAtMs: 1, hasSidecar,
 });
 function Harness({ scope, assets }: { scope: string; assets: AssetSummary[] }) {
-  useSidecarMetadata(scope, assets);
+  useSidecarMetadata(scope, [assets]);
   return null;
 }
 let root: ReturnType<typeof createRoot>;
@@ -74,4 +74,15 @@ it("rereads the same paths after the directory snapshot is refreshed", async () 
   await advance();
   expect(requestMetadata).toHaveBeenCalledTimes(2);
   expect(requestMetadata).toHaveBeenLastCalledWith([asset(1).path], "background");
+});
+
+it("does not defer the first batch on repeated page appends and reloads changed sources", async () => {
+  await render([asset(1)]);
+  await act(async () => vi.advanceTimersByTime(150));
+  await render([asset(1), asset(2)]);
+  await act(async () => vi.advanceTimersByTime(50));
+  expect(requestMetadata).toHaveBeenCalledExactlyOnceWith([asset(1).path, asset(2).path], "background");
+  await render([asset(1), { ...asset(2), modifiedAtMs: 10 }]);
+  await advance();
+  expect(requestMetadata).toHaveBeenLastCalledWith([asset(2).path], "background");
 });

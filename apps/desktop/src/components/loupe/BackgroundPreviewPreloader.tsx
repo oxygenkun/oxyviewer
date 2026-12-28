@@ -1,10 +1,11 @@
+import { CandidateCursor, type CandidatePages } from "@/lib/browse/candidatePages";
 import { useEffect, useRef } from "react";
 import { preloadAssetThumbnail } from "@/lib/api";
 import type { AssetSummary } from "@/types";
 import { folderThumbnailKey, getFolderThumbnail, useFolderThumbnailGeneration } from "@/lib/cache/folderThumbnailCache";
 
 interface BackgroundPreviewPreloaderProps {
-  assets: AssetSummary[];
+  pages: CandidatePages;
 }
 
 /**
@@ -12,12 +13,12 @@ interface BackgroundPreviewPreloaderProps {
  * Only one lowest-priority request is submitted at a time, keeping the queue
  * available for loupe, visible, and nearby work.
  */
-export function BackgroundPreviewPreloader({ assets }: BackgroundPreviewPreloaderProps) {
+export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloaderProps) {
   const failed = useRef(new Set<string>());
   const generation = useFolderThumbnailGeneration();
   const previousGeneration = useRef(generation);
-  const candidates = useRef(assets);
-  const cursor = useRef(0);
+  const cursor = useRef(new CandidateCursor());
+  const resume = useRef<number | undefined>(undefined);
   const started = useRef(false);
   const controller = useRef<AbortController | undefined>(undefined);
   const currentKey = useRef<string | undefined>(undefined);
@@ -26,16 +27,25 @@ export function BackgroundPreviewPreloader({ assets }: BackgroundPreviewPreloade
   const pump = useRef<() => void>(() => undefined);
 
   pump.current = () => {
-    if (!mounted.current || running.current) return;
+    if (!mounted.current || running.current || resume.current !== undefined) return;
     let asset: AssetSummary | undefined;
-    while (cursor.current < candidates.current.length) {
-      const candidate = candidates.current[cursor.current++];
+    // A replaced listing can already have every thumbnail in memory.
+    // Yield between chunks even if no new request needs to be sent.
+    for (let scanned = 0; scanned < 2048; scanned++) {
+      const candidate = cursor.current.next();
+      if (!candidate) return;
       if (!getFolderThumbnail(candidate) && !failed.current.has(folderThumbnailKey(candidate))) {
         asset = candidate;
         break;
       }
     }
-    if (!asset) return;
+    if (!asset) {
+      resume.current = window.setTimeout(() => {
+        resume.current = undefined;
+        pump.current();
+      }, 0);
+      return;
+    }
 
     const key = folderThumbnailKey(asset);
     const activeController = new AbortController();
@@ -67,30 +77,31 @@ export function BackgroundPreviewPreloader({ assets }: BackgroundPreviewPreloade
   };
 
   useEffect(() => {
-    candidates.current = assets;
-    cursor.current = 0;
-    const candidateKeys = new Set(
-      assets.map(folderThumbnailKey),
-    );
-    if (currentKey.current && !candidateKeys.has(currentKey.current)) {
+    const appended = cursor.current.update(pages);
+    const key = currentKey.current;
+    if (!appended && key && !pages.some(page => page.some(asset => folderThumbnailKey(asset) === key))) {
       controller.current?.abort();
     }
     pump.current();
-  }, [assets]);
+  }, [pages]);
 
   useEffect(() => {
     if (previousGeneration.current === generation) return;
     previousGeneration.current = generation;
     failed.current.clear();
-    cursor.current = 0;
+    cursor.current.rewind();
     controller.current?.abort();
     pump.current();
   }, [generation]);
 
   useEffect(() => {
     mounted.current = true;
+    pump.current();
     return () => {
       mounted.current = false;
+      window.clearTimeout(resume.current);
+      resume.current = undefined;
+      cursor.current.rewind();
       controller.current?.abort();
     };
   }, []);

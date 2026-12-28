@@ -1,32 +1,69 @@
 import { useEffect, useRef } from "react";
 import { requestMetadata } from "@/lib/api";
 import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
-import type { AssetSummary } from "@/types";
+import { CandidateCursor, type CandidatePages } from "@/lib/browse/candidatePages";
 
-/** Warm markings and tags from discovered sidecars after the first paint. */
-export function useSidecarMetadata(scopeKey: string, assets: readonly AssetSummary[], enabled = true): void {
-  const requested = useRef({ scopeKey, paths: new Set<string>() });
+function listing(scopeKey: string) {
+  return {
+    scopeKey, requested: new Map<string, string>(), cursor: new CandidateCursor(),
+    timer: undefined as ReturnType<typeof setTimeout> | undefined,
+    running: false, enabled: false,
+  };
+}
+
+/** Append immutable pages without postponing the first batch or overlapping
+ * reads. A refreshed directory owns a new cursor and version history. */
+export function useSidecarMetadata(scopeKey: string, pages: CandidatePages, enabled = true): void {
+  const current = useRef<ReturnType<typeof listing> | null>(null);
   useEffect(() => {
     if (!enabled) return;
-    if (requested.current.scopeKey !== scopeKey) requested.current = { scopeKey, paths: new Set() };
-    const seen = requested.current.paths;
-    const paths = assets.filter((asset) => asset.hasSidecar && !seen.has(asset.path)).map((asset) => asset.path);
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let offset = 0;
-    const nextBatch = async () => {
-      const batch = paths.slice(offset, offset + 32).filter((path) => !seen.has(path));
-      offset += 32;
-      for (const path of batch) seen.add(path);
-      try {
-        if (batch.length) acceptMetadataProjections(await requestMetadata(batch, "background"));
-      } catch {
-        for (const path of batch) seen.delete(path);
-        return;
-      }
-      if (!cancelled && offset < paths.length) timer = setTimeout(() => { void nextBatch(); }, 200);
+    const state = current.current?.scopeKey === scopeKey ? current.current : listing(scopeKey);
+    current.current = state;
+    state.enabled = true;
+    return () => {
+      state.enabled = false;
+      clearTimeout(state.timer);
+      state.timer = undefined;
     };
-    if (paths.length) timer = setTimeout(() => { void nextBatch(); }, 200);
-    return () => { cancelled = true; clearTimeout(timer); };
-  }, [scopeKey, assets, enabled]);
+  }, [scopeKey, enabled]);
+
+  useEffect(() => {
+    const state = current.current;
+    if (!enabled || !state) return;
+    const { requested, cursor } = state;
+    cursor.update(pages);
+    if (state.running || state.timer !== undefined) return;
+    const nextBatch = async () => {
+      state.timer = undefined;
+      const batch: string[] = [];
+      // Bound the scan even when the entire folder has no sidecars.
+      for (let scanned = 0; scanned < 2048 && batch.length < 32; scanned++) {
+        const asset = cursor.next();
+        if (!asset) {
+          if (!batch.length) return;
+          break;
+        }
+        if (!asset.hasSidecar) continue;
+        const version = `${asset.modifiedAtMs}:${asset.sizeBytes}`;
+        if (requested.get(asset.path) === version) continue;
+        requested.set(asset.path, version);
+        batch.push(asset.path);
+      }
+      state.running = true;
+      try {
+        if (batch.length) {
+          const result = await requestMetadata(batch, "background");
+          if (current.current === state) acceptMetadataProjections(result);
+        }
+      } catch {
+        for (const path of batch) requested.delete(path);
+        cursor.rewind();
+        return;
+      } finally {
+        state.running = false;
+      }
+      if (state.enabled) state.timer = setTimeout(() => { void nextBatch(); }, batch.length ? 200 : 0);
+    };
+    state.timer = setTimeout(() => { void nextBatch(); }, 200);
+  }, [scopeKey, pages, enabled]);
 }

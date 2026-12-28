@@ -561,9 +561,10 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     if (assetsQuery.data) setLastResult({ scope: resultScope, data: assetsQuery.data });
   }, [assetsQuery.data, resultScope]);
   const resultData = assetsQuery.data ?? (lastResult?.scope === resultScope ? lastResult.data : undefined);
+  const sequentialPages = useMemo(() => resultData?.pages.map(page => page.items) ?? [], [resultData]);
   const sequentialAssets = useMemo(
-    () => resultData?.pages.flatMap((page) => page.items) ?? [],
-    [resultData],
+    () => ([] as AssetSummary[]).concat(...sequentialPages),
+    [sequentialPages],
   );
   const progressivelyEnrichedAssets = useMemo(
     () => progressiveMetadataQuery.data?.pages.flatMap((page) =>
@@ -642,20 +643,34 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const displayedAssets = display.assets;
   const migrationView = useRef({ currentPath, query, progressivelyFilterMetadata, assets });
   migrationView.current = { currentPath, query, progressivelyFilterMetadata, assets };
-  const preloadCandidates = useMemo(() => {
-    const listed = progressivelyFilterMetadata ? assets : cheapAssets;
-    const visibleIds = new Set(listed.map((asset) => asset.id));
-    const candidates = progressivelyFilterMetadata
-      ? progressiveMetadataQuery.data?.pages.flatMap((page) => page.items) ?? []
-      : preloadAssetsQuery.data?.pages.flatMap((page) => page.items) ?? [];
-    return [...listed, ...candidates.filter((asset) => !visibleIds.has(asset.id))];
-  }, [assets, cheapAssets, preloadAssetsQuery.data, progressiveMetadataQuery.data, progressivelyFilterMetadata]);
+  const listed = progressivelyFilterMetadata ? assets : cheapAssets;
+  const extraPages = progressivelyFilterMetadata ? progressiveMetadataQuery.data?.pages : preloadAssetsQuery.data?.pages;
+  // Preserve page identity across appends. Only a filtered listing needs to
+  // exclude its visible IDs from the background tail.
+  const excludeListed = useMemo(() => {
+    if (!extraPages?.length) return;
+    const ids = new Set(listed.map(asset => asset.id));
+    const filtered = new WeakMap<AssetSummary[], AssetSummary[]>();
+    return (page: AssetSummary[]) => {
+      const prior = filtered.get(page);
+      if (prior) return prior;
+      const rest = page.filter(asset => !ids.has(asset.id));
+      filtered.set(page, rest);
+      return rest;
+    };
+  }, [listed, Boolean(extraPages?.length)]);
+  const preloadPages = useMemo(() => {
+    const first = listed === sequentialAssets ? sequentialPages : [listed];
+    return extraPages && excludeListed
+      ? [...first, ...extraPages.map(page => excludeListed(page.items))]
+      : first;
+  }, [listed, sequentialAssets, sequentialPages, extraPages, excludeListed]);
   const sidecarSnapshotRevision = firstPage?.directoryRevision
     ?? firstPage?.snapshotRevision
     ?? progressiveMetadataQuery.data?.pages[0]?.directoryRevision
     ?? progressiveMetadataQuery.data?.pages[0]?.snapshotRevision
     ?? preloadAssetsQuery.data?.pages[0]?.snapshotRevision;
-  useSidecarMetadata(JSON.stringify([activeSession?.id, currentPath, sidecarSnapshotRevision]), preloadCandidates, !tagsMode && !waitingForBrowseMedia);
+  useSidecarMetadata(JSON.stringify([activeSession?.id, currentPath, sidecarSnapshotRevision]), preloadPages, !tagsMode && !waitingForBrowseMedia);
   useEffect(() => {
     if (tagsMode || !activeRootPath || !currentPath || sidecarSnapshotRevision == null) return;
     const timer = window.setTimeout(() => {
@@ -1818,7 +1833,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       activeSession && currentPath ? (
         <BackgroundPreviewPreloader
           key={`${activeSession.id}:${currentPath}`}
-          assets={preloadCandidates}
+          pages={preloadPages}
         />
       ) : null}
       {!isTauri() ? <span className="demo-pill">{t("demoHint")}</span> : null}

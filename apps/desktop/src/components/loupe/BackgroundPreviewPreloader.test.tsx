@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { BackgroundPreviewPreloader } from "./BackgroundPreviewPreloader";
@@ -15,8 +15,8 @@ vi.mock("@/lib/cache/folderThumbnailCache", () => ({
 let root: ReturnType<typeof createRoot>;
 const assets = ["a", "b", "c"].map((id) => ({ id, name: id } as AssetSummary));
 const jobs: Array<{ id: string; signal: AbortSignal; finish: () => void; fail: () => void }> = [];
-const render = async (files: AssetSummary[]) => {
-  await act(async () => root.render(<BackgroundPreviewPreloader assets={files} />));
+const render = async (...pages: AssetSummary[][]) => {
+  await act(async () => root.render(<BackgroundPreviewPreloader pages={pages} />));
 };
 const advance = async (ms = 200) => { await act(async () => vi.advanceTimersByTimeAsync(ms)); };
 beforeEach(() => {
@@ -79,4 +79,25 @@ it("restarts warming after explicit cache invalidation", async () => {
   await render([assets[0]]);
   await advance();
   expect(jobs[0].id).toBe("a");
+});
+
+it("resumes an appended page without looking up retained prefix keys again", async () => {
+  const first = assets.slice(0, 2);
+  mock.ready.add("a");
+  mock.ready.add("b");
+  await render(first);
+  mock.ready.clear();
+  await render(first, [assets[2]]);
+  await advance();
+  expect(jobs.map(job => job.id)).toEqual(["c"]);
+  await render([assets[0], assets[1]], [assets[2]]);
+  await act(async () => jobs[0].finish());
+  await advance();
+  expect(jobs[1].id).toBe("a");
+});
+
+it("preserves the first candidate across a strict effect remount", async () => {
+  await act(async () => root.render(<StrictMode><BackgroundPreviewPreloader pages={[assets]} /></StrictMode>));
+  await advance();
+  expect(jobs.map(job => job.id)).toEqual(["a"]);
 });
