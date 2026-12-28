@@ -124,8 +124,9 @@ export function summarizeTrace(lines) {
   let ambiguous = 0;
   function group(request) {
     const key = origin(request);
-    return groups[key] ??= { requests: 0, hits: 0, joins: 0, starts: 0, sessions: 0,
-      ends: 0, cancelled: 0, readSamples: 0, readBytes: 0, tailsUs: [] };
+    return groups[key] ??= { requests: 0, hits: 0, joins: 0, activeJoins: 0, pendingJoins: 0,
+      starts: 0, sessions: 0, ends: 0, cancelled: 0, readSamples: 0, readBytes: 0,
+      tailsUs: [], workerUs: [], consumersAtEnd: [], decodeMs: [], decodeGateWaitMs: [] };
   }
   // Enqueue logging happens after unlocking. A worker can log its start first.
   for (const row of rows) {
@@ -151,21 +152,32 @@ export function summarizeTrace(lines) {
     switch (row.event) {
       case "hit": group(request).hits++; break;
       case "join_active":
-      case "join_pending": group(request).joins++; break;
+      case "join_pending": {
+        const stats = group(request);
+        stats.joins++;
+        if (row.event === "join_active") stats.activeJoins++;
+        else stats.pendingJoins++;
+        break;
+      }
       case "session_start":
       case "start": {
         const stats = group(request);
         stats.starts++;
         if (session) stats.sessions++;
         if (active.has(key)) ambiguous++;
-        active.set(key, stats);
+        active.set(key, { stats, started: Number(row.us) });
         peak = Math.max(peak, active.size);
         break;
       }
       case "media_return": {
+        // The initial media call does not include any later Interim upgrade.
+        const stats = group(request);
         const bytes = optional(row.read_bytes);
+        const decode = optional(row.decode_ms);
+        const wait = optional(row.wait_ms);
+        if (decode !== undefined) stats.decodeMs.push(decode);
+        if (wait !== undefined) stats.decodeGateWaitMs.push(wait);
         if (bytes !== undefined) {
-          const stats = group(request);
           stats.readSamples++;
           stats.readBytes += bytes;
         }
@@ -173,10 +185,17 @@ export function summarizeTrace(lines) {
       }
       case "session_end":
       case "end": {
-        const stats = active.get(key);
-        if (!stats) { unmatchedEnds++; break; }
+        const producer = active.get(key);
+        if (!producer) { unmatchedEnds++; break; }
         active.delete(key);
+        const { stats, started } = producer;
         stats.ends++;
+        const ended = Number(row.us);
+        if (Number.isSafeInteger(started) && Number.isSafeInteger(ended) && ended >= started) {
+          stats.workerUs.push(ended - started);
+        }
+        // Waiters remaining after cancellation or restart, not delivered images.
+        if (!session && /^\d+$/.test(row.consumers)) stats.consumersAtEnd.push(Number(row.consumers));
         if (row.cancelled === "true") stats.cancelled++;
         const tail = optional(row.tail_us);
         if (tail !== undefined) stats.tailsUs.push(tail);
@@ -185,7 +204,9 @@ export function summarizeTrace(lines) {
     }
   }
   for (const stats of Object.values(groups)) {
-    stats.tailsUs = distribution(stats.tailsUs);
+    for (const field of ["tailsUs", "workerUs", "consumersAtEnd", "decodeMs", "decodeGateWaitMs"]) {
+      stats[field] = distribution(stats[field]);
+    }
     if (!stats.readSamples) stats.readBytes = null;
   }
   const dropped = footer.length ? Number(footer[0].dropped) : null;

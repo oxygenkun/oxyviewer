@@ -11,7 +11,7 @@ test("a promoted neighbor has one producer, separate waiters and a later cache h
       "enqueue id=neighbor-1-0 job=7",
       "request id=loupe-2 level=Full priority=Loupe",
       "join_active id=loupe-2 job=7",
-      "media_return job=7 read_bytes=Some(2048)",
+      "media_return job=7 read_bytes=Some(2048) decode_ms=Some(17) wait_ms=Some(0)",
       "end job=7 consumers=2 cancelled=false tail_us=None",
       "request id=full-2 level=Full priority=Loupe",
       "hit id=full-2 job=7"),
@@ -22,11 +22,44 @@ test("a promoted neighbor has one producer, separate waiters and a later cache h
   assert.equal(report.openAtSnapshot, 0);
   assert.equal(report.groups.neighbor.starts, 1);
   assert.equal(report.groups.neighbor.readBytes, 2048);
+  assert.equal(report.groups.neighbor.consumersAtEnd.max, 2);
+  assert.equal(report.groups.neighbor.workerUs.max, 5);
+  assert.equal(report.groups.neighbor.decodeMs.max, 17);
+  assert.equal(report.groups.neighbor.decodeGateWaitMs.max, 0);
   assert.equal(report.groups.selected.requests, 2);
   assert.equal(report.groups.selected.starts, 0);
   assert.equal(report.groups.selected.joins, 1);
+  assert.equal(report.groups.selected.activeJoins, 1);
+  assert.equal(report.groups.selected.pendingJoins, 0);
   assert.equal(report.groups.selected.hits, 1);
   assert.equal(report.groups.selected.readBytes, null);
+  assert.equal(report.groups.selected.workerUs, null);
+  assert.equal(report.groups.selected.decodeMs, null);
+});
+
+test("a pending join and departed waiters do not multiply shared work", () => {
+  const report = summarizeTrace(trace(
+    "request id=grid-1 level=Thumbnail priority=Preload",
+    "enqueue id=grid-1 job=8",
+    "request id=grid-2 level=Thumbnail priority=Visible",
+    "join_pending id=grid-2 job=8",
+    "start job=8 level=Thumbnail priority=Visible",
+    "media_return job=8 decode_ms=None wait_ms=None",
+    "end job=8 consumers=0 cancelled=false",
+    "request id=grid-3 level=Thumbnail priority=Preload",
+    "enqueue id=grid-3 job=9",
+    "start job=9 level=Thumbnail priority=Preload",
+  ));
+  const { visible, folder } = report.groups;
+  assert.equal(visible.joins, 1);
+  assert.equal(visible.pendingJoins, 1);
+  assert.equal(visible.activeJoins, 0);
+  assert.equal(visible.consumersAtEnd, null);
+  assert.deepEqual(folder.consumersAtEnd, { count: 1, p50: 0, p95: 0, max: 0 });
+  assert.deepEqual(folder.workerUs, { count: 1, p50: 2, p95: 2, max: 2 });
+  assert.equal(folder.decodeMs, null);
+  assert.equal(folder.decodeGateWaitMs, null);
+  assert.equal(report.openAtSnapshot, 1);
 });
 
 test("counts HEIF artifact fallback once and separates sessions from queue jobs", () => {
@@ -44,6 +77,8 @@ test("counts HEIF artifact fallback once and separates sessions from queue jobs"
   assert.equal(report.groups.neighbor.sessions, 1);
   assert.equal(report.groups.neighbor.cancelled, 1);
   assert.equal(report.groups.neighbor.tailsUs.p95, 1200);
+  assert.equal(report.groups.neighbor.workerUs.count, 1);
+  assert.equal(report.groups.neighbor.consumersAtEnd, null);
 });
 
 test("keeps each process separate and exposes incomplete or ambiguous snapshots", () => {

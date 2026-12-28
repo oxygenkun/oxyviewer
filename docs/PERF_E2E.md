@@ -472,8 +472,14 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   资源等级与优先级推断。目录预热只统计 Thumbnail 的 Preload。
   同一匿名标识多次出现时，无法关联的工作归入 unknown。
 - `requests` 统计消费者，`joins` 统计加入在途工作的次数，`hits` 统计命中。
+  按消费者区分加入运行中的 `activeJoins` 和加入排队中的 `pendingJoins`。
   `starts` 只统计生产实际开始，包含 `sessions` 个原生 Full 会话。
   同一次 HEIF 转用缓存产物走普通队列时只记一个请求。
+- 按生产发起者统计以下分布，缺样本时为 null。`workerUs` 从开始到结束，
+  包含 HEIF 会话和取消尾时，按经过的微秒计，不能用作 CPU 时间。
+  `consumersAtEnd` 是普通任务结束时剩余的订阅数，含零值，不能据此推断实际显示次数。
+  `decodeMs` 和 `decodeGateWaitMs` 取自 `media_return` 的解码和准入等待诊断，
+  不含后续的 Interim 升级。
 - `peak` 是追踪顺序中同时在执行的生产任务峰值。`tailsUs` 是已返回任务
   从取消到结束的微秒数，包含关闭时取消的末次选择。`readBytes` 只求和有记录的
   `readSamples`，没有样本时为 null。这里没有统计用户分析任务或物理磁盘流量。
