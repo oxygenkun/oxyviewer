@@ -94,20 +94,26 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         && (asset.kind === "heif" || !!image()?.naturalWidth);
       const input = performance.now();
       perfMark("zoom:input", { selection, delay, browserImages: getBrowserImageStats(), inputMs: input - selected, fullReady: ready(), base: !!image()?.naturalWidth });
+      const dispatch = performance.now();
       if (window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }))) {
         throw new Error("Actual shortcut was ignored");
       }
+      const dispatchMs = performance.now() - dispatch;
+      let frames = 0;
+      let firstFrameMs = 0;
       let response = false;
       while (true) {
         await frame();
         signal.throwIfAborted();
         if (!render.isConnected || render.dataset.assetId !== asset.id) throw new Error("Stale zoom target");
         const elapsed = performance.now() - input;
+        frames++;
+        if (frames === 1) firstFrameMs = elapsed;
         const full = ready();
         const actual = document.querySelector(".loupe__zoom-label")?.textContent?.trim() === "100%";
         if (actual && !response && (image()?.naturalWidth || full)) {
           response = true;
-          perfMark("zoom:response", { selection, elapsed });
+          perfMark("zoom:response", { selection, elapsed, dispatchMs, firstFrameMs, frames });
         }
         if (full || elapsed > 60_000) {
           const box = render.getBoundingClientRect();

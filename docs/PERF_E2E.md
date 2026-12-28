@@ -353,6 +353,10 @@ Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者
 `zoom:select`、`zoom:input`、`zoom:response` 和 `zoom:viewport`。
 inputMs 包括提交选择的时间。response 是首次可画且标签为 100% 的 rAF，
 viewport 复核最终图像尺寸和倍率。HEIF 用完整呈现状态，不能推断单块焦点延迟。
+`zoom:response` 的 `dispatchMs` 只测同步派发快捷键的耗时，
+`firstFrameMs` 与 `elapsed` 均从输入起算，分别到首个回调和满足响应条件的回调。
+`frames` 是到响应时实际收到的 rAF 回调次数。即使只收到一次回调也可能
+已经超过两个刷新周期。这些时间不能证明屏幕已经呈现画面。
 
 GPUI Release 可用 `pnpm gpui:perf zoom 3 <照片路径…>` 和
 `pnpm gpui:perf rapid 3 <照片路径…>`。默认用正式窗口和临时数据目录，
