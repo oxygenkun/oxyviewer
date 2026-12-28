@@ -27,7 +27,7 @@ vi.mock("@/lib/diagnostics/previewDebug", () => ({
 
 import {
   deletePaths, generatedPreview, preloadAssetThumbnail, heifTileUrl, onLibraryDirectoryIndexFailed, watchInputConfig, editInputConfig,
-  listAssets, retrySearchIndex, searchDirectories, startAssetDrag, startHeifFull,
+  listAssets, releaseMediaResource, renewMediaResource, retrySearchIndex, searchDirectories, startAssetDrag, startHeifFull,
 } from "./api";
 import {
   acceptImageProjection,
@@ -200,6 +200,42 @@ describe("generated preview cancellation", () => {
     mocks.listen.mockReset();
     mocks.beginPreviewDebug.mockClear();
     vi.unstubAllGlobals();
+  });
+
+  it("skips further IPC only for a definitively expired immutable resource ID", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    mocks.invoke.mockResolvedValueOnce(false).mockResolvedValue(true);
+    expect(await renewMediaResource("gone")).toBe(false);
+    await releaseMediaResource("gone");
+    expect(await renewMediaResource("gone")).toBe(false);
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("renew_media_resource", { resourceId: "gone" });
+
+    expect(await renewMediaResource("replacement")).toBe(true);
+    await releaseMediaResource("replacement");
+    // Releasing a live registration leaves it eligible for renewal until eviction.
+    expect(await renewMediaResource("replacement")).toBe(true);
+    await releaseMediaResource("replacement");
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "release_media_resource")).toHaveLength(2);
+  });
+
+  it("falls back to native cleanup when the expiry history fills", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    mocks.invoke.mockResolvedValue(false);
+    for (let i = 0; i <= 128; i++) await renewMediaResource(`evicted-${i}`);
+    mocks.invoke.mockClear();
+    await releaseMediaResource("evicted-0");
+    await releaseMediaResource("evicted-1");
+    await releaseMediaResource("evicted-128");
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("release_media_resource", { resourceId: "evicted-0" });
+  });
+
+  it("keeps cleanup and retry after an uncertain renewal", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    mocks.invoke.mockRejectedValueOnce(new Error("offline")).mockResolvedValue(true);
+    await expect(renewMediaResource("uncertain")).rejects.toThrow("offline");
+    await releaseMediaResource("uncertain");
+    expect(mocks.invoke).toHaveBeenCalledWith("release_media_resource", { resourceId: "uncertain" });
+    expect(await renewMediaResource("uncertain")).toBe(true);
   });
 
   it("releases a queued thumbnail lease without waiting for a free browser slot", async () => {

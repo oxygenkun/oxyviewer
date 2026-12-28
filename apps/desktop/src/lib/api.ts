@@ -1272,13 +1272,27 @@ async function requestGeneratedPreview(
   }
 }
 
+// Native IDs are process-scoped and never reassigned. Only an explicit
+// negative renewal proves removal. Release alone still allows republication.
+// Bound this history independently of folder size and shared lease owners.
+const expiredResourceIds = new Set<string>();
+const EXPIRED_RESOURCE_LIMIT = 128;
+
 export async function renewMediaResource(resourceId: string): Promise<boolean> {
   if (!isTauri()) return true;
-  return invoke("renew_media_resource", { resourceId });
+  if (expiredResourceIds.has(resourceId)) return false;
+  const live = await invoke("renew_media_resource", { resourceId });
+  if (live === false) {
+    expiredResourceIds.add(resourceId);
+    if (expiredResourceIds.size > EXPIRED_RESOURCE_LIMIT) {
+      expiredResourceIds.delete(expiredResourceIds.values().next().value!);
+    }
+  }
+  return live;
 }
 
 export async function releaseMediaResource(resourceId: string): Promise<void> {
-  if (!isTauri()) return;
+  if (!isTauri() || expiredResourceIds.has(resourceId)) return;
   await invoke("release_media_resource", { resourceId });
 }
 
