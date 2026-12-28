@@ -150,6 +150,11 @@ foreground thumbnail with only a background subscriber left gets a temporary
 preload priority until it finishes, is cancelled or regains a foreground reader.
 
 GPUI reads filmstrip labels from the same tag summaries as the inspector.
+[Each batch](research/2026-12-29-grid-work.md#one-tag-snapshot-per-gpui-batch)
+reads global picker usage once alongside ordered assignment IDs and embedded
+versions in one read snapshot. The next batch checks again. Receiving the
+same Ready projection through both the inbox and batch reply invalidates
+selection statistics only once.
 A committed assignment updates the affected photos without reloading camera
 details or prefetching neighbors. The XMP indicator stays in the inspector
 header.

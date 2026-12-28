@@ -605,14 +605,10 @@ impl Viewer {
                     }
                 }
             }
-            let tags = app
-                .tags
-                .asset_tag_assignments_by_path(&paths)
-                .and_then(|rows| {
-                    let embedded = app.tags.embedded_tag_versions(&paths)?;
-                    Ok((app.tags.custom_tags()?, rows, embedded))
-                })
-                .map_err(|e| e.to_string());
+            if app.runtime.is_stopping() || tx.is_closed() {
+                return;
+            }
+            let tags = app.tags.summaries(paths).map_err(|e| e.to_string());
             let _ = tx.try_send((tags, failure, failed, projections));
         };
         if let Err(e) = self
@@ -635,7 +631,8 @@ impl Viewer {
                 }
                 view.management.reading = false;
                 match result {
-                    Ok((Ok((all, rows, embedded)), failure, failed, projections)) => {
+                    Ok((Ok(summary), failure, failed, projections)) => {
+                        let all = summary.vocabulary;
                         view.management.failed.extend(failed);
                         let mut updated = Vec::new();
                         for p in projections {
@@ -689,13 +686,12 @@ impl Viewer {
                             view.management.notice = failure;
                         }
                         let mut changed_tags = Vec::new();
-                        for row in rows {
+                        for row in summary.assets {
                             if let Some(i) = view.session.index(&row.path) {
-                                let tags: Vec<_> =
-                                    row.assignments.into_iter().map(|a| a.tag.id).collect();
+                                let tags = row.ids;
                                 let marks = &mut view.session.marks[i];
-                                let has_embedded = embedded.get(&row.path).is_some_and(|version| {
-                                    marks.file.is_none_or(|f| (f.bytes, f.modified) == *version)
+                                let has_embedded = row.embedded_version.is_some_and(|version| {
+                                    marks.file.is_none_or(|f| (f.bytes, f.modified) == version)
                                 });
                                 let previous = marks.embedded_tags.replace(has_embedded);
                                 if tags != marks.tags

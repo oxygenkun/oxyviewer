@@ -51,6 +51,18 @@ pub struct Tags {
     store: Arc<Store>,
 }
 
+/// Native grid summaries share one vocabulary, including global picker statistics.
+pub struct TagSummaries {
+    pub vocabulary: Vec<CustomTag>,
+    pub assets: Vec<AssetTagSummary>,
+}
+
+pub struct AssetTagSummary {
+    pub path: PathBuf,
+    pub ids: Vec<CustomTagId>,
+    pub embedded_version: Option<(u64, u64)>,
+}
+
 impl Tags {
     pub(crate) fn new(store: Arc<Store>) -> Self {
         Self { store }
@@ -77,6 +89,55 @@ impl Tags {
             &self.store.read(),
             &serde_json::to_string(paths)?,
         )?)
+    }
+
+    /// Read a visible batch from one snapshot. Return even untagged paths so
+    /// an earlier assignment or embedded observation can be cleared.
+    pub fn summaries(&self, paths: Vec<PathBuf>) -> Result<TagSummaries, TagError> {
+        let paths_json = serde_json::to_string(&paths)?;
+        let keys = selection_paths(&paths);
+        let (vocabulary, assignments, embedded) = {
+            let mut reader = self.store.read();
+            let snapshot = reader.transaction().map_err(StoreError::from)?;
+            (
+                repo::list_tags(&snapshot)?,
+                repo::assigned_tag_ids(&snapshot, &keys)?,
+                repo::embedded_tag_versions(&snapshot, &paths_json)?,
+            )
+        };
+        // Keep picker order without scanning the vocabulary for every photo.
+        let mut by_path = HashMap::<String, Vec<usize>>::new();
+        if !assignments.is_empty() {
+            let order: HashMap<_, _> = vocabulary
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (t.id, i))
+                .collect();
+            for (path, id) in assignments {
+                if let Some(&index) = order.get(&id) {
+                    by_path.entry(path).or_default().push(index);
+                }
+            }
+            for ids in by_path.values_mut() {
+                ids.sort_unstable();
+                ids.dedup();
+            }
+        }
+        let assets = paths
+            .into_iter()
+            .zip(keys)
+            .map(|(path, key)| AssetTagSummary {
+                ids: by_path
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .map(|&i| vocabulary[i].id)
+                    .collect(),
+                embedded_version: embedded.get(&path).copied(),
+                path,
+            })
+            .collect();
+        Ok(TagSummaries { vocabulary, assets })
     }
 
     /// Match selected subtrees or filter by the presence of any known tag.
@@ -833,6 +894,49 @@ mod tests {
             .find(|assignment| assignment.tag.id == tag.id)
             .unwrap();
         assert_eq!(assignment.assigned_count, 1);
+    }
+
+    #[test]
+    fn summaries_preserve_vocabulary_order_versions_and_empty_rows() {
+        let (tags, store) = in_memory_with_store();
+        let parent = tags.create_custom_tag(None, "Parent").unwrap();
+        let child = tags.create_custom_tag(Some(parent.id), "Child").unwrap();
+        let other = tags.create_custom_tag(None, "Other").unwrap();
+        let a = PathBuf::from("/a.jpg");
+        let b = PathBuf::from("/b.jpg");
+        let paths = vec![a.clone(), b, a.clone()];
+        tags.set_asset_tag(&paths[..1], child.id, true).unwrap();
+        tags.set_asset_tag(&[a, "/outside.jpg".into()], other.id, true)
+            .unwrap();
+        store
+            .write()
+            .execute(
+                "INSERT INTO tag_observations(asset_path,source_size,source_modified,keywords)
+                 VALUES ('/a.jpg',10,20,'[\"keyword\"]'),('/b.jpg',30,40,'[]')",
+                [],
+            )
+            .unwrap();
+        let expected = tags.asset_tag_assignments_by_path(&paths).unwrap();
+        let batch = tags.summaries(paths.clone()).unwrap();
+        assert_eq!(batch.vocabulary, tags.custom_tags().unwrap());
+        assert_eq!(batch.assets.len(), paths.len());
+        for (row, old) in batch.assets.iter().zip(expected) {
+            assert_eq!(row.path, old.path);
+            assert_eq!(
+                row.ids,
+                old.assignments.iter().map(|a| a.tag.id).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(batch.assets[0].ids, [other.id, child.id]);
+        assert_eq!(batch.assets[0].embedded_version, Some((10, 20)));
+        assert_eq!(batch.assets[1].embedded_version, None);
+        tags.set_asset_tag(&paths[..1], child.id, false).unwrap();
+        let next = tags.summaries(paths).unwrap();
+        assert_eq!(next.assets[0].ids, [other.id]);
+        assert_eq!(next.vocabulary, tags.custom_tags().unwrap());
+        let empty = tags.summaries(Vec::new()).unwrap();
+        assert!(empty.assets.is_empty());
+        assert_eq!(empty.vocabulary, next.vocabulary);
     }
 
     #[test]
