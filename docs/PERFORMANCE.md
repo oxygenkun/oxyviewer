@@ -440,6 +440,14 @@ the pin limit releases the oldest unprotected pin first while keeping
 the pixels available. Each hard limit still applies when every entry is
 protected. Size snapshots held by React contain only width and height.
 
+The WebView grid and filmstrip share outstanding visible summary requests
+for the same path, modification time, size and sidecar presence. A viewport
+change sends newly visible paths immediately. After the reply, later visits
+can revalidate XMP through Core. Refreshing a directory reissues its visible
+requests and discards late batch replies for those paths. A failed batch
+can retry paths shared by another request that are still visible.
+Filter, background, edit and selected detail requests remain independent.
+
 Metadata summary and detail admission each capture the adjacent XMP once. The worker derives
 markings and keywords from the same bytes used for the projection fingerprint,
 and cache hits reuse the summary projection. Tag reconciliation verifies the

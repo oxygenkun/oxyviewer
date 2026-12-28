@@ -1,6 +1,10 @@
 import { create } from "zustand";
 import type { AssetSummary, MetadataPatch, MetadataProjection } from "@/types";
 
+function parentDirectory(path: string): string {
+  return path.replace(/[\\/][^\\/]+$/, "").toLocaleLowerCase();
+}
+
 const projectedAssets = new WeakMap<AssetSummary, AssetSummary>();
 const pendingNotifications = new Map<string, MetadataProjection>();
 let notificationFrame: number | undefined;
@@ -53,8 +57,7 @@ export const useMetadataProjectionStore = create<MetadataProjectionState>((set) 
     const normalized = directory.replace(/[\\/]+$/, "").toLocaleLowerCase();
     return {
       records: Object.fromEntries(Object.entries(state.records).filter(([path]) => {
-        const parent = path.replace(/[\\/][^\\/]+$/, "").toLocaleLowerCase();
-        return parent !== normalized;
+        return parentDirectory(path) !== normalized;
       })),
     };
   }),
@@ -117,15 +120,75 @@ export function useAssetMetadata(asset: AssetSummary): AssetSummary {
   return useMetadataProjectionStore((state) => projectAssetMetadata(asset, state.records[asset.path]));
 }
 
+// Share only the outstanding visible IPC. A later visit must go back to
+// Core even on a Ready hit, since the sidecar may have changed independently.
+interface VisibleRequest { version: string; shared: boolean }
+const visibleRequests = new Map<string, VisibleRequest>();
+
+type VisibleRead = (paths: string[], priority: "visible") => Promise<MetadataProjection[]>;
+const viewports = new Set<{ sources: ReadonlyMap<string, string>; read: VisibleRead }>();
+
+export function observeVisibleMetadata(sources: ReadonlyMap<string, string>, read: VisibleRead) {
+  const viewport = { sources, read };
+  viewports.add(viewport);
+  void requestVisibleMetadata(sources, read);
+  return () => { viewports.delete(viewport); };
+}
+
+async function requestVisibleMetadata(
+  sources: ReadonlyMap<string, string>,
+  read: VisibleRead,
+): Promise<void> {
+  const batch = new Map<string, VisibleRequest>();
+  for (const [path, version] of sources) {
+    const pending = visibleRequests.get(path);
+    if (pending?.version === version) {
+      pending.shared = true;
+      continue;
+    }
+    const request = { version, shared: false };
+    visibleRequests.set(path, request);
+    batch.set(path, request);
+  }
+  if (!batch.size) return;
+  const retry = new Map<string, string>();
+  try {
+    const results = await read([...batch.keys()], "visible");
+    acceptMetadataProjections(results.filter(({ path }) =>
+      batch.has(path) && visibleRequests.get(path) === batch.get(path)));
+  } catch {
+    // A missing file can fail the entire native batch. Preserve the next
+    // viewport's demand for overlapping paths, without retrying on our own.
+    for (const [path, request] of batch) {
+      if (!request.shared || visibleRequests.get(path) !== request) continue;
+      if ([...viewports].some(view => view.sources.get(path) === request.version)) {
+        retry.set(path, request.version);
+      }
+    }
+  } finally {
+    for (const [path, request] of batch) {
+      if (visibleRequests.get(path) === request) visibleRequests.delete(path);
+    }
+  }
+  if (retry.size) await requestVisibleMetadata(retry, read);
+}
+
 export function invalidateMetadataDirectory(directory: string) {
   const normalized = directory.replace(/[\\/]+$/, "").toLocaleLowerCase();
-  for (const path of pendingNotifications.keys()) {
-    if (path.replace(/[\\/][^\\/]+$/, "").toLocaleLowerCase() === normalized) pendingNotifications.delete(path);
+  for (const pending of [visibleRequests, pendingNotifications]) {
+    for (const path of pending.keys()) {
+      if (parentDirectory(path) === normalized) pending.delete(path);
+    }
   }
   useMetadataProjectionStore.getState().invalidateDirectory(directory);
+  for (const { sources, read } of viewports) {
+    const visible = new Map([...sources].filter(([path]) => parentDirectory(path) === normalized));
+    void requestVisibleMetadata(visible, read);
+  }
 }
 
 export function invalidateMetadataAsset(path: string) {
+  visibleRequests.delete(path);
   pendingNotifications.delete(path);
   useMetadataProjectionStore.setState((state) => {
     if (!state.records[path]) return state;

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { requestMetadata } from "@/lib/api";
 import { Filmstrip } from "./Filmstrip";
 import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { useWorkspaceStore } from "@/store";
@@ -175,4 +176,16 @@ it("reuses the active position and selection through a 100,000-item jump and rev
   expect(virtual.scrollToIndex).toHaveBeenCalledWith(2, { align: "auto" });
   expect(host.querySelectorAll(".is-selected")).toHaveLength(2);
   expect(host.querySelector('[data-filmstrip-asset-id="a2"].is-active.is-selected')).not.toBeNull();
+});
+
+it("rechecks the active photo when only the file version or sidecar presence changes", async () => {
+  const read = vi.mocked(requestMetadata);
+  read.mockClear();
+  const original = assets[20];
+  await render(original);
+  await render({ ...original, rating: 3 });
+  await render({ ...original, sizeBytes: 2048 });
+  await render({ ...original, sizeBytes: 2048, hasSidecar: true });
+  await render({ ...original, kind: "video" });
+  expect(read.mock.calls).toEqual(Array(3).fill([[original.path], "visible"]));
 });

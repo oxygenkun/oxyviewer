@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary, MetadataProjection } from "@/types";
 import {
   acceptMetadataProjection,
@@ -7,6 +7,7 @@ import {
   applyMetadataProjectionPatch,
   invalidateMetadataAsset,
   invalidateMetadataDirectory,
+  observeVisibleMetadata,
   projectAssetMetadata,
   queueMetadataProjection,
   flushMetadataProjections,
@@ -130,5 +131,90 @@ describe("metadata projection mirror", () => {
 
     expect(useMetadataProjectionStore.getState().records[asset.path]).toBeUndefined();
     expect(useMetadataProjectionStore.getState().records["C:\\photos\\two.jpg"]).toBeDefined();
+  });
+});
+
+describe("visible metadata requests", () => {
+  const other = "C:\\other\\two.jpg";
+  function pendingBatch() {
+    let resolve!: (rows: MetadataProjection[]) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<MetadataProjection[]>((done, fail) => {
+      resolve = done;
+      reject = fail;
+    });
+    return { promise, resolve, reject };
+  }
+  const stops: Array<() => void> = [];
+  const observe = (read: (paths: string[]) => Promise<MetadataProjection[]>, ...paths: string[]) => {
+    const stop = observeVisibleMetadata(new Map(paths.map(path => [path, "same"])), read);
+    stops.push(stop);
+    return stop;
+  };
+  afterEach(() => {
+    for (const stop of stops.splice(0)) stop();
+    useMetadataProjectionStore.setState({ records: {} });
+  });
+
+  it("submits new paths immediately and checks XMP again after the first request settles", async () => {
+    const pending = pendingBatch();
+    const read = vi.fn(async (paths: string[]) => paths.map(path => ({ ...projection(2, 4), path })))
+      .mockReturnValueOnce(pending.promise);
+    observe(read, asset.path);
+    observe(read, asset.path, other);
+    expect(read.mock.calls).toEqual([[[asset.path], "visible"], [[other], "visible"]]);
+    pending.resolve([projection(1, 2)]);
+    await pending.promise;
+    expect(useMetadataProjectionStore.getState().records[asset.path].rating).toBe(2);
+    observe(read, asset.path);
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(useMetadataProjectionStore.getState().records[asset.path].rating).toBe(4);
+  });
+
+  it("does not let a replaced file finish or release the new request at the same path", async () => {
+    const old = pendingBatch();
+    const next = pendingBatch();
+    const read = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    observe(read, asset.path)();
+    const replacement = new Map([[asset.path, "replacement"]]);
+    stops.push(observeVisibleMetadata(replacement, read));
+    old.resolve([projection(7, 1)]);
+    await old.promise;
+    expect(useMetadataProjectionStore.getState().records[asset.path]).toBeUndefined();
+    stops.push(observeVisibleMetadata(replacement, read));
+    expect(read).toHaveBeenCalledTimes(2);
+    next.resolve([projection(8, 4)]);
+    await next.promise;
+    expect(useMetadataProjectionStore.getState().records[asset.path].rating).toBe(4);
+  });
+
+  it("refreshes only the affected visible directory and fences replies from before refresh or deletion", async () => {
+    const old = pendingBatch();
+    const next = pendingBatch();
+    const read = vi.fn().mockReturnValueOnce(old.promise).mockReturnValueOnce(next.promise);
+    observe(read, asset.path, other);
+    invalidateMetadataDirectory("C:\\PHOTOS\\");
+    expect(read).toHaveBeenLastCalledWith([asset.path], "visible");
+    old.resolve([projection(8, 1), { ...projection(7, 4), path: other }]);
+    await old.promise;
+    observe(read, asset.path);
+    expect(read).toHaveBeenCalledTimes(2);
+    invalidateMetadataAsset(asset.path);
+    next.resolve([projection(9, 4)]);
+    await next.promise;
+    expect(Object.keys(useMetadataProjectionStore.getState().records)).toEqual([other]);
+  });
+
+  it("replays only still-visible shared demand on batch failure and stops on a second failure", async () => {
+    const old = pendingBatch();
+    const read = vi.fn().mockReturnValueOnce(old.promise).mockRejectedValue(new Error("gone"));
+    const stop = observe(read, asset.path, other);
+    observe(read, other)();
+    observe(read, asset.path);
+    stop();
+    old.reject(new Error("removed"));
+    await old.promise.catch(() => undefined);
+    expect(read.mock.calls).toEqual([[[asset.path, other], "visible"], [[asset.path], "visible"]]);
   });
 });

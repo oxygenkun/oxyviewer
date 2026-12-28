@@ -7,13 +7,13 @@ import {
   gridRowForAsset,
   virtualAssetCount,
 } from "@/lib/assets/assetViewPosition";
-import { requestMetadata, startAssetDrag } from "@/lib/api";
+import { startAssetDrag } from "@/lib/api";
 import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { useAssetDrag } from "@/lib/hooks/useAssetDrag";
 import type { MessageKey } from "@/lib/i18n";
 import { useExternalAppSettings } from "@/lib/media/externalApps";
 import { AssetContextMenu, type AssetMenuTarget, type FolderMenuTarget } from "./AssetContextMenu";
-import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
+import { useVisibleMetadata } from "@/lib/hooks/useVisibleMetadata";
 import { useViewerCommands } from "@/lib/hooks/useViewerCommands";
 import {
   PreviewScheduleScope,
@@ -426,16 +426,7 @@ function VirtualGrid({
       return asset ? { asset, visible, distance: distance + columnIndex } : undefined;
     }).filter((candidate) => candidate !== undefined);
   }), [getAsset, columns, folders.length, rows, viewportCenter]);
-  const visibleMetadataPaths = scheduleCandidates
-    .filter((candidate) => candidate.visible && candidate.asset.kind !== "video")
-    .map((candidate) => candidate.asset.path);
-  const visibleMetadataSignature = visibleMetadataPaths.join("\u0000");
-  useEffect(() => {
-    if (!visibleMetadataPaths.length) return;
-    void requestMetadata(visibleMetadataPaths, "visible")
-      .then(acceptMetadataProjections)
-      .catch(() => undefined);
-  }, [visibleMetadataSignature]);
+  useVisibleMetadata(scheduleCandidates.flatMap(({ asset, visible }) => visible ? [asset] : []));
   useEffect(() => viewportSchedule.reconcileViewport(scheduleCandidates, items => {
     const selected = items.find(({ asset, visible }) => visible && asset.id === activeId);
     return viewportPreviewIntents(items, selected?.asset);

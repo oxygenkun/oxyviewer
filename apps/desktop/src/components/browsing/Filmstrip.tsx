@@ -2,9 +2,8 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { FILMSTRIP_GAP, filmstripItemWidth, filmstripWindow, orderVisibleFilmstripItems, shouldFetchFilmstripPage } from "@/lib/preview/loupe";
-import { requestMetadata } from "@/lib/api";
 import { getBatchedAssetTags } from "@/lib/assets/assetTagBatch";
-import { acceptMetadataProjections } from "@/lib/projection/metadataProjection";
+import { useVisibleMetadata } from "@/lib/hooks/useVisibleMetadata";
 import { filmstripPreviewIntents, PreviewScheduleScope } from "@/lib/preview/previewScheduling";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
@@ -108,14 +107,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
       .filter((id) => id !== active.id)
       .flatMap((id) => byId.get(id) ?? [])];
   }, [active, byId, visibleFilmstripIds]);
-  const visibleMetadataPaths = visibleFilmstripAssets.filter(asset => asset.kind !== "video").map((asset) => asset.path);
-  const visibleMetadataSignature = visibleMetadataPaths.join("\u0000");
-  useEffect(() => {
-    if (!visibleMetadataPaths.length) return;
-    void requestMetadata(visibleMetadataPaths, "visible")
-      .then(acceptMetadataProjections)
-      .catch(() => undefined);
-  }, [visibleMetadataSignature]);
+  useVisibleMetadata(visibleFilmstripAssets);
 
   useEffect(() => filmstripSchedule.reconcileViewport(
     slots.flatMap(({ item, asset }) => {

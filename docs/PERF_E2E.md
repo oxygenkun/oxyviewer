@@ -358,6 +358,13 @@ The 800/150 ms first-preview budgets are unchanged.
 `pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
 视口和共享请求优先级、目录副本传输与失效、取消后补取、筛选与摘要唤醒、
 JPEG 缩略图转换和准入。首次 Rust 编译另计。
+只改可见摘要合并时可运行下列短测，覆盖胶片栏同路径换图、XMP 复查、
+重叠批次失败、刷新与删除后旧回复丢弃。
+
+```sh
+pnpm --filter @oxyviewer/desktop exec vitest run src/lib/projection/metadataProjection.test.ts src/components/browsing/Filmstrip.test.tsx
+```
+
 复查真实内嵌 JPEG 与渐进 JPEG 时，在相机夹具齐全的环境运行
 
 ```sh
