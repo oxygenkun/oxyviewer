@@ -362,6 +362,21 @@ GPUI 报告含 trace 和邻图预算、解码数据，WebView 原生事件在 st
 这是截止时刻的快照。没有返回事件的请求仍可能在执行，不能按零耗时处理。
 Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏。
 
+可用 `node tests/perf/preview-work.mjs <报告或日志路径> ...` 离线汇总。
+支持 GPUI 的 JSON 和 `.json.failed`，以及 WebView 每个进程的 stderr。
+每次运行输出一行 JSON。先核对 `dropped`、`ambiguous`、`unmatchedEnds`
+和 `openAtSnapshot`。缺少末尾计数时 `dropped` 为 null。
+
+- 按初始请求分组。优先读 HEIF 目的及 GPUI 请求标识，其余用入口的
+  资源等级与优先级推断。目录预热只统计 Thumbnail 的 Preload。
+  同一匿名标识多次出现时，无法关联的工作归入 unknown。
+- `requests` 统计消费者，`joins` 统计加入在途工作的次数，`hits` 统计命中。
+  `starts` 只统计生产实际开始，包含 `sessions` 个原生 Full 会话。
+  同一次 HEIF 转用缓存产物走普通队列时只记一个请求。
+- `peak` 是追踪顺序中同时在执行的生产任务峰值。`tailsUs` 是已返回任务
+  从取消到结束的微秒数，包含关闭时取消的末次选择。`readBytes` 只求和有记录的
+  `readSamples`，没有样本时为 null。这里没有统计用户分析任务或物理磁盘流量。
+
 窗口会被遮挡时可另跑 GPUI 服务层的 30 分钟循环。准备 12 张无需区域
 加载的普通相机 JPG，使用绝对目录。每次检查预览、元数据、缩略图和
 Full 瓦片覆盖，持有 CPU 瓦片 3 秒，结束检查租约与工作线程。
