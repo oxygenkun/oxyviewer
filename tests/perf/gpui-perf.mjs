@@ -116,7 +116,8 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     const released = mode === "grid" || mode === "scroll" ||
       measurements.some(m => m.leases === 0 && m.reads === 0);
     const trace = process.env.OXY_PREVIEW_TRACE === "1"
-      ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace "))
+      ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace ") ||
+        line.startsWith("analysis_timing "))
       : undefined;
     const pans = measurements.filter(m => m.pan_step);
     const moved = scenario !== "pan-step" || pans.every((row, i) =>

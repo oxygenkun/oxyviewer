@@ -4,6 +4,54 @@ import { summarizeReport, summarizeTrace } from "./preview-work.mjs";
 
 const trace = (...events) => events.map((event, i) => `preview_trace us=${i} event=${event}`);
 
+test("reports people pipeline stages separately, including empty claims and receive waits", () => {
+  const lines = [
+    ...trace("request id=grid-1 level=Thumbnail priority=Preload"),
+    "analysis_timing stage=prepare_claim ms=3.750",
+    "analysis_timing stage=prepare_send_wait ms=0.000",
+    "analysis_timing stage=infer_receive_wait ms=0.250",
+    "analysis_timing stage=infer ms=10.500",
+    "analysis_timing stage=infer_send_wait ms=1.001",
+    "analysis_timing stage=save ms=2.000",
+    "analysis_timing stage=prepare_claim ms=0.125",
+    "analysis_timing stage=infer_receive_wait ms=0.500",
+    "jpeg_timing metadata_ms=0.200 decode_ms=12.000 resize_ms=2.010 orient_ms=0.009",
+    "preview_trace dropped=0",
+  ];
+  const [report] = summarizeReport(lines.join("\r\n"));
+  assert.deepEqual(Object.keys(report.groups), ["folder"]);
+  assert.equal(report.groups.folder.starts, 0);
+  assert.equal(report.groups.folder.decodeMs, null);
+  const stages = report.peopleAnalysisMs;
+  assert.deepEqual(stages.prepare_claim, { count: 2, p50: 0.125, p95: 3.75, max: 3.75 });
+  assert.equal(stages.prepare_send_wait.p50, 0);
+  assert.equal(stages.infer_receive_wait.count, 2);
+  assert.equal(stages.infer.p50, 10.5);
+  assert.equal(stages.infer_send_wait.p50, 1.001);
+  assert.equal(stages.save.count, 1);
+});
+
+test("analysis-only logs, missing stages and per-process GPUI traces do not invent preview work", () => {
+  const line = "analysis_timing stage=infer ms=1.001";
+  const [analysis] = summarizeReport([line, "analysis_timing stage=save ms=NaN",
+    "analysis_timing stage=infer ms=-1", "analysis_timing stage=infer ms=1.2 trailing",
+    "analysis_timing stage=unknown ms=9.000"].join("\n"));
+  assert.deepEqual(Object.keys(analysis), ["peopleAnalysisMs"]);
+  assert.equal(analysis.peopleAnalysisMs.infer.count, 1);
+  assert.equal(analysis.peopleAnalysisMs.save, null);
+  assert.equal(analysis.peopleAnalysisMs.unknown, undefined);
+  const preview = ["preview_trace dropped=0"];
+  const [first, second, third] = summarizeReport(JSON.stringify({ samples: [
+    { trace: [...preview, line] },
+    { trace: [...preview, "analysis_timing stage=save ms=7.000"] },
+    { trace: preview },
+  ] }));
+  assert.deepEqual(first.peopleAnalysisMs, analysis.peopleAnalysisMs);
+  assert.equal(second.peopleAnalysisMs.infer, null);
+  assert.equal(second.peopleAnalysisMs.save.p50, 7);
+  assert.equal(third.peopleAnalysisMs, null);
+});
+
 test("a promoted neighbor has one producer, separate waiters and a later cache hit", () => {
   const report = summarizeTrace([
     ...trace("request id=neighbor-1-0 level=Full priority=Loupe",

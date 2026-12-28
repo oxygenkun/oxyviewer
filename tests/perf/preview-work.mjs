@@ -8,6 +8,19 @@ export function distribution(values) {
   return { count: values.length, p50: percentile(.5), p95: percentile(.95), max: values.at(-1) };
 }
 
+// The people pipeline has no preview job IDs. Claim and receive also time
+// their terminal empty result, so only report samples for individual stages.
+function peopleTimings(lines) {
+  const stages = ["prepare_claim", "prepare_send_wait", "infer_receive_wait", "infer", "infer_send_wait", "save"];
+  const samples = new Map(stages.map(stage => [stage, []]));
+  for (const line of lines) {
+    const match = /^analysis_timing stage=(\w+) ms=(\d+(?:\.\d+)?)$/.exec(line);
+    if (match && Number.isFinite(Number(match[2]))) samples.get(match[1])?.push(Number(match[2]));
+  }
+  if (!stages.some(stage => samples.get(stage).length)) return null;
+  return Object.fromEntries(stages.map(stage => [stage, distribution(samples.get(stage))]));
+}
+
 function optional(value) {
   const digits = /^Some\((\d+)\)$/.exec(value);
   return digits ? Number(digits[1]) : undefined;
@@ -112,8 +125,10 @@ function selectedFullWaits(rows, requests, admissions) {
 }
 
 export function summarizeTrace(lines) {
+  const peopleAnalysisMs = peopleTimings(lines);
   const rows = lines.filter(line => line.startsWith("preview_trace ")).map(line =>
     Object.fromEntries(line.split(" ").slice(1).map(field => field.split("="))));
+  if (!rows.length && peopleAnalysisMs) return { peopleAnalysisMs };
   if (!rows.length) throw new Error("Missing preview trace");
   const footer = rows.filter(row => row.dropped !== undefined);
   if (footer.length > 1) throw new Error("Expected one process per trace");
@@ -227,7 +242,7 @@ export function summarizeTrace(lines) {
   const dropped = footer.length ? Number(footer[0].dropped) : null;
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
-  return { dropped, peak, fullWaits,
+  return { dropped, peak, fullWaits, peopleAnalysisMs,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };
 }
 

@@ -583,6 +583,11 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
 每次运行输出一行 JSON。先核对 `dropped`、`ambiguous`、`unmatchedEnds`
 和 `openAtSnapshot`。缺少末尾计数时 `dropped` 为 null。
 
+- 已启动人物分析时，另设 `OXY_ANALYSIS_TIMING=1`。GPUI 开启预览追踪时也会
+  保存 `analysis_timing` 行，WebView 可直接复算 stderr。`peopleAnalysisMs`
+  单列领取、推理、保存和三个阶段间等待的毫秒分布。领取和接收含最后一次空结果，
+  不能从样本数推算完成照片数。只有分析日志时仅输出该字段。
+  分析没有共享的预览作业编号，不把 JPEG 解码耗时按时间相近归给分析。
 - 按初始请求分组。优先读 HEIF 目的及 GPUI 请求标识，其余用入口的
   资源等级与优先级推断。目录预热只统计 Thumbnail 的 Preload。
   同一匿名标识多次出现时，无法关联的工作归入 unknown。
@@ -602,7 +607,7 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   不含后续的 Interim 升级。
 - `peak` 是追踪顺序中同时在执行的生产任务峰值。`tailsUs` 是已返回任务
   从取消到结束的微秒数，包含关闭时取消的末次选择。`readBytes` 只求和有记录的
-  `readSamples`，没有样本时为 null。这里没有统计用户分析任务或物理磁盘流量。
+  `readSamples`，没有样本时为 null。字节数不含独立分析任务，也不代表物理磁盘流量。
 - `fullWaits` 只统计最初由选中项发起、已开始且开始时仍有效的 Full 生产。
   普通产物与 HEIF 会话共用 `slots` 个工作线程。入队时刻在解锁前采样，
   允许工作线程先写开始日志。`queuedUs` 从入队算到工作线程的开始记录。
