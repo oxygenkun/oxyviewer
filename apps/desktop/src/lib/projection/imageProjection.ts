@@ -5,6 +5,8 @@ import type { PreviewResult as NativePreviewResult } from "@/generated/contracts
 import {
   clearBrowserImageResources,
   discardBrowserImageResource,
+  hasLeasedBrowserImage,
+  touchBrowserImage,
 } from "@/lib/cache/browserImageCache";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 import { sharedThumbnailRequests } from "@/lib/preview/sharedThumbnailRequests";
@@ -20,17 +22,35 @@ type Levels = Partial<Record<RenderLevel, ImageProjectionMirror>>;
 const records = new Map<string, Levels>();
 // The last owner can leave after a successful preload, e.g. on pixel eviction.
 // A later mount's retain must not turn that old lease back into a live one.
-const preloadOwners = new WeakMap<ImageProjectionMirror, MediaResourceOwners>();
+const preloadOwners = new WeakMap<ImageProjectionMirror, { group: MediaResourceOwners; sourceKey?: string }>();
 
-export function noteFullPreload(path: string, id: string) {
+export function noteFullPreload(path: string, id: string, sourceKey?: string) {
   const current = getImageProjection(path, "full");
-  if (current?.result?.resource?.resourceId !== id || preloadOwners.has(current)) return;
+  if (current?.result?.resource?.resourceId !== id) return;
   const group = mediaResourceOwners(id);
-  if (group) preloadOwners.set(current, group);
+  const previous = preloadOwners.get(current);
+  if (!group || (previous && previous.group !== group)) return;
+  const url = current.result.url;
+  const retained = sourceKey && url && hasLeasedBrowserImage(url, id);
+  preloadOwners.set(current, { group, sourceKey: retained ? sourceKey : undefined });
 }
 
 export function releasedFullPreload(record?: ImageProjectionMirror) {
-  return record && preloadOwners.get(record)?.count === 0 ? record.result?.resource?.resourceId : undefined;
+  return record && preloadOwners.get(record)?.group.count === 0 ? record.result?.resource?.resourceId : undefined;
+}
+
+/** Only a speculative repeat may skip admission. Selection still validates
+ * the native source even if these pixels are immediately drawable. */
+export function reuseFullPreload(path: string, sourceKey: string): boolean {
+  const current = getImageProjection(path, "full");
+  if (current?.status !== "ready") return false;
+  const result = current.result;
+  const preload = preloadOwners.get(current);
+  if (preload?.sourceKey !== sourceKey || !preload.group.count
+    || result?.renderLevel !== "full" || result.satisfaction === "interim"
+    || !result.url || !result.resource || !hasLeasedBrowserImage(result.url, result.resource.resourceId)) return false;
+  touchBrowserImage(result.url);
+  return true;
 }
 
 const listeners = new Map<string, Set<() => void>>();
@@ -109,8 +129,11 @@ export function acceptImageProjection(projection: ImageProjection) {
   const levels = records.get(path) ?? {};
   levels[level] = { ...projection, result };
   if (level === "full" && current && result?.resource && current.result?.resource?.resourceId === result.resource.resourceId) {
-    const group = preloadOwners.get(current);
-    if (group) preloadOwners.set(levels[level], group);
+    const preload = preloadOwners.get(current);
+    if (preload) {
+      const sameSource = current.sourceRevision === projection.sourceRevision && current.validAt === projection.validAt;
+      preloadOwners.set(levels[level], sameSource ? preload : { group: preload.group });
+    }
   }
   records.set(path, levels);
   if (current) {

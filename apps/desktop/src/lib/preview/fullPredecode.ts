@@ -1,7 +1,8 @@
 import { generatedPreview, previewUrl, renewMediaResource } from "@/lib/api";
 import { isBrowserImagePreloading, preloadBrowserImage } from "@/lib/cache/browserImageCache";
 import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
-import { getImageProjection, noteFullPreload, subscribeImagePath } from "@/lib/projection/imageProjection";
+import { getImageProjection, noteFullPreload, reuseFullPreload, subscribeImagePath } from "@/lib/projection/imageProjection";
+import { imageSourceKey } from "./preview";
 import type { AssetSummary, PreviewResult } from "@/types";
 
 /** Wait through RAW's interim camera JPEG before advancing to the next photo. */
@@ -41,20 +42,24 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   signal.throwIfAborted();
   const direct = previewUrl(asset);
   if (direct) return preloadBrowserImage(direct, signal);
+  const sourceKey = imageSourceKey(asset);
+  if (reuseFullPreload(asset.path, sourceKey)) return;
   let result = await generatedPreview(asset, "full", signal, "preload");
   if (result?.satisfaction === "interim") result = await waitForFull(asset, signal);
   signal.throwIfAborted();
   if (!result?.url) throw new Error("Full decode returned no image");
   const id = result.resource?.resourceId;
   const release = id ? retainMediaResource(id) : undefined;
+  let completed = false;
   try {
     if (id && !await renewMediaResource(id)) throw new Error("Full image resource expired");
     signal.throwIfAborted();
     const current = getImageProjection(asset.path, "full");
     if (current?.result?.url !== result.url) return;
     await preloadBrowserImage(result.url, signal, id, result);
+    completed = !signal.aborted && current === getImageProjection(asset.path, "full");
   } finally {
-    if (id) noteFullPreload(asset.path, id);
+    if (id) noteFullPreload(asset.path, id, completed ? sourceKey : undefined);
     release?.();
   }
 }

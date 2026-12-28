@@ -9,7 +9,10 @@ import {
   retainFolderThumbnail, clearFolderThumbnails, discardFolderThumbnail,
   getFolderThumbnail, getFolderThumbnailStats, joinFolderThumbnailLoad, preloadFolderThumbnail,
 } from "./folderThumbnailCache";
-import { isBrowserImageReady, markBrowserImageReady, protectBrowserImages, setBrowserImageResourceScope } from "./browserImageCache";
+import {
+  BROWSER_IMAGE_RESOURCE_LIMITS, isBrowserImageReady, markBrowserImageReady, protectBrowserImages,
+  setBrowserImageResourceScope,
+} from "./browserImageCache";
 import { retainMediaResource } from "./mediaResourceLease";
 import { acceptImageProjection, clearImageProjections, getImageProjection } from "@/lib/projection/imageProjection";
 import { predecodeFullImage } from "@/lib/preview/fullPredecode";
@@ -297,6 +300,63 @@ it("invalidates a folder copy when the browser replaces a mutable URL", async ()
   expect(revokeUrl).toHaveBeenCalledWith(retained?.url);
   clearImageProjections();
 });
+
+it.each(["retained", "size", "revision", "validity", "interim", "loading", "evicted", "cleared", "new-resource", "unpinned", "other-reader", "skipped", "changed-during-decode"])(
+  "reuses a decoded Full neighbor only with the same live source (%s)", async state => {
+    const file = { ...asset("repeat"), kind: "raw" as const };
+    const url = "https://media/repeated";
+    const result = { path: "/camera.jpg", width: 512, height: 384, renderLevel: "full", kind: "embedded",
+      satisfaction: "satisfied", resource: { resourceId: "repeat", url, mediaType: "image/jpeg" } } as const;
+    const projection = { path: file.path, level: "full", status: "ready", sourceRevision: "one",
+      validAt: 1, stateRevision: 1, result } as const;
+    const release = state === "other-reader" || state === "skipped" ? retainMediaResource("repeat") : undefined;
+    try {
+      acceptImageProjection(projection);
+      native.request.mockResolvedValue({ ...result, url });
+      native.renew.mockResolvedValue(true);
+      if (state === "changed-during-decode") {
+        vi.spyOn(DecodedImage.prototype, "decode").mockImplementationOnce(async () => {
+          acceptImageProjection({ ...projection, validAt: 2, stateRevision: 2 });
+        });
+      }
+      if (state === "skipped") {
+        markBrowserImageReady("selected", { width: 16384, height: 8192 });
+        protectBrowserImages(["selected"]);
+      }
+      await predecodeFullImage(file, new AbortController().signal);
+      if (state === "skipped") {
+        expect(isBrowserImageReady(url)).toBe(false);
+        protectBrowserImages([]);
+        markBrowserImageReady(url, result, input(), "repeat");
+      }
+      expect(isBrowserImageReady(url)).toBe(true);
+      // Persistence can issue a newer mirror without changing the source.
+      acceptImageProjection({ ...projection, stateRevision: 2,
+        validAt: state === "validity" ? 2 : 1,
+        sourceRevision: state === "revision" ? "two" : "one",
+        status: state === "loading" ? "loading" : "ready",
+        result: state === "interim" ? { ...result, satisfaction: "interim" } : result });
+      if (state === "evicted") markBrowserImageReady("pressure", { width: 16384, height: 8192 });
+      if (state === "cleared") clearImageProjections();
+      if (state === "new-resource") markBrowserImageReady(url, result, input(), "different");
+      if (state === "unpinned" || state === "other-reader") {
+        for (let i = 0; i < BROWSER_IMAGE_RESOURCE_LIMITS.maxResourceLeases; i++) {
+          markBrowserImageReady("pin-" + i, { width: 1, height: 1 }, undefined, "id-" + i);
+        }
+        expect(isBrowserImageReady(url)).toBe(true);
+      }
+      const next = state === "size" ? { ...file, sizeBytes: file.sizeBytes + 1 } : { ...file };
+      await predecodeFullImage(next, new AbortController().signal);
+      const calls = state === "retained" ? 1 : 2;
+      expect(native.request).toHaveBeenCalledTimes(calls);
+      expect(native.renew).toHaveBeenCalledTimes(calls);
+    } finally {
+      release?.();
+      clearImageProjections();
+      native.request.mockReset();
+    }
+  },
+);
 
 it.each(["live", "expired", "replaced", "evicted", "shared", "retained"])("validates only the released neighbor URL during selection (%s)", async state => {
   const file = { ...asset("budget"), kind: "raw" as const };

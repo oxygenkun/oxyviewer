@@ -120,6 +120,13 @@ export function getBrowserImageResourceId(url: string): string | undefined {
   return readyImages.get(url)?.resourceId;
 }
 
+/** Another reader can keep the resource alive after the cache loses its
+ * own lease. A speculative repeat needs both the pixels and that lease. */
+export function hasLeasedBrowserImage(url: string, resourceId: string): boolean {
+  const entry = readyImages.get(url);
+  return !!entry?.image && entry.resourceId === resourceId && leases.has(url);
+}
+
 export function isBrowserImageReady(url: string): boolean {
   return readyImages.has(url);
 }
