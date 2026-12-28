@@ -1405,7 +1405,7 @@ export async function startHeifFull(
         result: { ...result, url: mediaProtocolUrl(result.resource.url), geometry: result.geometry ?? undefined },
       };
     }
-    perfMark("heif:decode-session", { path, sessionId: presentation.session.id });
+    perfMark("heif:decode-session", { path, requestId, generation, sessionId: presentation.session.id });
     return presentation;
   } finally {
     signal?.removeEventListener("abort", cancel);

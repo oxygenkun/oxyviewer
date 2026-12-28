@@ -240,6 +240,9 @@ describe("HEIF full presentation lifecycle", () => {
       expect(container.querySelector("canvas")?.width).toBe(width);
     }
     expect(imageSize).toHaveBeenCalledExactlyOnceWith(displaySize);
+    expect(mocks.mark).toHaveBeenCalledWith("heif:base-painted", expect.objectContaining({
+      generation: mocks.start.mock.calls[0][1], width: 1080, height: 1616,
+    }));
     await act(async () => receive({
       resource: { resourceId: "wrong", url: "wrong" }, width: 1120, height: 1664,
       displaySize: { width: 7008, height: 4672 },
@@ -323,6 +326,10 @@ describe("HEIF full presentation lifecycle", () => {
     // No second tile or completion event has arrived, and no frame was run.
     expect(visibilityAtFrameRequest).toEqual(["visible"]);
     expect(imageSize).toHaveBeenCalledWith({ width: 1024, height: 512 });
+    await act(async () => vi.mocked(requestAnimationFrame).mock.lastCall![0](0));
+    expect(mocks.mark).toHaveBeenCalledWith("heif:first-tile-painted", expect.objectContaining({
+      generation: mocks.start.mock.lastCall![1], drawn: 1,
+    }));
   });
 
   it.each(["empty", "missing", "failed"])("keeps the base when the final tile set is %s", async (scenario) => {
@@ -333,10 +340,10 @@ describe("HEIF full presentation lifecycle", () => {
     vi.spyOn(HTMLCanvasElement.prototype, "getContext")
       .mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
     vi.stubGlobal("ImageData", class {});
-    vi.stubGlobal("fetch", vi.fn()
-      .mockResolvedValueOnce(new Response(new Uint8Array(2 * 1 * 4)))
-      .mockResolvedValueOnce(new Response(new Uint8Array(512 * 512 * 4)))
-      .mockResolvedValueOnce(new Response(null, { status: 404 })));
+    const fetchFrame = vi.fn().mockResolvedValueOnce(new Response(new Uint8Array(2 * 1 * 4)));
+    if (scenario === "failed") fetchFrame.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    fetchFrame.mockResolvedValueOnce(new Response(new Uint8Array(512 * 512 * 4)));
+    vi.stubGlobal("fetch", fetchFrame);
     await render();
     const { receive } = mocks.start.mock.calls[0][5];
     await act(async () => receive({
@@ -360,6 +367,13 @@ describe("HEIF full presentation lifecycle", () => {
     expect(container.contains(base)).toBe(true);
     expect(canvas.style.visibility).toBe("hidden");
     expect(mocks.mark.mock.calls.map(([name]) => name)).not.toContain("heif:all-tiles-painted");
+    const { generation } = identity;
+    expect(mocks.mark).toHaveBeenCalledWith("heif:incomplete-tiles", expect.objectContaining({ generation }));
+    if (scenario === "failed") {
+      expect(mocks.mark).toHaveBeenCalledWith("heif:first-tile-ready", expect.objectContaining({ generation, x: 0 }));
+      expect(mocks.mark).toHaveBeenCalledWith("heif:tile-error", expect.objectContaining({ generation, x: 0 }));
+      expect(mocks.mark).toHaveBeenCalledWith("heif:first-tile-drawn", expect.objectContaining({ generation, x: 512 }));
+    }
   });
 
   it("holds conflicting geometry until a complete canvas replaces the preview exactly once", async () => {
@@ -403,6 +417,16 @@ describe("HEIF full presentation lifecycle", () => {
     expect(presentationReady).toHaveBeenCalledTimes(1);
     expect(status.mock.calls.map(([value]) => value)).toEqual(["decoding", "complete"]);
     expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
+    await act(async () => root.render(null));
+    expect(mocks.mark.mock.calls.map(([name, detail]) => [name, detail.generation])).toEqual([
+      ["heif:listen-start", generation],
+      ["heif:session-ready", generation],
+      ["heif:first-tile-ready", generation],
+      ["heif:first-tile-drawn", generation],
+      ["heif:backend-complete", generation],
+      ["heif:all-tiles-painted", generation],
+      ["heif:cleanup", generation],
+    ]);
   });
 
   it("keeps a restored displayed artifact leased when the UI cache is cleared", async () => {
@@ -527,6 +551,7 @@ describe("HEIF full presentation lifecycle", () => {
     expect(fetchTile).toHaveBeenCalledTimes(5);
     expect(response.blob).toHaveBeenCalledTimes(2);
     expect(status).toHaveBeenLastCalledWith(terminal, undefined);
+    expect(mocks.mark).toHaveBeenCalledWith(`heif:backend-${terminal}`, expect.objectContaining({ generation }));
     expect(fetchTile.mock.calls[1][1].signal.aborted).toBe(true);
     expect(drawImage).toHaveBeenCalledTimes(1);
     expect(pending.close).toHaveBeenCalledTimes(1);
@@ -555,6 +580,10 @@ describe("HEIF full presentation lifecycle", () => {
     expect(status).toHaveBeenLastCalledWith("cancelled", undefined);
     expect(fetch).not.toHaveBeenCalled();
     expect(resize).not.toHaveBeenCalled();
+    expect(mocks.mark.mock.calls).toEqual([
+      ["heif:listen-start", expect.objectContaining({ generation: mocks.start.mock.calls[0][1] })],
+      ["heif:backend-cancelled", expect.objectContaining({ generation: mocks.start.mock.calls[0][1] })],
+    ]);
     vi.spyOn(HTMLCanvasElement.prototype, "getContext")
       .mockReturnValue({ putImageData: vi.fn() } as unknown as CanvasRenderingContext2D);
     vi.stubGlobal("ImageData", class {});
@@ -595,8 +624,10 @@ describe("HEIF full presentation lifecycle", () => {
     expect(mocks.renew).toHaveBeenCalledWith("full");
     expect(artifactDisplayed).not.toHaveBeenCalled();
     expect(mocks.mark).not.toHaveBeenCalledWith("image:loaded", expect.anything());
+    const generation = mocks.start.mock.calls[0][1];
+    expect(mocks.mark).toHaveBeenCalledWith("heif:full-cache-hit", expect.objectContaining({ generation }));
     await act(async () => container.querySelector("img")!.dispatchEvent(new Event("load")));
-    expect(mocks.mark).toHaveBeenCalledWith("image:loaded", expect.objectContaining({ stage: "full" }));
+    expect(mocks.mark).toHaveBeenCalledWith("image:loaded", expect.objectContaining({ stage: "full", generation }));
     expect(artifactDisplayed).toHaveBeenCalledTimes(1);
     await act(async () => root.render(null));
     expect(mocks.release).not.toHaveBeenCalledWith("full");
@@ -665,6 +696,7 @@ describe("HEIF full presentation lifecycle", () => {
       expect(drawImage).toHaveBeenCalledTimes(1);
       expect(container.querySelector("img")).toBeNull();
       expect(mocks.release).toHaveBeenCalledWith("full");
+      expect(mocks.mark.mock.calls.some(([name]) => name.startsWith("heif:"))).toBe(false);
     } finally { vi.useRealTimers(); }
   });
 

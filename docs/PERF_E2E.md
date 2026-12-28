@@ -557,6 +557,20 @@ JSON 保留每轮逐项样本，按输入延迟和扩展名加延迟分别统计
 `heif:incomplete-tiles` 时，即使最终几何正确也以非零状态退出。完整轮次的计时仍保留。
 离线输出的 `sessions[].errors[].photo` 是对应文件的序号，文件名不能唯一匹配时为空。
 
+HEIF 瓦片样本另有 `sessions[].samples[].tiles`。只有焦点与可见区域来自同一画布代次，
+且请求和会话回复的编号一致时才关联。内存中的旧画布可能在本次输入前已经画完。
+不同代次、旧日志缺少编号或直接显示缓存图片时，这一项为 null。
+
+- `listenToRequestMs` 计入安装事件监听的等待。`requestToFirstTileMs` 截至会话确认后
+  接受第一块，`firstTileToDrawMs` 截至首块成功绘制。并发读取时两块可能不同。
+- `focusDrawToFrameMs` 和 `visibleDrawToFrameMs` 从补齐对应区域的最后一次绘制算到
+  首次观察到清晰的放大帧回调。已提前绘制时包含等待用户输入的时间，
+  看 `focusDrawnBeforeInput` 区分。时间戳相同时无法判断先后。
+  `fullFrameToCleanupMs` 截至组件清理，不代表磁盘写入或最后一份原生租约已释放。
+- 同一报告旁有 `.json.stderr.log` 且打开 `OXY_PREVIEW_TRACE=1` 时，按请求编号和代次
+  读取 `tiles.native`。仅在原生时钟内计算耗时。丢行、跨进程或缺失时不推算传输时间。
+  只改复算时可运行 `node --test tests/perf/{zoom-smoke,preview-work}.test.mjs`。
+
 `pnpm perf:e2e --scenario loupe-early-raw --scenario loupe-rapid-hif` 使用隔离配置中的
 Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者每 80 ms 切图，
 最后一次选择立即放大。内置场景重复同一文件，仅供回归。对照不同照片时用

@@ -129,7 +129,7 @@ function selectedFullWaits(rows, requests, admissions) {
 // A native HEIF session can stream before decode finishes. Keep producer and
 // host intervals separate and never use the order of lines as a clock.
 function heifSessions(rows) {
-  const sessions = [];
+  const sessions = new Map();
   for (const [id, events] of Map.groupBy(rows, row => row.id)) {
     if (!id || id === "other" || !events.some(row => row.event === "session_start")) continue;
     const byStage = Map.groupBy(events, row => row.event === "loupe_stage" ? row.stage : row.event);
@@ -143,7 +143,7 @@ function heifSessions(rows) {
     const complete = one("heif_complete");
     const duration = key => /^\d+$/.test(complete?.[key]) ? Number(complete[key]) : null;
     const selection = /^full-(\d+)$/.exec(id)?.[1];
-    sessions.push({
+    const timings = {
       selection: selection ? Number(selection) : null,
       attempts: byStage.get("heif_attempt")?.length ?? null,
       gateWaitMs: duration("wait_ms"), decodeMs: duration("decode_ms"), publishMs: duration("publish_ms"),
@@ -157,15 +157,27 @@ function heifSessions(rows) {
       focusToViewportMs: ms("FocusProxy", "ViewportProxy"),
       completeToFullMergeMs: ms("heif_complete", "FullMerged"),
       cancelled: one("session_end")?.cancelled === "true" ? true : one("session_end")?.cancelled === "false" ? false : null,
-    });
+    };
+    sessions.set(id, { generation: one("heif_request").generation, timings });
   }
   return sessions;
 }
 
+function previewRows(lines) {
+  return lines.filter(line => line.startsWith("preview_trace ")).map(line =>
+    Object.fromEntries(line.split(" ").slice(1).map(field => field.split("="))));
+}
+
+// Only use these keys in-process. The report must never contain request IDs.
+export function nativeHeifSessions(lines) {
+  const rows = previewRows(lines);
+  const footer = rows.filter(row => row.dropped !== undefined);
+  return footer.length === 1 && footer[0].dropped === "0" ? heifSessions(rows) : new Map();
+}
+
 export function summarizeTrace(lines) {
   const peopleAnalysisMs = peopleTimings(lines);
-  const rows = lines.filter(line => line.startsWith("preview_trace ")).map(line =>
-    Object.fromEntries(line.split(" ").slice(1).map(field => field.split("="))));
+  const rows = previewRows(lines);
   if (!rows.length && peopleAnalysisMs) return { peopleAnalysisMs };
   if (!rows.length) throw new Error("Missing preview trace");
   const footer = rows.filter(row => row.dropped !== undefined);
@@ -299,7 +311,7 @@ export function summarizeTrace(lines) {
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
   return { dropped, peak, fullWaits, peopleAnalysisMs, slowestThumbnailWorker,
-    heifSessions: dropped === 0 ? heifSessions(rows) : null,
+    heifSessions: dropped === 0 ? Array.from(heifSessions(rows).values(), session => session.timings) : null,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };
 }
 

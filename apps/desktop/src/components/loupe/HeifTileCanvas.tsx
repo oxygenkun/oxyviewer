@@ -33,12 +33,12 @@ let nextGeneration = 0;
 
 type DisplaySize = HeifBaseReady["displaySize"];
 
-function fitsPreload(asset: AssetSummary, size?: DisplaySize) {
+function fitsPreload(asset: AssetSummary, size?: DisplaySize, generation?: number) {
   // A retained thumbnail may already describe the upright Full extent.
   // Never estimate it from the thumbnail raster or wait for metadata.
   size ??= getFolderThumbnail(asset)?.geometry?.displaySize;
   if (canPreloadBrowserImage(size ?? { width: 1, height: 1 })) return true;
-  perfMark("heif:preload-budget", { assetName: asset.name, width: size?.width, height: size?.height });
+  perfMark("heif:preload-budget", { assetName: asset.name, generation, width: size?.width, height: size?.height });
   return false;
 }
 
@@ -115,6 +115,7 @@ export function HeifTileCanvas({
   }, [asset.name, memoryKey, priority, onImageSize, onStatus, onArtifactDisplayed, onPresentationReady]);
   const [cachedImage, setCachedImage] = useState<{
     identity: string;
+    generation: number;
     result: PreviewResult;
   }>();
   const [displayedCachedImage, setDisplayedCachedImage] = useState<typeof cachedImage>();
@@ -169,7 +170,11 @@ export function HeifTileCanvas({
     if (__OXY_DEBUG__) debug?.start();
     // Progress tracking also runs when the E2E performance harness is active,
     // so release builds still observe tile milestones (docs/PERF_E2E.md).
-    const track = __OXY_DEBUG__ || isPerfActive();
+    const perf = isPerfActive();
+    const track = __OXY_DEBUG__ || perf;
+    const mark = perf ? (name: string, detail?: Record<string, unknown>) =>
+      perfMark(name, { assetName: asset.name, generation, ...detail }) : undefined;
+    let requested = false;
     let sessionId: string | undefined;
     let disposed = false;
     const tileRequests = new AbortController();
@@ -210,9 +215,7 @@ export function HeifTileCanvas({
         }
         host.replaceChildren(canvas);
         baseEdge = edge;
-        if (isPerfActive()) perfMark("heif:base-painted", {
-          assetName: asset.name, width, height, bounds: measuredBounds(canvas),
-        });
+        mark?.("heif:base-painted", { width, height, bounds: measuredBounds(canvas) });
       } catch {
         // The existing grid image and independent full delivery stay usable.
       } finally {
@@ -226,7 +229,7 @@ export function HeifTileCanvas({
     const skipPreload = (size?: DisplaySize) => {
       if (priority !== "preload") return false;
       const hit = getBrowserImageDrawable(memoryKey);
-      if (!hit && fitsPreload(asset, size)) return false;
+      if (!hit && fitsPreload(asset, size, requested ? generation : undefined)) return false;
       stopListeners();
       tileRequests.abort();
       if (sessionId) {
@@ -286,7 +289,7 @@ export function HeifTileCanvas({
           tileRequests.abort();
           setCanvasVisible(false);
           onStatus("failed");
-          perfMark("heif:incomplete-tiles", { assetName: asset.name, ...detail?.() });
+          mark?.("heif:incomplete-tiles", detail?.());
           debug?.fail(new Error("HEIF draws did not cover the full canvas"), detail?.());
           return;
         }
@@ -304,7 +307,7 @@ export function HeifTileCanvas({
         setDisplayedCachedImage(undefined);
         setCachedImage(undefined);
         const completed = detail?.() ?? {};
-        perfMark("heif:all-tiles-painted", { assetName: asset.name, ...completed });
+        mark?.("heif:all-tiles-painted", completed);
         debug?.mark("all-tiles-painted", completed);
         debug?.complete(completed);
         onStatus("complete", backendDiagnostics);
@@ -360,7 +363,10 @@ export function HeifTileCanvas({
           slowestTileMs = Math.max(slowestTileMs, drawnAt - tileStarted);
         }
         const settled = progress?.settle(tile, true);
-        if (settled?.accepted) recordDraw?.(tile);
+        if (recordDraw && settled?.accepted) {
+          recordDraw(tile, drawnAt);
+          if (settled.firstDrawn) mark?.("heif:first-tile-drawn", { x: tile.x, y: tile.y });
+        }
         if (settled?.firstDrawn && priority !== "preload") {
           const canvas = canvasRef.current;
           if (canvas && fitsCanvas(canvas, baseSize ?? previewSizeRef.current)) {
@@ -376,7 +382,7 @@ export function HeifTileCanvas({
           firstPaintFrame = requestAnimationFrame(() => {
             firstPaintFrame = undefined;
             if (tileRequests.signal.aborted) return;
-            perfMark("heif:first-tile-painted", { assetName: asset.name, ...detail?.() });
+            mark?.("heif:first-tile-painted", detail?.());
             if (__OXY_DEBUG__) debug?.mark("first-tile-painted", detail?.());
           });
         }
@@ -386,7 +392,7 @@ export function HeifTileCanvas({
       } catch (error) {
         if (!tileRequests.signal.aborted) {
           const settled = progress?.settle(tile, false);
-          perfMark("heif:tile-error", { assetName: asset.name, x: tile.x, y: tile.y });
+          mark?.("heif:tile-error", { x: tile.x, y: tile.y });
           debug?.mark("tile-error", {
             x: tile.x,
             y: tile.y,
@@ -415,6 +421,7 @@ export function HeifTileCanvas({
       const received = progress?.receive(tile);
       if (received && !received.accepted) return;
       if (received?.first) {
+        if (recordDraw) mark?.("heif:first-tile-ready", { x: tile.x, y: tile.y });
         if (__OXY_DEBUG__) debug?.mark("first-tile-ready", {
           x: tile.x,
           y: tile.y,
@@ -430,10 +437,7 @@ export function HeifTileCanvas({
       // Backend completion closes the event stream. Browser reads and draws
       // may still fail, so only a verified presentation can report Full.
       if (event.status !== "complete") onStatus(event.status, event.diagnostics ?? undefined);
-      perfMark(`heif:backend-${event.status}`, {
-        assetName: asset.name,
-        diagnostics: event.diagnostics,
-      });
+      mark?.(`heif:backend-${event.status}`, { diagnostics: event.diagnostics });
       if (__OXY_DEBUG__) {
         debug?.mark(`backend-${event.status}`, {
           message: event.message,
@@ -460,6 +464,7 @@ export function HeifTileCanvas({
 
     const start = async () => {
       if (skipPreload()) return;
+      mark?.("heif:listen-start");
       unlisten.push(await listen<HeifTileReady>("heif-tile-ready", ({ payload }) => {
         if (tileRequests.signal.aborted || payload.generation !== generation) return;
         if (!sessionId) {
@@ -486,6 +491,7 @@ export function HeifTileCanvas({
       }
       if (skipPreload()) return;
       if (__OXY_DEBUG__) debug?.mark("listeners-ready");
+      requested = true;
       const presentation = await startHeifFull(
         asset.path,
         generation,
@@ -504,12 +510,8 @@ export function HeifTileCanvas({
           if (result.resource) releaseUnretainedMediaResource(result.resource.resourceId);
           return;
         }
-        setCachedImage({ identity: memoryKey, result });
-        perfMark("heif:full-cache-hit", {
-          assetName: asset.name,
-          width: result.width,
-          height: result.height,
-        });
+        setCachedImage({ identity: memoryKey, generation, result });
+        mark?.("heif:full-cache-hit", { width: result.width, height: result.height });
         // Geometry is committed with visible pixels in the image load handler.
         if (__OXY_DEBUG__) debug?.complete({ artifact: true });
         return;
@@ -538,7 +540,12 @@ export function HeifTileCanvas({
       if (canvas) {
         canvas.width = session.width;
         canvas.height = session.height;
-        if (isPerfActive()) recordDraw = trackLoupeTiles(canvas);
+        if (perf && canvas.width && canvas.height && session.status !== "failed" && session.status !== "cancelled") {
+          recordDraw = trackLoupeTiles(canvas, generation);
+          mark?.("heif:session-ready", {
+            width: session.width, height: session.height, tileSize: session.tileSize, expectedTiles: progress.expected,
+          });
+        }
       }
       // A session describes pending pixels; it must not move the focus overlay.
       if (__OXY_DEBUG__) {
@@ -571,6 +578,7 @@ export function HeifTileCanvas({
         .catch((error) => {
           stopListeners();
           if (disposed) return;
+          if (requested) mark?.("heif:start-failed");
           onStatus("failed");
           if (__OXY_DEBUG__) debug?.fail(error, detail?.());
         });
@@ -578,6 +586,7 @@ export function HeifTileCanvas({
 
     return () => {
       disposed = true;
+      if (requested) mark?.("heif:cleanup");
       endBase.current = undefined;
       clearBase();
       tileRequests.abort();
@@ -620,10 +629,14 @@ export function HeifTileCanvas({
       src={pendingCachedImage.url}
       alt=""
       draggable={false}
-      onError={() => { setCachedImage(undefined); onStatus("failed"); }}
+      onError={() => {
+        perfMark("heif:artifact-failed", { assetName: asset.name, generation: cachedImage?.generation });
+        setCachedImage(undefined);
+        onStatus("failed");
+      }}
       onLoad={(event) => {
         const size = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight };
-        if (priority === "preload" && (getBrowserImageDrawable(memoryKey) || !fitsPreload(asset, size))) {
+        if (priority === "preload" && (getBrowserImageDrawable(memoryKey) || !fitsPreload(asset, size, cachedImage?.generation))) {
           // The mounted candidate owns this lease until the layout cleanup.
           setCachedImage(undefined);
           onStatus("cancelled");
@@ -631,13 +644,14 @@ export function HeifTileCanvas({
         }
         markBrowserImageReady(memoryKey, size, event.currentTarget, pendingCachedImage.resource?.resourceId);
         endBase.current?.();
-        setDisplayedCachedImage({ identity: memoryKey, result: pendingCachedImage });
+        setDisplayedCachedImage(cachedImage);
         onImageSize({ width: pendingCachedImage.width, height: pendingCachedImage.height });
         onStatus("complete");
         onArtifactDisplayed?.();
         onPresentationReady?.();
         perfMark("image:loaded", {
           assetName: asset.name,
+          generation: cachedImage?.generation,
           large: true,
           stage: "full",
           renderLevel: "full",

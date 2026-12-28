@@ -8,7 +8,7 @@ export function intersect(a: Rect, b: Rect) {
 
 // Subtract actual draws, including clipped edge tiles. An overlap must never
 // compensate for a missing strip elsewhere in the viewport.
-export function covered(target: Rect, tiles: Rect[]) {
+export function tileCompletingCoverage<T extends Rect>(target: Rect, tiles: readonly T[]): T | undefined {
   let gaps = [target];
   for (const tile of tiles) {
     const remaining: Rect[] = [];
@@ -23,8 +23,11 @@ export function covered(target: Rect, tiles: Rect[]) {
       if (gap.left < hit.left) remaining.push({ ...hit, left: gap.left, right: hit.left });
       if (gap.right > hit.right) remaining.push({ ...hit, left: hit.right, right: gap.right });
     }
-    if (!remaining.length) return true;
+    if (!remaining.length) return tile;
     gaps = remaining;
   }
-  return false;
+}
+
+export function covered(target: Rect, tiles: readonly Rect[]) {
+  return tileCompletingCoverage(target, tiles) !== undefined;
 }

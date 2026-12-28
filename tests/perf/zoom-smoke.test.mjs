@@ -145,3 +145,69 @@ test("offline zoom reports reject mixed, repeated and incomplete sessions", () =
     assert.throws(() => zoomReport([session("a"), b]));
   }
 });
+
+function tileSession() {
+  const report = session("tiles");
+  const [select, input, , focus, visible] = report.marks;
+  select.t = 10;
+  input.t = 20;
+  focus.t = visible.t = 32;
+  Object.assign(focus.detail, { source: "tiles", generation: 9, drawnAt: 19 });
+  Object.assign(visible.detail, { source: "tiles", generation: 9, drawnAt: 31 });
+  const tile = (name, t, generation = 9) => ({
+    name: "heif:" + name, t, detail: { generation, requestId: "private-id", assetName: "one.HIF" },
+  });
+  report.marks.push(tile("listen-start", 3), tile("decode-requested", 4), tile("decode-session", 6),
+    tile("session-ready", 7), tile("base-painted", 8), tile("base-painted", 10),
+    tile("first-tile-ready", 15), tile("first-tile-drawn", 20), tile("first-tile-painted", 40),
+    tile("backend-complete", 45), tile("all-tiles-painted", 54), tile("cleanup", 60),
+    tile("first-tile-ready", 2, 8));
+  report.nativeLines = [
+    "preview_trace us=100000 event=heif_request id=private-id generation=9",
+    "preview_trace us=100200 event=session_start id=private-id",
+    "preview_trace us=100500 event=heif_attempt id=private-id",
+    "preview_trace us=104500 event=heif_first_tile id=private-id",
+    "preview_trace us=109500 event=heif_complete id=private-id wait_ms=0 decode_ms=4 publish_ms=5",
+    "preview_trace dropped=0",
+  ];
+  return report;
+}
+
+const tileDetails = report => zoomReport([report]).sessions[0].samples[0].tiles;
+
+test("WebView uses the drawn generation and keeps native durations in the producer clock", () => {
+  const report = tileSession();
+  assert.deepEqual(tileDetails(report), {
+    generation: 9, listenToRequestMs: 1, requestToSessionMs: 3, requestToFirstBaseMs: 4,
+    requestToFirstTileMs: 11, firstTileToDrawMs: 5, focusDrawToFrameMs: 13,
+    visibleDrawToFrameMs: 1, focusDrawnBeforeInput: true, backendToFullFrameMs: 9,
+    fullFrameToCleanupMs: 6, native: { attempts: 1, gateWaitMs: 0, decodeMs: 4, publishMs: 5,
+      startToAttemptMs: 0.3, attemptToFirstTileMs: 4, cancelled: null },
+  });
+  assert.ok(!JSON.stringify(zoomReport([report])).includes("private-id"));
+  assert.equal(tileDetails(session("old")), null);
+});
+
+test("WebView rejects ambiguous generations and does not pair partial or wrong native traces", () => {
+  for (const change of [
+    report => report.marks[4].detail.generation++,
+    report => report.marks.find(m => m.name === "heif:decode-session").detail.requestId = "other",
+    report => report.marks.push(report.marks.find(m => m.name === "heif:decode-requested")),
+  ]) {
+    const report = tileSession();
+    change(report);
+    assert.equal(tileDetails(report), null);
+  }
+  for (const change of [
+    lines => lines.pop(),
+    lines => lines.push("preview_trace dropped=0"),
+    lines => lines[0] = lines[0].replace("generation=9", "generation=10"),
+    lines => lines[0] = lines[0].replace("private-id", "other"),
+    lines => lines[5] = "preview_trace dropped=2",
+  ]) {
+    const report = tileSession();
+    change(report.nativeLines);
+    assert.equal(tileDetails(report).native, null);
+    assert.equal(tileDetails(report).visibleDrawToFrameMs, 1);
+  }
+});

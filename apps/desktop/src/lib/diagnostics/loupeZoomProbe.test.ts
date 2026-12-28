@@ -75,10 +75,10 @@ it("requires distinct drawn pixels at Actual, including the last strip at the ed
   stage.getBoundingClientRect = () => new DOMRect(10, 20, 512, 512);
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 1024;
-  const draw = trackLoupeTiles(canvas);
+  const draw = trackLoupeTiles(canvas, 7);
   vi.stubGlobal("devicePixelRatio", 2);
   try {
-    draw({ x: 448, y: 448, width: 128, height: 128 });
+    draw({ x: 448, y: 448, width: 128, height: 128 }, 0);
     canvas.style.visibility = "hidden";
     expect(centerTilesReady(canvas)).toBe(false);
     canvas.style.visibility = "visible";
@@ -86,14 +86,14 @@ it("requires distinct drawn pixels at Actual, including the last strip at the ed
     expect(centerTilesReady(canvas)).toBe(true);
     expect(loupeTileCoverage(canvas, stage)).toBeUndefined();
     canvas.getBoundingClientRect = () => new DOMRect(-246, -236, 1024, 1024);
-    expect(loupeTileCoverage(canvas, stage)).toEqual({ focus: true, visible: false });
-    draw({ x: 256, y: 256, width: 511, height: 512 });
-    expect(loupeTileCoverage(canvas, stage)).toEqual({ focus: true, visible: false });
-    draw({ x: 767, y: 256, width: 1, height: 512 });
-    expect(loupeTileCoverage(canvas, stage)).toEqual({ focus: true, visible: true });
+    expect(loupeTileCoverage(canvas, stage)).toEqual({ generation: 7, focusAt: 0, visibleAt: undefined });
+    draw({ x: 256, y: 256, width: 511, height: 512 }, 4);
+    expect(loupeTileCoverage(canvas, stage)).toEqual({ generation: 7, focusAt: 0, visibleAt: undefined });
+    draw({ x: 767, y: 256, width: 1, height: 512 }, 8);
+    expect(loupeTileCoverage(canvas, stage)).toEqual({ generation: 7, focusAt: 0, visibleAt: 8 });
     // A new session resets coverage even if a late callback retained the old recorder.
-    trackLoupeTiles(canvas);
-    draw({ x: 0, y: 0, width: 1024, height: 1024 });
+    trackLoupeTiles(canvas, 8);
+    draw({ x: 0, y: 0, width: 1024, height: 1024 }, 9);
     expect(loupeTileCoverage(canvas, stage)).toBeUndefined();
   } finally {
     vi.unstubAllGlobals();
@@ -112,7 +112,7 @@ it("separates the HEIF base, focus, visible pixels and Full on consecutive frame
   document.body.append(stage);
   const render = stage.querySelector<HTMLElement>(".loupe__render")!;
   const canvas = stage.querySelectorAll("canvas")[1];
-  const draw = trackLoupeTiles(canvas);
+  const draw = trackLoupeTiles(canvas, 7);
   stage.getBoundingClientRect = render.getBoundingClientRect = canvas.getBoundingClientRect =
     () => new DOMRect(0, 0, 512, 512);
   const actual = (event: KeyboardEvent) => event.preventDefault();
@@ -122,14 +122,16 @@ it("separates the HEIF base, focus, visible pixels and Full on consecutive frame
     frame++;
     if (frame === 2) {
       canvas.style.visibility = "visible";
-      draw({ x: 128, y: 128, width: 256, height: 256 });
+      draw({ x: 128, y: 128, width: 256, height: 256 }, 5);
     }
-    if (frame === 3) draw({ x: 0, y: 0, width: 512, height: 512 });
+    if (frame === 3) draw({ x: 0, y: 0, width: 512, height: 512 }, 9);
     if (frame === 4) render.dataset.fullReady = "true";
     next(frame);
   });
   const marks: unknown[] = [];
   const stop = onPerfMark(({ name, detail }) => {
+    if (name === "zoom:focus") expect(detail).toMatchObject({ generation: 7, drawnAt: 5 });
+    if (name === "zoom:visible") expect(detail).toMatchObject({ generation: 7, drawnAt: 9 });
     if (name === "zoom:input") expect(detail).toMatchObject({ base: true, focusReady: false, fullReady: false });
     if (name.startsWith("zoom:")) marks.push([name, frame]);
   });

@@ -118,11 +118,16 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       let response = false;
       let focus = false;
       let visible = false;
-      const markCoverage = (elapsed: number, source: "tiles" | "full", viewport: boolean) => {
-        if (!focus) perfMark("zoom:focus", { selection, elapsed, source });
+      const markCoverage = (elapsed: number, tiles?: ReturnType<typeof loupeTileCoverage>) => {
+        const source = tiles ? "tiles" : "full";
+        if (!focus) perfMark("zoom:focus", { selection, elapsed, source,
+          ...(tiles && { generation: tiles.generation, drawnAt: tiles.focusAt }) });
         focus = true;
-        if (!visible && viewport) perfMark("zoom:visible", { selection, elapsed, source });
-        visible ||= viewport;
+        if (!visible && (!tiles || tiles.visibleAt !== undefined)) {
+          perfMark("zoom:visible", { selection, elapsed, source,
+            ...(tiles && { generation: tiles.generation, drawnAt: tiles.visibleAt }) });
+          visible = true;
+        }
       };
       while (true) {
         await frame();
@@ -141,7 +146,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         }
         if (actual && !visible && stage && layer instanceof HTMLCanvasElement) {
           const coverage = loupeTileCoverage(layer, stage);
-          if (coverage?.focus) markCoverage(elapsed, "tiles", coverage.visible);
+          if (coverage) markCoverage(elapsed, coverage);
         }
         if ((full && actual) || elapsed > 60_000) {
           const box = render.getBoundingClientRect();
@@ -163,7 +168,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
             && near(rasterBox.width, final.naturalWidth * geometry.displaySize.width / geometry.contentRect.width)
             && near(rasterBox.height, final.naturalHeight * geometry.displaySize.height / geometry.contentRect.height));
           const correct = full && actual && cropMatches && near(box.width, target.width) && near(box.height, target.height);
-          if (correct && !(layer instanceof HTMLCanvasElement)) markCoverage(elapsed, "full", true);
+          if (correct && !(layer instanceof HTMLCanvasElement)) markCoverage(elapsed);
           perfMark("zoom:viewport", { selection, elapsed, full, actual, browserImages: getBrowserImageStats(), width: box.width,
             naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct && visible });
           if (!correct || !visible) failures.push(selection);

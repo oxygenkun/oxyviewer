@@ -1,9 +1,10 @@
 import type { HeifTileReady } from "@/types";
-import { covered, intersect, type Rect } from "@/lib/preview/tileCoverage";
+import { covered, intersect, tileCompletingCoverage, type Rect } from "@/lib/preview/tileCoverage";
 
 // Canvas identity scopes the measurements to the presentation, including a
 // retained canvas reattached on return. Never retain tiles, resources or pixels.
-const draws = new WeakMap<HTMLCanvasElement, Rect[]>();
+type TileDraw = Rect & { drawnAt: number };
+const draws = new WeakMap<HTMLCanvasElement, { generation: number; tiles: TileDraw[] }>();
 
 /** Both zoom and cached navigation need a drawable, even after a retained hit. */
 export function visibleHeifLayer(render: HTMLElement) {
@@ -15,11 +16,11 @@ export function visibleHeifLayer(render: HTMLElement) {
   }
 }
 
-export function trackLoupeTiles(canvas: HTMLCanvasElement) {
-  const tiles: Rect[] = [];
-  draws.set(canvas, tiles);
-  return ({ x, y, width, height }: Pick<HeifTileReady, "x" | "y" | "width" | "height">) => {
-    tiles.push({ left: x, right: x + width, top: y, bottom: y + height });
+export function trackLoupeTiles(canvas: HTMLCanvasElement, generation: number) {
+  const tiles: TileDraw[] = [];
+  draws.set(canvas, { generation, tiles });
+  return ({ x, y, width, height }: Pick<HeifTileReady, "x" | "y" | "width" | "height">, drawnAt: number) => {
+    tiles.push({ left: x, right: x + width, top: y, bottom: y + height, drawnAt });
   };
 }
 
@@ -31,7 +32,7 @@ function focusSquare(x: number, y: number) {
 // The probe selects a new photo without panning. Before Actual the canvas
 // can still be fitted, so test the target in native coordinates directly.
 export function centerTilesReady(canvas: HTMLCanvasElement) {
-  const tiles = draws.get(canvas);
+  const tiles = draws.get(canvas)?.tiles;
   const { width, height } = canvas;
   const center = intersect({ left: 0, top: 0, right: width, bottom: height }, focusSquare(width / 2, height / 2));
   return !!tiles && !!center && canvas.style.visibility === "visible" && covered(center, tiles);
@@ -40,8 +41,8 @@ export function centerTilesReady(canvas: HTMLCanvasElement) {
 /** Actual uses the stage center. Convert 256 device pixels to CSS coordinates
  * before projecting the clipped targets onto the native canvas. */
 export function loupeTileCoverage(canvas: HTMLCanvasElement, stage: HTMLElement) {
-  const tiles = draws.get(canvas);
-  if (!tiles?.length || canvas.style.visibility !== "visible") return;
+  const session = draws.get(canvas);
+  if (!session?.tiles.length || canvas.style.visibility !== "visible") return;
   const box = canvas.getBoundingClientRect();
   if (Math.abs(box.width - canvas.width) > 1 || Math.abs(box.height - canvas.height) > 1) return;
   const bounds = stage.getBoundingClientRect();
@@ -56,6 +57,8 @@ export function loupeTileCoverage(canvas: HTMLCanvasElement, stage: HTMLElement)
     top: (rect.top - box.top) * canvas.height / box.height,
     bottom: (rect.bottom - box.top) * canvas.height / box.height,
   });
-  const sharp = covered(project(focus), tiles);
-  return { focus: sharp, visible: sharp && covered(project(visible), tiles) };
+  const { generation, tiles } = session;
+  const sharp = tileCompletingCoverage(project(focus), tiles);
+  if (!sharp) return;
+  return { generation, focusAt: sharp.drawnAt, visibleAt: tileCompletingCoverage(project(visible), tiles)?.drawnAt };
 }

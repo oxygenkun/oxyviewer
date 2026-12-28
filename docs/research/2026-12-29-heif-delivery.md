@@ -96,3 +96,27 @@ With twelve files, nearest-rank P95 is the maximum. The camera check
 enforces individual preview limits. The table compares the saved results
 against the HEIF-specific service limits separately. These are scoped
 checks and do not qualify the entire camera manifest.
+
+## WebView tile timing
+
+An archived 30-photo HIF replay contained 59 HEIF requests including
+29 preloads. Request IDs matched the native log, but the drawn canvases
+had no generation and the replay predates separate zoom focus and visible
+events. The current offline report rejects this incomplete timeline.
+A later five-photo pan report passes all zoom checks and yields null for
+the missing per-tile timing. No matching by file name or timestamp.
+
+With tracking enabled, the canvas now keeps a rectangle and the time
+immediately after its draw. The existing gap subtraction returns the
+draw that first closed the target. Focus and viewport can use different
+draws. Their frame callbacks may run before the separate callback that
+samples the first tile. The canvas generation and request UUID link
+the two process logs without subtracting their timestamps.
+
+A nonpersistent WKWebView used real component code, the early zoom probe,
+Blob fetch and canvas draws. Native calls, events, shortcuts and a 16 ms
+frame scheduler were simulated. A center tile arrived before the session
+reply, and a wrong-generation event was ignored. Pixel samples at the
+centers of all nine 256² tiles matched. Focus was drawn at 35 ms and
+observed at 40 ms, viewport at 91 and 111 ms. These are harness timestamps,
+not window latency. The native timings stayed empty in this run.
