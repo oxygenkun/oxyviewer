@@ -5,6 +5,16 @@ import { covered, intersect, type Rect } from "@/lib/preview/tileCoverage";
 // retained canvas reattached on return. Never retain tiles, resources or pixels.
 const draws = new WeakMap<HTMLCanvasElement, Rect[]>();
 
+/** Both zoom and cached navigation need a drawable, even after a retained hit. */
+export function visibleHeifLayer(render: HTMLElement) {
+  const layers = render.querySelectorAll<HTMLCanvasElement | HTMLImageElement>(".loupe__heif-canvas");
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i];
+    if (layer.style.visibility !== "hidden"
+      && (layer instanceof HTMLCanvasElement ? layer.width : layer.naturalWidth)) return layer;
+  }
+}
+
 export function trackLoupeTiles(canvas: HTMLCanvasElement) {
   const tiles: Rect[] = [];
   draws.set(canvas, tiles);

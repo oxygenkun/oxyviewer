@@ -5,7 +5,7 @@ import type { AssetSummary } from "@/types";
 import { wheelZoomRate } from "@/lib/preview/loupeInput";
 import { getImageProjection } from "@/lib/projection/imageProjection";
 import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
-import { centerTilesReady, loupeTileCoverage } from "./loupeTileCoverage";
+import { centerTilesReady, loupeTileCoverage, visibleHeifLayer } from "./loupeTileCoverage";
 import { checkLoupePan, pressLoupeKey } from "./loupePanProbe";
 import { perfMark } from "./perfProbe";
 
@@ -102,10 +102,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         "img:not(.thumbnail__pending-image):not(.loupe__heif-canvas)",
       );
       // A hidden, loading artifact or an empty session canvas is not a base.
-      const presentation = () => heif ? Array.from(render.querySelectorAll<HTMLImageElement | HTMLCanvasElement>(
-        ".loupe__heif-canvas",
-      )).reverse().find(layer => layer.style.visibility !== "hidden"
-        && (layer instanceof HTMLCanvasElement ? layer.width : layer.naturalWidth)) : undefined;
+      const presentation = () => heif ? visibleHeifLayer(render) : undefined;
       const initial = presentation();
       const base = !!(initial || image()?.naturalWidth);
       const fullReady = render.dataset.fullReady === "true" && base;

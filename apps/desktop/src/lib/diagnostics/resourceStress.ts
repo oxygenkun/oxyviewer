@@ -4,7 +4,7 @@ import { clearImageProjections } from "@/lib/projection/imageProjection";
 import { onPerfMark, perfMark, perfSnapshot } from "./perfProbe";
 import { useWorkspaceStore } from "@/store";
 import { runEarlyZoomProbe, runLoupeZoomProbe } from "./loupeZoomProbe";
-import { runNavigationCacheProbe } from "./navigationCacheProbe";
+import { runHeifPreloadProbe, runNavigationCacheProbe } from "./navigationCacheProbe";
 import { runGridScrollProbe } from "./gridScrollProbe";
 import { runFolderThumbnailProbe } from "./folderThumbnailProbe";
 import type { AssetSummary, PerfScenario } from "@/types";
@@ -25,6 +25,9 @@ export async function runResourceStress(
   if (mode === "grid-scroll") return runGridScrollProbe(signal);
   if (mode === "filmstrip-scroll") return runGridScrollProbe(signal, true);
   if (mode === "navigation-cache") return runNavigationCacheProbe(assets(), signal);
+  if (mode === "heif-preload" || mode === "heif-preload-pressure") {
+    return runHeifPreloadProbe(assets(), signal, mode === "heif-preload-pressure");
+  }
   const wait = (ms: number) => new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const abort = () => { clearTimeout(timer); reject(signal.reason); };

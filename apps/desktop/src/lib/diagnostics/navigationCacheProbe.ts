@@ -1,6 +1,53 @@
+import { flushSync } from "react-dom";
+import { getBrowserImageStats, isBrowserImageReady } from "@/lib/cache/browserImageCache";
+import { heifDisplayKey } from "@/lib/preview/preview";
 import { onPerfMark, perfMark } from "./perfProbe";
+import { visibleHeifLayer } from "./loupeTileCoverage";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
+
+/** Inspect the two default neighbors without advancing on a timer. The isolated
+ * fixture supplies three HIFs with unsharpened JPEG delivery, in browse order. */
+export async function runHeifPreloadProbe(assets: readonly AssetSummary[], signal: AbortSignal, pressure: boolean) {
+  const photos = assets.slice(0, 3);
+  if (photos.length !== 3 || photos.some(asset => asset.kind !== "heif")) {
+    throw new Error("HEIF preload requires three consecutive HIF files");
+  }
+  const [first, second, third] = photos;
+  signal.throwIfAborted();
+  const skipped = await new Promise<boolean>((resolve, reject) => {
+    const abort = () => { stop(); reject(signal.reason); };
+    const stop = onPerfMark(mark => {
+      if (mark.detail?.assetName !== third.name) return;
+      const declined = mark.name === "heif:preload-budget";
+      if (!declined && !(mark.name === "image:loaded" && mark.detail.stage === "full")) return;
+      stop();
+      signal.removeEventListener("abort", abort);
+      resolve(declined);
+    });
+    signal.addEventListener("abort", abort, { once: true });
+    useWorkspaceStore.getState().select(first.id);
+    useWorkspaceStore.setState({ view: "loupe", displaySharpening: false, fullPredecodeCount: 2 });
+  });
+  signal.throwIfAborted();
+  const cached = photos.map(asset => isBrowserImageReady(heifDisplayKey(asset, false)));
+  perfMark("navigation:preload", { cached, skipped, ...getBrowserImageStats() });
+  if (pressure !== skipped || !cached[0] || !cached[1] || cached[2] === skipped) {
+    throw new Error("Unexpected retained HEIF set after neighbor predecode");
+  }
+  // Exercise the retained nodes without allowing another speculative load.
+  for (const asset of skipped ? [second, first] : [second, third, first]) {
+    flushSync(() => {
+      useWorkspaceStore.setState({ fullPredecodeCount: 0 });
+      useWorkspaceStore.getState().select(asset.id);
+    });
+    const render = document.querySelector<HTMLElement>(".loupe__render");
+    if (render?.dataset.assetId !== asset.id || render.dataset.fullReady !== "true" || !visibleHeifLayer(render)) {
+      throw new Error(`HEIF preload did not display ${asset.name} on return`);
+    }
+  }
+  perfMark("resource:stress-complete", { mode: pressure ? "heif-preload-pressure" : "heif-preload" });
+}
 
 /** Real renderer/IPC round trips, enabled only by the isolated performance harness. */
 export async function runNavigationCacheProbe(assets: readonly AssetSummary[], signal: AbortSignal): Promise<void> {
@@ -13,13 +60,16 @@ export async function runNavigationCacheProbe(assets: readonly AssetSummary[], s
     signal.addEventListener("abort", abort, { once: true });
   });
   const displayed = (asset: AssetSummary) => {
-    if (document.querySelector<HTMLElement>(".loupe__render")?.dataset.assetId !== asset.id) return false;
-    if (asset.kind === "heif") return Boolean(document.querySelector('.statusbar__preview [data-preview-state="complete"]'));
-    const image = document.querySelector<HTMLImageElement>(".loupe__render > .thumbnail img:not(.thumbnail__pending-image)");
+    const render = document.querySelector<HTMLElement>(".loupe__render");
+    if (render?.dataset.assetId !== asset.id || render.dataset.fullReady !== "true") return false;
+    if (asset.kind === "heif") {
+      if (!document.querySelector('.statusbar__preview [data-preview-state="complete"]')) return false;
+      return Boolean(visibleHeifLayer(render));
+    }
+    const image = render.querySelector<HTMLImageElement>(":scope > .thumbnail img:not(.thumbnail__pending-image)");
     // A retained folder Blob can paint before the full JPEG. Both warmup
     // and returns must compare the same level under the 150 ms deadline.
-    return Boolean(image?.complete && image.naturalWidth &&
-      image.closest<HTMLElement>(".loupe__render")?.dataset.fullReady === "true");
+    return Boolean(image?.complete && image.naturalWidth);
   };
   for (const displaySharpening of pair[0].kind === "heif" ? [false, true] : [false]) {
     useWorkspaceStore.setState({ view: "loupe", displaySharpening, inspectorOpen: false });

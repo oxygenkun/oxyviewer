@@ -255,6 +255,15 @@ For a private directory use `"resourceStress": "folder-thumbnails"` and set
 The probe waits for the threshold and checks that every listed thumbnail is
 decoded before scrolling back and forth.
 
+`node tests/perf/perf-e2e.mjs --scenario heif-preload` uses the three archived
+HIF photos with sharpening off. It waits for the second neighbor's Full
+event, then selects both neighbors and returns to the first photo. It checks
+the retained set and visible DOM layers synchronously, without a frame or
+latency assertion. For a private three-file directory use the same scenario
+with `"resourceStress": "heif-preload-pressure"` when the first two Full images
+fit in 512 MiB but adding the third would exceed it. This variant requires
+`heif:preload-budget` for the third and checks both retained photos.
+
 `navigation-cache-jpeg` and `navigation-cache-hif` warm two assets through the
 real loupe, then alternate four times (HEIF runs both unsharpened artifact and sharpened
 canvas presentations). Each return must commit the correct asset

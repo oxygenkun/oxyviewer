@@ -2,7 +2,7 @@
 import { expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
 import { activatePerfProbe, onPerfMark } from "./perfProbe";
-import { centerTilesReady, loupeTileCoverage, trackLoupeTiles } from "./loupeTileCoverage";
+import { centerTilesReady, loupeTileCoverage, trackLoupeTiles, visibleHeifLayer } from "./loupeTileCoverage";
 import { runEarlyZoomProbe } from "./loupeZoomProbe";
 
 vi.mock("@/store", () => ({ useWorkspaceStore: {
@@ -57,6 +57,17 @@ it.each([1, 3])("separates dispatch and the first callback from a response on fr
     window.removeEventListener("keydown", actual);
     render.remove();
   }
+});
+
+it("does not count hidden retained HEIF pixels as a displayed image", () => {
+  const render = document.createElement("div");
+  render.innerHTML = '<canvas class="loupe__heif-canvas" style="visibility:hidden"></canvas>'
+    + '<img class="loupe__heif-canvas" style="visibility:hidden">';
+  const image = render.querySelector("img")!;
+  Object.defineProperty(image, "naturalWidth", { value: 6000 });
+  expect(visibleHeifLayer(render)).toBeUndefined();
+  image.style.visibility = "visible";
+  expect(visibleHeifLayer(render)).toBe(image);
 });
 
 it("requires distinct drawn pixels at Actual, including the last strip at the edge", () => {

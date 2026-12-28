@@ -89,6 +89,15 @@
       "timeoutMs": 45000,
       "budgets": {}
     },
+    "heif-preload": {
+      "fixture": { "type": "directory", "path": "tests/fixtures" },
+      "resourceStress": "heif-preload",
+      "awaitMarks": ["resource:stress-complete"],
+      "coldCache": true,
+      "runs": 1,
+      "timeoutMs": 15000,
+      "budgets": {}
+    },
     "navigation-cache-hif": {
       "fixture": { "type": "file", "path": "tests/fixtures/DSC00449.HIF", "count": 2 },
       "resourceStress": "navigation-cache",
