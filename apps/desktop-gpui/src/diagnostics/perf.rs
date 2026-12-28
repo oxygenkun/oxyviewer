@@ -1,7 +1,7 @@
 //! In-window timing proxies. No assumptions about GPU completion.
 use crate::Viewer;
 use gpui::{Context, ScrollStrategy, Window};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct GridProbe {
     pub scroll: bool,
@@ -36,6 +36,34 @@ impl Viewer {
             return;
         }
         probe.armed = true;
+        if probe.scroll {
+            // Sample independently of display callbacks. An obscured window
+            // can otherwise hide whether the actual work has drained.
+            cx.spawn_in(window, async move |this, cx| {
+                for delay in [3, 12] {
+                    cx.background_executor().timer(Duration::from_secs(delay)).await;
+                    if this.update_in(cx, |view, window, _| {
+                        if let Some(probe) = &view.probe {
+                            println!(
+                                "progress_ms={:.2} active={} assets={} prefix={} thumbnails={} requests={} summaries={} reading={} paging={} intervals={}",
+                                probe.start.elapsed().as_secs_f64() * 1000.,
+                                window.is_window_active(),
+                                view.session.len(),
+                                view.session.prefix(),
+                                view.grid.images.len(),
+                                view.grid.requests,
+                                view.management.cursor,
+                                view.management.reading,
+                                view.library.busy || view.library.next.is_some(),
+                                probe.samples.len(),
+                            );
+                        }
+                    }).is_err() {
+                        break;
+                    }
+                }
+            }).detach();
+        }
         cx.on_next_frame(window, |_, window, cx| {
             cx.on_next_frame(window, |view, window, cx| {
                 let probe = view.probe.as_ref().unwrap();
