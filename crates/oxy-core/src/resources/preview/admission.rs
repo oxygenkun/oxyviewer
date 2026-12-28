@@ -104,11 +104,12 @@ impl RenderQueue {
         consumer: &Admission<'_>,
         kind: AssetKind,
     ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
-        self.work
-            .0
-            .lock()
-            .expect("preview queue lock poisoned")
-            .check_selection(request.selection)?;
+        {
+            // A consumer can leave while waiting for its per-source gate.
+            // Consume that cancellation before opening even a cached source.
+            let mut work = self.work.0.lock().expect("preview queue lock poisoned");
+            consumer.check(self, &mut work, &request.path, "admission")?;
+        }
         // Observe after waiting for this path's gate, so a live projection
         // can use a single current observation, even on a network volume.
         let source_revision = ProjectionSourceRevision::observe(
@@ -118,7 +119,6 @@ impl RenderQueue {
             request.level,
         )?;
         let PreviewRequest {
-            selection: _,
             request_id,
             level,
             priority,
@@ -160,9 +160,9 @@ impl RenderQueue {
             .effective_position(&schedule_key)
             .unwrap_or(requested_position);
 
-        // A selected observer must not wait behind the old decode-gate
-        // priority of a nearby request. Restart with a fresh cancellation
-        // token and carry its subscribers into the new authoritative revision.
+        // A live Full may already be developing an interim image. Join it.
+        // Smaller requests can restart at the foreground decode gate. Carry
+        // every subscriber across any replacement, including a cancelled Full.
         let mut carried_waiters = Vec::new();
         let replace_active = work.active.get(&key).is_some_and(|active| {
             let mut active = active.lock().expect("active preview request lock poisoned");

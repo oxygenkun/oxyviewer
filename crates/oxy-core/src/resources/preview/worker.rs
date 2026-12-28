@@ -407,6 +407,54 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn promoted_full_joins_the_active_producer_and_keeps_both_waiters() {
+        let directory = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(directory.path());
+        let app = CoreRuntime::default();
+        let path = directory.path().join("shared.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let request = |id: &str, priority| {
+            queue
+                .request(
+                    &app,
+                    PreviewRequest {
+                        selection: None,
+                        request_id: id.into(),
+                        path: path.clone(),
+                        preview_dir: directory.path().join("previews"),
+                        level: RenderLevel::Full,
+                        priority,
+                        rank: 0,
+                    },
+                )
+                .unwrap()
+        };
+        let (initial, first) = request("first", PreviewPriority::Nearby);
+        let Some(WorkerTask::Preview(key, active, position)) =
+            queue.work.0.lock().unwrap().start_task()
+        else {
+            panic!("missing producer")
+        };
+        let (promoted, second) = request("second", PreviewPriority::Loupe);
+        assert_eq!(promoted.valid_at, initial.valid_at);
+        assert!(!active.lock().unwrap().cancellation.is_cancelled());
+        assert!(queue.work.0.lock().unwrap().start_task().is_none());
+        queue.run_preview(&app, key, active, position);
+        for receiver in [first, second] {
+            let reply = receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.valid_at, initial.valid_at);
+            assert_eq!(reply.status, ResourceLoadStatus::Ready);
+            if let Some(resource) = reply.result.unwrap().resource {
+                oxy_media::shared_resource_registry().release(&resource.resource_id);
+            }
+        }
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
     fn finishing_a_replaced_decode_preserves_its_successor_and_both_waiters() {
         let directory = tempfile::tempdir().unwrap();
         let queue = thumbnail_queue(directory.path());

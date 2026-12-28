@@ -304,6 +304,83 @@ mod tests {
     }
 
     #[test]
+    fn abandoned_work_never_opens_missing_sources_even_before_dispatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _) = OxyApp::open(AppPaths::from_roots(
+            dir.path().join("data"),
+            dir.path().join("cache"),
+        ))
+        .unwrap();
+        let service = &app.resource_service;
+        let path = dir.path().join("never-created.HIF");
+        let prepare = |id: &str| {
+            service
+                .prepare_preview(PreviewInput {
+                    request_id: id.into(),
+                    path: path.clone(),
+                    level: RenderLevel::Full,
+                    priority: PreviewPriority::Loupe,
+                    rank: 0,
+                    cross_folder: false,
+                })
+                .unwrap()
+        };
+        let heif = |id: &str| {
+            service
+                .prepare_heif_full(HeifFullInput {
+                    request_id: id.into(),
+                    path: path.clone(),
+                    purpose: FullPurpose::Selected,
+                    generation: 1,
+                    display_sharpening: true,
+                    priority: PreviewPriority::Loupe,
+                })
+                .unwrap()
+        };
+
+        let image = prepare("image");
+        let tiles = heif("tiles");
+        for id in ["image", "tiles", "cached"] {
+            service.cancel_preview(path.clone(), RenderLevel::Full, id);
+        }
+        assert!(
+            service
+                .resolve_preview(image)
+                .unwrap_err()
+                .contains("cancelled")
+        );
+        assert!(
+            service
+                .resolve_heif_full(tiles)
+                .unwrap_err()
+                .contains("cancelled")
+        );
+        assert!(
+            service
+                .cached_heif_neighbor(&path, "cached", true)
+                .unwrap_err()
+                .contains("cancelled")
+        );
+
+        let image = prepare("late");
+        let tiles = heif("late-tiles");
+        service.clear_preview_cache().unwrap();
+        assert!(
+            service
+                .resolve_preview(image)
+                .unwrap_err()
+                .contains("selection")
+        );
+        assert!(
+            service
+                .resolve_heif_full(tiles)
+                .unwrap_err()
+                .contains("selection")
+        );
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
     fn prepared_full_preview_keeps_selection_order_before_blocking_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let first = directory.path().join("first.jpg");

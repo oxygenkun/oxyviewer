@@ -63,7 +63,9 @@ impl WorkRequest {
 
     fn take_waiters_for_restart(&mut self, priority: PreviewPriority) -> Option<Vec<Waiter>> {
         if self.cancellation.is_cancelled()
-            || (priority == PreviewPriority::Loupe && self.started_tier > 0)
+            || (self.source_revision.level != RenderLevel::Full
+                && priority == PreviewPriority::Loupe
+                && self.started_tier > 0)
         {
             self.cancellation.cancel();
             Some(std::mem::take(&mut self.waiters))
@@ -175,6 +177,11 @@ impl WorkState {
         }
         let epoch = self.selection.as_ref().map_or(1, |(_, epoch)| epoch + 1);
         self.selection = Some((path.to_owned(), epoch));
+        self.cancel_full_work();
+        epoch
+    }
+
+    fn cancel_full_work(&mut self) {
         for session in self.sessions.drain(..) {
             session.cancellation.cancel();
         }
@@ -204,7 +211,6 @@ impl WorkState {
         for id in released {
             self.schedule.release_scope(&id);
         }
-        epoch
     }
 
     fn check_selection(&self, selection: Option<u64>) -> Result<(), String> {
@@ -810,7 +816,17 @@ impl RenderQueue {
 
     pub fn invalidate_all(&self) {
         self.request_generation.fetch_add(1, Ordering::Relaxed);
-        self.cancel_invalidated_requests(None);
+        if self.lane == RenderLevel::Full {
+            // Prepared but not dispatched requests have only the selection
+            // epoch. Fence them and native sessions as well as queue entries.
+            let mut work = self.work.0.lock().expect("preview queue lock poisoned");
+            if let Some((_, epoch)) = &mut work.selection {
+                *epoch += 1;
+            }
+            work.cancel_full_work();
+        } else {
+            self.cancel_invalidated_requests(None);
+        }
         self.projections
             .write()
             .expect("image projection lock poisoned")

@@ -110,6 +110,9 @@ impl Job {
                 CoreEvent::HeifTilePublished(t)
                     if t.session_id == session.id && t.generation == session.generation =>
                 {
+                    if !selected.current(self.request.id) || app.runtime.is_stopping() {
+                        return Err("Cancelled".into());
+                    }
                     let tile = app
                         .heif
                         .take_tile(&session.id, t.generation, t.x, t.y)
@@ -252,11 +255,20 @@ impl Job {
         self.send(app, selected, Update::Begin(width, height))?;
         for y in (0..height).step_by(1024) {
             for x in (0..width).step_by(1024) {
+                if !selected.current(self.request.id)
+                    || app.runtime.is_stopping()
+                    || self.output.is_closed()
+                {
+                    return Err("Cancelled".into());
+                }
                 let w = 1024.min(width - x);
                 let h = 1024.min(height - y);
-                let image = drawable(
-                    oxy_media::copy_rgba_tile(&pixels, x, y, w, h).map_err(|e| e.to_string())?,
-                );
+                let tile =
+                    oxy_media::copy_rgba_tile(&pixels, x, y, w, h).map_err(|e| e.to_string())?;
+                if !selected.current(self.request.id) {
+                    return Err("Cancelled".into());
+                }
+                let image = drawable(tile);
                 self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
             }
         }

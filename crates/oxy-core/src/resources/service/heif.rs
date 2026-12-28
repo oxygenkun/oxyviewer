@@ -56,6 +56,7 @@ impl ResourceService {
         let selection = self
             .queue
             .full_request_selection(path, FullPurpose::Neighbor)?;
+        self.queue.check_full_selection(selection, request_id)?;
         if self.files.get_asset(path).map_err(|e| e.to_string())?.kind != AssetKind::Heif {
             return Err("expected HEIF neighbor".into());
         }
@@ -122,6 +123,7 @@ impl ResourceService {
             display_sharpening,
             priority,
         } = input;
+        self.queue.check_full_selection(selection, &request_id)?;
         let asset = self.files.get_asset(&path).map_err(|e| e.to_string())?;
         if asset.kind != AssetKind::Heif {
             return Err("full-resolution HEIF presentation requires a HEIF asset".into());
