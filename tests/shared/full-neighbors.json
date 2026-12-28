@@ -1,0 +1,11 @@
+[
+  { "name": "pending", "files": ["a.jpg", "b.jpg"], "current": "a.jpg", "ready": false, "expected": [] },
+  { "name": "forward", "files": ["a.jpg", "b.jpg", "c.jpg", "d.jpg"], "current": "a.jpg", "expected": ["b.jpg", "c.jpg"] },
+  { "name": "reverse", "files": ["a.jpg", "b.jpg", "c.jpg"], "current": "c.jpg", "backward": true, "expected": ["b.jpg", "a.jpg"] },
+  { "name": "end", "files": ["a.jpg", "b.jpg"], "current": "b.jpg", "expected": [] },
+  { "name": "start", "files": ["a.jpg", "b.jpg"], "current": "a.jpg", "backward": true, "expected": [] },
+  { "name": "video slot", "files": ["a.jpg", "b.mp4", "c.jpg", "d.jpg"], "current": "a.jpg", "expected": ["c.jpg"] },
+  { "name": "filter", "files": ["one.jpg", "two.png", "three.jpg", "four.jpg"], "filter": "jpg", "current": "one.jpg", "expected": ["three.jpg", "four.jpg"] },
+  { "name": "page gap", "files": ["a.jpg", null, "c.jpg"], "current": "a.jpg", "expected": ["c.jpg"], "gpui": [] },
+  { "name": "jump then reverse", "files": ["a.jpg", null, "c.jpg", "d.jpg"], "current": "d.jpg", "backward": true, "expected": ["c.jpg"] }
+]

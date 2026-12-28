@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
+import cases from "../../../../../tests/shared/full-neighbors.json";
 import { LoupePredecoder } from "./LoupePredecoder";
 
 const mock = vi.hoisted(() => ({ decode: vi.fn(), heif: vi.fn() }));
@@ -65,4 +66,47 @@ it("resolves backward slots in displayed order and does not replace a skipped vi
   expect(mock.decode.mock.calls[0][0].id).toBe("target");
   await act(async () => pending[0].resolve());
   expect(mock.decode).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the in-flight neighbor when a page refresh replaces summary objects", async () => {
+  await render([asset("a")], true, 2);
+  await render([{ ...asset("a"), rating: 4 }, asset("b")], true, 2);
+  expect(mock.decode).toHaveBeenCalledTimes(1);
+  expect(pending[0].signal.aborted).toBe(false);
+  await act(async () => pending[0].resolve());
+  expect(mock.decode.mock.calls.map(([candidate]) => candidate.id)).toEqual(["a", "b"]);
+});
+
+it("cancels a changed source even when the path and timestamp match", async () => {
+  const before = { ...asset("a"), sizeBytes: 10 };
+  const after = { ...before, sizeBytes: 20 };
+  await render([before, asset("b")], true);
+  await render([after, asset("b")], true);
+  expect(pending[0].signal.aborted).toBe(true);
+  await act(async () => pending[0].resolve());
+  expect(mock.decode).toHaveBeenCalledTimes(2);
+  await act(async () => pending[1].resolve());
+  await render([{ ...after, sizeBytes: 30 }, asset("b")], true);
+  expect(mock.decode.mock.calls.at(-1)![0].sizeBytes).toBe(30);
+});
+
+it("keeps HEIF callbacks stable when an unrelated label changes", async () => {
+  const next = asset("a", "heif");
+  await render([next], true);
+  const first = mock.heif.mock.calls.at(-1)![0];
+  await render([{ ...next, rating: 3 }], true);
+  const refreshed = mock.heif.mock.calls.at(-1)![0];
+  expect(refreshed.onStatus).toBe(first.onStatus);
+  expect(refreshed.onPresentationReady).toBe(first.onPresentationReady);
+});
+
+it.each(cases)("submits the displayed Full neighbors in order for $name", async (step) => {
+  const { filter } = step;
+  const files = filter ? step.files.filter(file => file?.includes(filter)) : step.files;
+  const items = files.map(file => file ? asset(file, file.endsWith(".mp4") ? "video" : "jpeg") : undefined);
+  await act(async () => root.render(<LoupePredecoder activeIndex={files.indexOf(step.current)}
+    getAsset={index => items[index]} backward={!!step.backward} count={2}
+    ready={step.ready ?? true} displaySharpening />));
+  for (const index of step.expected.keys()) await act(async () => pending[index].resolve());
+  expect(mock.decode.mock.calls.map(([candidate]) => candidate.id)).toEqual(step.expected);
 });

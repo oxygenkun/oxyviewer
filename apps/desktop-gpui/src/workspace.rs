@@ -661,6 +661,65 @@ mod tests {
     }
 
     #[test]
+    fn full_neighbors_follow_the_shared_display_traces() {
+        use oxy_core::resources::neighbors::{self, Admission};
+        use oxy_media::types::AssetKind;
+
+        #[derive(serde::Deserialize)]
+        struct Trace {
+            name: String,
+            files: Vec<Option<PathBuf>>,
+            current: PathBuf,
+            filter: Option<String>,
+            backward: Option<bool>,
+            ready: Option<bool>,
+            expected: Vec<PathBuf>,
+            gpui: Option<Vec<PathBuf>>,
+        }
+        let cases: Vec<Trace> =
+            serde_json::from_str(include_str!("../../../tests/shared/full-neighbors.json"))
+                .unwrap();
+        for case in cases {
+            let mut session = Session::default();
+            // Slots store each loaded block contiguously. Place the hole
+            // at the last position before the next block starts.
+            let start = case
+                .files
+                .iter()
+                .position(Option::is_none)
+                .map_or(0, |gap| slots::FIRST_PAGE - gap - 1);
+            session.append(
+                (0..start)
+                    .map(|i| format!("prefix-{i}.jpg").into())
+                    .collect(),
+            );
+            for (i, file) in case.files.into_iter().enumerate() {
+                if let Some(path) = file {
+                    session.insert(start + i, path, Marks::default());
+                }
+            }
+            if let Some(filter) = case.filter {
+                session.filter(filter);
+            }
+            session.selected = session.index(&case.current);
+            assert!(session.position().is_some());
+            let paths: Vec<_> = neighbors::offsets(
+                case.ready.unwrap_or(true),
+                case.backward.unwrap_or(false),
+                neighbors::DEFAULT_COUNT,
+            )
+            .map_while(|delta| session.neighbor(delta))
+            .map(|i| session.path(i).to_owned())
+            .filter(|path| {
+                let kind = AssetKind::from_path(path).unwrap();
+                neighbors::admission(kind, None, usize::MAX) != Admission::Skip
+            })
+            .collect();
+            assert_eq!(paths, case.gpui.unwrap_or(case.expected), "{}", case.name);
+        }
+    }
+
+    #[test]
     fn detail_preload_respects_filtered_order_direction_and_limit() {
         let mut session = Session::default();
         session.add(["a", "hidden", "b", "c", "d"].map(PathBuf::from).to_vec());
