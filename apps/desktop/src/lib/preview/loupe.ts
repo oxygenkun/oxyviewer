@@ -166,12 +166,16 @@ export function nextCycleZoom(
   fitted: Size,
   source: Size,
   maxZoom: number,
+  steps = 1,
 ): number {
   const targets = ZOOM_CYCLE_PERCENTS
     .map((percent) => clampZoom(zoomForPixelPercent(fitted, source, percent), maxZoom))
     .filter((target) => target > MIN_ZOOM + ZOOM_EPSILON);
-  if (zoom <= MIN_ZOOM + ZOOM_EPSILON) return targets[0] ?? MIN_ZOOM;
-  return targets.find((target) => target > zoom + ZOOM_EPSILON) ?? MIN_ZOOM;
+  // Several presses can precede the first layout. Skip unusable steps before
+  // counting them so a small image still cycles directly from Actual to Fit.
+  const first = zoom <= MIN_ZOOM + ZOOM_EPSILON ? 0 : targets.findIndex(target => target > zoom + ZOOM_EPSILON);
+  const start = first < 0 ? targets.length : first;
+  return targets[(start + steps - 1) % (targets.length + 1)] ?? MIN_ZOOM;
 }
 
 export function clampPan(offset: Point, zoom: number, stage: Size, image: Size): Point {
@@ -247,6 +251,7 @@ export interface LoupeView {
   zoom: number;
   offset: Point;
   pixels?: { percent: number; width: number; height: number };
+  pendingCycles?: number;
 }
 
 /** Preserve an explicit pixel target across the first layout, interim camera
@@ -257,7 +262,7 @@ export function pixelView(current: LoupeView, percent: number, fitted: Size, sou
   const width = fitted.width * zoom;
   const height = fitted.height * zoom;
   const previous = current.pixels;
-  if (previous?.percent === target && previous.width === width && previous.height === height
+  if (!current.pendingCycles && previous?.percent === target && previous.width === width && previous.height === height
     && current.zoom === zoom) return current;
   const scale = zoom / current.zoom;
   return {

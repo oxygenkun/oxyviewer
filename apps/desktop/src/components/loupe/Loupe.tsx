@@ -319,9 +319,6 @@ function PhotoLoupe({
   const stageSize = layout.stage;
   const fittedImageSize = useMemo(() => fitSize(layout.content, displaySize),
     [layout.content, displaySize.width, displaySize.height]);
-  const resolvedView = resolveLoupeView(view, stageSize, fittedImageSize, sourceSize);
-  if (resolvedView !== view) setView(resolvedView);
-  const { zoom, offset } = resolvedView;
   const navigatorImageSize = fitSize(NAVIGATOR_MAX_SIZE, displaySize);
   // Focus coordinates describe the camera's frame and the overlay draws in
   // fractions of the content the loupe paints, so the preview has to be the
@@ -344,6 +341,30 @@ function PhotoLoupe({
     [details.data?.focusInfo, focusPreviewSize, focusFullSize],
   );
   const showFocusAreas = focusAreasVisible !== focusTemporarilyInverted;
+
+  // Do not decide which pixel steps fit from the placeholder aspect or a
+  // thumbnail alone. Resolve pending input in the first usable layout.
+  const scaleReady = fittedImageSize.width > 0 && Boolean(metadataSize || currentHeifSize
+    || (active.kind === "heif" && currentNaturalSize?.geometry)
+    || (currentNaturalSize && fullyDecoded === decodeIdentity));
+  const applyCycle = (current: LoupeView, steps: number): LoupeView => {
+    if (!scaleReady) return current.pendingCycles === steps ? current : { ...current, pendingCycles: steps };
+    const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
+    const start = resolveLoupeView(current, stageSize, fittedImageSize, sourceSize);
+    const next = nextCycleZoom(start.zoom, fittedImageSize, sourceSize, maxZoom, steps);
+    if (next <= 1) return FITTED_VIEW;
+    const percent = pixelZoomPercent(fittedImageSize, sourceSize, next);
+    const anchor = focusRegionAnchor(mappedFocusRegions) ?? { x: 0.5, y: 0.5 };
+    return {
+      ...pixelView(FITTED_VIEW, percent, fittedImageSize, sourceSize),
+      offset: panFromNavigatorPoint(anchor, next, stageSize, fittedImageSize),
+    };
+  };
+  const resolvedView = view.pendingCycles
+    ? applyCycle(view, view.pendingCycles)
+    : resolveLoupeView(view, stageSize, fittedImageSize, sourceSize);
+  if (resolvedView !== view) setView(resolvedView);
+  const { zoom, offset } = resolvedView;
 
   useEffect(() => {
     if (activeId !== active.id && restoringActiveId !== activeId) select(active.id);
@@ -372,17 +393,7 @@ function PhotoLoupe({
     setView(FITTED_VIEW);
   }, []);
 
-  const cycleZoom = useCallback(() => {
-    const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
-    // Center the zoom on the shooting focus area when one was parsed;
-    // otherwise fall back to the image center.
-    const anchor = focusRegionAnchor(mappedFocusRegions) ?? { x: 0.5, y: 0.5 };
-    setView(current => {
-      const nextZoom = nextCycleZoom(current.zoom, fittedImageSize, sourceSize, maxZoom);
-      return nextZoom <= 1 ? FITTED_VIEW
-        : { zoom: nextZoom, offset: panFromNavigatorPoint(anchor, nextZoom, stageSize, fittedImageSize) };
-    });
-  }, [fittedImageSize, stageSize, mappedFocusRegions, sourceSize]);
+  const cycleZoom = () => setView(current => applyCycle(current, (current.pendingCycles ?? 0) + 1));
 
   const handleHeifImageSize = useCallback((size: Size) => {
     setHeifFullSize((current) => (
@@ -567,9 +578,10 @@ function PhotoLoupe({
     return getNavigatorViewport(zoom, offset, stageSize, fittedImageSize);
   }, [stageSize, fittedImageSize, offset, zoom]);
 
-  const zoomLabel = `${pixelZoomPercent(fittedImageSize, sourceSize, zoom)}%`;
+  const zoomPercent = scaleReady ? pixelZoomPercent(fittedImageSize, sourceSize, zoom) : undefined;
+  const zoomLabel = zoomPercent === undefined ? "—" : `${zoomPercent}%`;
   const beginZoomEdit = () => {
-    setZoomInput(String(pixelZoomPercent(fittedImageSize, sourceSize, zoom)));
+    setZoomInput(zoomPercent === undefined ? "" : String(zoomPercent));
     setEditingZoom(true);
   };
   const commitZoomEdit = () => {
@@ -726,7 +738,7 @@ function PhotoLoupe({
               <input
                 autoFocus
                 inputMode="numeric"
-                min={pixelZoomPercent(fittedImageSize, sourceSize, 1)}
+                min={scaleReady ? pixelZoomPercent(fittedImageSize, sourceSize, 1) : 1}
                 max={MAX_PIXEL_ZOOM_PERCENT}
                 step="1"
                 type="number"
