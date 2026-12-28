@@ -562,6 +562,16 @@ and row tables. The native decoder checks the bound again before decompression.
 JPEG thumbnail diagnostics report conversion queue time across trials,
 excluding header inspection and publication.
 
+For Nikon JPEG thumbnails, a camera-written XMP packet can qualify only
+when the model, firmware and capture timestamp match EXIF and no other
+properties or edit markers are present. Verify the three MP index entries,
+their links, image boundaries and padding. Only the matching 1620 × 1080
+child with dimension-only EXIF can inherit the primary orientation and
+explicit sRGB. Its first scan starts just beyond 64 KiB. Allow 68 KiB
+for this header within the existing 1 MiB probe budget. Keep the standard
+aspect check. Other layouts use the ordinary selection rules. Existing
+primary-derived thumbnails remain valid. This does not change Full.
+
 GPUI keeps the grid's four request slots. While a selected JPEG lacks a
 drawable base or zoom detail is pending, the filmstrip refills one request
 at a time. Existing reads may finish and the selected photo may still take

@@ -45,7 +45,7 @@ pub(crate) fn thumbnail(
                 jpeg::TrackedReader::new(input.reader()),
             );
             let length = input.bytes().len() as u64;
-            let primary = jpeg::probe(&mut reader, length, || cancellation.is_cancelled())?;
+            let mut primary = jpeg::probe(&mut reader, length, || cancellation.is_cancelled())?;
             let probe_ms = started.elapsed().as_millis() as u64;
             primary.encoded_dimensions.ok_or_else(|| {
                 MediaError::CacheArtifact("JPEG has no bounded SOF dimensions".into())
@@ -62,7 +62,10 @@ pub(crate) fn thumbnail(
                     cancellation,
                 );
             }
-            let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
+            super::input::check_cancelled(cancellation)?;
+            let nikon = select_nikon_thumbnail(&mut primary, input.bytes(), reader.get_mut());
+            let candidates =
+                probe_candidates(&mut reader, &primary, path, source, cancellation, nikon)?;
             // A rejected embedded conversion can be followed by the primary.
             // Account for both waits, excluding header probes and publication.
             let mut queue_wait = std::time::Duration::ZERO;
@@ -223,13 +226,72 @@ fn thumbnail_presentation(
     result
 }
 
+// The camera records its own model and timestamp in XMP. Only the exact
+// Nikon layout may qualify, and only for this thumbnail request.
+fn select_nikon_thumbnail(
+    primary: &mut Header,
+    bytes: &[u8],
+    reads: &mut jpeg::TrackedReader<Cursor<&[u8]>>,
+) -> bool {
+    if !primary.has_edit_metadata
+        || !primary.exif.srgb
+        || primary.has_icc
+        || primary.previews.len() != 2
+    {
+        return false;
+    }
+    let Some([main, vga, hd]) = primary.metadata_prefix(bytes).and_then(|prefix| {
+        oxy_metadata_parser::jpeg_preview::nikon_mpf_ranges(prefix, bytes.len() as u64)
+    }) else {
+        return false;
+    };
+    // MP offsets can survive a rewrite of the primary image. Check exact
+    // boundaries under the same mapping, without scanning entropy data.
+    for (left, right) in [(main, vga), (vga, hd)] {
+        let end = left.offset + left.length;
+        let Some(gap) = right.offset.checked_sub(end).filter(|&n| n < 512) else {
+            return false;
+        };
+        let Ok(boundary) = jpeg_range(bytes, end - 2, gap + 4) else {
+            return false;
+        };
+        reads.bytes += boundary.len() as u64;
+        reads.calls += 1;
+        if !boundary.starts_with(&[0xff, 0xd9])
+            || !boundary.ends_with(&[0xff, 0xd8])
+            || boundary[2..boundary.len() - 2].iter().any(|&b| b != 0)
+        {
+            return false;
+        }
+    }
+    reads.bytes += 2;
+    reads.calls += 1;
+    if !bytes.ends_with(&[0xff, 0xd9]) {
+        return false;
+    }
+    primary.previews.retain(|entry| *entry == hd);
+    primary.has_edit_metadata = false;
+    true
+}
+
 fn probe_candidates(
     reader: &mut BufReader<jpeg::TrackedReader<Cursor<&[u8]>>>,
     primary: &Header,
     path: &Path,
     source: &SourceRevision,
     cancellation: &CancellationToken,
+    nikon: bool,
 ) -> Result<Vec<(oxy_metadata_parser::jpeg_preview::JpegRange, Header)>, MediaError> {
+    if primary.has_edit_metadata {
+        return Ok(Vec::new());
+    }
+    // A full APP1 can end two bytes beyond the first 64 KiB block. Charge
+    // the extra header bytes against the same per-file budget.
+    let limit = if nikon {
+        68 * 1024
+    } else {
+        jpeg::HEADER_BUFFER
+    };
     let mut ranges = primary.previews.clone();
     ranges.sort_by_key(|range| range.length);
     let mut probe_budget = (1024_u64 * 1024).saturating_sub(reader.get_ref().bytes);
@@ -238,13 +300,16 @@ fn probe_candidates(
         check_source(path, source, cancellation)?;
         reader.seek(SeekFrom::Start(range.offset))?;
         // Probe a prefix without materializing a potentially malicious MP entry.
-        let prefix_length = range.length.min(jpeg::HEADER_BUFFER as u64) as usize;
+        let prefix_length = range.length.min(limit as u64) as usize;
         if prefix_length as u64 > probe_budget {
             break;
         }
-        probe_budget = probe_budget.saturating_sub(jpeg::HEADER_BUFFER as u64);
+        probe_budget = probe_budget.saturating_sub(limit as u64);
         let mut prefix = vec![0; prefix_length];
         reader.read_exact(&mut prefix)?;
+        if nikon && !oxy_metadata_parser::jpeg_preview::nikon_mpf_thumbnail_header(&prefix) {
+            continue;
+        }
         let candidate = match jpeg::probe(&mut Cursor::new(prefix), range.length, || {
             cancellation.is_cancelled()
         }) {
@@ -271,7 +336,7 @@ pub(crate) fn decode_pixels(
     );
     let length = input.bytes().len() as u64;
     let primary = jpeg::probe(&mut reader, length, || cancellation.is_cancelled())?;
-    let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
+    let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation, false)?;
     let mut candidates = planner::plan_candidates(&primary, candidates, request)
         .into_iter()
         .map(|(range, header)| (range, Some(header)))
@@ -441,6 +506,74 @@ mod tests {
         );
     }
 
+    #[test]
+    #[ignore = "requires the local Nikon camera fixtures"]
+    fn nikon_mpf_preserves_full_and_rejects_edited_or_stale_thumbnails() {
+        let cameras = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let cache = tempfile::tempdir().unwrap();
+        let cancellation = CancellationToken::default();
+        let load = |path: &Path| {
+            thumbnail(
+                path,
+                cache.path(),
+                RenderLevel::Thumbnail,
+                DecodePriority::Visible,
+                &cancellation,
+            )
+            .unwrap()
+        };
+        for (name, dimensions) in [
+            ("DSC_0293.JPG", (8256, 5504)),
+            ("nikon_z50.JPG", (3712, 5568)),
+        ] {
+            let path = cameras.join(name).canonicalize().unwrap();
+            let result = load(&path);
+            let geometry = result.geometry.unwrap();
+            assert_eq!(
+                (geometry.display_size.width, geometry.display_size.height),
+                dimensions
+            );
+            assert_eq!(result.kind, PreviewKind::Embedded);
+            assert!(result.diagnostics.unwrap().source_read_bytes.unwrap() < 2 * 1024 * 1024);
+            let full = super::super::dispatcher::preview(
+                &path,
+                cache.path(),
+                RenderLevel::Full,
+                crate::types::PreviewPriority::Loupe,
+                crate::types::AssetKind::Jpeg,
+                &cancellation,
+            )
+            .unwrap();
+            assert_eq!(full.path, path);
+            assert_eq!(full.kind, PreviewKind::Original);
+        }
+        let bytes = std::fs::read(cameras.join("DSC_0293.JPG")).unwrap();
+        let signature = b"NIKON Z 8 Ver.";
+        let creator = bytes
+            .windows(signature.len())
+            .position(|s| s == signature)
+            .unwrap();
+        let header = jpeg::probe(&mut Cursor::new(&bytes), bytes.len() as u64, || false).unwrap();
+        // This camera has a little-endian MP entry table at TIFF + 50.
+        let tiff = bytes.windows(4).position(|s| s == b"MPF\0").unwrap() + 4;
+        let length = tiff + 50 + 4;
+        // Each mutation leaves the primary raster intact.
+        for (name, offset) in [
+            ("edited.jpg", creator),
+            ("length.jpg", length),
+            ("stale.jpg", header.previews[1].offset as usize),
+        ] {
+            let mut changed = bytes.clone();
+            changed[offset] ^= 1;
+            let path = cache.path().join(name);
+            std::fs::write(&path, changed).unwrap();
+            assert_eq!(
+                load(&path).image_facts.unwrap().source.origin,
+                crate::types::ImageOrigin::PrimaryImage
+            );
+        }
+    }
+
     /// External photographs are opt-in and never checked into the repository.
     #[test]
     fn external_jpeg_fixture_uses_mpf_and_bounds() {
@@ -456,7 +589,7 @@ mod tests {
         println!("primary header: {header:?}");
         for range in &header.previews {
             reader.seek(SeekFrom::Start(range.offset)).unwrap();
-            let mut bytes = vec![0; range.length.min(jpeg::HEADER_BUFFER as u64) as usize];
+            let mut bytes = vec![0; range.length.min(68 * 1024) as usize];
             reader.read_exact(&mut bytes).unwrap();
             let child = jpeg::probe(&mut Cursor::new(bytes), range.length, || false);
             println!("candidate header: {child:?}");

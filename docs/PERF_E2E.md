@@ -368,6 +368,14 @@ OXY_JPEG_FIXTURE="$PWD/tests/fixtures/cameras/canon_eos_r5.JPG" cargo test --loc
 
 该检查要求首张实拍可用 MPF 内嵌预览，并用 `L0104435.JPG` 检查过期偏移回退。
 两条路径的转换排队时间都应包含在服务总时间中。
+只检查 Nikon 机内缩略图时，以下两条命令分别验证相机头和实际交付。
+第二条使用 Z 8 和旋转的 Z 50，检查原图路径、读取量、编辑标记和过期索引回退。
+
+```sh
+cargo test --locked -p oxy-metadata-parser --lib -- jpeg_preview::nikon:: --include-ignored
+cargo test --locked --release -p oxy-media --lib nikon_mpf -- --ignored
+```
+
 检查单图缓存、放大和邻图时继续用下节的 `pnpm test:zoom`。
 
 只需确认滚动和目录排空时，可用隔离配置执行一次离屏 Release 回放。

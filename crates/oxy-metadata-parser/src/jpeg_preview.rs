@@ -2,7 +2,9 @@
 //! absolute source offsets; callers own bounded reads and source-version fences.
 
 mod fpxr;
+mod nikon;
 pub use fpxr::fuji_gfx_preview;
+pub use nikon::{nikon_mpf_ranges, nikon_mpf_thumbnail_header};
 
 use crate::{
     core::{Error, Result},
@@ -169,6 +171,22 @@ struct Entry {
 /// linked to the representative primary are returned. Stereo, gain maps and
 /// unrelated pictures are never treated as previews, regardless of their size.
 pub fn mpf_thumbnails(data: &[u8], tiff_offset: u64, source_length: u64) -> Result<Vec<JpegRange>> {
+    let entries = mpf_entries(data, tiff_offset, source_length)?;
+    let primary = entries[0];
+    Ok(entries
+        .iter()
+        .enumerate()
+        .skip(1)
+        .filter_map(|(index, entry)| {
+            let role = entry.attribute & 0x07ff_ffff;
+            let linked =
+                primary.dependents.contains(&((index + 1) as u16)) || entry.dependents.contains(&1);
+            (linked && (0x0001_0001..=0x0001_0005).contains(&role)).then_some(entry.range)
+        })
+        .collect())
+}
+
+fn mpf_entries(data: &[u8], tiff_offset: u64, source_length: u64) -> Result<Vec<Entry>> {
     let header = tiff::parse_header(data)?;
     if header.bigtiff {
         return Err(invalid("BigTIFF MPF is unsupported"));
@@ -245,17 +263,7 @@ pub fn mpf_thumbnails(data: &[u8], tiff_offset: u64, source_length: u64) -> Resu
             }
         }
     }
-    Ok(entries
-        .iter()
-        .enumerate()
-        .skip(1)
-        .filter_map(|(index, entry)| {
-            let role = entry.attribute & 0x07ff_ffff;
-            let linked =
-                primary.dependents.contains(&((index + 1) as u16)) || entry.dependents.contains(&1);
-            (linked && (0x0001_0001..=0x0001_0005).contains(&role)).then_some(entry.range)
-        })
-        .collect())
+    Ok(entries)
 }
 
 #[cfg(test)]
