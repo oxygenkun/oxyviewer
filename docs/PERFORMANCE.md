@@ -686,15 +686,29 @@ apply the zoom to an available frame.
 For oversized JPEGs, GPUI keeps a bounded page of native tiles. When the
 selected preview reads an eligible original, native tiles share those
 compressed bytes. With a thumbnail on screen, zoom can start decoding the
-page while the fitted preview is still converting. A compressed source
+page while the fitted preview is still converting. Without a thumbnail,
+a validated 640 × 480 camera JPEG in the FlashPix extension of some
+102 MP Fujifilm GFX originals can supply a temporary base. Only the
+regular fitted frame counts toward the preview budget. Native detail
+still comes from the original. A compressed source
 alone cannot resolve a pending zoom. A warm preview without the source
 still uses the regular Full request. A pan
 that needs exactly the same missing tiles reuses the pending decode.
 Returning to Fit releases the page. For validated, restart-aligned 4:2:2
 JPEG strips, the decoder limits the inverse transform and color conversion
 to the requested columns with one extra chroma sample on each side where
-available. It still reads entropy across the row. The extra samples preserve
-edge interpolation and are excluded from the displayed tile.
+available. These samples preserve edge interpolation and are excluded
+from the displayed tile. For narrow views the decoder can also skip
+entropy outside the required restart intervals. The optional index is
+capped at 1 MiB and temporary compressed data at 8 MiB. Wide views retain
+the full strip path.
+
+For uncropped RGB8 originals above the 256 MiB decode limit, GPUI can
+reuse the single resize helper for half-size IDCT at an independent
+restart boundary. Both decoders write disjoint rows of one output buffer.
+If the helper is busy or the index is unavailable, decoding continues
+on the current worker. The stable fitted preview uses the same filter,
+orientation and color transform in either case.
 
 ## Whole-directory browser thumbnails
 
