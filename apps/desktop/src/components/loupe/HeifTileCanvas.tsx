@@ -465,31 +465,25 @@ export function HeifTileCanvas({
     const start = async () => {
       if (skipPreload()) return;
       mark?.("heif:listen-start");
-      unlisten.push(await listen<HeifTileReady>("heif-tile-ready", ({ payload }) => {
-        if (tileRequests.signal.aborted || payload.generation !== generation) return;
-        if (!sessionId) {
-          pendingTiles.push(payload);
-          return;
-        }
-        if (payload.sessionId === sessionId) handleTile(payload);
-      }));
-      if (disposed) {
-        stopListeners();
-        return;
-      }
-      unlisten.push(await listen<HeifStatusEvent>("heif-decode-status", ({ payload }) => {
-        if (tileRequests.signal.aborted || payload.generation !== generation) return;
-        if (!sessionId) {
-          pendingStatuses.push(payload);
-          return;
-        }
-        if (payload.sessionId === sessionId) handleStatus(payload);
-      }));
-      if (disposed) {
-        stopListeners();
-        return;
-      }
-      if (skipPreload()) return;
+      // Either registration can finish after disposal or its sibling's
+      // failure. Take ownership as soon as each handle arrives.
+      const registered = (stop: () => void) => {
+        if (tileRequests.signal.aborted) stop();
+        else unlisten.push(stop);
+      };
+      await Promise.all([
+        listen<HeifTileReady>("heif-tile-ready", ({ payload }) => {
+          if (tileRequests.signal.aborted || payload.generation !== generation) return;
+          if (!sessionId) pendingTiles.push(payload);
+          else if (payload.sessionId === sessionId) handleTile(payload);
+        }).then(registered),
+        listen<HeifStatusEvent>("heif-decode-status", ({ payload }) => {
+          if (tileRequests.signal.aborted || payload.generation !== generation) return;
+          if (!sessionId) pendingStatuses.push(payload);
+          else if (payload.sessionId === sessionId) handleStatus(payload);
+        }).then(registered),
+      ]);
+      if (disposed || skipPreload()) return;
       if (__OXY_DEBUG__) debug?.mark("listeners-ready");
       requested = true;
       const presentation = await startHeifFull(
@@ -576,9 +570,10 @@ export function HeifTileCanvas({
       if (disposed) return;
       void start()
         .catch((error) => {
+          tileRequests.abort();
           stopListeners();
           if (disposed) return;
-          if (requested) mark?.("heif:start-failed");
+          mark?.(requested ? "heif:start-failed" : "heif:listen-failed");
           onStatus("failed");
           if (__OXY_DEBUG__) debug?.fail(error, detail?.());
         });

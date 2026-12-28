@@ -479,7 +479,9 @@ const twoFramesMs = 2000 / 60;
 
 // A successful final frame can hide a failed load earlier in the session.
 export function zoomImageErrors(marks, files) {
-  return marks.filter(mark => mark.name === "image:error" || mark.name === "heif:incomplete-tiles")
+  const failures = new Set(["image:error", "heif:incomplete-tiles", "heif:listen-failed", "heif:start-failed",
+    "heif:artifact-failed", "heif:backend-failed", "heif:tile-error"]);
+  return marks.filter(mark => failures.has(mark.name))
     .map(({ name, t, detail = {} }) => {
       const index = files.indexOf(detail.assetName);
       const photo = index >= 0 && index === files.lastIndexOf(detail.assetName) ? index + 1 : null;

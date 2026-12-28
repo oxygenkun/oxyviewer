@@ -129,6 +129,16 @@ test("offline zoom reports retain timings and flag failed loads even with a corr
   assert.equal(report.total.count, 4);
 });
 
+test("HEIF listener, startup and delivery failures survive recovery, deliberate cancellation does not fail zoom", () => {
+  const report = session("recovery");
+  const failures = ["listen-failed", "start-failed", "artifact-failed", "backend-failed", "tile-error"];
+  for (const event of [...failures, "backend-cancelled", "cleanup"]) {
+    report.marks.push({ name: "heif:" + event, t: 1, detail: { assetName: "one.HIF" } });
+  }
+  assert.deepEqual(zoomReport([report]).sessions[0].errors.map(error => error.name),
+    failures.map(event => "heif:" + event));
+});
+
 test("offline zoom reports reject mixed, repeated and incomplete sessions", () => {
   assert.throws(() => zoomReport([{ ...session("a"), scenario: "zoom-smoke" }]), /sample count/);
   for (const change of [

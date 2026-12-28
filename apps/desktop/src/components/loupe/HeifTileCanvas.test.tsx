@@ -710,14 +710,29 @@ describe("HEIF full presentation lifecycle", () => {
     expect(imageSize).not.toHaveBeenCalled();
   });
 
-  it("cleans up a listener installed after disposal without starting a session", async () => {
+  it.each(["ready", "disposed", "failed"])("installs both listeners together and waits for both (%s)", async outcome => {
     let complete!: (value: () => void) => void;
-    const stop = vi.fn();
+    const stopTiles = vi.fn();
+    const stopStatus = vi.fn();
     mocks.listen.mockReturnValueOnce(new Promise((resolve) => { complete = resolve; }));
+    if (outcome === "failed") mocks.listen.mockRejectedValueOnce(new Error("missing status bridge"));
+    else mocks.listen.mockResolvedValueOnce(stopStatus);
     await render();
-    await act(async () => root.render(null));
-    await act(async () => complete(stop));
-    expect(stop).toHaveBeenCalledTimes(1);
+    expect(mocks.listen.mock.calls.map(([name]) => name)).toEqual(["heif-tile-ready", "heif-decode-status"]);
     expect(mocks.start).not.toHaveBeenCalled();
+    if (outcome === "disposed") {
+      await act(async () => root.render(null));
+      expect(stopStatus).toHaveBeenCalledTimes(1);
+    }
+    if (outcome === "failed") {
+      expect(status).toHaveBeenCalledWith("failed");
+      expect(mocks.mark).toHaveBeenCalledWith("heif:listen-failed", expect.objectContaining({ generation: expect.any(Number) }));
+    }
+    await act(async () => complete(stopTiles));
+    expect(mocks.start).toHaveBeenCalledTimes(outcome === "ready" ? 1 : 0);
+    expect(stopTiles).toHaveBeenCalledTimes(outcome === "ready" ? 0 : 1);
+    await act(async () => root.render(null));
+    expect(stopTiles).toHaveBeenCalledTimes(1);
+    expect(stopStatus).toHaveBeenCalledTimes(outcome === "failed" ? 0 : 1);
   });
 });

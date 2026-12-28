@@ -120,3 +120,20 @@ reply, and a wrong-generation event was ignored. Pixel samples at the
 centers of all nine 256² tiles matched. Focus was drawn at 35 ms and
 observed at 40 ms, viewport at 91 and 111 ms. These are harness timestamps,
 not window latency. The native timings stayed empty in this run.
+
+## Starting both WebView subscriptions
+
+The baseline at 7e8f5fae waited for the tile listener before requesting
+the status listener. The candidate starts both in one turn, still waiting
+for both handles before asking Core for Full. Delaying the tile handle in
+the test shows that the status subscription can complete independently.
+If it fails or the view closes, no Full starts and any late handle is
+released exactly once.
+
+Repeat the nine-tile WKWebView fixture above with an 8 ms simulated delay
+per listener. In one baseline and one candidate process, registration
+start to Full request was 24 and 11 ms, request to first accepted tile was
+4 ms in both, and all nine pixel checks passed in both. No listeners
+remained after React unmounted the view. This shows removal of the serial
+dependency with a controlled delay. The real Tauri registration latency
+and effect on window zoom remain unmeasured while the console is locked.

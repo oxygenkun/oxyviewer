@@ -553,8 +553,9 @@ node tests/perf/zoom-report.mjs tests/perf/.reports/zoom-pan.run1.json
 以第一份报告的照片序列为准。版本、介质、负载及实际文件内容需另行核对。
 JSON 保留每轮逐项样本，按输入延迟和扩展名加延迟分别统计次数、P50、P95 和最大值。
 响应区分有无底图，焦点就绪和 Full 就绪分别计数。样本不足时查看原始值。
-离线汇总和带 `expectedZoomFiles` 的窗口检查发现 `image:error` 或
-`heif:incomplete-tiles` 时，即使最终几何正确也以非零状态退出。完整轮次的计时仍保留。
+离线汇总和带 `expectedZoomFiles` 的窗口检查发现 `image:error`、HEIF 监听或启动失败、
+缓存图片失败、后端失败、瓦片错误或覆盖不全时，即使最终几何正确也以非零状态退出。
+按事件计数，同次交付可能出现多条错误。正常清理和主动取消不算失败。完整轮次的计时仍保留。
 离线输出的 `sessions[].errors[].photo` 是对应文件的序号，文件名不能唯一匹配时为空。
 
 HEIF 瓦片样本另有 `sessions[].samples[].tiles`。只有焦点与可见区域来自同一画布代次，
