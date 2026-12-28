@@ -141,8 +141,14 @@ export function markBrowserImageReady(
   image?: HTMLImageElement | HTMLCanvasElement,
   resourceId?: string,
 ): void {
-  const current = readyImages.get(url);
   const decodedBytes = estimateDecodedBytes(size);
+  // Mounted consumers keep their own pixels and leases. No amount of LRU
+  // eviction can fit this image, but its previous entry is now stale.
+  if (decodedBytes > BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes) {
+    evictImage(url);
+    return;
+  }
+  const current = readyImages.get(url);
   if (current?.resourceId !== resourceId) releaseLease(url);
   if (resourceId) setNewest(leases, url, leases.get(url) ?? retainMediaResource(resourceId));
   retainedDecodedBytes += decodedBytes - (current?.decodedBytes ?? 0);

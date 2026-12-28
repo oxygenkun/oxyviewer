@@ -161,6 +161,42 @@ describe("loupe cache retention", () => {
     expect(isBrowserImageReady("b")).toBe(false);
   });
 
+  it("keeps other pixels and leases when the selected image alone exceeds the budget", () => {
+    leaseMocks.release.mockClear();
+    protectBrowserImages(["recent", "selected"]);
+    const half = { width: 8192, height: 8192 };
+    markBrowserImageReady("recent", half, undefined, "recent");
+    markBrowserImageReady("background", half, undefined, "background");
+    markBrowserImageReady("selected", { width: 16384, height: 8193 }, undefined, "oversized");
+    expect(isBrowserImageReady("selected")).toBe(false);
+    expect(isBrowserImageReady("recent")).toBe(true);
+    expect(isBrowserImageReady("background")).toBe(true);
+    expect(getBrowserImageStats()).toEqual({ count: 2, decodedBytes: BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes });
+    expect(leaseMocks.release).not.toHaveBeenCalled();
+  });
+
+  it.each(["old", "new"])("discards only the stale entry on an oversized replacement with id %s", (id) => {
+    leaseMocks.release.mockClear();
+    const small = { width: 1, height: 1 };
+    markBrowserImageReady("other", small, undefined, "other");
+    markBrowserImageReady("selected", small, undefined, "old");
+    markBrowserImageReady("selected", { width: 16384, height: 8193 }, undefined, id);
+    expect(getBrowserImageSize("selected")).toBeUndefined();
+    expect(getBrowserImageStats()).toEqual({ count: 1, decodedBytes: 4 });
+    expect(leaseMocks.release.mock.calls).toEqual([["old"]]);
+    clearBrowserImageResources();
+    expect(leaseMocks.release.mock.calls).toEqual([["old"], ["other"]]);
+  });
+
+  it("retains an image and its lease at exactly the decoded byte limit", () => {
+    leaseMocks.release.mockClear();
+    markBrowserImageReady("exact", { width: 16384, height: 8192 }, undefined, "exact");
+    expect(getBrowserImageStats()).toEqual({ count: 1, decodedBytes: BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes });
+    expect(leaseMocks.release).not.toHaveBeenCalled();
+    discardBrowserImageResource("exact");
+    expect(leaseMocks.release.mock.calls).toEqual([["exact"]]);
+  });
+
   it("protects neighbors but still enforces the decoded memory budget", () => {
     protectBrowserImages(["a", "b", "c"]);
     markBrowserImageReady("a", { width: 8192, height: 8192 });
