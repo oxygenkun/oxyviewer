@@ -47,6 +47,19 @@ test("keeps window samples separate, omits paths and checks the saved sequence",
   assert.throws(() => gpuiZoomReport([windowReport.replace('"reads":0', '"reads":1')]), /leases/);
 });
 
+test("separates first drawable time from zoom response within the same delay", () => {
+  const cold = log.replace("response_proxy_ms=10", "response_proxy_ms=18");
+  const warm = log.replace("base=false", "base=true");
+  const report = gpuiZoomReport([cold, warm]);
+  const immediate = report.byDelay[0];
+  assert.deepEqual(immediate.responseWithBase, { count: 1, p50: 10, p95: 10, max: 10 });
+  assert.deepEqual(immediate.responseWithoutBase, { count: 1, p50: 18, p95: 18, max: 18 });
+  assert.equal(immediate.response.count, 2);
+  assert.equal(report.total.responseWithBase.count, 7);
+  assert.equal(report.byDelay[50].responseWithoutBase, null);
+  assert.equal(gpuiZoomReport([windowReport]).byDelay[0].responseWithBase, null);
+});
+
 test("reports one simultaneous pixel peak separately from per-owner maxima and process RSS", () => {
   const first = "offscreen=1 recent=10 neighbors=70 grid=5 photo=0 tiles=0 interim=2";
   const second = "offscreen=2 recent=20 neighbors=0 grid=7 photo=35 tiles=50 interim=0";

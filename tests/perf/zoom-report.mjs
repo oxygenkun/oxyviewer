@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { panMoves, zoomImageErrors, zoomSamples } from "./perf-e2e.mjs";
-import { distribution, nativeHeifSessions } from "./preview-work.mjs";
+import { distribution, nativeHeifSessions, zoomResponses } from "./preview-work.mjs";
 import smoke from "./zoom-smoke.json" with { type: "json" };
 
 function summarize(rows) {
@@ -12,8 +12,7 @@ function summarize(rows) {
     count: rows.length,
     focusReady: rows.filter(row => row.focusReady).length,
     fullReady: rows.filter(row => row.fullReady).length,
-    responseWithBase: distribution(rows.filter(row => row.base).map(row => row.response)),
-    responseWithoutBase: distribution(rows.filter(row => !row.base).map(row => row.response)),
+    ...zoomResponses(rows),
     ...Object.fromEntries(metrics.map(key => [key, distribution(rows.map(row => row[key]))])),
   };
 }

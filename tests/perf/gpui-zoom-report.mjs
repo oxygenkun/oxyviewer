@@ -1,6 +1,6 @@
 // One comparable set of saved GPUI zoom runs. Never pool simulated and window frames.
 import { readFileSync } from "node:fs";
-import { distribution } from "./preview-work.mjs";
+import { distribution, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const delays = [0, 50, 150, 500];
@@ -126,6 +126,7 @@ function selections(measurements, expected, run, trace = []) {
 function summarize(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
+    ...zoomResponses(rows),
     loupeToFullRequestMs: distribution(rows.map(row => row.loupeToFullRequestMs).filter(Number.isFinite)),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
     ...Object.fromEntries(["input", "response", "focus", "viewport", "leave"].map(key =>

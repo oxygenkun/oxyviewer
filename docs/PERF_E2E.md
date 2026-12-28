@@ -486,6 +486,11 @@ cargo test --locked --release -p oxy-media --lib -- rotated_camera_jpegs full_ti
 
 已有 GPUI 普通放大回放时，直接按输入延迟、底图是否就绪复算毫秒分布和 Full 就绪率。
 每轮保留第一次和响应、焦点、视口分别最慢的样本。仅修改统计时可只跑第一条。
+GPUI 和 WebView 的各组结果都用 `responseWithBase` 检查输入时已有画面的响应，
+用 `responseWithoutBase` 单列到第一张正确画面的等待。缺少对应样本时为 `null`。
+GPUI 的 `response` 仍含两组数据。按刷新率检查两帧目标时只用前者，
+例如 [0 ms 延迟分组](research/2026-12-29-grid-work.md#immediate-zoom-with-and-without-a-base)的
+`byDelay["0"].responseWithBase`。
 
 ```sh
 node --test tests/perf/gpui-zoom-report.test.mjs

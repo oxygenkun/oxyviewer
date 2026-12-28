@@ -8,6 +8,14 @@ export function distribution(values) {
   return { count: values.length, p50: percentile(.5), p95: percentile(.95), max: values.at(-1) };
 }
 
+// The two-frame target applies only if the host could draw at input.
+export function zoomResponses(rows) {
+  return {
+    responseWithBase: distribution(rows.filter(row => row.base).map(row => row.response)),
+    responseWithoutBase: distribution(rows.filter(row => !row.base).map(row => row.response)),
+  };
+}
+
 // The people pipeline has no preview job IDs. Claim and receive also time
 // their terminal empty result, so only report samples for individual stages.
 function peopleTimings(lines) {
