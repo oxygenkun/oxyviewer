@@ -18,7 +18,7 @@ const apiMocks = vi.hoisted(() => ({
   generatedPreview: vi.fn(),
   renewMediaResource: vi.fn((_id: string) => Promise.resolve(true)),
   releaseMediaResource: vi.fn(() => Promise.resolve()),
-  preloadFolderThumbnail: vi.fn(() => Promise.resolve()),
+  preloadFolderThumbnail: vi.fn<typeof import("@/lib/cache/folderThumbnailCache").preloadFolderThumbnail>(() => Promise.resolve()),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -68,6 +68,15 @@ function project(revision: number, resourceId?: string) {
   });
 }
 
+const rawFirst = { ...asset, kind: "raw" as const, path: "/photos/first.cr2" };
+function publishRaw(level: "thumbnail" | "full", resourceId = `first-${level}`, raw = rawFirst) {
+  acceptImageProjection({
+    path: raw.path, sourceRevision: "source", stateRevision: 1, validAt: 1, status: "ready", level,
+    result: { path: `/cache/${resourceId}.jpg`, width: 100, height: 100, kind: "embedded", renderLevel: level,
+      resource: { resourceId, url: `oxy-media://localhost/resource/${resourceId}`, mediaType: "image/jpeg" } },
+  });
+}
+
 async function render(priority: PreviewPriority, currentAsset = asset, enabled = true) {
   await act(async () => {
     root.render(
@@ -84,6 +93,7 @@ beforeEach(() => {
   apiMocks.tauri = false;
   apiMocks.folderThumbnail = undefined;
   apiMocks.generatedPreview.mockReset();
+  apiMocks.preloadFolderThumbnail.mockReset();
   apiMocks.renewMediaResource.mockClear();
   apiMocks.releaseMediaResource.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -216,6 +226,81 @@ describe("filmstrip thumbnail display retention", () => {
     expect(container.querySelector(".thumbnail__pending-image")?.getAttribute("src")).toContain("awaiting-thumbnail");
     expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("awaiting-full");
     expect(apiMocks.renewMediaResource).toHaveBeenCalledWith("awaiting-full");
+  });
+
+  it.each(["thumbnail", "full"])("keeps the first Full decode mounted without a filmstrip when %s finishes first", async first => {
+    apiMocks.tauri = true;
+    const full = vi.fn();
+    let decoded!: () => void;
+    const decode = vi.fn(() => new Promise<void>(resolve => { decoded = resolve; }));
+    Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true, value: decode });
+    const mount = () => root.render(<QueryClientProvider client={client}>
+      <Thumbnail asset={rawFirst} large onFullReady={full} />
+    </QueryClientProvider>);
+    publishRaw("full");
+    await act(async () => mount());
+    const pending = container.querySelector<HTMLImageElement>(".thumbnail__pending-image")!;
+    expect(pending.src).toContain("first-full");
+    await act(async () => pending.dispatchEvent(new Event("load")));
+    let retained!: () => void;
+    apiMocks.preloadFolderThumbnail.mockReturnValueOnce(new Promise<void>(resolve => { retained = resolve; }));
+    await act(async () => publishRaw("thumbnail"));
+    expect(pending.isConnected).toBe(true);
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("first-thumbnail");
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("first-full");
+    expect(apiMocks.preloadFolderThumbnail.mock.calls[0]?.[1]).toContain("first-thumbnail");
+    const showThumbnail = async () => {
+      apiMocks.folderThumbnail = { url: "blob:first", width: 100, height: 100 };
+      await act(async () => { retained(); mount(); });
+      expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("first-thumbnail");
+    };
+    if (first === "thumbnail") {
+      await showThumbnail();
+      expect(container.querySelector("img")?.src).toBe("blob:first");
+      expect(full).not.toHaveBeenCalled();
+    }
+    await act(async () => decoded());
+    expect(full).toHaveBeenCalled();
+    if (first === "full") await showThumbnail();
+    expect(container.querySelector("img")).toBe(pending);
+    expect(pending.classList.contains("thumbnail__pending-image")).toBe(false);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(apiMocks.generatedPreview.mock.calls.map(([, level]) => level)).toEqual(["full"]);
+  });
+
+  it("falls back to the late thumbnail when the first Full fails", async () => {
+    const ready = vi.fn();
+    publishRaw("full");
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <Thumbnail asset={rawFirst} large onFullReady={ready} />
+    </QueryClientProvider>));
+    const pending = container.querySelector("img")!;
+    await act(async () => publishRaw("thumbnail"));
+    await act(async () => pending.dispatchEvent(new Event("error")));
+    const base = container.querySelector("img")!;
+    expect(base.src).toContain("first-thumbnail");
+    await act(async () => base.dispatchEvent(new Event("load")));
+    expect(container.querySelector(".thumbnail__pending-image")).toBeNull();
+    expect(ready).not.toHaveBeenCalled();
+    expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("first-full");
+  });
+
+  it("does not copy an identical late URL or carry Full priority to another selection", async () => {
+    const mount = (raw: AssetSummary) => root.render(<QueryClientProvider client={client}>
+      <Thumbnail asset={raw} large />
+    </QueryClientProvider>);
+    publishRaw("full");
+    await act(async () => mount(rawFirst));
+    const pending = container.querySelector("img")!;
+    await act(async () => publishRaw("thumbnail", "first-full"));
+    expect(apiMocks.preloadFolderThumbnail).not.toHaveBeenCalled();
+    expect(container.querySelector("img")).toBe(pending);
+    const other = { ...rawFirst, id: "b", path: "/photos/other.cr2" };
+    publishRaw("full", "first-full", other);
+    publishRaw("thumbnail", "other-base", other);
+    await act(async () => mount(other));
+    expect(pending.isConnected).toBe(false);
+    expect(container.querySelector("img")?.src).toContain("other-base");
   });
 
   it("reveals loupe only after decoding and ignores an unmounted late decode", async () => {

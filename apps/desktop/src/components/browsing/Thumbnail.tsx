@@ -73,6 +73,18 @@ function generatedLevel(method: RenderMethod | undefined): RenderLevel | undefin
   return method?.type === "generatedImage" ? method.requestLevel : undefined;
 }
 
+function keepFolderCopy(asset: AssetSummary, source: string, result?: PreviewResult) {
+  // The folder transfer may outlive both this mount and the general image cache.
+  const id = result?.resource?.resourceId;
+  const release = id ? retainMediaResource(id) : undefined;
+  void preloadFolderThumbnail(asset, source, result?.geometry)
+    .finally(release)
+    .then(() => { if (getFolderThumbnail(asset)) discardBrowserImageResource(source); })
+    .catch((error) => {
+      console.warn(`[OxyPreview] thumbnail retention failed for ${asset.name}`, error);
+    });
+}
+
 export function Thumbnail({
   crossFolder = false,
   asset,
@@ -210,7 +222,14 @@ export function Thumbnail({
   const showingFull = large && nativeImage && (nativeImage.renderLevel === "preview" || nativeImage.renderLevel === "full"
     || retainingFullImage || nativeImage.source === fullSource?.url || nativeImage.source === directSource);
   const visibleImage = showingFull ? nativeImage : retainedImage ?? nativeImage;
-  const generatedSource = nextProgressiveStage(Boolean(visibleImage), [
+  // If Full was the first available stage, a later thumbnail must not
+  // unmount its decoding image. When both arrive together, start small.
+  const candidate = enabled && large && !visibleImage && !fullImageFailed && fullSource?.url
+    ? `${fullLifetimeKey}\0${fullSource.url}` : undefined;
+  const [firstFull, setFirstFull] = useState(previewSource ? undefined : candidate);
+  const decodingFull = !previewSource || firstFull === candidate ? candidate : undefined;
+  if (firstFull !== decodingFull) setFirstFull(decodingFull);
+  const generatedSource = decodingFull ? fullSource : nextProgressiveStage(Boolean(visibleImage), [
     previewSource,
     !fullImageFailed ? fullSource : undefined,
   ]);
@@ -223,6 +242,14 @@ export function Thumbnail({
     ? "original"
     : generatedSource?.renderLevel ?? previewStep.level;
   const pendingSource = source !== visibleImage?.source ? source : undefined;
+  const lateBase = decodingFull && previewSource?.url && previewSource.url !== pendingSource
+    && previewSource.renderLevel === "thumbnail"
+    ? previewSource : undefined;
+  useLayoutEffect(() => {
+    // Join the filmstrip transfer or start the folder copy ourselves.
+    // useFolderThumbnail exposes its pixels only while Full is still pending.
+    if (lateBase) keepFolderCopy(asset, lateBase.url, lateBase);
+  }, [asset, lateBase]);
   useLayoutEffect(() => {
     if (large && pendingSource) perfMark("image:source-committed", {
       assetName: asset.name, renderLevel: debugResourceLabel,
@@ -471,15 +498,7 @@ export function Thumbnail({
     if (source) {
       markBrowserImageReady(source, size, image, result?.resource?.resourceId);
       if (result?.renderLevel === "thumbnail" || (!large && directSource)) {
-        // The folder copy may outlive both this mount and the general image cache.
-        const id = result?.resource?.resourceId;
-        const release = id ? retainMediaResource(id) : undefined;
-        void preloadFolderThumbnail(asset, source, result?.geometry)
-          .finally(release)
-          .then(() => { if (getFolderThumbnail(asset)) discardBrowserImageResource(source); })
-          .catch((error) => {
-            console.warn(`[OxyPreview] thumbnail retention failed for ${asset.name}`, error);
-          });
+        keepFolderCopy(asset, source, result);
       }
     }
     if (ownsFullDetailStage && large && result?.renderLevel !== "thumbnail") {
