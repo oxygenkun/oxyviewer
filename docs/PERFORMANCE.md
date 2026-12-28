@@ -285,6 +285,14 @@ of up to 32 source rows. Cancellation is checked between strips. This
 keeps the same pixel limit and ICC step without a second full RGB image.
 Crops still use upright coordinates.
 
+For upright, uncropped RGB8 JPEGs with no color transform, GPUI retains
+the decoded RGB source while building Full tiles. Each tile expands alpha
+and changes channel order directly into its own BGRA frame. A prefetched
+RGBA hit keeps its existing allocation. Both paths check selection and
+shutdown before each tile and preserve the same upload order and bounds.
+This reduces temporary CPU storage, leaving the number and dimensions of
+the displayed tiles unchanged.
+
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits
 for Full and metadata before advancing. Most JPEG and RAW Full timers begin

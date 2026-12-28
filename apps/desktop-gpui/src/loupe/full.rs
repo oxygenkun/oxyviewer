@@ -242,9 +242,9 @@ impl Job {
         let pixels = if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry)
         {
             println!("predecoded=hit");
-            warm
+            oxy_media::NativePixels::Rgba(warm)
         } else {
-            oxy_media::full_artifact_pixels(&bytes, &result, || {
+            oxy_media::full_artifact_source(&bytes, &result, || {
                 !selected.current(self.request.id) || app.runtime.is_stopping()
             })
             .map_err(|e| e.to_string())?
@@ -263,8 +263,7 @@ impl Job {
                 }
                 let w = 1024.min(width - x);
                 let h = 1024.min(height - y);
-                let tile =
-                    oxy_media::copy_bgra_frame(&pixels, x, y, w, h).map_err(|e| e.to_string())?;
+                let tile = pixels.bgra_frame(x, y, w, h).map_err(|e| e.to_string())?;
                 if !selected.current(self.request.id) {
                     return Err("Cancelled".into());
                 }

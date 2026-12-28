@@ -6,7 +6,8 @@ measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-29 Large selections and filtered warming](2026-12-29-grid-work.md)
   records WebView schedule sizes, decoded folder retention, lease cleanup,
-  GPUI viewport jumps, filtered refreshes and short regression checks.
+  GPUI viewport jumps, filtered refreshes, JPEG rotation and tile memory,
+  preview queue waits and short regression checks.
 - [2026-12-29 Loupe input and thumbnail leases](2026-12-29-loupe-pan.md)
   covers fractional pan limits, shared thumbnail transfers, occupied Full
   workers, late requests after a directory change, GPUI and WebView input

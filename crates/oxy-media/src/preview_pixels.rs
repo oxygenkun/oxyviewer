@@ -146,7 +146,7 @@ pub fn preview_pixels_cancellable(
     geometry: Option<PreviewGeometry>,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, PREVIEW_EDGE, cancelled)
+    pixels(bytes, geometry, PREVIEW_EDGE, &cancelled)?.into_rgba(cancelled)
 }
 
 /// Native loupe: retain source pixels within the decoder allocation budget.
@@ -164,7 +164,7 @@ pub fn full_pixels_cancellable(
     geometry: Option<PreviewGeometry>,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, 16_384, cancelled)
+    pixels(bytes, geometry, 16_384, &cancelled)?.into_rgba(cancelled)
 }
 
 /// Decode a leased Full result. Only an explicitly converted, reencoded
@@ -174,6 +174,15 @@ pub fn full_artifact_pixels(
     result: &crate::types::PreviewResult,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
+    full_artifact_source(bytes, result, &cancelled)?.into_rgba(cancelled)
+}
+
+/// Keep opaque native samples packed until each tile is needed.
+pub fn full_artifact_source(
+    bytes: &[u8],
+    result: &crate::types::PreviewResult,
+    cancelled: impl Fn() -> bool,
+) -> Result<NativePixels, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -191,9 +200,10 @@ pub fn full_artifact_pixels(
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        return fit(DynamicImage::ImageRgba8(image), result.geometry, 16_384);
+        return fit(DynamicImage::ImageRgba8(image), result.geometry, 16_384)
+            .map(NativePixels::Rgba);
     }
-    full_pixels_cancellable(bytes, result.geometry, cancelled)
+    pixels(bytes, result.geometry, 16_384, cancelled)
 }
 
 #[cfg(target_os = "macos")]
@@ -213,7 +223,7 @@ fn pixels(
     geometry: Option<PreviewGeometry>,
     edge: u32,
     cancelled: impl Fn() -> bool,
-) -> Result<RgbaImage, MediaError> {
+) -> Result<NativePixels, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -242,6 +252,17 @@ fn pixels(
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
+        // An untagged upright JPEG needs no further color or geometry
+        // operations. Defer alpha expansion to the consumer.
+        if uncropped_jpeg
+            && orientation == image::metadata::Orientation::NoTransforms
+            && profile.is_none()
+            && image.width().max(image.height()) <= edge
+            && let DynamicImage::ImageRgb8(rgb) = image
+        {
+            check_pixel_count(rgb.width(), rgb.height())?;
+            return Ok(NativePixels::Rgb(rgb));
+        }
         // Full retains the portable decoder's native samples. With no crop
         // or resize, transpose directly into the final opaque RGBA buffer.
         if uncropped_jpeg
@@ -260,7 +281,7 @@ fn pixels(
             fit(image, geometry, edge)?
         }
     };
-    finish_pixels(pixels, profile.as_deref(), &cancelled)
+    finish_pixels(pixels, profile.as_deref(), &cancelled).map(NativePixels::Rgba)
 }
 
 fn finish_pixels(
@@ -447,6 +468,48 @@ pub fn into_bgra_frame(mut pixels: RgbaImage) -> image::Frame {
     image::Frame::new(pixels)
 }
 
+/// Color-resolved native pixels for sequential tile uploads.
+pub enum NativePixels {
+    Rgb(image::RgbImage),
+    Rgba(RgbaImage),
+}
+
+impl NativePixels {
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgb(rgb) => rgb.dimensions(),
+            Self::Rgba(rgba) => rgba.dimensions(),
+        }
+    }
+
+    fn into_rgba(self, cancelled: impl Fn() -> bool) -> Result<RgbaImage, MediaError> {
+        match self {
+            Self::Rgb(rgb) => {
+                if cancelled() {
+                    return Err(MediaError::Cancelled);
+                }
+                finish_pixels(DynamicImage::ImageRgb8(rgb).into_rgba8(), None, &cancelled)
+            }
+            Self::Rgba(rgba) => Ok(rgba),
+        }
+    }
+
+    pub fn bgra_frame(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<image::Frame, MediaError> {
+        match self {
+            Self::Rgb(rgb) => {
+                copy_tile::<_, 3>(rgb, x, y, width, height, |[r, g, b]| [b, g, r, 255])
+            }
+            Self::Rgba(rgba) => copy_bgra_frame(rgba, x, y, width, height),
+        }
+    }
+}
+
 /// Copy only the visible rows into native window channel order. Keep the
 /// admitted source untouched for subsequent tiles and preserve alpha exactly.
 pub fn copy_bgra_frame(
@@ -456,6 +519,18 @@ pub fn copy_bgra_frame(
     width: u32,
     height: u32,
 ) -> Result<image::Frame, MediaError> {
+    copy_tile::<_, 4>(pixels, x, y, width, height, |[r, g, b, a]| [b, g, r, a])
+}
+
+fn copy_tile<P: image::Pixel<Subpixel = u8>, const N: usize>(
+    pixels: &image::ImageBuffer<P, Vec<u8>>,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    convert: impl Fn([u8; N]) -> [u8; 4],
+) -> Result<image::Frame, MediaError> {
+    debug_assert_eq!(N, usize::from(P::CHANNEL_COUNT));
     if width == 0
         || height == 0
         || x.checked_add(width)
@@ -465,20 +540,12 @@ pub fn copy_bgra_frame(
     {
         return Err(MediaError::InvalidMediaRequest);
     }
-    let stride = pixels.width() as usize * 4;
-    let start = y as usize * stride + x as usize * 4;
+    let stride = pixels.width() as usize;
+    let start = y as usize * stride + x as usize;
     let mut output = Vec::with_capacity(width as usize * height as usize);
-    for row in pixels.as_raw()[start..]
-        .chunks(stride)
-        .take(height as usize)
-    {
-        output.extend(
-            row[..width as usize * 4]
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|&[r, g, b, a]| [b, g, r, a]),
-        );
+    let source = pixels.as_raw().as_chunks::<N>().0;
+    for row in source[start..].chunks(stride).take(height as usize) {
+        output.extend(row[..width as usize].iter().copied().map(&convert));
     }
     let tile = RgbaImage::from_raw(width, height, output.into_flattened())
         .ok_or(MediaError::InvalidMediaRequest)?;
@@ -539,6 +606,73 @@ mod tests {
         let wide = crate::candidates::CandidatePolicy::loupe((5344, 9504).into());
         assert!(wide.accepts((1080, 1920).into()));
         assert!(!wide.accepts((1080, 1616).into()));
+    }
+
+    #[test]
+    fn full_tile_source_expands_only_upright_untagged_rgb_at_upload() {
+        use image::ImageEncoder;
+        let source = image::RgbImage::from_fn(1027, 5, |x, y| {
+            image::Rgb([x as u8, (y * 41) as u8, (x * y) as u8])
+        });
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder.encode_image(&source).unwrap();
+        let expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        let native = pixels(&bytes, None, 16_384, || false).unwrap();
+        assert!(matches!(native, NativePixels::Rgb(_)));
+        assert_eq!(native.dimensions(), expected.dimensions());
+        for (x, y, w, h) in [
+            (0, 0, 1024, 5),
+            (1024, 0, 3, 5),
+            (1026, 4, 1, 1),
+            (17, 1, 7, 3),
+        ] {
+            let tile = native.bgra_frame(x, y, w, h).unwrap();
+            let reference = copy_bgra_frame(&expected, x, y, w, h).unwrap();
+            assert_eq!(tile.buffer(), reference.buffer());
+        }
+        assert!(native.bgra_frame(0, 0, 0, 5).is_err());
+        assert!(native.bgra_frame(u32::MAX, 0, 1, 1).is_err());
+        assert!(native.bgra_frame(1024, 0, 4, 1).is_err());
+        assert!(matches!(
+            native.into_rgba(|| true),
+            Err(MediaError::Cancelled)
+        ));
+
+        bytes.clear();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder
+            .set_icc_profile(Profile::new_srgb().icc().unwrap())
+            .unwrap();
+        encoder.encode_image(&source).unwrap();
+        assert!(matches!(
+            pixels(&bytes, None, 16_384, || false),
+            Ok(NativePixels::Rgba(_))
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires the local 60 MP camera fixture"]
+    fn full_tile_source_matches_every_sigma_pixel() {
+        let bytes = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/cameras/sigma_fp_l.JPG"),
+        )
+        .unwrap();
+        let native = pixels(&bytes, None, 16_384, || false).unwrap();
+        assert!(matches!(native, NativePixels::Rgb(_)));
+        let expected = into_bgra_frame(image::load_from_memory(&bytes).unwrap().into_rgba8());
+        let (w, h) = expected.buffer().dimensions();
+        assert_eq!(native.dimensions(), (w, h));
+        for y in (0..h).step_by(1024) {
+            for x in (0..w).step_by(1024) {
+                let (width, height) = ((w - x).min(1024), (h - y).min(1024));
+                let tile = native.bgra_frame(x, y, width, height).unwrap();
+                let reference =
+                    image::imageops::crop_imm(expected.buffer(), x, y, width, height).to_image();
+                assert!(tile.buffer() == &reference, "tile at ({x},{y})");
+            }
+        }
     }
 
     #[test]
