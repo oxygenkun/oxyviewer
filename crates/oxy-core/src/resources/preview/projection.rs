@@ -597,7 +597,9 @@ mod tests {
         };
         let restored = restore_projection_resource(projection, &source_revision).unwrap();
         let result = restored.result.unwrap();
-        assert!(result.resource.is_some());
+        let resource = result.resource.unwrap();
+        oxy_media::shared_resource_registry().release(&resource.resource_id);
+        assert_eq!(resource.media_type, "image/png");
         let diagnostics = result.diagnostics.unwrap();
         assert_eq!(diagnostics.backend.as_deref(), Some("cached artifact"));
         assert_eq!(diagnostics.decode_ms, None);

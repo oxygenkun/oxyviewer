@@ -2,7 +2,7 @@
 //! Only cache misses start a muted, paused, bounded-size decoder.
 use super::artifact::{ArtifactCache, ArtifactEncoding};
 use crate::{
-    MediaError, SourceRevision,
+    MediaError,
     cache::{
         ArtifactPresentation, ArtifactRequirement, CacheColorState, ColorRequirement,
         DetailRequirement, OrientationRequirement, OrientationState, PresentationRequirement,
@@ -26,12 +26,7 @@ pub(super) fn thumbnail(
     priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
-    let source = crate::source::observe_media_file(path)?;
-    let revision = SourceRevision::observe(path)?;
-    if revision.revision_id != source.revision_id() {
-        return Err(MediaError::StaleSourceRevision);
-    }
-    let artifacts = ArtifactCache::for_source_revision(revision, cache_dir)?;
+    let artifacts = ArtifactCache::new(path, cache_dir)?;
     let request = artifacts.request(
         DetailRequirement::Display {
             min_long_edge: THUMBNAIL_EDGE,
@@ -49,6 +44,12 @@ pub(super) fn thumbnail(
     let cancelled = || cancellation.is_cancelled();
     let level = RenderLevel::Thumbnail;
     artifacts.coordinate_work(&request, level, VIDEO_POSTER, cancelled, |generation| {
+        // Only the producer needs a decoder input. Recheck the original path
+        // after waiting for other producers, before opening a replacement.
+        let source = crate::source::observe_media_file(path)?;
+        if source.revision_id() != artifacts.source_revision_id() {
+            return Err(MediaError::StaleSourceRevision);
+        }
         let frame = crate::video::poster(&source, priority, cancelled)?;
         if cancelled() {
             return Err(MediaError::Cancelled);

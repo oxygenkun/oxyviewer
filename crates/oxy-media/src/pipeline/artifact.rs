@@ -571,12 +571,18 @@ impl ArtifactCache {
             satisfaction,
             lease,
         } = hit;
+        // Only expose the image formats produced by this pipeline, even if
+        // the disk manifest contains an unexpected content type.
+        let encoding = match artifact.media_type.as_str() {
+            "image/png" => ArtifactEncoding::Png,
+            _ => ArtifactEncoding::Jpeg,
+        };
         let mut result = preview_result(artifact, satisfaction, level);
         if self.async_publication {
             let resource = crate::publication::shared_resource_registry()
                 .register_file_with_lease(
                     &result.path,
-                    "image/jpeg",
+                    encoding.media_type(),
                     PixelDimensions {
                         width: result.width,
                         height: result.height,
@@ -1258,6 +1264,56 @@ mod tests {
             ArtifactCache::for_source_revision(artifacts.source.clone(), directory.path()),
             Err(MediaError::StaleSourceRevision)
         ));
+    }
+
+    #[test]
+    fn cached_video_poster_preserves_png_through_the_app_lease() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cached-poster.mp4");
+        // Only the persisted poster is decodable. A hit must not open mpv.
+        std::fs::write(&path, b"opaque source").unwrap();
+        let artifacts = ArtifactCache::new(&path, dir.path()).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        DynamicImage::new_rgb8(320, 180)
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let png: Arc<[u8]> = png.into_inner().into();
+        let level = RenderLevel::Thumbnail;
+        let target = crate::policy::VIDEO_POSTER;
+        let request = artifacts.request(
+            DetailRequirement::Display { min_long_edge: 320 },
+            ArtifactRequirement::BoundedThumbnail { target },
+            applied_srgb_requirement(),
+            false,
+        );
+        artifacts
+            .publish_encoded(
+                png.clone(),
+                crate::media_source::test_facts(ImageOrigin::PrimaryImage, (320, 180).into(), true),
+                applied_srgb(),
+                target.into(),
+                level,
+                artifacts.cache.generation().unwrap(),
+                &request,
+                ArtifactEncoding::Png,
+            )
+            .unwrap();
+        let result = crate::preview_for_app(
+            &path,
+            dir.path(),
+            level,
+            crate::types::PreviewPriority::Visible,
+            crate::types::AssetKind::Video,
+            &Default::default(),
+        )
+        .unwrap();
+        let resource = result.resource.unwrap();
+        let registry = crate::publication::shared_resource_registry();
+        let read = registry.resolve(&resource.resource_id).unwrap();
+        registry.release(&resource.resource_id);
+        assert_eq!(resource.media_type, "image/png");
+        assert_eq!(read.media_type, resource.media_type);
+        assert_eq!(registry.materialize(&read).unwrap(), png.as_ref());
     }
 
     #[test]
