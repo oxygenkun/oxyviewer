@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
 import { clearBrowserImageResources, isBrowserImageReady, markBrowserImageReady, protectBrowserImages } from "@/lib/cache/browserImageCache";
 import { heifDisplayKey } from "@/lib/preview/preview";
+import { retainFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { HeifTileCanvas } from "./HeifTileCanvas";
 
 const mocks = vi.hoisted(() => ({
@@ -121,6 +122,23 @@ describe("HEIF speculative Full budget", () => {
     expect(stop).toHaveBeenCalledTimes(2);
     expect(mocks.start).not.toHaveBeenCalled();
     expect(status).toHaveBeenCalledExactlyOnceWith("cancelled");
+  });
+
+  it("uses the matching thumbnail's display extent before IPC and ignores it after replacement", async () => {
+    protectCurrent(8191);
+    const image = document.createElement("img");
+    Object.defineProperties(image, { naturalWidth: { value: 160 }, naturalHeight: { value: 120 } });
+    const displaySize = { width: 9504, height: 6336 };
+    vi.stubGlobal("URL", { revokeObjectURL: vi.fn() });
+    await retainFolderThumbnail(asset, image, {
+      displaySize, contentRect: { x: 0, y: 7, width: 160, height: 106 },
+    }, undefined, new Blob());
+    await preload();
+    expect(mocks.listen).not.toHaveBeenCalled();
+    expect(mocks.start).not.toHaveBeenCalled();
+    expect(mocks.mark).toHaveBeenCalledWith("heif:preload-budget", { assetName: asset.name, ...displaySize });
+    await render({ ...asset, sizeBytes: asset.sizeBytes + 1 }, true, undefined, "preload");
+    expect(mocks.start).toHaveBeenCalledOnce();
   });
 
   it.each(["artifact", "tiles"])("declines a large %s reply before reading pixels", async delivery => {

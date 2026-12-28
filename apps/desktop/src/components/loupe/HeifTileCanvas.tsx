@@ -33,11 +33,12 @@ let nextGeneration = 0;
 
 type DisplaySize = HeifBaseReady["displaySize"];
 
-// Summaries have no dimensions. Before IPC, only a full protected set rules
-// out every miss. Check again on the native reply and on browser delivery.
-function fitsPreload(assetName: string, size?: DisplaySize) {
+function fitsPreload(asset: AssetSummary, size?: DisplaySize) {
+  // A retained thumbnail may already describe the upright Full extent.
+  // Never estimate it from the thumbnail raster or wait for metadata.
+  size ??= getFolderThumbnail(asset)?.geometry?.displaySize;
   if (canPreloadBrowserImage(size ?? { width: 1, height: 1 })) return true;
-  perfMark("heif:preload-budget", { assetName, width: size?.width, height: size?.height });
+  perfMark("heif:preload-budget", { assetName: asset.name, width: size?.width, height: size?.height });
   return false;
 }
 
@@ -221,7 +222,7 @@ export function HeifTileCanvas({
     const skipPreload = (size?: DisplaySize) => {
       if (priority !== "preload") return false;
       const hit = getBrowserImageDrawable(memoryKey);
-      if (!hit && fitsPreload(asset.name, size)) return false;
+      if (!hit && fitsPreload(asset, size)) return false;
       stopListeners();
       tileRequests.abort();
       if (sessionId) {
@@ -618,7 +619,7 @@ export function HeifTileCanvas({
       onError={() => { setCachedImage(undefined); onStatus("failed"); }}
       onLoad={(event) => {
         const size = { width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight };
-        if (priority === "preload" && (getBrowserImageDrawable(memoryKey) || !fitsPreload(asset.name, size))) {
+        if (priority === "preload" && (getBrowserImageDrawable(memoryKey) || !fitsPreload(asset, size))) {
           // The mounted candidate owns this lease until the layout cleanup.
           setCachedImage(undefined);
           onStatus("cancelled");

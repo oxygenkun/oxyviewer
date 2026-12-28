@@ -374,11 +374,13 @@ cost must fit alongside protected images in the 512 MiB cache. The browser
 checks actual dimensions on load and available bytes again after decoding.
 The filmstrip protects HEIF drawables by source revision and sharpening
 setting alongside the ordinary image URLs. An HEIF neighbor can reuse a
-retained node without moving it. If the protected pixels fill the budget,
-the browser skips the request entirely. Otherwise the native reply supplies
-the size for a check before mounting a JPEG or sizing a tile canvas. Native
-work can already have started. The browser checks again before retaining
-the result. A foreground selection always proceeds.
+retained node without moving it. Before requesting a neighbor, the browser
+checks the upright display dimensions from a matching folder thumbnail
+when available. With unknown dimensions it can only skip the request if
+the protected pixels fill the budget. The native reply supplies the size
+for a check before mounting a JPEG or sizing a tile canvas. Native work
+can already have started. The browser checks again before retaining the
+result. A foreground selection always proceeds.
 After renewing a native lease, preloads recheck the registered URL before
 fetching. Invalidating a speculative Full cancels its pending browser load.
 A rejected decode cannot populate either image cache. Mounted images keep
