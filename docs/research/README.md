@@ -8,7 +8,8 @@ measurement limits; they do not define current product behavior by themselves.
   covers fractional pan limits, shared thumbnail transfers, occupied Full
   workers, late requests after a directory change, GPUI and WebView input
   before the first frame, RAW thumbnail derivation, navigator reuse, HEIF
-  coverage checks and the rejected WebKit bitmap transfer.
+  coverage checks, the rejected WebKit bitmap transfer, resource restoration
+  and single-root indexing under mixed load.
 - [2026-12-28 selection and paging](2026-12-28-browse-work.md) covers
   shared neighbor cases, foreground delivery costs, cancelled Full workers,
   WebView image ownership, zoom response and background progress.
