@@ -88,7 +88,14 @@ impl Viewer {
         if let Some(start) = probe.input {
             let ms = start.elapsed().as_secs_f64() * 1000.;
             if !self.zoom || self.loupe.factor != 1. {
-                eprintln!("selection={id} lost actual zoom");
+                eprintln!(
+                    "selection={id} lost actual zoom enabled={} factor={} fit={} offset={:?} grid={}",
+                    self.zoom,
+                    self.loupe.factor,
+                    self.loupe.fit,
+                    self.loupe.offset,
+                    self.grid.shown,
+                );
                 self.close_window(window, cx);
                 return;
             }

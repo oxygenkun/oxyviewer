@@ -112,10 +112,13 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       measurements.filter(m => m.delivery).map(m => m.delivery).join(",") === "tiles,artifact";
     const released = mode === "grid" || mode === "scroll" ||
       measurements.some(m => m.leases === 0 && m.reads === 0);
+    const trace = process.env.OXY_PREVIEW_TRACE === "1"
+      ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace "))
+      : undefined;
     if ((scenario === "pan" && measurements.filter(m => m.pan_step).length !== 2 * expected) ||
         (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
       const failed = { run, variant, status: result.status, signal: result.signal,
-        measurements, resident: result.resident };
+        measurements, resident: result.resident, trace };
       writeFileSync(report + ".failed", JSON.stringify(failed, null, 2));
       const reason = result.signal ? `GPUI interrupted (${result.signal}). Verify the display is unlocked.\n` : "";
       throw new Error(reason + result.stdout + "\n" + result.stderr);
@@ -124,9 +127,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     const sample = { run, variant, peakRss: rss ? Number(rss[1]) : null, measurements };
     const cpu = result.stderr.match(/([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys/);
     if (cpu) sample.seconds = { wall: +cpu[1], user: +cpu[2], kernel: +cpu[3] };
-    if (process.env.OXY_PREVIEW_TRACE === "1") {
-      sample.trace = result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace "));
-    }
+    if (trace) sample.trace = trace;
     if (looping) {
       sample.cycles = runs;
       sample.dwellMs = dwellMs;

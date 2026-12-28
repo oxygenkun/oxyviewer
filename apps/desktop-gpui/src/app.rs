@@ -522,10 +522,17 @@ pub fn run() -> Result<(), String> {
                         {
                             eprintln!("Could not save panel settings: {e}");
                         }
-                        if stopped.unwrap_or_else(|| app.shutdown(Duration::from_millis(150))) {
-                            if let Some(trace) = app.queue_diagnostics.preview_trace() {
-                                eprint!("{trace}");
+                        let joined =
+                            stopped.unwrap_or_else(|| app.shutdown(Duration::from_millis(150)));
+                        // A replay that missed the deadline can still show which
+                        // producers started without returning. Do not wait again.
+                        if let Some(trace) = app.queue_diagnostics.preview_trace() {
+                            eprint!("{trace}");
+                            if !joined {
+                                eprintln!("preview_trace event=shutdown_timeout");
                             }
+                        }
+                        if joined {
                             drop(app);
                             println!("core stopped");
                         } else {
