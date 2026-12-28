@@ -229,3 +229,30 @@ export function panByNavigatorDelta(
     y: offset.y - (pointerDelta.y / navigator.height) * image.height * zoom,
   }, zoom, stage, image);
 }
+
+export interface LoupeView {
+  zoom: number;
+  offset: Point;
+  pixels?: { percent: number; width: number; height: number };
+}
+
+/** Preserve an explicit pixel target across the first layout, interim camera
+ * crop and final oriented raster. Panning changes the anchor, not the target. */
+export function pixelView(current: LoupeView, percent: number, fitted: Size, source: Size): LoupeView {
+  const target = Math.min(MAX_PIXEL_ZOOM_PERCENT, Math.max(0, percent));
+  const zoom = Math.max(MIN_ZOOM, zoomForPixelPercent(fitted, source, target));
+  const width = fitted.width * zoom;
+  const height = fitted.height * zoom;
+  const previous = current.pixels;
+  if (previous?.percent === target && previous.width === width && previous.height === height
+    && current.zoom === zoom) return current;
+  const scale = zoom / current.zoom;
+  return {
+    zoom,
+    offset: {
+      x: current.offset.x * (previous?.width ? width / previous.width : scale),
+      y: current.offset.y * (previous?.height ? height / previous.height : scale),
+    },
+    pixels: { percent: target, width, height },
+  };
+}

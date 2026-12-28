@@ -31,6 +31,8 @@ import {
   panByNavigatorDelta,
   panFromNavigatorPoint,
   pixelZoomPercent,
+  pixelView,
+  type LoupeView,
   resolveLoupeSourceSize,
   zoomAtPoint,
   zoomForPixelPercent,
@@ -277,7 +279,7 @@ function PhotoLoupe({
   const loupeRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ pointerId: number; start: Point; offset: Point } | undefined>(undefined);
   const navigatorDragRef = useRef<{ pointerId: number; last: Point } | undefined>(undefined);
-  const [{ zoom, offset }, setView] = useState(FITTED_VIEW);
+  const [view, setView] = useState<LoupeView>(FITTED_VIEW);
   const [dragging, setDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [focusTemporarilyInverted, setFocusTemporarilyInverted] = useState(false);
@@ -325,6 +327,11 @@ function PhotoLoupe({
   // metadata still supplies the full-resolution scale for the zoom label.
   const displaySize = rawDisplaySize ?? sourceSize;
   const fittedImageSize = fitSize(stageContentSize, displaySize);
+  const resolvedView = view.pixels
+    ? pixelView(view, view.pixels.percent, fittedImageSize, sourceSize)
+    : view;
+  if (resolvedView !== view) setView(resolvedView);
+  const { zoom, offset } = resolvedView;
   const navigatorImageSize = fitSize(NAVIGATOR_MAX_SIZE, displaySize);
   // Focus coordinates describe the camera's frame and the overlay draws in
   // fractions of the content the loupe paints, so the preview has to be the
@@ -369,6 +376,14 @@ function PhotoLoupe({
       };
     });
   }, [fittedImageSize, getSizes, sourceSize]);
+
+  const setPixelZoom = (percent: number) => {
+    const { stage, image } = getSizes();
+    setView(current => {
+      const next = pixelView(current, percent, fittedImageSize, sourceSize);
+      return { ...next, offset: clampPan(next.offset, next.zoom, stage, image) };
+    });
+  };
 
   const resetZoom = useCallback(() => {
     setView(FITTED_VIEW);
@@ -434,7 +449,7 @@ function PhotoLoupe({
       "loupe.zoomIn": zoomIn,
       "loupe.zoomOut": zoomOut,
       "loupe.fit": resetZoom,
-      "loupe.actual": () => setZoomAroundPoint(zoomForPixelPercent(fittedImageSize, sourceSize, 100), { x: 0, y: 0 }),
+      "loupe.actual": () => setPixelZoom(100),
     },
   });
 
@@ -591,10 +606,7 @@ function PhotoLoupe({
   const commitZoomEdit = () => {
     const percent = Number(zoomInput);
     if (zoomInput.trim() && Number.isFinite(percent)) {
-      setZoomAroundPoint(
-        zoomForPixelPercent(fittedImageSize, sourceSize, percent),
-        { x: 0, y: 0 },
-      );
+      setPixelZoom(percent);
     }
     setEditingZoom(false);
   };

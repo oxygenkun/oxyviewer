@@ -11,6 +11,7 @@ import {
   panByNavigatorDelta,
   panFromNavigatorPoint,
   pixelZoomPercent,
+  pixelView,
   resolveLoupeSourceSize,
   shouldFetchFilmstripPage,
   zoomAtPoint,
@@ -198,5 +199,29 @@ describe("loupe geometry", () => {
       .toEqual(atRightEdge);
     expect(panByNavigatorDelta(atRightEdge, { x: -10, y: 0 }, 2, stage, image, navigator))
       .toEqual({ x: -200, y: 0 });
+  });
+});
+
+describe("explicit pixel zoom", () => {
+  const fit = { zoom: 1, offset: { x: 0, y: 0 } };
+  it.each([73, 100, 200])("keeps %i%% through layout, placeholder and RAW crop", percent => {
+    const sensor = { width: 4679, height: 7018 };
+    const source = { width: 4672, height: 7008 };
+    const fitted = fitSize(stage, source);
+    const pending = pixelView(fit, percent, { width: 0, height: 0 }, { width: 3, height: 2 });
+    const interim = pixelView(pending, percent, fitted, sensor);
+    const final = pixelView(interim, percent, fitted, source);
+    expect(fitted.width * final.zoom).toBeCloseTo(source.width * percent / 100);
+    expect(fitted.height * final.zoom).toBeCloseTo(source.height * percent / 100);
+    expect(pixelView(final, percent, fitted, source)).toBe(final);
+  });
+
+  it("keeps a panned center at the same relative location after an orientation change", () => {
+    const source = { width: 6000, height: 4000 };
+    const old = pixelView(fit, 100, fitSize(stage, source), source);
+    const portrait = { width: 4000, height: 6000 };
+    const next = pixelView({ ...old, offset: { x: 600, y: -400 } }, 100, fitSize(stage, portrait), portrait);
+    expect(next.offset.x).toBeCloseTo(400);
+    expect(next.offset.y).toBeCloseTo(-600);
   });
 });
