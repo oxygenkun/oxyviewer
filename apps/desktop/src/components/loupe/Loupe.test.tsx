@@ -7,11 +7,16 @@ import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 import { Loupe } from "./Loupe";
 
-vi.mock("@/lib/api", () => ({ getAssetDetails: () => new Promise(() => {}) }));
+const readers = vi.hoisted(() => ({
+  predecode: vi.fn(() => new Promise<void>(() => {})),
+  heif: vi.fn(),
+}));
+vi.mock("@/lib/api", () => ({ getAssetDetails: () => new Promise(() => {}), isTauri: () => true }));
 vi.mock("@/components/browsing/Filmstrip", () => ({ Filmstrip: () => null }));
 vi.mock("@/components/people/GlobalPersonBoxes", () => ({ GlobalPersonBoxes: () => null }));
-vi.mock("./LoupePredecoder", () => ({ LoupePredecoder: () => null }));
-vi.mock("@/components/browsing/Thumbnail", () => ({ Thumbnail: () => null }));
+vi.mock("@/lib/preview/fullPredecode", () => ({ predecodeFullImage: readers.predecode }));
+vi.mock("./HeifTileCanvas", () => ({ HeifTileCanvas: (props: unknown) => { readers.heif(props); return null; } }));
+vi.mock("@/components/browsing/Thumbnail", () => ({ Thumbnail: () => <div data-base /> }));
 
 const assets: AssetSummary[] = ["a", "b"].map(id => ({
   id, name: id + ".jpg", path: "/" + id + ".jpg", kind: "jpeg", extension: "jpg",
@@ -22,6 +27,10 @@ let client: QueryClient;
 let host: HTMLDivElement;
 let layout: (width?: number) => void;
 const label = () => host.querySelector(".loupe__zoom-label")?.textContent;
+const render = (photos: AssetSummary[]) => act(async () => root.render(<QueryClientProvider client={client}>
+  <Loupe assets={photos} total={photos.length} fetchNextPage={vi.fn()} hasNextPage={false} isFetchingNextPage={false}
+    onAssetContextMenu={vi.fn()} onAssetDrag={vi.fn()} t={key => key} />
+</QueryClientProvider>));
 const press = (key = " ") => act(async () => {
   const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
   window.dispatchEvent(event);
@@ -38,6 +47,8 @@ const details = (id: string, width = 6000) => act(async () => {
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
+  vi.clearAllMocks();
   vi.stubGlobal("ResizeObserver", class {
     constructor(private notify: (entries: unknown[]) => void) {}
     observe(stage: HTMLElement) {
@@ -46,20 +57,45 @@ beforeEach(async () => {
     }
     disconnect() {}
   });
-  useWorkspaceStore.setState({ inputConfig: undefined, view: "loupe", activeId: "a", navigatorVisible: false, loupeMetadataVisible: false });
+  useWorkspaceStore.setState({ inputConfig: undefined, view: "loupe", activeId: "a",
+    navigatorVisible: false, loupeMetadataVisible: false, fullPredecodeCount: 1 });
   client = new QueryClient();
   host = document.createElement("div");
   root = createRoot(host);
-  await act(async () => root.render(<QueryClientProvider client={client}>
-    <Loupe assets={assets} total={2} fetchNextPage={vi.fn()} hasNextPage={false} isFetchingNextPage={false}
-      onAssetContextMenu={vi.fn()} onAssetDrag={vi.fn()} t={key => key} />
-  </QueryClientProvider>));
+  await render(assets);
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
   client.clear();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("keeps the base and holds neighbors on a rapid return until this HEIF presentation is ready", async () => {
+  const photo: AssetSummary = { ...assets[0], path: "/a.hif", kind: "heif", extension: "hif" };
+  const previous = { ...assets[1], id: "previous", path: "/previous.jpg" };
+  await render([previous, photo, assets[1]]);
+  const first = readers.heif.mock.calls.at(-1)![0];
+  await act(async () => {
+    first.onArtifactDisplayed();
+    first.onPresentationReady();
+  });
+  expect(host.querySelector("[data-base]")).toBeNull();
+  expect(readers.predecode).toHaveBeenCalledExactlyOnceWith(assets[1], expect.anything());
+  await press("ArrowRight");
+  await press("ArrowLeft");
+  const returned = readers.heif.mock.calls.at(-1)![0];
+  expect(readers.predecode).toHaveBeenCalledOnce();
+  expect(host.querySelector("[data-base]")).not.toBeNull();
+  await act(async () => {
+    first.onArtifactDisplayed();
+    first.onPresentationReady();
+  });
+  expect(readers.predecode).toHaveBeenCalledOnce();
+  expect(host.querySelector("[data-base]")).not.toBeNull();
+  await act(async () => returned.onPresentationReady());
+  expect(readers.predecode).toHaveBeenLastCalledWith(previous, expect.anything());
 });
 
 it("applies Space at the shooting focus after layout and source dimensions arrive", async () => {

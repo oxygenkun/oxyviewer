@@ -279,13 +279,22 @@ function PhotoLoupe({
   const [naturalSize, setNaturalSize] = useState<{ assetId: string; size: DisplayedPreviewSize } | undefined>(undefined);
   const [heifFullSize, setHeifFullSize] = useState<{ assetId: string; size: Size } | undefined>(undefined);
   const [rawPreviewStatus, setRawPreviewStatus] = useState<RawPreviewStatus>({ state: "loadingPreview" });
-  const [displayedHeifArtifact, setDisplayedHeifArtifact] = useState<string>();
   const sourceKey = imageSourceKey(active);
   const decodeIdentity = `${sourceKey}:${displaySharpening}:${imageGeneration}`;
-  const handleHeifArtifactDisplayed = useCallback(() => setDisplayedHeifArtifact(decodeIdentity), [decodeIdentity]);
   const [heifStatus, setHeifStatus] = useState<HeifDecodeStatus | "probing">("probing");
-  const [fullyDecoded, setFullyDecoded] = useState<string>();
-  const handleFullReady = useCallback(() => setFullyDecoded(decodeIdentity), [decodeIdentity]);
+  // A → B → A can return to the same source after eviction, before B has
+  // displayed anything. Only this mount can hide its base or start neighbors.
+  const [presentation, setPresentation] = useState({
+    key: decodeIdentity, visit: 0, full: false, artifact: false,
+  });
+  const { visit } = presentation;
+  if (presentation.key !== decodeIdentity) {
+    setPresentation({ key: decodeIdentity, visit: visit + 1, full: false, artifact: false });
+  }
+  const handleHeifArtifactDisplayed = useCallback(() => setPresentation(current =>
+    current.visit !== visit || current.artifact ? current : { ...current, artifact: true }), [visit]);
+  const handleFullReady = useCallback(() => setPresentation(current =>
+    current.visit !== visit || current.full ? current : { ...current, full: true }), [visit]);
   const details = useQuery({
     queryKey: ["asset-details", active.id],
     queryFn: () => getAssetDetails(active),
@@ -346,7 +355,7 @@ function PhotoLoupe({
   // thumbnail alone. Resolve pending input in the first usable layout.
   const scaleReady = fittedImageSize.width > 0 && Boolean(metadataSize || currentHeifSize
     || (active.kind === "heif" && currentNaturalSize?.geometry)
-    || (currentNaturalSize && fullyDecoded === decodeIdentity));
+    || (currentNaturalSize && presentation.full));
   const applyCycle = (current: LoupeView, steps: number): LoupeView => {
     if (!scaleReady) return current.pendingCycles === steps ? current : { ...current, pendingCycles: steps };
     const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
@@ -639,13 +648,13 @@ function PhotoLoupe({
           <div
             className="loupe__render"
             data-asset-id={active.id}
-            data-full-ready={isPerfActive() ? fullyDecoded === decodeIdentity : undefined}
+            data-full-ready={isPerfActive() ? presentation.full : undefined}
             style={{
               width: fittedImageSize.width ? fittedImageSize.width * zoom : undefined,
               height: fittedImageSize.height ? fittedImageSize.height * zoom : undefined,
             }}
           >
-            {displayedHeifArtifact !== decodeIdentity ? <Thumbnail
+            {!presentation.artifact ? <Thumbnail
               key={`thumbnail:${sourceKey}:${imageGeneration}`}
               asset={active}
               large
@@ -825,7 +834,7 @@ function PhotoLoupe({
       <LoupePredecoder key={JSON.stringify([sessionId, imageGeneration, displaySharpening, navigation.direction])}
         selection={sourceKey} getAsset={getAsset} activeIndex={activeIndex}
         backward={navigation.direction < 0} count={fullPredecodeCount}
-        ready={fullyDecoded === decodeIdentity} displaySharpening={displaySharpening} />
+        ready={presentation.full} displaySharpening={displaySharpening} />
       <Filmstrip active={active} assets={assets} viewport={viewport} nearbyPreviewAssets={nearbyPreviewAssets} total={total}
         fetchNextPage={fetchNextPage} hasNextPage={hasNextPage} isFetchingNextPage={isFetchingNextPage}
         onAssetContextMenu={onAssetContextMenu} onAssetDrag={onAssetDrag} />
