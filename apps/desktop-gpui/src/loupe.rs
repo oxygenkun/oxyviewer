@@ -82,6 +82,11 @@ pub struct Loupe {
 }
 
 impl Loupe {
+    pub(crate) fn set_page(&mut self, source: Arc<oxy_media::LargeJpeg>) {
+        self.size = Some(source.dimensions());
+        self.paged = Some(region::Paged::new(source));
+    }
+
     fn intersects(&self, tile: &Tile, zoom: bool) -> bool {
         if !zoom || self.ratio <= 0. {
             return true;
@@ -454,8 +459,7 @@ impl Viewer {
                     {
                         match update {
                             Update::Paged(source) => {
-                                view.loupe.size = Some(source.dimensions());
-                                view.loupe.paged = Some(region::Paged::new(source));
+                                view.loupe.set_page(source);
                                 repaint = true;
                             }
                             Update::Begin(w, h) => {

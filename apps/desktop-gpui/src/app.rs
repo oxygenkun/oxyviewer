@@ -219,6 +219,22 @@ impl Viewer {
             self.receive_full(started, updates, cx);
         }
         cx.spawn(async move |this, cx| {
+            if let Some(page) = display.page
+                && let Ok(source) = page.recv().await
+            {
+                let live = this.update(cx, |viewer, cx| {
+                    if viewer.count != id {
+                        return false;
+                    }
+                    viewer.loupe.started = Some(started);
+                    viewer.loupe.set_page(source);
+                    cx.notify();
+                    true
+                });
+                if !matches!(live, Ok(true)) {
+                    return;
+                }
+            }
             while let Ok(result) = display.base.recv().await {
                 let live = this.update(cx, |viewer, cx| {
                     if viewer.count != id {
@@ -258,7 +274,12 @@ impl Viewer {
                             }
                             cx.notify();
                         }
-                        Err(error) => viewer.failed(error, cx),
+                        Err(error) => {
+                            if viewer.loupe.paged.is_some() {
+                                viewer.reset_loupe(cx);
+                            }
+                            viewer.failed(error, cx);
+                        }
                     }
                     true
                 });

@@ -39,6 +39,10 @@ impl Frame {
         metadata: Option<(u32, u32)>,
         kind: Option<AssetKind>,
     ) -> Option<Self> {
+        // A compressed source alone cannot fill the stage or anchor a zoom.
+        if loupe.paged.is_some() && base.is_none() {
+            return None;
+        }
         let size = if let Some(full) = loupe.size {
             full
         } else {
@@ -113,6 +117,24 @@ mod tests {
         loupe::{fitted_scale, full::Tile},
     };
     use image::RgbaImage;
+
+    #[test]
+    fn a_native_page_needs_a_drawable_base_before_resolving_early_input() {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(160, 90))
+            .unwrap();
+        let source = oxy_media::LargeJpeg::open(bytes, None).unwrap();
+        let mut loupe = Loupe::default();
+        loupe.set_page(Arc::new(source));
+        let kind = Some(AssetKind::Jpeg);
+        assert!(Frame::resolve(None, &loupe, None, kind).is_none());
+        let thumb = drawable(RgbaImage::new(16, 9));
+        let frame = Frame::resolve(Some((&thumb, None)), &loupe, None, kind).unwrap();
+        assert_eq!(frame.size, (160, 90));
+        assert!(frame.can_focus && frame.has_source_size);
+        assert!(Arc::ptr_eq(&frame.image.unwrap(), &thumb));
+    }
 
     #[test]
     fn thumbnail_preview_and_full_keep_one_upright_canvas() {

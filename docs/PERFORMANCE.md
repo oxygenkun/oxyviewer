@@ -681,7 +681,12 @@ In GPUI an absolute percentage or zoom step preserves the panned center
 within the image bounds. Neither host waits for a new IPC response to
 apply the zoom to an available frame.
 
-For oversized JPEGs, GPUI keeps a bounded page of native tiles. A pan
+For oversized JPEGs, GPUI keeps a bounded page of native tiles. When the
+selected preview reads an eligible original, native tiles share those
+compressed bytes. With a thumbnail on screen, zoom can start decoding the
+page while the fitted preview is still converting. A compressed source
+alone cannot resolve a pending zoom. A warm preview without the source
+still uses the regular Full request. A pan
 that needs exactly the same missing tiles reuses the pending decode.
 Returning to Fit releases the page. For validated, restart-aligned 4:2:2
 JPEG strips, the decoder limits the inverse transform and color conversion

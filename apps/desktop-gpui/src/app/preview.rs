@@ -27,6 +27,7 @@ pub fn load(
     selection: &Selection,
     prepared: PreparedPreview,
     recent: recent::Selection,
+    page: Option<async_channel::Sender<Arc<oxy_media::LargeJpeg>>>,
 ) -> Result<Photo, String> {
     let check = || {
         if selection.current(request.id) && !app.runtime.is_stopping() {
@@ -84,6 +85,17 @@ pub fn load(
     drop(lease);
     check()?;
     let began = Instant::now();
+    let bytes = Arc::new(bytes);
+    // The base request already owns the original. Let native detail use it
+    // while the fitted frame is converting, without a second materialization.
+    if let Some(page) = page
+        && result.kind == oxy_media::types::PreviewKind::Original
+        && oxy_media::LargeJpeg::needed(&bytes)
+        && let Ok(source) = oxy_media::LargeJpeg::open_shared(Arc::clone(&bytes), result.geometry)
+    {
+        check()?;
+        let _ = page.try_send(Arc::new(source));
+    }
     let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, || {
         !selection.current(request.id) || app.runtime.is_stopping()
     })
@@ -175,15 +187,20 @@ mod tests {
             if id == 3 {
                 services.warm.clear();
             }
-            let photo = services
-                .open(
-                    Request::new(id, path.clone()),
-                    (id == 1).then(Default::default),
-                )
-                .base
-                .recv_blocking()
-                .unwrap()
-                .unwrap();
+            let display = services.open(
+                Request::new(id, path.clone()),
+                (id == 1 || id == 3).then(Default::default),
+            );
+            let photo = display.base.recv_blocking().unwrap().unwrap();
+            if id == 1 || id == 3 {
+                // Both warm and cold ordinary JPEGs close the optional channel.
+                assert!(matches!(
+                    display.page.unwrap().try_recv(),
+                    Err(async_channel::TryRecvError::Closed)
+                ));
+            } else {
+                assert!(display.page.is_none());
+            }
             assert_eq!(photo.size, (800, 600));
             assert_eq!(photo.reused, matches!(id, 1 | 2));
             let bytes = photo.image.as_bytes(0).unwrap();

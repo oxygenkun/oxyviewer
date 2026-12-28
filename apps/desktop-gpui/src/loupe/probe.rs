@@ -93,21 +93,43 @@ impl Viewer {
             [0, 50, 150, 500][(id - 1) % 4]
         };
         let mut advance = skipping && elapsed >= probe.interval;
-        if let Some((3, since)) = probe.pan {
+        if let Some((5, since)) = probe.pan {
+            if !self.zoom || self.loupe.factor != 1. {
+                return Err(format!("selection={id} did not restore Actual"));
+            }
+            advance = self.loupe.done && covered(self, f32::INFINITY);
+            if advance {
+                println!(
+                    "selection={id} rezoom_proxy_ms={:.2}",
+                    since.elapsed().as_secs_f64() * 1000.
+                );
+            }
+        } else if let Some((step @ (3 | 4), since)) = probe.pan {
             // Wait for the normal render to withdraw the native page.
             if self.zoom {
                 return Err(format!(
                     "selection={id} relative zoom did not return to Fit"
                 ));
             }
-            advance = self.loupe.done
+            let fit = self.loupe.done
                 && self.loupe.tiles.is_empty()
                 && (self.loupe.ratio * window.scale_factor() - self.loupe.fit).abs() < 0.001;
-            if advance {
+            if fit && step == 3 {
                 println!(
                     "selection={id} fit_proxy_ms={:.2} fit_tiles=0",
                     since.elapsed().as_secs_f64() * 1000.
                 );
+                probe.pan = Some((4, since));
+            }
+            // Fit can initially show the thumbnail while the preview is still
+            // decoding. Verify the upgrade and a fresh page on the same selection.
+            if fit && self.photo.is_some() {
+                println!(
+                    "selection={id} fit_preview_proxy_ms={:.2}",
+                    since.elapsed().as_secs_f64() * 1000.
+                );
+                probe.pan = Some((5, Instant::now()));
+                self.run(&Command::Actual, window, cx);
             }
         } else if let Some(start) = probe.input {
             let ms = start.elapsed().as_secs_f64() * 1000.;
@@ -179,7 +201,7 @@ impl Viewer {
                 "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={}",
                 elapsed.as_secs_f64() * 1000.,
                 self.loupe_base().is_some(),
-                self.loupe.done
+                self.loupe.done && self.loupe.paged.is_none() && self.loupe.error.is_none()
             );
             probe.input = Some(Instant::now());
             self.run(&Command::Actual, window, cx);

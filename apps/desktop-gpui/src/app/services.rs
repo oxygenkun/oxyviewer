@@ -226,6 +226,7 @@ type ThumbnailJob = (
 );
 
 pub struct Display {
+    pub page: Option<Receiver<Arc<oxy_media::LargeJpeg>>>,
     pub base: Receiver<Result<Photo, String>>,
     pub full: Option<Receiver<crate::loupe::full::Update>>,
 }
@@ -576,6 +577,15 @@ impl Services {
         self.selected.replace(&self.core, request.clone(), None);
         let (result, base) = async_channel::bounded(3);
         let recent = self.warm.select();
+        let (page_tx, page) = if options.is_some()
+            && request.level == RenderLevel::Full
+            && AssetKind::from_path(&request.path) == Some(AssetKind::Jpeg)
+        {
+            let (tx, rx) = async_channel::bounded(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let frames = result.clone();
         let selection = self.selected.clone();
         let app = Arc::clone(&self.core);
@@ -591,7 +601,7 @@ impl Services {
                 active.images = Some(tx);
             }
             let photo = prepared.and_then(|input| {
-                preview::load(&app, &images, &request, &selection, input, recent)
+                preview::load(&app, &images, &request, &selection, input, recent, page_tx)
             });
             let mut slot = selection.0.lock().unwrap();
             if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
@@ -630,12 +640,17 @@ impl Services {
                 move |delivery| job.is_some_and(|job| job.present(&app, &selected, delivery)),
             );
             Display {
+                page,
                 base,
                 full: Some(full),
             }
         } else {
             self.previews.submit(request, load);
-            Display { base, full: None }
+            Display {
+                page,
+                base,
+                full: None,
+            }
         }
     }
 
