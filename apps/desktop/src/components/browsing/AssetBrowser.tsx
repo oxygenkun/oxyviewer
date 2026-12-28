@@ -1,4 +1,4 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementOffset, useVirtualizer } from "@tanstack/react-virtual";
 import { FileImage, Folder } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
@@ -22,6 +22,8 @@ import {
 import { useOrientationRetention } from "@/lib/hooks/useOrientationRetention";
 import { useWorkspaceStore } from "@/store";
 import { burstAdjustedTotal, useBurstGroups } from "@/lib/browse/burstGroups";
+import { SCROLL_MOTION } from "@/generated/contracts";
+import { ScrollMotion } from "@/lib/browse/scrollMotion";
 import { folderName } from "@/lib/browse/folderImport";
 import { parentFolderPath, relativeFolderPath } from "@/lib/browse/folderPaths";
 import type { AssetSummary, BurstGroup, FileDeletionMode, TagBrowseFolder, ViewMode } from "@/types";
@@ -391,7 +393,14 @@ function VirtualGrid({
     ? locatedGroup : undefined;
   const restoreApplied = useRef(false);
   const pagingByViewport = Boolean(viewport);
+  const [motion] = useState(() => new ScrollMotion());
   const virtualizer = useVirtualizer({
+    isScrollingResetDelay: SCROLL_MOTION.idleMs,
+    observeElementOffset: (instance, notify) => observeElementOffset(instance, (offset, scrolling) => {
+      const delta = scrolling ? offset - (instance.scrollOffset ?? 0) : undefined;
+      motion.observe(delta, instance.scrollRect?.height ?? 0, performance.now());
+      notify(offset, scrolling);
+    }),
     count: rowCount,
     initialOffset: gridPosition?.scrollTop ?? 0,
     getScrollElement: () => parentRef.current,
@@ -421,20 +430,29 @@ function VirtualGrid({
   const viewportHeight = parentRef.current?.clientHeight ?? rowHeight;
   const viewportTop = parentRef.current?.scrollTop ?? 0;
   const viewportCenter = viewportTop + viewportHeight / 2;
-  // A jump mounts rows on both sides. Keep the entire leading margin
-  // and one viewport plus a row behind the current direction for reversal.
+  // After a disjoint jump, allow a viewport plus a row on either side.
+  // Keep the whole leading margin on continuous moves, including reversals.
   const direction = virtualizer.isScrolling ? virtualizer.scrollDirection : null;
-  const startAfter = direction === "forward" ? viewportTop - viewportHeight - rowHeight : -Infinity;
-  const startBefore = direction === "backward" ? viewportTop + 2 * viewportHeight + rowHeight : Infinity;
+  const jumping = direction && motion.speed === "jump";
+  const startAfter = jumping || direction === "forward" ? viewportTop - viewportHeight - rowHeight : -Infinity;
+  const startBefore = jumping || direction === "backward" ? viewportTop + 2 * viewportHeight + rowHeight : Infinity;
+  // Rank only offscreen rows. Native requests and later schedule updates
+  // must agree on which side should be served first.
+  const lead = motion.speed === "slow" ? viewportHeight : rowHeight;
+  const rowDistance = useCallback((start: number, end: number) => {
+    const behind = direction === "forward" ? end <= viewportTop
+      : direction === "backward" && start >= viewportTop + viewportHeight;
+    return Math.abs((start + end) / 2 - viewportCenter) + (behind ? lead : 0);
+  }, [direction, lead, viewportCenter, viewportTop, viewportHeight]);
   const [viewportSchedule] = useState(() => new PreviewScheduleScope("grid-viewport"));
   const scheduleCandidates = useMemo(() => rows.flatMap((row) => {
     const visible = isVisible(row.start, row.end, parentRef.current);
-    const distance = Math.abs((row.start + row.end) / 2 - viewportCenter);
+    const distance = rowDistance(row.start, row.end);
     return Array.from({ length: columns }, (_, columnIndex) => {
       const asset = getAsset(row.index * columns + columnIndex - folders.length);
       return asset ? { asset, visible, distance: distance + columnIndex } : undefined;
     }).filter((candidate) => candidate !== undefined);
-  }), [getAsset, columns, folders.length, rows, viewportCenter]);
+  }), [getAsset, columns, folders.length, rows, rowDistance]);
   useVisibleMetadata(scheduleCandidates.flatMap(({ asset, visible }) => visible ? [asset] : []));
   useEffect(() => viewportSchedule.reconcileViewport(scheduleCandidates, items => {
     const selected = items.find(({ asset, visible }) => visible && asset.id === activeId);
@@ -640,8 +658,7 @@ function VirtualGrid({
                 const priority = isVisible(row.start, row.end, parentRef.current)
                   ? "visible"
                   : "nearby";
-                const rowDistance = Math.abs((row.start + row.end) / 2 - viewportCenter);
-                const rank = Math.round(rowDistance / rowHeight) * columns + columnIndex;
+                const rank = Math.round(rowDistance(row.start, row.end) / rowHeight) * columns + columnIndex;
                 const burst = asset ? byMember.get(asset.path) : undefined;
                 const burstExpanded = burst ? expanded.has(burst.representative) : false;
                 return asset ? (

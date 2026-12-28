@@ -2,6 +2,7 @@ pub mod cache;
 pub mod diagnostics;
 pub(crate) mod embedded_metadata;
 pub(crate) mod metadata;
+pub mod motion;
 pub mod neighbors;
 pub(crate) mod preview;
 pub(crate) mod projections;

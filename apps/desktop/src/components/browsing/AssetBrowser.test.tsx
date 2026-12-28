@@ -12,6 +12,10 @@ import type { AssetSummary, ViewMode } from "@/types";
 interface VirtualOptions {
   count: number;
   estimateSize: (index: number) => number;
+  observeElementOffset: (
+    instance: { scrollOffset: number; scrollRect: { height: number } },
+    callback: (offset: number, scrolling: boolean) => void,
+  ) => (offset: number, scrolling: boolean) => void;
 }
 
 const virtual = vi.hoisted(() => ({
@@ -50,6 +54,7 @@ vi.mock("@tanstack/react-virtual", () => {
     scrollToIndex: virtual.scrollToIndex,
   };
   return {
+    observeElementOffset: (_: unknown, callback: (offset: number, scrolling: boolean) => void) => callback,
     useVirtualizer: (options: VirtualOptions) => {
       virtual.options = options;
       return instance;
@@ -269,6 +274,45 @@ it("defers new distant mounts during scroll without cancelling admitted rows on 
   virtual.direction = null;
   await render("grid", photos);
   expect(enabled(36)).toBe("true");
+});
+
+it("limits only new mounts after a jump and reprioritizes the leading side on reversal", async () => {
+  vi.useFakeTimers();
+  const photos = Array.from({ length: 120 }, (_, i) => asset(i));
+  virtual.maxRows = 2;
+  await render("grid", photos);
+  const scroller = host.querySelector<HTMLElement>(".asset-scroll")!;
+  Object.defineProperty(scroller, "clientHeight", { value: 388 });
+  const enabled = (index: number) => host.querySelector(
+    `[data-grid-key="a${index}"] .thumbnail`,
+  )?.getAttribute("data-enabled");
+  const move = async (top: number, ms: number) => {
+    const instance = { scrollOffset: scroller.scrollTop, scrollRect: { height: 388 } };
+    vi.advanceTimersByTime(ms);
+    const observe = virtual.options.observeElementOffset(instance, () => {});
+    observe(top, true);
+    virtual.direction = top < scroller.scrollTop ? "backward" : "forward";
+    scroller.scrollTop = top;
+    await render("grid", photos);
+    await act(async () => vi.advanceTimersByTimeAsync(60));
+    return vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2]
+      .filter(item => item.priority === "nearby").map(item => item.path);
+  };
+  virtual.firstRow = 10;
+  virtual.maxRows = 14;
+  expect((await move(194 * 16, 200))?.[0]).toBe(photos[72].path);
+  expect(enabled(40)).toBe("false");
+  expect(enabled(64)).toBe("true");
+  expect(enabled(80)).toBe("true");
+  expect(enabled(92)).toBe("false");
+  expect((await move(194 * 15, 20))?.slice(0, 8)).toEqual([
+    ...photos.slice(56, 60), ...photos.slice(52, 56),
+  ].map(item => item.path));
+  expect(enabled(40)).toBe("true");
+  expect(enabled(80)).toBe("true");
+  virtual.direction = null;
+  await render("grid", photos);
+  expect(enabled(92)).toBe("true");
 });
 
 it("does not rescan distant photos or a large selection when scrolling out and back", async () => {

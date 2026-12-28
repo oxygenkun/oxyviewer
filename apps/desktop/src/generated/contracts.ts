@@ -324,6 +324,7 @@ export type Sampling = "native" | "reduced";
 export type SaveGlobalPerson = { id: string | null, displayName: string, expectedRevision: number, requestId: string, };
 export type SavePersonTupleGeometry = { folderPath: string, assetPath: string, instanceId: string | null, expectedRevision: number, sourceRevision: string, faceBox: [number, number, number, number] | null, bodyBox: [number, number, number, number] | null, requestId: string, };
 export type SchedulePlacement = "front" | "back";
+export const SCROLL_MOTION = {"idleMs":150,"rules":[{"enter":0,"screens":4,"speed":"jump","sustain":0},{"enter":12,"screens":0,"speed":"fast","sustain":7},{"enter":0,"screens":0,"speed":"slow","sustain":0}]} as const;
 export type SessionId = string;
 export type SetGlobalPersonReference = { personId: string, instanceId: string, enabled: boolean, expectedRevision: number, requestId: string, };
 export type SetGlobalPersonTag = { personId: string, tagId: number | null, expectedRevision: number, requestId: string, };

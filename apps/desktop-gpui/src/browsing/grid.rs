@@ -22,6 +22,7 @@ use std::{
     ops::Range,
     path::PathBuf,
     sync::Arc,
+    time::Instant,
 };
 
 #[derive(Clone)]
@@ -196,6 +197,10 @@ impl Grid {
         len: usize,
         matches: Option<&[usize]>,
     ) -> Option<(usize, PreviewPriority)> {
+        if !self.shown {
+            // The horizontal filmstrip shares the slots, not the grid's motion.
+            self.thumbnails.grid_motion = Default::default();
+        }
         self.thumbnails.next(
             order,
             self.visible.clone(),
@@ -506,6 +511,14 @@ impl Viewer {
                     // Only the actual visible rows reach prepaint.
                     let visible = range.clone();
                     let mut report = Some(cx.processor(move |view, _, _, cx| {
+                        {
+                            let scroll = view.grid.scroll.0.borrow();
+                            view.grid.thumbnails.grid_motion.observe(
+                                -f32::from(scroll.base_handle.offset().y),
+                                scroll.base_handle.bounds().size.height.into(),
+                                Instant::now(),
+                            );
+                        }
                         if visible.end + 1 >= rows && view.catalog.request_next_page() {
                             cx.notify();
                         }
@@ -1052,6 +1065,34 @@ mod tests {
             grid.next(&[0, 1, 3, 4], 5, None),
             Some((3, PreviewPriority::Visible))
         );
+    }
+
+    #[test]
+    fn filmstrip_ignores_reverse_grid_motion_and_keeps_its_two_neighbors() {
+        let mut grid = Grid {
+            shown: false,
+            columns: 4,
+            visible: 4..7,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        grid.thumbnails.grid_motion.observe(800., 400., now);
+        grid.thumbnails.grid_motion.observe(400., 400., now);
+        assert!(grid.thumbnails.grid_motion.current(now).unwrap().backward);
+        let order: Vec<_> = (0..12).collect();
+        for index in grid.visible.clone() {
+            grid.images.insert(index, None);
+        }
+        for index in [7, 8, 3, 2] {
+            assert_eq!(
+                grid.next(&order, 12, None),
+                Some((index, PreviewPriority::Nearby))
+            );
+            grid.thumbnails
+                .started(index, PathBuf::new(), String::new());
+        }
+        assert!(grid.thumbnails.grid_motion.current(now).is_none());
+        assert_eq!(grid.next(&order, 12, None), None);
     }
 
     #[test]

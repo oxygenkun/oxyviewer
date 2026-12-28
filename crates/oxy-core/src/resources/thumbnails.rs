@@ -1,11 +1,16 @@
 //! Per-view scheduling over stable photo indices. The host owns the display
 //! order and retained images. Only outstanding paths and displaced indices are retained here.
-use super::{service::ResourceService, types::SchedulePlacement};
+use super::{
+    motion::{Movement, ScrollMotion, Speed},
+    service::ResourceService,
+    types::SchedulePlacement,
+};
 use oxy_media::types::{AssetKind, PreviewPriority, RenderLevel};
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
     path::PathBuf,
+    time::Instant,
 };
 
 /// Request slots shared by the grid and filmstrip, including retiring reads.
@@ -14,6 +19,7 @@ const SCOPE: &str = "selected-thumbnail";
 
 #[derive(Default)]
 pub struct ThumbnailSchedule {
+    pub grid_motion: ScrollMotion,
     pending: HashMap<usize, (PathBuf, String)>,
     selected: Option<(usize, PathBuf)>,
     retiring: Option<usize>,
@@ -24,6 +30,7 @@ pub struct ThumbnailSchedule {
 
 impl ThumbnailSchedule {
     pub fn clear(&mut self, service: &ResourceService) {
+        self.grid_motion = ScrollMotion::default();
         self.release(service);
         for (_, (path, id)) in self.pending.drain() {
             service.cancel_preview(path, RenderLevel::Thumbnail, &id);
@@ -152,11 +159,13 @@ impl ThumbnailSchedule {
             return Some((index, PreviewPriority::Visible));
         }
         if start < end
-            && let Some(index) = order[end..(end + margin).min(order.len())]
-                .iter()
-                .chain(order[start.saturating_sub(margin)..start].iter().rev())
-                .copied()
-                .find(missing)
+            && let Some(index) = nearby(
+                order,
+                start..end,
+                margin,
+                self.grid_motion.current(Instant::now()),
+                missing,
+            )
         {
             return Some((index, PreviewPriority::Nearby));
         }
@@ -198,6 +207,35 @@ impl ThumbnailSchedule {
     }
 }
 
+// Predict only within the displayed order. The opposite side keeps the
+// normal margin so a reversal doesn't displace a visible request.
+fn nearby(
+    order: &[usize],
+    visible: Range<usize>,
+    margin: usize,
+    movement: Option<Movement>,
+    missing: impl Fn(&usize) -> bool,
+) -> Option<usize> {
+    let ahead = match movement {
+        Some(m) if m.speed == Speed::Slow => visible.len().max(margin),
+        _ => margin,
+    };
+    let before = |n| {
+        order[..visible.start]
+            .iter()
+            .rev()
+            .take(n)
+            .copied()
+            .find(&missing)
+    };
+    let after = |n| order[visible.end..].iter().take(n).copied().find(&missing);
+    if movement.is_some_and(|m| m.backward) {
+        before(ahead).or_else(|| after(margin))
+    } else {
+        after(ahead).or_else(|| before(margin))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +255,57 @@ mod tests {
 
     fn target(i: usize) -> (usize, PathBuf) {
         (i, format!("{i}.HIF").into())
+    }
+
+    #[test]
+    fn reversing_fills_all_four_slots_on_the_new_leading_side() {
+        let order: Vec<_> = (0..60).collect();
+        let batch = |movement| {
+            let mut started = Vec::new();
+            for _ in 0..THUMBNAIL_SLOTS {
+                let next = nearby(&order, 20..32, 4, movement, |i| !started.contains(i)).unwrap();
+                started.push(next);
+            }
+            started
+        };
+        assert_eq!(batch(None), [32, 33, 34, 35]);
+        for speed in [Speed::Slow, Speed::Fast, Speed::Jump] {
+            assert_eq!(
+                batch(Some(Movement {
+                    backward: true,
+                    speed
+                })),
+                [19, 18, 17, 16]
+            );
+        }
+    }
+
+    #[test]
+    fn only_slow_motion_looks_a_screen_ahead_in_display_order() {
+        let order: Vec<_> = (0..100_000).map(|i| i * 2).collect();
+        for backward in [false, true] {
+            let target = order[if backward { 49_988 } else { 50_023 }];
+            for speed in [Speed::Slow, Speed::Fast, Speed::Jump] {
+                let checks = std::cell::Cell::new(0);
+                let found = nearby(
+                    &order,
+                    50_000..50_012,
+                    4,
+                    Some(Movement { backward, speed }),
+                    |&i| {
+                        checks.set(checks.get() + 1);
+                        i == target
+                    },
+                );
+                if speed == Speed::Slow {
+                    assert_eq!(found, Some(target));
+                    assert_eq!(checks.get(), 12);
+                } else {
+                    assert_eq!(found, None);
+                    assert_eq!(checks.get(), 8);
+                }
+            }
+        }
     }
 
     #[test]

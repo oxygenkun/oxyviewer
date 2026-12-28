@@ -117,7 +117,9 @@ can finish. With all four slots occupied, one request yields, preferring an
 offscreen photo. The latest selection gets the next free slot. Cancelled
 thumbnails remain eligible for retry without rewinding the folder cursor.
 Other requests cover the visible range, then one grid row or two filmstrip
-neighbors on each side. Background work prefers matching photos within the
+neighbors on each side. During [grid motion](research/2026-12-29-grid-work.md#distinguishing-grid-jumps-from-sustained-motion)
+GPUI checks the leading side first and extends it to one visible range
+at low speed. Background work prefers matching photos within the
 contiguous loaded prefix, including collapsed burst members. Even a filter
 with no results keeps warming the folder as pages arrive.
 See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
@@ -132,6 +134,9 @@ schedule can be skipped once Core has acknowledged it. See the
 During [grid jumps](research/2026-12-29-grid-work.md#grid-jumps-and-trailing-thumbnail-subscriptions)
 the WebView keeps all overscan rows mounted. New cards can request thumbnails
 immediately ahead of the viewport and up to one viewport plus one row behind.
+A single step of four or more viewports applies the same limit on both
+sides until the next ordinary move or stop. Only offscreen ranks favor
+the leading side, by one viewport at low speed and one row otherwise.
 The active card and existing subscribers stay eligible. Reversal opens the
 new leading side immediately and stopping enables every mounted row.
 Deferred cards can show retained images without taking ownership of the
