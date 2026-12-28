@@ -148,6 +148,16 @@ pub struct Management {
     pub(crate) details_task: Option<gpui::Task<()>>,
 }
 impl Management {
+    const SUMMARY_BATCH: usize = 32;
+
+    // Offscreen thumbnail completions do not trigger a paint. Once there
+    // is a batch (or the end of a page), resume the idle summary cursor.
+    pub(crate) fn summaries_due(&self, retained: usize, prefix: usize) -> bool {
+        !self.reading
+            && self.cursor < prefix
+            && retained >= (self.cursor + Self::SUMMARY_BATCH).min(prefix)
+    }
+
     pub(crate) fn set_tags(&mut self, tags: Vec<CustomTag>) {
         self.tag_indices = tags
             .iter()
@@ -193,7 +203,7 @@ impl Management {
         for &i in visible {
             if i >= self.cursor && self.ahead.insert(i) {
                 requests.insert(i);
-                if requests.len() == 32 {
+                if requests.len() == Self::SUMMARY_BATCH {
                     break;
                 }
             }
@@ -208,7 +218,7 @@ impl Management {
         // Keep visible work in its own batch. Limit gap traversal even if the
         // viewport has jumped far ahead and visited many disjoint ranges.
         if requests.is_empty() {
-            for i in self.cursor..(self.cursor + 32).min(limit) {
+            for i in self.cursor..(self.cursor + Self::SUMMARY_BATCH).min(limit) {
                 if !self.ahead.remove(&i) {
                     requests.insert(i);
                 }

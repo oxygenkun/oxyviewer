@@ -369,6 +369,11 @@ impl Viewer {
                         .is_ok_and(|i| view.grid.visible.contains(&i))
                 {
                     cx.notify();
+                } else if view
+                    .management
+                    .summaries_due(view.grid.images.len(), view.session.prefix())
+                {
+                    view.summaries(cx);
                 }
             });
         })

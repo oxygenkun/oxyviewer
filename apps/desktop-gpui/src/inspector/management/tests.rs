@@ -4,6 +4,31 @@ use oxy_core::contracts::ResourceLoadStatus;
 use std::time::Duration;
 
 #[test]
+fn offscreen_thumbnails_resume_idle_summaries_through_the_last_partial_batch() {
+    let mut state = Management::default();
+    let visible = [0, 1, 2, 3];
+    let (mut seen, priority) = state.summary_batch(&visible, 0, false);
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    let mut wakes = Vec::new();
+    for retained in 1..=100 {
+        if state.summaries_due(retained, 100) {
+            wakes.push(retained);
+            state.reading = true;
+            assert!(!state.summaries_due(retained, 100));
+            let (batch, priority) = state.summary_batch(&visible, retained, false);
+            assert_eq!(priority, MetadataRequestPriority::Background);
+            assert!(seen.is_disjoint(&batch));
+            seen.extend(batch);
+            state.reading = false;
+        }
+    }
+    assert_eq!(wakes, [32, 64, 96, 100]);
+    assert_eq!(seen, (0..100).collect());
+    assert!(!state.summaries_due(120, 100));
+    assert!(state.summaries_due(120, 120));
+}
+
+#[test]
 fn committed_tag_updates_frozen_targets_and_filmstrip_without_reloading_details() {
     let mut session = Session::default();
     session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
