@@ -120,7 +120,8 @@ struct WorkState {
     stopping: bool,
     admission_locks: HashMap<(PathBuf, RenderLevel), Arc<Mutex<()>>>,
     admitting: HashSet<String>,
-    selection: Option<(PathBuf, u64)>,
+    selected_path: Option<PathBuf>,
+    selection_epoch: u64,
     sessions: VecDeque<SessionWork>,
     active_sessions: HashMap<String, (PathBuf, CancellationToken)>,
     pending: CoalescingPriorityQueue<RequestKey, WorkRequest, SchedulePosition>,
@@ -170,16 +171,18 @@ impl WorkState {
                 .as_ref()
                 .is_none_or(|directory| directory.contains(path))
     }
+
+    fn selection(&self) -> Option<u64> {
+        self.selected_path.as_ref().map(|_| self.selection_epoch)
+    }
+
     fn select_full(&mut self, path: &std::path::Path) -> u64 {
-        if let Some((current, epoch)) = &self.selection
-            && current == path
-        {
-            return *epoch;
+        if self.selected_path.as_deref() != Some(path) {
+            self.selection_epoch += 1;
+            self.selected_path = Some(path.to_owned());
+            self.cancel_full_work();
         }
-        let epoch = self.selection.as_ref().map_or(1, |(_, epoch)| epoch + 1);
-        self.selection = Some((path.to_owned(), epoch));
-        self.cancel_full_work();
-        epoch
+        self.selection_epoch
     }
 
     fn cancel_full_work(&mut self) {
@@ -219,7 +222,7 @@ impl WorkState {
             return Err("application is shutting down".into());
         }
         if let Some(epoch) = selection
-            && self.selection.as_ref().map(|(_, current)| *current) != Some(epoch)
+            && self.selection() != Some(epoch)
         {
             return Err("full selection changed before admission".into());
         }
@@ -396,9 +399,7 @@ impl PreviewQueue {
             .lock()
             .expect("preview queue lock poisoned");
         work.check_selection(None)?;
-        work.selection
-            .as_ref()
-            .map(|(_, epoch)| *epoch)
+        work.selection()
             .ok_or_else(|| "background full request requires an active selection".into())
     }
 
@@ -770,6 +771,15 @@ impl RenderQueue {
     ) -> usize {
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         work.active_directory = Some(directory.to_owned());
+        // Prepared Full requests have an epoch but no queue entry to cancel.
+        // Keep the counter so returning to this path cannot revive old work.
+        if work
+            .selected_path
+            .as_deref()
+            .is_some_and(|path| !directory.contains(path))
+        {
+            work.selected_path = None;
+        }
         work.sessions.retain(|session| {
             if directory.contains(&session.path) {
                 return true;
@@ -837,8 +847,8 @@ impl RenderQueue {
             // Prepared but not dispatched requests have only the selection
             // epoch. Fence them and native sessions as well as queue entries.
             let mut work = self.work.0.lock().expect("preview queue lock poisoned");
-            if let Some((_, epoch)) = &mut work.selection {
-                *epoch += 1;
+            if work.selected_path.is_some() {
+                work.selection_epoch += 1;
             }
             work.cancel_full_work();
         } else {
@@ -1148,6 +1158,49 @@ mod tests {
             "history.jpg"
         ));
         assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn leaving_the_selected_folder_fences_prepared_full_work_even_after_return() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut loupe = thumbnail_queue(directory.path());
+        loupe.lane = RenderLevel::Full;
+        let queue = PreviewQueue {
+            thumbnail: thumbnail_queue(directory.path()),
+            loupe,
+        };
+        let scope = |recursive| crate::resources::MediaScope {
+            base: directory.path().to_owned(),
+            recursive,
+        };
+        let photo = directory.path().join("child/a.hif");
+        let child = crate::resources::MediaScope {
+            base: directory.path().join("child"),
+            recursive: false,
+        };
+        queue.clear_pending_outside_directory(&child);
+        let original = queue.select_full(&photo);
+        queue.clear_pending_outside_directory(&scope(true));
+        assert_eq!(queue.select_full(&photo), original);
+
+        // Changing to direct children excludes the old photo before another
+        // selection is made. A late tile submission must not start a worker.
+        queue.clear_pending_outside_directory(&scope(false));
+        assert!(
+            queue
+                .enqueue_full_session("late".into(), photo.clone(), original, |_| {})
+                .is_err()
+        );
+        assert!(
+            queue
+                .full_request_selection(&photo, FullPurpose::Neighbor)
+                .is_err()
+        );
+        queue.clear_pending_outside_directory(&child);
+        let current = queue.select_full(&photo);
+        assert!(current > original);
+        assert!(queue.check_full_selection(original, "stale").is_err());
+        queue.check_full_selection(current, "fresh").unwrap();
     }
 
     #[test]
