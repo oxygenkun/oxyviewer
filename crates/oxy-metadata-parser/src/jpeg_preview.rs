@@ -1,6 +1,9 @@
 //! Pure parsers for JPEG preview planning. Offsets in the returned ranges are
 //! absolute source offsets; callers own bounded reads and source-version fences.
 
+mod fpxr;
+pub use fpxr::fuji_gfx_preview;
+
 use crate::{
     core::{Error, Result},
     tiff::{self, DataType, Ifd},

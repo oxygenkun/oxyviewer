@@ -19,6 +19,7 @@ pub struct LargeJpeg {
     content: PreviewContentRect,
     profile: Option<Vec<u8>>,
     restarts: Option<libjpeg::RestartRows>,
+    interim: Option<std::ops::Range<usize>>,
 }
 
 impl LargeJpeg {
@@ -87,7 +88,24 @@ impl LargeJpeg {
                 height: display.height,
             }
         };
+        let interim = if geometry.is_none()
+            && (encoded.0.width, encoded.0.height) == (11648, 8736)
+            && !header.has_edit_metadata
+            && !header.has_icc
+            && profile.is_none()
+            && header.exif.srgb
+            && header.exif.orientation == Some(orientation.to_exif().into())
+        {
+            oxy_metadata_parser::jpeg_preview::fuji_gfx_preview(
+                prefix,
+                orientation.to_exif().into(),
+            )
+            .map(|range| range.offset as usize..(range.offset + range.length) as usize)
+        } else {
+            None
+        };
         Ok(Self {
+            interim,
             bytes,
             encoded,
             orientation,
@@ -99,6 +117,23 @@ impl LargeJpeg {
 
     pub fn dimensions(&self) -> (u32, u32) {
         (self.content.width, self.content.height)
+    }
+
+    /// Temporary upright sRGB backing for a page with no drawable thumbnail.
+    /// Never use this camera rendering as the fitted preview or native detail.
+    pub fn interim_base(&self, cancelled: impl Fn() -> bool) -> Option<RgbaImage> {
+        let bytes = self.bytes.get(self.interim.clone()?)?;
+        if cancelled() {
+            return None;
+        }
+        let plan =
+            libjpeg::plan_decode(EncodedDimensions((640, 480).into()), 640).single_scan_only();
+        let mut image = libjpeg::decode_cancellable(bytes, plan, &cancelled).ok()?;
+        if cancelled() {
+            return None;
+        }
+        image.apply_orientation(self.orientation);
+        Some(image.into_rgba8())
     }
 
     /// Read at 1:1 in the oriented, cropped display coordinate system.
@@ -238,6 +273,7 @@ mod tests {
         for orientation in [1, 6] {
             let source = LargeJpeg::open(restart_sample(orientation), None).unwrap();
             assert!(source.restarts.is_some());
+            assert!(source.interim_base(|| false).is_none());
             let plan = libjpeg::plan_decode(source.encoded, u32::MAX);
             let mut image = libjpeg::decode_cancellable(&source.bytes, plan, &|| false).unwrap();
             image.apply_orientation(source.orientation);
@@ -261,6 +297,54 @@ mod tests {
                     image::imageops::crop_imm(&expected, x, y, w, h).to_image()
                 );
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the five local GFX camera JPEGs"]
+    fn gfx_interim_requires_camera_metadata_and_applies_orientation_once() {
+        for suffix in ["", "_ii", "rf", "s", "s_ii"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../tests/fixtures/cameras/fujifilm_gfx_100{suffix}.JPG"
+            ));
+            let source = LargeJpeg::open(std::fs::read(path).unwrap(), None).unwrap();
+            let expected = if matches!(suffix, "_ii" | "s") {
+                (480, 640)
+            } else {
+                (640, 480)
+            };
+            assert_eq!(
+                source
+                    .interim_base(|| false)
+                    .unwrap_or_else(|| panic!("missing GFX 100{suffix}"))
+                    .dimensions(),
+                expected
+            );
+            assert!(source.interim_base(|| true).is_none());
+            let range = source.interim.unwrap();
+            let mut bytes = Arc::into_inner(source.bytes).unwrap();
+            let software = b"Digital Camera ";
+            let pos = bytes
+                .windows(software.len())
+                .position(|w| w == software)
+                .unwrap();
+            bytes[pos] = b'E';
+            let edited = LargeJpeg::open(bytes, None).unwrap();
+            assert!(edited.interim_base(|| false).is_none());
+            let mut bytes = Arc::into_inner(edited.bytes).unwrap();
+            bytes[pos] = b'D';
+            if suffix == "rf" {
+                let key = b"xmp:Rating";
+                let index = bytes.windows(key.len()).position(|w| w == key).unwrap();
+                bytes[index..index + key.len()].copy_from_slice(b"xmp:Edited");
+                let changed = LargeJpeg::open(bytes, None).unwrap();
+                assert!(changed.interim_base(|| false).is_none());
+                bytes = Arc::into_inner(changed.bytes).unwrap();
+                bytes[index..index + key.len()].copy_from_slice(key);
+            }
+            bytes[range.start + 5] ^= 1;
+            let damaged = LargeJpeg::open(bytes, None).unwrap();
+            assert!(damaged.interim_base(|| false).is_none());
         }
     }
 

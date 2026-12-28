@@ -552,7 +552,7 @@ fn find_next_marker(reader: &mut Reader<'_>) -> Result<u8> {
 ///
 /// Entropy-coded data ends at the next `FF xx` where `xx` is not `00` (byte stuffing)
 /// and not a restart marker `D0`-`D7`.
-fn scan_entropy_coded_data(data: &[u8], start: usize) -> usize {
+pub(crate) fn scan_entropy_coded_data(data: &[u8], start: usize) -> usize {
     let mut i = start;
     // APP segments can follow a scan. Skip runs of compressed bytes while
     // still checking each marker instead of stopping at the first SOS.
