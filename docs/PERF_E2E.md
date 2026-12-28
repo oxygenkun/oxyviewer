@@ -422,8 +422,15 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 只含选择编号和数量，需确保照片和顺序相同。两种输入分开运行，使用同一版本、
 场景和缓存条件，保留对应命令。不能用快速切换、平移或缺少退出记录的日志。
 报告会拒绝错序、阶段缺失或重复、取消和退出租约未归零的记录。
+当运行时开启 `OXY_PREVIEW_TRACE=1`，`byLoupeRequest` 按同进程
+`loupe-<选择序号>` 的首次请求区分入队、命中、加入已启动或排队的生产。
+缺少追踪、丢行或同一标识有多个请求或去向时归入 `unknown`。
+`byPreview` 另按适屏帧的 `sample` 和 `preview_reused` 区分已解码像素复用。
+无记录或多条记录时仍计入总数。Core 命中不保证已解码，也不能证明磁盘缓存温度。
+
 每轮 `resources` 分开列出进程峰值 RSS、耗时和离屏像素。macOS 可用
-`/usr/bin/time -l` 包住离屏命令并合并保存标准输出和错误输出。
+`/usr/bin/time -l` 包住离屏命令。分别捕获标准输出与错误输出，进程退出后再拼接。
+直接重定向到同一文件可能把诊断行插进选择事件。
 `retainedBytes.peak` 对应同一帧的去重像素总量和各项构成，
 `maxima` 是各项独立峰值，不能相加。缺失的测量显示为 `null`。
 

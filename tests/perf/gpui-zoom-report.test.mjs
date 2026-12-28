@@ -85,3 +85,36 @@ test("rejects mismatched selections, reordered or duplicate events, cancellation
   ]) assert.throws(() => gpuiZoomReport([bad]));
   assert.throws(() => gpuiZoomReport([log, log]), /distinct/);
 });
+
+test("keeps artifact hits distinct from decoded preview reuse for each selection and process", () => {
+  const trace = [
+    "preview_trace us=1 event=request id=loupe-1 level=Full",
+    "preview_trace us=2 event=hit id=loupe-1 job=20",
+    "preview_trace us=3 event=request id=full-1 level=Full",
+    "preview_trace us=4 event=enqueue id=full-1 job=21",
+    "preview_trace us=5 event=request id=loupe-2 level=Full",
+    "preview_trace us=6 event=join_active id=loupe-2 job=22",
+    "preview_trace us=7 event=request id=loupe-3 level=Full",
+    "preview_trace us=8 event=request id=loupe-3 level=Full",
+    "preview_trace us=9 event=hit id=loupe-3 job=23",
+    "preview_trace us=10 event=enqueue id=loupe-4 job=24",
+    "preview_trace dropped=0",
+  ];
+  const recorded = [log, "sample=1 preview_reused=false", "sample=2 preview_reused=true",
+    "sample=3 preview_reused=false", "sample=3 preview_reused=true", ...trace].join("\n");
+  const summary = gpuiZoomReport([recorded, recorded.replace("dropped=0", "dropped=1")]);
+  assert.equal(summary.byLoupeRequest.hit.count, 1);
+  assert.equal(summary.byLoupeRequest.join_active.viewport.max, 70);
+  assert.equal(summary.byLoupeRequest.unknown.count, 6);
+  assert.equal(summary.byPreview.reused.count, 2);
+  assert.equal(summary.byPreview.unknown.count, 4);
+  assert.equal(summary.sessions[0].first.preview, "notReused");
+  assert.equal(summary.sessions[0].first.loupeRequest, "hit");
+  const win = JSON.parse(windowReport);
+  win.samples[1].trace = trace;
+  win.samples[1].measurements.push({ sample: 1, preview_reused: "true" });
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  assert.equal(report.sessions[0].first.loupeRequest, "unknown");
+  assert.equal(report.sessions[1].first.preview, "reused");
+  assert.equal(report.byLoupeRequest.hit.count, 1);
+});

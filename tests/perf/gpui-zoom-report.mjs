@@ -5,8 +5,8 @@ import { distribution } from "./preview-work.mjs";
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const delays = [0, 50, 150, 500];
 
-function offscreenRows(text) {
-  return text.split(/\r?\n/).filter(line => /^(selection|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
+function offscreenRows(lines) {
+  return lines.filter(line => /^(selection|sample|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
@@ -54,7 +54,28 @@ function offscreenResources(text, measurements) {
   };
 }
 
-function selections(measurements, expected, run) {
+// Join only by the selection ID local to this process. The Core request
+// reports an artifact, independently of GPUI reusing decoded preview pixels.
+function loupeRequests(trace) {
+  const requests = new Map();
+  const outcomes = new Map();
+  const footers = trace.filter(line => line.startsWith("preview_trace dropped="));
+  if (footers.length !== 1 || footers[0] !== "preview_trace dropped=0") return outcomes;
+  for (const line of trace) {
+    if (!line.startsWith("preview_trace ")) continue;
+    const id = / id=loupe-(\d+)(?: |$)/.exec(line)?.[1];
+    if (!id) continue;
+    const event = / event=(\w+)(?: |$)/.exec(line)?.[1];
+    if (event === "request") requests.set(id, (requests.get(id) ?? 0) + 1);
+    if (["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
+      outcomes.set(id, outcomes.has(id) ? "unknown" : event);
+    }
+  }
+  for (const id of outcomes.keys()) if (requests.get(id) !== 1) outcomes.delete(id);
+  return outcomes;
+}
+
+function selections(measurements, expected, run, trace = []) {
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
     ("selection" in row && !("neighbor" in row)) || stages.some(stage => stage in row));
@@ -67,6 +88,8 @@ function selections(measurements, expected, run) {
   if (!Number.isSafeInteger(count) || count < 1 || events.length !== count * stages.length) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
+  const requests = loupeRequests(trace);
+  const previews = Map.groupBy(measurements.filter(row => Number.isSafeInteger(row.sample)), row => row.sample);
   return Array.from({ length: count }, (_, i) => {
     const selection = i + 1;
     const rows = events.slice(i * stages.length, (i + 1) * stages.length);
@@ -82,7 +105,11 @@ function selections(measurements, expected, run) {
         rows.at(-1).cancelled !== "false") {
       throw new Error(`Run ${run}: invalid zoom events at selection ${selection}`);
     }
+    const samples = previews.get(selection);
+    const reused = samples?.length === 1 ? samples[0].preview_reused : undefined;
     return { run, selection, delay, base: base === "true", fullReady: ready === "true",
+      loupeRequest: requests.get(String(selection)) ?? "unknown",
+      preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, leave };
   });
 }
@@ -103,8 +130,9 @@ export function gpuiZoomReport(inputs) {
   for (const text of inputs) {
     if (text.trimStart().startsWith("{") !== windowed) throw new Error("Cannot mix window and offscreen runs");
     if (!windowed) {
-      const measurements = offscreenRows(text);
-      runs.push(selections(measurements, undefined, runs.length + 1));
+      const lines = text.split(/\r?\n/);
+      const measurements = offscreenRows(lines);
+      runs.push(selections(measurements, undefined, runs.length + 1, lines));
       resources.push(offscreenResources(text, measurements));
       continue;
     }
@@ -116,7 +144,7 @@ export function gpuiZoomReport(inputs) {
     }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
-      runs.push(selections(sample.measurements, files.length, runs.length + 1));
+      runs.push(selections(sample.measurements, files.length, runs.length + 1, sample.trace));
       resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
     }
   }
@@ -127,6 +155,7 @@ export function gpuiZoomReport(inputs) {
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
   return { mode: windowed ? "window" : "offscreen", timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
+    byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], slowestResponse: slowest(run, "response"),
       slowestFocus: slowest(run, "focus"), slowestViewport: slowest(run, "viewport") })) };
 }
