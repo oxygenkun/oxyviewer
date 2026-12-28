@@ -57,23 +57,36 @@ function selectedFullWaits(rows, requests) {
   }
   const slots = Number(starts.values().next().value?.slots);
   if (!Number.isSafeInteger(slots) || slots < 1) return null;
+  // Tauri snapshots the queue while the last HEIF session may still be open.
+  // Its cancellation time is unknown. Only earlier waits are observable.
+  let cutoff = Infinity;
+  for (const [key, start] of starts) {
+    if (!ends.has(key)) cutoff = Math.min(cutoff, Number(start.us));
+  }
   const events = [];
   const waits = [];
   let cancelledBeforeStart = 0;
+  let censored = 0;
   for (const [key, start] of starts) {
     const admission = admissions.get(key);
     const end = ends.get(key);
     const queued = Number(admission?.queued_us);
     const begin = Number(start.us);
-    const finish = Number(end?.us);
-    if (![queued, begin, finish].every(Number.isSafeInteger)
-      || queued < 0 || begin < queued || finish < begin || Number(start.slots) !== slots) return null;
+    if (![queued, begin].every(Number.isSafeInteger)
+      || queued < 0 || begin < queued || Number(start.slots) !== slots) return null;
+    const selected = origin(requests.get(admission.id)) === "selected";
+    if (begin >= cutoff) {
+      if (selected) censored++;
+      continue;
+    }
+    const finish = Number(end.us);
+    if (!Number.isSafeInteger(finish) || finish < begin) return null;
     const cancelled = optional(end.cancelled_us);
     if (end.cancelled === "true") {
       if (cancelled === undefined || cancelled > finish) return null;
       events.push({ us: Math.max(cancelled, begin), delta: 1 }, { us: finish, delta: -1 });
     } else if (end.cancelled !== "false" || cancelled !== undefined) return null;
-    if (origin(requests.get(admission.id)) !== "selected") continue;
+    if (!selected) continue;
     if (cancelled !== undefined && cancelled <= begin) {
       cancelledBeforeStart++;
       continue;
@@ -91,7 +104,7 @@ function selectedFullWaits(rows, requests) {
     if (event.wait) event.wait.saturatedUs += event.sign * saturated;
     else unwinding += event.delta;
   }
-  return { slots, cancelledBeforeStart, affected: waits.filter(wait => wait.saturatedUs > 0).length,
+  return { slots, censored, cancelledBeforeStart, affected: waits.filter(wait => wait.saturatedUs > 0).length,
     queuedUs: distribution(waits.map(wait => wait.queuedUs)),
     saturatedUs: distribution(waits.map(wait => wait.saturatedUs)) };
 }
@@ -176,7 +189,7 @@ export function summarizeTrace(lines) {
     if (!stats.readSamples) stats.readBytes = null;
   }
   const dropped = footer.length ? Number(footer[0].dropped) : null;
-  const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds && !active.size
+  const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests) : null;
   return { dropped, peak, fullWaits,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };

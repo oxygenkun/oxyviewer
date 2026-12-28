@@ -84,7 +84,7 @@ test("only time shared by both cancelled Full workers counts against a new selec
   const footer = "preview_trace dropped=0";
   const report = summarizeTrace([...occupied, footer]);
   assert.deepEqual(report.fullWaits, {
-    slots: 2, cancelledBeforeStart: 0, affected: 1,
+    slots: 2, censored: 0, cancelledBeforeStart: 0, affected: 1,
     queuedUs: { count: 2, p50: 1, p95: 12, max: 12 },
     saturatedUs: { count: 2, p50: 0, p95: 6, max: 6 },
   });
@@ -106,8 +106,23 @@ test("excludes already cancelled starts and does not invent idle time from missi
   assert.equal(waits.affected, 0);
   assert.equal(summarizeTrace(occupied).fullWaits, null);
   assert.equal(summarizeTrace([...occupied, "preview_trace dropped=1"]).fullWaits, null);
-  assert.equal(summarizeTrace([...occupied.slice(0, -1), footer]).fullWaits, null);
   for (const field of ["queued_us=9", "cancelled_us=Some(6)", "slots=2"]) {
     assert.equal(summarizeTrace([...occupied.map(row => row.replace(field, "")), footer]).fullWaits, null);
   }
+});
+
+test("keeps known waits before the first open Full and excludes all later starts", () => {
+  const footer = "preview_trace dropped=0";
+  const partial = summarizeTrace([...occupied.slice(0, -1), footer]);
+  assert.equal(partial.openAtSnapshot, 1);
+  assert.equal(partial.fullWaits.censored, 1);
+  assert.equal(partial.fullWaits.queuedUs.count, 1);
+  const early = occupied.filter(row => !row.includes("event=session_end"));
+  const unknown = summarizeTrace([...early, footer]).fullWaits;
+  assert.equal(unknown.censored, 2);
+  assert.equal(unknown.saturatedUs, null);
+  const thumbnail = "preview_trace us=1 event=start job=8 level=Thumbnail slots=8";
+  const pending = summarizeTrace([thumbnail, ...occupied, footer]);
+  assert.equal(pending.openAtSnapshot, 1);
+  assert.deepEqual(pending.fullWaits, summarizeTrace([...occupied, footer]).fullWaits);
 });
