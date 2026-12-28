@@ -37,3 +37,19 @@ test("missing, stale, reordered or incorrect measurements fail the smoke check",
     assert.throws(() => zoomSamples(marks, ["one.HIF"]));
   }
 });
+
+test("pan checks require all five successful positions for each selection", () => {
+  const moves = ["corner", "reverse", "center", "fit", "again"].map((name, i) => ({
+    name: `zoom:${name}`, detail: { selection: 1, elapsed: 20 - i, correct: true },
+  }));
+  const files = ["one.HIF"];
+  const check = () => zoomSamples([...sample(), ...moves], files, true);
+  assert.equal(check()[0].again, 16);
+  moves[4].detail.correct = false;
+  assert.throws(check);
+  moves[4].detail.correct = true;
+  moves[4].detail.elapsed = NaN;
+  assert.throws(check);
+  moves.pop();
+  assert.throws(check);
+});

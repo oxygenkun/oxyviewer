@@ -16,7 +16,7 @@ export async function runResourceStress(
   signal: AbortSignal,
   expectedAssets?: number,
 ): Promise<void> {
-  if (mode === "loupe-early" || mode === "loupe-rapid" || mode === "loupe-tour") {
+  if (mode === "loupe-early" || mode === "loupe-rapid" || mode === "loupe-tour" || mode === "loupe-pan") {
     await runEarlyZoomProbe(assets(), signal, mode);
     return perfMark("resource:stress-complete", { mode });
   }

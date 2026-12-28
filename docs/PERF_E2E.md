@@ -354,6 +354,14 @@ Release 构建，可加 `--app <可执行文件>`。它只打开一次隔离窗�
 报告在 `tests/perf/.reports/zoom-smoke.run1.json`。
 只改计时校验时运行 `node --test tests/perf/zoom-smoke.test.mjs`，无需启动应用。
 
+涉及平移、锚点或适屏切换时改用 `pnpm perf:zoom --pan`。同一窗口、同一组照片，
+每张在 Full 通过 100% 尺寸检查后增加五步。用像素滚动移到左上、反向到右下、
+回到中心，再用快捷键适屏和恢复 100%。记录 `corner`、`reverse`、`center`、
+`fit`、`again` 各自从输入到几何匹配的时间。照片在 100% 时宽高都要超过舞台。
+位移和原始尺寸容差为 1 CSS 像素。临时关闭滚轮缩放，结束后恢复内存中的设置。
+报告单独保存在 `tests/perf/.reports/zoom-pan.run1.json`。额外操作会改变下一张的
+预读时间，不能把两种模式的时延混合统计。该检查不验证边角颜色或屏幕呈现。
+
 `pnpm perf:e2e --scenario loupe-early-raw --scenario loupe-rapid-hif` 使用隔离配置中的
 Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者每 80 ms 切图，
 最后一次选择立即放大。内置场景重复同一文件，仅供回归。对照不同照片时用

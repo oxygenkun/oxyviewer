@@ -59,12 +59,14 @@ function parseArgs(argv) {
     else if (arg === "--folder") args.folder = argv[++index];
     else if (arg === "--select-name") args.selectName = argv[++index];
     else if (arg === "--scroll-end") args.scrollEnd = true;
+    else if (arg === "--pan") args.pan = true;
     else if (arg === "--grid-scroll") args.gridScroll = true;
     else if (arg === "--cold-cache") args.coldCache = true;
     else if (arg === "--await-mark") args.awaitMarks.push(argv[++index]);
     else if (arg === "--help" || arg === "-h") {
       console.log("Usage: node tests/perf/perf-e2e.mjs [--config path] [--scenario name]... [--runs N] [--update-baseline] [--verbose] [--app path] [--state-layout core-v2|legacy]");
       console.log("       node tests/perf/perf-e2e.mjs --folder path --select-name file [--scroll-end] [--cold-cache] [--await-mark token]");
+      console.log("       pnpm perf:zoom [--pan] [--app path]");
       console.log("       node tests/perf/perf-e2e.mjs --folder path --grid-scroll [--cold-cache] [--runs N]");
       process.exit(0);
     } else {
@@ -473,10 +475,14 @@ function p95(values) {
 // ---------------------------------------------------------------------------
 
 // Keep smoke checks opt-in. Historical baselines predate focus/visible marks.
-export function zoomSamples(marks, files) {
+export function zoomSamples(marks, files, pan = false) {
   const stages = ["select", "input", "response", "focus", "visible", "viewport"];
+  const moves = ["corner", "reverse", "center", "fit", "again"];
+  if (pan) stages.push(...moves);
   const names = new Set(stages.map(stage => `zoom:${stage}`));
   const events = marks.filter(mark => names.has(mark.name));
+  const failed = events.find(mark => mark.detail?.correct === false);
+  if (failed) throw new Error(`Failed ${failed.name} at selection ${failed.detail.selection}`);
   if (events.length !== files.length * stages.length) throw new Error("Unexpected zoom sample count");
   return files.map((file, i) => {
     const samples = stages.map((stage, j) => {
@@ -486,16 +492,18 @@ export function zoomSamples(marks, files) {
       }
       return detail;
     });
-    const [select, input, response, focus, visible, viewport] = samples;
+    const [select, input, response, focus, visible, viewport, ...steps] = samples;
     const times = [response.elapsed, focus.elapsed, visible.elapsed, viewport.elapsed];
     if (select.assetName !== file || input.delay !== [0, 50, 150, 500][i % 4]
       || typeof input.base !== "boolean" || typeof input.focusReady !== "boolean"
       || viewport.correct !== true || viewport.full !== true || viewport.actual !== true
+      || steps.some(step => step.correct !== true || !Number.isFinite(step.elapsed) || step.elapsed < 0)
       || times.some((ms, j) => !Number.isFinite(ms) || ms < (times[j - 1] ?? 0))) {
       throw new Error(`Invalid zoom sample for ${file}`);
     }
     return { file, delay: input.delay, base: input.base, focusReady: input.focusReady,
-      response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed };
+      response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed,
+      ...Object.fromEntries(steps.map((step, i) => [moves[i], step.elapsed])) };
   });
 }
 
@@ -505,6 +513,11 @@ async function main() {
     throw new Error("--grid-scroll requires --folder and cannot be combined with --scroll-end or --select-name");
   }
   const config = JSON.parse(fs.readFileSync(args.config, "utf8"));
+  if (args.pan) {
+    const zoom = config.scenarios["zoom-smoke"];
+    if (!zoom?.expectedZoomFiles || args.folder || args.scenarios.length) throw new Error("Use pnpm perf:zoom --pan");
+    config.scenarios = { "zoom-pan": { ...zoom, resourceStress: "loupe-pan" } };
+  }
   if (args.folder) {
     if (args.scrollEnd && !args.selectName) {
       throw new Error("--scroll-end requires --select-name so the painted target can be verified");
@@ -681,7 +694,7 @@ async function main() {
       }
       if (scenario.expectedZoomFiles) {
         try {
-          const rows = zoomSamples(result.report.marks, scenario.expectedZoomFiles);
+          const rows = zoomSamples(result.report.marks, scenario.expectedZoomFiles, scenario.resourceStress === "loupe-pan");
           console.table(rows);
           const slow = rows.filter(row => row.base && row.response > 2000 / 60);
           if (slow.length) console.warn(`  ${slow.length} response(s) with a base exceeded two 60 Hz frames (record only)`);

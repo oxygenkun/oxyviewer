@@ -6,6 +6,7 @@ import { wheelZoomRate } from "@/lib/preview/loupeInput";
 import { getImageProjection } from "@/lib/projection/imageProjection";
 import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
 import { centerTilesReady, loupeTileCoverage } from "./loupeTileCoverage";
+import { checkLoupePan, pressLoupeKey } from "./loupePanProbe";
 import { perfMark } from "./perfProbe";
 
 /** Real-WebView geometry regression, enabled only by the isolated perf harness. */
@@ -63,8 +64,10 @@ export async function runLoupeZoomProbe(assets: readonly AssetSummary[], signal:
 /** Replay a real Actual shortcut before waiting for metadata, a base or Full.
  * The displayed DOM and rAF are proxies. Tile coverage excludes the temporary HEIF base. */
 export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal,
-  mode: "loupe-early" | "loupe-rapid" | "loupe-tour", offset = 0) {
-  const rapid = mode !== "loupe-early";
+  mode: "loupe-early" | "loupe-rapid" | "loupe-tour" | "loupe-pan", offset = 0) {
+  const rapid = mode === "loupe-rapid" || mode === "loupe-tour";
+  const pan = mode === "loupe-pan";
+  const previousWheelZoom = useWorkspaceStore.getState().loupeWheelZoom;
   const previous = useWorkspaceStore.getState().inputConfig;
   const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   const photos = assets.filter(asset => asset.kind !== "video").slice(0, rapid ? 100 : 30);
@@ -72,9 +75,12 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
   const failures: number[] = [];
   try {
     flushSync(() => useWorkspaceStore.setState({
-      view: "loupe", inputConfig: { path: "", issues: [], bindings: [{
+      view: "loupe", ...(pan && { loupeWheelZoom: false }), inputConfig: { path: "", issues: [], bindings: [{
         scope: "loupe", commands: ["loupe.actual"], repeat: false,
         input: { key: "1", ctrl: false, alt: false, shift: false, meta: false },
+      }, {
+        scope: "loupe", commands: ["loupe.fit"], repeat: false,
+        input: { key: "0", ctrl: false, alt: false, shift: false, meta: false },
       }] },
     }));
     for (const [index, asset] of photos.entries()) {
@@ -108,9 +114,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       perfMark("zoom:input", { selection, delay, browserImages: getBrowserImageStats(), inputMs: input - selected,
         fullReady, base, focusReady });
       const dispatch = performance.now();
-      if (window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }))) {
-        throw new Error("Actual shortcut was ignored");
-      }
+      pressLoupeKey("1");
       const dispatchMs = performance.now() - dispatch;
       let frames = 0;
       let firstFrameMs = 0;
@@ -166,12 +170,16 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
           perfMark("zoom:viewport", { selection, elapsed, full, actual, browserImages: getBrowserImageStats(), width: box.width,
             naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct && visible });
           if (!correct || !visible) failures.push(selection);
+          else if (pan) {
+            if (!stage) throw new Error("Missing Loupe stage");
+            await checkLoupePan(render, stage, selection, signal);
+          }
           break;
         }
       }
     }
     if (failures.length) throw new Error("Actual zoom failed for selections " + failures.join(","));
   } finally {
-    useWorkspaceStore.setState({ inputConfig: previous });
+    useWorkspaceStore.setState({ inputConfig: previous, ...(pan && { loupeWheelZoom: previousWheelZoom }) });
   }
 }
