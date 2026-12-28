@@ -179,7 +179,7 @@ impl Viewer {
                     match result {
                         Ok((groups, offset)) => {
                             view.session
-                                .accept_groups(generation, end, start + offset, groups)
+                                .accept_groups(generation, end, start + offset, groups);
                         }
                         Err(e) => {
                             view.session.bursts.enabled = false;
