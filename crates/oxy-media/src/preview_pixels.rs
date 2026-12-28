@@ -236,7 +236,7 @@ fn pixels(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let mut pixels = if jpeg_preview {
+    let pixels = if jpeg_preview {
         jpeg::preview(bytes, decoder, orientation, &cancelled)?
     } else {
         // Content rectangles are in upright coordinates. Keep their original
@@ -251,11 +251,19 @@ fn pixels(
         }
         fit(image, geometry, edge)?
     };
+    finish_pixels(pixels, profile.as_deref(), &cancelled)
+}
+
+fn finish_pixels(
+    mut pixels: RgbaImage,
+    profile: Option<&[u8]>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<RgbaImage, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
     if let Some(bytes) = profile {
-        apply_profile(&mut pixels, &bytes)?;
+        apply_profile(&mut pixels, bytes)?;
         if cancelled() {
             return Err(MediaError::Cancelled);
         }

@@ -20,6 +20,7 @@ pub struct LargeJpeg {
     profile: Option<Vec<u8>>,
     restarts: Option<libjpeg::RestartRows>,
     interim: Option<std::ops::Range<usize>>,
+    reduced: bool,
 }
 
 impl LargeJpeg {
@@ -63,6 +64,9 @@ impl LargeJpeg {
         if decoder.dimensions() != (encoded.0.width, encoded.0.height) {
             return Err(MediaError::InvalidMediaRequest);
         }
+        let reduced = geometry.is_none()
+            && decoder.color_type() == image::ColorType::Rgb8
+            && decoder.total_bytes() > super::MAX_DECODE_BYTES;
         let orientation = decoder.orientation()?;
         let profile = jpeg::color::profile(&header, decoder.icc_profile()?)?;
         let display = encoded.to_display(orientation.to_exif()).0;
@@ -105,6 +109,7 @@ impl LargeJpeg {
             None
         };
         Ok(Self {
+            reduced,
             interim,
             bytes,
             encoded,
@@ -134,6 +139,30 @@ impl LargeJpeg {
         }
         image.apply_orientation(self.orientation);
         Some(image.into_rgba8())
+    }
+
+    /// The same fitted frame as preview_pixels_cancellable, when the
+    /// original is eligible for half-size IDCT and independent MCU rows.
+    pub fn reduced_base(
+        &self,
+        cancelled: impl Fn() -> bool + Sync,
+    ) -> Option<Result<RgbaImage, MediaError>> {
+        if !self.reduced {
+            return None;
+        }
+        let rows = self.restarts.as_ref()?;
+        let frame = super::jpeg::reduced_base(
+            self.encoded,
+            &self.bytes,
+            self.orientation,
+            rows,
+            &cancelled,
+        );
+        Some(
+            frame.and_then(|pixels| {
+                super::finish_pixels(pixels, self.profile.as_deref(), &cancelled)
+            }),
+        )
     }
 
     /// Read at 1:1 in the oriented, cropped display coordinate system.
@@ -483,6 +512,25 @@ mod tests {
         bytes.truncate(bytes.len() / 2);
         let incomplete = LargeJpeg::open(bytes, None).unwrap();
         assert!(incomplete.region(0, 260, 16, 37, || false).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the five local GFX camera JPEGs"]
+    fn gfx_split_preview_matches_the_original_filter_and_orientation() {
+        for suffix in ["", "_ii", "rf", "s", "s_ii"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                "../../tests/fixtures/cameras/fujifilm_gfx_100{suffix}.JPG"
+            ));
+            let source = LargeJpeg::open(std::fs::read(path).unwrap(), None).unwrap();
+            let expected =
+                super::super::preview_pixels_cancellable(&source.bytes, None, || false).unwrap();
+            let actual = source.reduced_base(|| false).unwrap().unwrap();
+            assert!(actual == expected, "GFX 100{suffix}");
+            assert!(matches!(
+                source.reduced_base(|| true),
+                Some(Err(MediaError::Cancelled))
+            ));
+        }
     }
 
     #[test]

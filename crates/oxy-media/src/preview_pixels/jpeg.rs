@@ -5,6 +5,9 @@ use fast_image_resize::ResizeOptions;
 use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, metadata::Orientation};
 use std::{sync::Mutex, thread};
 
+// One optional helper across both native decoding and preview resizing.
+static HELPER: Mutex<()> = Mutex::new(());
+
 pub(super) fn preview(
     bytes: &[u8],
     decoder: impl ImageDecoder,
@@ -34,6 +37,32 @@ pub(super) fn preview(
             Err(_) => DynamicImage::from_decoder(decoder)?,
         }
     };
+    present(image, orientation, cancelled)
+}
+
+pub(super) fn reduced_base(
+    source: EncodedDimensions,
+    bytes: &[u8],
+    orientation: Orientation,
+    rows: &libjpeg::RestartRows,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<RgbaImage, MediaError> {
+    let plan = reduced_preview(source, bytes.len())?;
+    let image = if thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        && let Ok(_slot) = HELPER.try_lock()
+    {
+        libjpeg::reduced_halves(bytes, plan, rows, cancelled)?
+    } else {
+        libjpeg::decode_cancellable(bytes, plan, cancelled)?
+    };
+    present(image, orientation, cancelled)
+}
+
+fn present(
+    image: DynamicImage,
+    orientation: Orientation,
+    cancelled: &impl Fn() -> bool,
+) -> Result<RgbaImage, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -95,7 +124,6 @@ fn opaque_rgba(rgb: &RgbImage) -> RgbaImage {
 fn fit_preview(image: DynamicImage) -> Result<DynamicImage, MediaError> {
     // One extra CPU at most across foreground and speculative work. Never
     // queue behind another image or start a helper for a small preview.
-    static HELPER: Mutex<()> = Mutex::new(());
     if let Some(rgb) = image.as_rgb8()
         && rgb.width().max(rgb.height()) > PREVIEW_EDGE
         && rgb.width().min(rgb.height()) >= 1024

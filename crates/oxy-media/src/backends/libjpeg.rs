@@ -121,6 +121,56 @@ fn decode_image(
         .ok_or_else(|| MediaError::CacheArtifact("invalid scaled JPEG output".into()))
 }
 
+/// Decode disjoint MCU rows into a single reserved RGB buffer. The second
+/// decoder starts on a full restart cycle. Neither half needs vertical
+/// chroma context in the supported 4:4:4 and 4:2:2 layouts.
+pub(crate) fn reduced_halves(
+    bytes: &[u8],
+    plan: DecodePlan,
+    rows: &RestartRows,
+    cancelled: &(impl Fn() -> bool + Sync),
+) -> Result<DynamicImage, MediaError> {
+    let height = plan.source.0.height;
+    if plan.denominator != 2 || height < 128 {
+        return decode_cancellable(bytes, plan, cancelled);
+    }
+    let Some(strip) = rows.strip(bytes, height / 2, cancelled)? else {
+        return decode_cancellable(bytes, plan, cancelled);
+    };
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let mut upper = plan;
+    upper.output.0.height = strip.first_row / 2;
+    let mut lower = plan;
+    lower.source.0.height -= strip.first_row;
+    lower.output.0.height -= upper.output.0.height;
+    let size = plan.output.0;
+    let mut image = RgbImage::new(size.width, size.height);
+    let cut = (upper.output.0.height * size.width * 3) as usize;
+    let split = std::thread::scope(|scope| {
+        let (top, bottom) = image.as_mut().split_at_mut(cut);
+        let Ok(first) = std::thread::Builder::new()
+            .name("preview-decode".into())
+            .spawn_scoped(scope, || {
+                decode_into(bytes, &[], upper, Some(top), cancelled)
+            })
+        else {
+            return Ok::<_, MediaError>(false);
+        };
+        let second = decode_into(&strip.header, strip.entropy, lower, Some(bottom), cancelled);
+        first
+            .join()
+            .map_err(|_| MediaError::CacheArtifact("JPEG decoder failed".into()))??;
+        second?;
+        Ok(true)
+    })?;
+    if !split {
+        decode_into(bytes, &[], plan, Some(image.as_mut()), cancelled)?;
+    }
+    Ok(DynamicImage::ImageRgb8(image))
+}
+
 /// Validate the scan layout without decoding any entropy data.
 pub(crate) fn check_single_scan(
     bytes: &[u8],

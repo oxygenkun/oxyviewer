@@ -130,7 +130,8 @@ int oxy_libjpeg_decode_scaled(const unsigned char *input, unsigned long length,
     if (entropy_length) {
         /* A strip header ends immediately after SOS. Begin at a complete
            restart cycle, preserving the bitstream and initial DC predictors. */
-        if (jpeg->src->bytes_in_buffer != 0 || denominator != 1 ||
+        if (jpeg->src->bytes_in_buffer != 0 ||
+            (denominator != 1 && denominator != 2) ||
             !restart_rows_supported(jpeg)) {
             snprintf(message, message_size, "Invalid JPEG restart strip");
             goto cleanup;

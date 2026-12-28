@@ -98,27 +98,33 @@ pub fn load(
     let bytes = Arc::new(bytes);
     // The base request already owns the original. Let native detail use it
     // while the fitted frame is converting, without a second materialization.
-    if let Some(page) = page
+    let cancelled = || check().is_err();
+    let reduced = if let Some(page) = page
         && result.kind == oxy_media::types::PreviewKind::Original
         && oxy_media::LargeJpeg::needed(&bytes)
         && let Ok(source) = oxy_media::LargeJpeg::open_shared(Arc::clone(&bytes), result.geometry)
     {
         check()?;
         let interim = if page.needs_base {
-            source.interim_base(|| check().is_err()).map(drawable)
+            source.interim_base(cancelled).map(drawable)
         } else {
             None
         };
         check()?;
+        let source = Arc::new(source);
         let _ = page.tx.try_send(EarlyPage {
-            source: Arc::new(source),
+            source: Arc::clone(&source),
             interim,
         });
-    }
-    let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, || {
-        !selection.current(request.id) || app.runtime.is_stopping()
-    })
-    .map_err(|e| e.to_string())?;
+        source.reduced_base(cancelled)
+    } else {
+        None
+    };
+    let pixels = reduced
+        .unwrap_or_else(|| {
+            oxy_media::preview_pixels_cancellable(&bytes, result.geometry, cancelled)
+        })
+        .map_err(|e| e.to_string())?;
     drop(bytes);
     check()?;
     let frame = oxy_media::into_bgra_frame(pixels);

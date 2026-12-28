@@ -312,6 +312,25 @@ mod tests {
     }
 
     #[test]
+    fn reduced_halves_preserve_the_join_and_odd_last_row() {
+        use super::super::{decode_cancellable, plan_decode, reduced_halves};
+        let (layout, data) = sample_422();
+        let plan = plan_decode(SIZE_422, 94).single_scan_only();
+        let expected = decode_cancellable(&data, plan, &|| false).unwrap();
+        assert!(matches!(
+            reduced_halves(&data, plan, &layout, &|| true),
+            Err(MediaError::Cancelled)
+        ));
+        let actual = reduced_halves(&data, plan, &layout, &|| false).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(layout.indexed_strips(), Some(3));
+        assert!(matches!(
+            reduced_halves(&data, plan, &layout, &|| true),
+            Err(MediaError::Cancelled)
+        ));
+    }
+
+    #[test]
     fn interval_window_keeps_chroma_context_and_renumbers_markers() {
         let (layout, bytes) = sample_422();
         let mut strip = layout.strip(&bytes, 64, &|| false).unwrap().unwrap();
