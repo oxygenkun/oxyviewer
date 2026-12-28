@@ -864,8 +864,8 @@ work on the next frame callback with a 50 ms fallback. Three control
 and two trial launches finished. The third trial was interrupted when
 the test batch was shortened. Of the 56 trial responses with a base,
 three exceeded two frames and the maximum was 162 ms. No scheduling
-change was retained. The detached-node experiment and another round
-of general budget tests were skipped. The normal binary was rebuilt
+change was retained. The detached-node experiment was deferred to the short check below.
+Another round of general budget tests was skipped. The normal binary was rebuilt
 and its embedded bundle matched the normal Vite output.
 
 ## Continuous offscreen browsing
@@ -909,3 +909,40 @@ Release smoke case first. Expand to matched pairs for a measurable
 candidate or reproducible regression. Reserve prolonged endurance,
 the full camera manifest and broad host comparisons for relevant
 milestones. The immediate WebView response gate remains open.
+
+## Short WebView zoom checks
+
+One isolated Release replay of the detached-node candidate took 14.45 s
+with the same 30 local JPEGs and cyclic input delays. It reused six decoded
+nodes including all five delayed responses at immediate Actual. They took
+228, 247, 195, 257 and 211 ms on the first callback. Among 28 selections
+with a base, P50/P95/max was 13/247/257 ms. The earlier three normal
+sessions had 13/204/344 ms across 84 selections with a base. This single
+screening run still missed the response target. No node reuse change or
+additional paired trials.
+
+With 3c0be1b on the same Mac, the WebView probe tracks successful draws per
+canvas and checks their union at Actual. The first four-photo smoke check
+used two distinct HIFs, one JPEG and one CR2. Visible detail preceded Full
+by 97 and 317 ms for the HIFs. The JPEG and CR2 delivered whole images.
+All four final geometry checks passed.
+
+A separate reusable `pnpm perf:zoom` smoke check used the five archived
+Sony files, a cold application cache and uncontrolled OS cache. The interval
+from harness start to completion was 2,403 ms, excluding build and launch.
+These are raw per-input rAF measurements in ms. The base column now includes
+visible HEIF canvases. Do not pool this group with older image-only counts.
+
+| File | Planned delay | Base | Focus ready at input | Response | Focus | Visible | Full |
+| --- | ---: | --- | --- | ---: | ---: | ---: | ---: |
+| DSC00449.HIF | 0 | no | no | 128 | 518 | 518 | 690 |
+| DSC00511.HIF | 50 | yes | no | 16 | 316 | 362 | 449 |
+| DSC00526.HIF | 150 | yes | no | 2 | 168 | 168 | 298 |
+| DSC00529.ARW | 500 | yes | yes | 3 | 3 | 3 | 3 |
+| DSC02948.ARW | 0 | yes | yes | 158 | 158 | 158 | 158 |
+
+All five final geometry checks passed. The last RAW took 1 ms to dispatch
+and 158 ms to reach its first callback. It missed the two-frame target.
+The run distinguishes focus, visible coverage and Full without GPU readback.
+It cannot establish color, sharpening, physical presentation or a release
+percentile. Both functional sessions and the candidate process exited.

@@ -29,6 +29,7 @@
     "build": "pnpm --filter @oxyviewer/desktop build",
     "check": "pnpm --filter @oxyviewer/desktop check",
     "test": "pnpm --filter @oxyviewer/desktop test",
+    "perf:zoom": "node tests/perf/perf-e2e.mjs --config tests/perf/zoom-smoke.json",
     "perf:e2e": "node tests/perf/perf-e2e.mjs",
     "tauri": "pnpm --filter @oxyviewer/desktop tauri"
   },

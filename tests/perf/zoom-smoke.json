@@ -1,0 +1,13 @@
+{
+  "scenarios": {
+    "zoom-smoke": {
+      "fixture": { "type": "directory", "path": "tests/fixtures" },
+      "expectedZoomFiles": ["DSC00449.HIF", "DSC00511.HIF", "DSC00526.HIF", "DSC00529.ARW", "DSC02948.ARW"],
+      "resourceStress": "loupe-early",
+      "awaitMarks": ["resource:stress-complete"],
+      "coldCache": true,
+      "runs": 1,
+      "timeoutMs": 30000
+    }
+  }
+}

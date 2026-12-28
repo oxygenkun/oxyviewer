@@ -345,6 +345,15 @@ The 800/150 ms first-preview budgets are unchanged.
 
 ### 选择后立即放大
 
+日常 WebView 改动用 `pnpm perf:zoom` 做一次快速检查。使用包含最新前端的
+Release 构建，可加 `--app <可执行文件>`。它只打开一次隔离窗口，非递归读取
+[归档夹具](../tests/fixtures/README.md)根目录中的 3 张 HIF 和 2 张 ARW。
+保持此目录顶层的照片清单不变。缺文件、顺序变化、计时缺失或最终画面检查失败均报错。
+每行时间以 ms 计，`delay` 是计划的输入延迟。已有底图时超过两个 60 Hz 刷新周期的
+响应会提示。此处只核对功能并定位慢样本，放行仍需按格式、时序及实际刷新率分组对照。
+报告在 `tests/perf/.reports/zoom-smoke.run1.json`。
+只改计时校验时运行 `node --test tests/perf/zoom-smoke.test.mjs`，无需启动应用。
+
 `pnpm perf:e2e --scenario loupe-early-raw --scenario loupe-rapid-hif` 使用隔离配置中的
 Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者每 80 ms 切图，
 最后一次选择立即放大。内置场景重复同一文件，仅供回归。对照不同照片时用

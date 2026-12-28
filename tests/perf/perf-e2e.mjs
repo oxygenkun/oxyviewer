@@ -472,6 +472,33 @@ function p95(values) {
 // Main
 // ---------------------------------------------------------------------------
 
+// Keep smoke checks opt-in. Historical baselines predate focus/visible marks.
+export function zoomSamples(marks, files) {
+  const stages = ["select", "input", "response", "focus", "visible", "viewport"];
+  const names = new Set(stages.map(stage => `zoom:${stage}`));
+  const events = marks.filter(mark => names.has(mark.name));
+  if (events.length !== files.length * stages.length) throw new Error("Unexpected zoom sample count");
+  return files.map((file, i) => {
+    const samples = stages.map((stage, j) => {
+      const { name, detail } = events[i * stages.length + j];
+      if (name !== `zoom:${stage}` || detail?.selection !== i + 1) {
+        throw new Error(`Expected zoom:${stage} for selection ${i + 1}`);
+      }
+      return detail;
+    });
+    const [select, input, response, focus, visible, viewport] = samples;
+    const times = [response.elapsed, focus.elapsed, visible.elapsed, viewport.elapsed];
+    if (select.assetName !== file || input.delay !== [0, 50, 150, 500][i % 4]
+      || typeof input.base !== "boolean" || typeof input.focusReady !== "boolean"
+      || viewport.correct !== true || viewport.full !== true || viewport.actual !== true
+      || times.some((ms, j) => !Number.isFinite(ms) || ms < (times[j - 1] ?? 0))) {
+      throw new Error(`Invalid zoom sample for ${file}`);
+    }
+    return { file, delay: input.delay, base: input.base, focusReady: input.focusReady,
+      response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed };
+  });
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.gridScroll && (!args.folder || args.scrollEnd || args.selectName)) {
@@ -535,8 +562,13 @@ async function main() {
     let folder;
     try {
       folder = prepareFixture(name, scenario.fixture);
+      for (const file of scenario.expectedZoomFiles ?? []) {
+        if (!fs.statSync(path.join(folder, file), { throwIfNoEntry: false })?.isFile()) {
+          throw new Error(`Missing zoom fixture: ${file}`);
+        }
+      }
     } catch (error) {
-      if (scenario.fixture.type === "video") throw error;
+      if (scenario.fixture.type === "video" || scenario.expectedZoomFiles) throw error;
       console.error(`\n== ${name} == SKIPPED: ${error.message}`);
       continue;
     }
@@ -647,6 +679,17 @@ async function main() {
           continue;
         }
       }
+      if (scenario.expectedZoomFiles) {
+        try {
+          const rows = zoomSamples(result.report.marks, scenario.expectedZoomFiles);
+          console.table(rows);
+          const slow = rows.filter(row => row.base && row.response > 2000 / 60);
+          if (slow.length) console.warn(`  ${slow.length} response(s) with a base exceeded two 60 Hz frames (record only)`);
+        } catch (error) {
+          failures.push(`${name} run ${run + 1}: ${error.message}`);
+          continue;
+        }
+      }
       const metrics = computeMetrics(result.report, selectName);
       samples.push(metrics);
       if (args.verbose) {
@@ -734,7 +777,7 @@ async function main() {
   console.log("\nAll scenarios passed.");
 }
 
-main().catch((error) => {
+if (import.meta.main) main().catch((error) => {
   console.error(error);
   process.exit(2);
 });
