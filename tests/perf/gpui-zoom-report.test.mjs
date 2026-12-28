@@ -47,6 +47,29 @@ test("keeps window samples separate, omits paths and checks the saved sequence",
   assert.throws(() => gpuiZoomReport([windowReport.replace('"reads":0', '"reads":1')]), /leases/);
 });
 
+test("reports one simultaneous pixel peak separately from per-owner maxima and process RSS", () => {
+  const first = "offscreen=1 recent=10 neighbors=70 grid=5 photo=0 tiles=0 interim=2";
+  const second = "offscreen=2 recent=20 neighbors=0 grid=7 photo=35 tiles=50 interim=0";
+  const timed = [first, second, log, " 3.4 real   4.1 user   0.2 sys", " 2048  maximum resident set size"].join("\n");
+  const { resources } = gpuiZoomReport([timed]).sessions[0];
+  assert.equal(resources.retainedBytes.frames, 2);
+  assert.equal(resources.retainedBytes.maxima.neighbors, 70);
+  assert.equal(resources.retainedBytes.peak.selection, 2);
+  assert.equal(resources.retainedBytes.peak.neighbors, 0);
+  assert.equal(resources.retainedBytes.peak.total, 112);
+  assert.equal(resources.peakRssBytes, 2048);
+  assert.deepEqual(resources.seconds, { wall: 3.4, user: 4.1, kernel: 0.2 });
+  assert.throws(() => gpuiZoomReport([timed.replace("photo=35", "photo=-1")]), /bytes/);
+  const old = gpuiZoomReport([first.replace(" interim=2", "") + "\n" + log]).sessions[0];
+  assert.deepEqual(old.resources, { retainedBytes: null, peakRssBytes: null, seconds: null });
+  const window = JSON.parse(windowReport);
+  window.samples[0].peakRss = 2345;
+  window.samples[0].seconds = resources.seconds;
+  const runs = gpuiZoomReport([JSON.stringify(window)]).sessions;
+  assert.deepEqual(runs[0].resources, { peakRssBytes: 2345, seconds: resources.seconds, retainedBytes: null });
+  assert.equal(runs[1].resources.peakRssBytes, null);
+});
+
 test("rejects mismatched selections, reordered or duplicate events, cancellation and unfinished runs", () => {
   for (const bad of [
     log.replace(lines[1], ""), log.replace(lines[2], lines[1]),

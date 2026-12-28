@@ -6,7 +6,7 @@ const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_pro
 const delays = [0, 50, 150, 500];
 
 function offscreenRows(text) {
-  return text.split(/\r?\n/).filter(line => /^(selection|offscreen_finished|leases|reads)=/.test(line)).map(line => {
+  return text.split(/\r?\n/).filter(line => /^(selection|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
@@ -15,6 +15,43 @@ function offscreenRows(text) {
     }
     return row;
   });
+}
+
+// The headless probe deduplicates image IDs within each frame. Never add
+// independent maxima, and keep these logical sizes separate from process RSS.
+function retainedBytes(measurements) {
+  const owners = ["recent", "neighbors", "grid", "photo", "tiles", "interim"];
+  const maxima = Object.fromEntries(owners.map(key => [key, 0]));
+  let peak = null;
+  let frames = 0;
+  for (const row of measurements) {
+    if (!("offscreen" in row)) continue;
+    // Earlier captures omitted some owners. A partial sum would be misleading.
+    if (owners.some(key => !(key in row))) return null;
+    let total = 0;
+    for (const key of owners) {
+      const bytes = row[key];
+      if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid retained bytes");
+      maxima[key] = Math.max(maxima[key], bytes);
+      total += bytes;
+    }
+    frames++;
+    if (!peak || total > peak.total) {
+      peak = { selection: row.offscreen, total, ...Object.fromEntries(owners.map(key => [key, row[key]])) };
+    }
+  }
+  return peak ? { frames, maxima, peak } : null;
+}
+
+function offscreenResources(text, measurements) {
+  // Match macOS /usr/bin/time -l only. GNU time reports RSS in KiB.
+  const rss = /^\s*(\d+)\s+maximum resident set size\s*$/m.exec(text);
+  const cpu = /^\s*([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys\s*$/m.exec(text);
+  return {
+    peakRssBytes: rss ? Number(rss[1]) : null,
+    seconds: cpu ? { wall: +cpu[1], user: +cpu[2], kernel: +cpu[3] } : null,
+    retainedBytes: retainedBytes(measurements),
+  };
 }
 
 function selections(measurements, expected, run) {
@@ -61,11 +98,14 @@ export function gpuiZoomReport(inputs) {
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
   const windowed = inputs[0].trimStart().startsWith("{");
   const runs = [];
+  const resources = [];
   let sequence;
   for (const text of inputs) {
     if (text.trimStart().startsWith("{") !== windowed) throw new Error("Cannot mix window and offscreen runs");
     if (!windowed) {
-      runs.push(selections(offscreenRows(text), undefined, runs.length + 1));
+      const measurements = offscreenRows(text);
+      runs.push(selections(measurements, undefined, runs.length + 1));
+      resources.push(offscreenResources(text, measurements));
       continue;
     }
     const { mode, files, samples } = JSON.parse(text);
@@ -77,6 +117,7 @@ export function gpuiZoomReport(inputs) {
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
       runs.push(selections(sample.measurements, files.length, runs.length + 1));
+      resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
     }
   }
   if (runs.some(run => run.length !== runs[0].length)) throw new Error("Different zoom sequence lengths");
@@ -86,7 +127,7 @@ export function gpuiZoomReport(inputs) {
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
   return { mode: windowed ? "window" : "offscreen", timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
-    sessions: runs.map(run => ({ first: run[0], slowestResponse: slowest(run, "response"),
+    sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], slowestResponse: slowest(run, "response"),
       slowestFocus: slowest(run, "focus"), slowestViewport: slowest(run, "viewport") })) };
 }
 
