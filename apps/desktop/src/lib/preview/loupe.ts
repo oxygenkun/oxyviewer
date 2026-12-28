@@ -193,13 +193,15 @@ export function zoomAtPoint(
   offset: Point,
   pointFromStageCenter: Point,
   stage: Size,
-  image: Size,
+  image: Size | undefined,
 ): Point {
   const ratio = nextZoom / zoom;
-  return clampPan({
+  const next = {
     x: pointFromStageCenter.x - (pointFromStageCenter.x - offset.x) * ratio,
     y: pointFromStageCenter.y - (pointFromStageCenter.y - offset.y) * ratio,
-  }, nextZoom, stage, image);
+  };
+  // The fallback aspect cannot tell us where a real photo's edges will be.
+  return image ? clampPan(next, nextZoom, stage, image) : next;
 }
 
 export function getNavigatorViewport(
@@ -276,9 +278,20 @@ export function pixelView(current: LoupeView, percent: number, fitted: Size, sou
 }
 
 /** Reconcile zoom and pan in the same layout when the stage or source changes. */
-export function resolveLoupeView(view: LoupeView, stage: Size, fitted: Size, source: Size): LoupeView {
-  const next = view.pixels ? pixelView(view, view.pixels.percent, fitted, source) : view;
-  if (!fitted.width || !fitted.height) return next;
+export function resolveLoupeView(view: LoupeView, stage: Size, fitted: Size | undefined, source?: Size): LoupeView {
+  if (!fitted?.width || !fitted.height) return view;
+  let next = view;
+  if (source && view.pixels) {
+    next = pixelView(view, view.pixels.percent, fitted, source);
+  } else if (source && view.zoom > 1) {
+    // A relative gesture can precede the source dimensions. Apply the real
+    // pixel ceiling when available, retaining the gesture's point from Fit.
+    const zoom = clampZoom(view.zoom, zoomForPixelPercent(fitted, source, MAX_PIXEL_ZOOM_PERCENT));
+    if (zoom < view.zoom) {
+      const ratio = (zoom - 1) / (view.zoom - 1);
+      next = { zoom, offset: { x: view.offset.x * ratio, y: view.offset.y * ratio } };
+    }
+  }
   const offset = clampPan(next.offset, next.zoom, stage, fitted);
   return offset.x === next.offset.x && offset.y === next.offset.y ? next : { ...next, offset };
 }

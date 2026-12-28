@@ -356,6 +356,7 @@ function PhotoLoupe({
   const scaleReady = fittedImageSize.width > 0 && Boolean(metadataSize || currentHeifSize
     || (active.kind === "heif" && currentNaturalSize?.geometry)
     || (currentNaturalSize && presentation.full));
+  const imageBounds = fittedImageSize.width > 0 && (scaleReady || currentNaturalSize) ? fittedImageSize : undefined;
   const applyCycle = (current: LoupeView, steps: number): LoupeView => {
     if (!scaleReady) return current.pendingCycles === steps ? current : { ...current, pendingCycles: steps };
     const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
@@ -371,25 +372,28 @@ function PhotoLoupe({
   };
   const resolvedView = view.pendingCycles
     ? applyCycle(view, view.pendingCycles)
-    : resolveLoupeView(view, stageSize, fittedImageSize, sourceSize);
+    : resolveLoupeView(view, stageSize, imageBounds, scaleReady ? sourceSize : undefined);
   if (resolvedView !== view) setView(resolvedView);
-  const { zoom, offset } = resolvedView;
+  const { zoom, offset } = imageBounds ? resolvedView : FITTED_VIEW;
 
   useEffect(() => {
     if (activeId !== active.id && restoringActiveId !== activeId) select(active.id);
   }, [active.id, activeId, restoringActiveId, select]);
 
-  const setZoomAroundPoint = useCallback((next: number | ((current: number) => number), pointFromStageCenter: Point) => {
-    const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
+  const setZoomAroundPoint = useCallback((factor: number, pointFromStageCenter: Point) => {
+    const maxZoom = scaleReady ? zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT) : undefined;
     setView((current) => {
-      const nextZoom = clampZoom(typeof next === "number" ? next : next(current.zoom), maxZoom);
+      if (!scaleReady && current.pixels && current.pixels.percent > 0) {
+        return pixelView(current, current.pixels.percent * factor, fittedImageSize, sourceSize);
+      }
+      const nextZoom = clampZoom(current.zoom * factor, maxZoom);
       if (nextZoom === current.zoom) return current;
       return {
         zoom: nextZoom,
-        offset: zoomAtPoint(current.zoom, nextZoom, current.offset, pointFromStageCenter, stageSize, fittedImageSize),
+        offset: zoomAtPoint(current.zoom, nextZoom, current.offset, pointFromStageCenter, stageSize, imageBounds),
       };
     });
-  }, [fittedImageSize, stageSize, sourceSize]);
+  }, [fittedImageSize, stageSize, sourceSize, scaleReady, imageBounds]);
 
   const setPixelZoom = (percent: number) => {
     setView(current => {
@@ -440,8 +444,8 @@ function PhotoLoupe({
 
   const stepSelection = useLoupeStep({ assets, viewport, active, heldIndex, hasNextPage, isFetchingNextPage, fetchNextPage });
 
-  const zoomIn = () => setZoomAroundPoint(current => current * 1.25, { x: 0, y: 0 });
-  const zoomOut = () => setZoomAroundPoint(current => current / 1.25, { x: 0, y: 0 });
+  const zoomIn = () => setZoomAroundPoint(1.25, { x: 0, y: 0 });
+  const zoomOut = () => setZoomAroundPoint(1 / 1.25, { x: 0, y: 0 });
   useViewerCommands({
     view: "loupe", assets, active, suppressed: keyboardSuppressed || settingsOpen,
     handlers: {
@@ -504,7 +508,7 @@ function PhotoLoupe({
       .flatMap((delta) => getAsset(activeIndex + delta) ?? [])
   ), [activeIndex, getAsset, navigation.direction]);
   const handleInputZoom = useEffectEvent((factor: number, point: Point) => {
-    setZoomAroundPoint((current) => current * factor, point);
+    setZoomAroundPoint(factor, point);
   });
   const handleInputPan = useEffectEvent((delta: Point) => {
     if (dragRef.current) return;

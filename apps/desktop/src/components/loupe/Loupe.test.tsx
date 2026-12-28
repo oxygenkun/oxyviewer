@@ -175,3 +175,63 @@ it("never pre-fills the zoom editor from placeholder dimensions", async () => {
   expect(input.validity.rangeUnderflow).toBe(false);
   expect(Number(input.min)).toBeLessThanOrEqual(100);
 });
+
+it("applies a relative button step before the image size is known", async () => {
+  await act(async () => layout());
+  await act(async () => host.querySelector<HTMLButtonElement>('[title="zoomIn"]')!.click());
+  await details("a");
+  expect(host.querySelector<HTMLElement>(".loupe__render")!.style.width).toBe("1000px");
+  expect(label()).toBe("17%");
+});
+
+it.each([true, false])("keeps the wheel anchor when layout precedes input = %s", async measured => {
+  useWorkspaceStore.setState({ loupeZoomSensitivity: 100 });
+  if (measured) await act(async () => layout());
+  const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+  const wheel = new WheelEvent("wheel", {
+    clientX: 544, clientY: 378, deltaY: -Math.log(2) / 0.002, ctrlKey: true, cancelable: true,
+  });
+  await act(async () => stage.dispatchEvent(wheel));
+  expect(wheel.defaultPrevented).toBe(true);
+  if (!measured) await act(async () => layout());
+  await details("a");
+  expect(label()).toBe("27%");
+  expect(host.querySelector<HTMLElement>(".loupe__image")!.style.transform).toContain("translate3d(-100px, -50px,");
+});
+
+it("bounds an early wheel gesture at 400% once the actual image size is known", async () => {
+  await act(async () => layout());
+  const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+  await act(async () => stage.dispatchEvent(new WheelEvent("wheel", {
+    clientX: 444, clientY: 328, deltaY: -5000, ctrlKey: true, cancelable: true,
+  })));
+  await details("a", 1200);
+  expect(label()).toBe("400%");
+});
+
+it("does not clamp an early vertical anchor to the landscape placeholder", async () => {
+  useWorkspaceStore.setState({ loupeZoomSensitivity: 100 });
+  await act(async () => layout());
+  const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+  await act(async () => stage.dispatchEvent(new WheelEvent("wheel", {
+    clientX: 444, clientY: 488, deltaY: -Math.log(1.25) / 0.002, ctrlKey: true, cancelable: true,
+  })));
+  await act(async () => {
+    client.setQueryData(["asset-details", "a"], { width: 4000, height: 6000 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  const translation = host.querySelector<HTMLElement>(".loupe__image")!.style.transform;
+  expect(parseFloat(translation.split(",")[1])).toBeCloseTo(-40);
+});
+
+it("applies a button step to an early Actual target instead of the fitted placeholder", async () => {
+  useWorkspaceStore.setState({ inputConfig: { path: "", issues: [], bindings: [{
+    scope: "loupe", commands: ["loupe.actual"], repeat: false,
+    input: { key: "1", ctrl: false, alt: false, shift: false, meta: false },
+  }] } });
+  await press("1");
+  await act(async () => host.querySelector<HTMLButtonElement>('[title="zoomIn"]')!.click());
+  await act(async () => layout());
+  await details("a");
+  expect(label()).toBe("125%");
+});
