@@ -18,6 +18,36 @@ use std::sync::{
     mpsc::{self, Receiver},
 };
 
+/// Keep the same consumer proofs across the path gate and both I/O steps.
+struct Admission<'a> {
+    id: &'a str,
+    selection: Option<u64>,
+    generation: u64,
+    cross_folder: bool,
+}
+
+impl Admission<'_> {
+    fn check(
+        &self,
+        queue: &RenderQueue,
+        work: &mut super::WorkState,
+        path: &std::path::Path,
+        before: &str,
+    ) -> Result<(), String> {
+        work.check_selection(self.selection)?;
+        if self.generation != queue.request_generation.load(Ordering::Relaxed) {
+            return Err(format!("preview request was invalidated before {before}"));
+        }
+        if work.take_early_cancellation(self.id) {
+            return Err(format!("preview request was cancelled before {before}"));
+        }
+        if !work.accepts_directory(path, self.cross_folder) {
+            return Err("preview request left the active directory".into());
+        }
+        Ok(())
+    }
+}
+
 impl RenderQueue {
     pub(super) fn request(
         &self,
@@ -37,8 +67,12 @@ impl RenderQueue {
             return Err("application is shutting down".into());
         }
         let request_id = request.request_id.clone();
-        let selection = request.selection;
-        let generation = self.request_generation.load(Ordering::Relaxed);
+        let consumer = Admission {
+            id: &request_id,
+            selection: request.selection,
+            generation: self.request_generation.load(Ordering::Relaxed),
+            cross_folder,
+        };
         let kind = AssetKind::from_path(&request.path)
             .ok_or_else(|| "unsupported image type".to_owned())?;
         let identity = (request.path.clone(), request.level);
@@ -50,7 +84,7 @@ impl RenderQueue {
         // Serialize admission for one image only. Filesystem and SQLite work
         // must never hold the global queue lock used by workers and snapshots.
         let admission = gate.lock().expect("preview admission lock poisoned");
-        let result = self.request_inner(app, request, generation, kind, cross_folder);
+        let result = self.request_inner(app, request, &consumer, kind);
         drop(admission);
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         work.admitting.remove(&request_id);
@@ -58,16 +92,7 @@ impl RenderQueue {
             work.admission_locks.remove(&identity);
         }
         if result.is_ok() {
-            work.check_selection(selection)?;
-            if generation != self.request_generation.load(Ordering::Relaxed) {
-                return Err("preview request was invalidated before reply".into());
-            }
-            if work.take_early_cancellation(&request_id) {
-                return Err("preview request was cancelled before reply".into());
-            }
-            if !work.accepts_directory(&identity.0, cross_folder) {
-                return Err("preview request left the active directory".into());
-            }
+            consumer.check(self, &mut work, &identity.0, "reply")?;
         }
         result
     }
@@ -76,9 +101,8 @@ impl RenderQueue {
         &self,
         app: &CoreRuntime,
         request: PreviewRequest,
-        generation: u64,
+        consumer: &Admission<'_>,
         kind: AssetKind,
-        cross_folder: bool,
     ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
         self.work
             .0
@@ -94,7 +118,7 @@ impl RenderQueue {
             request.level,
         )?;
         let PreviewRequest {
-            selection,
+            selection: _,
             request_id,
             level,
             priority,
@@ -112,23 +136,14 @@ impl RenderQueue {
         let (sender, receiver) = mpsc::channel();
         let key = RequestKey {
             source_revision: source_revision.clone(),
-            generation,
+            generation: consumer.generation,
         };
         let schedule_key = PreviewScheduleKey {
             path: source_revision.path.clone(),
             level: source_revision.level,
         };
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
-        work.check_selection(selection)?;
-        if generation != self.request_generation.load(Ordering::Relaxed) {
-            return Err("preview request was invalidated before admission".into());
-        }
-        if work.take_early_cancellation(&request_id) {
-            return Err("preview request was cancelled before admission".into());
-        }
-        if !work.accepts_directory(&source_revision.path, cross_folder) {
-            return Err("preview request left the active directory".into());
-        }
+        consumer.check(self, &mut work, &source_revision.path, "admission")?;
         let requested_position = schedule_position(priority, rank);
         // Thumbnail observers supply a fallback only. Their initial positions
         // must not pin a stale visible rank over a newer viewport schedule.
@@ -234,18 +249,7 @@ impl RenderQueue {
             }
         };
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
-        let admission_error = work.check_selection(selection).err().or_else(|| {
-            if generation != self.request_generation.load(Ordering::Relaxed) {
-                Some("preview request was invalidated before admission".to_owned())
-            } else if work.take_early_cancellation(&request_id) {
-                Some("preview request was cancelled before admission".to_owned())
-            } else if !work.accepts_directory(&source_revision.path, cross_folder) {
-                Some("preview request left the active directory".to_owned())
-            } else {
-                None
-            }
-        });
-        if let Some(error) = admission_error {
+        if let Err(error) = consumer.check(self, &mut work, &source_revision.path, "admission") {
             let changes = work.schedule.release_scope(&request_id);
             work.apply_schedule_changes(changes);
             drop(work);
