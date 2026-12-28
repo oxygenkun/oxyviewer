@@ -27,6 +27,75 @@ function origin(row) {
   return "unknown";
 }
 
+// Full sessions and file producers use the same workers. Compute the time
+// all slots spent on cancelled work once, then intersect each selected
+// producer's wait with it. An overlap of individual tails can span many waits.
+function selectedFullWaits(rows, requests) {
+  const admissions = new Map();
+  const starts = new Map();
+  const ends = new Map();
+  for (const row of rows) {
+    const key = row.event?.startsWith("session_") ? "session-" + row.id : row.job;
+    switch (row.event) {
+      case "session_enqueue":
+      case "enqueue":
+        if (admissions.has(key)) return null;
+        admissions.set(key, row);
+        break;
+      case "start":
+        if (row.level !== "Full") break;
+        starts.set(key, row);
+        break;
+      case "session_start":
+        starts.set(key, row);
+        break;
+      case "session_end":
+      case "end":
+        ends.set(key, row);
+        break;
+    }
+  }
+  const slots = Number(starts.values().next().value?.slots);
+  if (!Number.isSafeInteger(slots) || slots < 1) return null;
+  const events = [];
+  const waits = [];
+  let cancelledBeforeStart = 0;
+  for (const [key, start] of starts) {
+    const admission = admissions.get(key);
+    const end = ends.get(key);
+    const queued = Number(admission?.queued_us);
+    const begin = Number(start.us);
+    const finish = Number(end?.us);
+    if (![queued, begin, finish].every(Number.isSafeInteger)
+      || queued < 0 || begin < queued || finish < begin || Number(start.slots) !== slots) return null;
+    const cancelled = optional(end.cancelled_us);
+    if (end.cancelled === "true") {
+      if (cancelled === undefined || cancelled > finish) return null;
+      events.push({ us: Math.max(cancelled, begin), delta: 1 }, { us: finish, delta: -1 });
+    } else if (end.cancelled !== "false" || cancelled !== undefined) return null;
+    if (origin(requests.get(admission.id)) !== "selected") continue;
+    if (cancelled !== undefined && cancelled <= begin) {
+      cancelledBeforeStart++;
+      continue;
+    }
+    const wait = { queuedUs: begin - queued, saturatedUs: 0 };
+    waits.push(wait);
+    events.push({ us: queued, wait, sign: -1 }, { us: begin, wait, sign: 1 });
+  }
+  // Integrate the saturated portions of the timeline. Subtract its value at
+  // admission from its value at start. Equal timestamps have zero duration.
+  let previous = 0, unwinding = 0, saturated = 0;
+  for (const event of events.sort((a, b) => a.us - b.us)) {
+    if (unwinding >= slots) saturated += event.us - previous;
+    previous = event.us;
+    if (event.wait) event.wait.saturatedUs += event.sign * saturated;
+    else unwinding += event.delta;
+  }
+  return { slots, cancelledBeforeStart, affected: waits.filter(wait => wait.saturatedUs > 0).length,
+    queuedUs: distribution(waits.map(wait => wait.queuedUs)),
+    saturatedUs: distribution(waits.map(wait => wait.saturatedUs)) };
+}
+
 export function summarizeTrace(lines) {
   const rows = lines.filter(line => line.startsWith("preview_trace ")).map(line =>
     Object.fromEntries(line.split(" ").slice(1).map(field => field.split("="))));
@@ -106,7 +175,10 @@ export function summarizeTrace(lines) {
     stats.tailsUs = distribution(stats.tailsUs);
     if (!stats.readSamples) stats.readBytes = null;
   }
-  return { dropped: footer.length ? Number(footer[0].dropped) : null, peak,
+  const dropped = footer.length ? Number(footer[0].dropped) : null;
+  const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds && !active.size
+    ? selectedFullWaits(rows, requests) : null;
+  return { dropped, peak, fullWaits,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };
 }
 

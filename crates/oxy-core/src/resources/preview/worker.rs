@@ -124,7 +124,13 @@ impl RenderQueue {
     fn run_session(&self, session: SessionWork) {
         let _foreground = self.library.foreground.enter();
         let id = session.id;
-        trace::record(|| format!("event=session_start id={}", trace::id(&id)));
+        trace::record(|| {
+            format!(
+                "event=session_start id={} slots={}",
+                trace::id(&id),
+                self.worker_count()
+            )
+        });
         let cancellation = session.cancellation.clone();
         if !session.cancellation.is_cancelled() {
             // A failed adapter must not permanently remove a full worker.
@@ -140,12 +146,9 @@ impl RenderQueue {
             .remove(&id);
         trace::record(|| {
             format!(
-                "event=session_end id={} cancelled={} tail_us={:?}",
+                "event=session_end id={} {}",
                 trace::id(&id),
-                cancellation.is_cancelled(),
-                cancellation
-                    .cancelled_at()
-                    .map(|at| at.elapsed().as_micros())
+                trace::cancellation(&cancellation),
             )
         });
         self.work.1.notify_all();
@@ -171,9 +174,10 @@ impl RenderQueue {
         };
         trace::record(|| {
             format!(
-                "event=start job={valid_at} level={:?} priority={:?}",
+                "event=start job={valid_at} level={:?} priority={:?} slots={}",
                 source_revision.level,
-                priority_from_position(position)
+                priority_from_position(position),
+                self.worker_count(),
             )
         });
         let (result, completions) = match oxy_media::preview_for_app_with_completion(
@@ -290,12 +294,9 @@ impl RenderQueue {
             .finish_preview(&key, &request);
         trace::record(|| {
             format!(
-                "event=end job={valid_at} consumers={} cancelled={} tail_us={:?}",
+                "event=end job={valid_at} consumers={} {}",
                 waiters.len(),
-                cancellation.is_cancelled(),
-                cancellation
-                    .cancelled_at()
-                    .map(|at| at.elapsed().as_micros())
+                trace::cancellation(&cancellation),
             )
         });
         for waiter in waiters {

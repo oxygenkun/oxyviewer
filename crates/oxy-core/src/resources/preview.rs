@@ -342,6 +342,7 @@ impl PreviewQueue {
         epoch: u64,
         run: impl FnOnce(CancellationToken) + Send + 'static,
     ) -> Result<(), String> {
+        let trace_id = trace::session_id(&id);
         let mut work = self
             .loupe
             .work
@@ -358,7 +359,11 @@ impl PreviewQueue {
             cancellation: trace::token(),
             run: Box::new(run),
         });
+        let queued = trace::queued_us();
         drop(work);
+        if let (Some(id), Some(us)) = (trace_id, queued) {
+            trace::record(|| format!("event=session_enqueue id={id} queued_us={us}"));
+        }
         self.loupe.work.1.notify_one();
         Ok(())
     }

@@ -43,6 +43,33 @@ pub(crate) fn record(line: impl FnOnce() -> String) {
     }
 }
 
+// Capture admission before unlocking. The worker can start before the host
+// formats the enqueue row, so row order alone cannot measure queue time.
+pub(super) fn queued_us() -> Option<u128> {
+    TRACE
+        .as_ref()
+        .map(|trace| trace.start.elapsed().as_micros())
+}
+
+pub(super) fn session_id(value: &str) -> Option<String> {
+    TRACE.as_ref().map(|_| id(value).to_owned())
+}
+
+// Use a single cancellation snapshot for both the tail and its start.
+pub(super) fn cancellation(token: &CancellationToken) -> String {
+    let at = token.cancelled_at();
+    let tail = at.map(|instant| instant.elapsed().as_micros());
+    let cancelled = at.and_then(|instant| {
+        instant
+            .checked_duration_since(TRACE.as_ref()?.start)
+            .map(|d| d.as_micros())
+    });
+    format!(
+        "cancelled={} tail_us={tail:?} cancelled_us={cancelled:?}",
+        at.is_some()
+    )
+}
+
 pub(super) fn token() -> CancellationToken {
     if TRACE.is_some() {
         CancellationToken::timed()

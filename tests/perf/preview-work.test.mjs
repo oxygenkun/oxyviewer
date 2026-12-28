@@ -64,3 +64,50 @@ test("keeps each process separate and exposes incomplete or ambiguous snapshots"
   assert.throws(() => summarizeReport("no report"), /Missing preview trace/);
   assert.throws(() => summarizeReport(stderr + "\n" + stderr), /one process/);
 });
+
+const occupied = [
+  "us=0 event=request id=neighbor-1-0 level=Full priority=Preload",
+  "us=1 event=enqueue id=neighbor-1-0 job=1 queued_us=1",
+  "us=2 event=start job=1 level=Full slots=2",
+  "us=3 event=heif_request id=full-1 purpose=Selected",
+  "us=4 event=session_start id=full-1 slots=2",
+  "us=5 event=session_enqueue id=full-1 queued_us=3",
+  "us=8 event=request id=full-2 level=Full priority=Loupe",
+  "us=9 event=enqueue id=full-2 job=2 queued_us=9",
+  "us=18 event=session_end id=full-1 cancelled=true cancelled_us=Some(12)",
+  "us=21 event=start job=2 level=Full slots=2",
+  "us=24 event=end job=1 cancelled=true cancelled_us=Some(6)",
+  "us=30 event=end job=2 cancelled=false cancelled_us=None",
+].map(row => "preview_trace " + row);
+
+test("only time shared by both cancelled Full workers counts against a new selection", () => {
+  const footer = "preview_trace dropped=0";
+  const report = summarizeTrace([...occupied, footer]);
+  assert.deepEqual(report.fullWaits, {
+    slots: 2, cancelledBeforeStart: 0, affected: 1,
+    queuedUs: { count: 2, p50: 1, p95: 12, max: 12 },
+    saturatedUs: { count: 2, p50: 0, p95: 6, max: 6 },
+  });
+  const one = occupied.map(row => row.replace("job=1 level=Full slots=2", "job=1 level=Thumbnail slots=8"));
+  const separate = summarizeTrace([...one, footer]).fullWaits;
+  assert.deepEqual(separate.queuedUs, report.fullWaits.queuedUs);
+  assert.equal(separate.affected, 0);
+  const clipped = occupied.map(row => row.replace("queued_us=9", "queued_us=15"));
+  assert.equal(summarizeTrace([...clipped, footer]).fullWaits.saturatedUs.max, 3);
+});
+
+test("excludes already cancelled starts and does not invent idle time from missing rows", () => {
+  const footer = "preview_trace dropped=0";
+  const stale = occupied.map(row => row.replace("cancelled=false cancelled_us=None",
+    "cancelled=true cancelled_us=Some(12)"));
+  const waits = summarizeTrace([...stale, footer]).fullWaits;
+  assert.equal(waits.cancelledBeforeStart, 1);
+  assert.equal(waits.queuedUs.count, 1);
+  assert.equal(waits.affected, 0);
+  assert.equal(summarizeTrace(occupied).fullWaits, null);
+  assert.equal(summarizeTrace([...occupied, "preview_trace dropped=1"]).fullWaits, null);
+  assert.equal(summarizeTrace([...occupied.slice(0, -1), footer]).fullWaits, null);
+  for (const field of ["queued_us=9", "cancelled_us=Some(6)", "slots=2"]) {
+    assert.equal(summarizeTrace([...occupied.map(row => row.replace(field, "")), footer]).fullWaits, null);
+  }
+});

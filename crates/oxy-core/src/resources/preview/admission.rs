@@ -325,8 +325,16 @@ impl RenderQueue {
             .entry(schedule_key)
             .or_default()
             .insert(key);
+        let queued = trace::queued_us();
         drop(work);
-        trace::record(|| format!("event=enqueue id={} job={valid_at}", trace::id(consumer.id)));
+        if let Some(us) = queued {
+            trace::record(|| {
+                format!(
+                    "event=enqueue id={} job={valid_at} queued_us={us}",
+                    trace::id(consumer.id)
+                )
+            });
+        }
         let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(loading.clone())));
         self.work.1.notify_one();
         Ok((loading, receiver))
