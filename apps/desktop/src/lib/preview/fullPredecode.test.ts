@@ -1,19 +1,29 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { create } from "zustand";
+import { acceptImageProjection, clearImageProjections, invalidateImageAsset } from "@/lib/projection/imageProjection";
 import type { AssetSummary, PreviewResult } from "@/types";
 
 const mocks = vi.hoisted(() => ({ generated: vi.fn(), renew: vi.fn(), preload: vi.fn(), release: vi.fn() }));
 vi.mock("@/lib/api", () => ({ generatedPreview: mocks.generated, previewUrl: () => undefined, renewMediaResource: mocks.renew }));
-vi.mock("@/lib/cache/browserImageCache", () => ({ preloadBrowserImage: mocks.preload }));
-vi.mock("@/lib/cache/mediaResourceLease", () => ({ retainMediaResource: () => mocks.release }));
-const store = create<{ records: Record<string, { sourceRevision: string; status: string; result: PreviewResult }> }>(() => ({ records: {} }));
-vi.mock("@/lib/projection/imageProjection", () => ({ imageProjectionKey: (path: string) => path, get useImageProjectionStore() { return store; } }));
+vi.mock("@/lib/cache/browserImageCache", () => ({ preloadBrowserImage: mocks.preload, clearBrowserImageResources: vi.fn(), discardBrowserImageResource: vi.fn() }));
+vi.mock("@/lib/cache/mediaResourceLease", () => ({ retainMediaResource: () => mocks.release, releaseUnretainedMediaResource: vi.fn() }));
 const asset = { id: "raw", path: "/raw", kind: "raw" } as AssetSummary;
-const interim = { url: "interim", satisfaction: "interim" } as PreviewResult;
-const full = { url: "full", satisfaction: "satisfied", resource: { resourceId: "full-id" } } as PreviewResult;
+function publish(ready: boolean, path = asset.path) {
+  const url = ready ? "full" : "interim";
+  const result = {
+    path: "camera.jpg", width: 640, height: 480, kind: "embedded", renderLevel: "full",
+    satisfaction: ready ? "satisfied" : "interim",
+    resource: { resourceId: url + "-id", url, mediaType: "image/jpeg" },
+  } as const;
+  acceptImageProjection({
+    path, level: "full", status: ready ? "ready" : "loading", sourceRevision: "one",
+    validAt: 1, stateRevision: ready ? 2 : 1, result,
+  });
+  return { ...result, url } as PreviewResult;
+}
 beforeEach(() => {
   vi.clearAllMocks();
-  store.setState({ records: { "/raw": { sourceRevision: "one", status: "loading", result: interim } } });
+  clearImageProjections();
+  const interim = publish(false);
   mocks.generated.mockResolvedValue(interim);
   mocks.renew.mockResolvedValue(true);
   mocks.preload.mockResolvedValue(undefined);
@@ -23,7 +33,10 @@ it("holds the sequential slot through an interim RAW result and browser decode",
   const loading = predecodeFullImage(asset, new AbortController().signal);
   await Promise.resolve();
   expect(mocks.preload).not.toHaveBeenCalled();
-  store.setState({ records: { "/raw": { sourceRevision: "one", status: "ready", result: full } } });
+  publish(true, "/unrelated");
+  await Promise.resolve();
+  expect(mocks.preload).not.toHaveBeenCalled();
+  const full = publish(true);
   await loading;
   expect(mocks.generated).toHaveBeenCalledWith(asset, "full", expect.any(AbortSignal), "preload");
   expect(mocks.preload).toHaveBeenCalledWith("full", expect.any(AbortSignal), "full-id", full);
@@ -34,7 +47,7 @@ it("releases the slot when an interim request is invalidated", async () => {
   const loading = predecodeFullImage(asset, new AbortController().signal);
   const rejected = expect(loading).rejects.toThrow("invalidated");
   await Promise.resolve();
-  store.setState({ records: {} });
+  clearImageProjections();
   await rejected;
   expect(mocks.preload).not.toHaveBeenCalled();
 });
@@ -46,16 +59,16 @@ it("cancels an interim waiter without accepting its eventual result", async () =
   await Promise.resolve();
   controller.abort();
   await rejected;
-  store.setState({ records: { "/raw": { sourceRevision: "one", status: "ready", result: full } } });
+  publish(true);
   expect(mocks.preload).not.toHaveBeenCalled();
 });
 
 it("does not start speculative decode after a Full disappears during renewal", async () => {
   const { predecodeFullImage } = await import("./fullPredecode");
-  store.setState({ records: { "/raw": { sourceRevision: "one", status: "ready", result: full } } });
+  const full = publish(true);
   mocks.generated.mockResolvedValue(full);
   mocks.renew.mockImplementationOnce(async () => {
-    store.setState({ records: {} });
+    invalidateImageAsset(asset.path);
     return true;
   });
   await predecodeFullImage(asset, new AbortController().signal);

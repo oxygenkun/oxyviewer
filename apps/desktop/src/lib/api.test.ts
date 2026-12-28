@@ -32,8 +32,7 @@ import {
 import {
   acceptImageProjection,
   clearImageProjections,
-  imageProjectionKey,
-  useImageProjectionStore,
+  getImageProjection,
 } from "@/lib/projection/imageProjection";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 
@@ -303,8 +302,8 @@ describe("generated preview cancellation", () => {
     await replacement;
     resolves[0](thumbnailProjection("invalidated", 1));
     await new Promise((done) => setTimeout(done, 0));
-    expect(useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "thumbnail")]
-      .result?.resource?.resourceId).toBe("current");
+    expect(getImageProjection(asset.path, "thumbnail")
+      ?.result?.resource?.resourceId).toBe("current");
     expect(mocks.invoke).toHaveBeenCalledWith("release_media_resource", { resourceId: "invalidated" });
   });
 
@@ -471,9 +470,7 @@ describe("generated preview cancellation", () => {
       error: "decoder failed",
     });
 
-    expect(useImageProjectionStore.getState().records[
-      imageProjectionKey(asset.path, "preview")
-    ]).toMatchObject({
+    expect(getImageProjection(asset.path, "preview")).toMatchObject({
       status: "error",
       error: "decoder failed",
       result: {

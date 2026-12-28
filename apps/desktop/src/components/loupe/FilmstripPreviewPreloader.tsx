@@ -2,7 +2,7 @@ import { folderThumbnailKey } from "@/lib/cache/folderThumbnailCache";
 import { useEffect, useRef } from "react";
 import { preloadAssetLoupeBase } from "@/lib/preview/loupePreload";
 import { protectBrowserImages } from "@/lib/cache/browserImageCache";
-import { imageProjectionKey, useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { getImageProjection, subscribeImagePath } from "@/lib/projection/imageProjection";
 import { browserImageWorkerCount } from "@/lib/preview/previewQueue";
 import { previewUrl } from "@/lib/api";
 import type { AssetSummary } from "@/types";
@@ -13,16 +13,21 @@ interface FilmstripPreviewPreloaderProps {
 
 /** Reconcile neighbors without restarting requests shared by consecutive viewports. */
 export function FilmstripPreviewPreloader({ assets }: FilmstripPreviewPreloaderProps) {
-  const records = useImageProjectionStore((state) => state.records);
   useEffect(() => {
-    protectBrowserImages(assets.slice(0, 5).flatMap((asset) => [
+    const protectedAssets = assets.slice(0, 5);
+    const protect = () => protectBrowserImages(protectedAssets.flatMap((asset) => [
       previewUrl(asset),
       ...(["thumbnail", "preview", "full"] as const).map(
-        (level) => records[imageProjectionKey(asset.path, level)]?.result?.url,
+        (level) => getImageProjection(asset.path, level)?.result?.url,
       ),
     ].filter((url): url is string => Boolean(url))));
-    return () => protectBrowserImages([]);
-  }, [assets, records]);
+    const stops = protectedAssets.map(asset => subscribeImagePath(asset.path, protect));
+    protect();
+    return () => {
+      stops.forEach(stop => stop());
+      protectBrowserImages([]);
+    };
+  }, [assets]);
 
   const tasks = useRef(new Map<string, { controller: AbortController; done: boolean }>());
   const latestAssets = useRef(assets);

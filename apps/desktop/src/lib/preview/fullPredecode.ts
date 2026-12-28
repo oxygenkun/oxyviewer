@@ -1,17 +1,17 @@
 import { generatedPreview, previewUrl, renewMediaResource } from "@/lib/api";
 import { preloadBrowserImage } from "@/lib/cache/browserImageCache";
 import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
-import { imageProjectionKey, useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { getImageProjection, subscribeImagePath } from "@/lib/projection/imageProjection";
 import type { AssetSummary, PreviewResult } from "@/types";
 
 /** Wait through RAW's interim camera JPEG before advancing to the next photo. */
 function waitForFull(asset: AssetSummary, signal: AbortSignal): Promise<PreviewResult> {
-  const sourceRevision = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "full")]?.sourceRevision;
+  const sourceRevision = getImageProjection(asset.path, "full")?.sourceRevision;
   return new Promise((resolve, reject) => {
     const cleanup = () => { unsubscribe(); signal.removeEventListener("abort", abort); };
     const abort = () => { cleanup(); reject(signal.reason); };
     const check = () => {
-      const record = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "full")];
+      const record = getImageProjection(asset.path, "full");
       if (!record || record.sourceRevision !== sourceRevision) {
         cleanup();
         reject(new Error("Full decode was invalidated"));
@@ -23,7 +23,7 @@ function waitForFull(asset: AssetSummary, signal: AbortSignal): Promise<PreviewR
         resolve(record.result);
       }
     };
-    const unsubscribe = useImageProjectionStore.subscribe(check);
+    const unsubscribe = subscribeImagePath(asset.path, check);
     signal.addEventListener("abort", abort, { once: true });
     if (signal.aborted) abort();
     else check();
@@ -43,7 +43,7 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   try {
     if (id && !await renewMediaResource(id)) throw new Error("Full image resource expired");
     signal.throwIfAborted();
-    const current = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "full")];
+    const current = getImageProjection(asset.path, "full");
     if (current?.result?.url !== result.url) return;
     await preloadBrowserImage(result.url, signal, id, result);
   } finally {

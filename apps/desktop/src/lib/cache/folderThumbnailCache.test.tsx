@@ -10,7 +10,7 @@ import {
   getFolderThumbnail, getFolderThumbnailStats, preloadFolderThumbnail,
 } from "./folderThumbnailCache";
 import { setBrowserImageResourceScope } from "./browserImageCache";
-import { useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
 
 const native = vi.hoisted(() => ({ request: vi.fn(), renew: vi.fn(), release: vi.fn() }));
 vi.mock("@/lib/api", () => ({
@@ -196,7 +196,7 @@ it("discarding one asset does not cancel another asset's in-flight retention", a
 it("uses the retained HIF loupe base even after its native thumbnail descriptor expires", async () => {
   const file = asset("loupe-base");
   const retained = await retainFolderThumbnail(file, input(120, 160));
-  useImageProjectionStore.getState().accept({
+  acceptImageProjection({
     path: file.path, sourceRevision: "source", stateRevision: 1, validAt: 1,
     status: "ready", level: "thumbnail",
     result: { path: "/expired.jpg", width: 120, height: 160, kind: "embedded", renderLevel: "thumbnail",
@@ -215,7 +215,7 @@ it("uses the retained HIF loupe base even after its native thumbnail descriptor 
   } finally {
     await act(async () => root.unmount());
     client.clear();
-    useImageProjectionStore.getState().clear();
+    clearImageProjections();
   }
 });
 

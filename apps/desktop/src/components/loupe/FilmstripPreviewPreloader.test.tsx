@@ -2,14 +2,46 @@
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
+import { protectBrowserImages } from "@/lib/cache/browserImageCache";
+import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
 import { FilmstripPreviewPreloader } from "./FilmstripPreviewPreloader";
 import type { AssetSummary } from "@/types";
 
 const preload = vi.hoisted(() => vi.fn(() => new Promise<void>(() => {})));
 vi.mock("@/lib/preview/loupePreload", () => ({ preloadAssetLoupeBase: preload }));
 vi.mock("@/lib/preview/previewQueue", () => ({ browserImageWorkerCount: 4 }));
-vi.mock("@/lib/cache/browserImageCache", () => ({ protectBrowserImages: vi.fn() }));
+vi.mock("@/lib/cache/browserImageCache", () => ({
+  protectBrowserImages: vi.fn(),
+  clearBrowserImageResources: vi.fn(),
+}));
 vi.mock("@/lib/api", () => ({ previewUrl: () => undefined }));
+
+it("updates protection only for the first five paths and detaches on unmount", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const root = createRoot(document.createElement("div"));
+  const assets = Array.from({ length: 6 }, (_, i) => ({ id: String(i), path: String(i) } as AssetSummary));
+  const publish = (path: string) => acceptImageProjection({
+    path, level: "full", status: "ready", sourceRevision: "1", stateRevision: 1, validAt: 1,
+    result: { path, width: 640, height: 480, kind: "embedded", renderLevel: "full" },
+  });
+  try {
+    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets} />));
+    vi.mocked(protectBrowserImages).mockClear();
+    publish("5");
+    expect(protectBrowserImages).not.toHaveBeenCalled();
+    publish("4");
+    expect(protectBrowserImages).toHaveBeenLastCalledWith(["4"]);
+    await act(async () => root.render(<FilmstripPreviewPreloader assets={assets.slice(1)} />));
+    expect(protectBrowserImages).toHaveBeenLastCalledWith(["4", "5"]);
+    await act(async () => root.unmount());
+    publish("3");
+    expect(protectBrowserImages).toHaveBeenLastCalledWith([]);
+  } finally {
+    clearImageProjections();
+    preload.mockClear();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("keeps shared neighbors in flight and cancels only assets leaving the window", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);

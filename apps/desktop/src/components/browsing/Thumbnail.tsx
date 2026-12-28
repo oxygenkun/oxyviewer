@@ -18,7 +18,7 @@ import {
 import { previewRequestSignal, retainPreviewRequest } from "@/lib/preview/previewRequestLifetime";
 import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
-import { imageProjectionKey, useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { useImageProjection } from "@/lib/projection/imageProjection";
 import {
   assetRenderQueryKey,
   renderMethodKey,
@@ -106,12 +106,8 @@ export function Thumbnail({
   const previewMethodIdentity = renderMethodKey(previewMethod);
   const fullMethodIdentity = fullMethod ? renderMethodKey(fullMethod) : undefined;
   const distinctFullLevel = fullMethodIdentity !== previewMethodIdentity ? fullLevel : undefined;
-  const previewProjection = useImageProjectionStore((state) => previewLevel
-    ? state.records[imageProjectionKey(asset.path, previewLevel)]
-    : undefined);
-  const fullProjection = useImageProjectionStore((state) => distinctFullLevel
-    ? state.records[imageProjectionKey(asset.path, distinctFullLevel)]
-    : undefined);
+  const previewProjection = useImageProjection(asset.path, previewLevel);
+  const fullProjection = useImageProjection(asset.path, distinctFullLevel);
   const ownsFullDetailStage = asset.kind === "raw"
     || (asset.kind === "heif" && fullMethod?.type === "generatedImage");
   const directSource = useMemo(

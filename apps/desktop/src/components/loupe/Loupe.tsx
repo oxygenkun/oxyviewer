@@ -55,7 +55,7 @@ import type { AssetSummary, HeifDecodeStatus, NavigatorPosition } from "@/types"
 import { AssetMetadataBadges } from "@/components/common/AssetMetadataBadges";
 import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { Filmstrip } from "@/components/browsing/Filmstrip";
-import { useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { useImageProjectionGeneration } from "@/lib/projection/imageProjection";
 import { LoupePredecoder } from "./LoupePredecoder";
 import { HeifTileCanvas } from "./HeifTileCanvas";
 import { Thumbnail } from "@/components/browsing/Thumbnail";
@@ -255,7 +255,7 @@ function PhotoLoupe({
   onAssetDrag,
   t,
 }: LoupeProps) {
-  const imageGeneration = useImageProjectionStore((state) => state.generation);
+  const imageGeneration = useImageProjectionGeneration();
   const fullPredecodeCount = useWorkspaceStore((state) => state.fullPredecodeCount);
   const activeId = useWorkspaceStore((state) => state.activeId);
   const select = useWorkspaceStore((state) => state.select);

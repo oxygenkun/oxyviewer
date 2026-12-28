@@ -378,6 +378,14 @@ A rejected decode cannot populate either image cache. Mounted images keep
 their own leases. The separate folder thumbnail store keeps
 all decoded thumbnails for the active folder.
 
+The WebView indexes Rust image projections by path and render level. Each
+accepted revision publishes a new snapshot for that level. A single result
+or file removal wakes only that path's subscribers and avoids copying the
+directory. The filmstrip watches its first five paths for changes to
+protected URLs. An interim RAW waiter watches its own path until Full,
+failure or invalidation. Directory invalidation and cache clearing still
+notify all mounted paths and advance the Loupe generation.
+
 Metadata summary and detail admission each capture the adjacent XMP once. The worker derives
 markings and keywords from the same bytes used for the projection fingerprint,
 and cache hits reuse the summary projection. Tag reconciliation verifies the

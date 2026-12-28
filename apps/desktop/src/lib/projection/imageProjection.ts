@@ -1,5 +1,5 @@
 import { releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
-import { create } from "zustand";
+import { useCallback, useSyncExternalStore } from "react";
 import type { ImageProjection, PreviewResult, RenderLevel } from "@/types";
 import type { PreviewResult as NativePreviewResult } from "@/generated/contracts";
 import {
@@ -14,15 +14,53 @@ export interface ImageProjectionMirror extends Omit<ImageProjection, "result"> {
   result?: PreviewResult;
 }
 
-interface ImageProjectionState {
-  generation: number;
-  records: Record<string, ImageProjectionMirror>;
-  accept: (projection: ImageProjection) => void;
-  invalidateDirectory: (directory: string) => void;
-  clear: () => void;
+// A directory can retain many thousands of projections. Only publish the
+// changed path. React snapshots are the immutable individual level records.
+type Levels = Partial<Record<RenderLevel, ImageProjectionMirror>>;
+const records = new Map<string, Levels>();
+const listeners = new Map<string, Set<() => void>>();
+const resetListeners = new Set<() => void>();
+let generation = 0;
+
+export function getImageProjection(path: string, level: RenderLevel) {
+  return records.get(path)?.[level];
 }
 
-export const imageProjectionKey = (path: string, level: RenderLevel) => `${path}\0${level}`;
+export function subscribeImagePath(path: string, listener: () => void) {
+  let group = listeners.get(path);
+  if (!group) {
+    group = new Set();
+    listeners.set(path, group);
+  }
+  group.add(listener);
+  return () => {
+    group.delete(listener);
+    if (!group.size && listeners.get(path) === group) listeners.delete(path);
+  };
+}
+
+export function useImageProjection(path: string, level: RenderLevel | undefined) {
+  const subscribe = useCallback((listener: () => void) =>
+    level ? subscribeImagePath(path, listener) : () => {}, [path, level]);
+  return useSyncExternalStore(subscribe, () => level ? getImageProjection(path, level) : undefined);
+}
+
+function subscribeReset(listener: () => void) {
+  resetListeners.add(listener);
+  return () => { resetListeners.delete(listener); };
+}
+
+export function useImageProjectionGeneration() {
+  return useSyncExternalStore(subscribeReset, () => generation);
+}
+
+function notifyReset() {
+  generation++;
+  resetListeners.forEach(listener => listener());
+  listeners.forEach(group => group.forEach(listener => listener()));
+}
+
+const imageProjectionKey = (path: string, level: RenderLevel) => `${path}\0${level}`;
 const retiredSources = new Map<string, string>();
 
 /** Read-only frontend mirror of image artifacts accepted by Rust. */
@@ -32,42 +70,6 @@ function projectionResultUrl(result: NativePreviewResult): string {
   return nativeWindow.__TAURI_INTERNALS__ ? "" : result.path;
 }
 
-export const useImageProjectionStore = create<ImageProjectionState>((set) => ({
-  generation: 0,
-  records: {},
-  accept: (projection) => set((state) => {
-    const key = imageProjectionKey(projection.path, projection.level);
-    const current = state.records[key];
-    if (current && current.stateRevision >= projection.stateRevision) return state;
-    const result = projection.result
-      ? {
-          ...projection.result,
-          url: projectionResultUrl(projection.result),
-          geometry: projection.result.geometry ?? undefined,
-        }
-      : current?.sourceRevision === projection.sourceRevision
-        ? current.result
-        : undefined;
-    return {
-      records: {
-        ...state.records,
-        [key]: { ...projection, result },
-      },
-    };
-  }),
-  invalidateDirectory: (directory) => set((state) => {
-    const normalized = directory.replace(/[\\/]+$/, "").toLocaleLowerCase();
-    return {
-      generation: state.generation + 1,
-      records: Object.fromEntries(Object.entries(state.records).filter(([, projection]) => {
-        const parent = projection.path.replace(/[\\/][^\\/]+$/, "").toLocaleLowerCase();
-        return parent !== normalized;
-      })),
-    };
-  }),
-  clear: () => set((state) => ({ records: {}, generation: state.generation + 1 })),
-}));
-
 export function acceptImageProjection(projection: ImageProjection) {
   const retiredKey = imageProjectionKey(projection.path, projection.level);
   if (retiredSources.get(retiredKey) === projection.sourceRevision) {
@@ -75,75 +77,88 @@ export function acceptImageProjection(projection: ImageProjection) {
     if (id) releaseUnretainedMediaResource(id);
     return false;
   }
-  const current = useImageProjectionStore.getState().records[
-    imageProjectionKey(projection.path, projection.level)
-  ];
+  const { path, level } = projection;
+  const current = getImageProjection(path, level);
   if (current && current.stateRevision >= projection.stateRevision) {
     const id = projection.result?.resource?.resourceId;
     if (id && id !== current.result?.resource?.resourceId) releaseUnretainedMediaResource(id);
     return id !== undefined && id === current.result?.resource?.resourceId;
   }
-  if (current && current.stateRevision < projection.stateRevision) {
+  const result = projection.result
+    ? {
+        ...projection.result,
+        url: projectionResultUrl(projection.result),
+        geometry: projection.result.geometry ?? undefined,
+      }
+    : current?.sourceRevision === projection.sourceRevision ? current.result : undefined;
+  const levels = records.get(path) ?? {};
+  levels[level] = { ...projection, result };
+  records.set(path, levels);
+  if (current) {
     const id = current.result?.resource?.resourceId;
     if (id && (projection.result || current.sourceRevision !== projection.sourceRevision)
       && id !== projection.result?.resource?.resourceId) releaseUnretainedMediaResource(id);
     // Registered resources have immutable URLs. Persistence/status updates for
     // the same resource must not discard already decoded pixels.
     const sourceChanged = current.sourceRevision !== projection.sourceRevision;
-    const nextUrl = projection.result ? projectionResultUrl(projection.result) : undefined;
     const mutablePathReplaced = Boolean(projection.result && !projection.result.resource);
     if (sourceChanged || mutablePathReplaced) {
-      discardFolderThumbnail(projection.path);
       discardBrowserImageResource(current.result?.url);
-      discardBrowserImageResource(nextUrl);
+      discardBrowserImageResource(result?.url);
+      discardFolderThumbnail(path);
     }
   }
-  useImageProjectionStore.getState().accept(projection);
+  listeners.get(path)?.forEach(listener => listener());
   return true;
 }
 
 export function invalidateImageDirectory(directory: string) {
   sharedThumbnailRequests.invalidate(directory);
   clearBrowserImageResources();
-  useImageProjectionStore.getState().invalidateDirectory(directory);
+  const normalized = directory.replace(/[\\/]+$/, "").toLocaleLowerCase();
+  for (const path of records.keys()) {
+    if (path.replace(/[\\/][^\\/]+$/, "").toLocaleLowerCase() === normalized) records.delete(path);
+  }
+  notifyReset();
 }
 
 /** Releases only one removed asset while preserving the current folder's decoded thumbnails. */
 export function invalidateImageAsset(path: string) {
   sharedThumbnailRequests.invalidatePath(path);
-  const records = { ...useImageProjectionStore.getState().records };
-  let changed = false;
-  for (const [key, projection] of Object.entries(records)) {
-    if (projection.path !== path) continue;
-    const id = projection.result?.resource?.resourceId;
-    if (id) releaseUnretainedMediaResource(id);
-    discardBrowserImageResource(projection.result?.url);
-    retiredSources.delete(key);
-    delete records[key];
-    changed = true;
+  const levels = records.get(path);
+  if (levels) {
+    records.delete(path);
+    for (const projection of Object.values(levels)) {
+      const id = projection.result?.resource?.resourceId;
+      if (id) releaseUnretainedMediaResource(id);
+      discardBrowserImageResource(projection.result?.url);
+      retiredSources.delete(imageProjectionKey(path, projection.level));
+    }
   }
   discardFolderThumbnail(path);
-  if (changed) useImageProjectionStore.setState({ records });
+  if (levels) listeners.get(path)?.forEach(listener => listener());
 }
 
 export function clearImageProjections() {
   retiredSources.clear();
   sharedThumbnailRequests.invalidate();
   clearBrowserImageResources();
-  useImageProjectionStore.getState().clear();
+  records.clear();
+  notifyReset();
 }
 
 /** Regeneration retains other levels and the currently displayed resource lease. */
 export function invalidateImageProjection(path: string, level: RenderLevel) {
-  const records = { ...useImageProjectionStore.getState().records };
-  for (const [key, projection] of Object.entries(records)) {
-    if (projection.level !== level || projection.path !== path) continue;
-    const id = projection.result?.resource?.resourceId;
-    if (id) releaseUnretainedMediaResource(id);
-    retiredSources.delete(key);
-    retiredSources.set(key, projection.sourceRevision);
-    if (retiredSources.size > 256) retiredSources.delete(retiredSources.keys().next().value!);
-    delete records[key];
-  }
-  useImageProjectionStore.setState({ records });
+  const levels = records.get(path);
+  const projection = levels?.[level];
+  if (!levels || !projection) return;
+  const id = projection.result?.resource?.resourceId;
+  if (id) releaseUnretainedMediaResource(id);
+  const key = imageProjectionKey(path, level);
+  retiredSources.delete(key);
+  retiredSources.set(key, projection.sourceRevision);
+  if (retiredSources.size > 256) retiredSources.delete(retiredSources.keys().next().value!);
+  delete levels[level];
+  if (!Object.keys(levels).length) records.delete(path);
+  listeners.get(path)?.forEach(listener => listener());
 }

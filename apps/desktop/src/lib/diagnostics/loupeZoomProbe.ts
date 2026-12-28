@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 import { wheelZoomRate } from "@/lib/preview/loupeInput";
-import { imageProjectionKey, useImageProjectionStore } from "@/lib/projection/imageProjection";
+import { getImageProjection } from "@/lib/projection/imageProjection";
 import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
 import { perfMark } from "./perfProbe";
 
@@ -114,7 +114,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
           const final = image();
           // A camera crop can display a 4000px square from a 6000px JPEG.
           // Check the clipped frame and the underlying image independently.
-          const projection = useImageProjectionStore.getState().records[imageProjectionKey(asset.path, "full")];
+          const projection = getImageProjection(asset.path, "full");
           const geometry = final && validPreviewGeometry(projection?.result?.geometry, {
             width: final.naturalWidth, height: final.naturalHeight,
           });
