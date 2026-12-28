@@ -57,6 +57,7 @@ pub(crate) fn thumbnail(
                         PreviewKind::Original,
                         level,
                     )?,
+                    cancellation,
                 );
             }
             // RGBA16 input plus decompressor/resampler working space. Reserve before

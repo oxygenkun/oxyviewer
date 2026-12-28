@@ -127,6 +127,7 @@ fn execute(
         (AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp, _) => register_original_resource(
             path,
             preview_result(path.to_owned(), PreviewKind::Original, level)?,
+            cancellation,
         ),
         (AssetKind::Raw, _) => raw::preview(
             path,

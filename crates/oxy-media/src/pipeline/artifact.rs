@@ -115,10 +115,28 @@ fn record_completion(completion: Option<Receiver<crate::publication::Persistence
 
 pub(crate) fn register_original_resource(
     path: &Path,
-    mut result: PreviewResult,
+    result: PreviewResult,
+    cancellation: &crate::control::CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
     if !APP_PUBLICATION.with(Cell::get) {
         return Ok(result);
+    }
+    publish_original(
+        &crate::publication::shared_resource_registry(),
+        path,
+        result,
+        || cancellation.is_cancelled(),
+    )
+}
+
+fn publish_original(
+    registry: &crate::publication::ResourceRegistry,
+    path: &Path,
+    mut result: PreviewResult,
+    cancelled: impl Fn() -> bool,
+) -> Result<PreviewResult, MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
     }
     let media_type = match path
         .extension()
@@ -132,7 +150,7 @@ pub(crate) fn register_original_resource(
         "webp" => "image/webp",
         _ => "application/octet-stream",
     };
-    let resource = crate::publication::shared_resource_registry().register_file(
+    let resource = registry.register_file(
         path,
         media_type,
         PixelDimensions {
@@ -141,6 +159,12 @@ pub(crate) fn register_original_resource(
         },
         ImageOrigin::PrimaryImage,
     )?;
+    // register_file observes the source and can block. Only this fresh ID
+    // is still private here, before any waiter or projection can receive it.
+    if cancelled() {
+        registry.release(&resource.descriptor.resource_id);
+        return Err(MediaError::Cancelled);
+    }
     result.resource = Some(crate::types::MediaResourceDescriptor {
         resource_id: resource.descriptor.resource_id,
         url: resource.descriptor.url,
@@ -1157,6 +1181,40 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_original_does_not_leave_or_revoke_a_publication_lease() {
+        use crate::publication::{ResourceRegistry, ResourceRegistryLimits};
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(4, 1024));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.jpg");
+        std::fs::write(&path, jpeg()).unwrap();
+        let result = crate::media_source::preview_result(
+            path.clone(),
+            PreviewKind::Original,
+            RenderLevel::Full,
+        )
+        .unwrap();
+        let live = publish_original(&registry, &path, result.clone(), || false).unwrap();
+        assert!(matches!(
+            publish_original(&registry, &path, result.clone(), || true),
+            Err(MediaError::Cancelled)
+        ));
+        assert_eq!(registry.stats().entries, 1);
+
+        let seen = Cell::new(false);
+        assert!(matches!(
+            publish_original(&registry, &path, result, || seen.replace(true)),
+            Err(MediaError::Cancelled)
+        ));
+        let stats = registry.stats();
+        assert_eq!(
+            (stats.entries, stats.ui_leased, stats.read_leased),
+            (2, 1, 0)
+        );
+        registry.release(&live.resource.unwrap().resource_id);
+        assert_eq!(registry.stats().ui_leased, 0);
+    }
+
+    #[test]
     fn a_qualified_raw_hit_skips_container_reads_but_still_rejects_source_changes() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("source.arw");
@@ -1308,6 +1366,7 @@ mod tests {
                     RenderLevel::Full,
                 )
                 .unwrap(),
+                &token,
             )
         });
         owner.finish(&result);

@@ -59,6 +59,7 @@ pub(crate) fn thumbnail(
                         PreviewKind::Original,
                         level,
                     )?,
+                    cancellation,
                 );
             }
             let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
