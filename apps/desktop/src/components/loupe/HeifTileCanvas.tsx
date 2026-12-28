@@ -123,6 +123,7 @@ export function HeifTileCanvas({
   const candidateCachedImage = cachedImage?.identity === memoryKey ? cachedImage.result : undefined;
   const pendingCachedImage = candidateCachedImage?.url !== visibleCachedImage?.url
     ? candidateCachedImage : undefined;
+  const replacementId = visibleCachedImage && pendingCachedImage?.resource?.resourceId;
   const [recovery, setRecovery] = useState(0);
   const resourceIdentity = [...new Set([
     ...[visibleCachedImage, pendingCachedImage].map((result) => result?.resource?.resourceId),
@@ -138,6 +139,9 @@ export function HeifTileCanvas({
       if (recovering) return;
       void Promise.all(ids.map((id) => renewMediaResource(id).catch(() => false))).then((live) => {
         if (live.every(Boolean) || disposed || recovering) return;
+        // Keep the old pixels mounted, but don't restart a healthy replacement
+        // because the displayed descriptor is still expired.
+        if (replacementId && live[ids.indexOf(replacementId)]) return;
         recovering = true;
         setRecovery((value) => value + 1);
       });
@@ -149,7 +153,7 @@ export function HeifTileCanvas({
       window.clearInterval(timer);
       releases.forEach((release) => release());
     };
-  }, [resourceIdentity]);
+  }, [resourceIdentity, replacementId]);
 
   useEffect(() => {
     if (!isTauri() || restored.current) return;

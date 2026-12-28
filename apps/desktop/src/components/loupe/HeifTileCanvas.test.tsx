@@ -604,25 +604,31 @@ describe("HEIF full presentation lifecycle", () => {
     expect(mocks.release).toHaveBeenCalledWith("full");
   });
 
-  it("recovers expired descriptors and holds the displayed artifact until its replacement loads", async () => {
+  it.each([false, true])("holds the displayed artifact until its replacement loads (replacement expires: %s)", async expires => {
     vi.useFakeTimers();
     try {
       mocks.start.mockResolvedValue(artifact);
       await render();
       await act(async () => container.querySelector("img")!.dispatchEvent(new Event("load")));
-      const fresh = { ...artifact, result: { ...artifact.result, url: "oxy-media://localhost/resource/fresh",
-        resource: { ...artifact.result.resource, resourceId: "fresh", url: "oxy-media://localhost/resource/fresh" } } };
-      mocks.start.mockResolvedValue(fresh);
-      mocks.renew.mockImplementation((id: string) => Promise.resolve(id !== "full"));
+      const replacement = (resourceId: string) => {
+        const url = `oxy-media://localhost/resource/${resourceId}`;
+        return { ...artifact, result: { ...artifact.result, url,
+          resource: { ...artifact.result.resource, resourceId, url } } };
+      };
+      if (expires) mocks.start.mockResolvedValueOnce(replacement("expired"));
+      mocks.start.mockResolvedValue(replacement("fresh"));
+      mocks.renew.mockImplementation((id: string) => Promise.resolve(id === "fresh"));
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
+      expect(mocks.start).toHaveBeenCalledTimes(expires ? 3 : 2);
+      if (expires) expect(mocks.release).toHaveBeenCalledWith("expired");
       expect(container.querySelectorAll("img")).toHaveLength(2);
+      expect(mocks.renew).toHaveBeenCalledWith("fresh");
       expect(mocks.release).not.toHaveBeenCalledWith("full");
       await act(async () => container.querySelector<HTMLImageElement>("img[src$='/fresh']")!.dispatchEvent(new Event("load")));
       expect(container.querySelectorAll("img")).toHaveLength(1);
       expect(mocks.release).toHaveBeenCalledWith("full");
-      mocks.start.mockClear();
       await act(async () => vi.advanceTimersByTimeAsync(10_000));
-      expect(mocks.start).not.toHaveBeenCalled();
+      expect(mocks.start).toHaveBeenCalledTimes(expires ? 3 : 2);
     } finally { vi.useRealTimers(); }
   });
 
