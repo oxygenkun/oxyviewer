@@ -374,8 +374,18 @@ impl Session {
         if value.status != ResourceLoadStatus::Ready || marks.revision > value.state_revision {
             return None;
         }
+        // A cached summary can arrive through both the event and the batch reply.
+        // Keep the selection summary valid when the second copy changes nothing.
+        let rating = value.rating.unwrap_or_default();
+        if marks.revision == value.state_revision
+            && marks.rating == rating
+            && marks.pick == value.pick_label
+            && marks.color == value.color_label
+        {
+            return None;
+        }
         marks.revision = value.state_revision;
-        marks.rating = value.rating.unwrap_or_default();
+        marks.rating = rating;
         marks.pick = value.pick_label;
         marks.color.clone_from(&value.color_label);
         Some(i)
@@ -781,6 +791,50 @@ mod tests {
         layout.inspector = false;
         assert_eq!(layout.columns(1200.).center, 1200.);
     }
+    #[test]
+    fn duplicate_ready_summary_keeps_selection_revision_and_filter() {
+        let mut s = Session::default();
+        s.selected = s.add(vec!["a.jpg".into()]);
+        s.filters.minimum = 3;
+        s.filter(String::new());
+        let mut ready = MetadataProjection {
+            path: "a.jpg".into(),
+            source_revision: "source".into(),
+            state_revision: 3,
+            valid_at: 1,
+            status: ResourceLoadStatus::Ready,
+            rating: Some(5),
+            color_label: Some("red".into()),
+            pick_label: Some(PickLabel::Accepted),
+            error: None,
+        };
+        s.project(&ready);
+        assert_eq!(s.visible, [0]);
+        let revision = s.revision;
+        let duplicate = s.apply_projection(&ready);
+        s.refresh_matches(duplicate);
+        assert_eq!(s.revision, revision);
+        assert_eq!(s.visible, [0]);
+
+        ready.pick_label = None;
+        s.project(&ready);
+        assert!(s.marks[0].pick.is_none());
+        ready.color_label = None;
+        s.project(&ready);
+        assert!(s.marks[0].color.is_none());
+        ready.rating = None;
+        s.project(&ready);
+        assert!(s.visible.is_empty());
+        assert_eq!(s.selected, Some(0));
+        ready.state_revision += 1;
+        s.project(&ready);
+        assert_eq!(s.marks[0].revision, 4);
+        ready.state_revision -= 1;
+        ready.rating = Some(5);
+        s.project(&ready);
+        assert!(s.visible.is_empty());
+    }
+
     #[test]
     fn batch_matches_equal_full_filter_with_duplicate_updates_and_selection() {
         let mut s = Session::default();
