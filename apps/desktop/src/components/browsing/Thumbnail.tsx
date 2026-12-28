@@ -87,6 +87,15 @@ function keepFolderCopy(asset: AssetSummary, source: string, result?: PreviewRes
     });
 }
 
+// A replacement must take its lease on the first commit. Clearing a previous
+// failure in an effect lets the unused-projection cleanup release the new URL.
+function useImageFailure(assetId: string, source: string | undefined) {
+  const [failure, setFailure] = useState<{ assetId: string; source?: string }>();
+  const failed = failure?.assetId === assetId && failure.source === source;
+  if (failure && !failed) setFailure(undefined);
+  return [failed, () => setFailure({ assetId, source })] as const;
+}
+
 export function Thumbnail({
   crossFolder = false,
   asset,
@@ -101,8 +110,6 @@ export function Thumbnail({
   onRawPreviewStatus,
   onPreviewError,
 }: ThumbnailProps) {
-  const [failed, setFailed] = useState(false);
-  const [fullImageFailed, setFullImageFailed] = useState(false);
   const [loaded, setLoaded] = useState<{ assetId: string; mode: "preview" | "full" }>();
   const [displayedImage, setDisplayedImage] = useState<DisplayedImage>();
   const folderThumbnail = useFolderThumbnail(asset);
@@ -205,12 +212,9 @@ export function Thumbnail({
   });
   const refetchPreview = previewQuery.refetch;
   const refetchFull = fullQuery.refetch;
-  useEffect(() => {
-    const error = large ? fullQuery.error : previewQuery.error;
-    onPreviewError?.(error ? String(error) : failed || fullImageFailed ? "照片预览解码失败" : undefined);
-  }, [large, fullQuery.error, previewQuery.error, failed, fullImageFailed, onPreviewError]);
   const previewSource = previewProjection?.result;
   const fullSource = fullProjection?.result;
+  const [fullImageFailed, failFull] = useImageFailure(asset.id, fullSource?.url);
   const preparedSource = firstReadyBrowserImage([
     !fullImageFailed ? fullSource?.url : undefined,
     directSource,
@@ -256,6 +260,11 @@ export function Thumbnail({
   const sourceCandidate = retainedBaseIsEnough || retainBetterImage ? undefined : directSource ?? generatedSource?.url;
   // Explicitly disabled consumers can still paint retained decoded images.
   const source = browserImageSourceWhenEnabled(sourceCandidate, enabled);
+  const [failed, failSource] = useImageFailure(asset.id, source);
+  useEffect(() => {
+    const error = large ? fullQuery.error : previewQuery.error;
+    onPreviewError?.(error ? String(error) : failed || fullImageFailed ? "照片预览解码失败" : undefined);
+  }, [large, fullQuery.error, previewQuery.error, failed, fullImageFailed, onPreviewError]);
   const debugResourceLabel = directSource
     ? "original"
     : generatedSource?.renderLevel ?? previewStep.level;
@@ -360,7 +369,6 @@ export function Thumbnail({
     }
   }, [projectionResourceIdentity, resourceIdentity]);
 
-  useEffect(() => setFailed(false), [source]);
   useEffect(() => {
     if (!source || failed) return;
     let disposed = false;
@@ -414,10 +422,6 @@ export function Thumbnail({
       : { assetId: asset.id, source: preparedSource, resourceId: preparedResourceId, renderLevel: preparedResult?.renderLevel,
           size: preparedSize ? { ...preparedSize, geometry: preparedGeometry } : undefined });
   }, [asset.id, preparedResourceId, preparedSource, preparedSize, preparedGeometry, preparedResult?.renderLevel]);
-
-  useEffect(() => {
-    setFullImageFailed(false);
-  }, [asset.id, fullSource?.resource?.resourceId]);
 
   useLayoutEffect(() => {
     if (!preparedSize || visibleImage?.source !== preparedSource) return;
@@ -565,9 +569,9 @@ export function Thumbnail({
     }
     debug?.fail();
     if (result && result === fullSource) {
-      setFullImageFailed(true);
+      failFull();
     } else {
-      setFailed(true);
+      failSource();
     }
   };
 

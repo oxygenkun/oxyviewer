@@ -553,6 +553,17 @@ describe("filmstrip thumbnail display retention", () => {
     expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("old");
   });
 
+  it("leases a replacement on its first commit after a stale image fails", async () => {
+    project(2, "evicted");
+    await render("nearby");
+    await act(async () => container.querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(container.querySelector("img")).toBeNull();
+    await act(async () => project(3, "replacement"));
+    expect(container.querySelector("img")?.getAttribute("src")).toContain("replacement");
+    expect(apiMocks.renewMediaResource).toHaveBeenCalledWith("replacement");
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("replacement");
+  });
+
   it("refetches an expired descriptor once and renews active images every ten seconds", async () => {
     vi.useFakeTimers();
     try {
