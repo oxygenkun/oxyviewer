@@ -331,7 +331,14 @@ impl Viewer {
         } else {
             None
         };
-        while !self.grid.thumbnails.defer_filmstrip(waiting_for)
+        let missing_page = !self.grid.viewport.is_empty()
+            && self.grid.visible.is_empty()
+            && self.library.failed.is_none()
+            && self.snapshot_grid();
+        while !self
+            .grid
+            .thumbnails
+            .defer_background(waiting_for, missing_page)
             && let Some((index, priority)) = self.grid.next(
                 self.grid.order_for_thumbnails(&self.session),
                 self.session.prefix(),
@@ -493,21 +500,28 @@ impl Viewer {
                 "photo-grid",
                 rows,
                 cx.processor(move |view, range: Range<usize>, _, cx| {
-                    if range.end + 1 >= rows && view.catalog.request_next_page() {
-                        cx.notify();
-                    }
                     let folders = view.grid.folders.len();
                     let slots = folders + count;
-                    let viewport = view.grid.visible_photos(range.clone(), count);
-                    view.photo_viewport(viewport);
-                    view.grid.max_rows = view.grid.max_rows.max(range.len());
-                    view.pump(cx);
-                    view.summaries(cx);
+                    // UniformList also builds a single row to measure its size.
+                    // Only the actual visible rows reach prepaint.
+                    let visible = range.clone();
+                    let mut report = Some(cx.processor(move |view, _, _, cx| {
+                        if visible.end + 1 >= rows && view.catalog.request_next_page() {
+                            cx.notify();
+                        }
+                        view.photo_viewport(view.grid.visible_photos(visible.clone(), count));
+                        view.grid.max_rows = view.grid.max_rows.max(visible.len());
+                        view.pump(cx);
+                        view.summaries(cx);
+                    }));
                     range
                         .map(|r| {
                             let start = r * cols;
-                            div().flex().h(px(h + 60.)).children(
-                                (start..(start + cols).min(slots)).map(|slot| {
+                            let row = div()
+                                .flex()
+                                .when_some(report.take(), Div::on_children_prepainted);
+                            row.h(px(h + 60.))
+                                .children((start..(start + cols).min(slots)).map(|slot| {
                                     if slot < folders {
                                         view.folder_tile(slot, w, h, cx).into_any_element()
                                     } else if let Some(index) = view.grid_photo(slot - folders) {
@@ -515,8 +529,7 @@ impl Viewer {
                                     } else {
                                         div().w(px(w)).h(px(h + 60.)).into_any_element()
                                     }
-                                }),
-                            )
+                                }))
                         })
                         .collect::<Vec<_>>()
                 }),

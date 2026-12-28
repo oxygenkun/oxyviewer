@@ -75,6 +75,16 @@ enum ScrollSetup {
     Wait(usize),
     Interrupt,
     Recover(usize),
+    Jump,
+    Hold {
+        target: usize,
+        frames: usize,
+        requests: usize,
+    },
+    Released {
+        target: usize,
+        start: Instant,
+    },
 }
 
 impl ScrollSetup {
@@ -86,6 +96,70 @@ impl ScrollSetup {
     ) -> Result<bool, String> {
         match *self {
             Self::Skip => return Ok(false),
+            Self::Jump => {
+                if !v.library.busy && !v.grid.viewport.is_empty() {
+                    let target = v.library.total - 1;
+                    if !v.snapshot_grid() || v.session.loaded(target) {
+                        return Err("Expected a multi-page snapshot".into());
+                    }
+                    v.grid.reveal(target);
+                    *self = Self::Hold {
+                        target,
+                        frames: 0,
+                        requests: 0,
+                    };
+                    cx.notify();
+                }
+            }
+            Self::Hold {
+                target,
+                frames,
+                requests,
+            } => {
+                if !v.grid.viewport.contains(&target) || !v.grid.visible.is_empty() {
+                    return Err("Expected a viewport entirely beyond the loaded prefix".into());
+                }
+                let pending = v.grid.requests - v.grid.images.len();
+                if frames > 0 && v.grid.requests > requests && pending > 1 {
+                    return Err("New requests filled reserved slots during the gap".into());
+                }
+                // Hold new pages for eight frames, without blocking the reader
+                // or the thumbnail workers. Count new starts separately from
+                // old calls that return during the hold.
+                if frames < 8 {
+                    *self = Self::Hold {
+                        target,
+                        frames: frames + 1,
+                        requests: if frames == 0 {
+                            v.grid.requests
+                        } else {
+                            requests
+                        },
+                    };
+                    cx.notify();
+                } else {
+                    println!(
+                        "gap_requests={} pending={pending} loaded={}",
+                        v.grid.requests - requests,
+                        v.session.len()
+                    );
+                    v.probe.as_mut().unwrap().scroll = true;
+                    *self = Self::Released {
+                        target,
+                        start: Instant::now(),
+                    };
+                    cx.notify();
+                }
+            }
+            Self::Released { target, start } => {
+                if let Some(image) = v.grid.images.get(&target) {
+                    if image.is_none() {
+                        return Err("Last photo failed after resuming paging".into());
+                    }
+                    println!("last_photo_ms={:.2}", start.elapsed().as_secs_f64() * 1000.);
+                    *self = Self::Skip;
+                }
+            }
             Self::Interrupt => {
                 if let Some(id) = v.library.session.clone() {
                     if !v.library.paging {
@@ -169,6 +243,12 @@ fn replay(mode: Replay) -> Result<(), String> {
         );
         cx.update(crate::ui::theme::init);
         cx.update(crate::shell::actions::install);
+        let mut setup = match std::env::var("OXY_GPUI_JUMP").as_deref() {
+            Ok("filtered") => ScrollSetup::Refresh,
+            Ok("interrupted") => ScrollSetup::Interrupt,
+            Ok("gap") => ScrollSetup::Jump,
+            _ => ScrollSetup::Skip,
+        };
         let mut model = None;
         let win = cx
             .open_window(size(px(1040.), px(640.)), |window, cx| {
@@ -184,7 +264,9 @@ fn replay(mode: Replay) -> Result<(), String> {
                             v.add(paths.clone(), cx);
                         }
                         Replay::Scroll(root) => {
-                            v.probe = Some(super::perf::GridProbe::offscreen());
+                            let mut probe = super::perf::GridProbe::offscreen();
+                            probe.scroll = !matches!(setup, ScrollSetup::Jump);
+                            v.probe = Some(probe);
                             v.browse(Operation::Open(root.clone()), cx);
                         }
                     }
@@ -198,11 +280,6 @@ fn replay(mode: Replay) -> Result<(), String> {
         let period = Duration::from_secs_f64(1. / 60.);
         let mut first = true;
         let began = Instant::now();
-        let mut setup = match std::env::var("OXY_GPUI_JUMP").as_deref() {
-            Ok("filtered") => ScrollSetup::Refresh,
-            Ok("interrupted") => ScrollSetup::Interrupt,
-            _ => ScrollSetup::Skip,
-        };
         let mut checked = false;
         let mut count = 0;
         loop {

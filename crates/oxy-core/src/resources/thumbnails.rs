@@ -113,11 +113,11 @@ impl ThumbnailSchedule {
         self.preferred = self.preferred.min(first);
     }
 
-    /// Let the filmstrip continue one request at a time while the loupe
-    /// needs its first frame or zoom detail. Always let the next selection
-    /// take the freed slot, even when other reads are still retiring.
-    pub fn defer_filmstrip(&self, waiting_for: Option<AssetKind>) -> bool {
-        waiting_for == Some(AssetKind::Jpeg)
+    /// Leave capacity for a missing viewport page or the JPEG loupe's
+    /// first frame and zoom detail. Keep one reader making progress and
+    /// always let a new selection take a free slot.
+    pub fn defer_background(&self, waiting_for: Option<AssetKind>, missing_page: bool) -> bool {
+        (missing_page || waiting_for == Some(AssetKind::Jpeg))
             && !self.pending.is_empty()
             && self
                 .selected
@@ -220,29 +220,63 @@ mod tests {
     }
 
     #[test]
+    fn missing_page_leaves_room_for_the_target_and_resumes_the_warm_cursor() {
+        with_service(|service| {
+            let mut schedule = ThumbnailSchedule::default();
+            let order = [0, 1, 2, 90_000, 90_001, 90_002];
+            assert!(!schedule.defer_background(None, true));
+            assert_eq!(
+                schedule.next(&order[..3], 3..3, 1, 3, None, |_| false),
+                Some((0, PreviewPriority::Preload))
+            );
+            schedule.started(0, target(0).1, "warm".into());
+            assert!(schedule.defer_background(None, true));
+            assert_eq!(schedule.select(service, Some(target(2)), &[]), Some(2));
+            assert!(!schedule.defer_background(None, true));
+            schedule.started(2, target(2).1, "selection".into());
+            assert!(schedule.defer_background(None, true));
+            assert!(!schedule.defer_background(None, false));
+            for index in 90_000..90_002 {
+                assert_eq!(
+                    schedule.next(&order, 3..6, 1, 3, None, |_| false),
+                    Some((index, PreviewPriority::Visible))
+                );
+                schedule.started(index, target(index).1, index.to_string());
+            }
+            assert_eq!(schedule.next(&order, 3..6, 1, 3, None, |_| false), None);
+            assert!(schedule.finish(service, 0, true));
+            assert_eq!(
+                schedule.next(&order, 3..6, 1, 3, None, |i| i >= 90_000),
+                Some((1, PreviewPriority::Preload))
+            );
+            schedule.clear(service);
+        });
+    }
+
+    #[test]
     fn filmstrip_can_keep_warming_under_pressure_without_blocking_selection() {
         with_service(|service| {
             let mut schedule = ThumbnailSchedule::default();
-            assert!(!schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            assert!(!schedule.defer_background(Some(AssetKind::Jpeg), false));
             for i in 0..4 {
                 schedule.started(i, target(i).1, i.to_string());
-                assert!(schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+                assert!(schedule.defer_background(Some(AssetKind::Jpeg), false));
             }
-            assert!(!schedule.defer_filmstrip(None));
-            assert!(!schedule.defer_filmstrip(Some(AssetKind::Heif)));
+            assert!(!schedule.defer_background(None, false));
+            assert!(!schedule.defer_background(Some(AssetKind::Heif), false));
             assert_eq!(schedule.select(service, Some(target(1)), &[]), None);
-            assert!(schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            assert!(schedule.defer_background(Some(AssetKind::Jpeg), false));
             assert_eq!(schedule.select(service, Some(target(4)), &[]), None);
-            assert!(!schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            assert!(!schedule.defer_background(Some(AssetKind::Jpeg), false));
             assert!(!schedule.finish(service, 0, false));
             let (i, _) = schedule.next(&[1, 2], 0..2, 1, 5, None, |_| false).unwrap();
             assert_eq!(i, 4);
             schedule.started(i, target(i).1, "new".into());
             for i in [4, 3, 2, 1] {
-                assert!(schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+                assert!(schedule.defer_background(Some(AssetKind::Jpeg), false));
                 assert!(schedule.finish(service, i, i != 4));
             }
-            assert!(!schedule.defer_filmstrip(Some(AssetKind::Jpeg)));
+            assert!(!schedule.defer_background(Some(AssetKind::Jpeg), false));
             schedule.clear(service);
         });
     }

@@ -408,6 +408,11 @@ OXY_GPUI_JUMP=1 cargo run --locked --release -p oxyviewer-gpui --features qualit
 三次跳页分别记录目标视口第一张可画和全部可画的 `first_proxy_ms`、
 `ready_proxy_ms`。若需要检查无匹配筛选，改用 `OXY_GPUI_JUMP=filtered`。
 探针先刷新目录，等缩略图和摘要排空后清除筛选，再跳页。此时三个目标均已预热。
+用 `OXY_GPUI_JUMP=gap` 检查完全缺页时的预热。选一个末屏完全落在前 128 项以外的
+照片目录，例如 `tests/perf/generated/resource-stress-small-grid-600`。离屏探针先跳至末屏，
+推迟补页八帧，记录新申请数 `gap_requests` 和仍在途数量 `pending`。旧请求可以继续完成。
+新申请挤占预留槽位时直接报错。`last_photo_ms` 从恢复补页算到末张图片送达网格。
+
 用 `OXY_GPUI_JUMP=interrupted` 检查补页期间连续切换到两个无效位置。
 目录至少要有 129 张照片。原目录应保留错误提示并输出完整的 `recovered_prefix`，
 随后再跳页。只改游标交接时可先执行下面三项短测。

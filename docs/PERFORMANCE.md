@@ -96,6 +96,12 @@ session and directory, even if validation finished before the page arrived.
 An unchanged listing keeps the displayed grid and its thumbnails.
 A fresh grid starts up to four thumbnails before its first layout. The virtual
 list takes over priority once the visible range is known.
+Only rows reaching prepaint report the viewport. Measuring the first
+row cannot change scheduling. While the entire requested viewport
+[awaits a snapshot page](research/2026-12-29-grid-work.md#capacity-for-a-missing-viewport),
+GPUI lets old reads finish and admits one background reader at a time.
+A new selection can still take the next free slot. Any loaded visible
+photo, a page error or a return to loaded rows restores normal admission.
 
 In GPUI, a grid selection requests details immediately and defers large-image
 decoding until Loupe opens. The inspector keeps its fields in place and shows
