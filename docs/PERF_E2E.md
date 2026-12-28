@@ -352,6 +352,14 @@ The 800/150 ms first-preview budgets are unchanged.
 后台组还会等待标签扫描完成和最新索引队列排空。队列快照过期时继续等待。
 检查实际重叠时间，短任务可能在播放前已经完成。此场景不启动人物分析。
 
+已有完整日志时，用 `node tests/perf/zoom-report.mjs <同组报告路径…>` 分别复算
+`mixed-control` 和 `mixed-browse`。要求 30 次放大记录齐全，第 4 张与第 5 张之间
+有同一静音会话播放、暂停、定位、继续播放和释放的记录。后台组须有有效的排空快照。
+`sessions[].mixed` 中的 `firstProgressPollMs` 和 `releaseMs` 从选中视频起算，
+前者为首次确认播放位置达到 150 ms 的轮询，不能用来判断首帧。另列
+`progress` 和 `otherReleases`。旧探针有时会[多打开一次视频](research/2026-12-29-loupe-pan.md#reopening-video-during-the-mixed-probe)，
+额外释放次数不同的报告不能合并。缺少焦点或可见区域记录的早期报告无法复算。
+
 ### 网格与胶片栏快速检查
 
 运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选

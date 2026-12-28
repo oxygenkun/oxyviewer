@@ -71,6 +71,62 @@ function tileTimings(marks, nativeLines) {
   return result;
 }
 
+// The mixed probe leaves the loupe after photo four. Match the video by
+// session and require its release before photo five. A poll is evidence of
+// playback progress, not a timestamp for frame presentation.
+function mixedTimings(marks, mode, count) {
+  if (count !== 30) throw new Error("Expected 30 mixed browse photos");
+  const progress = marks.filter(m => m.name === "mixed:progress");
+  const stages = ["start", "before-video", "after-video", "after-zoom"];
+  if (progress.length < stages.length || progress.some(({ detail: d }, i) =>
+    d?.stage !== (stages[i] ?? "draining") || d.failed !== 0 || d.cancelled !== false ||
+    !Number.isSafeInteger(d.processed) || d.processed < 0 ||
+    [d.stale, d.indexing, d.running].some(flag => typeof flag !== "boolean"))) throw new Error("Invalid mixed scan progress");
+  const last = progress.at(-1).detail;
+  if (mode === "mixed-browse" && (last.stale !== false || last.indexing !== false ||
+    last.running !== false || !last.processed)) throw new Error("Mixed workload did not drain");
+
+  const one = (name, selection) => {
+    const matches = marks.filter(m => m.name === name && (!selection || m.detail?.selection === selection));
+    if (matches.length !== 1) throw new Error("Expected one " + name);
+    return matches[0];
+  };
+  const open = one("mixed:video");
+  const closed = one("video:closed");
+  const polls = marks.filter(m => m.name === "video:poll");
+  const id = polls[0]?.detail?.id;
+  if (!Number.isSafeInteger(id) || closed.detail?.assetName !== "playback.y4m" ||
+    polls.some(({ detail: d }) => d?.id !== id || d.name !== closed.detail.assetName ||
+      d.muted !== true || d.ended !== false || typeof d.paused !== "boolean" || !Number.isFinite(d.positionMs))) {
+    throw new Error("Invalid mixed video session");
+  }
+  const playing = polls.find(({ detail: d }) => !d.paused && d.positionMs >= 150 && d.positionMs < 2000);
+  const pauses = polls.filter(({ detail: d }) => d.paused && d.positionMs < 2500);
+  const target = polls.find(({ detail: d }) => d.paused && Math.abs(d.positionMs - 3000) < 100);
+  const resumed = polls.find(({ detail: d }) => !d.paused && d.positionMs >= 3150);
+  const releases = marks.filter(m => m.name === "video:released");
+  const matching = releases.filter(m => m.detail?.id === id);
+  if (matching.length !== 1) throw new Error("Missing or repeated mixed video release");
+  const [release] = matching;
+  const timeline = [progress[0], one("zoom:select", 1), one("zoom:viewport", 4), progress[1], open,
+    playing, pauses[0], pauses[1], target, resumed, release, closed, progress[2], one("zoom:select", 5),
+    one("zoom:viewport", 30), ...progress.slice(3), one("resource:stress-complete"), one("harness:done")];
+  let previous = -1;
+  for (const mark of timeline) {
+    const index = marks.indexOf(mark, previous + 1);
+    if (index < 0 || !Number.isFinite(mark.t) || mark.t < (marks[previous]?.t ?? 0)) {
+      throw new Error("Invalid mixed video or zoom handoff");
+    }
+    previous = index;
+  }
+  return {
+    firstProgressPollMs: playing.t - open.t, releaseMs: release.t - open.t,
+    otherReleases: releases.length - 1,
+    progress: progress.map(({ t, detail: { stage, processed, running, indexing, stale } }) =>
+      ({ stage, t, processed, running, indexing, stale })),
+  };
+}
+
 export function zoomReport(reports) {
   if (!reports.length) throw new Error("Pass one or more WebView zoom reports");
   const { scenario, userAgent } = reports[0];
@@ -90,7 +146,8 @@ export function zoomReport(reports) {
     }
     const current = complete[0].detail?.mode;
     mode ??= current;
-    if (!["loupe-pan", "loupe-early"].includes(mode) || current !== mode
+    const mixed = mode === "mixed-browse" || mode === "mixed-control";
+    if ((!mixed && !["loupe-pan", "loupe-early"].includes(mode)) || current !== mode
       || report.scenario !== scenario || report.userAgent !== userAgent) {
       throw new Error(label + ": incompatible mode, scenario or WebView");
     }
@@ -100,8 +157,12 @@ export function zoomReport(reports) {
     const tiles = tileTimings(marks, report.nativeLines ?? []);
     const samples = zoomSamples(marks, files, mode === "loupe-pan").map(({ file, ...sample }, i) =>
       ({ selection: i + 1, format: extname(file).slice(1).toUpperCase(), ...sample, tiles: tiles.get(i + 1) ?? null }));
-    return { generatedAt, errors, summary: summarize(samples), samples };
+    return { generatedAt, errors, summary: summarize(samples), samples,
+      ...(mixed && { mixed: mixedTimings(marks, mode, samples.length) }) };
   });
+  if (sessions.some(s => s.mixed?.otherReleases !== sessions[0].mixed?.otherReleases)) {
+    throw new Error("Incompatible video session counts across mixed runs");
+  }
   const rows = sessions.flatMap(session => session.samples);
   const group = key => Object.fromEntries(
     Array.from(Map.groupBy(rows, key), ([name, subset]) => [name, summarize(subset)]));
@@ -118,6 +179,9 @@ if (import.meta.main) {
   });
   const result = zoomReport(reports);
   console.log(JSON.stringify(result, null, 2));
+  if (result.sessions.some(session => session.mixed?.otherReleases)) {
+    console.error("Additional video sessions released, see sessions[].mixed.otherReleases");
+  }
   if (result.errorCount) {
     console.error(`${result.errorCount} image delivery error(s), see sessions[].errors`);
     process.exitCode = 1;

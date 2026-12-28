@@ -5,11 +5,25 @@ import { activatePerfProbe, onPerfMark } from "./perfProbe";
 import { centerTilesReady, loupeTileCoverage, trackLoupeTiles, visibleHeifLayer } from "./loupeTileCoverage";
 import { runEarlyZoomProbe } from "./loupeZoomProbe";
 
+const store = vi.hoisted(() => ({ select: vi.fn(), setState: vi.fn() }));
 vi.mock("@/store", () => ({ useWorkspaceStore: {
-  getState: () => ({ select: vi.fn() }), setState: vi.fn(),
+  getState: () => ({ select: store.select }), setState: store.setState,
 } }));
 vi.mock("@/lib/projection/imageProjection", () => ({ getImageProjection: () => undefined }));
 vi.mock("@/lib/cache/browserImageCache", () => ({ getBrowserImageStats: () => ({ count: 0 }) }));
+
+it("selects the fifth photo before reopening the loupe after video playback", async () => {
+  const photo = { id: "five", kind: "jpeg", name: "five.jpg" } as AssetSummary;
+  store.select.mockClear();
+  store.setState.mockClear();
+  // Stop at the first DOM check. The closed video is still active in grid view.
+  await expect(runEarlyZoomProbe([photo], new AbortController().signal, "loupe-early", 4))
+    .rejects.toThrow("Wrong zoom selection");
+  expect(store.select).toHaveBeenCalledExactlyOnceWith("five");
+  const opened = store.setState.mock.calls.findIndex(([update]) => update.view === "loupe");
+  expect(opened).toBeGreaterThanOrEqual(0);
+  expect(store.select.mock.invocationCallOrder[0]).toBeLessThan(store.setState.mock.invocationCallOrder[opened]);
+});
 
 it.each([1, 3])("separates dispatch and the first callback from a response on frame %i", async (responseFrame) => {
   activatePerfProbe();

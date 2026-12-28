@@ -75,7 +75,8 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
   const failures: number[] = [];
   try {
     flushSync(() => useWorkspaceStore.setState({
-      view: "loupe", ...(pan && { loupeWheelZoom: false }), inputConfig: { path: "", issues: [], bindings: [{
+      ...(!offset && { view: "loupe" as const }), ...(pan && { loupeWheelZoom: false }),
+      inputConfig: { path: "", issues: [], bindings: [{
         scope: "loupe", commands: ["loupe.actual"], repeat: false,
         input: { key: "1", ctrl: false, alt: false, shift: false, meta: false },
       }, {
@@ -88,7 +89,12 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       const selection = offset + index + 1;
       const selected = performance.now();
       perfMark("zoom:select", { selection, assetName: asset.name });
-      flushSync(() => useWorkspaceStore.getState().select(asset.id));
+      flushSync(() => {
+        useWorkspaceStore.getState().select(asset.id);
+        // Escape left the video selected in the grid. Reopening the loupe
+        // before selecting the next photo would launch a second player.
+        if (offset && index === 0) useWorkspaceStore.setState({ view: "loupe" });
+      });
       const skip = rapid && selection < photos.length;
       const delay = skip ? (mode === "loupe-tour" ? 500 : 80) : rapid ? 0 : [0, 50, 150, 500][(selection - 1) % 4];
       if (delay) await new Promise(resolve => setTimeout(resolve, Math.max(0, delay - (performance.now() - selected))));

@@ -221,3 +221,64 @@ test("WebView rejects ambiguous generations and does not pair partial or wrong n
     assert.equal(tileDetails(report).visibleDrawToFrameMs, 1);
   }
 });
+
+function mixedSession(mode = "mixed-browse") {
+  const progress = stage => ({ name: "mixed:progress", detail: { stage, processed: mode === "mixed-control" ? 0 : 80,
+    stale: false, indexing: false, running: false, cancelled: false, failed: 0 } });
+  const poll = (positionMs, paused) => ({ name: "video:poll",
+    detail: { id: 3, name: "playback.y4m", muted: true, ended: false, positionMs, paused } });
+  const photos = Array.from({ length: 30 }, (_, i) => sample(i + 1, i + ".NEF", [0, 50, 150, 500][i % 4]));
+  const marks = [
+    progress("start"), ...photos.slice(0, 4).flat(), progress("before-video"), { name: "mixed:video" },
+    poll(0, false), poll(250, false), poll(300, true), poll(300, true), poll(3000, true), poll(3250, false),
+    { name: "video:released", detail: { id: 3 } }, { name: "video:closed", detail: { assetName: "playback.y4m" } },
+    progress("after-video"), ...photos.slice(4).flat(), { name: "video:released", detail: { id: 4 } },
+    progress("after-zoom"), { name: "resource:stress-complete", detail: { mode } },
+    { name: "harness:done", detail: { reason: "complete" } },
+  ];
+  return { ...session("mix"), marks: marks.map((m, i) => ({ ...m, t: i * 10 })) };
+}
+
+test("mixed zoom sessions keep playback polls and background completion separate", () => {
+  for (const mode of ["mixed-control", "mixed-browse"]) {
+    const report = zoomReport([mixedSession(mode)]);
+    const { mixed } = report.sessions[0];
+    assert.equal(report.total.count, 30);
+    assert.equal(mixed.firstProgressPollMs, 20);
+    assert.equal(mixed.releaseMs, 70);
+    assert.equal(mixed.otherReleases, 1);
+    assert.equal(mixed.progress.at(-1).processed, mode === "mixed-control" ? 0 : 80);
+  }
+});
+
+test("mixed reports allow delayed background drain and isolate runs that reopened the video", () => {
+  const clean = mixedSession();
+  clean.generatedAt = "no-reopen";
+  clean.marks = clean.marks.filter(m => m.detail?.id !== 4);
+  const end = clean.marks.at(-3);
+  clean.marks.splice(-2, 0, { ...end, detail: { ...end.detail, stage: "draining" } });
+  end.detail.indexing = true;
+  const { mixed } = zoomReport([clean]).sessions[0];
+  assert.equal(mixed.otherReleases, 0);
+  assert.equal(mixed.progress.at(-1).stage, "draining");
+  assert.throws(() => zoomReport([clean, mixedSession()]), /video session counts/);
+});
+
+test("mixed zoom cannot hide an incomplete scan, wrong session or missing video handoff", () => {
+  for (const change of [
+    marks => marks.find(m => m.name === "video:released").detail.id++,
+    marks => marks.find(m => m.detail?.positionMs === 3000).detail.paused = false,
+    marks => marks.find(m => m.detail?.positionMs === 3250).detail.muted = false,
+    marks => marks.find(m => m.name === "video:closed").t = 0,
+    marks => marks.find(m => m.detail?.stage === "before-video").detail.failed++,
+    marks => marks.at(-3).detail.stale = true,
+    marks => marks.at(-3).detail.indexing = true,
+    marks => marks.at(-3).detail.running = true,
+    marks => marks.splice(1, 0, marks.splice(25, 1)[0]),
+    marks => marks.splice(-10, 6),
+  ]) {
+    const run = mixedSession();
+    change(run.marks);
+    assert.throws(() => zoomReport([run]));
+  }
+});
