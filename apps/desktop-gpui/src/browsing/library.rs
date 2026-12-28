@@ -111,6 +111,7 @@ pub struct Library {
     pub revision: Option<u64>,
     pub generation: usize,
     pub paging: bool,
+    pub(crate) pending_page: Option<Cursor>,
     pub tree_busy: bool,
     pub tree_dirty: bool,
     pub next: Option<Cursor>,
@@ -120,6 +121,24 @@ pub struct Library {
 }
 
 impl Library {
+    fn start_page(&mut self, operation: &Operation, session: &crate::workspace::Session) {
+        // The old callback loses its generation on navigation. Keep the
+        // committed folder pageable until a replacement actually arrives.
+        if self.navigating.is_some() {
+            if let Some(cursor) = self.pending_page.take() {
+                self.next = cursor.resume(session, self.total);
+            }
+        } else {
+            self.next = None;
+            self.failed = None;
+            self.pending_page = match operation {
+                Operation::More(cursor) => Some(cursor.clone()),
+                _ => None,
+            };
+        }
+        self.paging = self.pending_page.is_some();
+    }
+
     pub fn can_navigate(&self) -> bool {
         !self.busy || self.paging || self.navigating.is_some()
     }
@@ -290,12 +309,7 @@ impl crate::Viewer {
 
     pub fn browse(&mut self, operation: Operation, cx: &mut gpui::Context<Self>) {
         let layout = self.layout;
-        let retry = if let Operation::More(cursor) = &operation {
-            Some(cursor.clone())
-        } else {
-            None
-        };
-        let more = retry.is_some();
+        let more = matches!(operation, Operation::More(_));
         let target = match &operation {
             Operation::Open(dir) | Operation::Resume(_, dir) | Operation::Directory(_, dir)
                 if !self.library.returning =>
@@ -352,18 +366,14 @@ impl crate::Viewer {
         if !more {
             self.grid.pending_step = None;
             self.catalog.leave();
+            self.library.notice = None;
         }
-        self.library.failed = None;
-        self.library.paging = more;
+        self.library.start_page(&operation, &self.session);
         self.library.generation += 1;
         let generation = self.library.generation;
         let (tx, rx) = async_channel::bounded(1);
         self.library.busy = true;
-        self.library.notice = None;
         self.library.failed_root = None;
-        if !more {
-            self.library.next = None;
-        }
 
         cx.notify();
         let _ = self.services.pages.force_send(PageJob {
@@ -383,6 +393,7 @@ impl crate::Viewer {
                 view.library.navigating = None;
                 view.library.busy = false;
                 view.library.paging = false;
+                let retry = view.library.pending_page.take();
                 let start = retry.as_ref().map_or(0, |c| c.offset);
                 let result = result.and_then(|page| {
                     if more
@@ -404,6 +415,7 @@ impl crate::Viewer {
                 });
                 match result {
                     Ok(page) => {
+                        view.library.failed = None;
                         if let Some(activation) = page.activation {
                             activation.activate();
                         }
@@ -542,7 +554,9 @@ impl crate::Viewer {
                         }
                         view.library.notice = Some(e);
                         view.grid.pending_step = None;
-                        view.library.failed = retry;
+                        if more {
+                            view.library.failed = retry;
+                        }
                     }
                 }
                 cx.notify();

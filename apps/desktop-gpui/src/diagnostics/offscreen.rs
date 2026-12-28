@@ -69,13 +69,15 @@ enum Replay {
     Scroll(PathBuf),
 }
 
-enum FilterReplay {
+enum ScrollSetup {
     Skip,
     Refresh,
     Wait(usize),
+    Interrupt,
+    Recover(usize),
 }
 
-impl FilterReplay {
+impl ScrollSetup {
     fn pending(
         &mut self,
         v: &mut Viewer,
@@ -84,6 +86,46 @@ impl FilterReplay {
     ) -> Result<bool, String> {
         match *self {
             Self::Skip => return Ok(false),
+            Self::Interrupt => {
+                if let Some(id) = v.library.session.clone() {
+                    if !v.library.paging {
+                        let next = v.next_folder_page().ok_or("Expected a multi-page folder")?;
+                        v.browse(Operation::More(next), cx);
+                    }
+                    // A photo cannot contain a subdirectory. Queue two rejected
+                    // destinations before the outstanding page can be applied.
+                    let photo = v.session.path(0).to_owned();
+                    let generation = v.library.generation;
+                    for name in ["one", "two"] {
+                        v.browse(Operation::Directory(id.clone(), photo.join(name)), cx);
+                    }
+                    if v.library.generation != generation + 2 {
+                        return Err("Expected both navigations to supersede the page".into());
+                    }
+                    *self = Self::Recover(v.grid.epoch);
+                }
+            }
+            Self::Recover(epoch) => {
+                if v.grid.epoch != epoch || v.library.directory.as_deref() != Some(root) {
+                    return Err("Rejected navigation replaced the original folder".into());
+                }
+                if !v.library.busy {
+                    if v.library.next.is_none() && v.session.prefix() != v.library.total {
+                        return Err(format!(
+                            "Lost page after rejected navigation: prefix={} total={}",
+                            v.session.prefix(),
+                            v.library.total
+                        ));
+                    }
+                    if v.session.prefix() == v.library.total {
+                        if v.library.notice.is_none() {
+                            return Err("Missing failed navigation notice".into());
+                        }
+                        println!("recovered_prefix={}", v.session.prefix());
+                        *self = Self::Skip;
+                    }
+                }
+            }
             Self::Refresh => {
                 if let Some(session) = v.library.session.clone()
                     && !v.library.busy
@@ -156,10 +198,10 @@ fn replay(mode: Replay) -> Result<(), String> {
         let period = Duration::from_secs_f64(1. / 60.);
         let mut first = true;
         let began = Instant::now();
-        let mut filter = if std::env::var("OXY_GPUI_JUMP").as_deref() == Ok("filtered") {
-            FilterReplay::Refresh
-        } else {
-            FilterReplay::Skip
+        let mut setup = match std::env::var("OXY_GPUI_JUMP").as_deref() {
+            Ok("filtered") => ScrollSetup::Refresh,
+            Ok("interrupted") => ScrollSetup::Interrupt,
+            _ => ScrollSetup::Skip,
         };
         let mut checked = false;
         let mut count = 0;
@@ -187,7 +229,7 @@ fn replay(mode: Replay) -> Result<(), String> {
                                     v.grid.images.len(), v.management.cursor, v.library.notice
                                 ));
                             }
-                            if first || filter.pending(v, root, cx)? {
+                            if first || setup.pending(v, root, cx)? {
                                 return Ok(false);
                             }
                             // Fail a bad jump once warming drains, without scanning

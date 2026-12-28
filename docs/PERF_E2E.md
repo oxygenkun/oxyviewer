@@ -408,7 +408,15 @@ OXY_GPUI_JUMP=1 cargo run --locked --release -p oxyviewer-gpui --features qualit
 三次跳页分别记录目标视口第一张可画和全部可画的 `first_proxy_ms`、
 `ready_proxy_ms`。若需要检查无匹配筛选，改用 `OXY_GPUI_JUMP=filtered`。
 探针先刷新目录，等缩略图和摘要排空后清除筛选，再跳页。此时三个目标均已预热。
-两种模式最后都检查 100 个热滚动间隔、请求次数、失败和退出租约。
+用 `OXY_GPUI_JUMP=interrupted` 检查补页期间连续切换到两个无效位置。
+目录至少要有 129 张照片。原目录应保留错误提示并输出完整的 `recovered_prefix`，
+随后再跳页。只改游标交接时可先执行下面三项短测。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- browsing::library::paging::
+```
+
+各模式最后都检查 100 个热滚动间隔、请求次数、失败和退出租约。
 不设置环境变量则只预热和热滚动。模拟帧不用于窗口放行。
 
 ### 选择后立即放大

@@ -141,7 +141,7 @@ mod tests {
         app::profile::Profile,
         browsing::{
             grid::Grid,
-            library::{Operation, page},
+            library::{Library, Operation, page},
         },
         workspace::Layout,
     };
@@ -170,6 +170,51 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn superseded_jump_resumes_at_the_first_gap_until_a_folder_is_accepted() {
+        let mut session = Session::default();
+        session.insert_page(0, photos(0, FIRST_PAGE));
+        let mut library = Library {
+            total: 100_000,
+            ..Default::default()
+        };
+        let jump = Cursor {
+            session: "session".into(),
+            directory: "photos".into(),
+            offset: 89_728,
+            revision: Some(7),
+            sort: AssetSort::Name,
+            direction: SortDirection::Descending,
+        };
+        library.start_page(&Operation::More(jump), &session);
+        assert!(library.paging);
+        for target in ["one", "two"] {
+            library.navigating = Some(target.into());
+            library.start_page(
+                &Operation::Directory("session".into(), target.into()),
+                &session,
+            );
+            assert!(!library.paging);
+            let cursor = library.next.as_ref().unwrap();
+            assert_eq!(cursor.offset, FIRST_PAGE);
+            assert_eq!(cursor.directory, Path::new("photos"));
+            assert_eq!(cursor.revision, Some(7));
+            assert_eq!(cursor.direction, SortDirection::Descending);
+        }
+        // A page that already failed still requires an explicit retry.
+        library.failed = library.next.take();
+        library.start_page(&Operation::Open("other".into()), &session);
+        assert!(library.next.is_none());
+        assert_eq!(library.failed.as_ref().unwrap().offset, FIRST_PAGE);
+        // Revalidation replaces the snapshot. Do not resurrect its old cursor.
+        library.navigating = None;
+        library.start_page(
+            &Operation::Revalidated("session".into(), "photos".into()),
+            &session,
+        );
+        assert!(library.next.is_none() && library.failed.is_none());
     }
 
     #[test]

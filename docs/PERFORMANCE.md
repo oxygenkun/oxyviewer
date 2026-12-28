@@ -86,6 +86,10 @@ replaceable pending page so a slow listing can be superseded. Readers use the
 Core directory snapshot and prepare the queue change without applying it.
 Only the latest successful navigation changes the media and tree queues and
 replaces the current page. File actions continue to use the committed page.
+If [navigation fails during paging](research/2026-12-29-grid-work.md#interrupted-gpui-paging),
+the committed folder resumes at its first gap with the current viewport
+still eligible for priority. A previously failed page keeps its explicit
+retry. Late replies from superseded readers cannot advance either cursor.
 A cached first page can precede background validation. When the listing
 changes, the GPUI grid reloads from the new snapshot for the matching
 session and directory, even if validation finished before the page arrived.

@@ -436,13 +436,14 @@ impl Viewer {
                     self.browse(crate::browsing::library::Operation::Open(root.clone()), cx);
                 }
             }
-            More if self.can_load() => {
+            More if self.can_load() && !self.library.busy => {
                 if let Some(cursor) = self
                     .library
                     .failed
                     .take()
                     .or_else(|| self.library.next.take())
                 {
+                    self.library.notice = None;
                     self.browse(crate::browsing::library::Operation::More(cursor), cx);
                 }
             }
