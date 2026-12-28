@@ -42,7 +42,7 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   const release = id ? retainMediaResource(id) : undefined;
   try {
     if (id && !await renewMediaResource(id)) throw new Error("Full image resource expired");
-    await preloadBrowserImage(result.url, signal, id);
+    await preloadBrowserImage(result.url, signal, id, result);
   } finally {
     release?.();
   }

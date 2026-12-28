@@ -25,7 +25,7 @@ it("holds the sequential slot through an interim RAW result and browser decode",
   store.setState({ records: { "/raw": { sourceRevision: "one", status: "ready", result: full } } });
   await loading;
   expect(mocks.generated).toHaveBeenCalledWith(asset, "full", expect.any(AbortSignal), "preload");
-  expect(mocks.preload).toHaveBeenCalledWith("full", expect.any(AbortSignal), "full-id");
+  expect(mocks.preload).toHaveBeenCalledWith("full", expect.any(AbortSignal), "full-id", full);
   expect(mocks.release).toHaveBeenCalledOnce();
 });
 it("releases the slot when an interim request is invalidated", async () => {

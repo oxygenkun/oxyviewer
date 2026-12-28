@@ -168,3 +168,38 @@ it("does not repopulate a cleared cache from a late browser decode", async () =>
     vi.unstubAllGlobals();
   }
 });
+
+it("declines speculative Full before loading and rechecks protected pixels after decode", async () => {
+  const { preloadBrowserImage } = await import("./browserImageCache");
+  clearBrowserImageResources();
+  const half = { width: 8192, height: 8192 };
+  protectBrowserImages(["selected", "return"]);
+  markBrowserImageReady("selected", half);
+  let finish!: () => void;
+  let image!: { onload?: () => void };
+  const created = vi.fn();
+  class DeferredImage {
+    naturalWidth = half.width;
+    naturalHeight = half.height;
+    src = "";
+    onload?: () => void;
+    constructor() { created(); image = this; }
+    decode() { return new Promise<void>((resolve) => { finish = resolve; }); }
+  }
+  vi.stubGlobal("Image", DeferredImage);
+  try {
+    await preloadBrowserImage("too-large", undefined, undefined, { ...half, width: 8193 });
+    expect(created).not.toHaveBeenCalled();
+    const pending = preloadBrowserImage("neighbor", undefined, undefined, half);
+    image.onload!();
+    markBrowserImageReady("return", half);
+    finish();
+    await pending;
+    expect(isBrowserImageReady("neighbor")).toBe(false);
+    expect(isBrowserImageReady("selected")).toBe(true);
+    expect(isBrowserImageReady("return")).toBe(true);
+  } finally {
+    clearBrowserImageResources();
+    vi.unstubAllGlobals();
+  }
+});

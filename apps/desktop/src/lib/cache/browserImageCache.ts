@@ -159,13 +159,24 @@ export function discardBrowserImageResource(url: string | undefined): void {
   retainedDecodedBytes -= resource.decodedBytes;
 }
 
+// Only speculative Full uses this gate. A mounted consumer always has priority.
+// The filmstrip bounds the protected set, so this never scans the entire cache.
+function canPreload(size: BrowserImageSize): boolean {
+  let available = BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes;
+  for (const url of protectedUrls) available -= readyImages.get(url)?.decodedBytes ?? 0;
+  return estimateDecodedBytes(size) <= available;
+}
+
 /** Loads and decodes an image so a later loupe switch can paint it immediately. */
-export function preloadBrowserImage(url: string, signal?: AbortSignal, resourceId?: string): Promise<void> {
+export function preloadBrowserImage(
+  url: string, signal?: AbortSignal, resourceId?: string, size?: BrowserImageSize,
+): Promise<void> {
   if (readyImages.has(url)) {
     touchBrowserImage(url);
     return Promise.resolve();
   }
 
+  if (size && !canPreload(size)) return Promise.resolve();
   const requestGeneration = generation;
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
@@ -185,6 +196,12 @@ export function preloadBrowserImage(url: string, signal?: AbortSignal, resourceI
       reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
     };
     image.onload = () => {
+      const actual = { width: image.naturalWidth, height: image.naturalHeight };
+      if (readyImages.has(url) || !canPreload(actual)) {
+        cleanup();
+        resolve();
+        return;
+      }
       void image.decode()
         .catch(() => undefined)
         .then(() => {
@@ -194,10 +211,10 @@ export function preloadBrowserImage(url: string, signal?: AbortSignal, resourceI
             reject(new Error("Image preload was invalidated"));
             return;
           }
-          markBrowserImageReady(url, {
-            width: image.naturalWidth,
-            height: image.naturalHeight,
-          }, image, resourceId);
+          // The selected photo may have completed while this image decoded.
+          if (!readyImages.has(url) && canPreload(actual)) {
+            markBrowserImageReady(url, actual, image, resourceId);
+          }
           cleanup();
           resolve();
         });
