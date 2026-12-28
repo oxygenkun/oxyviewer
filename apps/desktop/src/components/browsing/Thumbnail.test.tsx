@@ -268,6 +268,84 @@ describe("filmstrip thumbnail display retention", () => {
     expect(apiMocks.generatedPreview.mock.calls.map(([, level]) => level)).toEqual(["full"]);
   });
 
+  it.each(["load", "decode", "renew"])("keeps a healthy Full after the first thumbnail fails to %s", async failure => {
+    apiMocks.tauri = true;
+    const ready = vi.fn();
+    const error = vi.fn();
+    publishRaw("thumbnail");
+    publishRaw("full");
+    if (failure === "renew") {
+      apiMocks.renewMediaResource.mockImplementation(async id => id !== "first-thumbnail");
+    }
+    if (failure === "decode") {
+      Object.defineProperty(HTMLImageElement.prototype, "decode", { configurable: true,
+        value: vi.fn().mockRejectedValueOnce(new Error("stale base")).mockResolvedValue(undefined) });
+    }
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}>
+        <Thumbnail asset={rawFirst} large onFullReady={ready} onPreviewError={error} />
+      </QueryClientProvider>));
+      if (failure !== "renew") {
+        const base = container.querySelector("img")!;
+        expect(base.src).toContain("first-thumbnail");
+        await act(async () => base.dispatchEvent(new Event(failure === "load" ? "error" : "load")));
+      }
+      const full = container.querySelector("img")!;
+      expect(full?.src).toContain("first-full");
+      expect(ready).not.toHaveBeenCalled();
+      expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("first-full");
+      await act(async () => full.dispatchEvent(new Event("load")));
+      expect(ready).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenLastCalledWith(undefined);
+      expect(apiMocks.generatedPreview.mock.calls.map(([, level]) => level)).toEqual(["full"]);
+      expect(apiMocks.preloadFolderThumbnail).not.toHaveBeenCalled();
+    } finally {
+      apiMocks.renewMediaResource.mockResolvedValue(true);
+    }
+  });
+
+  it("advances to a late Full after a failed base without retrying it on a second failure", async () => {
+    const ready = vi.fn();
+    publishRaw("thumbnail");
+    await act(async () => root.render(<QueryClientProvider client={client}>
+      <Thumbnail asset={rawFirst} large onFullReady={ready} />
+    </QueryClientProvider>));
+    const fail = async () => act(async () => container.querySelector("img")!.dispatchEvent(new Event("error")));
+    await fail();
+    expect(container.querySelector("img")).toBeNull();
+    await act(async () => publishRaw("full"));
+    expect(container.querySelector("img")?.src).toContain("first-full");
+    await fail();
+    expect(container.querySelector("img")).toBeNull();
+    expect(ready).not.toHaveBeenCalled();
+  });
+
+  it("keeps a painted thumbnail when its renewal fails during Full decode", async () => {
+    const ready = vi.fn();
+    let expire!: (live: boolean) => void;
+    apiMocks.renewMediaResource.mockImplementation(id => id === "first-thumbnail"
+      ? new Promise(resolve => { expire = resolve; }) : Promise.resolve(true));
+    try {
+      publishRaw("thumbnail");
+      publishRaw("full");
+      await act(async () => root.render(<QueryClientProvider client={client}>
+        <Thumbnail asset={rawFirst} large onFullReady={ready} />
+      </QueryClientProvider>));
+      const base = container.querySelector("img")!;
+      await act(async () => base.dispatchEvent(new Event("load")));
+      const full = container.querySelector(".thumbnail__pending-image")!;
+      expect(apiMocks.renewMediaResource).toHaveBeenCalledTimes(2);
+      await act(async () => expire(false));
+      expect(base.isConnected).toBe(true);
+      expect(full.isConnected).toBe(true);
+      expect(apiMocks.generatedPreview).not.toHaveBeenCalled();
+      await act(async () => full.dispatchEvent(new Event("load")));
+      expect(ready).toHaveBeenCalledTimes(1);
+    } finally {
+      apiMocks.renewMediaResource.mockResolvedValue(true);
+    }
+  });
+
   it("falls back to the late thumbnail when the first Full fails", async () => {
     const ready = vi.fn();
     publishRaw("full");

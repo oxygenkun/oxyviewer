@@ -1,7 +1,7 @@
 import { createPortal } from "react-dom";
 import { Play } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   generatedPreview,
   isTauri,
@@ -214,11 +214,15 @@ export function Thumbnail({
   const refetchFull = fullQuery.refetch;
   const previewSource = previewProjection?.result;
   const fullSource = fullProjection?.result;
+  // A failed base must stay excluded while Full loads, even if Full also
+  // fails. A different registration for either stage can still recover it.
+  const baseUrl = directSource ?? previewSource?.url;
+  const [baseFailed, failBase] = useImageFailure(asset.id, baseUrl);
   const [fullImageFailed, failFull] = useImageFailure(asset.id, fullSource?.url);
+  const preview = !baseFailed && previewSource?.url ? previewSource : undefined;
   const preparedSource = firstReadyBrowserImage([
     !fullImageFailed ? fullSource?.url : undefined,
-    directSource,
-    previewSource?.url,
+    !baseFailed ? baseUrl : undefined,
   ]);
   const resourceForSource = (url: string | undefined) => [previewSource, fullSource]
     .find((result) => result?.url === url)?.resource?.resourceId;
@@ -248,19 +252,20 @@ export function Thumbnail({
   // unmount its decoding image. When both arrive together, start small.
   const candidate = enabled && large && !visibleImage && !fullImageFailed && fullSource?.url
     ? `${fullLifetimeKey}\0${fullSource.url}` : undefined;
-  const [firstFull, setFirstFull] = useState(previewSource ? undefined : candidate);
-  const decodingFull = !previewSource || firstFull === candidate ? candidate : undefined;
+  const [firstFull, setFirstFull] = useState(preview ? undefined : candidate);
+  const decodingFull = !preview || firstFull === candidate ? candidate : undefined;
   if (firstFull !== decodingFull) setFirstFull(decodingFull);
   const generatedSource = decodingFull ? fullSource : nextProgressiveStage(Boolean(visibleImage), [
-    previewSource,
+    preview,
     !fullImageFailed ? fullSource : undefined,
   ]);
   const retainedBaseIsEnough = folderThumbnail && (!large || (!directSource && generatedSource?.renderLevel !== "full" && generatedSource?.renderLevel !== "preview"));
   const retainBetterImage = retainingFullImage && generatedSource?.satisfaction === "interim";
-  const sourceCandidate = retainedBaseIsEnough || retainBetterImage ? undefined : directSource ?? generatedSource?.url;
+  const original = baseFailed ? undefined : directSource;
+  const sourceCandidate = retainedBaseIsEnough || retainBetterImage ? undefined : original ?? generatedSource?.url;
   // Explicitly disabled consumers can still paint retained decoded images.
   const source = browserImageSourceWhenEnabled(sourceCandidate, enabled);
-  const [failed, failSource] = useImageFailure(asset.id, source);
+  const failed = (baseFailed || fullImageFailed) && !source && !visibleImage;
   useEffect(() => {
     const error = large ? fullQuery.error : previewQuery.error;
     onPreviewError?.(error ? String(error) : failed || fullImageFailed ? "照片预览解码失败" : undefined);
@@ -274,9 +279,9 @@ export function Thumbnail({
   const [confirmedFull, setConfirmedFull] = useState<string>();
   const waitForLease = releasedFull && releasedFull !== confirmedFull && source === fullSource?.url;
   const pendingSource = !waitForLease && source !== visibleImage?.source ? source : undefined;
-  const lateBase = decodingFull && previewSource?.url && previewSource.url !== pendingSource
-    && previewSource.renderLevel === "thumbnail"
-    ? previewSource : undefined;
+  const lateBase = decodingFull && preview?.url && preview.url !== pendingSource
+    && preview.renderLevel === "thumbnail"
+    ? preview : undefined;
   useLayoutEffect(() => {
     // Join the filmstrip transfer or start the folder copy ourselves.
     // useFolderThumbnail exposes its pixels only while Full is still pending.
@@ -290,8 +295,8 @@ export function Thumbnail({
   // A full result may arrive before the thumbnail has painted. Keep that
   // descriptor leased while the lower stage loads, or advancing to full would
   // refetch an already released original and repeat its browser decode.
-  const resourceIds = [visibleImage?.resourceId, !failed && pendingSource ? resourceForSource(pendingSource) : undefined,
-    enabled && large && !fullImageFailed ? fullSource?.resource?.resourceId : undefined]
+  const fullId = enabled && large && !fullImageFailed ? fullSource?.resource?.resourceId : undefined;
+  const resourceIds = [visibleImage?.resourceId, pendingSource ? resourceForSource(pendingSource) : undefined, fullId]
     .filter((id): id is string => Boolean(id));
   const resourceIdentity = [...new Set(resourceIds)].sort().join("\u0000");
   // A warm remount reads the Blob only. The original transfer releases
@@ -330,6 +335,11 @@ export function Thumbnail({
     });
   };
 
+  // A pending thumbnail can become visible while renewal is in flight.
+  // Preserve its displayed pixels and keep the lease group across that commit.
+  const skipExpiredBase = useEffectEvent((id: string) => {
+    if (distinctFullLevel && pendingSource === baseUrl && preview?.resource?.resourceId === id) failBase();
+  });
   useLayoutEffect(() => {
     const ids = resourceIdentity ? resourceIdentity.split("\u0000") : [];
     if (ids.length === 0) return;
@@ -347,11 +357,16 @@ export function Thumbnail({
       // current-process resource instead of retrying the immutable stale URL.
       // Keep stale displayed pixels until the replacement loads, and recover
       // only once per descriptor set instead of retrying its immutable URL.
+      if (large) {
+        for (const [index, id] of ids.entries()) {
+          if (!live[index] && id !== fullId) skipExpiredBase(id);
+        }
+        // Only a failed renewal of Full itself warrants a Full request.
+        if (!fullId || live[ids.indexOf(fullId)]) return;
+      }
       recovering = true;
-      await Promise.all([
-        ...(!large ? [refetchPreview()] : []),
-        ...(large && distinctFullLevel ? [refetchFull()] : []),
-      ]);
+      if (large) await refetchFull({ cancelRefetch: false });
+      else await refetchPreview();
     };
     void renew();
     const timer = window.setInterval(() => void renew(), 10_000);
@@ -360,7 +375,7 @@ export function Thumbnail({
       window.clearInterval(timer);
       releases.forEach((release) => release());
     };
-  }, [distinctFullLevel, large, refetchFull, refetchPreview, resourceIdentity, releasedFull]);
+  }, [fullId, large, refetchFull, refetchPreview, resourceIdentity, releasedFull]);
 
   useEffect(() => {
     const retained = new Set(resourceIdentity.split("\u0000"));
@@ -370,7 +385,7 @@ export function Thumbnail({
   }, [projectionResourceIdentity, resourceIdentity]);
 
   useEffect(() => {
-    if (!source || failed) return;
+    if (!source) return;
     let disposed = false;
 
     // Deferring one microtask suppresses React StrictMode's throwaway effect
@@ -397,7 +412,7 @@ export function Thumbnail({
       imageDebug.current.handle.cancel();
       imageDebug.current = undefined;
     };
-  }, [asset.name, debugResourceLabel, directSource, failed, source]);
+  }, [asset.name, debugResourceLabel, directSource, source]);
 
   useEffect(() => {
     imageDebug.current?.handle.updatePriority(requestPriority);
@@ -568,11 +583,8 @@ export function Thumbnail({
       if (debug) imageDebug.current = { source, handle: debug };
     }
     debug?.fail();
-    if (result && result === fullSource) {
-      failFull();
-    } else {
-      failSource();
-    }
+    if (source === fullSource?.url) failFull();
+    if (source === baseUrl) failBase();
   };
 
   const visibleSize = visibleImage?.size;
@@ -607,7 +619,7 @@ export function Thumbnail({
     >
       {pixels}
       {mirror && createPortal(pixels, mirror)}
-      {pendingSource && !failed ? (
+      {pendingSource ? (
         <img
           className="thumbnail__pending-image"
           key={`${asset.id}:${pendingSource}`}

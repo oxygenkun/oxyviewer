@@ -456,6 +456,12 @@ node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json te
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 
+仅修改 WebView 单图交接时，可先验证底图加载、解码或续租失败，Full 迟到及已显示底图保留。
+
+```sh
+pnpm --filter @oxyviewer/desktop exec vitest run src/components/browsing/Thumbnail.test.tsx -t 'healthy Full|late Full after|painted thumbnail|first Full fails'
+```
+
 普通 JPEG 原图的方向、镜像、裁剪、分段取消和 RGB 瓦片边缘已包含在短测中。
 本地有相机夹具时，以下命令另将三张旋转照片的完整 RGBA
 与原解码、旋转和转换顺序逐字节比较，并核对这三张照片和 60 MP Sigma 的全部 BGRA 瓦片。
