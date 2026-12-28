@@ -9,8 +9,9 @@ import {
   retainFolderThumbnail, clearFolderThumbnails, discardFolderThumbnail,
   getFolderThumbnail, getFolderThumbnailStats, joinFolderThumbnailLoad, preloadFolderThumbnail,
 } from "./folderThumbnailCache";
-import { setBrowserImageResourceScope } from "./browserImageCache";
-import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
+import { markBrowserImageReady, protectBrowserImages, setBrowserImageResourceScope } from "./browserImageCache";
+import { acceptImageProjection, clearImageProjections, getImageProjection } from "@/lib/projection/imageProjection";
+import { predecodeFullImage } from "@/lib/preview/fullPredecode";
 
 const native = vi.hoisted(() => ({ request: vi.fn(), renew: vi.fn(), release: vi.fn() }));
 vi.mock("@/lib/api", () => ({
@@ -243,6 +244,54 @@ it("invalidates a folder copy when the browser replaces a mutable URL", async ()
   expect(getFolderThumbnail(file)).toBeUndefined();
   expect(revokeUrl).toHaveBeenCalledWith(retained?.url);
   clearImageProjections();
+});
+
+it.each(["live", "expired", "replaced"])("validates only the released neighbor URL during selection (%s)", async state => {
+  const file = { ...asset("budget"), kind: "raw" as const };
+  const retained = await retainFolderThumbnail(file, input());
+  const size = { width: 8256, height: 5504 };
+  protectBrowserImages(["current", "recent"]);
+  markBrowserImageReady("current", size);
+  markBrowserImageReady("recent", size);
+  const publish = (id: string, revision: number) => {
+    acceptImageProjection({
+      path: file.path, level: "full", status: "ready", sourceRevision: "one", stateRevision: revision, validAt: 1,
+      result: { ...size, path: "/camera.jpg", kind: "embedded", renderLevel: "full",
+        resource: { resourceId: id, url: "https://media/" + id, mediaType: "image/jpeg" } },
+    });
+    return getImageProjection(file.path, "full")!.result;
+  };
+  native.request.mockResolvedValueOnce(publish("neighbor", 1));
+  native.renew.mockResolvedValue(true);
+  await predecodeFullImage(file, new AbortController().signal);
+  expect(native.release).toHaveBeenCalledWith("neighbor");
+  publish("neighbor", 2); // Persistence can update the projection after release.
+  let confirm!: (live: boolean) => void;
+  native.renew.mockReturnValueOnce(new Promise<boolean>(resolve => { confirm = resolve; }));
+  const client = new QueryClient();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const pending = () => container.querySelector(".thumbnail__pending-image")?.getAttribute("src");
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><Thumbnail asset={file} large /></QueryClientProvider>));
+    expect(container.querySelector("img")?.getAttribute("src")).toBe(retained?.url);
+    expect(pending()).toBeUndefined();
+    expect(native.request).toHaveBeenCalledWith(file, "full", expect.any(AbortSignal), "loupe", 0, false);
+    if (state === "replaced") {
+      await act(async () => { publish("restored", 3); });
+      expect(pending()).toBe("https://media/restored");
+    }
+    await act(async () => confirm(state !== "expired"));
+    if (state === "expired") {
+      expect(pending()).toBeUndefined();
+      await act(async () => { publish("restored", 3); });
+    }
+    expect(pending()).toBe(state === "live" ? "https://media/neighbor" : "https://media/restored");
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    clearImageProjections();
+  }
 });
 
 it("uses the retained HIF loupe base even after its native thumbnail descriptor expires", async () => {

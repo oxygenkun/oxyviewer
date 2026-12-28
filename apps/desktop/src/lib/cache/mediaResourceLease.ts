@@ -6,6 +6,10 @@ import { releaseMediaResource } from "@/lib/api";
 const owners = new Map<string, number>();
 const pendingReleases = new Set<string>();
 
+export function hasMediaResourceOwner(resourceId: string): boolean {
+  return owners.has(resourceId);
+}
+
 export function retainMediaResource(resourceId: string): () => void {
   owners.set(resourceId, (owners.get(resourceId) ?? 0) + 1);
   let released = false;

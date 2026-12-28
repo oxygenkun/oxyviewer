@@ -19,7 +19,7 @@ import {
 import { previewRequestSignal, retainPreviewRequest } from "@/lib/preview/previewRequestLifetime";
 import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
-import { useImageProjection } from "@/lib/projection/imageProjection";
+import { releasedFullPreload, useImageProjection } from "@/lib/projection/imageProjection";
 import {
   assetRenderQueryKey,
   renderMethodKey,
@@ -241,7 +241,12 @@ export function Thumbnail({
   const debugResourceLabel = directSource
     ? "original"
     : generatedSource?.renderLevel ?? previewStep.level;
-  const pendingSource = source !== visibleImage?.source ? source : undefined;
+  // A rejected neighbor may still have a projection but no native pin.
+  // Submit the selection immediately. Only its old URL needs confirmation.
+  const releasedFull = releasedFullPreload(fullProjection);
+  const [confirmedFull, setConfirmedFull] = useState<string>();
+  const waitForLease = releasedFull && releasedFull !== confirmedFull && source === fullSource?.url;
+  const pendingSource = !waitForLease && source !== visibleImage?.source ? source : undefined;
   const lateBase = decodingFull && previewSource?.url && previewSource.url !== pendingSource
     && previewSource.renderLevel === "thumbnail"
     ? previewSource : undefined;
@@ -300,7 +305,9 @@ export function Thumbnail({
     const renew = async () => {
       if (recovering) return;
       const live = await Promise.all(ids.map((id) => renewMediaResource(id).catch(() => false)));
-      if (disposed || live.every(Boolean)) return;
+      if (disposed) return;
+      if (releasedFull && live[ids.indexOf(releasedFull)]) setConfirmedFull(releasedFull);
+      if (live.every(Boolean)) return;
       // A bounded registry may evict an unmounted/expired descriptor while its
       // managed file remains valid. Re-enter Rust so it can register a fresh
       // current-process resource instead of retrying the immutable stale URL.
@@ -319,7 +326,7 @@ export function Thumbnail({
       window.clearInterval(timer);
       releases.forEach((release) => release());
     };
-  }, [distinctFullLevel, large, refetchFull, refetchPreview, resourceIdentity]);
+  }, [distinctFullLevel, large, refetchFull, refetchPreview, resourceIdentity, releasedFull]);
 
   useEffect(() => {
     const retained = new Set(resourceIdentity.split("\u0000"));
