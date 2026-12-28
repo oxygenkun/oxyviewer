@@ -156,8 +156,44 @@ impl Selection {
         self.remember_with_budget(key, frame, source_bytes, LIMIT);
     }
 
+    fn can_remember(
+        &self,
+        state: &super::State,
+        key: &Identity,
+        size: usize,
+        budget: usize,
+    ) -> bool {
+        if self.generation != state.recent.generation || size > budget {
+            return false;
+        }
+        // The selected Full may be waiting for the fitted frame before take()
+        // validates its bytes and geometry. Keep it and the previous visits
+        // ahead of caching a second copy of the frame we are about to display.
+        let selected: usize = state
+            .entries
+            .iter()
+            .filter(|entry| entry.path == key.path)
+            .map(|entry| entry.pixels.as_raw().len())
+            .sum();
+        if selected == 0 {
+            return true;
+        }
+        let previous: usize = state
+            .recent
+            .entries
+            .iter()
+            .filter(|(old, _)| old.path != key.path)
+            .map(|(_, preview)| preview.pixels.storage_bytes())
+            .sum();
+        selected + previous <= budget - size
+    }
+
     fn remember_with_budget(&self, key: Identity, frame: &Frame, source_bytes: u64, budget: usize) {
-        if frame.buffer().as_raw().len() > LIMIT || !self.current() {
+        // Even an opaque packed preview needs three bytes per pixel.
+        let bytes = frame.buffer().as_raw().len();
+        if bytes > LIMIT
+            || !self.can_remember(&self.cache.0.lock().unwrap(), &key, bytes / 4 * 3, budget)
+        {
             return;
         }
         let preview = Arc::new(Preview {
@@ -165,11 +201,8 @@ impl Selection {
             source_bytes,
         });
         let size = preview.pixels.storage_bytes();
-        if size > budget {
-            return;
-        }
         let mut state = self.cache.0.lock().unwrap();
-        if self.generation != state.recent.generation {
+        if !self.can_remember(&state, &key, size, budget) {
             return;
         }
         // A newer version supersedes the same path. Discard speculative
@@ -184,8 +217,12 @@ impl Selection {
             evicted.push(state.recent.evict());
         }
         while state.used() > budget - size {
-            if let Some(neighbor) = state.entries.pop() {
-                neighbors.push(neighbor);
+            if let Some(index) = state
+                .entries
+                .iter()
+                .rposition(|entry| entry.path != key.path)
+            {
+                neighbors.push(state.entries.remove(index));
             } else {
                 evicted.push(state.recent.evict());
             }
@@ -340,6 +377,73 @@ mod tests {
     const BUDGET: usize = LIMIT / 4096;
     fn opaque(w: u32, h: u32) -> Frame {
         Frame::new(RgbaImage::from_pixel(w, h, image::Rgba([23, 97, 201, 255])))
+    }
+
+    #[test]
+    fn fitting_the_current_photo_preserves_its_pending_full_and_recent_visits() {
+        let cache = Warm::default();
+        let frame = opaque(64, 64);
+        cache
+            .select()
+            .remember_with_budget(key(0), &frame, 100, BUDGET);
+        let path = key(1).path;
+        let generation = cache.begin(std::slice::from_ref(&path));
+        cache.put(
+            generation,
+            path.clone(),
+            b"full",
+            None,
+            RgbaImage::new(128, 96),
+        );
+        // 12 KiB of previous pixels + 48 KiB of Full fit in 64 KiB.
+        // The new 12 KiB fitted copy would displace the imminent Full.
+        let selection = cache.select();
+        selection.remember_with_budget(key(1), &frame, 100, BUDGET);
+        assert!(selection.get(&key(1)).is_none());
+        // RGB would fit in the remaining 4 KiB, but the alpha channel must
+        // survive packing and the actual storage still has to pass admission.
+        let transparent = Frame::new(RgbaImage::new(32, 40));
+        selection.remember_with_budget(key(1), &transparent, 100, BUDGET);
+        assert!(cache.0.lock().unwrap().used() <= BUDGET);
+        assert!(selection.get(&key(0)).is_some());
+        assert!(selection.get(&key(1)).is_none());
+        assert_eq!(
+            cache.take(&path, b"full", None).unwrap().dimensions(),
+            (128, 96)
+        );
+
+        // After consumption the same fitted copy can be retained normally.
+        selection.remember_with_budget(key(1), &frame, 100, BUDGET);
+        assert!(selection.get(&key(1)).is_some());
+    }
+
+    #[test]
+    fn a_speculative_neighbor_yields_to_the_selected_full_even_when_inserted_first() {
+        let cache = Warm::default();
+        let other = key(0).path;
+        let current = key(1).path;
+        let generation = cache.begin(&[other.clone(), current.clone()]);
+        cache.put(
+            generation,
+            other.clone(),
+            b"other",
+            None,
+            RgbaImage::new(32, 32),
+        );
+        cache.put(
+            generation,
+            current.clone(),
+            b"full",
+            None,
+            RgbaImage::new(128, 104),
+        );
+        let selection = cache.select();
+        selection.remember_with_budget(key(1), &opaque(64, 64), 100, BUDGET);
+        assert_eq!(cache.0.lock().unwrap().used(), BUDGET);
+        assert!(!cache.contains(&other));
+        assert!(cache.contains(&current));
+        assert!(selection.get(&key(1)).is_some());
+        assert!(cache.take(&current, b"changed", None).is_none());
     }
 
     #[test]
