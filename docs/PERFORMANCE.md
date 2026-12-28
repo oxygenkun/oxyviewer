@@ -303,6 +303,26 @@ long edge of at least 4096 px. A matching path is only a scheduling hint.
 The worker checks the current bytes and geometry before using those pixels.
 The fitted frame can still initiate Full first. See the
 [prefetch handoff measurements](research/2026-12-29-grid-work.md#prefetched-jpeg-handoff).
+
+For an explicit zoom on a JPEG predecode miss, GPUI can start the usual
+Full worker after the thumbnail frame, while the fitted preview is still
+converting. This requires a drawable thumbnail, the same selection and
+continued zoom at the callback. Core compares the encoded
+input size plus both drawable extents at four bytes per pixel with the
+unused portion of the 256 MiB recent and neighbor budget. The fitted
+short edge rounds up for this estimate. This is an admission estimate for
+overlap. Decoder scratch, active tiles and textures remain separate costs.
+A normal selection, a smaller image, an unverified original or insufficient
+headroom keeps the previous start time.
+
+Both requests retain their own admission and lease checks. Only a matching
+selection, projection, source and geometry can share the fitted worker's
+still-live compressed input. The selection holds a weak reference. When
+the input is gone, Full reads its validated resource as usual. A replaced
+source cannot supply new tiles over the old base. Without a drawable base,
+the viewer waits for a base or complete detail before replacing the loading
+indicator. See the [bounded JPEG measurements](research/2026-12-29-grid-work.md#explicit-zoom-during-jpeg-fit).
+
 For sensor development,
 `full_decode_ms` and `full_encode_ms` measure the successful backend.
 `backend_total_ms` also includes preceding failed attempts and publication.

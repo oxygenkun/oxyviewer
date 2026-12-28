@@ -161,6 +161,7 @@ impl Job {
         selected: &Selection,
         projection: ImageProjection,
     ) -> Result<(), String> {
+        let shared = selected.take_original(self.request.id, &projection);
         let mut result = projection.result.ok_or("No full artifact")?;
         use oxy_core::contracts::MediaSatisfaction;
         if result.satisfaction == Some(MediaSatisfaction::Interim) {
@@ -226,16 +227,25 @@ impl Job {
         if !selected.current(self.request.id) {
             return Err("Cancelled".into());
         }
-        let bytes = registry
-            .materialize(&lease.ok_or("Expired full resource")?)
-            .map_err(|e| e.to_string())?;
+        let lease = lease.ok_or("Expired full resource")?;
+        // Always transfer the new descriptor's lease before rejecting a
+        // changed source or reusing a still-live compressed input.
+        let bytes = if let Some(bytes) = shared? {
+            lease.validate_current().map_err(|e| e.to_string())?;
+            #[cfg(feature = "quality-check")]
+            println!("selection={} original=shared", self.request.id);
+            bytes
+        } else {
+            Arc::new(registry.materialize(&lease).map_err(|e| e.to_string())?)
+        };
+        drop(lease);
         if !selected.current(self.request.id) || app.runtime.is_stopping() {
             return Err("Cancelled".into());
         }
         // Materialize once under the same source lease as ordinary Full.
         // The selected view keeps compressed bytes, never a giant raster.
         if oxy_media::LargeJpeg::needed(&bytes) {
-            let source = oxy_media::LargeJpeg::open(bytes, result.geometry)
+            let source = oxy_media::LargeJpeg::open_shared(bytes, result.geometry)
                 .map_err(|e| format!("Large JPEG ({:?}): {e}", result.geometry))?;
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }

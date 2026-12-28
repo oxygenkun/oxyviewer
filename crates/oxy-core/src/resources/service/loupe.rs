@@ -65,6 +65,24 @@ impl Default for LoupeOptions {
 }
 
 impl LoupeRequest {
+    /// Estimate the extra overlap against unused recent/neighbor capacity.
+    /// Current Full still starts normally after Fit when there is no headroom.
+    pub fn can_overlap_jpeg(&self, width: u32, height: u32, encoded: usize, free: usize) -> bool {
+        let long = width.max(height);
+        let short = width.min(height);
+        if AssetKind::from_path(&self.path) != Some(AssetKind::Jpeg)
+            || !(4096..=16_384).contains(&long)
+            || short == 0
+        {
+            return false;
+        }
+        // Charge the encoded input and both drawable extents at four bytes
+        // per pixel. Decoder and texture limits apply independently.
+        let fitted = (4096 * short).div_ceil(long);
+        let pixels = u64::from(long) * u64::from(short) + 4096 * u64::from(fitted);
+        pixels <= (free.saturating_sub(encoded) / 4) as u64
+    }
+
     pub fn parallel_full(&self) -> bool {
         AssetKind::from_path(&self.path) == Some(AssetKind::Heif)
     }
@@ -368,6 +386,21 @@ mod tests {
     use super::*;
     use crate::{AppPaths, OxyApp};
     use std::sync::mpsc;
+
+    #[test]
+    fn jpeg_overlap_counts_source_fit_and_native_before_admission() {
+        let req = LoupeRequest::new(1, "photo.jpg".into());
+        let needed = 123 + 4 * (6000 * 4000 + 4096 * 2731);
+        assert!(req.can_overlap_jpeg(6000, 4000, 123, needed));
+        assert!(req.can_overlap_jpeg(4000, 6000, 123, needed));
+        assert!(!req.can_overlap_jpeg(6000, 4000, 123, needed - 1));
+        assert!(!req.can_overlap_jpeg(6000, 4000, usize::MAX, needed));
+        assert!(!req.can_overlap_jpeg(4095, 3000, 123, needed));
+        assert!(!req.can_overlap_jpeg(4096, 0, 0, needed));
+        assert!(!req.can_overlap_jpeg(u32::MAX, u32::MAX, 0, needed));
+        let raw = LoupeRequest::new(2, "photo.nef".into());
+        assert!(!raw.can_overlap_jpeg(6000, 4000, 123, needed));
+    }
 
     #[test]
     fn a_replacement_bypasses_one_blocked_preview_and_only_the_latest_waits() {

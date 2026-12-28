@@ -8,7 +8,8 @@ measurement limits; they do not define current product behavior by themselves.
   records WebView schedule sizes, overlapping metadata requests,
   decoded folder retention, lease cleanup,
   GPUI viewport jumps, filtered refreshes, JPEG rotation and tile memory,
-  Nikon MPF thumbnail validation, preview queue waits and short regression checks.
+  Nikon MPF thumbnail validation, preview queue waits, explicit JPEG zoom
+  during fitted preview conversion and short regression checks.
 - [2026-12-29 Loupe input and thumbnail leases](2026-12-29-loupe-pan.md)
   covers fractional pan limits, shared thumbnail transfers, occupied Full
   workers, late requests after a directory change, GPUI and WebView input

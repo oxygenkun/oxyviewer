@@ -528,6 +528,17 @@ response、focus 和 viewport 的 proxy_ms 均从 Actual 起算，分别观察�
 呈现或物理显示延迟。用 OXY_GPUI_BINARY 选择另存的同协议构建，
 OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均应调查。
 
+只改普通 JPEG 放大与适屏交接时，先跑预算边界、原图变更、缓存策略变化、无底图等待和已有预读五项检查。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- jpeg_overlap prefetched_jpeg
+```
+
+在带 `quality-check` 的构建中，`selection=N original=shared` 表示 Full 工作线程
+在校验租约后复用了适屏解码中的原始压缩字节。它不表示有可画的原始像素。
+用同一进程的 `loupe-N` 和 `full-N` 请求日志比较启动间隔，分别报告
+`frame_proxy_ms`、焦点和视口清晰、峰值 RSS 及退出租约。
+
 同一目录用 `loupe-tour` 和 `pnpm gpui:perf tour 1 <照片路径…>` 对照 500 ms
 间隔。GPUI 的 `pan` 在每张 100% 视口就绪后，移至左上角再回中心，
 分别记录覆盖目标区域的应用帧回调。可按顺序重复传入相同路径检查往返。

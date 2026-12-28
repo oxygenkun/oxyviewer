@@ -27,6 +27,17 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
+    pub fn same_source(&self, projection: &ImageProjection) -> bool {
+        // The projection token can also change with the cache directory
+        // or policy. Only the media revision identifies the file itself.
+        self.path == projection.path
+            && projection
+                .result
+                .as_ref()
+                .and_then(|result| result.image_facts.as_ref())
+                .is_some_and(|facts| self.facts.source.revision_id == facts.source.revision_id)
+    }
+
     pub fn from_projection(projection: &ImageProjection) -> Option<Self> {
         let result = projection.result.as_ref()?;
         let facts = result.image_facts.as_ref()?;
@@ -135,6 +146,15 @@ impl Warm {
 }
 
 impl Selection {
+    pub fn available(&self) -> usize {
+        let state = self.cache.0.lock().unwrap();
+        if state.recent.generation == self.generation {
+            state.remaining()
+        } else {
+            0
+        }
+    }
+
     pub fn has_prefetched(&self, path: &std::path::Path) -> bool {
         self.cache.contains(path)
     }
@@ -325,6 +345,26 @@ mod tests {
         result.render_level = p.level;
         result.image_facts.as_mut().unwrap().detail.region.width -= 1;
         assert!(Identity::from_projection(&p).is_none());
+    }
+
+    #[test]
+    fn jpeg_overlap_distinguishes_policy_changes_from_file_replacement() {
+        let mut p = projection();
+        p.path = "test.jpg".into();
+        p.level = RenderLevel::Full;
+        let result = p.result.as_mut().unwrap();
+        result.render_level = RenderLevel::Full;
+        result.kind = PreviewKind::Original;
+        let key = Identity::from_projection(&p).unwrap();
+        p.source_revision = "new-cache-directory".into();
+        assert!(key.same_source(&p));
+        assert!(Identity::from_projection(&p).unwrap() != key);
+        p.path = "different.jpg".into();
+        assert!(!key.same_source(&p));
+        p.path = key.path.clone();
+        let result = p.result.as_mut().unwrap();
+        result.image_facts.as_mut().unwrap().source.revision_id = "replaced".into();
+        assert!(!key.same_source(&p));
     }
 
     #[test]

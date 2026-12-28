@@ -2,6 +2,7 @@
 //! image upgrades. Metadata delivery is bounded independently of image loading.
 use crate::app::preview::{self, Photo};
 use crate::browsing::grid::{Thumbnail, thumbnail};
+use crate::loupe::warm::recent;
 use crate::shell::drag::IndexOutcome;
 use async_channel::{Receiver, Sender};
 use oxy_core::{
@@ -35,6 +36,7 @@ struct Active {
     request: Request,
     images: Option<mpsc::Sender<Box<ImageProjection>>>,
     revision: Option<u64>,
+    original: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
     full: Option<mpsc::Sender<CoreEvent>>,
     neighbor: Option<(PathBuf, String)>,
 }
@@ -51,6 +53,40 @@ impl Selection {
             .is_some_and(|a| a.request.id == id)
     }
 
+    // The fitted worker owns this input. A zoom can borrow it until
+    // conversion ends, but the selection never keeps a second byte cache.
+    pub fn share_original(&self, id: usize, key: recent::Identity, bytes: &Arc<Vec<u8>>) {
+        let mut slot = self.0.lock().unwrap();
+        if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
+            active.original = Some((key, Arc::downgrade(bytes)));
+        }
+    }
+
+    pub fn take_original(
+        &self,
+        id: usize,
+        projection: &ImageProjection,
+    ) -> Result<Option<Arc<Vec<u8>>>, String> {
+        let pending = self
+            .0
+            .lock()
+            .unwrap()
+            .as_mut()
+            .filter(|a| a.request.id == id)
+            .and_then(|a| a.original.take());
+        let Some((key, bytes)) = pending else {
+            return Ok(None);
+        };
+        // A replacement at the same path cannot supply tiles over the
+        // pending fitted image, even if both photos have the same aspect.
+        if !key.same_source(projection) {
+            return Err("JPEG source changed during zoom".into());
+        }
+        Ok(bytes
+            .upgrade()
+            .filter(|_| recent::Identity::from_projection(projection).as_ref() == Some(&key)))
+    }
+
     fn replace(
         &self,
         app: &OxyApp,
@@ -63,6 +99,7 @@ impl Selection {
             request,
             images,
             revision: None,
+            original: None,
             full: None,
             neighbor: None,
         });

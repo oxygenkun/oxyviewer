@@ -235,6 +235,15 @@ impl Viewer {
                             }
                             cx.notify();
                         }
+                        preview::EarlyPage::Original => {
+                            viewer.loupe.original = true;
+                            parallel = true;
+                            // Input may have arrived before validation. Wake
+                            // the stage only when it can paint the thumbnail.
+                            if viewer.zoom && viewer.loupe_base().is_some() {
+                                cx.notify();
+                            }
+                        }
                         preview::EarlyPage::Prefetched => {
                             // No pixels changed. Let the next normal draw
                             // consume the hint without forcing a second draw.

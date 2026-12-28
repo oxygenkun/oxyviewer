@@ -39,7 +39,10 @@ fn covered(view: &Viewer, extent: f32) -> bool {
     if l.tiles.is_empty() {
         return l.paged.is_none() && l.done && l.error.is_none() && view.photo.is_some();
     }
-    if !l.done && !geometry::can_present_tiles(view.loupe_base(), l.size) {
+    if !l.done
+        && ((l.needs_base() && view.loupe_base().is_none())
+            || !geometry::can_present_tiles(view.loupe_base(), l.size))
+    {
         return false;
     }
     let axis = |origin: f32, span: f32, limit: u32| {

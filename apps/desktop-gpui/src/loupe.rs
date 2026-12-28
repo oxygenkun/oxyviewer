@@ -68,6 +68,7 @@ pub struct Loupe {
     pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
     pub(crate) prefetched: bool,
+    pub(crate) original: bool,
     pub started: Option<Instant>,
     pub done: bool,
     pub presented: bool,
@@ -443,12 +444,15 @@ impl Viewer {
             return;
         }
         let Some(photo) = &self.photo else {
-            // Give the thumbnail its first frame before uploading prefetched
-            // tiles. A finished Fit can still take the normal path first.
-            if std::mem::take(&mut self.loupe.prefetched) {
+            // Give the thumbnail its first frame before starting a second
+            // decode or uploading prefetched tiles. Fit can still win.
+            let zoom_original =
+                self.loupe.original && self.zoom && self.selected_thumbnail().is_some();
+            if zoom_original || std::mem::take(&mut self.loupe.prefetched) {
                 let id = self.count;
                 cx.on_next_frame(window, move |view, _, cx| {
                     if view.count == id
+                        && (!zoom_original || view.zoom)
                         && !view.grid.shown
                         && view.error.is_none()
                         && view.loupe.started.is_none()

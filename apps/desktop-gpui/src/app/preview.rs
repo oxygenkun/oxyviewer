@@ -31,6 +31,7 @@ pub enum EarlyPage {
         interim: Option<Arc<RenderImage>>,
     },
     Prefetched,
+    Original,
 }
 
 pub fn load(
@@ -121,17 +122,28 @@ pub fn load(
         });
         source.reduced_base(cancelled)
     } else {
-        // This selection has already resolved and released its original.
-        // A path match only advances the usual Full request. The worker
-        // still validates the digest and geometry before taking any pixels.
+        // A warm path only advances the usual Full request over a thumbnail.
+        // On a miss, allow explicit zoom to share this validated input.
+        // Both paths still require the normal Full admission and lease.
         if let Some(page) = page
-            && !page.needs_base
             && result.kind == oxy_media::types::PreviewKind::Original
             && result.width.max(result.height) >= 4096
             && result.geometry.is_none()
-            && recent.has_prefetched(&request.path)
         {
-            let _ = page.tx.try_send(EarlyPage::Prefetched);
+            if recent.has_prefetched(&request.path) {
+                if !page.needs_base {
+                    let _ = page.tx.try_send(EarlyPage::Prefetched);
+                }
+            } else if request.can_overlap_jpeg(
+                result.width,
+                result.height,
+                bytes.len(),
+                recent.available(),
+            ) && let Some(key) = recent::Identity::from_projection(&projection)
+            {
+                selection.share_original(request.id, key, &bytes);
+                let _ = page.tx.try_send(EarlyPage::Original);
+            }
         }
         None
     };
@@ -246,6 +258,58 @@ mod tests {
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         }
         assert!(services.core.shutdown(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn jpeg_overlap_rejects_a_replacement_and_releases_the_new_lease() {
+        use crate::loupe::full::Update;
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let path = profile.paths().data_dir.join("selected.jpg");
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let open = |id| services.open(Request::new(id, path.clone()), Some(Default::default()));
+        for id in 1..=2 {
+            image::RgbImage::from_pixel(4097, 16, image::Rgb([210, 110, id]))
+                .save(&path)
+                .unwrap();
+            let display = open(usize::from(id));
+            assert!(matches!(
+                display.page.unwrap().recv_blocking(),
+                Ok(EarlyPage::Original)
+            ));
+            assert_eq!(
+                display.base.recv_blocking().unwrap().unwrap().size,
+                (4096, 16)
+            );
+            if id == 1 {
+                // Replace the file without changing its aspect or selection.
+                image::RgbImage::new(4097, 16).save(&path).unwrap();
+                assert!(matches!(
+                    services.full().recv_blocking().unwrap(),
+                    Update::Finished(Err(_))
+                ));
+            } else {
+                // The weak input has expired. Fall back to the live Full lease.
+                let rx = services.full();
+                assert!(matches!(
+                    rx.recv_blocking().unwrap(),
+                    Update::Begin(4097, 16)
+                ));
+                let mut area = 0;
+                loop {
+                    match rx.recv_blocking().unwrap() {
+                        Update::Pixels(tile) => area += tile.w * tile.h,
+                        Update::Finished(Ok(())) => break,
+                        _ => panic!("unexpected Full result"),
+                    }
+                }
+                assert_eq!(area, 4097 * 16);
+            }
+            let stats = services.core.media_resources.stats();
+            assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        }
+        assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

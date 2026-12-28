@@ -32,6 +32,12 @@ pub(super) fn can_present_tiles(base: Option<Base<'_>>, size: Option<(u32, u32)>
         .is_none_or(|((image, _), size)| matches!(base_fit(image, size), ObjectFit::Fill))
 }
 
+impl Loupe {
+    pub(super) fn needs_base(&self) -> bool {
+        self.paged.is_some() || (self.original && !self.done)
+    }
+}
+
 impl Frame {
     pub fn resolve(
         base: Option<Base<'_>>,
@@ -40,7 +46,7 @@ impl Frame {
         kind: Option<AssetKind>,
     ) -> Option<Self> {
         // A compressed source alone cannot fill the stage or anchor a zoom.
-        if loupe.paged.is_some() && base.is_none() {
+        if base.is_none() && loupe.needs_base() {
             return None;
         }
         let size = if let Some(full) = loupe.size {
@@ -134,6 +140,29 @@ mod tests {
         assert_eq!(frame.size, (160, 90));
         assert!(frame.can_focus && frame.has_source_size);
         assert!(Arc::ptr_eq(&frame.image.unwrap(), &thumb));
+    }
+
+    #[test]
+    fn jpeg_overlap_waits_for_a_base_or_a_complete_frame() {
+        let mut loupe = Loupe {
+            original: true,
+            size: Some((160, 90)),
+            ..Default::default()
+        };
+        let kind = Some(AssetKind::Jpeg);
+        assert!(Frame::resolve(None, &loupe, None, kind).is_none());
+        let thumb = drawable(RgbaImage::new(16, 9));
+        assert!(Frame::resolve(Some((&thumb, None)), &loupe, None, kind).is_some());
+        loupe.tiles.push(Tile {
+            x: 0,
+            y: 0,
+            w: 160,
+            h: 90,
+            image: drawable(RgbaImage::new(160, 90)),
+        });
+        assert!(Frame::resolve(None, &loupe, None, kind).is_none());
+        loupe.done = true;
+        assert!(Frame::resolve(None, &loupe, None, kind).unwrap().can_focus);
     }
 
     #[test]
