@@ -352,6 +352,27 @@ The 800/150 ms first-preview budgets are unchanged.
 后台组还会等待标签扫描完成和最新索引队列排空。队列快照过期时继续等待。
 检查实际重叠时间，短任务可能在播放前已经完成。此场景不启动人物分析。
 
+### 网格与胶片栏快速检查
+
+运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选
+`pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
+视口和共享请求优先级、取消后补取、筛选与摘要唤醒。首次 Rust 编译另计。
+检查单图缓存、放大和邻图时继续用下节的 `pnpm test:zoom`。
+
+只需确认滚动和目录排空时，可用隔离配置执行一次离屏 Release 回放。
+选择可在 80 秒内预热完毕的非空照片目录。
+
+```sh
+OXY_GPUI_JUMP=1 cargo run --locked --release -p oxyviewer-gpui --features quality-check \
+  -- --perf-scroll --offscreen path/to/folder
+```
+
+三次跳页分别记录目标视口第一张可画和全部可画的 `first_proxy_ms`、
+`ready_proxy_ms`。若需要检查无匹配筛选，改用 `OXY_GPUI_JUMP=filtered`。
+探针先刷新目录，等缩略图和摘要排空后清除筛选，再跳页。此时三个目标均已预热。
+两种模式最后都检查 100 个热滚动间隔、请求次数、失败和退出租约。
+不设置环境变量则只预热和热滚动。模拟帧不用于窗口放行。
+
 ### 选择后立即放大
 
 修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。

@@ -11,9 +11,19 @@ pub struct GridProbe {
     samples: Vec<f64>,
     requests: usize,
     jump: Option<(usize, Instant)>,
+    first: Option<Duration>,
 }
 
 impl GridProbe {
+    #[cfg(feature = "quality-check")]
+    pub(super) fn offscreen() -> Self {
+        // Driven by the headless frame loop instead of on_next_frame.
+        Self {
+            armed: true,
+            ..Self::new(true)
+        }
+    }
+
     pub fn new(scroll: bool) -> Self {
         Self {
             scroll,
@@ -22,6 +32,7 @@ impl GridProbe {
             last: None,
             samples: Vec::new(),
             requests: 0,
+            first: None,
             jump: std::env::var_os("OXY_GPUI_JUMP").map(|_| (0, Instant::now())),
         }
     }
@@ -84,6 +95,24 @@ impl Viewer {
     }
 
     fn scroll_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.step_scroll(window, cx) {
+            self.close_window(window, cx);
+        } else {
+            cx.on_next_frame(window, Self::scroll_probe);
+        }
+    }
+
+    pub(super) fn grid_warmed(&self) -> bool {
+        !self.library.busy
+            && self.library.next.is_none()
+            && self.session.len() > 0
+            && self.grid.images.len() == self.session.len()
+            && !self.management.reading
+            && self.management.cursor == self.session.len()
+    }
+
+    pub(super) fn step_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let fully_warmed = self.grid_warmed();
         let total = if self.snapshot_grid() {
             self.library.total
         } else {
@@ -95,44 +124,53 @@ impl Viewer {
             let rows = total.div_ceil(cols);
             let phases = [45, 100, 20];
             let row = |step: usize| rows.saturating_sub(1) * phases[step] / 100;
-            if total > 0
-                && (phase == 0
-                    || self.grid.viewport.contains(&(row(phase - 1) * cols))
-                        && !self.grid.viewport.is_empty()
-                        && self.grid.viewport.clone().all(|i| {
-                            self.grid_photo(i).is_some_and(|index| {
-                                self.grid.images.get(&index).is_some_and(Option::is_some)
-                            })
-                        }))
-            {
-                let probe = self.probe.as_mut().unwrap();
-                if phase > 0 {
-                    println!(
-                        "jump={phase} ready_proxy_ms={:.2} requests={}",
-                        start.elapsed().as_secs_f64() * 1000.,
-                        self.grid.requests
-                    );
-                }
-                if phase == phases.len() {
-                    probe.jump = None;
-                } else {
-                    self.grid
-                        .scroll
-                        .scroll_to_item(row(phase), ScrollStrategy::Center);
-                    probe.jump = Some((phase + 1, Instant::now()));
-                    cx.notify();
-                }
+            if total == 0 || self.grid.viewport.is_empty() {
+                return false;
             }
-            cx.on_next_frame(window, Self::scroll_probe);
-            return;
+            if phase > 0 {
+                if !self.grid.viewport.contains(&(row(phase - 1) * cols)) {
+                    return false;
+                }
+                let ready = self
+                    .grid
+                    .viewport
+                    .clone()
+                    .filter(|&i| {
+                        self.grid_photo(i).is_some_and(|index| {
+                            self.grid.images.get(&index).is_some_and(Option::is_some)
+                        })
+                    })
+                    .count();
+                if ready == 0 {
+                    return false;
+                }
+                let probe = self.probe.as_mut().unwrap();
+                let first = *probe.first.get_or_insert_with(|| start.elapsed());
+                if ready != self.grid.viewport.len() {
+                    return false;
+                }
+                println!(
+                    "jump={phase} ready_proxy_ms={:.2} requests={} first_proxy_ms={:.2} visible={ready} loaded={}",
+                    start.elapsed().as_secs_f64() * 1000.,
+                    self.grid.requests,
+                    first.as_secs_f64() * 1000.,
+                    self.session.len()
+                );
+            }
+            let probe = self.probe.as_mut().unwrap();
+            probe.first = None;
+            if phase == phases.len() {
+                probe.jump = None;
+            } else {
+                self.grid
+                    .scroll
+                    .scroll_to_item(row(phase), ScrollStrategy::Center);
+                probe.jump = Some((phase + 1, Instant::now()));
+                cx.notify();
+            }
+            return false;
         }
-        if !self.library.busy
-            && self.library.next.is_none()
-            && self.session.len() > 0
-            && self.grid.images.len() == self.session.len()
-            && !self.management.reading
-            && self.management.cursor == self.session.len()
-        {
+        if fully_warmed {
             let now = Instant::now();
             if let Some(last) = probe.last {
                 probe.samples.push((now - last).as_secs_f64() * 1000.);
@@ -186,8 +224,7 @@ impl Viewer {
                     "filter_p50_us={:.2} filter_p95_us={:.2} filter_max_us={:.2}",
                     samples[49], samples[94], samples[99]
                 );
-                self.close_window(window, cx);
-                return;
+                return true;
             }
             let rows = self.session.len().div_ceil(self.grid.columns.max(1));
             let step = i.min(100 - i) * rows.saturating_sub(1) / 50;
@@ -196,6 +233,6 @@ impl Viewer {
                 .scroll_to_item(step, ScrollStrategy::Center);
             cx.notify();
         }
-        cx.on_next_frame(window, Self::scroll_probe);
+        false
     }
 }

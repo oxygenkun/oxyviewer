@@ -1,8 +1,9 @@
-//! Exercise the real Loupe and its CPU pixel owners without a display.
+//! Exercise real browsing and Loupe workers without a display.
 //! Synthetic frame delivery must never be mixed with window budgets.
 use crate::{
     Viewer,
     app::{profile::Profile, services::Services},
+    browsing::library::Operation,
     loupe::probe::ZoomProbe,
 };
 use gpui::{HeadlessAppContext, RenderImage, prelude::*, px, size};
@@ -56,10 +57,68 @@ pub(crate) fn run(paths: VecDeque<PathBuf>, rapid: bool) -> Result<(), String> {
         .map(std::path::absolute)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
+    replay(Replay::Zoom { paths, rapid })
+}
+
+pub(crate) fn scroll(root: PathBuf) -> Result<(), String> {
+    replay(Replay::Scroll(root))
+}
+
+enum Replay {
+    Zoom { paths: Vec<PathBuf>, rapid: bool },
+    Scroll(PathBuf),
+}
+
+enum FilterReplay {
+    Skip,
+    Refresh,
+    Wait(usize),
+}
+
+impl FilterReplay {
+    fn pending(
+        &mut self,
+        v: &mut Viewer,
+        root: &std::path::Path,
+        cx: &mut gpui::Context<Viewer>,
+    ) -> Result<bool, String> {
+        match *self {
+            Self::Skip => return Ok(false),
+            Self::Refresh => {
+                if let Some(session) = v.library.session.clone()
+                    && !v.library.busy
+                {
+                    v.session.filter("__oxy_no_such_photo__".into());
+                    *self = Self::Wait(v.grid.epoch);
+                    v.browse(Operation::Refresh(session, root.to_owned()), cx);
+                }
+            }
+            Self::Wait(epoch) if v.grid.epoch != epoch => {
+                if !v.session.tiles().is_empty() {
+                    return Err("Expected no visible photos during refresh".into());
+                }
+                if v.grid_warmed() {
+                    println!(
+                        "empty_filter_warmed={} summaries={}",
+                        v.grid.images.len(),
+                        v.management.cursor
+                    );
+                    v.session.filter(String::new());
+                    *self = Self::Skip;
+                    cx.notify();
+                }
+            }
+            Self::Wait(_) => {}
+        }
+        Ok(true)
+    }
+}
+
+fn replay(mode: Replay) -> Result<(), String> {
     let profile = Profile::new(true)?;
     let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
     let app = Arc::new(app);
-    let result: Result<(), String> = (|| {
+    let result: Result<usize, String> = (|| {
         let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
@@ -75,10 +134,18 @@ pub(crate) fn run(paths: VecDeque<PathBuf>, rapid: bool) -> Result<(), String> {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
                     let mut v = Viewer::new(services, Default::default(), focus, cx);
-                    v.grid.shown = false;
-                    v.paths = paths.iter().skip(1).cloned().collect();
-                    v.zoom_probe = Some(ZoomProbe::new(rapid));
-                    v.add(paths.clone(), cx);
+                    match &mode {
+                        Replay::Zoom { paths, rapid } => {
+                            v.grid.shown = false;
+                            v.paths = paths.iter().skip(1).cloned().collect();
+                            v.zoom_probe = Some(ZoomProbe::new(*rapid));
+                            v.add(paths.clone(), cx);
+                        }
+                        Replay::Scroll(root) => {
+                            v.probe = Some(super::perf::GridProbe::offscreen());
+                            v.browse(Operation::Open(root.clone()), cx);
+                        }
+                    }
                     v
                 });
                 model = Some(entity.clone());
@@ -88,6 +155,14 @@ pub(crate) fn run(paths: VecDeque<PathBuf>, rapid: bool) -> Result<(), String> {
         let model = model.unwrap();
         let period = Duration::from_secs_f64(1. / 60.);
         let mut first = true;
+        let began = Instant::now();
+        let mut filter = if std::env::var("OXY_GPUI_JUMP").as_deref() == Ok("filtered") {
+            FilterReplay::Refresh
+        } else {
+            FilterReplay::Skip
+        };
+        let mut checked = false;
+        let mut count = 0;
         loop {
             let start = Instant::now();
             if !first {
@@ -100,32 +175,65 @@ pub(crate) fn run(paths: VecDeque<PathBuf>, rapid: bool) -> Result<(), String> {
                         window.draw(cx).clear(cx);
                         window.simulate_next_frame(cx);
                     }
-                    model.update(cx, |v, cx| {
-                        let index = v.session.selected.ok_or("Lost selection")?;
-                        if v.count == 0
-                            || v.count + v.paths.len() != paths.len()
-                            || v.session.path(index) != paths[v.count - 1]
-                        {
-                            return Err("Unexpected photo in replay".to_string());
+                    model.update(cx, |v, cx| match &mode {
+                        Replay::Scroll(root) => {
+                            count = v.session.len();
+                            if v.library.failed.is_some()
+                                || (!v.library.busy && count == 0)
+                                || began.elapsed() >= Duration::from_secs(80)
+                            {
+                                return Err(format!(
+                                    "Grid replay failed: assets={count} retained={} summaries={} notice={:?}",
+                                    v.grid.images.len(), v.management.cursor, v.library.notice
+                                ));
+                            }
+                            if first || filter.pending(v, root, cx)? {
+                                return Ok(false);
+                            }
+                            // Fail a bad jump once warming drains, without scanning
+                            // the folder on every frame or waiting for the watchdog.
+                            if !checked && v.grid_warmed() {
+                                if v.grid.images.values().any(Option::is_none) {
+                                    return Err("Grid replay had failed thumbnails".into());
+                                }
+                                checked = true;
+                            }
+                            let done = v.step_scroll(window, cx);
+                            if done && v.grid.requests != count {
+                                return Err(format!(
+                                    "Grid replay repeated thumbnails: assets={count} requests={}",
+                                    v.grid.requests
+                                ));
+                            }
+                            Ok(done)
                         }
-                        sample(v);
-                        v.step_zoom(window, cx)
+                        Replay::Zoom { paths, .. } => {
+                            count = paths.len();
+                            let index = v.session.selected.ok_or("Lost selection")?;
+                            if v.count == 0
+                                || v.count + v.paths.len() != count
+                                || v.session.path(index) != paths[v.count - 1]
+                            {
+                                return Err("Unexpected photo in replay".to_string());
+                            }
+                            sample(v);
+                            v.step_zoom(window, cx)
+                        }
                     })
                 })
                 .map_err(|e| e.to_string())??;
             if done {
-                break;
+                break Ok(count);
             }
             first = false;
             std::thread::sleep(period.saturating_sub(start.elapsed()));
         }
-        Ok(())
     })();
     let joined = app.shutdown(Duration::from_secs(3));
     if let Some(trace) = app.queue_diagnostics.preview_trace() {
         eprint!("{trace}");
     }
-    result?;
+    let count = result?;
     if !joined {
         return Err("Offscreen replay shutdown timed out".into());
     }
@@ -136,7 +244,7 @@ pub(crate) fn run(paths: VecDeque<PathBuf>, rapid: bool) -> Result<(), String> {
             stats.ui_leased, stats.read_leased
         ));
     }
-    println!("offscreen_finished={} leases=0 reads=0", paths.len());
+    println!("offscreen_finished={count} leases=0 reads=0");
     Ok(())
 }
 

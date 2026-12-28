@@ -484,6 +484,13 @@ pub fn run() -> Result<(), String> {
         .is_some_and(|p| p.as_os_str() == "--perf-scroll");
     let folder = if !smoke && (perf || paths.front().is_some_and(|p| p.as_os_str() == "--folder")) {
         paths.pop_front();
+        let offscreen = scroll_probe
+            && paths
+                .front()
+                .is_some_and(|p| p.as_os_str() == "--offscreen");
+        if offscreen {
+            paths.pop_front();
+        }
         let root = paths
             .pop_front()
             .ok_or("Expected a folder")?
@@ -491,6 +498,12 @@ pub fn run() -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         if !paths.is_empty() || !root.is_dir() {
             return Err("Expected exactly one folder".into());
+        }
+        if offscreen {
+            #[cfg(feature = "quality-check")]
+            return crate::diagnostics::offscreen::scroll(root);
+            #[cfg(not(feature = "quality-check"))]
+            return Err("Offscreen replay requires the quality-check feature".into());
         }
         Some(root)
     } else {
