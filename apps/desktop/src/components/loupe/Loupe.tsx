@@ -49,7 +49,7 @@ import { getAssetDetails } from "@/lib/api";
 import { focusRegionAnchor, mapFocusRegions } from "@/lib/ui/focusArea";
 import type { MessageKey } from "@/lib/i18n";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
-import { renderPlan } from "@/lib/preview/preview";
+import { imageSourceKey, renderPlan } from "@/lib/preview/preview";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary, HeifDecodeStatus, NavigatorPosition } from "@/types";
 import { AssetMetadataBadges } from "@/components/common/AssetMetadataBadges";
@@ -292,10 +292,10 @@ function PhotoLoupe({
   const [heifFullSize, setHeifFullSize] = useState<{ assetId: string; size: Size } | undefined>(undefined);
   const [rawPreviewStatus, setRawPreviewStatus] = useState<RawPreviewStatus>({ state: "loadingPreview" });
   const [displayedHeifArtifact, setDisplayedHeifArtifact] = useState<string>();
-  const heifPresentationIdentity = `${active.id}:${active.modifiedAtMs}:${displaySharpening}:${imageGeneration}`;
-  const handleHeifArtifactDisplayed = useCallback(() => setDisplayedHeifArtifact(heifPresentationIdentity), [heifPresentationIdentity]);
+  const sourceKey = imageSourceKey(active);
+  const decodeIdentity = `${sourceKey}:${displaySharpening}:${imageGeneration}`;
+  const handleHeifArtifactDisplayed = useCallback(() => setDisplayedHeifArtifact(decodeIdentity), [decodeIdentity]);
   const [heifStatus, setHeifStatus] = useState<HeifDecodeStatus | "probing">("probing");
-  const decodeIdentity = `${active.id}:${active.modifiedAtMs}:${displaySharpening}:${imageGeneration}`;
   const [fullyDecoded, setFullyDecoded] = useState<string>();
   const handleFullReady = useCallback(() => setFullyDecoded(decodeIdentity), [decodeIdentity]);
   const details = useQuery({
@@ -494,17 +494,19 @@ function PhotoLoupe({
   }, [getSizes]);
 
   const activeIndex = viewport?.indexOf(active.id) ?? assets.indexOf(active);
-  const [navigation, setNavigation] = useState({ id: active.id, index: activeIndex, direction: 1 });
+  const [navigation, setNavigation] = useState({ id: active.id, sourceKey, index: activeIndex, direction: 1 });
   const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : assets[index], [assets, viewport]);
-  if (navigation.id !== active.id) {
+  if (navigation.sourceKey !== sourceKey) {
     // Reset before committing the new renderer. An effect here would run
     // after its cache-hit layout effect and overwrite "complete" with loading.
-    setView(FITTED_VIEW);
+    const moved = navigation.id !== active.id;
+    if (moved) setView(FITTED_VIEW);
     setRawPreviewStatus({ state: "loadingPreview" });
     setHeifStatus("probing");
     setNaturalSize(undefined);
     setHeifFullSize(undefined);
-    setNavigation({ id: active.id, index: activeIndex, direction: activeIndex < navigation.index ? -1 : 1 });
+    const direction = activeIndex < navigation.index ? -1 : 1;
+    setNavigation({ id: active.id, sourceKey, index: activeIndex, direction: moved ? direction : navigation.direction });
   }
   const nearbyPreviewAssets = useMemo(() => (
     [0, navigation.direction, -navigation.direction, 2 * navigation.direction, -2 * navigation.direction]
@@ -665,8 +667,8 @@ function PhotoLoupe({
               height: fittedImageSize.height ? fittedImageSize.height * zoom : undefined,
             }}
           >
-            {displayedHeifArtifact !== heifPresentationIdentity ? <Thumbnail
-              key={`thumbnail:${active.id}:${imageGeneration}`}
+            {displayedHeifArtifact !== decodeIdentity ? <Thumbnail
+              key={`thumbnail:${sourceKey}:${imageGeneration}`}
               asset={active}
               large
               onImageLoad={handleImageLoad}
@@ -677,7 +679,7 @@ function PhotoLoupe({
             /> : null}
             {heifUsesFullPresentation ? (
               <HeifTileCanvas
-                key={`heif:${active.id}:${imageGeneration}`}
+                key={`heif:${sourceKey}:${imageGeneration}`}
                 asset={active}
                 displaySharpening={displaySharpening}
                 onImageSize={handleHeifImageSize}
@@ -731,7 +733,7 @@ function PhotoLoupe({
                 navigatorDragRef.current = undefined;
               }}
             >
-              <Thumbnail asset={active} large />
+              <Thumbnail key={sourceKey} asset={active} large />
               <i
                 className="loupe__navigator-viewport"
                 style={{

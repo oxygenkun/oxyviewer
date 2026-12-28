@@ -11,6 +11,7 @@ import {
 import { getBrowserImageDrawable, getBrowserImageResourceId, markBrowserImageReady } from "@/lib/cache/browserImageCache";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
 import { getFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
+import { heifDisplayKey } from "@/lib/preview/preview";
 import { expectedHeifTiles, HeifTileProgressTracker } from "@/lib/preview/heifTileProgress";
 import { perfMark, isPerfActive } from "@/lib/diagnostics/perfProbe";
 import { beginPreviewDebug } from "@/lib/diagnostics/previewDebug";
@@ -67,8 +68,7 @@ export function HeifTileCanvas({
   const [canvasVisible, setCanvasVisible] = useState(false);
   const endBase = useRef<(() => void) | undefined>(undefined);
   const memoryHostRef = useRef<HTMLDivElement>(null);
-  const cacheIdentity = `${asset.id}:${asset.modifiedAtMs}:${displaySharpening}`;
-  const memoryKey = `heif-display:${cacheIdentity}`;
+  const memoryKey = heifDisplayKey(asset, displaySharpening);
   const restored = useRef(false);
   const [retainedPresentation, setRetainedPresentation] = useState<{ identity: string; resourceId?: string }>();
   useLayoutEffect(() => {
@@ -101,9 +101,9 @@ export function HeifTileCanvas({
     result: PreviewResult;
   }>();
   const [displayedCachedImage, setDisplayedCachedImage] = useState<typeof cachedImage>();
-  const visibleCachedImage = displayedCachedImage?.identity === cacheIdentity
+  const visibleCachedImage = displayedCachedImage?.identity === memoryKey
     ? displayedCachedImage.result : undefined;
-  const candidateCachedImage = cachedImage?.identity === cacheIdentity ? cachedImage.result : undefined;
+  const candidateCachedImage = cachedImage?.identity === memoryKey ? cachedImage.result : undefined;
   const pendingCachedImage = candidateCachedImage?.url !== visibleCachedImage?.url
     ? candidateCachedImage : undefined;
   const [recovery, setRecovery] = useState(0);
@@ -452,7 +452,7 @@ export function HeifTileCanvas({
           if (result.resource) releaseUnretainedMediaResource(result.resource.resourceId);
           return;
         }
-        setCachedImage({ identity: cacheIdentity, result });
+        setCachedImage({ identity: memoryKey, result });
         perfMark("heif:full-cache-hit", {
           assetName: asset.name,
           width: result.width,
@@ -533,7 +533,6 @@ export function HeifTileCanvas({
     asset.id,
     asset.modifiedAtMs,
     asset.path,
-    cacheIdentity,
     memoryKey,
     displaySharpening,
     onImageSize,
@@ -565,7 +564,7 @@ export function HeifTileCanvas({
           width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight,
         }, event.currentTarget, pendingCachedImage.resource?.resourceId);
         endBase.current?.();
-        setDisplayedCachedImage({ identity: cacheIdentity, result: pendingCachedImage });
+        setDisplayedCachedImage({ identity: memoryKey, result: pendingCachedImage });
         onImageSize({ width: pendingCachedImage.width, height: pendingCachedImage.height });
         onStatus("complete");
         onArtifactDisplayed?.();

@@ -1,11 +1,23 @@
 import { describe, expect, it } from "vitest";
+import type { AssetSummary } from "@/types";
 import {
+  assetRenderQueryKey,
   renderMethodKey,
   renderPlan,
   runtimeRenderPlatform,
 } from "./preview";
 
 describe("semantic render graph", () => {
+  it("refreshes a size-only source change and retains queries after a sidecar edit", () => {
+    const file = { id: "a", path: "a.raw", kind: "raw", modifiedAtMs: 1, sizeBytes: 24 } as AssetSummary;
+    for (const step of renderPlan("raw", "loupe", "macos")) {
+      const key = assetRenderQueryKey(file, step.method);
+      expect(key.slice(0, 2)).toEqual(["asset-render", file.id]);
+      expect(assetRenderQueryKey({ ...file, hasSidecar: true }, step.method)).toEqual(key);
+      expect(assetRenderQueryKey({ ...file, sizeBytes: 25 }, step.method)).not.toEqual(key);
+    }
+  });
+
   it("keeps interaction levels independent from format and pixel size", () => {
     expect(renderPlan("raw", "thumbnail", "windows").map((step) => step.level))
       .toEqual(["thumbnail"]);

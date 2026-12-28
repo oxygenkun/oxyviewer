@@ -111,6 +111,15 @@ export function renderMethodKey(method: RenderMethod): string {
     : method.type;
 }
 
+/** A host hint for sharing pixels. Rust still validates the source on admission. */
+export function imageSourceKey(asset: AssetSummary) {
+  return `${asset.path}\0${asset.id}\0${asset.kind}\0${asset.modifiedAtMs}\0${asset.sizeBytes}`;
+}
+
+export function heifDisplayKey(asset: AssetSummary, displaySharpening: boolean) {
+  return `heif-display:${imageSourceKey(asset)}:${displaySharpening}`;
+}
+
 export function assetRenderQueryKey(asset: AssetSummary, method: RenderMethod) {
-  return ["asset-render", asset.id, asset.modifiedAtMs, renderMethodKey(method)] as const;
+  return ["asset-render", asset.id, imageSourceKey(asset), renderMethodKey(method)] as const;
 }

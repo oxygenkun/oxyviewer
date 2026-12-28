@@ -1,3 +1,4 @@
+import { imageSourceKey } from "./preview";
 import type { AssetSummary, PreviewPriority, PreviewResult } from "@/types";
 import { releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
 
@@ -35,7 +36,7 @@ class SharedThumbnailRequests {
     start: Start,
   ): Promise<Result> {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const key = JSON.stringify([asset.path, asset.id, asset.kind, asset.modifiedAtMs, asset.sizeBytes]);
+    const key = imageSourceKey(asset);
     let request = this.requests.get(key);
     const fresh = !request;
     if (!request) {

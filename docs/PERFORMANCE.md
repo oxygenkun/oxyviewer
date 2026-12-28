@@ -1756,5 +1756,9 @@ ownership.
 
 A refreshed WebView summary with the same path, asset ID, kind, timestamp
 and file size keeps its in-flight neighbor subscription. A changed source
-or a move outside the window still invalidates that consumer. See the
+or a move outside the window still invalidates that consumer. Shared
+thumbnail requests, render queries, Loupe readiness and HEIF drawables
+use the same source fields. A size-only replacement must request a new
+presentation even when the path ID and modification time match.
+Rust validates the actual source revision at admission. See the
 [shared replay and GPUI frame timings](research/2026-12-28-browse-work.md).

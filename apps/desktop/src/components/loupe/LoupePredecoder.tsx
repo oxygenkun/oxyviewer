@@ -1,13 +1,12 @@
 import { FULL_NEIGHBORS } from "@/generated/contracts";
 import { useCallback, useEffect, useEffectEvent, useState } from "react";
+import { imageSourceKey } from "@/lib/preview/preview";
 import { predecodeFullImage } from "@/lib/preview/fullPredecode";
 import { isTauri } from "@/lib/api";
 import type { AssetSummary, HeifDecodeStatus } from "@/types";
 import { HeifTileCanvas } from "./HeifTileCanvas";
 
 const ignoreSize = () => {};
-const identity = (asset: AssetSummary) =>
-  `${asset.path}\0${asset.id}\0${asset.kind}\0${asset.modifiedAtMs}\0${asset.sizeBytes}`;
 
 /** One speculative full image at a time; the current image opens the gate. */
 export function LoupePredecoder({ getAsset, activeIndex, backward, count, ready, displaySharpening }: {
@@ -24,12 +23,12 @@ export function LoupePredecoder({ getAsset, activeIndex, backward, count, ready,
   let next: AssetSummary | undefined;
   for (const offset of offsets.slice(0, count)) {
     const asset = getAsset(activeIndex + offset);
-    if (asset && asset.kind !== FULL_NEIGHBORS.skip && !completed.has(identity(asset))) {
+    if (asset && asset.kind !== FULL_NEIGHBORS.skip && !completed.has(imageSourceKey(asset))) {
       next = asset;
       break;
     }
   }
-  const key = next ? identity(next) : undefined;
+  const key = next ? imageSourceKey(next) : undefined;
   const finish = useCallback(() => {
     if (key) setCompleted((previous) => new Set([...previous, key]));
   }, [key]);
