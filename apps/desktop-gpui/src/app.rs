@@ -228,6 +228,13 @@ impl Viewer {
                         return false;
                     }
                     match page {
+                        preview::EarlyPage::Interim { image, size } => {
+                            if viewer.loupe_base().is_none() {
+                                viewer.loupe.size = Some(size);
+                                viewer.loupe.interim = Some(image);
+                                cx.notify();
+                            }
+                        }
                         preview::EarlyPage::Paged { source, interim } => {
                             viewer.loupe.started = Some(started);
                             viewer.loupe.set_page(source);
@@ -302,7 +309,7 @@ impl Viewer {
                             cx.notify();
                         }
                         Err(error) => {
-                            if viewer.loupe.paged.is_some() {
+                            if viewer.loupe.paged.is_some() || viewer.loupe.interim.is_some() {
                                 viewer.reset_loupe(cx);
                             }
                             viewer.failed(error, cx);

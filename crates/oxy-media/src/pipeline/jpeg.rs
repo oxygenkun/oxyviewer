@@ -19,6 +19,9 @@ use std::{
     time::Instant,
 };
 
+// A padded Nikon APP1 can extend past the first 64 KiB block.
+const NIKON_HEADER_BYTES: usize = 68 * 1024;
+
 pub(crate) fn thumbnail(
     path: &Path,
     cache_dir: &Path,
@@ -226,8 +229,58 @@ fn thumbnail_presentation(
     result
 }
 
+/// A temporary backing for an isolated original without a filmstrip.
+/// Borrow the bytes already held by Fit. Do not turn a miss into another
+/// decode of the primary or publish these pixels as native detail.
+pub fn jpeg_interim_base(
+    bytes: &[u8],
+    display: (u32, u32),
+    cancelled: impl Fn() -> bool,
+) -> Option<image::RgbaImage> {
+    use crate::backends::libjpeg;
+    use image::metadata::Orientation;
+
+    if cancelled() {
+        return None;
+    }
+    let mut reader = jpeg::TrackedReader::new(Cursor::new(bytes));
+    let mut primary = jpeg::probe(&mut reader, bytes.len() as u64, &cancelled).ok()?;
+    if !select_nikon_thumbnail(&mut primary, bytes, &mut reader) {
+        return None;
+    }
+    let orientation = primary.exif.orientation? as u8;
+    let size = primary.encoded_dimensions?.to_display(orientation).0;
+    if (size.width, size.height) != display || cancelled() {
+        return None;
+    }
+    let [range] = primary.previews.as_slice() else {
+        return None;
+    };
+    if range.length > crate::delivery::THUMBNAIL_BYTES {
+        return None;
+    }
+    let child = jpeg_range(bytes, range.offset, range.length).ok()?;
+    let prefix = &child[..child.len().min(NIKON_HEADER_BYTES)];
+    if !oxy_metadata_parser::jpeg_preview::nikon_mpf_thumbnail_header(prefix) {
+        return None;
+    }
+    let candidate = jpeg::probe(&mut Cursor::new(prefix), range.length, &cancelled).ok()?;
+    let (_, header) =
+        planner::plan_embedded_candidates(&primary, vec![(*range, candidate)]).pop()?;
+    // The validated child is a single scan, 1620 × 1080, inheriting
+    // sRGB and orientation from the primary. Half IDCT preserves aspect.
+    let plan = libjpeg::plan_decode(header.encoded_dimensions?, crate::delivery::THUMBNAIL_EDGE)
+        .single_scan_only();
+    let mut pixels = libjpeg::decode_cancellable(child, plan, &cancelled).ok()?;
+    if cancelled() {
+        return None;
+    }
+    pixels.apply_orientation(Orientation::from_exif(orientation)?);
+    Some(pixels.into_rgba8())
+}
+
 // The camera records its own model and timestamp in XMP. Only the exact
-// Nikon layout may qualify, and only for this thumbnail request.
+// Nikon layout may qualify for a thumbnail or temporary backing.
 fn select_nikon_thumbnail(
     primary: &mut Header,
     bytes: &[u8],
@@ -285,10 +338,9 @@ fn probe_candidates(
     if primary.has_edit_metadata {
         return Ok(Vec::new());
     }
-    // A full APP1 can end two bytes beyond the first 64 KiB block. Charge
-    // the extra header bytes against the same per-file budget.
+    // Charge the extra header bytes against the same per-file budget.
     let limit = if nikon {
-        68 * 1024
+        NIKON_HEADER_BYTES
     } else {
         jpeg::HEADER_BUFFER
     };
@@ -446,6 +498,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("primary.jpg");
         DynamicImage::new_rgb8(1200, 800).save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(jpeg_interim_base(&bytes, (1200, 800), || false).is_none());
         let cancellation = CancellationToken::default();
         let first = thumbnail(
             &path,
@@ -527,6 +581,34 @@ mod tests {
             ("nikon_z50.JPG", (3712, 5568)),
         ] {
             let path = cameras.join(name).canonicalize().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let interim = jpeg_interim_base(&bytes, dimensions, || false).unwrap();
+            assert!(jpeg_interim_base(&bytes, dimensions, || true).is_none());
+            assert!(jpeg_interim_base(&bytes, (dimensions.1, dimensions.0), || false).is_none());
+            // Independently decode the child in storage order. The Z50
+            // fixture is EXIF 8, the Z8 fixture is already upright.
+            let [_, _, hd] = oxy_metadata_parser::jpeg_preview::nikon_mpf_ranges(
+                &bytes[..128 * 1024],
+                bytes.len() as u64,
+            )
+            .unwrap();
+            let raw = crate::backends::libjpeg::decode_scaled(
+                jpeg_range(&bytes, hd.offset, hd.length).unwrap(),
+                crate::backends::libjpeg::plan_decode(
+                    crate::EncodedDimensions((1620, 1080).into()),
+                    810,
+                ),
+                &cancellation,
+            )
+            .unwrap()
+            .into_rgba8();
+            assert_eq!(raw.dimensions(), (810, 540));
+            let expected = if name == "nikon_z50.JPG" {
+                image::imageops::rotate270(&raw)
+            } else {
+                raw
+            };
+            assert!(interim == expected);
             let result = load(&path);
             let geometry = result.geometry.unwrap();
             assert_eq!(
@@ -565,6 +647,7 @@ mod tests {
         ] {
             let mut changed = bytes.clone();
             changed[offset] ^= 1;
+            assert!(jpeg_interim_base(&changed, (8256, 5504), || false).is_none());
             let path = cache.path().join(name);
             std::fs::write(&path, changed).unwrap();
             assert_eq!(

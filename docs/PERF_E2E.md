@@ -398,7 +398,8 @@ OXY_JPEG_FIXTURE="$PWD/tests/fixtures/cameras/canon_eos_r5.JPG" cargo test --loc
 该检查要求首张实拍可用 MPF 内嵌预览，并用 `L0104435.JPG` 检查过期偏移回退。
 两条路径的转换排队时间都应包含在服务总时间中。
 只检查 Nikon 机内缩略图时，以下两条命令分别验证相机头和实际交付。
-第二条使用 Z 8 和旋转的 Z 50，检查原图路径、读取量、编辑标记和过期索引回退。
+第二条使用 Z 8 和旋转的 Z 50，检查原图路径、读取量、编辑标记和过期索引回退，
+并逐像素核对独立打开时的临时底图。
 
 ```sh
 cargo test --locked -p oxy-metadata-parser --lib -- jpeg_preview::nikon:: --include-ignored
@@ -532,6 +533,16 @@ cargo test --locked --release -p oxy-media --lib -- libjpeg::restart:: gfx_inter
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- gfx_interim --include-ignored
+```
+
+只检查单张 Nikon JPEG 时，使用下面两条短测。第一条覆盖无胶片栏、已有缩略图、
+适屏预览复用和租约。第二条只传一个路径，检查首次 100% 缩放。
+离屏日志中 `interim` 从 0 升至 1749600 字节，适屏预览接手后回到 0。
+
+```sh
+cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui --features quality-check -- standalone_jpeg_interim --ignored
+cargo run --locked --release -p oxyviewer-gpui --features quality-check \
+  -- --perf-zoom --offscreen "$PWD/tests/fixtures/cameras/nikon_z50.JPG"
 ```
 
 日常 WebView 改动用 `pnpm perf:zoom` 做一次快速检查。使用包含最新前端的

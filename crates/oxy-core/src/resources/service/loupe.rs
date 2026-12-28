@@ -52,6 +52,8 @@ impl LoupeRequest {
 #[derive(Clone, Copy)]
 pub struct LoupeOptions {
     pub has_thumbnail: bool,
+    /// No filmstrip will request a thumbnail while Fit is decoding.
+    pub standalone: bool,
     pub display_sharpening: bool,
 }
 
@@ -59,6 +61,7 @@ impl Default for LoupeOptions {
     fn default() -> Self {
         Self {
             has_thumbnail: false,
+            standalone: false,
             display_sharpening: true,
         }
     }

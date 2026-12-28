@@ -623,6 +623,7 @@ impl Services {
                 Some(preview::PageRequest {
                     tx,
                     needs_base: !options.has_thumbnail,
+                    standalone: options.standalone,
                 }),
                 Some(rx),
             )

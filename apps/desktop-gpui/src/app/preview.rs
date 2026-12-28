@@ -23,9 +23,14 @@ pub struct Photo {
 pub struct PageRequest {
     pub tx: async_channel::Sender<EarlyPage>,
     pub needs_base: bool,
+    pub standalone: bool,
 }
 
 pub enum EarlyPage {
+    Interim {
+        image: Arc<RenderImage>,
+        size: (u32, u32),
+    },
     Paged {
         source: Arc<oxy_media::LargeJpeg>,
         interim: Option<Arc<RenderImage>>,
@@ -130,7 +135,17 @@ pub fn load(
             && result.width.max(result.height) >= 4096
             && result.geometry.is_none()
         {
-            if recent.has_prefetched(&request.path) {
+            let size = (result.width, result.height);
+            if page.standalone
+                && page.needs_base
+                && let Some(pixels) = oxy_media::jpeg_interim_base(&bytes, size, cancelled)
+            {
+                check()?;
+                let _ = page.tx.try_send(EarlyPage::Interim {
+                    image: drawable(pixels),
+                    size,
+                });
+            } else if recent.has_prefetched(&request.path) {
                 if !page.needs_base {
                     let _ = page.tx.try_send(EarlyPage::Prefetched);
                 }
@@ -217,6 +232,51 @@ mod tests {
         services.warm.clear();
         assert!(!load(3).reused);
         assert!(services.core.shutdown(Duration::from_secs(5)));
+    }
+
+    #[test]
+    #[ignore = "requires the local Nikon Z50 JPEG"]
+    fn standalone_jpeg_interim_yields_to_fit_and_is_not_cached() {
+        let _registry = crate::app::services::isolate_preview_registry();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_z50.JPG")
+            .canonicalize()
+            .unwrap();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        for id in 1..=4 {
+            if id > 2 {
+                services.warm.clear();
+            }
+            let display = services.open(
+                Request::new(id, path.clone()),
+                Some(oxy_core::resources::service::LoupeOptions {
+                    has_thumbnail: id == 3,
+                    standalone: id != 4,
+                    ..Default::default()
+                }),
+            );
+            let page = display.page.unwrap().recv_blocking();
+            if id == 1 {
+                let Ok(EarlyPage::Interim { image, size }) = page else {
+                    panic!("expected an upright interim image");
+                };
+                assert_eq!(size, (3712, 5568));
+                assert_eq!(image.as_bytes(0).unwrap().len(), 540 * 810 * 4);
+                let previous = Arc::downgrade(&image);
+                drop(image);
+                assert!(previous.upgrade().is_none());
+            } else {
+                assert!(!matches!(page, Ok(EarlyPage::Interim { .. })));
+            }
+            let photo = display.base.recv_blocking().unwrap().unwrap();
+            assert_eq!(photo.size, (2731, 4096));
+            assert_eq!(photo.reused, id == 2);
+            let stats = services.core.media_resources.stats();
+            assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        }
+        assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 
     #[test]
