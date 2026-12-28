@@ -289,7 +289,10 @@ export function Thumbnail({
   // its own descriptor, but a new, unused projection still needs cleanup.
   const copied = folderThumbnail && previewSource?.renderLevel === "thumbnail"
     && folderThumbnail.copiedFrom === previewSource.url;
-  const projectionResourceIdentity = [copied ? undefined : previewSource, fullSource]
+  // A deferred overscan mount only observes the folder warmer's result.
+  // It can see publication before the producer takes its transfer lease.
+  const deferred = !enabled && requestPriority === "nearby";
+  const projectionResourceIdentity = deferred ? "" : [copied ? undefined : previewSource, fullSource]
     .map((result) => result?.resource?.resourceId).filter(Boolean).join("\u0000");
   const seed = hashSeed(asset.name);
   const style = {

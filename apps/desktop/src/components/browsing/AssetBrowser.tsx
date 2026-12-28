@@ -67,7 +67,7 @@ interface AssetBrowserProps {
 interface AssetCardProps {
   asset: AssetSummary;
   searchBasePath?: string;
-  resourcesEnabled: boolean;
+  canStartThumbnail: boolean;
   priority: "nearby" | "visible";
   rank: number;
   selected: boolean;
@@ -96,7 +96,7 @@ function sourceFolder(base: string, path: string) {
 const AssetCard = memo(function AssetCard({
   asset,
   searchBasePath,
-  resourcesEnabled,
+  canStartThumbnail,
   priority,
   rank,
   selected,
@@ -115,6 +115,10 @@ const AssetCard = memo(function AssetCard({
   collapseBurstText,
   onToggleBurst,
 }: AssetCardProps) {
+  // Keep a mounted subscriber once admitted. Crossing the overscan margin
+  // again must not cancel and restart its native request.
+  const [admitted, setAdmitted] = useState(canStartThumbnail);
+  if (!admitted && canStartThumbnail) setAdmitted(true);
   const drag = useAssetDrag(asset, onAssetDrag);
   const expandedFromCollapsedAtRef = useRef(Number.NEGATIVE_INFINITY);
   const handleContextMenu = useCallback((event: React.MouseEvent) => {
@@ -154,7 +158,7 @@ const AssetCard = memo(function AssetCard({
     >
       <Thumbnail
         asset={asset}
-        enabled={resourcesEnabled}
+        enabled={admitted}
         priority={priority}
         rank={rank}
       />
@@ -414,9 +418,14 @@ function VirtualGrid({
     }
     toggle(representative);
   }, [assets, expanded, select, toggle]);
-  const resourcesEnabled = true;
-  const viewportCenter = (parentRef.current?.scrollTop ?? 0)
-    + (parentRef.current?.clientHeight ?? rowHeight) / 2;
+  const viewportHeight = parentRef.current?.clientHeight ?? rowHeight;
+  const viewportTop = parentRef.current?.scrollTop ?? 0;
+  const viewportCenter = viewportTop + viewportHeight / 2;
+  // A jump mounts rows on both sides. Keep the entire leading margin
+  // and one viewport plus a row behind the current direction for reversal.
+  const direction = virtualizer.isScrolling ? virtualizer.scrollDirection : null;
+  const startAfter = direction === "forward" ? viewportTop - viewportHeight - rowHeight : -Infinity;
+  const startBefore = direction === "backward" ? viewportTop + 2 * viewportHeight + rowHeight : Infinity;
   const [viewportSchedule] = useState(() => new PreviewScheduleScope("grid-viewport"));
   const scheduleCandidates = useMemo(() => rows.flatMap((row) => {
     const visible = isVisible(row.start, row.end, parentRef.current);
@@ -650,7 +659,7 @@ function VirtualGrid({
                     onOpen={openAsset}
                     onFocusAsset={onOpenFolder ? focusPhoto : undefined}
                     showMetadata={gridMetadataVisible}
-                    resourcesEnabled={resourcesEnabled}
+                    canStartThumbnail={activeId === asset.id || (row.end > startAfter && row.start < startBefore)}
                     burst={burst}
                     burstExpanded={burstExpanded}
                     burstMemberIndex={burst?.members.indexOf(asset.path)}

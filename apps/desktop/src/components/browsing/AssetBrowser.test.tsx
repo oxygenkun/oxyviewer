@@ -17,6 +17,7 @@ interface VirtualOptions {
 const virtual = vi.hoisted(() => ({
   options: undefined as unknown as VirtualOptions,
   firstRow: 0,
+  direction: null as "forward" | "backward" | null,
   maxRows: Infinity,
   measure: vi.fn(),
   scrollToIndex: vi.fn(),
@@ -33,6 +34,8 @@ const trashAssets = vi.fn();
 vi.mock("@tanstack/react-virtual", () => {
   // Mirror the real hook: the instance is stable while its options change per render.
   const instance = {
+    get isScrolling() { return virtual.direction !== null; },
+    get scrollDirection() { return virtual.direction; },
     getVirtualItems: () => {
       const { count, estimateSize } = virtual.options;
       const size = estimateSize(0);
@@ -71,8 +74,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 
 vi.mock("./Thumbnail", () => ({
-  Thumbnail: ({ onContextMenu }: { onContextMenu?: React.MouseEventHandler<HTMLSpanElement> }) => (
-    <span className="thumbnail" onContextMenu={onContextMenu} />
+  Thumbnail: ({ enabled, onContextMenu }: { enabled?: boolean; onContextMenu?: React.MouseEventHandler<HTMLSpanElement> }) => (
+    <span className="thumbnail" data-enabled={enabled} onContextMenu={onContextMenu} />
   ),
 }));
 
@@ -141,6 +144,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   virtual.firstRow = 0;
+  virtual.direction = null;
   virtual.maxRows = Infinity;
   virtual.measure.mockClear();
   virtual.scrollToIndex.mockClear();
@@ -231,6 +235,40 @@ it("releases a cold range once during warm scrolling and restores it on invalida
   clearFolderThumbnails();
   await act(async () => vi.advanceTimersByTimeAsync(60));
   expect(sizes()).toEqual([4, 0, 1, 0, 4]);
+});
+
+it("defers new distant mounts during scroll without cancelling admitted rows on reversal", async () => {
+  vi.useFakeTimers();
+  const photos = Array.from({ length: 120 }, (_, i) => asset(i));
+  virtual.maxRows = 5;
+  await render("grid", photos);
+  const scroller = host.querySelector<HTMLElement>(".asset-scroll")!;
+  Object.defineProperty(scroller, "clientHeight", { value: 388 });
+  const enabled = (index: number) => host.querySelector(
+    `[data-grid-key="a${index}"] .thumbnail`,
+  )?.getAttribute("data-enabled");
+  expect(enabled(16)).toBe("true");
+  virtual.direction = "forward";
+  virtual.firstRow = 10;
+  virtual.maxRows = 14;
+  scroller.scrollTop = 194 * 16;
+  await render("grid", photos);
+  expect(enabled(40)).toBe("false"); // distant trailing mount
+  expect(enabled(52)).toBe("true"); // reversal margin
+  expect(enabled(64)).toBe("true"); // visible
+  expect(enabled(92)).toBe("true"); // entire leading margin
+  virtual.direction = "backward";
+  scroller.scrollTop = 194 * 15;
+  await render("grid", photos);
+  expect(enabled(40)).toBe("true");
+  expect(enabled(92)).toBe("true"); // already started
+  virtual.firstRow = 0;
+  scroller.scrollTop = 194 * 3;
+  await render("grid", photos);
+  expect(enabled(36)).toBe("false");
+  virtual.direction = null;
+  await render("grid", photos);
+  expect(enabled(36)).toBe("true");
 });
 
 it("does not rescan distant photos or a large selection when scrolling out and back", async () => {

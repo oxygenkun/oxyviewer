@@ -427,6 +427,22 @@ describe("filmstrip thumbnail display retention", () => {
     expect(container.querySelector(".thumbnail__fallback")).toBeNull();
   });
 
+  it("leaves a background thumbnail lease to its producer while a nearby card is deferred", async () => {
+    apiMocks.tauri = true;
+    await render("nearby", asset, false);
+    await act(async () => project(2, "preload"));
+    expect(apiMocks.generatedPreview).not.toHaveBeenCalled();
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("preload");
+    expect(apiMocks.renewMediaResource).not.toHaveBeenCalledWith("preload");
+    apiMocks.folderThumbnail = {
+      url: "blob:warm", copiedFrom: "http://oxy-media.localhost/resource/preload", width: 160, height: 120,
+    };
+    await render("visible");
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:warm");
+    expect(apiMocks.generatedPreview).not.toHaveBeenCalled();
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("preload");
+  });
+
   it("retains a prepared image after cache eviction while loading is disabled", async () => {
     markBrowserImageReady(url, { width: 160, height: 120 });
     await render("loupe");

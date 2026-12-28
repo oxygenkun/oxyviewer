@@ -118,6 +118,15 @@ selection and the loupe's own priority. A single invalidation restores
 the missing path. When scrolling reverses before dispatch, an identical
 schedule can be skipped once Core has acknowledged it. See the
 [partial-cache replay](research/2026-12-29-grid-work.md#partially-retained-viewports).
+
+During [grid jumps](research/2026-12-29-grid-work.md#grid-jumps-and-trailing-thumbnail-subscriptions)
+the WebView keeps all overscan rows mounted. New cards can request thumbnails
+immediately ahead of the viewport and up to one viewport plus one row behind.
+The active card and existing subscribers stay eligible. Reversal opens the
+new leading side immediately and stopping enables every mounted row.
+Deferred cards can show retained images without taking ownership of the
+folder warmer's transfer.
+
 The sequential folder warmer submits its own background requests. A shared
 foreground thumbnail with only a background subscriber left gets a temporary
 preload priority until it finishes, is cancelled or regains a foreground reader.

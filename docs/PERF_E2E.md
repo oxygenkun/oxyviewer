@@ -358,6 +358,12 @@ The 800/150 ms first-preview budgets are unchanged.
 `pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
 视口和共享请求优先级、目录副本传输与失效、取消后补取、筛选与摘要唤醒、
 JPEG 缩略图转换和准入。首次 Rust 编译另计。
+只改网格跳转时，先检查折返、停止后补取和预热资源交接。
+
+```sh
+pnpm --filter @oxyviewer/desktop exec vitest run src/components/browsing/AssetBrowser.test.tsx src/components/browsing/Thumbnail.test.tsx -t 'defers new distant|nearby card is deferred'
+```
+
 只改视口调度时，下列短测覆盖局部命中、单张失效、反向滚动、桥接失败后重发和胶片栏选中图。
 
 ```sh
