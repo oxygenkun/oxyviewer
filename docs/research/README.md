@@ -4,6 +4,8 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-28 browse and zoom replay](2026-12-28-browse-zoom.md) compares
+  Full admission, early pixel zoom, folder warming and GPUI delivery trials.
 - [2026-12-22 snapshot paging and desktop workers](2026-12-22-snapshot-paging.md)
   compares repeated page reads, cold directory enumeration, first-page timing, HIF scrolling and shutdown.
 - [2026-12-22 in-process video](2026-12-22-in-process-video.md) covers libmpv

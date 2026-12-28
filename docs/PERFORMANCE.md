@@ -97,6 +97,9 @@ In GPUI, a grid selection requests details immediately and defers large-image
 decoding until Loupe opens. The inspector keeps its fields in place and shows
 file information from the page. Only its loading indicator waits 120 ms.
 Visible grid and filmstrip summaries take priority over background batches.
+When only offscreen thumbnails finish, an idle metadata reader resumes
+at a batch of 32 or the end of the loaded prefix, including a partial
+last batch. This does not require a scroll or repaint for each thumbnail.
 Selecting an unloaded grid or filmstrip photo puts its thumbnail first, even
 before layout reports the new viewport. A temporary Loupe priority applies
 only to that thumbnail. Queued work is promoted in place and active reads
@@ -229,7 +232,11 @@ decoded image. The HEIF base timings do not apply to these other paths.
 **Repeated JPEG, RAW and HEIF selections in GPUI**
 
 The foreground preview and directional predecode share a 256 MiB CPU pixel
-budget. Foreground previews have priority. HEIF reuse requires a satisfied
+budget. Foreground previews have priority. GPUI checks known neighbor dimensions
+against the remaining bytes before requesting Full, then checks the delivered
+dimensions again before decoding. Unknown-cost RAW and TIFF neighbors, and
+all HEIF neighbors, require an existing matching artifact. A selection or
+cache generation change fences late work. HEIF reuse requires a satisfied
 Preview of the primary image covering the entire frame. Temporary embedded
 bases and HEIF Full images are excluded. Opaque frames retain
 three bytes per pixel in BGR order. Frames with any transparency retain all
@@ -362,9 +369,11 @@ neighbor. Selection changes cancel old work and reject late admission. RAW
 interim results do not advance the window. HEIF reuses the tile presentation
 and sharpening identity, including its retained browser drawable. Other formats
 retain decoded full artifacts in the existing bounded browser cache. The count
-limits work ahead, not guaranteed retained images: the 512 MiB pixel budget can
-evict large images sooner. Folder enumeration and thumbnail warming are unchanged.
-Release WebView/real-camera performance qualification for this behavior is pending.
+limits work ahead. Before starting a speculative browser decode, known pixel
+cost must fit alongside protected images in the 512 MiB cache. The browser
+checks actual dimensions on load and available bytes again after decoding.
+Mounted images take precedence. The separate folder thumbnail store keeps
+all decoded thumbnails for the active folder.
 
 Metadata summary and detail admission each capture the adjacent XMP once. The worker derives
 markings and keywords from the same bytes used for the projection fingerprint,
@@ -630,12 +639,22 @@ JPEG is visible. Once the final image is displayed, its oriented dimensions
 define 100% zoom. This keeps sensor padding outside the rendered frame on
 cameras such as the Sony ILCE-7M5.
 
+An explicit WebView pixel percentage survives the first layout and later
+changes in display dimensions. Pan offsets scale with the rendered frame.
+Fit, a relative zoom step or a different selection can replace the target.
+In GPUI an absolute percentage or zoom step preserves the panned center
+within the image bounds. Neither host waits for a new IPC response to
+apply the zoom to an available frame.
+
 ## Whole-directory browser thumbnails
 
 After the first ordinary browse page commits, the frontend continues fetching
 the current directory in 250-item pages without waiting for scrolling. Each
 background fetch yields an animation frame and 200 ms so painting and thumbnail
-scheduling can run between pages. `BackgroundPreviewPreloader` now submits real
+scheduling can run between pages. Thumbnail and sidecar warming keep separate
+cursors into the immutable query pages. Appending a page resumes each cursor.
+Replacing a scanned page invalidates the corresponding prefix.
+`BackgroundPreviewPreloader` submits real
 thumbnail requests for all listed assets, then filtered-out same-directory
 assets. It starts after a 150 ms initial yield and keeps one background request
 in flight. Visible/nearby requests retain their higher priorities; the scheduling
