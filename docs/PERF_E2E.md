@@ -357,9 +357,24 @@ The 800/150 ms first-preview budgets are unchanged.
 修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。
 只改一端可选 `pnpm test:zoom:web` 或 `pnpm test:zoom:rust`。
 总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、资源恢复、目录缩略图和 HEIF 瓦片，
-后者检查 GPUI 单图、JPEG 区域解码与边缘颜色、Full 选择与取消、邻图、缩略图租约和索引让行。
+后者检查 GPUI 单图、JPEG 区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
+
+只改超大 JPEG 区域解码时，以下命令使用五张本地 GFX 100 系列样片，
+在 Release 下核对 30 个视口与顺序解码的逐字节差异，并覆盖取消和奇数边界。
+
+```sh
+cargo test --locked --release -p oxy-media --lib -- libjpeg::restart:: gfx_interval --include-ignored
+```
+
+修改半尺寸解码时，在上面的过滤条件中加入 `gfx_split_preview`，核对五张完整适屏预览。
+只改临时底图时，可单跑下列两项实图回归，检查旋转、损坏与编辑回退、
+已有缩略图时跳过临时底图以及近期缓存只保存稳定预览。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- gfx_interim --include-ignored
+```
 
 日常 WebView 改动用 `pnpm perf:zoom` 做一次快速检查。使用包含最新前端的
 Release 构建，可加 `--app <可执行文件>`。它只打开一次隔离窗口，非递归读取
@@ -476,7 +491,8 @@ cargo run --locked --release -p oxyviewer-gpui --features quality-check \
 指定 `OXY_GPUI_PAN=step` 可离屏复查大图横移、折返和适屏回收。
 指定 `OXY_GPUI_SLOW_TOUR=1` 将快速切图间隔改为 500 ms。每条 `offscreen`
 记录一次采样。近期像素和邻图分别记入 `recent` 和 `neighbors`。
-应用保留的可画像素按 `photo`、`tiles`、`grid` 的顺序对图像 ID 去重，以字节计。
+应用保留的可画像素按 `photo`、`interim`、`tiles`、`grid` 的顺序对图像 ID 去重，以字节计。
+`interim` 单列临时相机预览，不能算作稳定适屏预览或原图细节。
 这些值不含解码临时分配、在途传输或 GPU 纹理。核对 `offscreen_finished`
 的选择总数和两种租约。此模式使用隔离配置、模拟帧和真实工作线程，
 没有真实窗口的事件订阅和刷新节奏。不要把这些耗时混入窗口预算。

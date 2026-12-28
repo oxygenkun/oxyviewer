@@ -31,7 +31,7 @@
     "test": "pnpm --filter @oxyviewer/desktop test",
     "test:zoom": "pnpm run \"/^test:zoom:(web|rust)$/\"",
     "test:zoom:web": "node --test tests/perf/zoom-smoke.test.mjs tests/perf/preview-work.test.mjs && pnpm --filter @oxyviewer/desktop exec vitest run src/components/browsing/Thumbnail.test.tsx src/lib/cache/folderThumbnailCache.test.tsx src/lib/cache/browserImageCache.test.ts src/components/loupe/FilmstripPreviewPreloader.test.tsx src/lib/cache/mediaResourceLease.test.ts src/lib/projection/imageProjection.test.ts src/lib/preview/fullPredecode src/components/loupe/Loupe src/components/loupe/HeifTileCanvas src/lib/preview/loupe src/lib/preview/heifTileProgress src/lib/diagnostics/loupe",
-    "test:zoom:rust": "cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- loupe:: zoom_accepts libjpeg::restart:: preview_pixels::region:: resources::neighbors service::heif_base full_selection leaving_the_selected_folder returning_to_a_photo disk_derivation compatible_cross_level cached_thumbnail_retains single_root_yields_to_foreground --skip playback::loupe",
+    "test:zoom:rust": "cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- loupe:: zoom_accepts libjpeg::restart:: jpeg_preview::fpxr:: preview_pixels::region:: resources::neighbors service::heif_base full_selection leaving_the_selected_folder returning_to_a_photo disk_derivation compatible_cross_level cached_thumbnail_retains single_root_yields_to_foreground --skip playback::loupe",
     "perf:zoom": "node tests/perf/perf-e2e.mjs --config tests/perf/zoom-smoke.json",
     "perf:e2e": "node tests/perf/perf-e2e.mjs",
     "tauri": "pnpm --filter @oxyviewer/desktop tauri"
