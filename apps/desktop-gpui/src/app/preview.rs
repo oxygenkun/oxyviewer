@@ -25,9 +25,12 @@ pub struct PageRequest {
     pub needs_base: bool,
 }
 
-pub struct EarlyPage {
-    pub source: Arc<oxy_media::LargeJpeg>,
-    pub interim: Option<Arc<RenderImage>>,
+pub enum EarlyPage {
+    Paged {
+        source: Arc<oxy_media::LargeJpeg>,
+        interim: Option<Arc<RenderImage>>,
+    },
+    Prefetched,
 }
 
 pub fn load(
@@ -99,7 +102,7 @@ pub fn load(
     // The base request already owns the original. Let native detail use it
     // while the fitted frame is converting, without a second materialization.
     let cancelled = || check().is_err();
-    let reduced = if let Some(page) = page
+    let reduced = if let Some(page) = &page
         && result.kind == oxy_media::types::PreviewKind::Original
         && oxy_media::LargeJpeg::needed(&bytes)
         && let Ok(source) = oxy_media::LargeJpeg::open_shared(Arc::clone(&bytes), result.geometry)
@@ -112,12 +115,24 @@ pub fn load(
         };
         check()?;
         let source = Arc::new(source);
-        let _ = page.tx.try_send(EarlyPage {
+        let _ = page.tx.try_send(EarlyPage::Paged {
             source: Arc::clone(&source),
             interim,
         });
         source.reduced_base(cancelled)
     } else {
+        // This selection has already resolved and released its original.
+        // A path match only advances the usual Full request. The worker
+        // still validates the digest and geometry before taking any pixels.
+        if let Some(page) = page
+            && !page.needs_base
+            && result.kind == oxy_media::types::PreviewKind::Original
+            && result.width.max(result.height) >= 4096
+            && result.geometry.is_none()
+            && recent.has_prefetched(&request.path)
+        {
+            let _ = page.tx.try_send(EarlyPage::Prefetched);
+        }
         None
     };
     let pixels = reduced
@@ -218,9 +233,11 @@ mod tests {
             if id == 2 {
                 assert!(page.is_err());
             } else {
-                let page = page.unwrap();
-                assert_eq!(page.source.dimensions(), (8736, 11648));
-                assert_eq!(page.interim.is_some(), id == 1);
+                let EarlyPage::Paged { source, interim } = page.unwrap() else {
+                    panic!("expected a paged original");
+                };
+                assert_eq!(source.dimensions(), (8736, 11648));
+                assert_eq!(interim.is_some(), id == 1);
             }
             let photo = display.base.recv_blocking().unwrap().unwrap();
             assert_eq!(photo.size, (3072, 4096));
@@ -257,7 +274,7 @@ mod tests {
             );
             let photo = display.base.recv_blocking().unwrap().unwrap();
             if id == 1 || id == 3 {
-                // Both warm and cold ordinary JPEGs close the optional channel.
+                // The fitted preview is already full resolution for this JPEG.
                 assert!(matches!(
                     display.page.unwrap().try_recv(),
                     Err(async_channel::TryRecvError::Closed)

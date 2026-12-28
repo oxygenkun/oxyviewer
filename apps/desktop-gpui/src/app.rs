@@ -214,7 +214,7 @@ impl Viewer {
         let id = request.id;
         let options = (!self.smoke || self.full_smoke).then(|| self.loupe_options());
         let display = self.services.open(request, options);
-        let parallel = display.full.is_some();
+        let mut parallel = display.full.is_some();
         if let Some(updates) = display.full {
             self.receive_full(started, updates, cx);
         }
@@ -226,12 +226,22 @@ impl Viewer {
                     if viewer.count != id {
                         return false;
                     }
-                    viewer.loupe.started = Some(started);
-                    viewer.loupe.set_page(page.source);
-                    if viewer.loupe_base().is_none() {
-                        viewer.loupe.interim = page.interim;
+                    match page {
+                        preview::EarlyPage::Paged { source, interim } => {
+                            viewer.loupe.started = Some(started);
+                            viewer.loupe.set_page(source);
+                            if viewer.loupe_base().is_none() {
+                                viewer.loupe.interim = interim;
+                            }
+                            cx.notify();
+                        }
+                        preview::EarlyPage::Prefetched => {
+                            // No pixels changed. Let the next normal draw
+                            // consume the hint without forcing a second draw.
+                            viewer.loupe.prefetched = true;
+                            parallel = true;
+                        }
                     }
-                    cx.notify();
                     true
                 });
                 if !matches!(live, Ok(true)) {
@@ -268,7 +278,9 @@ impl Viewer {
                             viewer.loupe.base_error = None;
                             cx.notify();
                         }
-                        Err(error) if parallel && !viewer.smoke => {
+                        Err(error)
+                            if parallel && viewer.loupe.started.is_some() && !viewer.smoke =>
+                        {
                             // A failed base must not hide independent full tiles.
                             if viewer.photo.is_none() {
                                 viewer.loupe.base_error = Some(error);

@@ -67,6 +67,7 @@ pub struct Loupe {
     // A camera preview is never a stable Photo or a reusable thumbnail.
     pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
+    pub(crate) prefetched: bool,
     pub started: Option<Instant>,
     pub done: bool,
     pub presented: bool,
@@ -437,24 +438,44 @@ impl Viewer {
         }
     }
 
-    fn begin_full(&mut self, cx: &mut Context<Self>) {
-        if self.loupe.started.is_some() || self.photo.is_none() || (self.smoke && !self.full_smoke)
-        {
+    fn begin_full(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        if self.loupe.started.is_some() || (self.smoke && !self.full_smoke) {
             return;
         }
-        let photo = self.photo.as_ref().unwrap();
-        let started = Instant::now();
+        let Some(photo) = &self.photo else {
+            // Give the thumbnail its first frame before uploading prefetched
+            // tiles. A finished Fit can still take the normal path first.
+            if std::mem::take(&mut self.loupe.prefetched) {
+                let id = self.count;
+                cx.on_next_frame(window, move |view, _, cx| {
+                    if view.count == id
+                        && !view.grid.shown
+                        && view.error.is_none()
+                        && view.loupe.started.is_none()
+                        && view.selected_thumbnail().is_some()
+                    {
+                        view.request_full(cx);
+                    }
+                });
+            }
+            return;
+        };
         if matches!(
             self.session.current().and_then(AssetKind::from_path),
             Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
         ) && photo.size.0.max(photo.size.1) < 4096
         {
-            self.loupe.started = Some(started);
+            self.loupe.started = Some(Instant::now());
             self.loupe.done = true;
             self.loupe.size = Some(photo.size);
             self.predecode();
             return;
         }
+        self.request_full(cx);
+    }
+
+    fn request_full(&mut self, cx: &mut Context<Self>) {
+        let started = Instant::now();
         let updates = self.services.full_with(self.loupe_options());
         self.receive_full(started, updates, cx);
     }
@@ -706,7 +727,7 @@ impl Viewer {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
-        self.begin_full(cx);
+        self.begin_full(window, cx);
         if self.loupe.interim.is_some() && self.selected_thumbnail().is_some() {
             self.release_interim(cx);
         }

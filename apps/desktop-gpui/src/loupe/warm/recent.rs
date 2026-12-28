@@ -135,6 +135,10 @@ impl Warm {
 }
 
 impl Selection {
+    pub fn has_prefetched(&self, path: &std::path::Path) -> bool {
+        self.cache.contains(path)
+    }
+
     pub fn get(&self, key: &Identity) -> Option<Arc<Preview>> {
         let mut state = self.cache.0.lock().unwrap();
         let recent = &mut state.recent;

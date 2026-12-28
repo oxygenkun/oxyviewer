@@ -281,8 +281,15 @@ while the same selected file mapping is alive.
 
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits
-for Full and metadata before advancing. For JPEG and RAW the Full timer
-begins after the base, unlike the parallel HEIF timer. For sensor development,
+for Full and metadata before advancing. Most JPEG and RAW Full timers begin
+after the fitted frame. HEIF can start in parallel. GPUI can also request a
+prefetched JPEG Full over a drawable thumbnail on the next frame, once the
+current original has been read. This applies to uncropped originals with a
+long edge of at least 4096 px. A matching path is only a scheduling hint.
+The worker checks the current bytes and geometry before using those pixels.
+The fitted frame can still initiate Full first. See the
+[prefetch handoff measurements](research/2026-12-29-grid-work.md#prefetched-jpeg-handoff).
+For sensor development,
 `full_decode_ms` and `full_encode_ms` measure the successful backend.
 `backend_total_ms` also includes preceding failed attempts and publication.
 

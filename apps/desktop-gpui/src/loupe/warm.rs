@@ -149,6 +149,80 @@ impl Warm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefetched_jpeg_can_supply_full_before_fit_only_with_a_base() {
+        use crate::app::{
+            preview::EarlyPage,
+            profile::Profile,
+            services::{Request, Services},
+        };
+        use crate::loupe::full::Update;
+        use oxy_core::resources::service::LoupeOptions;
+
+        let _registry = crate::app::services::isolate_preview_registry();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        for (id, width, base, valid) in [
+            (1, 4095, true, true),
+            (2, 4096, false, true),
+            (3, 4096, true, true),
+            (4, 4097, true, false),
+        ] {
+            let path = dir.path().canonicalize().unwrap().join(format!("{id}.jpg"));
+            image::RgbImage::from_pixel(width, 8, image::Rgb([210, 110, 10]))
+                .save(&path)
+                .unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let pixels = oxy_media::full_pixels(&bytes, None).unwrap();
+            let generation = services.warm.begin(std::slice::from_ref(&path));
+            services.warm.put(
+                generation,
+                path.clone(),
+                if valid { &bytes } else { b"old" },
+                None,
+                pixels,
+            );
+            let display = services.open(
+                Request::new(id, path),
+                Some(LoupeOptions {
+                    has_thumbnail: base,
+                    ..Default::default()
+                }),
+            );
+            let detail = display.page.unwrap().recv_blocking();
+            if width >= 4096 && base {
+                assert!(matches!(detail, Ok(EarlyPage::Prefetched)));
+                let rx = services.full();
+                let mut area = 0;
+                loop {
+                    match rx.recv_blocking().unwrap() {
+                        Update::Paged(_) => panic!("unexpected paged JPEG"),
+                        Update::Begin(w, h) => assert_eq!((w, h), (width, 8)),
+                        Update::Pixels(tile) => area += tile.w * tile.h,
+                        Update::Finished(result) => {
+                            result.unwrap();
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(area, width * 8);
+            } else {
+                assert!(detail.is_err());
+            }
+            assert_eq!(
+                display.base.recv_blocking().unwrap().unwrap().size.0,
+                width.min(4096)
+            );
+            let stats = services.core.media_resources.stats();
+            assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        }
+        assert_eq!(services.warm.0.lock().unwrap().hits, 1);
+        assert!(services.core.shutdown(std::time::Duration::from_secs(3)));
+    }
+
     #[test]
     #[ignore = "requires DSC00529.ARW"]
     fn next_camera_full_consumes_predecoded_pixels() {
