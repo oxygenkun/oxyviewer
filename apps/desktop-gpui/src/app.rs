@@ -220,14 +220,17 @@ impl Viewer {
         }
         cx.spawn(async move |this, cx| {
             if let Some(page) = display.page
-                && let Ok(source) = page.recv().await
+                && let Ok(page) = page.recv().await
             {
                 let live = this.update(cx, |viewer, cx| {
                     if viewer.count != id {
                         return false;
                     }
                     viewer.loupe.started = Some(started);
-                    viewer.loupe.set_page(source);
+                    viewer.loupe.set_page(page.source);
+                    if viewer.loupe_base().is_none() {
+                        viewer.loupe.interim = page.interim;
+                    }
                     cx.notify();
                     true
                 });
@@ -255,6 +258,7 @@ impl Viewer {
                             {
                                 return true;
                             }
+                            viewer.release_interim(cx);
                             if let Some(old) = viewer.photo.replace(photo) {
                                 cx.drop_image(old.image, None);
                             } else {

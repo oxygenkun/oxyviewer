@@ -20,6 +20,16 @@ pub struct Photo {
     pub diagnostics: Option<oxy_media::types::PreviewDiagnostics>,
 }
 
+pub struct PageRequest {
+    pub tx: async_channel::Sender<EarlyPage>,
+    pub needs_base: bool,
+}
+
+pub struct EarlyPage {
+    pub source: Arc<oxy_media::LargeJpeg>,
+    pub interim: Option<Arc<RenderImage>>,
+}
+
 pub fn load(
     app: &OxyApp,
     events: &Receiver<Box<ImageProjection>>,
@@ -27,7 +37,7 @@ pub fn load(
     selection: &Selection,
     prepared: PreparedPreview,
     recent: recent::Selection,
-    page: Option<async_channel::Sender<Arc<oxy_media::LargeJpeg>>>,
+    page: Option<PageRequest>,
 ) -> Result<Photo, String> {
     let check = || {
         if selection.current(request.id) && !app.runtime.is_stopping() {
@@ -94,7 +104,16 @@ pub fn load(
         && let Ok(source) = oxy_media::LargeJpeg::open_shared(Arc::clone(&bytes), result.geometry)
     {
         check()?;
-        let _ = page.try_send(Arc::new(source));
+        let interim = if page.needs_base {
+            source.interim_base(|| check().is_err()).map(drawable)
+        } else {
+            None
+        };
+        check()?;
+        let _ = page.tx.try_send(EarlyPage {
+            source: Arc::new(source),
+            interim,
+        });
     }
     let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, || {
         !selection.current(request.id) || app.runtime.is_stopping()
@@ -164,6 +183,45 @@ mod tests {
         assert!(second.image.as_bytes(0).unwrap() == first.image.as_bytes(0).unwrap());
         services.warm.clear();
         assert!(!load(3).reused);
+        assert!(services.core.shutdown(Duration::from_secs(5)));
+    }
+
+    #[test]
+    #[ignore = "requires the local GFX100 II camera JPEG"]
+    fn gfx_interim_only_fills_a_missing_base_and_never_enters_recent() {
+        let _registry = crate::app::services::isolate_preview_registry();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/fujifilm_gfx_100_ii.JPG")
+            .canonicalize()
+            .unwrap();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        for id in 1..=3 {
+            if id == 3 {
+                services.warm.clear();
+            }
+            let display = services.open(
+                Request::new(id, path.clone()),
+                Some(oxy_core::resources::service::LoupeOptions {
+                    has_thumbnail: id == 3,
+                    ..Default::default()
+                }),
+            );
+            let page = display.page.unwrap().recv_blocking();
+            if id == 2 {
+                assert!(page.is_err());
+            } else {
+                let page = page.unwrap();
+                assert_eq!(page.source.dimensions(), (8736, 11648));
+                assert_eq!(page.interim.is_some(), id == 1);
+            }
+            let photo = display.base.recv_blocking().unwrap().unwrap();
+            assert_eq!(photo.size, (3072, 4096));
+            assert_eq!(photo.reused, id == 2);
+            let stats = services.core.media_resources.stats();
+            assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        }
         assert!(services.core.shutdown(Duration::from_secs(5)));
     }
 

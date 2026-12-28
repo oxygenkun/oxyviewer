@@ -27,6 +27,7 @@ fn unique_bytes() -> impl FnMut(&RenderImage) -> usize {
 fn sample(view: &Viewer) {
     let mut bytes = unique_bytes();
     let photo = view.photo.as_ref().map_or(0, |p| bytes(&p.image));
+    let interim = view.loupe.interim.as_deref().map_or(0, &mut bytes);
     let tiles: usize = view.loupe.tiles.iter().map(|t| bytes(&t.image)).sum();
     let grid: usize = view
         .grid
@@ -37,7 +38,7 @@ fn sample(view: &Viewer) {
         .sum();
     let (recent, neighbors) = view.services.warm.retained_bytes();
     println!(
-        "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles}",
+        "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles} interim={interim}",
         view.count
     );
 }

@@ -226,7 +226,7 @@ type ThumbnailJob = (
 );
 
 pub struct Display {
-    pub page: Option<Receiver<Arc<oxy_media::LargeJpeg>>>,
+    pub page: Option<Receiver<preview::EarlyPage>>,
     pub base: Receiver<Result<Photo, String>>,
     pub full: Option<Receiver<crate::loupe::full::Update>>,
 }
@@ -577,12 +577,18 @@ impl Services {
         self.selected.replace(&self.core, request.clone(), None);
         let (result, base) = async_channel::bounded(3);
         let recent = self.warm.select();
-        let (page_tx, page) = if options.is_some()
+        let (page_tx, page) = if let Some(options) = options
             && request.level == RenderLevel::Full
             && AssetKind::from_path(&request.path) == Some(AssetKind::Jpeg)
         {
             let (tx, rx) = async_channel::bounded(1);
-            (Some(tx), Some(rx))
+            (
+                Some(preview::PageRequest {
+                    tx,
+                    needs_base: !options.has_thumbnail,
+                }),
+                Some(rx),
+            )
         } else {
             (None, None)
         };

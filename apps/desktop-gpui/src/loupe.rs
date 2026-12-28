@@ -64,6 +64,8 @@ pub(super) enum PendingFactor {
 pub struct Loupe {
     pub size: Option<(u32, u32)>,
     pub tiles: Vec<Tile>,
+    // A camera preview is never a stable Photo or a reusable thumbnail.
+    pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
     pub started: Option<Instant>,
     pub done: bool,
@@ -366,7 +368,14 @@ fn image_layer(
 }
 
 impl Viewer {
+    pub(crate) fn release_interim(&mut self, cx: &mut Context<Self>) {
+        if let Some(image) = self.loupe.interim.take() {
+            cx.drop_image(image, None);
+        }
+    }
+
     pub fn reset_loupe(&mut self, cx: &mut Context<Self>) {
+        self.release_interim(cx);
         self.video = None;
         self.gallery_video = false;
         for tile in self.loupe.tiles.drain(..) {
@@ -416,12 +425,13 @@ impl Viewer {
             });
     }
 
+    fn selected_thumbnail(&self) -> Option<&crate::browsing::grid::Thumbnail> {
+        self.grid.images.get(&self.session.selected?)?.as_ref()
+    }
+
     pub(crate) fn loupe_options(&self) -> oxy_core::resources::service::LoupeOptions {
         oxy_core::resources::service::LoupeOptions {
-            has_thumbnail: self
-                .session
-                .selected
-                .is_some_and(|i| matches!(self.grid.images.get(&i), Some(Some(_)))),
+            has_thumbnail: self.selected_thumbnail().is_some(),
             display_sharpening: std::env::var_os("OXY_GPUI_HIF_SHARPEN")
                 .map_or(self.layout.sharpen, |v| v == "1"),
         }
@@ -585,15 +595,17 @@ impl Viewer {
         }
     }
 
-    fn loupe_base(&self) -> Option<geometry::Base<'_>> {
+    pub(crate) fn loupe_base(&self) -> Option<geometry::Base<'_>> {
         if let Some(photo) = &self.photo {
             return Some((&photo.image, photo.display_size));
         }
         if self.error.is_some() {
             return None;
         }
-        let thumb = self.grid.images.get(&self.session.selected?)?.as_ref()?;
-        Some((&thumb.image, thumb.display_size))
+        if let Some(thumb) = self.selected_thumbnail() {
+            return Some((&thumb.image, thumb.display_size));
+        }
+        Some((self.loupe.interim.as_ref()?, None))
     }
 
     fn metadata_size(&self) -> Option<(u32, u32)> {
@@ -695,6 +707,9 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Div {
         self.begin_full(cx);
+        if self.loupe.interim.is_some() && self.selected_thumbnail().is_some() {
+            self.release_interim(cx);
+        }
         let scale = window.scale_factor();
         let invert_focus = window.modifiers().alt;
         let mut dimensions = None;
