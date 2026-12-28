@@ -5,7 +5,8 @@ qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-28 selection and paging](2026-12-28-browse-work.md) covers
-  shared neighbor cases, foreground delivery costs and background progress.
+  shared neighbor cases, foreground delivery costs, cancelled Full workers,
+  WebView image ownership, zoom response and background progress.
 - [2026-12-28 ImageIO cancellation and pixel ownership](2026-12-28-imageio-cancellation.md)
   measures native work after selection changes and memory during HDR conversion.
 - [2026-12-28 browse and zoom replay](2026-12-28-browse-zoom.md) compares

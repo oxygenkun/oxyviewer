@@ -508,3 +508,404 @@ configurations passed 1,244 tests with 72 ignored each. GPUI with
 Release quality suite completed with 136 snapshots, the 100k paging
 fixture and 20 directory switches. Both normal Release hosts built.
 The new probes use existing performance events and commands.
+
+## WebView source changes and incremental updates
+
+All three steps used the same M1. Each step retained the current Full
+start policy, neighbor count, directory retention and hard cache limits.
+The isolated measurements used production Vite bundles in a nonpersistent
+WKWebView without a window. Each comparison ran six pairs in alternating
+order with a new process per measurement. Times below are milliseconds.
+The timer ticks in whole milliseconds, so a zero can include work within
+the same tick. The tests for the projection mirror and cache accounting
+exclude file access, IPC, pixel decoding and presentation.
+
+### Replacing a source during decode
+
+Eight targeted checks failed against `a94db8e` in two runs of four failures
+each. In `4f41383` the pending folder load belongs to a specific attempt
+for a path, timestamp and byte size. A late response cannot reclaim the
+path after removal and undo. A changed source can abort an obsolete
+fetch. Native renewal is followed by another URL check. A failed
+browser decode no longer makes the resource ready. The checks cover
+both the folder store and speculative Full, including a size-only change
+in the filmstrip. The 74 focused tests and 638 frontend tests passed.
+
+In WebKit, hold the first fetch until a replacement is ready. The old
+load returned AbortError. The retained replacement decoded at 160 px
+wide and its Blob URL became unreadable after discard. For Full, delay
+the JavaScript completion after a 4096 × 2048 decode, invalidate, then
+load the same URL again. Releasing the old completion preserved the new
+drawable. An invalid JPEG failed. All 1,100 generated 160 × 120 JPEGs
+decoded again in reverse order, with 2,028,819 encoded and 84,480,000
+logical decoded bytes before clear and zero entries in both caches
+afterward. The same checks passed on `4ab3573` with the original script
+entry point. An intermediate module harness failed to install its entry
+point and produced no samples.
+
+### Path subscriptions
+
+Compare `4f41383` with `09b69b1`. Generate one native resource descriptor
+per synthetic path. Insert all records, publish 100 newer revisions, then
+invalidate those 100 paths one at a time. The first 100 inserts in each
+process serve as warmup. Ranges below cover all six launches per build.
+
+| Paths | Operation | Whole directory copy | Path index |
+| ---: | --- | ---: | ---: |
+| 1,100 | Insert | 16–17 | 0–1 |
+| 1,100 | Update 100 | 3–4 | 0 |
+| 1,100 | Remove 100 | 9–10 | 0 |
+| 5,000 | Insert | 317–336 | 0–1 |
+| 5,000 | Update 100 | 13–15 | 0–1 |
+| 5,000 | Remove 100 | 40–47 | 0 |
+
+A second replay used the sequence of 1,101 thumbnail results from the
+first recorded 1,100 PNG window run. Group equal timestamps into 1,085
+synchronous React updates, omit idle time and subscribe 100 mounted text
+nodes through the old or new thumbnail selector. Mount the filmstrip
+preloader with ten paths and stub out its actual fetching and direct
+URL lookup. Check each node's final revision. Every run passed with
+201 text-node renders including initial mount. Cumulative update times
+were 50, 47, 46, 47, 46, 52 vs 6, 6, 5, 5, 6, 5. Longest group times
+were 1–2 vs 1. The preloader now updates URL protection only for changes
+to its first five paths. Separate tests cover detachment, invalidation,
+retained snapshot identity, revision ordering and RAW interim waiters.
+
+### Native pins and drawable lifetime
+
+Compare `09b69b1` with `4ab3573`. The size object copied into React state
+contained the drawable, release callback, resource ID and byte count.
+A test reproduced these references after eviction. The replacement
+exposes a stable width and height object. Native lease callbacks now
+follow drawable recency in a separate ordered map capped at 256. Each
+insertion used to enumerate all retained entries to find leases.
+
+Each run protected the first five URLs, touched a prior entry every
+seventh insertion and discarded an earlier entry every third insertion.
+One GPUI endurance replay ran concurrently throughout this comparison.
+The table shows the total loop times, including these operations.
+Native IDs exercise local lease ownership with the Tauri bridge absent.
+
+| Ordered inserts | Old | New | Final entries |
+| --- | ---: | ---: | ---: |
+| 1,100 at 160 × 120 with IDs | 18–21 | 1–2 | 735 |
+| 5,000 at 160 × 120 with IDs | 128–135 | 2–3 | 1,024 |
+| 5,000 at 160 × 120 without IDs | 78–85 | 1–2 | 1,024 |
+| 5,000 at 3840 × 2160 with IDs | 4–6 | 2 | 16 |
+
+An additional seeded differential replay applied 20,000 operations
+across 1,700 URLs. Both versions agreed after each operation on counts,
+bytes and the sequence of lease callbacks. All 647 full snapshots of
+URLs, dimensions and resource IDs matched. Recorded calls comprised
+10,155 acquisitions and 10,155 releases per implementation. Focused
+tests cover replacement, repinning, touches, removal and an entirely
+protected cache. Frontend totals reached 640 tests after the path
+change and 643 after the lease change. Type checks, production builds,
+pinned dependency checks and Tauri Release builds passed.
+
+## Window replay with concurrent browsing
+
+After the display became available again, the normal Tauri Release
+build from `4ab3573` ran with an independent GPUI process continuously
+zooming and panning JPEGs. The workspace verification and Release
+builds also overlapped the initial smoke tests, mixed runs and start of
+the directory series. Each window used isolated state. OS caches
+remained intact. Keep these measurements separate from the earlier
+runs without that load.
+
+### Directory and navigation
+
+The 1,100 generated PNGs warmed in 7,304 ms. The 1,100 files derived
+from one HIF took 18,489 ms. All entries remained available, with zero
+warm native requests in both cases. The four viewport waits were
+54, 49, 52, 59 ms and 67, 55, 54, 51 ms respectively. After 20 folder
+changes the last folder held all 96 thumbnails, zero unavailable, zero
+general-cache entries and zero native read or UI leases. Navigation
+cache and video playback checks passed. In the repeated-file probes,
+all four early RAW viewports and the rapid HIF final viewport matched.
+The HIF response took 7 ms with a base and the viewport took 1,048 ms.
+
+For 100 different SSD camera JPEGs run the four versions in table order,
+then reverse and repeat the original order. Each version completed 300
+retentions and 12 warm viewport checks with zero unavailable images
+and zero new native requests during warm scrolling.
+
+| Step | Folder warm times in order, ms | Warm viewport P50 / max, ms |
+| --- | --- | --- |
+| Before source fixes | 21480, 10321, 10091 | 47 / 55 |
+| Source fixes | 15461, 10323, 10328 | 48 / 51 |
+| Path subscriptions | 10319, 11346, 9818 | 48 / 54 |
+| Native pin recency | 10066, 9813, 10092 | 46 / 50 |
+
+The first two launches overlapped a Rust build. The last two rounds
+are close and give little evidence for an overall warmup speedup.
+Keep the lower measured per-update work and the stale-result guards.
+Do not extrapolate 5,000 synchronous updates to folder-open time.
+
+### Three complete mixed pairs
+
+Replay the earlier JPEG, video and scan fixture in alternating order.
+All six launches completed the video sequence and all 180 final
+viewport checks passed. Each background run finished 2,430 entries
+with zero failures, a fresh index sample and no active indexing by
+the last zoom. Person inference was absent.
+
+| Work | Ready at input | Response with base, N | P50/P95/max, ms | Over two frames | Viewport P50/P95/max, ms |
+| --- | ---: | ---: | --- | ---: | --- |
+| Control | 21/90 | 84 | 14/49/260 | 13 | 186/1008/7032 |
+| Index and scan | 19/90 | 85 | 15/41/92 | 9 | 186/1151/6033 |
+
+All 22 above-budget response samples with a base occurred on immediate
+zoom. That group had response P95 of 220 ms in the control and 43 ms
+with the scan. At 50, 150 and 500 ms, the maximum with a base was
+33 ms. Every slowest viewport was again the sixth progressive JPEG.
+Other concurrent work varied across the runs. The pair does not
+establish a benefit from adding scans.
+
+## Full worker occupancy
+
+`d6fb6e3` records admission under the queue lock and formats events
+after unlocking. `edec6cd` handles partial WebView snapshots in the
+[offline reader](../PERF_E2E.md#选择后立即放大). Use the same Core clock
+for admission, worker start, first cancellation and worker end. Sweep
+the time intervals from the later of cancellation or start to end.
+Count only time when **all** Full slots are in those intervals and
+a selected producer is waiting. Include zeros in the distribution.
+The trace records the actual lane capacity, two in these runs. The
+reported times are proxies at the worker boundaries. They omit file
+observation before admission and cannot predict the effect of a
+different policy.
+
+The sample requires a producer that starts while still wanted. Hits,
+joins, requests removed before dispatch and speculative producers
+do not qualify. At a partial snapshot, exclude selected starts at and
+after the earliest still-open Full. An unfinished thumbnail uses a
+different lane. Counts below have no dropped, ambiguous or unmatched
+events. No change to queue capacity or thread count.
+
+Three GPUI Release offscreen profiles per row ran in parallel with the
+long JPEG replay. Some overlapped builds. The order was HIF, JPEG,
+RAW and then reverse, then original. The rapid groups selected at
+80 ms targets. RAW used the four zoom delays and panning. All nine
+runs reached the expected last selection and closed with zero leases
+or reads. Times in the last two columns are P95 in ms per process.
+
+| Case | Eligible starts | Affected | Admission to start | Both slots unwinding |
+| --- | --- | --- | --- | --- |
+| Rapid HIF 30 | 26, 20, 24 | 12, 11, 17 | 68.93, 93.79, 82.60 | 68.93, 93.79, 82.60 |
+| Rapid JPEG 100 | 98, 94, 99 | 0, 0, 0 | 0.43, 1.96, 3.07 | 0, 0, 0 |
+| RAW 30 | 25, 25, 25 | 0, 0, 0 | 0.70, 0.06, 0.06 | 0, 0, 0 |
+
+Even after the ImageIO checks the two cancelled native sessions
+occupied both slots during 40 of 70 eligible HIF waits. The final
+HIF sessions spent 13.27, 93.79 and 3.42 ms in the queue. The last
+zoom viewport callbacks arrived after 558, 1302 and 620 ms on the
+separate offscreen clock. Reducing stale work alone cannot deliver
+an immediate full viewport. Keep the existing worker count and
+immediate selection policy.
+
+The corresponding Tauri Release rapid checks used the same 30 HIFs.
+The runner captured its report before the last session ended in each
+launch. This excluded the last start from each queue sample. In run
+order, 8/17, 9/23 and 8/19 selected starts encountered both workers
+unwinding. Their largest overlaps were 80.63, 61.08 and 49.91 ms.
+The last zoom had a base and responded at 7, 12 and 10 ms. Complete
+viewport checks passed at 1049, 891 and 826 ms. One additional 100
+JPEG rapid launch had eight open thumbnail producers at capture.
+Three of 97 eligible Full starts overlapped saturated cancelled work
+for up to 13.23 ms. No base was ready at the last input, with response
+at 1071 ms and viewport at 1121 ms. This launch and individual HIF
+and RAW early-zoom traces overlapped a frontend rebuild. The latter
+two runs passed all 60 viewport checks. HIF had 13/29 affected starts
+with one excluded. RAW had 0/8 affected starts.
+
+## GPUI window comparison loops
+
+The normal Release host with the new tracing ran one additional
+isolated launch per row on the same 60 Hz display during the endurance
+run. RAW and large JPEG checks overlapped build work. The JPEG loops
+used the first N of the 100 files, 36 selections, Actual at the four
+delays and two pans per selection. No trace lost rows or ended with
+open producers. All processes released their UI and read leases.
+These are app frame callbacks. The different source mixes and single
+launches limit inference. The second column is Full-ready at input.
+Time columns are P50/P95/max in ms.
+
+| Files | Ready | Response with base | Focus and viewport | Pan | Peak RSS, MiB |
+| --- | ---: | --- | --- | --- | ---: |
+| RAW 30 | 5 | 16.6/16.7/16.7 | 266.6/749.7/968.1 | 16.6/16.7/16.7 | 1665 |
+| JPEG 2 | 18 | 16.6/16.7/16.7 | 16.7/316.6/766.6 | 16.6/16.7/16.7 | 1129 |
+| JPEG 4 | 16 | 16.6/16.7/16.7 | 33.0/300.1/794.8 | 16.6/16.7/16.8 | 1644 |
+| JPEG 8 | 13 | 16.6/16.7/16.7 | 33.2/900.0/900.0 | 16.6/16.7/21.9 | 1975 |
+| JPEG 12 | 8 | 16.6/16.7/16.7 | 200.0/866.6/883.4 | 16.6/16.7/16.8 | 1902 |
+
+The base subset includes 29 RAWs and 34 selections per loop. First
+viewport times were 968, 160, 135, 171 and 128 ms in table order.
+Across five large GFX JPEGs no Full was ready at input. Response
+times were 894, 17, 17, 17 and 16 ms. Only the first lacked a base.
+Focus and viewport times were 1377, 1083, 1617, 833 and 1250 ms.
+The ten pans took 83, 167, 117, 267, 217, 383, 50, 317, 100 and 183 ms.
+The process peaked at 669 MiB RSS.
+
+With 100 different JPEGs at 80 ms target intervals the last photo
+had no base and took 667 ms to respond and 1100 ms to fill the
+viewport. At 500 ms intervals it had a base and took 17 and 500 ms
+respectively. No selected Full wait overlapped two cancelled producers
+in the eight window launches.
+
+## Zoom before the first WebView callback
+
+Use the first 30 different camera JPEGs from the same local set,
+new profile per launch, 0/50/150/500 ms Actual in turn. The GPUI
+endurance process continued in the background. Each arm completed
+90 correct viewport checks in three launches and had a base at 84
+inputs, including 21 with zero delay. Each pair alternated order
+AB, BA, AB. Triplets are nearest-rank P50/P95/max in ms.
+
+| Version | Full at input | Response with base | Immediate with base | Viewport, all |
+| --- | ---: | --- | --- | --- |
+| Before cache fixes | 31 | 14/217/297 | 27/262/297 | 133/575/3583 |
+| Through `4ab3573` | 28 | 14/193/258 | 30/229/258 | 124/609/3334 |
+
+First-image waits were 82, 72, 93 vs 100, 71, 67 ms. Both arms
+had eight above-budget responses with a base. Per-launch viewport
+P95 was 627, 575, 543 vs 630, 592, 609 ms. The second arm had three
+fewer ready at input and a higher viewport P95 in all three pairs.
+This warrants further checking. The component benchmarks support
+lower frontend work. The window comparison does not establish faster
+zoom or equivalence.
+
+Reverse the order for three more pairs, BA, AB, BA, without a build
+running. Per-launch viewport P95 was 596, 626, 540 vs 680, 545, 543 ms.
+The median within-photo changes in the six pairs were −14, +0.5, 0,
++0.5, −1 and 0 ms. The fifth photo set the per-launch P95 in 11 of
+12 launches. Across all six pairs both builds had 58 of 180 ready.
+Response with a base was 13/224/326 vs 13/210/345 for 168 inputs each.
+Viewport was 121/575/3583 vs 117/602/3334 across all inputs. The
+27 ms P95 difference is within the launch-to-launch variation. The
+repeated series reversed the readiness difference. Keep the window
+latency gate open.
+
+`85cccf8` adds dispatch, first callback and callback count to the
+existing response observation. In three further launches with these
+fields, dispatch took at most 1 ms for all 84 inputs with a base.
+83 met the response check on the first callback. Nine exceeded two
+refresh periods. Eight of the nine responded on callback one. The
+remaining case had a callback at 14 ms and responded at 86 ms.
+Selection 13 had Full ready at input in every launch and waited
+209, 210 and 364 ms for the first callback. This locates the wait
+outside synchronous shortcut dispatch. The callback cannot identify
+how much of the delay went to painting, decoding or other work in
+the WebView.
+
+### Same timestamp and different file size
+
+Two additional regressions failed against `85cccf8`. A retained HEIF
+image node was attached after a same-path and same-timestamp replacement
+with a different size. The render query key also stayed equal. In
+`185ca02` render queries, shared thumbnail requests, speculative
+candidates, HEIF presentations and the Loupe readiness gate use the
+same source fields. The active Loupe resets completed dimensions on
+replacement and retains the current zoom intent when the ID is unchanged.
+Sidecar-only changes keep the query. The host fields cannot detect a
+same-length rewrite with the same timestamp. Core validation remains
+necessary.
+
+The focused run passed 52 tests. The full suite passed 647. In the
+normal Release app the RAW geometry probe reported a 6000 px source
+and widths 3000, 4380, 5460, 6000, 9000, 12000 and 24000 CSS px at
+50%, 73%, 91%, 100%, 150%, 200% and 400%. Early RAW, rapid HIF,
+warm HIF artifact, HIF navigation and filmstrip checks passed. Both
+1,100-entry retention cases passed with zero warm requests. The
+20-switch check also passed. All three ended with zero native UI
+and read leases.
+
+### Compositing trials
+
+Two scratch Release builds used the same source as `185ca02` and
+different Vite inputs. Verify bundled CSS and JS names in the binaries.
+In the first pair only the Loupe translation changed from 3D to 2D.
+The stylesheet still requested a transform layer. The second comparison
+also set will-change to auto for the image container. Its launches
+ran after compilation. The first comparison overlapped builds, so
+compare only within rows for each experiment.
+
+| Arm | Full at input | Over two frames with base | Response with base | Immediate with base | Viewport, all |
+| --- | ---: | ---: | --- | --- | --- |
+| First control | 23 | 6 | 7/43/346 | 26/247/346 | 167/1077/5833 |
+| 2D translation | 24 | 6 | 14/44/226 | 28/210/226 | 177/712/7134 |
+| Second control | 33 | 11 | 15/210/250 | 38/230/250 | 124/591/3267 |
+| 2D and auto | 27 | 10 | 14/176/266 | 29/245/266 | 127/561/3332 |
+
+The first pair had no change in above-budget responses. The second
+lost six Full-ready inputs and immediate P95 increased. Neither met
+the two-frame budget. Keep the original transform and stylesheet.
+
+### Speculative Full and the first callback
+
+The next pair compared the same Release default with a scratch
+build that passed zero to the Loupe neighbor predecoder. The
+filmstrip still requested base images. Both arms passed 90 viewport
+checks, including 24 immediate zooms, 21 of them with a base.
+
+| Measure | Default | No speculative Full |
+| --- | ---: | ---: |
+| Full at input | 29/90 | 21/90 |
+| Full at immediate input | 7/24 | 0/24 |
+| Immediate response with base, ms | 29/243/344 | 27/29/29 |
+| Immediate viewport, ms | 99/742/788 | 224/559/611 |
+| All viewports, ms | 128/742/3469 | 151/559/3450 |
+
+All seven immediate inputs with Full ready in the control exceeded
+two refresh intervals. Removing predecode reduced this response tail
+while increasing median time to original detail. Keep the default
+of two. A second scratch trial submitted new non-HEIF speculative
+work on the next frame callback with a 50 ms fallback. Three control
+and two trial launches finished. The third trial was interrupted when
+the test batch was shortened. Of the 56 trial responses with a base,
+three exceeded two frames and the maximum was 162 ms. No scheduling
+change was retained. The detached-node experiment and another round
+of general budget tests were skipped. The normal binary was rebuilt
+and its embedded bundle matched the normal Vite output.
+
+## Continuous offscreen browsing
+
+One Release quality process on the M1 used the same 12 local camera
+JPEGs, alternating 60 selections across the 12 files with 60 across
+the first two. It zoomed to Actual, panned to a corner and back, and
+returned to Fit. The first sandboxed launch could not open Metal and
+produced no data. The isolated replay then ran for 1,965 seconds,
+including the concurrent builds and window checks described above.
+It completed 3,831 selections and 7,662 pans. The batch was stopped
+during selection 3,832 to shorten testing. The wrapper failed its
+normal completion assertion. This run has no final shutdown or lease
+sample. The separate nine shorter occupancy replays all closed cleanly.
+
+At 18,507 external samples, RSS was 1190/1607/2084 MiB and physical
+footprint 1346/1727/2136 MiB, P50/P95/max. Median RSS in consecutive
+five-minute windows was 1296, 966, 1235, 1096, 1111 and 1255 MiB.
+Median footprint was 1267, 1218, 1365, 1332, 1362 and 1419 MiB.
+The last sample showed 2,581 MiB read and 111 MiB written at the
+process level. Physical footprint varied with concurrent work and
+requires further attribution.
+
+The 91,766 application samples showed peaks of 242.6 MiB of recent
+pixels, 8.5 MiB of grid drawables, 48.0 MiB for the displayed photo
+and 229.7 MiB for tiles. No sample held neighbor pixels. In the
+two-photo phases the combined maximum was 441.7 MiB, including
+previously viewed photos from the 12-photo phases. The first and
+last four complete cycles each peaked at 523.5 MiB. This is evidence
+of bounded retention in the measured CPU owners. The test cannot
+establish GPU memory stability.
+
+### Verification and next checks
+
+Frontend checks reached 647 passing tests, plus six offline trace
+tests. Both workspace configurations passed formatting, Clippy with
+warnings denied and 1,244 Rust tests with 72 ignored. Both Release
+hosts built. No changes to IPC, native dependencies or user defaults.
+For the next iteration, run focused regressions and one affected
+Release smoke case first. Expand to matched pairs for a measurable
+candidate or reproducible regression. Reserve prolonged endurance,
+the full camera manifest and broad host comparisons for relevant
+milestones. The immediate WebView response gate remains open.
