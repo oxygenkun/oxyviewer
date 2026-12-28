@@ -1,7 +1,7 @@
 // Offline only. Request IDs and job revisions are local to one Core process.
 import { readFileSync } from "node:fs";
 
-function distribution(values) {
+export function distribution(values) {
   if (!values.length) return null;
   values.sort((a, b) => a - b);
   const percentile = p => values[Math.ceil(p * values.length) - 1];

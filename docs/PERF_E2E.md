@@ -372,6 +372,21 @@ Release 构建，可加 `--app <可执行文件>`。它只打开一次隔离窗�
 报告单独保存在 `tests/perf/.reports/zoom-pan.run1.json`。额外操作会改变下一张的
 预读时间，不能把两种模式的时延混合统计。该检查不验证边角颜色或屏幕呈现。
 
+调整统计或复查旧样本时，可直接离线读取同一版本、介质和负载的完整报告，无需启动应用。
+
+```sh
+node tests/perf/zoom-report.mjs tests/perf/.reports/zoom-pan.run1.json
+```
+
+一次可传多份 `loupe-early` 或多份 `loupe-pan` 报告。工具核对模式、场景、WebView
+标识、选择顺序、时序和完成状态，拒绝重复时间戳。内置快速检查沿用归档清单，自定义场景
+以第一份报告的照片序列为准。版本、介质、负载及实际文件内容需另行核对。
+JSON 保留每轮逐项样本，按输入延迟和扩展名加延迟分别统计次数、P50、P95 和最大值。
+响应区分有无底图，焦点就绪和 Full 就绪分别计数。样本不足时查看原始值。
+离线汇总和带 `expectedZoomFiles` 的窗口检查发现 `image:error` 或
+`heif:incomplete-tiles` 时，即使最终几何正确也以非零状态退出。完整轮次的计时仍保留。
+离线输出的 `sessions[].errors[].photo` 是对应文件的序号，文件名不能唯一匹配时为空。
+
 `pnpm perf:e2e --scenario loupe-early-raw --scenario loupe-rapid-hif` 使用隔离配置中的
 Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者每 80 ms 切图，
 最后一次选择立即放大。内置场景重复同一文件，仅供回归。对照不同照片时用

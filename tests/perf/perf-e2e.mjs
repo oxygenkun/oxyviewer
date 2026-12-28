@@ -474,8 +474,18 @@ function p95(values) {
 // Main
 // ---------------------------------------------------------------------------
 
-const panMoves = ["corner", "reverse", "center", "fit", "again"];
+export const panMoves = ["corner", "reverse", "center", "fit", "again"];
 const twoFramesMs = 2000 / 60;
+
+// A successful final frame can hide a failed load earlier in the session.
+export function zoomImageErrors(marks, files) {
+  return marks.filter(mark => mark.name === "image:error" || mark.name === "heif:incomplete-tiles")
+    .map(({ name, t, detail = {} }) => {
+      const index = files.indexOf(detail.assetName);
+      const photo = index >= 0 && index === files.lastIndexOf(detail.assetName) ? index + 1 : null;
+      return { name, t, photo, stage: detail.stage, large: detail.large };
+    });
+}
 
 // Keep smoke checks opt-in. Historical baselines predate focus/visible marks.
 export function zoomSamples(marks, files, pan = false) {
@@ -497,13 +507,13 @@ export function zoomSamples(marks, files, pan = false) {
     const [select, input, response, focus, visible, viewport, ...steps] = samples;
     const times = [response.elapsed, focus.elapsed, visible.elapsed, viewport.elapsed];
     if (select.assetName !== file || input.delay !== [0, 50, 150, 500][i % 4]
-      || typeof input.base !== "boolean" || typeof input.focusReady !== "boolean"
+      || typeof input.base !== "boolean" || typeof input.focusReady !== "boolean" || typeof input.fullReady !== "boolean"
       || viewport.correct !== true || viewport.full !== true || viewport.actual !== true
       || steps.some(step => step.correct !== true || !Number.isFinite(step.elapsed) || step.elapsed < 0)
       || times.some((ms, j) => !Number.isFinite(ms) || ms < (times[j - 1] ?? 0))) {
       throw new Error(`Invalid zoom sample for ${file}`);
     }
-    return { file, delay: input.delay, base: input.base, focusReady: input.focusReady,
+    return { file, delay: input.delay, base: input.base, focusReady: input.focusReady, fullReady: input.fullReady,
       response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed,
       ...Object.fromEntries(steps.map((step, i) => [panMoves[i], step.elapsed])) };
   });
@@ -711,6 +721,11 @@ async function main() {
           const pan = scenario.resourceStress === "loupe-pan";
           const rows = zoomSamples(result.report.marks, scenario.expectedZoomFiles, pan);
           console.table(rows);
+          const errors = zoomImageErrors(result.report.marks, scenario.expectedZoomFiles);
+          if (errors.length) {
+            console.table(errors);
+            failures.push(`${name} run ${run + 1}: ${errors.length} image delivery error(s)`);
+          }
           const slow = rows.filter(row => row.base && row.response > twoFramesMs);
           if (slow.length) console.warn(`  ${slow.length} response(s) with a base exceeded two 60 Hz frames (record only)`);
           const moves = pan ? slowPanSteps(result.report.marks) : [];
