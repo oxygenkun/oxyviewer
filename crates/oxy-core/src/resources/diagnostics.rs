@@ -11,6 +11,27 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+/// Native host milestones share the producer clock. Accept only a numeric
+/// selection and a fixed event, never arbitrary UI text or file paths.
+#[derive(Clone, Copy, Debug)]
+pub enum LoupeStage {
+    Selected,
+    BaseReady,
+    ZoomInput,
+    FirstTileMerged,
+    FullMerged,
+    FocusProxy,
+    ViewportProxy,
+}
+
+impl LoupeStage {
+    pub fn record(self, selection: usize) {
+        super::preview::trace::record(|| {
+            format!("event=loupe_stage id=full-{selection} stage={self:?}")
+        });
+    }
+}
+
 pub struct QueueDiagnostics {
     pub(crate) preview: PreviewQueue,
     pub(crate) metadata: MetadataQueue,

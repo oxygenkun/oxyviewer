@@ -51,7 +51,7 @@ pub(super) fn queued_us() -> Option<u128> {
         .map(|trace| trace.start.elapsed().as_micros())
 }
 
-pub(super) fn session_id(value: &str) -> Option<String> {
+pub(crate) fn session_id(value: &str) -> Option<String> {
     TRACE.as_ref().map(|_| id(value).to_owned())
 }
 

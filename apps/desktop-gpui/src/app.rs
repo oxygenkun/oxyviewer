@@ -18,7 +18,7 @@ use gpui::{
     App, Bounds, Context, FocusHandle, PathPromptOptions, QuitMode, ScrollStrategy,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use oxy_core::{OxyApp, contracts::MetadataProjection};
+use oxy_core::{OxyApp, contracts::MetadataProjection, resources::diagnostics::LoupeStage};
 
 use profile::Profile;
 use services::{Request, Services};
@@ -152,6 +152,7 @@ impl Viewer {
     pub(crate) fn load(&mut self, index: usize, cx: &mut Context<Self>) {
         self.count += 1;
         let id = self.count;
+        LoupeStage::Selected.record(id);
         if self.smoke {
             self.watch_sample(cx);
         }
@@ -281,6 +282,7 @@ impl Viewer {
                             if let Some(old) = viewer.photo.replace(photo) {
                                 cx.drop_image(old.image, None);
                             } else {
+                                LoupeStage::BaseReady.record(id);
                                 viewer.measure = Some(started);
                             }
                             viewer.error = None;

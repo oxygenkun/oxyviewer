@@ -52,7 +52,7 @@ use crate::{
 };
 use geometry::Frame;
 use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, rgb};
-use oxy_core::contracts::AssetKind;
+use oxy_core::{contracts::AssetKind, resources::diagnostics::LoupeStage};
 use std::{sync::Arc, time::Instant};
 
 pub(super) enum PendingFactor {
@@ -524,6 +524,9 @@ impl Viewer {
                             Update::Pixels(tile) => {
                                 visible_tile |= view.loupe.intersects(&tile, view.zoom);
                                 view.loupe.tiles.push(tile);
+                                if view.loupe.tiles.len() == 1 {
+                                    LoupeStage::FirstTileMerged.record(id);
+                                }
                             }
                             Update::Finished(result) => {
                                 finished = true;
@@ -532,6 +535,7 @@ impl Viewer {
                                 }
                                 repaint = true;
                                 if result.is_ok() && view.loupe.paged.is_none() {
+                                    LoupeStage::FullMerged.record(id);
                                     view.predecode();
                                 }
                                 if let Err(e) = result {

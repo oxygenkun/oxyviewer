@@ -128,6 +128,7 @@ impl ResourceService {
         let queue = self.queue.clone();
         let runtime = self.runtime.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
+        let trace_id = trace::session_id(&request_id);
         self.queue.enqueue_full_session(
             request_id,
             path.clone(),
@@ -150,11 +151,15 @@ impl ResourceService {
                     service.cancel(&session.id);
                     return;
                 }
+                let mut first_tile = trace_id.as_deref();
                 let result = service.decode_with_backend(
                     &session,
                     &preview_dir,
                     |backend| {
                         use oxy_media::types::HeifBackendKind;
+                        if let Some(id) = &trace_id {
+                            trace::record(|| format!("event=heif_attempt id={id} backend={backend:?}"));
+                        }
                         if !matches!(
                             backend,
                             HeifBackendKind::AppleImageIo | HeifBackendKind::CachedArtifact
@@ -164,9 +169,19 @@ impl ResourceService {
                         }
                     },
                     |tile| {
+                        if let Some(id) = first_tile.take() {
+                            trace::record(|| format!("event=heif_first_tile id={id} x={} y={}", tile.x, tile.y));
+                        }
                         let _ = runtime.publish(CoreEvent::HeifTilePublished(Box::new(tile)));
                     },
                     |diagnostics| {
+                        if let Some(id) = &trace_id {
+                            trace::record(|| format!(
+                                "event=heif_complete id={id} backend={:?} wait_ms={} decode_ms={} publish_ms={}",
+                                diagnostics.backend, diagnostics.queue_wait_ms, diagnostics.decode_ms,
+                                diagnostics.tile_publish_ms
+                            ));
+                        }
                         let event = status_event(
                             &session,
                             HeifDecodeStatus::Complete,

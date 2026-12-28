@@ -681,6 +681,14 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
 每次运行输出一行 JSON。先核对 `dropped`、`ambiguous`、`unmatchedEnds`
 和 `openAtSnapshot`。缺少末尾计数时 `dropped` 为 null。
 
+- `heifSessions` 按请求标识关联已启动的 HEIF 瓦片会话。可用
+  `node --test tests/perf/preview-work.test.mjs` 单独验证复算。原生端记录每次
+  `heif_attempt`、首块发布和全部发布。多次尝试时不推断是哪次产生首块。
+  `decodeMs` 和 `publishMs` 来自后端，可能包含首块之后的工作。
+  GPUI 另记录选图、首个主图底图、放大、首块合并、焦点与视口帧回调和整图合并。
+  首块不保证覆盖焦点。`completeToFullMergeMs` 从后端发布完成算起，不含缓存落盘。
+  `cancelled` 表示工作线程收到取消，可能发生在已交付整图后的缓存处理期间。
+  丢行时不关联，缺少端点时对应间隔为 null。不能用 WebView 的前端时钟补算。
 - 已启动人物分析时，另设 `OXY_ANALYSIS_TIMING=1`。GPUI 开启预览追踪时也会
   保存 `analysis_timing` 行，WebView 可直接复算 stderr。`peopleAnalysisMs`
   单列领取、推理、保存和三个阶段间等待的毫秒分布。领取和接收含最后一次空结果，

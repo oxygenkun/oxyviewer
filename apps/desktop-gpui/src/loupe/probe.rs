@@ -1,5 +1,5 @@
 //! Isolated window replay. The frame callback is an application proxy, not GPU presentation.
-use super::{Command, Viewer, geometry, region};
+use super::{Command, LoupeStage, Viewer, geometry, region};
 use gpui::{Context, Window};
 use std::time::{Duration, Instant};
 
@@ -155,10 +155,12 @@ impl Viewer {
                     probe.response = true;
                 }
                 if !probe.focus && focus {
+                    LoupeStage::FocusProxy.record(id);
                     println!("selection={id} focus_proxy_ms={ms:.2}");
                     probe.focus = true;
                 }
                 if !probe.viewport && covered(self, f32::INFINITY) {
+                    LoupeStage::ViewportProxy.record(id);
                     println!("selection={id} viewport_proxy_ms={ms:.2}");
                     probe.viewport = true;
                 }
@@ -207,6 +209,7 @@ impl Viewer {
                 self.loupe.done && self.loupe.paged.is_none() && self.loupe.error.is_none()
             );
             probe.input = Some(Instant::now());
+            LoupeStage::ZoomInput.record(id);
             self.run(&Command::Actual, window, cx);
         }
         if advance {

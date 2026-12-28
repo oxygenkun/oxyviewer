@@ -296,3 +296,49 @@ test("keeps known waits before the first open Full and excludes all later starts
   assert.equal(pending.openAtSnapshot, 1);
   assert.deepEqual(pending.fullWaits, summarizeTrace([...occupied, footer]).fullWaits);
 });
+
+test("HEIF publication, host merge and focus use one clock, even if cleanup is cancelled", () => {
+  const rows = [
+    "us=100 event=loupe_stage id=full-7 stage=Selected",
+    "us=200 event=heif_request id=full-7 purpose=Selected",
+    "us=350 event=session_start id=full-7",
+    "us=2350 event=heif_attempt id=full-7 backend=AppleImageIo",
+    "us=30100 event=loupe_stage id=full-7 stage=BaseReady",
+    "us=150100 event=loupe_stage id=full-7 stage=ZoomInput",
+    "us=306350 event=loupe_stage id=full-7 stage=FirstTileMerged",
+    "us=302350 event=heif_first_tile id=full-7",
+    "us=312350 event=loupe_stage id=full-7 stage=FocusProxy",
+    "us=312850 event=loupe_stage id=full-7 stage=ViewportProxy",
+    "us=320000 event=heif_complete id=full-7 wait_ms=0 decode_ms=250 publish_ms=67",
+    "us=780000 event=loupe_stage id=full-7 stage=FullMerged",
+    "us=800000 event=session_end id=full-7 cancelled=true",
+  ].map(row => "preview_trace " + row);
+  const footer = "preview_trace dropped=0";
+  const summary = summarizeTrace([...rows, footer]);
+  assert.equal(summary.groups.selected.starts, 1);
+  assert.deepEqual(summary.heifSessions, [{
+    selection: 7, attempts: 1, gateWaitMs: 0, decodeMs: 250, publishMs: 67,
+    selectedToBaseMs: 30, selectedToInputMs: 150, startToAttemptMs: 2,
+    attemptToFirstTileMs: 300, firstTileToMergeMs: 4, inputToFocusMs: 162.25,
+    mergeToFocusMs: 6, focusToViewportMs: 0.5, completeToFullMergeMs: 460, cancelled: true,
+  }]);
+  assert.equal(summarizeTrace([...rows, "preview_trace dropped=1"]).heifSessions, null);
+  assert.deepEqual(summarizeTrace([...rows, rows[1], footer]).heifSessions, []);
+});
+
+test("HEIF fallback, incomplete sessions and WebView traces never invent host timings", () => {
+  const report = summarizeTrace([
+    ...trace("heif_request id=private purpose=Selected", "session_start id=private",
+      "heif_attempt id=private", "heif_attempt id=private", "heif_first_tile id=private",
+      "heif_request id=full-9 purpose=Selected", "session_start id=full-9",
+      "heif_first_tile id=full-9", "heif_attempt id=full-9"),
+    "preview_trace dropped=0",
+  ]);
+  assert.ok(!JSON.stringify(report).includes("private"));
+  const [web, native] = report.heifSessions;
+  assert.equal(web.attempts, 2);
+  for (const key of ["selection", "startToAttemptMs", "attemptToFirstTileMs", "inputToFocusMs",
+    "firstTileToMergeMs", "decodeMs", "cancelled"]) assert.equal(web[key], null);
+  assert.equal(native.attemptToFirstTileMs, null);
+  assert.equal(native.startToAttemptMs, 0.002);
+});
