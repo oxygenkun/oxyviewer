@@ -1,4 +1,5 @@
 import { runTagBrowseStress } from "@/lib/diagnostics/tagBrowseStress";
+import { runFolderSwitchProbe } from "@/lib/diagnostics/folderThumbnailProbe";
 import { runResourceStress } from "@/lib/diagnostics/resourceStress";
 import { exerciseVideoPlayback } from "@/lib/diagnostics/videoPlayback";
 import { useEffect, useRef } from "react";
@@ -160,6 +161,8 @@ export function PerfHarness({
       stressRef.current = true;
       const run = scenario.resourceStress === "tag-browser"
         ? runTagBrowseStress(session.rootPath, controller.signal)
+        : scenario.resourceStress === "folder-switch"
+        ? runFolderSwitchProbe(session.rootPath, onOpenPath, () => assetsRef.current, controller.signal)
         : runResourceStress(scenario.resourceStress!, () => assetsRef.current, controller.signal, scenario.expectedAssets ?? undefined);
       void run.catch((error) => {
         if (!controller.signal.aborted) perfMark("resource:stress-failed", { message: String(error) });

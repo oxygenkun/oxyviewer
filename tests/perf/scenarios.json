@@ -87,6 +87,16 @@
       "timeoutMs": 45000,
       "budgets": {}
     },
+    "folder-switch": {
+      "fixture": { "type": "folder-switch" },
+      "resourceStress": "folder-switch",
+      "enterLoupe": false,
+      "awaitMarks": ["resource:stress-complete"],
+      "coldCache": true,
+      "runs": 1,
+      "timeoutMs": 120000,
+      "budgets": {}
+    },
     "folder-open-100k": {
       "fixture": { "type": "synthetic", "format": "png", "count": 100000, "width": 64, "height": 64 },
       "awaitMarks": ["harness:first-page-painted"],

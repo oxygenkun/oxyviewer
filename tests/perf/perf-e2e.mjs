@@ -192,6 +192,20 @@ function prepareFixture(name, fixture) {
     return directory;
   }
   fs.mkdirSync(GENERATED_DIR, { recursive: true });
+  if (fixture.type === "folder-switch") {
+    const root = path.join(GENERATED_DIR, name);
+    fs.mkdirSync(root, { recursive: true });
+    for (let step = 0; step <= 20; step++) {
+      const folder = step ? path.join(root, String(step)) : root;
+      fs.mkdirSync(folder, { recursive: true });
+      const png = makeSolidPng(160, 120, [step * 10, 64, 200]);
+      for (let i = 0; i < 96; i++) {
+        const file = path.join(folder, `set-${step}-${i}.png`);
+        if (!fs.existsSync(file)) fs.writeFileSync(file, png);
+      }
+    }
+    return root;
+  }
   if (fixture.type === "video") {
     // Six seconds of changing luminance, no system encoder or audio device needed.
     const directory = path.join(GENERATED_DIR, name);
@@ -266,7 +280,7 @@ function runScenarioOnce(
         OXY_PERF_DATA_DIR: runtime.dataDir,
         OXY_PERF_CACHE_DIR: runtime.cacheDir,
       },
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", verbose ? "pipe" : "ignore", "pipe"],
       detached: process.platform !== "win32",
       windowsHide: scenarioPayload.name !== "video-playback",
     });
@@ -286,15 +300,28 @@ function runScenarioOnce(
       } catch { /* already exited */ }
     };
     const deadline = Date.now() + timeoutMs + 30_000;
+    let firstWrite;
     const poll = setInterval(() => {
       if (fs.existsSync(scenarioPayload.reportPath)) {
+        // A create/truncate is visible before the last JSON bytes are written.
+        // Never stop the writer on a partially observed report.
+        firstWrite ??= Date.now();
+        let report;
+        try {
+          report = JSON.parse(fs.readFileSync(scenarioPayload.reportPath, "utf8"));
+        } catch (error) {
+          if (Date.now() < Math.min(deadline, firstWrite + 2000)) return;
+          clearInterval(poll);
+          kill();
+          void closed.then(() => resolve({ ok: false, error: `invalid report: ${error}`, stderr }));
+          return;
+        }
         clearInterval(poll);
         const finish = async () => {
           kill();
           await closed;
           try {
             fs.writeFileSync(`${scenarioPayload.reportPath}.stderr.log`, stderr);
-            const report = JSON.parse(fs.readFileSync(scenarioPayload.reportPath, "utf8"));
             resolve({ ok: true, report, stderr });
           } catch (error) {
             resolve({ ok: false, error: `invalid report: ${error}`, stderr });
