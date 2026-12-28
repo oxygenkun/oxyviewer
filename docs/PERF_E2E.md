@@ -316,6 +316,33 @@ The 800/150 ms first-preview budgets are unchanged.
 是否仍在运行。最后切换到树形视图，验证根目录和逐层导航后切回平铺。
 自动采样的 `tags:tree-*` 和 `tags:page-*` 包括 IPC 往返。
 
+### 放大期间插入视频和后台扫描
+
+在独立的测试目录顶层准备 30 张不同照片，以及 `video-playback` 生成的
+`playback.y4m`。可在子目录另放足够多的照片以延长后台扫描。
+用 `--config` 分别跑两份目录场景，交替运行顺序。示例中的
+`mixed-control` 为对照，另一份使用不同的场景名，并将 `resourceStress`
+改为 `mixed-browse`。后者在隔离的库中添加根目录并启动标签扫描。
+
+```json
+{
+  "scenarios": {
+    "photos-video": {
+      "fixture": { "type": "directory", "path": "/absolute/path/to/test-folder" },
+      "resourceStress": "mixed-control",
+      "awaitMarks": ["resource:stress-complete"],
+      "coldCache": true, "runs": 1, "timeoutMs": 95000, "budgets": {}
+    }
+  }
+}
+```
+
+两组均在第 4 张检查后播放、暂停、定位到第 3 秒并恢复播放。
+等同一视频会话释放后继续第 5～30 张，沿用下文的四档延时。
+`mixed:progress` 在启动、视频前后及最后一次放大后记录索引和标签进度。
+后台组还会等待标签扫描完成和最新索引队列排空。队列快照过期时继续等待。
+检查实际重叠时间，短任务可能在播放前已经完成。此场景不启动人物分析。
+
 ### 选择后立即放大
 
 `pnpm perf:e2e --scenario loupe-early-raw --scenario loupe-rapid-hif` 使用隔离配置中的

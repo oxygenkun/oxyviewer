@@ -1,4 +1,5 @@
 import { getBrowserImageStats } from "@/lib/cache/browserImageCache";
+import { runMixedBrowse } from "@/lib/diagnostics/mixedBrowse";
 import { runTagBrowseStress } from "@/lib/diagnostics/tagBrowseStress";
 import { runFolderSwitchProbe } from "@/lib/diagnostics/folderThumbnailProbe";
 import { runResourceStress } from "@/lib/diagnostics/resourceStress";
@@ -162,6 +163,8 @@ export function PerfHarness({
       stressRef.current = true;
       const run = scenario.resourceStress === "tag-browser"
         ? runTagBrowseStress(session.rootPath, controller.signal)
+        : scenario.resourceStress === "mixed-browse" || scenario.resourceStress === "mixed-control"
+        ? runMixedBrowse(session.rootPath, assetsRef.current, controller.signal, scenario.resourceStress)
         : scenario.resourceStress === "folder-switch"
         ? runFolderSwitchProbe(session.rootPath, onOpenPath, () => assetsRef.current, controller.signal)
         : runResourceStress(scenario.resourceStress!, () => assetsRef.current, controller.signal, scenario.expectedAssets ?? undefined);

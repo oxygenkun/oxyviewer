@@ -17,7 +17,8 @@ export async function runResourceStress(
   expectedAssets?: number,
 ): Promise<void> {
   if (mode === "loupe-early" || mode === "loupe-rapid" || mode === "loupe-tour") {
-    return runEarlyZoomProbe(assets(), signal, mode);
+    await runEarlyZoomProbe(assets(), signal, mode);
+    return perfMark("resource:stress-complete", { mode });
   }
   if (mode === "loupe-zoom") return runLoupeZoomProbe(assets(), signal);
   if (mode === "folder-thumbnails") return runFolderThumbnailProbe(assets, signal, expectedAssets);

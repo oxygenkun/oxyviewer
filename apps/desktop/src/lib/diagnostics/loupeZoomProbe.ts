@@ -62,7 +62,7 @@ export async function runLoupeZoomProbe(assets: readonly AssetSummary[], signal:
 /** Replay a real Actual shortcut before waiting for metadata, a base or Full.
  * The displayed DOM and rAF are proxies. HEIF reports complete coverage only. */
 export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal,
-  mode: "loupe-early" | "loupe-rapid" | "loupe-tour") {
+  mode: "loupe-early" | "loupe-rapid" | "loupe-tour", offset = 0) {
   const rapid = mode !== "loupe-early";
   const previous = useWorkspaceStore.getState().inputConfig;
   const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
@@ -78,12 +78,12 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
     }));
     for (const [index, asset] of photos.entries()) {
       signal.throwIfAborted();
-      const selection = index + 1;
+      const selection = offset + index + 1;
       const selected = performance.now();
       perfMark("zoom:select", { selection, assetName: asset.name });
       flushSync(() => useWorkspaceStore.getState().select(asset.id));
       const skip = rapid && selection < photos.length;
-      const delay = skip ? (mode === "loupe-tour" ? 500 : 80) : rapid ? 0 : [0, 50, 150, 500][index % 4];
+      const delay = skip ? (mode === "loupe-tour" ? 500 : 80) : rapid ? 0 : [0, 50, 150, 500][(selection - 1) % 4];
       if (delay) await new Promise(resolve => setTimeout(resolve, Math.max(0, delay - (performance.now() - selected))));
       signal.throwIfAborted();
       if (skip) continue;
@@ -136,7 +136,6 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       }
     }
     if (failures.length) throw new Error("Actual zoom failed for selections " + failures.join(","));
-    perfMark("resource:stress-complete", { mode });
   } finally {
     useWorkspaceStore.setState({ inputConfig: previous });
   }
