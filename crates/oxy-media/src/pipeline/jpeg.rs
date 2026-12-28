@@ -63,9 +63,13 @@ pub(crate) fn thumbnail(
                 );
             }
             let candidates = probe_candidates(&mut reader, &primary, path, source, cancellation)?;
+            // A rejected embedded conversion can be followed by the primary.
+            // Account for both waits, excluding header probes and publication.
+            let mut queue_wait = std::time::Duration::ZERO;
             for (range, candidate) in planner::plan_embedded_candidates(&primary, candidates) {
                 let bytes = jpeg_range(input.bytes(), range.offset, range.length)?;
                 let conversion = plan_conversion(&candidate, bytes, cancellation)?;
+                let queued = Instant::now();
                 let _permit =
                     match decode_control::acquire_conversion(priority, conversion.cost, &|| {
                         cancellation.is_cancelled()
@@ -74,6 +78,7 @@ pub(crate) fn thumbnail(
                         Err(MediaError::ResourceBudgetExhausted { .. }) => continue,
                         Err(error) => return Err(error),
                     };
+                queue_wait += queued.elapsed();
                 // Include the decoder's borrowed range in the logical read
                 // budget even though no second buffer or file read is needed.
                 reader.get_mut().bytes += range.length;
@@ -108,6 +113,7 @@ pub(crate) fn thumbnail(
                             source_read_bytes: Some(reader.get_ref().bytes),
                             source_read_calls: Some(reader.get_ref().calls),
                             probe_ms: Some(probe_ms),
+                            queue_wait_ms: Some(queue_wait.as_millis() as u64),
                             total_ms: Some(started.elapsed().as_millis() as u64),
                             ..Default::default()
                         });
@@ -118,9 +124,11 @@ pub(crate) fn thumbnail(
                 }
             }
             let conversion = plan_conversion(&primary, input.bytes(), cancellation)?;
+            let queued = Instant::now();
             let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
                 cancellation.is_cancelled()
             })?;
+            queue_wait += queued.elapsed();
             check_source(path, source, cancellation)?;
             reader.get_mut().bytes += length;
             reader.get_mut().calls += 1;
@@ -151,6 +159,7 @@ pub(crate) fn thumbnail(
                 source_read_bytes: Some(reader.get_ref().bytes),
                 source_read_calls: Some(reader.get_ref().calls),
                 probe_ms: Some(probe_ms),
+                queue_wait_ms: Some(queue_wait.as_millis() as u64),
                 total_ms: Some(started.elapsed().as_millis() as u64),
                 ..Default::default()
             });
@@ -420,10 +429,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!((result.width, result.height), (512, 341));
+        let diagnostics = result.diagnostics.unwrap();
         assert_eq!(
-            result.diagnostics.unwrap().backend.as_deref(),
+            diagnostics.backend.as_deref(),
             Some("jpeg-primary-thumbnail")
         );
+        assert!(diagnostics.queue_wait_ms.unwrap() <= diagnostics.total_ms.unwrap());
         assert_eq!(
             result.image_facts.unwrap().source.origin,
             crate::types::ImageOrigin::PrimaryImage
@@ -464,6 +475,7 @@ mod tests {
         assert_eq!(result.width.max(result.height), 512);
         assert_eq!(result.kind, PreviewKind::Embedded);
         let diagnostics = result.diagnostics.as_ref().unwrap();
+        assert!(diagnostics.queue_wait_ms.unwrap() <= diagnostics.total_ms.unwrap());
         assert!(
             diagnostics.source_read_bytes.unwrap() < length / 4,
             "{diagnostics:?}"
