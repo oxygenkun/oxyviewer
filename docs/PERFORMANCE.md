@@ -518,6 +518,8 @@ The 256 MiB thumbnail conversion pool reserves space for the JPEG source,
 the metadata decoder's copy, scaled pixels, scratch and multi-scan coefficients.
 The copy ends after the first start-of-scan segment. If the probe cannot
 bound that segment, the decoder and its reservation use the entire input.
+Original JPEG dimension and orientation reads also use the scan header
+for inputs over 64 KiB when the segment boundary is available.
 The pixel decoder always receives the original byte range. If the conservative
 estimate is too large, the decoder inspects at most 1 MiB of header data
 to price the padded blocks and row tables. It checks that reservation again

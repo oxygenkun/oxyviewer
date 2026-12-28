@@ -3,7 +3,7 @@ use crate::{MediaError, backends::libheif, pipeline::raw};
 use image::ImageReader;
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{Cursor, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
 };
 
@@ -116,6 +116,20 @@ pub(crate) fn decoded_facts(
     facts
 }
 
+// Dimensions and orientation use the same decoder as the full file. Avoid
+// handing it the entire compressed stream solely to publish an original.
+fn metadata_reader(bytes: &[u8]) -> ImageReader<Cursor<&[u8]>> {
+    use crate::formats::jpeg;
+    if bytes.len() > jpeg::HEADER_BUFFER
+        && bytes.starts_with(&[0xff, 0xd8, 0xff])
+        && let Ok(header) = jpeg::probe(&mut Cursor::new(bytes), bytes.len() as u64, || false)
+        && let Some(prefix) = header.metadata_prefix(bytes)
+    {
+        return ImageReader::new(Cursor::new(prefix));
+    }
+    ImageReader::new(Cursor::new(bytes))
+}
+
 pub(crate) fn raster_dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
     let input = crate::media_input::MediaInput::open(path)?;
     if crate::formats::is_hsp(path) {
@@ -123,7 +137,7 @@ pub(crate) fn raster_dimensions(path: &Path) -> Result<ImageDimensions, MediaErr
             .map(|frame| frame.encoded.0)
             .ok_or(MediaError::UnqualifiedFrameRepresentation);
     }
-    let reader = ImageReader::new(input.reader()).with_guessed_format()?;
+    let reader = metadata_reader(input.bytes()).with_guessed_format()?;
     Ok(reader.into_dimensions()?.into())
 }
 
@@ -145,7 +159,7 @@ pub(crate) fn preview_result(
 ) -> Result<PreviewResult, MediaError> {
     use image::ImageDecoder;
     let input = crate::media_input::MediaInput::open(&path)?;
-    let mut decoder = ImageReader::new(input.reader())
+    let mut decoder = metadata_reader(input.bytes())
         .with_guessed_format()?
         .into_decoder()?;
     let encoded = EncodedDimensions(decoder.dimensions().into());
@@ -193,6 +207,36 @@ pub(crate) fn has_complete_jpeg_markers(path: &Path) -> Result<bool, std::io::Er
 mod tests {
     use super::*;
     use crate::types::{ImageOperation, ImageOrigin};
+
+    #[test]
+    fn original_jpeg_metadata_uses_only_the_scan_header_and_preserves_orientation() {
+        use image::{ImageDecoder, ImageEncoder};
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder
+            .set_exif_metadata(
+                b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x08\0\0\0\0\0\0\0".to_vec(),
+            )
+            .unwrap();
+        encoder.encode_image(&image::RgbImage::new(19, 13)).unwrap();
+        let size = bytes.len();
+        bytes.resize(crate::formats::jpeg::HEADER_BUFFER + 1, 0);
+        let reader = metadata_reader(&bytes);
+        assert!(reader.into_inner().get_ref().len() < size);
+        let mut decoder = metadata_reader(&bytes)
+            .with_guessed_format()
+            .unwrap()
+            .into_decoder()
+            .unwrap();
+        assert_eq!(decoder.dimensions(), (19, 13));
+        assert_eq!(decoder.orientation().unwrap().to_exif(), 8);
+        drop(decoder);
+        bytes[3] = 0xd9;
+        assert_eq!(
+            metadata_reader(&bytes).into_inner().get_ref().len(),
+            bytes.len()
+        );
+    }
 
     #[test]
     fn coordinate_frames_validate_all_exif_orientations() {
