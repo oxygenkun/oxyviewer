@@ -323,6 +323,7 @@ impl Services {
         let app = Arc::clone(&core);
         let warm = crate::loupe::warm::Warm::default();
         let cache = warm.clone();
+        let trace = std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref());
         let neighbors = lane(
             &core,
             "gpui-neighbors",
@@ -346,6 +347,9 @@ impl Services {
                         continue;
                     };
                     let plan = admission(kind, hint, free);
+                    if trace {
+                        println!("selection={id} neighbor={rank} plan={plan:?} warm_free={free}");
+                    }
                     if plan == Admission::Skip || cache.contains(&path) {
                         continue;
                     }
@@ -417,11 +421,22 @@ impl Services {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    let Ok(pixels) = oxy_media::full_artifact_pixels(&bytes, &result, || {
+                    let start = trace.then(std::time::Instant::now);
+                    let pixels = oxy_media::full_artifact_pixels(&bytes, &result, || {
                         !neighbor_selection.current(id)
                             || app.runtime.is_stopping()
                             || cache.available(generation).is_none()
-                    }) else {
+                    });
+                    if let Some(start) = start {
+                        println!(
+                            "selection={id} neighbor={rank} decode_us={} source_bytes={} pixel_bytes={} current={}",
+                            start.elapsed().as_micros(),
+                            bytes.len(),
+                            pixels.as_ref().map_or(0, |p| p.as_raw().len()),
+                            neighbor_selection.current(id)
+                        );
+                    }
+                    let Ok(pixels) = pixels else {
                         break;
                     };
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {

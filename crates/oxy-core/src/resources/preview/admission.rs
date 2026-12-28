@@ -3,11 +3,11 @@
 use super::{
     PreviewRequest, PreviewScheduleKey, RenderQueue, RequestKey, Waiter, WorkRequest,
     projection::{ProjectionSourceRevision, ProjectionUpdate},
-    schedule_position,
+    schedule_position, trace,
 };
 use crate::{
     events::CoreEvent,
-    jobs::{CancellationToken, OmittedIntentPolicy},
+    jobs::OmittedIntentPolicy,
     resources::types::{ImageProjection, ResourceLoadStatus},
     runtime::CoreRuntime,
 };
@@ -67,6 +67,15 @@ impl RenderQueue {
             return Err("application is shutting down".into());
         }
         let request_id = request.request_id.clone();
+        trace::record(|| {
+            format!(
+                "event=request id={} level={:?} priority={:?} epoch={:?}",
+                trace::id(&request_id),
+                request.level,
+                request.priority,
+                request.selection
+            )
+        });
         let consumer = Admission {
             id: &request_id,
             selection: request.selection,
@@ -112,6 +121,7 @@ impl RenderQueue {
         }
         // Observe after waiting for this path's gate, so a live projection
         // can use a single current observation, even on a network volume.
+        trace::record(|| format!("event=observe id={}", trace::id(consumer.id)));
         let source_revision = ProjectionSourceRevision::observe(
             &request.path,
             &request.preview_dir,
@@ -128,6 +138,13 @@ impl RenderQueue {
         let state_key = (source_revision.path.clone(), source_revision.level);
 
         if let Some(cached) = self.cached_projection(&state_key, &source_revision)? {
+            trace::record(|| {
+                format!(
+                    "event=hit id={} job={}",
+                    trace::id(consumer.id),
+                    cached.valid_at
+                )
+            });
             let (sender, receiver) = mpsc::channel();
             let _ = sender.send(Ok(cached.clone()));
             return Ok((cached, receiver));
@@ -196,6 +213,13 @@ impl RenderQueue {
                 .get(&state_key)
                 .cloned()
                 .ok_or_else(|| "active preview projection was invalidated".to_owned())?;
+            trace::record(|| {
+                format!(
+                    "event=join_active id={} job={}",
+                    trace::id(consumer.id),
+                    projection.valid_at
+                )
+            });
             return Ok((projection, receiver));
         }
 
@@ -220,6 +244,13 @@ impl RenderQueue {
                 .get(&state_key)
                 .cloned()
                 .ok_or_else(|| "pending preview projection was invalidated".to_owned())?;
+            trace::record(|| {
+                format!(
+                    "event=join_pending id={} job={}",
+                    trace::id(consumer.id),
+                    projection.valid_at
+                )
+            });
             return Ok((projection, receiver));
         }
 
@@ -279,7 +310,7 @@ impl RenderQueue {
                 });
                 carried_waiters
             },
-            cancellation: CancellationToken::default(),
+            cancellation: trace::token(),
             started_tier: effective_position.tier,
         };
         work.pending.push_or_merge(
@@ -295,6 +326,7 @@ impl RenderQueue {
             .or_default()
             .insert(key);
         drop(work);
+        trace::record(|| format!("event=enqueue id={} job={valid_at}", trace::id(consumer.id)));
         let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(loading.clone())));
         self.work.1.notify_one();
         Ok((loading, receiver))

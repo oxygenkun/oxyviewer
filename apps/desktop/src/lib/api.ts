@@ -1196,8 +1196,8 @@ async function requestGeneratedPreview(
         })
     : undefined;
   debug?.start();
-  perfMark("preview:queued", { assetName: asset.name, level, priority });
   const requestId = crypto.randomUUID();
+  perfMark("preview:queued", { assetName: asset.name, level, priority, requestId });
   const backendRequest = invoke("get_preview", {
     requestId,
     path: asset.path,
@@ -1369,8 +1369,8 @@ export async function startHeifFull(
   | Extract<HeifFullPresentation, { delivery: "tiles" }>
 > {
   signal?.throwIfAborted();
-  perfMark("heif:decode-requested", { path });
   const requestId = crypto.randomUUID();
+  perfMark("heif:decode-requested", { path, requestId, generation, priority });
   const cancel = () => {
     void invoke("cancel_preview_request", { path, level: "full", requestId }).catch(() => {});
   };

@@ -5,6 +5,7 @@ use super::{
     PreviewScheduleKey, RenderQueue, RequestKey, SessionWork, Waiter, WorkRequest, WorkState,
     priority_from_position,
     projection::{ProjectionSourceRevision, ProjectionUpdate},
+    trace,
 };
 use crate::{
     events::CoreEvent,
@@ -123,6 +124,8 @@ impl RenderQueue {
     fn run_session(&self, session: SessionWork) {
         let _foreground = self.library.foreground.enter();
         let id = session.id;
+        trace::record(|| format!("event=session_start id={}", trace::id(&id)));
+        let cancellation = session.cancellation.clone();
         if !session.cancellation.is_cancelled() {
             // A failed adapter must not permanently remove a full worker.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -135,6 +138,16 @@ impl RenderQueue {
             .expect("preview queue lock poisoned")
             .active_sessions
             .remove(&id);
+        trace::record(|| {
+            format!(
+                "event=session_end id={} cancelled={} tail_us={:?}",
+                trace::id(&id),
+                cancellation.is_cancelled(),
+                cancellation
+                    .cancelled_at()
+                    .map(|at| at.elapsed().as_micros())
+            )
+        });
         self.work.1.notify_all();
     }
 
@@ -156,6 +169,13 @@ impl RenderQueue {
                 request.cancellation.clone(),
             )
         };
+        trace::record(|| {
+            format!(
+                "event=start job={valid_at} level={:?} priority={:?}",
+                source_revision.level,
+                priority_from_position(position)
+            )
+        });
         let (result, completions) = match oxy_media::preview_for_app_with_completion(
             &source_revision.path,
             &source_revision.preview_dir,
@@ -167,6 +187,15 @@ impl RenderQueue {
             Ok(preview) => (Ok(preview.result), preview.completions),
             Err(error) => (Err(error.to_string()), Vec::new()),
         };
+        trace::record(|| {
+            let diag = result.as_ref().ok().and_then(|r| r.diagnostics.as_ref());
+            format!(
+                "event=media_return job={valid_at} read_bytes={:?} decode_ms={:?} wait_ms={:?}",
+                diag.and_then(|d| d.source_read_bytes),
+                diag.and_then(|d| d.decode_ms),
+                diag.and_then(|d| d.queue_wait_ms)
+            )
+        });
         let projection = if cancellation.is_cancelled() {
             // Another consumer can own the same immutable resource.
             // Leave its lease intact; unclaimed publication grace expires.
@@ -259,6 +288,16 @@ impl RenderQueue {
             .lock()
             .expect("preview queue lock poisoned")
             .finish_preview(&key, &request);
+        trace::record(|| {
+            format!(
+                "event=end job={valid_at} consumers={} cancelled={} tail_us={:?}",
+                waiters.len(),
+                cancellation.is_cancelled(),
+                cancellation
+                    .cancelled_at()
+                    .map(|at| at.elapsed().as_micros())
+            )
+        });
         for waiter in waiters {
             if !waiter.interim_delivered {
                 let _ = waiter.sender.send(final_accepted.clone());

@@ -72,13 +72,20 @@ impl ResourceService {
             mut upgrade,
         } = prepared;
         let HeifFullInput {
-            purpose: _,
+            purpose,
             request_id,
             path,
             generation,
             display_sharpening,
             priority,
         } = input;
+        use crate::resources::preview::trace;
+        trace::record(|| {
+            format!(
+                "event=heif_request id={} epoch={selection} generation={generation} purpose={purpose:?} priority={priority:?}",
+                trace::id(&request_id)
+            )
+        });
         self.queue.check_full_selection(selection, &request_id)?;
         let asset = self.files.get_asset(&path).map_err(|e| e.to_string())?;
         if asset.kind != AssetKind::Heif {

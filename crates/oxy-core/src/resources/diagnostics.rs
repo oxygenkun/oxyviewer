@@ -20,6 +20,11 @@ pub struct QueueDiagnostics {
 }
 
 impl QueueDiagnostics {
+    /// Snapshot at the end of an isolated replay, outside the timed interval.
+    pub fn preview_trace(&self) -> Option<String> {
+        super::preview::trace::report()
+    }
+
     /// Run on the host's blocking executor; every queue uses try_lock.
     pub fn collect(&self, requested_at: Instant) -> Result<DebugQueueSnapshot, String> {
         let collection_started = Instant::now();

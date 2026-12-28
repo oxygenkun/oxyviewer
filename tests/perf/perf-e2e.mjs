@@ -271,10 +271,11 @@ function runScenarioOnce(
       windowsHide: scenarioPayload.name !== "video-playback",
     });
     const closed = new Promise((done) => child.once("close", done));
+    const stderrLimit = process.env.OXY_PREVIEW_TRACE === "1" ? 4 * 1024 * 1024 : 64_000;
     let stderr = "";
     child.stderr.on("data", (chunk) => {
       stderr += chunk;
-      if (stderr.length > 64_000) stderr = stderr.slice(-64_000);
+      if (stderr.length > stderrLimit) stderr = stderr.slice(-stderrLimit);
     });
     if (verbose) child.stdout.on("data", (chunk) => process.stdout.write(`[app] ${chunk}`));
 

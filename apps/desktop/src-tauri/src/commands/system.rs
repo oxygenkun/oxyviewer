@@ -93,8 +93,13 @@ pub(crate) fn close_debug_queue_window(app: AppHandle) -> Result<(), String> {
 pub(crate) fn write_perf_report(
     path: PathBuf,
     contents: String,
+    state: State<'_, AppState>,
     selected: State<'_, super::SelectedMedia>,
 ) -> Result<(), String> {
+    // The harness may stop the process as soon as the report file exists.
+    if let Some(trace) = state.queue_diagnostics.preview_trace() {
+        eprint!("{trace}");
+    }
     if let Some(opens) = selected.content_opens() {
         eprintln!("selection media_opens={opens}");
     }

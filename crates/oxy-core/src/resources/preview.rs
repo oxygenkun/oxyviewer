@@ -3,6 +3,7 @@
 //! Projection validation and publication run outside that mutex.
 mod admission;
 mod projection;
+pub(crate) mod trace;
 mod worker;
 
 use super::{projections::ResourceProjections, service::FullPurpose};
@@ -354,7 +355,7 @@ impl PreviewQueue {
         work.sessions.push_back(SessionWork {
             id,
             path,
-            cancellation: CancellationToken::default(),
+            cancellation: trace::token(),
             run: Box::new(run),
         });
         drop(work);
