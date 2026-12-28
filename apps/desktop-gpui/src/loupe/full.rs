@@ -15,6 +15,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+// A job has a single producer and one tile size throughout. Keep the original
+// 6 × 1024² BGRA budget, including on hosts publishing smaller HEIF tiles.
+const LARGE_TILE_SLOTS: usize = 6;
+pub(crate) const SMALL_TILE_SLOTS: usize = LARGE_TILE_SLOTS * 4;
+
+fn tile_slots(edge: u32) -> usize {
+    if (1..=512).contains(&edge) {
+        SMALL_TILE_SLOTS
+    } else {
+        LARGE_TILE_SLOTS
+    }
+}
+
 pub struct Tile {
     pub x: u32,
     pub y: u32,
@@ -28,6 +41,20 @@ pub enum Update {
     Begin(u32, u32),
     Pixels(Tile),
     Finished(Result<(), String>),
+}
+
+// Only the worker sends to this channel. Between the length check and
+// try_send the receiver can only free slots. A closed channel must still
+// interrupt the retry loop even if the receiver left a full queue behind.
+fn try_send(
+    output: &async_channel::Sender<Update>,
+    value: Update,
+    slots: usize,
+) -> Result<(), async_channel::TrySendError<Update>> {
+    if slots < SMALL_TILE_SLOTS && output.len() >= slots && !output.is_closed() {
+        return Err(async_channel::TrySendError::Full(value));
+    }
+    output.try_send(value)
 }
 
 pub struct Job {
@@ -45,9 +72,19 @@ fn checked(w: u32, h: u32) -> Result<(), String> {
 }
 
 impl Job {
-    fn send(&self, app: &OxyApp, selected: &Selection, mut value: Update) -> Result<(), String> {
+    fn send(&self, app: &OxyApp, selected: &Selection, value: Update) -> Result<(), String> {
+        self.send_bounded(app, selected, value, LARGE_TILE_SLOTS)
+    }
+
+    fn send_bounded(
+        &self,
+        app: &OxyApp,
+        selected: &Selection,
+        mut value: Update,
+        slots: usize,
+    ) -> Result<(), String> {
         while !app.runtime.is_stopping() && selected.current(self.request.id) {
-            match self.output.try_send(value) {
+            match try_send(&self.output, value, slots) {
                 Ok(()) => return Ok(()),
                 Err(async_channel::TrySendError::Closed(_)) => break,
                 Err(async_channel::TrySendError::Full(v)) => {
@@ -98,6 +135,7 @@ impl Job {
         session: &oxy_core::contracts::HeifDecodeSession,
     ) -> Result<(), String> {
         checked(session.width, session.height)?;
+        let slots = tile_slots(session.tile_size);
         self.send(app, selected, Update::Begin(session.width, session.height))?;
         let mut count = 0;
         let deadline = Instant::now() + Duration::from_secs(45);
@@ -119,12 +157,13 @@ impl Job {
                         .ok_or("Expired HEIF tile")?;
                     let pixels = oxy_media::tile_pixels(tile).map_err(|e| e.to_string())?;
                     if pixels.dimensions() != (t.width, t.height)
+                        || (slots == SMALL_TILE_SLOTS && t.width.max(t.height) > session.tile_size)
                         || t.x.saturating_add(t.width) > session.width
                         || t.y.saturating_add(t.height) > session.height
                     {
                         return Err("Invalid HEIF tile bounds".into());
                     }
-                    self.send(
+                    self.send_bounded(
                         app,
                         selected,
                         Update::Pixels(Tile {
@@ -134,6 +173,7 @@ impl Job {
                             h: t.height,
                             image: drawable(pixels),
                         }),
+                        slots,
                     )?;
                     count += 1;
                 }
@@ -289,6 +329,25 @@ impl Job {
 mod tests {
     use super::*;
     use oxy_core::contracts::PreviewPriority;
+
+    #[test]
+    fn pending_tiles_share_the_same_byte_limit_and_stop_on_close() {
+        use async_channel::TrySendError;
+        for (edge, limit) in [(512, 24), (513, 6), (1024, 6)] {
+            let (tx, rx) = async_channel::bounded(SMALL_TILE_SLOTS);
+            let send = || try_send(&tx, Update::Begin(edge, edge), tile_slots(edge));
+            for _ in 0..limit {
+                send().unwrap();
+            }
+            assert!(matches!(send(), Err(TrySendError::Full(_))));
+            assert!(rx.len() * edge as usize * edge as usize * 4 <= 24 * 1024 * 1024);
+            rx.try_recv().unwrap();
+            send().unwrap();
+            rx.close();
+            assert!(matches!(send(), Err(TrySendError::Closed(_))));
+        }
+    }
+
     #[test]
     #[ignore = "requires DSC00449.HIF and a native HEIF decoder"]
     fn native_loupe_delivers_base_and_full_independently() {

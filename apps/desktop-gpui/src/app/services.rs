@@ -568,7 +568,7 @@ impl Services {
         Option<crate::loupe::full::Job>,
         Receiver<crate::loupe::full::Update>,
     ) {
-        let (output, rx) = async_channel::bounded(6);
+        let (output, rx) = async_channel::bounded(crate::loupe::full::SMALL_TILE_SLOTS);
         let (tx, events) = mpsc::channel();
         let job = self.selected.0.lock().unwrap().as_mut().map(|active| {
             active.full = Some(tx);
