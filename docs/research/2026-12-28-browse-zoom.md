@@ -494,7 +494,8 @@ run, selection 30 had responded at 16.6 ms but did not report full coverage
 before the separate 28 s harness watchdog. It was stopped. The copy guard
 saves a raster allocation for an already canceled native return. These
 runs provide no basis for promising a bounded native return or a faster
-last image. Keep the timeout visible.
+last image. Keep the timeout visible. A [subsequent comparison](2026-12-28-imageio-cancellation.md)
+tested checks inside ImageIO, including a separate loaded series.
 
 A final WebView pass completed three runs each of video playback, small-grid
 maintenance, 1100-image retention and warm JPEG and ARW. Warm median/P95
@@ -606,9 +607,10 @@ isolating the cause of every timeout or demonstrating a general speedup.
   They cannot allocate all work to analysis, visible display and discarded
   speculative results, or distinguish overlap from time blocking a new
   target. Browser process and GPU memory were not separately instrumented.
-  The folder switch replay covers WebView only. A short visit and full drain
-  have not been compared for every workload. The automation does not
-  establish a complete 100k jump/filter/Shift-selection timeline.
+  The initial folder switch replay covered WebView. The [GPUI follow-up](2026-12-28-browse-work.md#switching-directories)
+  checks image retirement, with separate sparse paging and texture measurements.
+  A short visit and full drain have not been compared for every workload.
+  The automation does not establish a complete 100k jump/filter/Shift-selection timeline.
 - The existing gate checks in tag scan, library indexing and snapshot
   persistence remain in place. No per-volume tuning, universal pressure
   threshold, or new 10%/5% frame quotas were enabled. Missing evidence

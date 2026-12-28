@@ -1718,6 +1718,13 @@ Schedule intents change ordering without starting a producer. HEIF base
 callbacks belong to the selected consumer. A native call holds its execution
 permit until return. Presentation readiness belongs to the host.
 
+On macOS the ImageIO RGBA path checks cancellation after source creation
+and again after image creation, before allocating the sRGB draw target.
+Both checks run on the caller's thread. A stale result is also rejected on
+return. The [HIF replay](research/2026-12-28-imageio-cancellation.md)
+measures remaining work after cancellation and admission of the last
+selection separately. A system call already in progress can still delay exit.
+
 Core supplies the bounded forward and reverse Full offsets, default count,
 limit and excluded video kind in `resources::neighbors`. The contract generator
 exports the same finite choices to the WebView. A host resolves positions in
@@ -1727,3 +1734,8 @@ The WebView can resolve independently loaded positions on the far side.
 Grid burst collapse does not change the filmstrip's order. Only one speculative
 consumer runs at a time per host. Scrolling the strip does not change Full
 ownership.
+
+A refreshed WebView summary with the same path, asset ID, kind, timestamp
+and file size keeps its in-flight neighbor subscription. A changed source
+or a move outside the window still invalidates that consumer. See the
+[shared replay and GPUI frame timings](research/2026-12-28-browse-work.md).
