@@ -946,3 +946,102 @@ and 158 ms to reach its first callback. It missed the two-frame target.
 The run distinguishes focus, visible coverage and Full without GPU readback.
 It cannot establish color, sharpening, physical presentation or a release
 percentile. Both functional sessions and the candidate process exited.
+
+## First draw of a decoded photo
+
+A separate nonpersistent WKWebView on the M1 displayed a 6000 × 4000
+camera JPEG at Actual. During a frame callback, attach the decoded photo,
+set Fit bounds and then Actual bounds, and measure from the callback
+to the next callback. For the same local file with distinct URLs, the
+first callback after mounting a new image took 256 ms. Reattaching the
+decoded node took 227 ms. Calling decode again took 1 and 0 ms respectively.
+The isolated reproduction does not require a media protocol, native
+Full queue, React or metadata. It identifies a first-use cost without
+distinguishing internal rasterization from upload.
+
+Prepainting a small copy reduced the next response but produced a
+73–80 ms gap during preparation. Creating an ImageBitmap from a Blob
+on the main thread also caused a 188 ms gap. A worker variant timed out
+and then failed to transfer the bitmap. A file-URL pixel check was
+rejected by the WebView. The following checks used local Blob URLs.
+
+Creating an ImageBitmap from the already decoded element and transferring
+it to a bitmaprenderer canvas took 16–19 ms for three JPEGs. First
+callbacks were 16, 17 and 17 ms. Peak frame gaps during preparation
+were 32, 25 and 31 ms. For the first file, mounting the original image
+took 191 ms, or 209 ms if a separate canvas had been prepared but left
+unused. Comparing the center and four corners at native size on each
+file found zero differing channels across five 160 × 160 patches per
+photo, including one Adobe RGB file. This was a canvas readback check.
+It does not establish display color, orientation or large-image parity.
+
+### Short Release screen
+
+Two isolated Vite variants of 6d4b344 prepared a canvas for eligible
+speculative Full images. The first mounted it in the main Loupe. The
+second stabilized its ref and drew a small navigator copy from it.
+On the archived five-photo smoke case, the last RAW responded in
+158/72/50 ms in the control and two variants. Preparation took
+20/22 ms and the navigator copy took 1 ms. The target was still missed.
+
+One pair then selected nine different local JPEGs in order, from the
+open directory, cycling the same four Actual delays. Cold application
+state, uncontrolled OS cache, no readback. Both runs passed final
+geometry checks. Times in ms, relative to Actual.
+
+| Selection | Response, control | Response, second variant | Visible, control | Visible, second variant |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 195 | 139 | 327 | 272 |
+| 2 | 33 | 2 | 233 | 217 |
+| 3 | 2 | 2 | 49 | 50 |
+| 4 | 2 | 3 | 2 | 3 |
+| 5 | 96 | 28 | 96 | 28 |
+| 6 | 11 | 14 | 93 | 196 |
+| 7 | 2 | 2 | 117 | 84 |
+| 8 | 4 | 7 | 4 | 7 |
+| 9 | 37 | 34 | 182 | 180 |
+
+Only selection 5 used a prepared canvas. Selection 6 started 70 ms
+earlier relative to selection 5 in the second variant. Its wait after
+the main image load event increased from 126 to 235 ms. A single pair
+cannot separate changed timing from a regression. Do not ship either
+canvas variant. The normal embedded bundle was restored.
+
+## Retaining a browser decode on a ready step
+
+Both Release traces above submitted speculative Full for selection 6
+twice, 47 and 70 ms apart. When the user went from A to cached B,
+C moved from second to first neighbor. The selection reset aborted C
+before its browser decode finished. The next request fetched the same
+descriptor again.
+
+In d6278d7 the new selection retains that one browser consumer only for
+the same source and current URL in the same directory session, direction,
+cache generation and sharpening mode. Current Full readiness is reported
+during layout. Native requests and interim upgrades still belong to their
+original Core selection. An unclaimed decode is cancelled in a microtask.
+The HEIF session and record of previously attempted candidates reset as
+before.
+
+A first attempt to replay the nine JPEGs was interrupted by screen lock.
+The harness reported a timeout after 20 s with six complete observations.
+The fifth selection missed the cache so the target handoff was never
+exercised. This run preceded the final eligibility and layout changes. No matched window result is claimed.
+
+For a deterministic check, bundle production React, Thumbnail, the
+predecoder, projection, browser cache and lease code in a nonpersistent
+WKWebView without a window. Substitute local Blob URLs and controlled
+IPC replies. Hold C after Image.decode until B has mounted. The first
+mock viewer with a passive readiness effect still submitted C twice,
+despite a passing React act test. A first Thumbnail replay had an
+incomplete asset stub and timed out. With complete asset summaries and
+real Thumbnail components, the old version submitted B, C, C, D and
+called decode twice for C. The final version submitted B, C, D and
+called decode once for C. It held D until C completed. Both finished
+with the three expected images ready and released all three resources
+on clear. The test counts browser calls, not internal JPEG decodes.
+
+79 focused frontend tests passed, including replacement, reversal,
+interim, native ownership, lease and cache reset checks. TypeScript,
+Vite and the embedded Release build passed. Repeat the short window
+case when available before drawing timing conclusions.
