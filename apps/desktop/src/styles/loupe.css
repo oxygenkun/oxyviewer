@@ -430,7 +430,7 @@
   box-shadow: inset 0 0 0 1px var(--line-strong);
 }
 .loupe--video footer[data-visible="false"] {
-  opacity: 0;
+  transition: opacity var(--transition-control);
   pointer-events: none;
 }
 .video-controls {

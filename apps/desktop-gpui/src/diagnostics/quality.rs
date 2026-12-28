@@ -2273,6 +2273,15 @@ b = ["marking.rating5", "marking.colorGreen"]
             cx.update(|cx| assert_ne!(model.read(cx).layout.wheel_zoom, before));
             click(&mut cx, f32::from(bounds.left()) - 40., y + 44.)?;
             cx.update(|cx| assert_eq!(model.read(cx).layout.wheel_zoom, before));
+            let opacity = cx.update(|cx| model.read(cx).settings.opacity_bounds(cx));
+            click(
+                &mut cx,
+                f32::from(opacity.center().x),
+                f32::from(opacity.center().y),
+            )?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.video_controls_opacity, 55));
+            press(&mut cx, "right")?;
+            cx.update(|cx| assert_eq!(model.read(cx).layout.video_controls_opacity, 56));
             click(&mut cx, 200., 129.)?;
             cx.update(|cx| assert_eq!(model.read(cx).settings.page, Section::General));
             click(&mut cx, 1038., 352.)?;

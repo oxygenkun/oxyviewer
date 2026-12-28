@@ -22,6 +22,8 @@ import {
   loadLayoutSize,
   loadLoupeControlsAutoHide,
   loadVideoControlsAutoHide,
+  loadVideoControlsOpacity,
+  normalizeVideoControlsOpacity,
   loadLoupeWheelZoom,
   loadLoupeZoomSensitivity,
   loadMetadataVisibility,
@@ -34,6 +36,7 @@ import {
   saveLayoutSize,
   saveLoupeControlsAutoHide,
   saveVideoControlsAutoHide,
+  saveVideoControlsOpacity,
   saveLoupeWheelZoom,
   saveLoupeZoomSensitivity,
   saveMetadataVisibility,
@@ -83,6 +86,7 @@ interface WorkspaceState {
   loupeMetadataVisible: boolean;
   loupeControlsAutoHide: boolean;
   videoControlsAutoHide: boolean;
+  videoControlsOpacity: number;
   loupeWheelZoom: boolean;
   loupeZoomSensitivity: number;
   uiFontScale: UiFontScale;
@@ -133,6 +137,7 @@ interface WorkspaceState {
   setLoupeMetadataVisible: (visible: boolean) => void;
   setLoupeControlsAutoHide: (enabled: boolean) => void;
   setVideoControlsAutoHide: (enabled: boolean) => void;
+  setVideoControlsOpacity: (value: number) => void;
   setLoupeWheelZoom: (enabled: boolean) => void;
   setLoupeZoomSensitivity: (value: number) => void;
   setUiFontScale: (scale: UiFontScale) => void;
@@ -188,6 +193,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   loupeMetadataVisible: loadMetadataVisibility("loupe"),
   loupeControlsAutoHide: loadLoupeControlsAutoHide(),
   videoControlsAutoHide: loadVideoControlsAutoHide(),
+  videoControlsOpacity: loadVideoControlsOpacity(),
   loupeWheelZoom: loadLoupeWheelZoom(),
   loupeZoomSensitivity: loadLoupeZoomSensitivity(),
   uiFontScale: loadUiFontScale(),
@@ -306,6 +312,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set) => ({
   setVideoControlsAutoHide: (videoControlsAutoHide) => {
     saveVideoControlsAutoHide(videoControlsAutoHide);
     set({ videoControlsAutoHide });
+  },
+  setVideoControlsOpacity: (value) => {
+    const videoControlsOpacity = normalizeVideoControlsOpacity(value);
+    saveVideoControlsOpacity(videoControlsOpacity);
+    set({ videoControlsOpacity });
   },
   setLoupeWheelZoom: (loupeWheelZoom) => {
     saveLoupeWheelZoom(loupeWheelZoom);

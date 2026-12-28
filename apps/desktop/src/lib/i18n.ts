@@ -118,7 +118,8 @@ const messages = {
     videoSpeed: "播放速度",
     videoVolume: "音量",
     videoControlsAutoHide: "自动隐藏视频控制栏",
-    videoControlsHint: "鼠标静止 2.5 秒后隐藏控制栏，移动鼠标即可显示。",
+    videoControlsOpacity: "视频控制栏不透明度",
+    videoControlsHint: "鼠标移出控制栏或静止 5 秒后，控制栏会渐隐。移动鼠标即可再次显示。",
 
     addLibrary: "加入图库",
     folders: "文件夹",
@@ -636,7 +637,8 @@ const messages = {
     videoSpeed: "Playback speed",
     videoVolume: "Volume",
     videoControlsAutoHide: "Auto-hide video controls",
-    videoControlsHint: "Hide controls after 2.5 seconds of inactivity. Move the pointer to show them again.",
+    videoControlsOpacity: "Video controls opacity",
+    videoControlsHint: "Controls fade out when the pointer leaves the bar or stays still for 5 seconds. Move it to show them again.",
 
     addLibrary: "Add to library",
     folders: "Folders",

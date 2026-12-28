@@ -30,6 +30,7 @@ unsafe extern "C" {
         window_rect: bool,
         controls: *const f64,
         radius: f64,
+        opacity: f64,
     );
     fn oxy_video_seek(handle: *mut c_void, generation: u64);
     fn oxy_video_present(handle: *mut c_void, surface: *mut c_void, aspect: f64, generation: u64);
@@ -63,7 +64,7 @@ impl Presentation {
     /// # Safety
     /// Call on the main thread with a live NSView from the host.
     pub unsafe fn attach(&self, native: *mut c_void, rect: [f64; 4], controls: Option<[f64; 4]>) {
-        self.mount(native, rect, false, controls);
+        self.mount(native, rect, false, controls, 100);
     }
     /// Bottom-left origin in window points for a full-window webview.
     ///
@@ -74,8 +75,9 @@ impl Presentation {
         native: *mut c_void,
         rect: [f64; 4],
         controls: Option<[f64; 4]>,
+        controls_opacity: u8,
     ) {
-        self.mount(native, rect, true, controls);
+        self.mount(native, rect, true, controls, controls_opacity);
     }
     fn mount(
         &self,
@@ -83,6 +85,7 @@ impl Presentation {
         rect: [f64; 4],
         window_rect: bool,
         controls: Option<[f64; 4]>,
+        controls_opacity: u8,
     ) {
         let [x, y, w, h] = rect;
         if native.is_null() || !rect.iter().all(|n| n.is_finite()) || w < 0. || h < 0. {
@@ -101,6 +104,7 @@ impl Presentation {
                 window_rect,
                 region.as_ptr(),
                 super::VIDEO_CONTROL_RADIUS,
+                f64::from(controls_opacity.min(100)) / 100.,
             );
         }
     }

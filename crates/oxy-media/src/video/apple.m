@@ -158,7 +158,7 @@ void *oxy_video_presentation(void) {
     return (__bridge_retained void *)[OxyPresentation new];
 }
 
-void oxy_video_attach(void *handle, void *native, double x, double y, double w, double h, bool windowRect, const double controls[4], double radius) {
+void oxy_video_attach(void *handle, void *native, double x, double y, double w, double h, bool windowRect, const double controls[4], double radius, double opacity) {
     NSCAssert(NSThread.isMainThread, @"Attach must run on the UI thread");
     OxyPresentation *p = (__bridge OxyPresentation *)handle;
     if (p.closed || p.embedded) return;
@@ -169,6 +169,7 @@ void oxy_video_attach(void *handle, void *native, double x, double y, double w, 
     [CATransaction setDisableActions:YES];
     if (!p.view) {
         [p createView];
+        p.view.layer.backgroundColor = NSColor.blackColor.CGColor;
         [parent addSubview:p.view positioned:NSWindowAbove relativeTo:nil];
     }
     NSRect rect = NSMakeRect(x,y,w,h);
@@ -181,7 +182,23 @@ void oxy_video_attach(void *handle, void *native, double x, double y, double w, 
     // the host toolbar, keeping the picture's destination constant.
     CGRect bar = CGRectMake(controls[0], h - controls[1] - controls[3], controls[2], controls[3]);
     if (CGRectIsEmpty(bar)) {
-        p.view.layer.mask = nil;
+        CALayer *mask = p.view.layer.mask;
+        if (mask && !CGRectIsEmpty(p.controls) && !CGRectIsEmpty(p.view.bounds) &&
+            !NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+            // Restore the movie over the WebView without sending per-frame IPC.
+            CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"backgroundColor"];
+            fade.fromValue = (__bridge id)mask.backgroundColor;
+            mask.backgroundColor = NSColor.blackColor.CGColor;
+            fade.toValue = (__bridge id)mask.backgroundColor;
+            fade.duration = 0.2;
+            [CATransaction setCompletionBlock:^{
+                // A wake during the fade installs a different mask.
+                if (p.view.layer.mask == mask) p.view.layer.mask = nil;
+            }];
+            [mask addAnimation:fade forKey:@"hideControls"];
+        } else {
+            p.view.layer.mask = nil;
+        }
         p.controls = CGRectZero;
     } else if (!CGRectEqualToRect(p.controls, bar) ||
                !CGRectEqualToRect(p.view.layer.mask.frame, p.view.bounds)) {
@@ -195,6 +212,11 @@ void oxy_video_attach(void *handle, void *native, double x, double y, double w, 
         mask.path = path;
         CGPathRelease(path);
         p.view.layer.mask = mask;
+    }
+    // The video sits above the opaque WebView controls. Inside the hole,
+    // the inverse alpha lets the picture show through exactly once.
+    if (!CGRectIsEmpty(bar)) {
+        p.view.layer.mask.backgroundColor = [NSColor colorWithWhite:0 alpha:1 - opacity].CGColor;
     }
     [CATransaction commit];
 }

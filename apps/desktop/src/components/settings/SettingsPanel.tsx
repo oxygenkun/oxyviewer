@@ -35,7 +35,7 @@ import {
   validCacheLimitGb,
 } from "@/lib/cache/cacheSettings";
 import type { Locale, MessageKey } from "@/lib/i18n";
-import { LOUPE_ZOOM_SENSITIVITY, MAX_FULL_PREDECODE_COUNT, UI_FONT_SCALES } from "@/lib/browse/workspacePersistence";
+import { LOUPE_ZOOM_SENSITIVITY, MAX_FULL_PREDECODE_COUNT, UI_FONT_SCALES, VIDEO_CONTROLS_OPACITY } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "@/store";
 import { RawDecoderPanel } from "./RawDecoderPanel";
 import { AboutSettings } from "./AboutSettings";
@@ -69,6 +69,8 @@ export function SettingsPanel({ t, activeAsset, onResetFolderGuide }: SettingsPa
     loupeMetadataVisible,
     videoControlsAutoHide,
     setVideoControlsAutoHide,
+    videoControlsOpacity,
+    setVideoControlsOpacity,
     loupeWheelZoom,
     loupeZoomSensitivity,
     peopleModuleVisible,
@@ -285,6 +287,10 @@ export function SettingsPanel({ t, activeAsset, onResetFolderGuide }: SettingsPa
                   </Button>
                 </div>
                 <p className="settings-panel__hint">{t("videoControlsHint")}</p>
+                <Field label={t("videoControlsOpacity")} id="video-controls-opacity" type="range"
+                  min={VIDEO_CONTROLS_OPACITY.min} max={VIDEO_CONTROLS_OPACITY.max} step={1}
+                  value={videoControlsOpacity} aria-valuetext={videoControlsOpacity + "%"} suffix={videoControlsOpacity + "%"}
+                  onChange={event => setVideoControlsOpacity(event.currentTarget.valueAsNumber)} />
               </section>
               <section className="settings-panel__section">
                 <span className="settings-panel__label">{t("metadataDisplay")}</span>

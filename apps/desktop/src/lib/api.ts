@@ -1779,9 +1779,9 @@ export async function openGalleryVideo(sessionId: string, asset: AssetSummary): 
   return invoke("open_gallery_video", { sessionId, asset });
 }
 export type VideoRect = [number, number, number, number];
-export async function updateVideo(id: number, action?: VideoAction, rect?: VideoRect, controls?: VideoRect): Promise<VideoState> {
+export async function updateVideo(id: number, action?: VideoAction, rect?: VideoRect, controls?: VideoRect, controlsOpacity?: number): Promise<VideoState> {
   if (!nativeVideoSupported()) throw Error("Native video unavailable");
-  const state = await invoke("update_video", { id, action, rect, controls });
+  const state = await invoke("update_video", { id, action, rect, controls, controlsOpacity });
   if (!action && isPerfActive()) perfMark("video:poll", { id, ...state });
   return state;
 }

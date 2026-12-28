@@ -415,6 +415,7 @@ pub struct Layout {
     pub wheel_zoom: bool,
     pub auto_hide: bool,
     pub video_controls_auto_hide: bool,
+    pub video_controls_opacity: u8,
     #[serde(skip)]
     pub navigator_hidden: bool,
     #[serde(skip)]
@@ -452,6 +453,7 @@ impl Default for Layout {
             sensitivity: 200,
             auto_hide: false,
             video_controls_auto_hide: true,
+            video_controls_opacity: 80,
             navigator_hidden: false,
             navigator_corner: Default::default(),
             filmstrip_height: crate::ui::theme::FILMSTRIP,
@@ -485,6 +487,7 @@ impl Layout {
         self.prefetch = self.prefetch.min(20);
         self.thumb_size = self.thumb_size.min(3);
         self.font_percent = self.font_percent.clamp(80, 175);
+        self.video_controls_opacity = self.video_controls_opacity.clamp(10, 100);
         self.left = self.left.clamp(168., 420.);
         self.right = self.right.clamp(220., 480.);
         self
@@ -545,14 +548,19 @@ mod tests {
     fn video_controls_default_to_auto_hide_in_existing_workspaces() {
         let mut layout: Layout = serde_json::from_str("{}").unwrap();
         assert!(layout.video_controls_auto_hide);
+        assert_eq!(layout.video_controls_opacity, 80);
         layout.video_controls_auto_hide = false;
+        layout.video_controls_opacity = 63;
         let saved = serde_json::to_value(layout).unwrap();
         assert_eq!(saved["videoControlsAutoHide"], false);
-        assert!(
-            !serde_json::from_value::<Layout>(saved)
-                .unwrap()
-                .video_controls_auto_hide
-        );
+        assert_eq!(saved["videoControlsOpacity"], 63);
+        let mut restored: Layout = serde_json::from_value(saved).unwrap();
+        assert!(!restored.video_controls_auto_hide);
+        assert_eq!(restored.video_controls_opacity, 63);
+        restored.video_controls_opacity = 0;
+        assert_eq!(restored.validated().video_controls_opacity, 10);
+        restored.video_controls_opacity = 110;
+        assert_eq!(restored.validated().video_controls_opacity, 100);
     }
 
     #[test]

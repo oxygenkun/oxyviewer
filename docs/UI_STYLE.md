@@ -155,7 +155,8 @@ the part of the image visible in the canvas.
 Use the shared `Select` component for single-choice dropdowns so the trigger and
 options use the same application styles as other controls and menus.
 Use opaque deepest grey if backdrop filtering is unavailable or the user asks
-for reduced transparency. Reduced motion disables all transitions and animations.
+for reduced transparency. Video controls fade out over 200ms and reappear
+immediately on activity. Reduced motion disables all transitions and animations.
 Do not blur individual thumbnails or add decorative gradients, glow, animated
 movement or scaling. Loading keeps its existing text and busy/disabled semantics;
 loading glyphs are static. The undo timer changes its indicator color, without

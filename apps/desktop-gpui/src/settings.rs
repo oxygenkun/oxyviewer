@@ -70,6 +70,14 @@ pub enum Setting {
     Pause,
     Cancel,
 }
+type Slider = gpui::Entity<gpui_kit::component::slider::SliderState>;
+
+struct Sliders {
+    zoom: Slider,
+    prefetch: Slider,
+    video_opacity: Slider,
+}
+
 #[derive(Default)]
 pub struct Settings {
     navigation_page: Option<Section>,
@@ -77,7 +85,7 @@ pub struct Settings {
     font_input: Option<gpui::Entity<gpui_kit::component::input::InputState>>,
     cache_input: Option<gpui::Entity<gpui_kit::component::input::InputState>>,
     limit: Option<u64>,
-    slider: Option<[gpui::Entity<gpui_kit::component::slider::SliderState>; 2]>,
+    sliders: Option<Sliders>,
     editing_app: Option<(
         String,
         [gpui::Entity<gpui_kit::component::input::InputState>; 2],
@@ -105,13 +113,23 @@ impl Settings {
 
     #[cfg(feature = "quality-check")]
     pub(crate) fn slider_bounds(&self, cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {
-        let sliders = self.slider.as_ref().unwrap();
-        let index = match self.page {
-            Section::Display => 0,
-            Section::Media => 1,
+        let sliders = self.sliders.as_ref().unwrap();
+        let slider = match self.page {
+            Section::Display => &sliders.zoom,
+            Section::Media => &sliders.prefetch,
             _ => panic!("No slider on {:?}", self.page),
         };
-        sliders[index].read(cx).bounds()
+        slider.read(cx).bounds()
+    }
+
+    #[cfg(feature = "quality-check")]
+    pub(crate) fn opacity_bounds(&self, cx: &gpui::App) -> gpui::Bounds<gpui::Pixels> {
+        self.sliders
+            .as_ref()
+            .unwrap()
+            .video_opacity
+            .read(cx)
+            .bounds()
     }
 
     #[cfg(feature = "quality-check")]
@@ -621,7 +639,7 @@ impl Viewer {
                 self.settings.cache_input = None;
                 self.settings.limit = None;
                 self.settings.editing_app = None;
-                self.settings.slider = None;
+                self.settings.sliders = None;
                 self.settings.font_input = None;
                 self.settings.open = !self.settings.open;
                 if !self.settings.open {
@@ -1076,36 +1094,49 @@ impl Viewer {
             self.settings.cache_input = Some(state);
         }
         if matches!(self.settings.page, Section::Display | Section::Media)
-            && self.settings.slider.is_none()
+            && self.settings.sliders.is_none()
         {
-            let sliders = [
-                (50., 400., 25., f32::from(self.layout.sensitivity)),
-                (0., 20., 1., self.layout.prefetch as f32),
-            ]
-            .map(|(min, max, step, value)| {
-                cx.new(|_| {
+            let mut slider = |min, max, step, value: f32, change: fn(&mut Viewer, f32)| {
+                let state = cx.new(|_| {
                     SliderState::new()
                         .min(min)
                         .max(max)
                         .step(step)
                         .default_value(value)
-                })
-            });
-            for (i, state) in sliders.iter().enumerate() {
-                cx.subscribe(state, move |view, _, event: &SliderEvent, cx| {
+                });
+                cx.subscribe(&state, move |view, _, event: &SliderEvent, cx| {
                     if let SliderEvent::Change(SliderValue::Single(n)) = event {
-                        if i == 0 {
-                            view.layout.sensitivity = *n as u16;
-                        } else {
-                            view.layout.prefetch = *n as usize;
-                            view.services.warm.begin(&[]);
-                        }
+                        change(view, *n);
                         cx.notify();
                     }
                 })
                 .detach();
-            }
-            self.settings.slider = Some(sliders);
+                state
+            };
+            self.settings.sliders = Some(Sliders {
+                zoom: slider(
+                    50.,
+                    400.,
+                    25.,
+                    f32::from(self.layout.sensitivity),
+                    |view, n| {
+                        view.layout.sensitivity = n as u16;
+                    },
+                ),
+                prefetch: slider(0., 20., 1., self.layout.prefetch as f32, |view, n| {
+                    view.layout.prefetch = n as usize;
+                    view.services.warm.begin(&[]);
+                }),
+                video_opacity: slider(
+                    10.,
+                    100.,
+                    1.,
+                    f32::from(self.layout.video_controls_opacity),
+                    |view, n| {
+                        view.layout.video_controls_opacity = n as u8;
+                    },
+                ),
+            });
         }
     }
 }

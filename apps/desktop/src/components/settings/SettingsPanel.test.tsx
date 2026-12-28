@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { translate } from "@/lib/i18n";
-import { loadLoupeWheelZoom, loadLoupeZoomSensitivity, loadPeopleModuleVisible, loadVideoControlsAutoHide } from "@/lib/browse/workspacePersistence";
+import { loadLoupeWheelZoom, loadLoupeZoomSensitivity, loadPeopleModuleVisible, loadVideoControlsAutoHide, loadVideoControlsOpacity } from "@/lib/browse/workspacePersistence";
 import { useWorkspaceStore } from "@/store";
 import { SettingsPanel } from "./SettingsPanel";
 
@@ -61,6 +61,7 @@ beforeEach(async () => {
     sidebarMode: "browse",
     loupeWheelZoom: loadLoupeWheelZoom(),
     videoControlsAutoHide: loadVideoControlsAutoHide(),
+    videoControlsOpacity: loadVideoControlsOpacity(),
   });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   host = document.createElement("div");
@@ -225,4 +226,22 @@ it("persists auto-hide separately from the photo controls in Display settings", 
   expect(loadLoupeWheelZoom()).toBe(true);
   await act(async () => toggle.click());
   expect(loadVideoControlsAutoHide()).toBe(true);
+});
+
+it("persists video opacity with auto-hide disabled and keeps controls discoverable", async () => {
+  await clickTab("显示");
+  const slider = host.querySelector<HTMLInputElement>("#video-controls-opacity")!;
+  expect(slider.value).toBe("80");
+  await act(async () => useWorkspaceStore.getState().setVideoControlsAutoHide(false));
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(slider, "63");
+    slider.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(slider.getAttribute("aria-valuetext")).toBe("63%");
+  expect(loadVideoControlsOpacity()).toBe(63);
+  expect(loadVideoControlsAutoHide()).toBe(false);
+  for (const [input, expected] of [[0, 10], [110, 100], [NaN, 80]]) {
+    await act(async () => useWorkspaceStore.getState().setVideoControlsOpacity(input));
+    expect(loadVideoControlsOpacity()).toBe(expected);
+  }
 });

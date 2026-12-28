@@ -9,6 +9,8 @@ const ONBOARDING_KEY = "oxyviewer.folder-onboarding.v1";
 const FOCUS_AREAS_KEY = "oxyviewer.focus-areas-visible.v1";
 const LOUPE_CONTROLS_AUTO_HIDE_KEY = "oxyviewer.loupe-controls-auto-hide.v1";
 const VIDEO_CONTROLS_AUTO_HIDE_KEY = "oxyviewer.video-controls-auto-hide.v1";
+const VIDEO_CONTROLS_OPACITY_KEY = "oxyviewer.video-controls-opacity.v1";
+export const VIDEO_CONTROLS_OPACITY = { min: 10, max: 100, defaultValue: 80 } as const;
 const LOUPE_WHEEL_ZOOM_KEY = "oxyviewer.loupe-wheel-zoom.v1";
 const UI_FONT_SCALE_KEY = "oxyviewer.ui-font-scale.v1";
 const PEOPLE_MODULE_VISIBLE_KEY = "oxyviewer.people-module-visible.v1";
@@ -244,6 +246,28 @@ export function saveVideoControlsAutoHide(enabled: boolean, storage?: StorageLik
     resolved?.setItem(VIDEO_CONTROLS_AUTO_HIDE_KEY, String(enabled));
   } catch {
     // Display preferences must never prevent the viewer from opening.
+  }
+}
+
+export function normalizeVideoControlsOpacity(value: number): number {
+  const { min, max, defaultValue } = VIDEO_CONTROLS_OPACITY;
+  return Number.isFinite(value) ? Math.min(max, Math.max(min, Math.round(value))) : defaultValue;
+}
+
+export function loadVideoControlsOpacity(storage?: StorageLike): number {
+  try {
+    const stored = (storage ?? window.localStorage).getItem(VIDEO_CONTROLS_OPACITY_KEY);
+    return stored?.trim() ? normalizeVideoControlsOpacity(Number(stored)) : VIDEO_CONTROLS_OPACITY.defaultValue;
+  } catch {
+    return VIDEO_CONTROLS_OPACITY.defaultValue;
+  }
+}
+
+export function saveVideoControlsOpacity(value: number, storage?: StorageLike): void {
+  try {
+    (storage ?? window.localStorage).setItem(VIDEO_CONTROLS_OPACITY_KEY, String(normalizeVideoControlsOpacity(value)));
+  } catch {
+    // Keep the current session usable when storage is unavailable.
   }
 }
 

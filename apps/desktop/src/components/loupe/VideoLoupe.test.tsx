@@ -22,7 +22,7 @@ const back = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useWorkspaceStore.setState({ videoControlsAutoHide: true });
+  useWorkspaceStore.setState({ videoControlsAutoHide: true, videoControlsOpacity: 80 });
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
@@ -42,12 +42,12 @@ afterEach(async () => {
 
 it("attaches once, polls state only, and seeks before replay", async () => {
   await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
-  expect(updateVideo).toHaveBeenCalledWith(7, undefined, [0, window.innerHeight, 0, 0], [0, 0, 0, 0]);
+  expect(updateVideo).toHaveBeenCalledWith(7, undefined, [0, window.innerHeight, 0, 0], [0, 0, 0, 0], 80);
   expect(container.textContent).toContain("3840 × 2160");
   expect(container.textContent).toContain("HDR → SDR");
   expect(container.querySelector("video,canvas,img")).toBeNull();
   await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, undefined, undefined);
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, undefined, undefined, undefined);
   await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="videoReplay"]')!.click());
   expect(vi.mocked(updateVideo).mock.calls.slice(-2)).toEqual([[7, { seek: 0 }], [7, { pause: false }]]);
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
@@ -134,7 +134,7 @@ it("changes speed without seeking or resuming, and resets for a new video", asyn
   const choices = container.querySelectorAll<HTMLButtonElement>(".video-speeds button");
   expect(Array.from(choices, b => b.textContent)).toEqual(["0.3×", "0.5×", "0.7×", "1×", "1.5×", "2×", "4×"]);
   expect(document.activeElement).toBe(choices[3]);
-  await idle(3000);
+  await idle(6000);
   expect(container.querySelector("footer")?.dataset.visible).toBe("true");
   await act(async () => choices[2].click());
   expect(document.activeElement).toBe(trigger());
@@ -232,18 +232,53 @@ it("hides only the toolbar after idle and reveals it without resizing or seeking
   const controls = container.querySelector("footer")!;
   const rect = [40, window.innerHeight - 460, 640, 360];
   const move = () => act(async () => { stage.dispatchEvent(new PointerEvent("pointermove", { bubbles: true })); });
-  expect(updateVideo).toHaveBeenCalledWith(7, undefined, rect, [12, 270, 616, 78]);
-  await idle(2400);
+  expect(updateVideo).toHaveBeenCalledWith(7, undefined, rect, [12, 270, 616, 78], 80);
+  await idle(4900);
   await move();
-  await idle(2400);
+  await idle(4900);
   expect(controls.dataset.visible).toBe("true");
   await idle(100);
   expect(controls.dataset.visible).toBe("false");
-  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, rect, undefined);
+  expect(controls.style.opacity).toBe("0");
+  await idle(200);
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, rect, undefined, undefined);
   await move();
   expect(controls.dataset.visible).toBe("true");
-  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, rect, [12, 270, 616, 78]);
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, rect, [12, 270, 616, 78], 80);
   expect(vi.mocked(updateVideo).mock.calls.every(([, action]) => !action)).toBe(true);
+});
+
+it("fades on leaving the bar, then wakes at the selected opacity", async () => {
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const bar = container.querySelector("footer")!;
+  const stage = container.querySelector(".loupe__stage")!;
+  expect(bar.style.opacity).toBe("0.8");
+  const leave = () => act(async () => {
+    bar.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: stage }));
+    stage.dispatchEvent(new PointerEvent("pointermove", { bubbles: true }));
+  });
+  await leave();
+  expect(bar.dataset.visible).toBe("false");
+  expect(bar.style.transitionDuration).toBe("200ms");
+  await idle(210);
+  await act(async () => useWorkspaceStore.setState({ videoControlsOpacity: 63 }));
+  await act(async () => { stage.dispatchEvent(new PointerEvent("pointermove", { bubbles: true })); });
+  expect(bar.style.opacity).toBe("0.63");
+  await act(async () => useWorkspaceStore.setState({ videoControlsAutoHide: false }));
+  await leave();
+  await idle(6000);
+  expect(bar.dataset.visible).toBe("true");
+});
+
+it("lets the macOS video mask blend the controls once and start fading immediately", async () => {
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  await act(async () => root.render(<VideoLoupe videoId={7} t={key => key} onBack={back} />));
+  const bar = container.querySelector("footer")!;
+  expect(bar.style.opacity).toBe("1");
+  await act(async () => useWorkspaceStore.setState({ videoControlsOpacity: 46 }));
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, expect.any(Array), expect.any(Array), 46);
+  await idle(5000);
+  expect(updateVideo).toHaveBeenLastCalledWith(7, undefined, expect.any(Array), undefined, undefined);
 });
 
 it("keeps controls available during drags, keyboard focus and when auto-hide is disabled", async () => {
@@ -251,22 +286,22 @@ it("keeps controls available during drags, keyboard focus and when auto-hide is 
   const controls = container.querySelector("footer")!;
   const volume = controls.querySelector<HTMLInputElement>('[aria-label="videoVolume"]')!;
   await act(async () => { volume.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 3 })); });
-  await idle(3000);
+  await idle(6000);
   expect(controls.dataset.visible).toBe("true");
   await act(async () => { window.dispatchEvent(new PointerEvent("pointerup", { pointerId: 3 })); });
-  await idle(2500);
+  await idle(5000);
   expect(controls.dataset.visible).toBe("false");
   await act(async () => volume.focus());
-  await idle(3000);
+  await idle(6000);
   expect(controls.dataset.visible).toBe("true");
   await act(async () => volume.blur());
-  await idle(2500);
+  await idle(5000);
   expect(controls.dataset.visible).toBe("false");
   await act(async () => useWorkspaceStore.setState({ videoControlsAutoHide: false }));
   await idle(5000);
   expect(controls.dataset.visible).toBe("true");
   await act(async () => useWorkspaceStore.setState({ videoControlsAutoHide: true }));
-  await idle(2500);
+  await idle(5000);
   expect(controls.dataset.visible).toBe("false");
 });
 
@@ -286,7 +321,7 @@ it("imports by filename into one list, replaces the selection and clears with No
   const trigger = container.querySelector<HTMLButtonElement>(".video-lut-trigger")!;
   await act(async () => trigger.click());
   expect(container.querySelectorAll('[role=radiogroup]')).toHaveLength(1);
-  await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
   expect(container.querySelector("footer")?.dataset.visible).toBe("true");
   await act(async () => container.querySelector<HTMLButtonElement>(".video-luts__bar button")!.click());
   expect(updateVideo).toHaveBeenCalledWith(7, { setLut: "b" });

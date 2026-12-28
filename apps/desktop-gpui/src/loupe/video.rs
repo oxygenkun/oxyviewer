@@ -13,6 +13,7 @@ use crate::{
 };
 use gpui::{Context, Entity, RenderImage, StyledImage, Window, div, img, prelude::*, px};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{Transition, transition};
 use gpui_kit::component::{
     ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
@@ -33,16 +34,29 @@ use std::{
 };
 
 const BAR_MAX_WIDTH: f32 = 1040.;
-const CONTROLS_TIMEOUT: Duration = Duration::from_millis(2500);
+const CONTROLS_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROLS_FADE: Duration = Duration::from_millis(200);
 
 struct Controls {
     deadline: Option<Instant>,
+    leaving_until: Option<Instant>,
     adjusting_volume: bool,
     seeking: bool,
 }
 
 impl Controls {
+    fn leave(&mut self, now: Instant) -> bool {
+        if self.seeking || self.adjusting_volume || self.deadline.is_none() {
+            return false;
+        }
+        // The same pointer movement that left the bar also reaches the stage.
+        self.deadline = None;
+        self.leaving_until = Some(now + CONTROLS_FADE);
+        true
+    }
+
     fn wake(&mut self, cx: &mut Context<Player>) {
+        self.leaving_until = None;
         if self
             .deadline
             .replace(Instant::now() + CONTROLS_TIMEOUT)
@@ -271,6 +285,7 @@ impl Player {
             luts: luts::Panel::new(cx),
             controls: Controls {
                 deadline: Some(Instant::now() + CONTROLS_TIMEOUT),
+                leaving_until: None,
                 adjusting_volume: false,
                 seeking: false,
             },
@@ -285,6 +300,16 @@ impl Player {
             self.error = Some(error);
         }
     }
+    fn toolbar_hovered(&mut self, inside: &bool, _: &mut Window, cx: &mut Context<Self>) {
+        if !inside
+            && self.layout.video_controls_auto_hide
+            && self.panel.is_none()
+            && self.controls.leave(Instant::now())
+        {
+            cx.notify();
+        }
+    }
+
     pub(super) fn gallery(&mut self, width: f32, previous: bool, next: bool) {
         self.gallery = Some(Gallery {
             width,
@@ -479,6 +504,18 @@ impl Render for Player {
                 window.last_input_was_keyboard()
                     && self.controls_focus.contains_focused(window, cx),
             );
+        let fade = transition(
+            "video-controls-fade",
+            if visible { 1_f32 } else { 0. },
+            Transition::new(if visible {
+                Duration::ZERO
+            } else {
+                CONTROLS_FADE
+            }),
+            window,
+            cx,
+        );
+        let painted = fade > 0.;
         // Only out-of-scene video layers need a cutout for the toolbar.
         #[cfg(not(target_os = "macos"))]
         let controls_bounds = Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
@@ -588,7 +625,15 @@ impl Render for Player {
             .absolute()
             .inset_0()
             .occlude()
-            .on_mouse_move(cx.listener(|this, _, _, cx| this.controls.wake(cx)))
+            .on_mouse_move(cx.listener(|this, _, _, cx| {
+                if this
+                    .controls
+                    .leaving_until
+                    .is_none_or(|until| Instant::now() >= until)
+                {
+                    this.controls.wake(cx);
+                }
+            }))
             .accessibility_label(l.text(label))
             .tab_stop(false)
             .disabled(!ready)
@@ -721,6 +766,8 @@ impl Render for Player {
             .id("video-bar")
             .flex()
             .track_focus(&self.controls_focus)
+            .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
+            .on_hover(cx.listener(Self::toolbar_hovered))
             .on_mouse_move(cx.listener(|this, _, _, cx| this.controls.wake(cx)))
             .relative()
             .flex_col()
@@ -733,7 +780,7 @@ impl Render for Player {
             .px(px(16.))
             .pt(px(5.))
             .pb(px(10.))
-            .when(visible, |d| {
+            .when(painted, |d| {
                 #[cfg(not(target_os = "macos"))]
                 let d = d.child(
                     gpui::canvas(
@@ -745,7 +792,7 @@ impl Render for Player {
                 );
                 d.occlude()
             })
-            .when(!visible, |d| d.opacity(0.))
+            .opacity(fade * f32::from(l.video_controls_opacity) / 100.)
             .when(self.panel == Some(VideoPanel::Luts), |d| {
                 d.child(self.lut_panel(window, cx))
             })
@@ -772,7 +819,7 @@ impl Render for Player {
         // Keep tab stops mounted. Behind the stage, idle controls cannot
         // intercept a click intended for the movie.
         let viewport = div().relative().flex_1().min_h_0();
-        player.child(if visible {
+        player.child(if painted {
             viewport.child(stage).child(overlay)
         } else {
             viewport.child(overlay).child(stage)
@@ -789,12 +836,13 @@ mod tests {
         let now = Instant::now();
         let mut controls = Controls {
             deadline: Some(now + CONTROLS_TIMEOUT),
+            leaving_until: None,
             seeking: false,
             adjusting_volume: false,
         };
-        assert!(!controls.expire(now));
+        assert!(!controls.expire(now + Duration::from_millis(4999)));
         assert!(controls.visible(true, false));
-        assert!(controls.expire(now + CONTROLS_TIMEOUT));
+        assert!(controls.expire(now + Duration::from_secs(5)));
         assert!(!controls.expire(now + CONTROLS_TIMEOUT));
         assert!(!controls.visible(true, false));
         assert!(controls.visible(false, false));
@@ -804,6 +852,13 @@ mod tests {
         controls.seeking = false;
         controls.adjusting_volume = true;
         assert!(controls.visible(true, false));
+        controls.deadline = Some(now + CONTROLS_TIMEOUT);
+        assert!(!controls.leave(now));
+        controls.adjusting_volume = false;
+        assert!(controls.visible(true, false));
+        assert!(controls.leave(now));
+        assert!(!controls.visible(true, false));
+        assert!(controls.visible(false, false));
     }
 
     #[test]

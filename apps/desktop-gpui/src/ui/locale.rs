@@ -303,6 +303,7 @@ impl Layout {
             "Show grid metadata" => "显示网格元数据",
             "Show loupe metadata" => "显示单图元数据",
             "Auto-hide video controls" => "自动隐藏视频控制栏",
+            "Video controls opacity" => "视频控制栏不透明度",
             "Video LUT" => "视频 LUT",
             "This video only" => "仅此视频",
             "Import LUT…" => "导入 LUT…",

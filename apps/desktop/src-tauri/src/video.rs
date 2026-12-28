@@ -135,6 +135,7 @@ pub(crate) fn update_video(
     action: Option<VideoAction>,
     rect: Option<[f64; 4]>,
     controls: Option<[f64; 4]>,
+    controls_opacity: Option<u8>,
 ) -> Result<VideoState, String> {
     main_window(&window)?;
     let player = host.session(id)?;
@@ -143,6 +144,8 @@ pub(crate) fn update_video(
         #[cfg(not(target_os = "macos"))]
         {
             use raw_window_handle::HasWindowHandle;
+            // Binary cutouts leave the opacity transition to the WebView.
+            let _ = controls_opacity;
             let scale = window.scale_factor().map_err(|e| e.to_string())?;
             let height = f64::from(window.inner_size().map_err(|e| e.to_string())?.height) / scale;
             let [x, bottom, w, h] = rect;
@@ -167,7 +170,14 @@ pub(crate) fn update_video(
             .with_webview(move |view| {
                 if let Some(surface) = surface.upgrade() {
                     // SAFETY: Tauri calls with a live WKWebView on the main thread.
-                    unsafe { surface.attach_window_rect(view.inner().cast(), rect, controls) }
+                    unsafe {
+                        surface.attach_window_rect(
+                            view.inner().cast(),
+                            rect,
+                            controls,
+                            controls_opacity.unwrap_or(100),
+                        );
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;

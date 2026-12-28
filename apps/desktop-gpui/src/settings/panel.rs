@@ -78,53 +78,61 @@ impl Viewer {
             return panel.child(self.general_settings(ready, theme));
         }
 
-        if matches!(state.page, Section::Display | Section::Media)
-            && let Some(sliders) = &state.slider
+        let range = |slider: &super::Slider, key, value: String| {
+            let label = layout.text(key);
+            preference_row(div())
+                .child(div().min_w_0().child(label))
+                .child(range_field(slider, label))
+                .child(
+                    div()
+                        .flex_none()
+                        .min_w(px(42.))
+                        .text_right()
+                        .font_family(MONO)
+                        .text_color(theme.muted_foreground)
+                        .child(value),
+                )
+        };
+        if state.page == Section::Media
+            && let Some(sliders) = &state.sliders
         {
-            let (slider, label, value) = if state.page == Section::Display {
-                (
-                    &sliders[0],
-                    layout.text("Zoom sensitivity"),
-                    format!("{}%", layout.sensitivity),
-                )
-            } else {
-                (
-                    &sliders[1],
-                    layout.text("Full images ahead"),
-                    layout.prefetch.to_string(),
-                )
-            };
-            panel = panel.child(
-                preference_row(div())
-                    .child(div().min_w_0().child(label))
-                    .child(range_field(slider, label))
-                    .child(
-                        div()
-                            .flex_none()
-                            .min_w(px(42.))
-                            .text_right()
-                            .font_family(MONO)
-                            .text_color(theme.muted_foreground)
-                            .child(value),
-                    ),
-            );
+            panel = panel.child(range(
+                &sliders.prefetch,
+                "Full images ahead",
+                layout.prefetch.to_string(),
+            ));
         }
         if state.page == Section::Display {
-            return panel.children(
-                [
-                    ("Zoom with mouse wheel", layout.wheel_zoom, Wheel),
-                    ("Camera focus areas", layout.focus_boxes, Focus),
-                    ("Show grid metadata", layout.grid_metadata, Grid),
-                    ("Show loupe metadata", layout.loupe_metadata, Loupe),
-                    (
-                        "Auto-hide video controls",
-                        layout.video_controls_auto_hide,
-                        VideoControlsAutoHide,
-                    ),
-                    ("Sony HIF sharpening", layout.sharpen, Sharpen),
-                ]
-                .map(|(key, on, op)| switch_row(key, layout.text(key), on, op)),
-            );
+            return panel
+                .when_some(state.sliders.as_ref(), |p, sliders| {
+                    p.child(range(
+                        &sliders.zoom,
+                        "Zoom sensitivity",
+                        format!("{}%", layout.sensitivity),
+                    ))
+                })
+                .children(
+                    [
+                        ("Zoom with mouse wheel", layout.wheel_zoom, Wheel),
+                        ("Camera focus areas", layout.focus_boxes, Focus),
+                        ("Show grid metadata", layout.grid_metadata, Grid),
+                        ("Show loupe metadata", layout.loupe_metadata, Loupe),
+                        ("Sony HIF sharpening", layout.sharpen, Sharpen),
+                        (
+                            "Auto-hide video controls",
+                            layout.video_controls_auto_hide,
+                            VideoControlsAutoHide,
+                        ),
+                    ]
+                    .map(|(key, on, op)| switch_row(key, layout.text(key), on, op)),
+                )
+                .when_some(state.sliders.as_ref(), |p, sliders| {
+                    p.child(range(
+                        &sliders.video_opacity,
+                        "Video controls opacity",
+                        format!("{}%", layout.video_controls_opacity),
+                    ))
+                });
         }
         if state.page == Section::Shortcuts {
             return panel.child(self.binding_panel(theme));

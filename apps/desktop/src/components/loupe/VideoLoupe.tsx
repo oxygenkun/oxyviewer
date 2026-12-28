@@ -28,17 +28,20 @@ function fill(percent: number) {
   return { "--fill": Math.min(100, percent) + "%" } as React.CSSProperties;
 }
 
-const CONTROLS_TIMEOUT = 2500;
+const CONTROLS_TIMEOUT = 5000;
+const CONTROLS_FADE = 200;
 const SPEEDS: VideoSpeed[] = ["0.3", "0.5", "0.7", "1", "1.5", "2", "4"];
 
 function useVideoControls(ready: boolean) {
   const autoHide = useWorkspaceStore(state => state.videoControlsAutoHide);
   const [idle, setIdle] = useState(false);
   const timer = useRef<number>(undefined);
+  const leavingUntil = useRef(0);
   const pressed = useRef<number>(undefined);
   const keyboardFocus = useRef(false);
   const wake = useCallback(() => {
     window.clearTimeout(timer.current);
+    leavingUntil.current = 0;
     setIdle(false);
     if (!autoHide || !ready) return;
     timer.current = window.setTimeout(() => {
@@ -64,12 +67,38 @@ function useVideoControls(ready: boolean) {
     };
   }, [wake]);
 
+  function leave() {
+    if (idle || !ready || !autoHide || pressed.current != null || keyboardFocus.current) return;
+    window.clearTimeout(timer.current);
+    // Ignore the movement onto the stage that triggered this exit.
+    leavingUntil.current = performance.now() + CONTROLS_FADE;
+    setIdle(true);
+  }
+
+  const visible = !idle || !autoHide || !ready;
+  // macOS blends the native video above the WebView. With a binary native
+  // cutout, keep the hole until the CSS fade has finished.
+  const nativeBlend = navigator.platform.startsWith("Mac");
+  const [faded, setFaded] = useState(false);
+  useEffect(() => {
+    if (visible || nativeBlend) {
+      setFaded(false);
+      return;
+    }
+    const delay = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? 0 : CONTROLS_FADE;
+    const finish = window.setTimeout(() => setFaded(true), delay);
+    return () => window.clearTimeout(finish);
+  }, [visible, nativeBlend]);
+
   return {
-    visible: !idle || !autoHide || !ready,
+    visible,
+    nativeBlend,
+    cutout: visible || (!nativeBlend && !faded),
+    leave,
     wake,
     onPointerMove() {
       keyboardFocus.current = false;
-      wake();
+      if (performance.now() >= leavingUntil.current) wake();
     },
     onPointerDownCapture(event: React.PointerEvent) {
       keyboardFocus.current = false;
@@ -107,7 +136,8 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   const volume = audio && !audio.muted ? audio.level : 0;
   const pendingAudio = useRef<VideoAudio | undefined>(undefined);
   const ready = !!state?.width && !error && !blocked;
-  const { visible, wake, ...activity } = useVideoControls(ready && !panel);
+  const opacity = useWorkspaceStore(state => state.videoControlsOpacity);
+  const { visible, nativeBlend, cutout, leave, wake, ...activity } = useVideoControls(ready && !panel);
   const lutName = state?.lut.applied?.fileName ?? "None";
   const closePanel = () => {
     setPanel(undefined);
@@ -135,7 +165,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
         // Anchor in window coordinates. WebKit can extend underneath
         // the title bar even when CSS starts below the safe area.
         rect = blocked ? [0, 0, 0, 0] : [x, window.innerHeight - y - height, width, height];
-        if (visible && !blocked && toolbar.current) {
+        if (cutout && !blocked && toolbar.current) {
           const bar = toolbar.current.getBoundingClientRect();
           // Only exclude the toolbar from the native child. Never resize the video.
           controls = [bar.x - x, bar.y - y, bar.width, bar.height];
@@ -144,7 +174,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
       }
       try {
         const requested = timeline.current.pending ? null : timeline.current;
-        const next = await updateVideo(videoId, undefined, rect, controls);
+        const next = await updateVideo(videoId, undefined, rect, controls, controls ? opacity : undefined);
         if (active) {
           if (requested === timeline.current) setState(next);
           timer = window.setTimeout(refresh, 100);
@@ -153,7 +183,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     }
     void refresh();
     return () => { active = false; observer.disconnect(); window.clearTimeout(timer); };
-  }, [videoId, failed, error, blocked, visible, panel]);
+  }, [videoId, failed, error, blocked, cutout, opacity, panel]);
 
   const send = (action: VideoAction) => updateVideo(videoId, action).catch(failed);
   // Send the level and mute state together, retaining only the latest drag target.
@@ -239,7 +269,7 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
   const muteLabel = t(volume ? "videoMute" : "videoUnmute");
   const Speaker = volume === 0 ? VolumeX : volume < 50 ? Volume1 : Volume2;
   const info = state?.width ? `${state.width} × ${state.height} · ${state.hardware ? "HW" : "SW"}${state.hdr ? " · HDR → SDR" : ""}` : "";
-  return <section className="loupe loupe--video" aria-label={t("viewLoupe")} {...activity}>
+  return <section className="loupe loupe--video" aria-label={t("viewLoupe")} onPointerLeave={leave} {...activity}>
     {!onStep && <header>
       <button className="icon-button" title={t("videoBack")} aria-label={t("videoBack")} onClick={onBack}><ArrowLeft size={18} /></button>
       <strong title={state?.name}>{state?.name}</strong>
@@ -247,7 +277,13 @@ export function VideoLoupe({ videoId, onBack, t, onStep, canGoBack, canGoNext, b
     <div className="loupe__stage" ref={stage} data-ready={ready} onClick={panel ? closePanel : toggle}>
       {error ? <span role="alert">{error} {onRetry && <button onClick={onRetry}>{t("videoRetry")}</button>}</span> : !state?.width ? t("videoOpening") : null}
     </div>
-    <footer ref={toolbar} data-visible={visible}>
+    <footer ref={toolbar} data-visible={visible} onPointerLeave={leave}
+      style={{
+        opacity: visible ? (nativeBlend ? 1 : opacity / 100) : 0,
+        transitionDuration: visible ? "0s" : CONTROLS_FADE + "ms",
+        // The macOS mask does the fading. Keep its backing controls opaque until it finishes.
+        transitionTimingFunction: nativeBlend ? "step-end" : undefined,
+      }}>
       {lutsOpen && ready && <VideoLuts videoId={videoId} lut={state.lut} close={closePanel} t={t} />}
       {speedOpen && ready && <div className="video-speeds" role="group" aria-label={t("videoSpeed")}>
         {SPEEDS.map(value => <button key={value} aria-pressed={speed === value} autoFocus={speed === value}
