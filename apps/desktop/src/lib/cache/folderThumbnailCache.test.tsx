@@ -23,6 +23,7 @@ const revokeUrl = vi.fn();
 let serial = 0;
 
 class DecodedImage {
+  complete = true;
   crossOrigin = "";
   naturalWidth = 512;
   naturalHeight = 384;
@@ -232,4 +233,19 @@ it("releases the previous folder and rejects a snapshot finishing after invalida
   expect(getFolderThumbnailStats().count).toBe(0);
   expect(ready?.image.src).toBe("");
   expect(revokeUrl).toHaveBeenCalledWith(ready?.url);
+});
+
+it("separates Blob bytes, decoded pixels and invalid drawable references", async () => {
+  await retainFolderThumbnail(asset("a"), input());
+  await preloadFolderThumbnail(asset("b"), "https://media/b");
+  const bytes = new Blob(["small-thumbnail"]).size;
+  expect(getFolderThumbnailStats()).toMatchObject({
+    count: 2, decodedBytes: 2 * 512 * 384 * 4, encodedBytes: 2 * bytes, unavailable: 0,
+  });
+  getFolderThumbnail(asset("b"))!.image.src = "";
+  expect(getFolderThumbnailStats().unavailable).toBe(1);
+  discardFolderThumbnail(asset("b").path);
+  expect(getFolderThumbnailStats()).toMatchObject({ count: 1, encodedBytes: bytes, unavailable: 0 });
+  clearFolderThumbnails();
+  expect(getFolderThumbnailStats()).toMatchObject({ count: 0, encodedBytes: 0, decodedBytes: 0 });
 });

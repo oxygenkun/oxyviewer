@@ -34,6 +34,11 @@ let retainedDecodedBytes = 0;
 let protectedUrls = new Set<string>();
 let generation = 0;
 
+/** Logical RGBA size charged to the general cache. No per-entry walk on input. */
+export function getBrowserImageStats() {
+  return { count: readyImages.size, decodedBytes: retainedDecodedBytes };
+}
+
 /** Prefer selected and nearby resources, while always respecting the hard budget. */
 export function protectBrowserImages(urls: readonly string[]): void {
   protectedUrls = new Set(urls);

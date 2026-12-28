@@ -1,3 +1,4 @@
+import { getBrowserImageStats } from "@/lib/cache/browserImageCache";
 import { runTagBrowseStress } from "@/lib/diagnostics/tagBrowseStress";
 import { runFolderSwitchProbe } from "@/lib/diagnostics/folderThumbnailProbe";
 import { runResourceStress } from "@/lib/diagnostics/resourceStress";
@@ -88,7 +89,7 @@ export function PerfHarness({
     // Read-only browser probe, exposed only by an explicitly injected scenario.
     Object.defineProperty(window, "__oxyPerfInspect", {
       configurable: true,
-      value: () => ({ marks: perfSnapshot(), retained: getFolderThumbnailStats() }),
+      value: () => ({ marks: perfSnapshot(), retained: getFolderThumbnailStats(), browserImages: getBrowserImageStats() }),
     });
     return () => { Reflect.deleteProperty(window, "__oxyPerfInspect"); };
   }, []);

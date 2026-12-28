@@ -1,3 +1,4 @@
+import { getBrowserImageStats } from "@/lib/cache/browserImageCache";
 import { getMediaResourceStats } from "@/lib/api";
 import { invoke } from "../desktopInvoke";
 import { getFolderThumbnail, getFolderThumbnailStats } from "@/lib/cache/folderThumbnailCache";
@@ -49,7 +50,8 @@ export async function runFolderThumbnailProbe(assets: () => AssetSummary[], sign
     await sampler;
   }
   const retained = getFolderThumbnailStats();
-  perfMark("folder-thumbnails:warmed", { ...retained, elapsedMs: performance.now() - started });
+  if (retained.unavailable) throw new Error(`Invalid retained thumbnails: ${retained.unavailable}`);
+  perfMark("folder-thumbnails:warmed", { ...retained, browserImages: getBrowserImageStats(), elapsedMs: performance.now() - started });
   const before = perfSnapshot().filter((mark) => mark.name === "preview:queued").length;
   const waits: number[] = [];
   for (const fraction of [1, 0, 0.5, 0]) {
@@ -86,11 +88,12 @@ export async function runFolderThumbnailProbe(assets: () => AssetSummary[], sign
   if (!stats || stats.peakEntries > stats.maxEntries || stats.peakEncodedBytes > stats.maxEncodedBytes) {
     throw new Error("Native resource budget was exceeded");
   }
-  if (getFolderThumbnailStats().count !== retained.count || !getFolderThumbnail(assets()[0])) {
+  const final = getFolderThumbnailStats();
+  if (final.unavailable || final.count !== retained.count || !getFolderThumbnail(assets()[0])) {
     throw new Error("Folder thumbnails were evicted during scrolling");
   }
   perfMark("resource:stress-complete", {
-    mode: "folder-thumbnails", ...retained, viewportWaitsMs: waits,
+    mode: "folder-thumbnails", ...final, browserImages: getBrowserImageStats(), viewportWaitsMs: waits,
     nativeRequestsOnWarmScroll: after - before, native: stats,
   });
 }
@@ -122,10 +125,10 @@ export async function runFolderSwitchProbe(
         if (previous && (getFolderThumbnail(previous) || drawn.some(image => image.src === previousUrl))) {
           throw new Error(`Old folder thumbnail survived switch ${step}`);
         }
-        if (retained.count > current.length) throw new Error(`Stale thumbnails at switch ${step}`);
+        if (retained.unavailable || retained.count > current.length) throw new Error(`Stale thumbnails at switch ${step}`);
         previous = first;
         previousUrl = thumb.url;
-        perfMark("folder-switch:ready", { step, elapsedMs: performance.now() - start, ...retained });
+        perfMark("folder-switch:ready", { step, browserImages: getBrowserImageStats(), elapsedMs: performance.now() - start, ...retained });
         break;
       }
       if (performance.now() - start > 15_000) throw new Error(`Switch ${step} never painted its own image`);
@@ -141,8 +144,10 @@ export async function runFolderSwitchProbe(
     native = await getMediaResourceStats();
   }
   const retained = getFolderThumbnailStats();
-  if (!native || native.uiLeased || native.readLeased || retained.count !== 96) {
+  if (!native || native.uiLeased || native.readLeased || retained.unavailable || retained.count !== 96) {
     throw new Error(`Folder switch did not settle: ${JSON.stringify({ native, retained })}`);
   }
-  perfMark("resource:stress-complete", { mode: "folder-switch", ...retained, native });
+  perfMark("resource:stress-complete", {
+    mode: "folder-switch", ...retained, browserImages: getBrowserImageStats(), native,
+  });
 }

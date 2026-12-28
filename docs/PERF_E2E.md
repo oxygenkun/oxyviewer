@@ -369,6 +369,14 @@ WebView 的 `folder-switch` 通过常规打开入口切换目录。每次检查�
 等待所有缩略图就绪，在 5 秒发布保护期和心跳结束后检查租约，最多等 11 秒。
 该检查不测合成器呈现或独立 WebView 进程的内存。
 
+`zoom:input`、`zoom:viewport` 和目录探针中的 `browserImages` 记录通用图片
+缓存的条目数与逻辑 RGBA 字节。整目录缩略图单独计数。在
+`folder-thumbnails:warmed`、`folder-switch:ready` 及对应的结束事件中，
+`encodedBytes` 是保留的 Blob 字节，`decodedBytes` 按宽 × 高 × 4 估算。
+`unavailable` 检查加载状态、固有尺寸和 URL。浏览器仍可自行回收解码面，
+这些数值不能证明页面占用了等量物理内存。读取注入的
+`window.__oxyPerfInspect()` 时，目录统计位于 `retained`，会遍历保留项。
+
 `OXY_GPUI_LOOP_DWELL_MS=2000 pnpm gpui:perf loop 75 <12 个路径>`
 在每次 Full 后额外停留两秒。loop 使用 smoke 模式，关闭推测性邻图。
 macOS 非 loop 记录独立进程的 user、kernel、wall 秒数和峰值 RSS。

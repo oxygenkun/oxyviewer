@@ -8,6 +8,7 @@ const FOLDER_THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
 
 export interface FolderThumbnail {
   assetKey: string;
+  encodedBytes: number;
   url: string;
   width: number;
   height: number;
@@ -49,8 +50,16 @@ export function useFolderThumbnail(asset: AssetSummary): FolderThumbnail | undef
 export const getFolderThumbnailGeneration = () => generation;
 export function getFolderThumbnailStats() {
   let decodedBytes = 0;
-  for (const thumbnail of thumbnails.values()) decodedBytes += thumbnail.width * thumbnail.height * 4;
-  return { count: thumbnails.size, decodedBytes, generation };
+  let encodedBytes = 0;
+  let unavailable = 0;
+  for (const { width, height, encodedBytes: size, image, url } of thumbnails.values()) {
+    decodedBytes += width * height * 4;
+    encodedBytes += size;
+    if (!image.complete || image.naturalWidth !== width || image.naturalHeight !== height || image.src !== url) {
+      unavailable++;
+    }
+  }
+  return { count: thumbnails.size, decodedBytes, encodedBytes, unavailable, generation };
 }
 const subscribeResets = (listener: () => void) => {
   resetListeners.add(listener);
@@ -153,10 +162,12 @@ export function retainFolderThumbnail(
     const { width, height } = original;
     let url: string;
     let retained: HTMLImageElement;
+    let encodedBytes: number;
     if (encoded) {
       if (encoded.size > FOLDER_THUMBNAIL_MAX_BYTES) throw new Error("Native thumbnail exceeds the encoded byte limit");
       // The preload owns this Blob URL. Transfer its already decoded image,
       // preserving the browser's color/orientation handling without re-encoding.
+      encodedBytes = encoded.size;
       url = image.src;
       retained = image;
     } else {
@@ -165,6 +176,7 @@ export function retainFolderThumbnail(
       const blob = await response.blob();
       if (blob.size > FOLDER_THUMBNAIL_MAX_BYTES) throw new Error("Native thumbnail exceeds the encoded byte limit");
       if (expectedGeneration !== generation) return undefined;
+      encodedBytes = blob.size;
       url = URL.createObjectURL(blob);
       try { retained = await loadImage(url); }
       catch (error) { URL.revokeObjectURL(url); throw error; }
@@ -175,7 +187,7 @@ export function retainFolderThumbnail(
       return undefined;
     }
     const thumbnail: FolderThumbnail = {
-      assetKey: key, url, width, height, image: retained,
+      assetKey: key, url, width, height, encodedBytes, image: retained,
       geometry: validPreviewGeometry(geometry, original),
     };
     const previous = thumbnails.get(asset.path);

@@ -3,6 +3,8 @@ import {
   BROWSER_IMAGE_RESOURCE_LIMITS,
   browserImageSourceWhenEnabled,
   clearBrowserImageResources,
+  discardBrowserImageResource,
+  getBrowserImageStats,
   isBrowserImageReady,
   firstReadyBrowserImage,
   markBrowserImageReady,
@@ -51,6 +53,19 @@ describe("browser image resource gating", () => {
     expect(isBrowserImageReady("asset://entry-0.jpg")).toBe(false);
     expect(isBrowserImageReady("asset://entry-1.jpg")).toBe(true);
     expect(isBrowserImageReady(`asset://entry-${BROWSER_IMAGE_RESOURCE_LIMITS.maxEntries}.jpg`)).toBe(true);
+  });
+
+  it("charges replacements once and drops evicted and discarded bytes from diagnostics", () => {
+    markBrowserImageReady("first", { width: 1, height: 2 });
+    markBrowserImageReady("first", { width: 8192, height: 8192 });
+    markBrowserImageReady("second", { width: 8192, height: 8192 });
+    expect(getBrowserImageStats()).toEqual({ count: 2, decodedBytes: 512 * 1024 * 1024 });
+    markBrowserImageReady("third", { width: 2, height: 3 });
+    expect(getBrowserImageStats()).toEqual({ count: 2, decodedBytes: 256 * 1024 * 1024 + 24 });
+    discardBrowserImageResource("second");
+    expect(getBrowserImageStats()).toEqual({ count: 1, decodedBytes: 24 });
+    clearBrowserImageResources();
+    expect(getBrowserImageStats()).toEqual({ count: 0, decodedBytes: 0 });
   });
 
   it("evicts by acquisition order when the decoded-size limit is exceeded", () => {

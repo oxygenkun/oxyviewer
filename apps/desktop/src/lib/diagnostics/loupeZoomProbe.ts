@@ -1,3 +1,4 @@
+import { getBrowserImageStats } from "@/lib/cache/browserImageCache";
 import { flushSync } from "react-dom";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
@@ -92,7 +93,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
       const ready = () => render.dataset.fullReady === "true"
         && (asset.kind === "heif" || !!image()?.naturalWidth);
       const input = performance.now();
-      perfMark("zoom:input", { selection, delay, inputMs: input - selected, fullReady: ready(), base: !!image()?.naturalWidth });
+      perfMark("zoom:input", { selection, delay, browserImages: getBrowserImageStats(), inputMs: input - selected, fullReady: ready(), base: !!image()?.naturalWidth });
       if (window.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true }))) {
         throw new Error("Actual shortcut was ignored");
       }
@@ -127,7 +128,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
             && near(rasterBox.height, final.naturalHeight * geometry.displaySize.height / geometry.contentRect.height));
           const correct = full && actual && (asset.kind === "heif" ||
             (cropMatches && near(box.width, target.width) && near(box.height, target.height)));
-          perfMark("zoom:viewport", { selection, elapsed, full, actual, width: box.width,
+          perfMark("zoom:viewport", { selection, elapsed, full, actual, browserImages: getBrowserImageStats(), width: box.width,
             naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct });
           if (!correct) failures.push(selection);
           break;
