@@ -267,7 +267,11 @@ export function Thumbnail({
     enabled && large && !fullImageFailed ? fullSource?.resource?.resourceId : undefined]
     .filter((id): id is string => Boolean(id));
   const resourceIdentity = [...new Set(resourceIds)].sort().join("\u0000");
-  const projectionResourceIdentity = [previewSource, fullSource]
+  // A warm remount reads the Blob only. The original transfer releases
+  // its own descriptor, but a new, unused projection still needs cleanup.
+  const copied = folderThumbnail && previewSource?.renderLevel === "thumbnail"
+    && folderThumbnail.copiedFrom === previewSource.url;
+  const projectionResourceIdentity = [copied ? undefined : previewSource, fullSource]
     .map((result) => result?.resource?.resourceId).filter(Boolean).join("\u0000");
   const seed = hashSeed(asset.name);
   const style = {

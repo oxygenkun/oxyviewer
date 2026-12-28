@@ -8,6 +8,8 @@ const FOLDER_THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
 
 export interface FolderThumbnail {
   assetKey: string;
+  // Identity only. The transfer owns release of this immutable source.
+  copiedFrom?: string;
   encodedBytes: number;
   url: string;
   width: number;
@@ -159,6 +161,7 @@ export function retainFolderThumbnail(
   geometry?: PreviewGeometry,
   expectedGeneration = generation,
   encoded?: Blob,
+  copiedFrom?: string,
 ): Promise<FolderThumbnail | undefined> {
   if (expectedGeneration !== generation) return Promise.resolve(undefined);
   const cached = getFolderThumbnail(asset);
@@ -201,6 +204,7 @@ export function retainFolderThumbnail(
     }
     const thumbnail: FolderThumbnail = {
       assetKey: key, url, width, height, encodedBytes, image: retained,
+      copiedFrom: copiedFrom?.startsWith("data:") ? undefined : copiedFrom,
       geometry: validPreviewGeometry(geometry, original),
     };
     const previous = thumbnails.get(asset.path);
@@ -237,7 +241,7 @@ async function loadFolderThumbnail(
   try {
     image = await loadImage(ownedUrl, signal);
     signal?.throwIfAborted();
-    await retainFolderThumbnail(asset, image, geometry, expectedGeneration, blob);
+    await retainFolderThumbnail(asset, image, geometry, expectedGeneration, blob, url);
   } finally {
     if (!image || getFolderThumbnail(asset)?.image !== image) {
       if (image) image.src = "";

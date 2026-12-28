@@ -92,6 +92,7 @@ it("retains small encoded thumbnails with one Blob URL and no canvas re-encoding
   createUrl.mockClear();
   await preloadFolderThumbnail(asset("encoded"), "https://media/thumbnail");
   const retained = getFolderThumbnail(asset("encoded"));
+  expect(retained?.copiedFrom).toBe("https://media/thumbnail");
   expect(retained?.image.src).toBe(retained?.url);
   expect(retained?.width).toBe(512);
   expect(createUrl).toHaveBeenCalledExactlyOnceWith(blob);

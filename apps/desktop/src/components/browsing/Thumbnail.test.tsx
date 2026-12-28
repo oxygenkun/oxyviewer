@@ -14,7 +14,7 @@ import { Thumbnail } from "./Thumbnail";
 
 const apiMocks = vi.hoisted(() => ({
   tauri: false,
-  folderThumbnail: undefined as { url: string; width: number; height: number } | undefined,
+  folderThumbnail: undefined as { url: string; copiedFrom?: string; width: number; height: number } | undefined,
   generatedPreview: vi.fn(),
   renewMediaResource: vi.fn((_id: string) => Promise.resolve(true)),
   releaseMediaResource: vi.fn(() => Promise.resolve()),
@@ -490,6 +490,24 @@ describe("filmstrip thumbnail display retention", () => {
     await act(async () => projectStage("thumbnail", 2));
     expect(apiMocks.renewMediaResource).not.toHaveBeenCalledWith("thumbnail");
     expect(container.querySelectorAll("img")).toHaveLength(1);
+  });
+
+  it("does not release the same transferred thumbnail again on each warm remount", async () => {
+    project(2, "copied");
+    apiMocks.folderThumbnail = {
+      url: "blob:copy", copiedFrom: "http://oxy-media.localhost/resource/copied", width: 160, height: 120,
+    };
+    for (let i = 0; i < 2; i++) {
+      await render("visible");
+      expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:copy");
+      await act(async () => root.render(null));
+    }
+    expect(apiMocks.renewMediaResource).not.toHaveBeenCalled();
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalled();
+    await render("visible");
+    // A different descriptor arriving behind the same Blob still needs release.
+    await act(async () => project(3, "late"));
+    expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("late");
   });
 
   it("keeps the visible transfer alive after unmount and general image eviction", async () => {
