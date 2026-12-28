@@ -14,6 +14,7 @@ import {
   pixelZoomPercent,
   pixelView,
   resolveLoupeSourceSize,
+  resolveLoupeView,
   shouldFetchFilmstripPage,
   zoomAtPoint,
   zoomForPixelPercent,
@@ -219,6 +220,24 @@ describe("loupe geometry", () => {
 
 describe("explicit pixel zoom", () => {
   const fit = { zoom: 1, offset: { x: 0, y: 0 } };
+  it.each([73, 100, 200])("keeps both edges flush with a fractional fit at %i%%", percent => {
+    const source = { width: 4672, height: 7008 };
+    const bounds = { width: 574, height: 648 };
+    const fitted = fitSize({ width: 486, height: 592 }, source);
+    const view = pixelView(fit, percent, fitted, source);
+    for (const sign of [-1, 1]) {
+      const panned = { ...view, offset: { x: sign * 10000, y: sign * 10000 } };
+      const edge = resolveLoupeView(panned, bounds, fitted, source);
+      expect(edge.offset.x * sign * 2 + bounds.width).toBeCloseTo(source.width * percent / 100);
+      expect(edge.offset.y * sign * 2 + bounds.height).toBeCloseTo(source.height * percent / 100);
+      expect(resolveLoupeView(edge, bounds, fitted, source)).toBe(edge);
+      const wider = { ...bounds, width: 900 };
+      const resized = resolveLoupeView(edge, wider, fitted, source);
+      expect(resized.offset.x * sign * 2 + wider.width).toBeCloseTo(source.width * percent / 100);
+      expect(resized.offset.y).toBe(edge.offset.y);
+    }
+  });
+
   it.each([73, 100, 200])("keeps %i%% through layout, placeholder and RAW crop", percent => {
     const sensor = { width: 4679, height: 7018 };
     const source = { width: 4672, height: 7008 };

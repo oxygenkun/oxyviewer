@@ -33,6 +33,7 @@ import {
   pixelZoomPercent,
   pixelView,
   type LoupeView,
+  resolveLoupeView,
   resolveLoupeSourceSize,
   zoomAtPoint,
   zoomForPixelPercent,
@@ -91,21 +92,6 @@ const rawStatusLabels = {
   developingFull: "rawDevelopingFull",
   fullFailed: "rawFullFailed",
 } satisfies Record<Exclude<RawPreviewStatus["state"], "fullReady">, MessageKey>;
-
-function elementSize(element: HTMLElement | null): Size {
-  return {
-    width: element?.offsetWidth ?? 0,
-    height: element?.offsetHeight ?? 0,
-  };
-}
-
-function elementContentSize(element: HTMLElement): Size {
-  const style = window.getComputedStyle(element);
-  return {
-    width: Math.max(0, element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)),
-    height: Math.max(0, element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)),
-  };
-}
 
 export function Loupe(props: LoupeProps | VideoLoupeProps) {
   return "videoId" in props ? <VideoLoupe key={props.videoId} {...props} /> : <GalleryLoupe {...props} />;
@@ -273,7 +259,6 @@ function PhotoLoupe({
   const listedActive = assets.find((asset) => asset.id === activeId);
   const active = listedActive ?? (heldAsset?.id === activeId ? heldAsset : undefined) ?? assets[0];
   const stageRef = useRef<HTMLDivElement>(null);
-  const imageRef = useRef<HTMLDivElement>(null);
   const navigatorRef = useRef<HTMLDivElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
@@ -287,8 +272,10 @@ function PhotoLoupe({
   const [editingZoom, setEditingZoom] = useState(false);
   const [zoomInput, setZoomInput] = useState("");
   const [hideControlsImmediately, setHideControlsImmediately] = useState(false);
-  const [layoutVersion, setLayoutVersion] = useState(0);
-  const [stageContentSize, setStageContentSize] = useState<Size>({ width: 0, height: 0 });
+  const [layout, setLayout] = useState({
+    stage: { width: 0, height: 0 },
+    content: { width: 0, height: 0 },
+  });
   const [naturalSize, setNaturalSize] = useState<{ assetId: string; size: DisplayedPreviewSize } | undefined>(undefined);
   const [heifFullSize, setHeifFullSize] = useState<{ assetId: string; size: Size } | undefined>(undefined);
   const [rawPreviewStatus, setRawPreviewStatus] = useState<RawPreviewStatus>({ state: "loadingPreview" });
@@ -327,10 +314,12 @@ function PhotoLoupe({
   // Interim RAW pixels already establish the visible aspect, even while
   // metadata still supplies the full-resolution scale for the zoom label.
   const displaySize = rawDisplaySize ?? sourceSize;
-  const fittedImageSize = fitSize(stageContentSize, displaySize);
-  const resolvedView = view.pixels
-    ? pixelView(view, view.pixels.percent, fittedImageSize, sourceSize)
-    : view;
+  // Clamp against the same fractional fit used to draw the photo. Reading
+  // offsetWidth here rounds before magnification and can expose a blank edge.
+  const stageSize = layout.stage;
+  const fittedImageSize = useMemo(() => fitSize(layout.content, displaySize),
+    [layout.content, displaySize.width, displaySize.height]);
+  const resolvedView = resolveLoupeView(view, stageSize, fittedImageSize, sourceSize);
   if (resolvedView !== view) setView(resolvedView);
   const { zoom, offset } = resolvedView;
   const navigatorImageSize = fitSize(NAVIGATOR_MAX_SIZE, displaySize);
@@ -360,29 +349,22 @@ function PhotoLoupe({
     if (activeId !== active.id && restoringActiveId !== activeId) select(active.id);
   }, [active.id, activeId, restoringActiveId, select]);
 
-  const getSizes = useCallback(() => ({
-    stage: elementSize(stageRef.current),
-    image: elementSize(imageRef.current),
-  }), []);
-
   const setZoomAroundPoint = useCallback((next: number | ((current: number) => number), pointFromStageCenter: Point) => {
     const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
-    const { stage, image } = getSizes();
     setView((current) => {
       const nextZoom = clampZoom(typeof next === "number" ? next : next(current.zoom), maxZoom);
       if (nextZoom === current.zoom) return current;
       return {
         zoom: nextZoom,
-        offset: zoomAtPoint(current.zoom, nextZoom, current.offset, pointFromStageCenter, stage, image),
+        offset: zoomAtPoint(current.zoom, nextZoom, current.offset, pointFromStageCenter, stageSize, fittedImageSize),
       };
     });
-  }, [fittedImageSize, getSizes, sourceSize]);
+  }, [fittedImageSize, stageSize, sourceSize]);
 
   const setPixelZoom = (percent: number) => {
-    const { stage, image } = getSizes();
     setView(current => {
       const next = pixelView(current, percent, fittedImageSize, sourceSize);
-      return { ...next, offset: clampPan(next.offset, next.zoom, stage, image) };
+      return { ...next, offset: clampPan(next.offset, next.zoom, stageSize, fittedImageSize) };
     });
   };
 
@@ -395,13 +377,12 @@ function PhotoLoupe({
     // Center the zoom on the shooting focus area when one was parsed;
     // otherwise fall back to the image center.
     const anchor = focusRegionAnchor(mappedFocusRegions) ?? { x: 0.5, y: 0.5 };
-    const { stage, image } = getSizes();
     setView(current => {
       const nextZoom = nextCycleZoom(current.zoom, fittedImageSize, sourceSize, maxZoom);
       return nextZoom <= 1 ? FITTED_VIEW
-        : { zoom: nextZoom, offset: panFromNavigatorPoint(anchor, nextZoom, stage, image) };
+        : { zoom: nextZoom, offset: panFromNavigatorPoint(anchor, nextZoom, stageSize, fittedImageSize) };
     });
-  }, [fittedImageSize, getSizes, mappedFocusRegions, sourceSize]);
+  }, [fittedImageSize, stageSize, mappedFocusRegions, sourceSize]);
 
   const handleHeifImageSize = useCallback((size: Size) => {
     setHeifFullSize((current) => (
@@ -473,26 +454,15 @@ function PhotoLoupe({
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
-    const image = imageRef.current;
-    if (!stage || !image) return;
-    const observer = new ResizeObserver(() => {
-      const sizes = getSizes();
-      const contentSize = elementContentSize(stage);
-      setStageContentSize((current) => (
-        current.width === contentSize.width && current.height === contentSize.height
-          ? current
-          : contentSize
-      ));
-      setView((current) => ({
-        ...current,
-        offset: clampPan(current.offset, current.zoom, sizes.stage, sizes.image),
-      }));
-      setLayoutVersion((version) => version + 1);
+    if (!stage) return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      const bounds = stage.getBoundingClientRect();
+      setLayout({ stage: { width: bounds.width, height: bounds.height }, content: { width, height } });
     });
     observer.observe(stage);
-    observer.observe(image);
     return () => observer.disconnect();
-  }, [getSizes]);
+  }, []);
 
   const activeIndex = viewport?.indexOf(active.id) ?? assets.indexOf(active);
   const [navigation, setNavigation] = useState({ id: active.id, sourceKey, index: activeIndex, direction: 1 });
@@ -518,13 +488,12 @@ function PhotoLoupe({
   });
   const handleInputPan = useEffectEvent((delta: Point) => {
     if (dragRef.current) return;
-    const { stage, image } = getSizes();
     setView((current) => {
       if (current.zoom <= 1) return current;
       const offset = clampPan({
         x: current.offset.x + delta.x,
         y: current.offset.y + delta.y,
-      }, current.zoom, stage, image);
+      }, current.zoom, stageSize, fittedImageSize);
       if (offset.x === current.offset.x && offset.y === current.offset.y) return current;
       return { ...current, offset };
     });
@@ -558,13 +527,12 @@ function PhotoLoupe({
     if (!drag || drag.pointerId !== event.pointerId) return;
     // The drag session follows pointer capture, including macOS three-finger
     // drag where there is no physical button pressure.
-    const { stage, image } = getSizes();
     const nextOffset = {
       x: drag.offset.x + event.clientX - drag.start.x,
       y: drag.offset.y + event.clientY - drag.start.y,
     };
-    setView((current) => ({ ...current, offset: clampPan(nextOffset, current.zoom, stage, image) }));
-  }, [getSizes]);
+    setView((current) => ({ ...current, offset: clampPan(nextOffset, current.zoom, stageSize, fittedImageSize) }));
+  }, [stageSize, fittedImageSize]);
 
   const finishDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.pointerId !== event.pointerId) return;
@@ -581,25 +549,23 @@ function PhotoLoupe({
       y: event.clientY - drag.last.y,
     };
     drag.last = { x: event.clientX, y: event.clientY };
-    const { stage, image } = getSizes();
     setView((current) => ({
       ...current,
       offset: panByNavigatorDelta(
         current.offset,
         pointerDelta,
         current.zoom,
-        stage,
-        image,
+        stageSize,
+        fittedImageSize,
         { width: rect.width, height: rect.height },
       ),
     }));
-  }, [getSizes]);
+  }, [stageSize, fittedImageSize]);
 
   const navigatorViewport = useMemo(() => {
-    const { stage, image } = getSizes();
-    if (!stage.width || !image.width) return { left: 0, top: 0, width: 1, height: 1 };
-    return getNavigatorViewport(zoom, offset, stage, image);
-  }, [getSizes, layoutVersion, offset, zoom]);
+    if (!stageSize.width || !fittedImageSize.width) return { left: 0, top: 0, width: 1, height: 1 };
+    return getNavigatorViewport(zoom, offset, stageSize, fittedImageSize);
+  }, [stageSize, fittedImageSize, offset, zoom]);
 
   const zoomLabel = `${pixelZoomPercent(fittedImageSize, sourceSize, zoom)}%`;
   const beginZoomEdit = () => {
@@ -652,7 +618,6 @@ function PhotoLoupe({
         <div
           className="loupe__image"
           onContextMenu={(event) => onAssetContextMenu(event, active)}
-          ref={imageRef}
           style={{
             width: fittedImageSize.width || undefined,
             height: fittedImageSize.height || undefined,

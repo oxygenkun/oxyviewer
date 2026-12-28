@@ -269,3 +269,11 @@ export function pixelView(current: LoupeView, percent: number, fitted: Size, sou
     pixels: { percent: target, width, height },
   };
 }
+
+/** Reconcile zoom and pan in the same layout when the stage or source changes. */
+export function resolveLoupeView(view: LoupeView, stage: Size, fitted: Size, source: Size): LoupeView {
+  const next = view.pixels ? pixelView(view, view.pixels.percent, fitted, source) : view;
+  if (!fitted.width || !fitted.height) return next;
+  const offset = clampPan(next.offset, next.zoom, stage, fitted);
+  return offset.x === next.offset.x && offset.y === next.offset.y ? next : { ...next, offset };
+}
