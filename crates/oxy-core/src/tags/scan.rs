@@ -13,7 +13,7 @@ use crate::{
 use parking_lot::{Condvar, Mutex};
 use std::{
     collections::{HashSet, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -198,13 +198,21 @@ impl TagScanService {
                 && let Ok(revision) = self.collector.roots_revision()
             {
                 self.collect_directory(
+                    directory,
                     &assets,
                     EmbeddedInput::Deferred,
                     revision,
                     &cancelled,
                     None,
                 );
-                self.collect_directory(&assets, EmbeddedInput::Read, revision, &cancelled, None);
+                self.collect_directory(
+                    directory,
+                    &assets,
+                    EmbeddedInput::Read,
+                    revision,
+                    &cancelled,
+                    None,
+                );
                 if !cancelled() {
                     self.warm.lock().last = Some(request.clone());
                 }
@@ -246,6 +254,7 @@ impl TagScanService {
                 let children = match result {
                     Ok(Some(scan)) => {
                         self.collect_directory(
+                            &directory,
                             &scan.assets,
                             EmbeddedInput::Deferred,
                             revision,
@@ -314,6 +323,7 @@ impl TagScanService {
                 }
                 if let Some(assets) = self.snapshots.tag_warm_assets(&root, &directory) {
                     self.collect_directory(
+                        &directory,
                         &assets,
                         EmbeddedInput::Read,
                         revision,
@@ -333,6 +343,7 @@ impl TagScanService {
 
     fn collect_directory(
         &self,
+        directory: &Path,
         assets: &[AssetSummary],
         input: EmbeddedInput<'_>,
         revision: u64,
@@ -378,7 +389,9 @@ impl TagScanService {
             self.tag_sync.schedule();
         }
         if tag_changes {
-            let _ = self.runtime.publish(CoreEvent::TagAssignmentsScanned);
+            let _ = self
+                .runtime
+                .publish(CoreEvent::TagAssignmentsScanned(directory.to_owned()));
         }
     }
 
@@ -399,7 +412,6 @@ mod tests {
         storage::Store,
     };
     use oxy_media::types::EditableMetadata;
-    use std::path::Path;
 
     fn jpeg(path: &Path, keyword: &str) {
         image::RgbImage::new(6, 6).save(path).unwrap();
@@ -458,12 +470,12 @@ mod tests {
         assert_eq!(list(TagPresence::All, None, None).page.total, 4);
         assert_eq!(list(TagPresence::Tagged, None, None).page.total, 1);
         assert_eq!(list(TagPresence::Untagged, None, None).page.total, 3);
-        app.tag_scan.start(Some(root)).unwrap();
+        app.tag_scan.start(Some(root.clone())).unwrap();
         wait_until(|| !app.tag_scan.status().running);
         assert!(
-            events
-                .try_iter()
-                .any(|event| matches!(event, CoreEvent::TagAssignmentsScanned))
+            events.try_iter().any(
+                |event| matches!(event, CoreEvent::TagAssignmentsScanned(path) if path == root)
+            )
         );
         for (mode, names) in [
             (TagPresence::Tagged, ["a.jpg", "b.jpg"]),

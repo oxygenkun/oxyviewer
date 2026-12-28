@@ -12,7 +12,8 @@ pub enum CoreEvent {
     MetadataProjectionUpdated(MetadataProjection),
     EmbeddedSyncProgress(crate::metadata::types::EmbeddedSyncProgress),
     AssetTagsUpdated(PathBuf),
-    TagAssignmentsScanned,
+    /// One non-recursive directory finished a tag observation pass with changes.
+    TagAssignmentsScanned(PathBuf),
     TagScanProgress(crate::tags::types::TagScanStatus),
     /// The mirror queue moved; the desktop shell needs no polling to know.
     TagSyncStatusChanged(TagSyncStatus),

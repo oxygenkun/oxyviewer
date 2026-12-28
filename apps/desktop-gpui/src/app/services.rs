@@ -174,7 +174,7 @@ impl Selection {
                     }
                 }
                 CoreEvent::EmbeddedSyncProgress(p) => inbox.sync(p),
-                CoreEvent::TagAssignmentsScanned => inbox.scanned(),
+                CoreEvent::TagAssignmentsScanned(directory) => inbox.scanned(directory),
                 CoreEvent::TagSyncStatusChanged(status) => inbox.tag_status(status),
                 CoreEvent::TagScanProgress(_) => {
                     inbox.progress();

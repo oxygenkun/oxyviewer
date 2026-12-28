@@ -4,6 +4,58 @@ use oxy_core::contracts::ResourceLoadStatus;
 use std::time::Duration;
 
 #[test]
+fn scans_elsewhere_refresh_picker_without_restarting_photo_summaries() {
+    let mut state = Management {
+        tags_loaded: true,
+        reading: true,
+        cursor: 64,
+        ahead: [90, 91].into(),
+        ..Default::default()
+    };
+    let inbox = Inbox::new(async_channel::bounded(1).0);
+    for name in ["b", "c", "b"] {
+        inbox.scanned(name.into());
+    }
+    let changes = std::mem::take(&mut *inbox.pending.lock().unwrap());
+    assert_eq!(changes.scanned.len(), 2);
+    let revision = state.tag_revision;
+    state.apply_scans(&changes.scanned, Some(Path::new("a")), Some(3));
+    assert_ne!(state.tag_revision, revision);
+    assert!(state.refresh_vocabulary && !state.tags_loaded);
+    assert!(state.dirty.is_empty());
+    assert_eq!(state.cursor, 64);
+    assert!(state.summary_batch(&[3, 90, 91], 64, false).0.is_empty());
+    assert_eq!(state.summary_batch(&[91, 92], 64, false).0, [92].into());
+
+    inbox.scanned("a".into());
+    inbox.scanned("b".into());
+    let changes = std::mem::take(&mut *inbox.pending.lock().unwrap());
+    state.apply_scans(&changes.scanned, Some(Path::new("a")), Some(3));
+    assert_eq!(state.dirty, [3].into());
+    assert_eq!(state.cursor, 0);
+    assert_eq!(state.summary_batch(&[90, 91], 64, false).0, [90, 91].into());
+}
+
+#[test]
+fn unknown_or_overflowing_scan_scope_keeps_full_refresh() {
+    let mut state = Management {
+        cursor: 64,
+        ..Default::default()
+    };
+    state.apply_scans(&["b".into()].into(), None, None);
+    assert_eq!(state.cursor, 0);
+    let inbox = Inbox::new(async_channel::bounded(1).0);
+    for i in 0..=SCAN_DIRECTORY_LIMIT {
+        inbox.scanned(i.to_string().into());
+    }
+    let changes = std::mem::take(&mut *inbox.pending.lock().unwrap());
+    assert_eq!(changes.scanned.len(), SCAN_DIRECTORY_LIMIT);
+    state.cursor = 64;
+    state.apply_scans(&changes.scanned, Some(Path::new("other")), None);
+    assert_eq!(state.cursor, 0);
+}
+
+#[test]
 fn offscreen_thumbnails_resume_idle_summaries_through_the_last_partial_batch() {
     let mut state = Management::default();
     let visible = [0, 1, 2, 3];

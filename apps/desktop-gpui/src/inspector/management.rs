@@ -10,9 +10,12 @@ use oxy_core::{
 };
 use std::{
     collections::{BTreeSet, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+
+// At capacity fall back to refreshing the entire active view.
+const SCAN_DIRECTORY_LIMIT: usize = 64;
 
 #[derive(Default)]
 struct Changes {
@@ -22,7 +25,7 @@ struct Changes {
     indexed: bool,
     completed: HashMap<PathBuf, IndexOutcome>,
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
-    scanned: bool,
+    scanned: BTreeSet<PathBuf>,
     sync: Option<oxy_core::contracts::EmbeddedSyncProgress>,
     projections: HashMap<PathBuf, MetadataProjection>,
     tags: BTreeSet<PathBuf>,
@@ -83,8 +86,12 @@ impl Inbox {
         drop(pending);
         self.progress();
     }
-    pub fn scanned(&self) {
-        self.pending.lock().unwrap().scanned = true;
+    pub fn scanned(&self, directory: PathBuf) {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.scanned.len() < SCAN_DIRECTORY_LIMIT {
+            pending.scanned.insert(directory);
+        }
+        drop(pending);
         self.progress();
     }
     pub fn sync(&self, value: oxy_core::contracts::EmbeddedSyncProgress) {
@@ -130,6 +137,7 @@ pub struct Management {
     pub(crate) tag_hint: Option<(String, gpui::Task<()>)>,
     pub fields_open: bool,
     pub(super) tags_loaded: bool,
+    refresh_vocabulary: bool,
     pub tag_error: Option<String>,
     pub last_tag: Option<i64>,
     pub dirty: BTreeSet<usize>,
@@ -226,6 +234,26 @@ impl Management {
             }
         }
         (requests, priority)
+    }
+
+    fn apply_scans(
+        &mut self,
+        scanned: &BTreeSet<PathBuf>,
+        directory: Option<&Path>,
+        selected: Option<usize>,
+    ) {
+        // Global picker counts may change even when no visible photo did.
+        // Reject a batch that already captured the old vocabulary.
+        self.tag_revision += 1;
+        self.refresh_vocabulary |= self.tags_loaded || self.reading;
+        self.tags_loaded = false;
+        if scanned.len() == SCAN_DIRECTORY_LIMIT
+            || directory.is_none_or(|path| scanned.contains(path))
+        {
+            self.cursor = 0;
+            self.ahead.clear();
+            self.dirty.extend(selected);
+        }
     }
 
     pub(crate) fn retry_tags(&mut self) {
@@ -483,14 +511,16 @@ impl Viewer {
         if changes.indexed {
             self.refresh_folder_search(cx);
         }
-        if changes.scanned {
-            self.management.tags_loaded = false;
+        if !changes.scanned.is_empty() {
             self.catalog.dirty = self.catalog.active;
-            self.management.cursor = 0;
-            self.management.ahead.clear();
-            if let Some(i) = self.session.selected {
-                self.management.dirty.insert(i);
-            }
+            // Only a non-recursive snapshot proves a single source directory.
+            let directory = self.library.directory.as_deref().filter(|_| {
+                self.library.snapshot_revision.is_some()
+                    && !self.catalog.active
+                    && !self.session.indexed
+            });
+            self.management
+                .apply_scans(&changes.scanned, directory, self.session.selected);
         }
         if let Some(p) = changes.sync
             && self.operations.request.as_ref() == Some(&p.request_id)
@@ -565,6 +595,7 @@ impl Viewer {
         });
         // The vocabulary can be searched even when the active folder has no photos.
         if indices.is_empty()
+            && !state.refresh_vocabulary
             && (state.tags_loaded
                 || state.tag_error.is_some()
                 || !(self.finding
@@ -585,6 +616,7 @@ impl Viewer {
         let app = Arc::clone(&self.services.core);
         let (tx, rx) = async_channel::bounded(1);
         state.reading = true;
+        state.refresh_vocabulary = false;
         let tag_revision = state.tag_revision;
         let batch = indices.clone();
         let work = move || {

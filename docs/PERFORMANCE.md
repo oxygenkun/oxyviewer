@@ -155,6 +155,10 @@ reads global picker usage once alongside ordered assignment IDs and embedded
 versions in one read snapshot. The next batch checks again. Receiving the
 same Ready projection through both the inbox and batch reply invalidates
 selection statistics only once.
+[Scanning another directory](research/2026-12-29-grid-work.md#scanning-a-different-folder)
+refreshes global tag counts without restarting the active non-recursive
+snapshot's metadata pass. Same-directory scans, unknown scope, cross-folder
+views and a full set of pending scan directories keep the full refresh.
 A committed assignment updates the affected photos without reloading camera
 details or prefetching neighbors. The XMP indicator stays in the inspector
 header.
