@@ -7,7 +7,7 @@ use gpui::{Context, Task};
 use oxy_media::LargeJpeg;
 use std::sync::Arc;
 
-const TILE: u32 = 1024;
+pub(super) const TILE: u32 = 1024;
 pub(crate) const EDGE: u32 = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,41 +47,105 @@ impl Region {
         Self { x, y, w, h }
     }
 
+    pub(crate) fn parts(self) -> impl Iterator<Item = Self> {
+        (0..self.h).step_by(TILE as usize).flat_map(move |y| {
+            (0..self.w).step_by(TILE as usize).map(move |x| Self {
+                x: self.x + x,
+                y: self.y + y,
+                w: TILE.min(self.w - x),
+                h: TILE.min(self.h - y),
+            })
+        })
+    }
+
+    fn matches(self, tile: &Tile) -> bool {
+        (self.x, self.y, self.w, self.h) == (tile.x, tile.y, tile.w, tile.h)
+    }
+
+    // Delivery tiles are disjoint in source coordinates.
+    pub(super) fn covered_by(self, current: &[Tile]) -> bool {
+        let covered: u64 = current
+            .iter()
+            .map(|t| {
+                let w = (self.x + self.w)
+                    .min(t.x + t.w)
+                    .saturating_sub(self.x.max(t.x));
+                let h = (self.y + self.h)
+                    .min(t.y + t.h)
+                    .saturating_sub(self.y.max(t.y));
+                u64::from(w) * u64::from(h)
+            })
+            .sum();
+        covered > 0 && covered == u64::from(self.w) * u64::from(self.h)
+    }
+
+    // At most sixteen tiles. Compare exact source rectangles, including
+    // clipped edges and the finer grid used for wide viewports.
+    fn missing(self, current: &[Tile]) -> Vec<Self> {
+        // A smaller viewport can fit entirely inside the current page even
+        // when its new tile boundaries shift. Displayed tiles are disjoint.
+        if self.covered_by(current) {
+            return Vec::new();
+        }
+        self.parts()
+            .filter(|part| !current.iter().any(|tile| part.matches(tile)))
+            .collect()
+    }
+
+    fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            w: (self.x + self.w).max(other.x + other.w) - x,
+            h: (self.y + self.h).max(other.y + other.h) - y,
+        }
+    }
+
     pub(crate) fn tiles(
         self,
         image: &image::RgbaImage,
+        parts: impl IntoIterator<Item = Self>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<Tile>, String> {
         if image.dimensions() != (self.w, self.h) {
             return Err("Unexpected region dimensions".into());
         }
         let mut tiles = Vec::new();
-        for y in (0..self.h).step_by(TILE as usize) {
-            for x in (0..self.w).step_by(TILE as usize) {
-                if cancelled() {
-                    return Err("Cancelled".into());
-                }
-                let w = TILE.min(self.w - x);
-                let h = TILE.min(self.h - y);
-                let pixels =
-                    oxy_media::copy_bgra_frame(image, x, y, w, h).map_err(|e| e.to_string())?;
-                tiles.push(Tile {
-                    x: self.x + x,
-                    y: self.y + y,
-                    w,
-                    h,
-                    image: Arc::new(gpui::RenderImage::new([pixels])),
-                });
+        for Self { x, y, w, h } in parts {
+            if x < self.x || y < self.y {
+                return Err("Tile precedes the decoded region".into());
             }
+            if cancelled() {
+                return Err("Cancelled".into());
+            }
+            let pixels = oxy_media::copy_bgra_frame(image, x - self.x, y - self.y, w, h)
+                .map_err(|e| e.to_string())?;
+            tiles.push(Tile {
+                x,
+                y,
+                w,
+                h,
+                image: Arc::new(gpui::RenderImage::new([pixels])),
+            });
         }
         Ok(tiles)
+    }
+
+    fn install(self, current: &mut Vec<Tile>, updates: Vec<Tile>, mut release: impl FnMut(Tile)) {
+        for tile in current.extract_if(.., |tile| !self.parts().any(|part| part.matches(tile))) {
+            release(tile);
+        }
+        current.extend(updates);
+        current.sort_unstable_by_key(|t| (t.y, t.x));
     }
 }
 
 pub(crate) struct Job {
     pub id: usize,
     source: Arc<LargeJpeg>,
-    region: Region,
+    missing: Vec<Region>,
     reply: Sender<Result<Vec<Tile>, String>>,
 }
 
@@ -91,12 +155,17 @@ impl Job {
         if cancelled() {
             return;
         }
-        let Region { x, y, w, h } = self.region;
+        // One decode even for diagonal pans. The bounding rectangle can
+        // include old pixels, but only missing tiles need conversion/upload.
+        let Some(region) = self.missing.iter().copied().reduce(Region::union) else {
+            return;
+        };
+        let Region { x, y, w, h } = region;
         let result = self
             .source
             .region(x, y, w, h, cancelled)
             .map_err(|e| e.to_string())
-            .and_then(|pixels| self.region.tiles(&pixels, cancelled));
+            .and_then(|pixels| region.tiles(&pixels, self.missing, cancelled));
         if !cancelled() {
             let _ = self.reply.try_send(result);
         }
@@ -106,14 +175,29 @@ impl Job {
 pub(crate) struct Paged {
     source: Arc<LargeJpeg>,
     requested: Option<Region>,
+    revision: u64,
     task: Option<Task<()>>,
 }
 
 impl Paged {
+    fn replace_target(&mut self, region: Option<Region>) -> u64 {
+        // Dropping the receiver cancels work even during decode. A stale
+        // patch for A cannot be merged after an A → B → A round trip.
+        self.task = None;
+        self.requested = region;
+        self.revision += 1;
+        self.revision
+    }
+
+    fn accepts(&self, revision: u64, region: Region) -> bool {
+        self.revision == revision && self.requested == Some(region)
+    }
+
     pub(super) fn new(source: Arc<LargeJpeg>) -> Self {
         Self {
             source,
             requested: None,
+            revision: 0,
             task: None,
         }
     }
@@ -128,8 +212,9 @@ impl Viewer {
             // The compressed native source is ready. Fit uses the existing
             // uniform preview and does not need any native tiles.
             let page = self.loupe.paged.as_mut().unwrap();
-            page.task = None;
-            page.requested = None;
+            if page.requested.is_some() {
+                page.replace_target(None);
+            }
             self.loupe.done = true;
             for tile in self.loupe.tiles.drain(..) {
                 cx.drop_image(tile.image, None);
@@ -144,17 +229,21 @@ impl Viewer {
             return;
         }
         let page = self.loupe.paged.as_mut().unwrap();
-        // Dropping the old task closes its receiver, including during decode.
-        page.task = None;
-        page.requested = Some(region);
-        self.loupe.done = false;
+        let revision = page.replace_target(Some(region));
+        let missing = region.missing(&self.loupe.tiles);
         self.loupe.error = None;
+        self.loupe.done = missing.is_empty();
+        if self.loupe.done {
+            // Reversing a pan can return to the displayed page before its
+            // replacement arrives. Cancelling that task is enough.
+            return;
+        }
         let id = self.count;
         let (reply, response) = async_channel::bounded(1);
         let job = Job {
             id,
             source: Arc::clone(&page.source),
-            region,
+            missing,
             reply,
         };
         if let Err(error) = self.services.request_region(job) {
@@ -168,16 +257,20 @@ impl Viewer {
             };
             let _ = this.update(cx, |view, cx| {
                 if id != view.count
-                    || view.loupe.paged.as_ref().and_then(|p| p.requested) != Some(region)
+                    || !view
+                        .loupe
+                        .paged
+                        .as_ref()
+                        .is_some_and(|page| page.accepts(revision, region))
                 {
                     return;
                 }
                 view.loupe.done = true;
                 match result {
                     Ok(tiles) => {
-                        for tile in std::mem::replace(&mut view.loupe.tiles, tiles) {
+                        region.install(&mut view.loupe.tiles, tiles, |tile| {
                             cx.drop_image(tile.image, None);
-                        }
+                        });
                     }
                     Err(error) => {
                         eprintln!("Full region unavailable: {error}");
@@ -230,11 +323,182 @@ mod tests {
             h: 17,
         };
         let pixels = image::RgbaImage::new(r.w, r.h);
-        let tiles = r.tiles(&pixels, || false).unwrap();
+        let tiles = r.tiles(&pixels, r.parts(), || false).unwrap();
         assert_eq!(tiles.len(), 2);
         let edge = &tiles[1];
         assert_eq!((edge.x, edge.y, edge.w, edge.h), (1262, 471, 1, 17));
-        assert!(r.tiles(&pixels, || true).is_err());
-        assert!(r.tiles(&image::RgbaImage::new(1, 1), || false).is_err());
+        assert!(r.tiles(&pixels, r.parts(), || true).is_err());
+        assert!(
+            r.tiles(&image::RgbaImage::new(1, 1), r.parts(), || false)
+                .is_err()
+        );
+    }
+
+    fn fill(region: Region) -> Vec<Tile> {
+        let pixels = image::RgbaImage::new(region.w, region.h);
+        region.tiles(&pixels, region.parts(), || false).unwrap()
+    }
+
+    #[test]
+    fn late_patch_for_same_target_cannot_cross_reversal_or_fit() {
+        use image::codecs::jpeg::JpegEncoder;
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(8, 8))
+            .unwrap();
+        let mut page = Paged::new(Arc::new(LargeJpeg::open(bytes, None).unwrap()));
+        let a = Region {
+            x: 0,
+            y: 0,
+            w: 4,
+            h: 8,
+        };
+        let first = page.replace_target(Some(a));
+        page.replace_target(Some(Region { x: 4, ..a }));
+        let latest = page.replace_target(Some(a));
+        assert!(!page.accepts(first, a));
+        assert!(page.accepts(latest, a));
+        page.replace_target(None);
+        assert!(!page.accepts(latest, a));
+    }
+
+    #[test]
+    fn horizontal_step_reuses_the_overlap_and_reversal_needs_no_replacement() {
+        let start = Region {
+            x: TILE,
+            y: 17,
+            w: 3 * TILE,
+            h: 11,
+        };
+        let mut tiles = fill(start);
+        let keep = Arc::clone(&tiles[1].image);
+        let next = Region {
+            x: 2 * TILE,
+            w: 2 * TILE + 53,
+            ..start
+        };
+        let edge = Region {
+            x: 4 * TILE,
+            w: 53,
+            ..start
+        };
+        assert_eq!(next.missing(&tiles), [edge]);
+        // While the strip is pending, the old page is still complete.
+        assert!(start.missing(&tiles).is_empty());
+        let inset = Region {
+            x: TILE + 256,
+            w: 2 * TILE,
+            ..start
+        };
+        assert!(inset.missing(&tiles).is_empty());
+
+        let mut released = vec![];
+        next.install(&mut tiles, fill(edge), |tile| released.push(tile.x));
+        assert_eq!(released, [TILE]);
+        assert!(Arc::ptr_eq(&tiles[0].image, &keep));
+        assert_eq!(tiles.len(), 3);
+        assert_eq!(tiles[2].w, 53);
+        assert_eq!(start.missing(&tiles), [Region { w: TILE, ..start }]);
+        let shifted = Region {
+            x: 2 * TILE + 256,
+            ..start
+        };
+        assert_eq!(shifted.missing(&tiles).len(), 3);
+    }
+
+    #[test]
+    fn diagonal_steps_convert_only_missing_tiles_and_do_not_publish_partial_results() {
+        let start = Region {
+            x: 0,
+            y: 0,
+            w: TILE * 2,
+            h: TILE * 2,
+        };
+        let mut tiles = fill(start);
+        let keep = Arc::clone(&tiles[3].image);
+        let next = Region {
+            x: TILE,
+            y: TILE,
+            w: TILE + 1,
+            h: TILE + 1,
+        };
+        let missing = next.missing(&tiles);
+        assert_eq!(missing.len(), 3);
+        assert_eq!(missing.iter().copied().reduce(Region::union), Some(next));
+        let pixels = image::RgbaImage::new(next.w, next.h);
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            next.tiles(&pixels, missing.clone(), || calls.replace(1) == 1)
+                .is_err()
+        );
+        assert!(start.missing(&tiles).is_empty());
+        let patch = next.tiles(&pixels, missing, || false).unwrap();
+        next.install(&mut tiles, patch, |_| {});
+        assert!(Arc::ptr_eq(&tiles[0].image, &keep));
+        assert_eq!(tiles.len(), 4);
+        assert!(
+            next.parts()
+                .zip(&tiles)
+                .all(|(part, tile)| part.matches(tile))
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the local 102 MP Fujifilm camera fixtures"]
+    fn paged_pan_matches_complete_windows_in_both_orientations() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for name in ["fujifilm_gfx_100rf.JPG", "fujifilm_gfx_100_ii.JPG"] {
+            let source =
+                Arc::new(LargeJpeg::open(std::fs::read(root.join(name)).unwrap(), None).unwrap());
+            let decode = |missing: Vec<Region>| {
+                let (reply, response) = async_channel::bounded(1);
+                let start = std::time::Instant::now();
+                Job {
+                    id: 1,
+                    source: Arc::clone(&source),
+                    missing,
+                    reply,
+                }
+                .run(|| false);
+                let tiles = response.try_recv().unwrap().unwrap();
+                (tiles, start.elapsed())
+            };
+            let center = Region {
+                x: 3 * TILE,
+                y: 3 * TILE,
+                w: 3 * TILE,
+                h: 2 * TILE,
+            };
+            let (mut current, _) = decode(center.missing(&[]));
+            let right = Region {
+                x: 4 * TILE,
+                ..center
+            };
+            let down = Region {
+                y: 4 * TILE,
+                ..right
+            };
+            for (target, expected_count) in [(right, 2), (down, 3), (center, 4)] {
+                let missing = target.missing(&current);
+                let count = missing.len();
+                assert_eq!(count, expected_count);
+                let (patch, partial) = decode(missing);
+                target.install(&mut current, patch, |_| {});
+                let (reference, full) = decode(target.missing(&[]));
+                assert_eq!(current.len(), reference.len());
+                for (tile, expected) in current.iter().zip(&reference) {
+                    assert_eq!(
+                        (tile.x, tile.y, tile.w, tile.h),
+                        (expected.x, expected.y, expected.w, expected.h)
+                    );
+                    assert!(tile.image.as_bytes(0).unwrap() == expected.image.as_bytes(0).unwrap());
+                }
+                println!(
+                    "{name} tiles={count}/{} partial={partial:?} full={full:?}",
+                    reference.len()
+                );
+            }
+        }
     }
 }

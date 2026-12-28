@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { once } from "node:events";
 
 const [scenario, count, ...files] = process.argv.slice(2);
-const mode = ({ jump: "scroll", pan: "zoom", tour: "rapid" })[scenario] ?? scenario;
+const mode = ({ jump: "scroll", pan: "zoom", "pan-step": "zoom", tour: "rapid" })[scenario] ?? scenario;
+const panning = scenario === "pan" || scenario === "pan-step";
 const runs = Number(count);
 const looping = mode === "loop";
 const dwellMs = looping ? Number(process.env.OXY_GPUI_LOOP_DWELL_MS ?? 0) : 0;
@@ -18,7 +19,7 @@ const flags = { zoom: "--perf-zoom", rapid: "--perf-rapid", loop: "--smoke-full"
 if (!Object.hasOwn(flags, mode) || !Number.isSafeInteger(runs) || runs < 1 || !files.length ||
     (looping && (files.length < 2 || files.length * runs > 1000)) ||
     (["grid","scroll","heif"].includes(mode) && files.length !== 1)) {
-  throw new Error("pnpm gpui:perf <zoom|pan|rapid|tour|preview|full|loop|heif|grid|jump|scroll> <runs> <files... or directory>");
+  throw new Error("pnpm gpui:perf <zoom|pan|pan-step|rapid|tour|preview|full|loop|heif|grid|jump|scroll> <runs> <files... or directory>");
 }
 const binary = process.env.OXY_GPUI_BINARY || fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
   (process.platform === "win32" ? ".exe" : ""), import.meta.url));
@@ -37,7 +38,7 @@ async function measure(args, variant) {
     detached: timed,
     env: {
       ...process.env,
-      ...(scenario === "pan" ? { OXY_GPUI_PAN: "1" } : {}),
+      ...(panning ? { OXY_GPUI_PAN: scenario === "pan-step" ? "step" : "1" } : {}),
       ...(scenario === "tour" ? { OXY_GPUI_SLOW_TOUR: "1" } : {}),
       ...(scenario === "jump" ? { OXY_GPUI_JUMP: "1" } : {}),
       OXY_GPUI_SMOKE_DWELL_MS: mode === "heif" ? "2000" : String(dwellMs),
@@ -115,7 +116,11 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     const trace = process.env.OXY_PREVIEW_TRACE === "1"
       ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace "))
       : undefined;
-    if ((scenario === "pan" && measurements.filter(m => m.pan_step).length !== 2 * expected) ||
+    const pans = measurements.filter(m => m.pan_step);
+    const moved = scenario !== "pan-step" || pans.every((row, i) =>
+      row.selection === Math.floor(i / 2) + 1 && row.pan_step === i % 2 + 1 &&
+      row.offset_px === (i % 2 ? 0 : 1024) && Number.isFinite(row.pan_proxy_ms));
+    if ((panning && pans.length !== 2 * expected) || !moved ||
         (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
       const failed = { run, variant, status: result.status, signal: result.signal,
         measurements, resident: result.resident, trace };

@@ -1,5 +1,5 @@
 //! Isolated window replay. The frame callback is an application proxy, not GPU presentation.
-use super::{Command, Viewer, geometry};
+use super::{Command, Viewer, geometry, region};
 use gpui::{Context, Window};
 use std::time::{Duration, Instant};
 
@@ -52,17 +52,13 @@ fn covered(view: &Viewer, extent: f32) -> bool {
     };
     let (x, r) = axis(l.origin.0, l.viewport.0, w);
     let (y, b) = axis(l.origin.1, l.viewport.1, h);
-    // Delivery tiles are disjoint in source coordinates.
-    let area = l
-        .tiles
-        .iter()
-        .map(|t| {
-            let dx = r.min(t.x + t.w).saturating_sub(x.max(t.x));
-            let dy = b.min(t.y + t.h).saturating_sub(y.max(t.y));
-            u64::from(dx) * u64::from(dy)
-        })
-        .sum::<u64>();
-    area > 0 && area == u64::from(r.saturating_sub(x)) * u64::from(b.saturating_sub(y))
+    region::Region {
+        x,
+        y,
+        w: r.saturating_sub(x),
+        h: b.saturating_sub(y),
+    }
+    .covered_by(&l.tiles)
 }
 
 impl Viewer {
@@ -131,8 +127,9 @@ impl Viewer {
                     if covered(self, f32::INFINITY) {
                         if *step > 0 {
                             println!(
-                                "selection={id} pan_step={step} pan_proxy_ms={:.2}",
-                                since.elapsed().as_secs_f64() * 1000.
+                                "selection={id} pan_step={step} pan_proxy_ms={:.2} offset_px={:.1}",
+                                since.elapsed().as_secs_f64() * 1000.,
+                                self.loupe.offset.0 / self.loupe.ratio
                             );
                         }
                         if *step == 2 {
@@ -141,10 +138,12 @@ impl Viewer {
                             let l = &mut self.loupe;
                             let (w, h) = l.size.unwrap();
                             let dims = (w as f32 * l.ratio, h as f32 * l.ratio);
-                            let (x, y) = if *step == 0 {
-                                dims
-                            } else {
+                            let (x, y) = if *step != 0 {
                                 (-l.offset.0, -l.offset.1)
+                            } else if std::env::var("OXY_GPUI_PAN").as_deref() == Ok("step") {
+                                (region::TILE as f32 * l.ratio, 0.)
+                            } else {
+                                dims
                             };
                             l.pan(x, y, dims);
                             *step += 1;

@@ -33,7 +33,7 @@ pub(super) fn verify(
             let pixels = source
                 .region(x, y, area.w, area.h, || false)
                 .map_err(|e| e.to_string())?;
-            let mut tiles = area.tiles(&pixels, || false)?;
+            let mut tiles = area.tiles(&pixels, area.parts(), || false)?;
             if page_ms.is_empty() {
                 result["firstPageMs"] = json!(start.elapsed().as_secs_f64() * 1000.);
             }

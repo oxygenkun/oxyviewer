@@ -388,6 +388,19 @@ OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均
 同一目录用 `loupe-tour` 和 `pnpm gpui:perf tour 1 <照片路径…>` 对照 500 ms
 间隔。GPUI 的 `pan` 在每张 100% 视口就绪后，移至左上角再回中心，
 分别记录覆盖目标区域的应用帧回调。可按顺序重复传入相同路径检查往返。
+
+超大 JPEG 的局部平移可用下面的短检查。第一条命令需要已构建的 GPUI Release
+和足够横移 1,024 原图像素的窗口余量。每张图先等 100% 视口覆盖，再横移一格并返回，
+检查两次回调的水平偏移分别为 1,024 和 0。第二条独立比较横移、纵移和斜向折返后
+的所有瓦片与整页重建的像素，使用本地相机夹具，不启动窗口。
+
+```sh
+pnpm gpui:perf pan-step 1 tests/fixtures/cameras/fujifilm_gfx_100rf.JPG \
+  tests/fixtures/cameras/fujifilm_gfx_100_ii.JPG
+cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui \
+  loupe::region -- --include-ignored --nocapture
+```
+
 `jump` 接受一个目录，依次跳到 45%、末页和 20%，等待可见缩略图齐备，
 再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。
 窗口遮挡会暂停帧回调，各窗口测试应串行。失败的采样另存为 `.json.failed`。
