@@ -3,6 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { clearBrowserImageResources, discardBrowserImageResource, markBrowserImageReady } from "@/lib/cache/browserImageCache";
+import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
 import { Loupe } from "./Loupe";
@@ -10,13 +12,20 @@ import { Loupe } from "./Loupe";
 const readers = vi.hoisted(() => ({
   predecode: vi.fn(() => new Promise<void>(() => {})),
   heif: vi.fn(),
+  renew: vi.fn(async (_id: string) => true),
+  release: vi.fn(async (_id: string) => {}),
 }));
-vi.mock("@/lib/api", () => ({ getAssetDetails: () => new Promise(() => {}), isTauri: () => true }));
+vi.mock("@/lib/api", () => ({
+  getAssetDetails: () => new Promise(() => {}),
+  isTauri: () => true,
+  generatedPreview: async () => undefined,
+  renewMediaResource: readers.renew,
+  releaseMediaResource: readers.release,
+}));
 vi.mock("@/components/browsing/Filmstrip", () => ({ Filmstrip: () => null }));
 vi.mock("@/components/people/GlobalPersonBoxes", () => ({ GlobalPersonBoxes: () => null }));
 vi.mock("@/lib/preview/fullPredecode", () => ({ predecodeFullImage: readers.predecode }));
 vi.mock("./HeifTileCanvas", () => ({ HeifTileCanvas: (props: unknown) => { readers.heif(props); return null; } }));
-vi.mock("@/components/browsing/Thumbnail", () => ({ Thumbnail: () => <div data-base /> }));
 
 const assets: AssetSummary[] = ["a", "b"].map(id => ({
   id, name: id + ".jpg", path: "/" + id + ".jpg", kind: "jpeg", extension: "jpg",
@@ -47,6 +56,7 @@ const details = (id: string, width = 6000) => act(async () => {
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("__OXY_DEBUG__", false);
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh");
   vi.clearAllMocks();
   vi.stubGlobal("ResizeObserver", class {
@@ -61,13 +71,17 @@ beforeEach(async () => {
     navigatorVisible: false, loupeMetadataVisible: false, fullPredecodeCount: 1 });
   client = new QueryClient();
   host = document.createElement("div");
+  document.body.append(host);
   root = createRoot(host);
   await render(assets);
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  host.remove();
   client.clear();
+  clearImageProjections();
+  clearBrowserImageResources();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -81,21 +95,96 @@ it("keeps the base and holds neighbors on a rapid return until this HEIF present
     first.onArtifactDisplayed();
     first.onPresentationReady();
   });
-  expect(host.querySelector("[data-base]")).toBeNull();
+  expect(host.querySelector(".loupe__render .thumbnail")).toBeNull();
   expect(readers.predecode).toHaveBeenCalledExactlyOnceWith(assets[1], expect.anything());
   await press("ArrowRight");
   await press("ArrowLeft");
   const returned = readers.heif.mock.calls.at(-1)![0];
   expect(readers.predecode).toHaveBeenCalledOnce();
-  expect(host.querySelector("[data-base]")).not.toBeNull();
+  expect(host.querySelector(".loupe__render .thumbnail")).not.toBeNull();
   await act(async () => {
     first.onArtifactDisplayed();
     first.onPresentationReady();
   });
   expect(readers.predecode).toHaveBeenCalledOnce();
-  expect(host.querySelector("[data-base]")).not.toBeNull();
+  expect(host.querySelector(".loupe__render .thumbnail")).not.toBeNull();
   await act(async () => returned.onPresentationReady());
   expect(readers.predecode).toHaveBeenLastCalledWith(previous, expect.anything());
+});
+
+it("mirrors the committed photo in the navigator without another decode or lease renewal", async () => {
+  await act(async () => {
+    layout();
+    useWorkspaceStore.setState({ navigatorVisible: true });
+  });
+  await details("a");
+  await press();
+  const show = (revision: number) => act(async () => {
+    const id = "full-" + revision;
+    acceptImageProjection({
+      path: assets[0].path, sourceRevision: "same", stateRevision: revision, validAt: revision,
+      level: "full", status: "ready", result: {
+        kind: "original", renderLevel: "full", path: assets[0].path, width: 6000, height: 4000,
+        resource: { resourceId: id, url: "blob:" + id, mediaType: "image/jpeg" },
+      },
+    });
+  });
+  const nav = () => host.querySelector<HTMLImageElement>(".loupe__navigator-image img");
+  const pending = () => host.querySelector<HTMLImageElement>(".loupe__render .thumbnail__pending-image")!;
+  await show(1);
+  expect(host.querySelectorAll(".thumbnail__pending-image")).toHaveLength(1);
+  expect(readers.renew).toHaveBeenCalledExactlyOnceWith("full-1");
+  expect(nav()).toBeNull();
+  const photo = pending();
+  Object.defineProperties(photo, { naturalWidth: { value: 6000 }, naturalHeight: { value: 4000 } });
+  await act(async () => photo.dispatchEvent(new Event("load")));
+  expect(nav()?.src).toBe(photo.src);
+  await act(async () => useWorkspaceStore.setState({ navigatorVisible: false }));
+  expect(nav()).toBeNull();
+  await act(async () => useWorkspaceStore.setState({ navigatorVisible: true }));
+  expect(nav()?.src).toBe(photo.src);
+  expect(readers.renew).toHaveBeenCalledOnce();
+  await show(2);
+  expect(nav()?.src).toBe(photo.src);
+  await act(async () => pending().dispatchEvent(new Event("error")));
+  expect(nav()?.src).toBe(photo.src);
+  await act(async () => discardBrowserImageResource(photo.src));
+  expect(readers.release).not.toHaveBeenCalledWith("full-1");
+  await press("ArrowRight");
+  expect(nav()).toBeNull();
+  expect(readers.release).toHaveBeenCalledWith("full-1");
+});
+
+it("keeps the navigator crop when a HEIF artifact replaces the main thumbnail", async () => {
+  const photo: AssetSummary = { ...assets[0], path: "/a.hif", kind: "heif", extension: "hif" };
+  const path = "blob:thumb";
+  markBrowserImageReady(path, { width: 120, height: 160 });
+  acceptImageProjection({
+    path: photo.path, sourceRevision: "source", stateRevision: 1, validAt: 1,
+    level: "thumbnail", status: "ready", result: {
+      kind: "embedded", renderLevel: "thumbnail", path, width: 120, height: 160,
+      geometry: { displaySize: { width: 4672, height: 7008 }, contentRect: { x: 7, y: 0, width: 106, height: 160 } },
+    },
+  });
+  await render([photo, assets[1]]);
+  await act(async () => {
+    layout();
+    useWorkspaceStore.setState({ navigatorVisible: true });
+  });
+  await press();
+  const main = host.querySelector<HTMLImageElement>(".loupe__render .thumbnail__content img")!;
+  const nav = () => host.querySelector<HTMLImageElement>(".loupe__navigator-image .thumbnail__content img")!;
+  expect(parseFloat(main.style.left)).toBeCloseTo(-7 / 106 * 100);
+  expect(nav().src).toBe(path);
+  expect(nav().style.cssText).toBe(main.style.cssText);
+  const canvas = readers.heif.mock.calls.at(-1)![0];
+  await act(async () => {
+    canvas.onArtifactDisplayed();
+    canvas.onPresentationReady();
+  });
+  expect(host.querySelector(".loupe__render .thumbnail")).toBeNull();
+  expect(nav().src).toBe(path);
+  expect(nav().style.cssText).toBe(main.style.cssText);
 });
 
 it("applies Space at the shooting focus after layout and source dimensions arrive", async () => {

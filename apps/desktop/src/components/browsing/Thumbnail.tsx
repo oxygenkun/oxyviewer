@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { Play } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -42,6 +43,7 @@ interface ThumbnailProps {
   asset: AssetSummary;
   enabled?: boolean;
   large?: boolean;
+  mirror?: HTMLElement | null;
   priority?: PreviewPriority;
   rank?: number;
   onContextMenu?: React.MouseEventHandler<HTMLDivElement>;
@@ -76,6 +78,7 @@ export function Thumbnail({
   asset,
   enabled = true,
   large = false,
+  mirror,
   priority = "visible",
   rank = 0,
   onContextMenu,
@@ -521,6 +524,25 @@ export function Thumbnail({
   const contentStyles = visibleSize?.geometry
     ? previewContentStyles(visibleSize.geometry, visibleSize) : undefined;
 
+  // Only the committed pixels belong in the navigator. Pending images,
+  // decode callbacks and resource leases stay with the main view.
+  const pixels = !visibleImage ? (
+    <div className="thumbnail__fallback" aria-hidden="true">
+      <span>{asset.extension}</span>
+      <i />
+    </div>
+  ) : contentStyles ? (
+    <div className="thumbnail__content-host">
+      <div className="thumbnail__content" style={contentStyles.frame}>
+        <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
+          style={contentStyles.image} alt="" draggable={false} />
+      </div>
+    </div>
+  ) : (
+    <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
+      alt="" draggable={false} />
+  );
+
   return (
     <div
       className={`thumbnail ${large ? "thumbnail--large" : ""}`}
@@ -528,23 +550,8 @@ export function Thumbnail({
       aria-busy={!visibleImage && !failed}
       onContextMenu={onContextMenu}
     >
-      {!visibleImage ? (
-        <div className="thumbnail__fallback" aria-hidden="true">
-          <span>{asset.extension}</span>
-          <i />
-        </div>
-      ) : null}
-      {visibleImage ? contentStyles ? (
-        <div className="thumbnail__content-host">
-          <div className="thumbnail__content" style={contentStyles.frame}>
-            <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
-              style={contentStyles.image} alt="" draggable={false} />
-          </div>
-        </div>
-      ) : (
-        <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
-          alt="" draggable={false} />
-      ) : null}
+      {pixels}
+      {mirror && createPortal(pixels, mirror)}
       {pendingSource && !failed ? (
         <img
           className="thumbnail__pending-image"

@@ -259,7 +259,7 @@ function PhotoLoupe({
   const listedActive = assets.find((asset) => asset.id === activeId);
   const active = listedActive ?? (heldAsset?.id === activeId ? heldAsset : undefined) ?? assets[0];
   const stageRef = useRef<HTMLDivElement>(null);
-  const navigatorRef = useRef<HTMLDivElement>(null);
+  const [navigatorImage, setNavigatorImage] = useState<HTMLDivElement | null>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
   const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const loupeRef = useRef<HTMLDivElement>(null);
@@ -566,8 +566,8 @@ function PhotoLoupe({
 
   const dragNavigator = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
     const drag = navigatorDragRef.current;
-    const rect = navigatorRef.current?.getBoundingClientRect();
-    if (!drag || drag.pointerId !== event.pointerId || !rect) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const rect = event.currentTarget.getBoundingClientRect();
     const pointerDelta = {
       x: event.clientX - drag.last.x,
       y: event.clientY - drag.last.y,
@@ -662,6 +662,7 @@ function PhotoLoupe({
               key={`thumbnail:${sourceKey}:${imageGeneration}`}
               asset={active}
               large
+              mirror={navigatorImage}
               onImageLoad={handleImageLoad}
               onFullReady={handleFullReady}
               onRawPreviewStatus={active.kind === "heif"
@@ -703,7 +704,6 @@ function PhotoLoupe({
           <div className={`loupe__navigator loupe__navigator--${navigatorPosition}`}>
             <div
               className="loupe__navigator-image"
-              ref={navigatorRef}
               style={{
                 width: navigatorImageSize.width || undefined,
                 height: navigatorImageSize.height || undefined,
@@ -724,7 +724,9 @@ function PhotoLoupe({
                 navigatorDragRef.current = undefined;
               }}
             >
-              <Thumbnail key={sourceKey} asset={active} large />
+              {presentation.artifact
+                ? <Thumbnail key={sourceKey} asset={active} large />
+                : <div className="thumbnail thumbnail--large" ref={setNavigatorImage} />}
               <i
                 className="loupe__navigator-viewport"
                 style={{
