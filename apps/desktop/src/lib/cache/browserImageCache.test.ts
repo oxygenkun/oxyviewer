@@ -4,6 +4,8 @@ import {
   browserImageSourceWhenEnabled,
   clearBrowserImageResources,
   discardBrowserImageResource,
+  getBrowserImageDrawable,
+  getBrowserImageSize,
   getBrowserImageStats,
   isBrowserImageReady,
   firstReadyBrowserImage,
@@ -14,7 +16,9 @@ import {
 } from "./browserImageCache";
 
 const leaseMocks = vi.hoisted(() => ({ release: vi.fn() }));
-vi.mock("./mediaResourceLease", () => ({ retainMediaResource: () => leaseMocks.release }));
+vi.mock("./mediaResourceLease", () => ({
+  retainMediaResource: (id: string) => () => leaseMocks.release(id),
+}));
 
 describe("browser image resource gating", () => {
   beforeEach(() => clearBrowserImageResources());
@@ -104,6 +108,48 @@ describe("browser image resource gating", () => {
 
 describe("loupe cache retention", () => {
   beforeEach(() => clearBrowserImageResources());
+
+  it("passes stable dimensions to React without retaining an evicted drawable or its lease", () => {
+    const image = {} as HTMLImageElement;
+    markBrowserImageReady("cached", { width: 640, height: 480 }, image, "id");
+    const size = getBrowserImageSize("cached");
+    expect(getBrowserImageDrawable("cached")).toBe(image);
+    expect(getBrowserImageSize("cached")).toBe(size);
+    discardBrowserImageResource("cached");
+    expect(size).toStrictEqual({ width: 640, height: 480 });
+    expect(getBrowserImageSize("cached")).toBeUndefined();
+  });
+
+  it("keeps native lease order across touches, replacements, repins and discards", () => {
+    leaseMocks.release.mockClear();
+    const mark = (index: number, id = String(index)) =>
+      markBrowserImageReady(String(index), { width: 1, height: 1 }, undefined, id);
+    const limit = BROWSER_IMAGE_RESOURCE_LIMITS.maxResourceLeases;
+    protectBrowserImages(["0"]);
+    for (let i = 0; i < limit; i++) mark(i);
+    touchBrowserImage("1");
+    mark(2);
+    mark(limit);
+    expect(leaseMocks.release.mock.calls).toEqual([["3"]]);
+    expect(isBrowserImageReady("3")).toBe(true);
+    mark(3);
+    mark(5, "replacement");
+    discardBrowserImageResource("6");
+    mark(limit + 1);
+    expect(leaseMocks.release.mock.calls).toEqual([["3"], ["4"], ["5"], ["6"]]);
+    clearBrowserImageResources();
+    expect(leaseMocks.release).toHaveBeenCalledTimes(limit + 4);
+    expect(leaseMocks.release).toHaveBeenCalledWith("replacement");
+  });
+
+  it("enforces the lease cap even when every URL is protected", () => {
+    leaseMocks.release.mockClear();
+    const urls = Array.from({ length: BROWSER_IMAGE_RESOURCE_LIMITS.maxResourceLeases + 1 }, (_, i) => String(i));
+    protectBrowserImages(urls);
+    for (const url of urls) markBrowserImageReady(url, { width: 1, height: 1 }, undefined, url);
+    expect(leaseMocks.release.mock.calls).toEqual([["0"]]);
+    expect(isBrowserImageReady("0")).toBe(true);
+  });
 
   it("keeps recently displayed images ahead of untouched resources", () => {
     markBrowserImageReady("a", { width: 8192, height: 8192 });

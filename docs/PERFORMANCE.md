@@ -386,6 +386,12 @@ protected URLs. An interim RAW waiter watches its own path until Full,
 failure or invalidation. Directory invalidation and cache clearing still
 notify all mounted paths and advance the Loupe generation.
 
+The general image cache keeps up to 1,024 drawables and 256 native pins.
+The pin list follows the same recency order as the drawables. Passing
+the pin limit releases the oldest unprotected pin first while keeping
+the pixels available. Each hard limit still applies when every entry is
+protected. Size snapshots held by React contain only width and height.
+
 Metadata summary and detail admission each capture the adjacent XMP once. The worker derives
 markings and keywords from the same bytes used for the projection fingerprint,
 and cache hits reuse the summary projection. Tag reconciliation verifies the

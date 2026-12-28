@@ -6,7 +6,8 @@ interface BrowserImageSize {
   height: number;
 }
 
-interface BrowserImageResource extends BrowserImageSize {
+interface BrowserImageResource {
+  size: BrowserImageSize;
   decodedBytes: number;
   /**
    * Keep the decoded browser resource alive after its virtualized DOM node is
@@ -14,7 +15,6 @@ interface BrowserImageResource extends BrowserImageSize {
    * and the next mount can hit the Tauri asset protocol again.
    */
   image?: HTMLImageElement | HTMLCanvasElement;
-  release?: () => void;
   resourceId?: string;
 }
 
@@ -29,6 +29,9 @@ export const BROWSER_IMAGE_RESOURCE_LIMITS = Object.freeze({
 // The owner of this cache is the WebView session, not an individual virtual
 // row. The Map's insertion order tracks least-recently-used resources.
 const readyImages = new Map<string, BrowserImageResource>();
+// Native pins have a smaller cap than decoded pixels. Keep their release
+// callbacks in the same LRU order without scanning every drawable on insert.
+const leases = new Map<string, () => void>();
 let activeResourceScope: string | undefined;
 let retainedDecodedBytes = 0;
 let protectedUrls = new Set<string>();
@@ -46,11 +49,41 @@ export function protectBrowserImages(urls: readonly string[]): void {
   protectedUrls = new Set(urls);
 }
 
+function setNewest<T>(entries: Map<string, T>, url: string, value: T) {
+  entries.delete(url);
+  entries.set(url, value);
+}
+
 export function touchBrowserImage(url: string): void {
   const resource = readyImages.get(url);
   if (!resource) return;
+  setNewest(readyImages, url, resource);
+  const release = leases.get(url);
+  if (release) setNewest(leases, url, release);
+}
+
+function releaseLease(url: string) {
+  const release = leases.get(url);
+  if (!release) return;
+  leases.delete(url);
+  release();
+}
+
+function evictImage(url: string) {
+  const resource = readyImages.get(url);
+  if (!resource) return;
   readyImages.delete(url);
-  readyImages.set(url, resource);
+  retainedDecodedBytes -= resource.decodedBytes;
+  releaseLease(url);
+}
+
+// Called only when over a hard limit. If all entries are protected,
+// the least recently used entry still has to go.
+function oldestCandidate(entries: Map<string, unknown>): string {
+  for (const url of entries.keys()) {
+    if (!protectedUrls.has(url)) return url;
+  }
+  return entries.keys().next().value!;
 }
 
 function estimateDecodedBytes(size: BrowserImageSize): number {
@@ -64,26 +97,11 @@ function evictOldestResourcesUntilWithinBudget(): void {
     readyImages.size > BROWSER_IMAGE_RESOURCE_LIMITS.maxEntries
     || retainedDecodedBytes > BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes
   ) {
-    const oldestUrl = [...readyImages.keys()].find((url) => !protectedUrls.has(url))
-      ?? readyImages.keys().next().value;
-    if (!oldestUrl) return;
-    const oldest = readyImages.get(oldestUrl);
-    oldest?.release?.();
-    readyImages.delete(oldestUrl);
-    retainedDecodedBytes -= oldest?.decodedBytes ?? 0;
+    evictImage(oldestCandidate(readyImages));
   }
-  const leased = [...readyImages.entries()].filter(([, resource]) => resource.release);
-  let excess = leased.length - BROWSER_IMAGE_RESOURCE_LIMITS.maxResourceLeases;
-  for (const [, resource] of [
-    ...leased.filter(([url]) => !protectedUrls.has(url)),
-    ...leased.filter(([url]) => protectedUrls.has(url)),
-  ]) {
-    if (excess <= 0) break;
-    // Retain decoded pixels; relinquish only the native artifact pin. A
-    // mounted consumer owns its own lease and can recover an expired URL.
-    resource.release?.();
-    resource.release = undefined;
-    excess -= 1;
+  while (leases.size > BROWSER_IMAGE_RESOURCE_LIMITS.maxResourceLeases) {
+    // The pixels stay available. Mounted consumers own independent leases.
+    releaseLease(oldestCandidate(leases));
   }
 }
 
@@ -114,7 +132,7 @@ export function browserImageSourceWhenEnabled(
 }
 
 export function getBrowserImageSize(url: string): BrowserImageSize | undefined {
-  return readyImages.get(url);
+  return readyImages.get(url)?.size;
 }
 
 export function markBrowserImageReady(
@@ -125,16 +143,15 @@ export function markBrowserImageReady(
 ): void {
   const current = readyImages.get(url);
   const decodedBytes = estimateDecodedBytes(size);
-  if (current?.resourceId !== resourceId) current?.release?.();
+  if (current?.resourceId !== resourceId) releaseLease(url);
+  if (resourceId) setNewest(leases, url, leases.get(url) ?? retainMediaResource(resourceId));
   retainedDecodedBytes += decodedBytes - (current?.decodedBytes ?? 0);
-  readyImages.delete(url);
-  readyImages.set(url, {
-    ...size,
+  setNewest(readyImages, url, {
+    // React retains this size after eviction. Keep pixel owners out of it.
+    size: { width: size.width, height: size.height },
     decodedBytes,
     image: image ?? current?.image,
     resourceId,
-    release: (current?.resourceId === resourceId ? current?.release : undefined)
-      ?? (resourceId ? retainMediaResource(resourceId) : undefined),
   });
   evictOldestResourcesUntilWithinBudget();
 }
@@ -143,7 +160,8 @@ export function markBrowserImageReady(
 export function clearBrowserImageResources(): void {
   for (const preload of preloads) preload.invalidate();
   clearFolderThumbnails();
-  for (const resource of readyImages.values()) resource.release?.();
+  for (const release of leases.values()) release();
+  leases.clear();
   readyImages.clear();
   protectedUrls.clear();
   retainedDecodedBytes = 0;
@@ -160,11 +178,7 @@ export function setBrowserImageResourceScope(scope: string): void {
 export function discardBrowserImageResource(url: string | undefined): void {
   if (!url) return;
   for (const preload of preloads) if (preload.url === url) preload.invalidate();
-  const resource = readyImages.get(url);
-  if (!resource) return;
-  resource.release?.();
-  readyImages.delete(url);
-  retainedDecodedBytes -= resource.decodedBytes;
+  evictImage(url);
 }
 
 // Only speculative Full uses this gate. A mounted consumer always has priority.
