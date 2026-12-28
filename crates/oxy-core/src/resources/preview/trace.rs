@@ -53,23 +53,35 @@ pub(super) fn token() -> CancellationToken {
 
 // Only known host-generated request formats may enter diagnostic output.
 pub(crate) fn id(value: &str) -> &str {
-    let uuid = value.len() == 36
-        && value.bytes().enumerate().all(|(i, b)| {
+    // HEIF's base thumbnail prefixes its selected Full request. Keep the
+    // prefix in the trace so the two consumers never share an identity.
+    let parent = value.strip_prefix("base-").unwrap_or(value);
+    if value.len() > 64 {
+        return "other";
+    }
+    let uuid = parent.len() == 36
+        && parent.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {
                 b == b'-'
             } else {
                 b.is_ascii_hexdigit()
             }
         });
-    let native = value.len() <= 64
-        && ["grid-", "loupe-", "neighbor-", "full-"]
-            .iter()
-            .any(|prefix| {
-                value.strip_prefix(prefix).is_some_and(|suffix| {
-                    suffix.split('-').all(|part| part.parse::<usize>().is_ok())
-                })
-            });
-    if uuid || native { value } else { "other" }
+    let base = value
+        .strip_prefix("base-full-")
+        .is_some_and(|n| n.parse::<usize>().is_ok());
+    let native = ["grid-", "loupe-", "neighbor-", "full-"]
+        .iter()
+        .any(|prefix| {
+            value
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| suffix.split('-').all(|part| part.parse::<usize>().is_ok()))
+        });
+    if uuid || base || native {
+        value
+    } else {
+        "other"
+    }
 }
 
 pub(crate) fn report() -> Option<String> {
@@ -101,5 +113,22 @@ mod tests {
         trace.record("later".into());
         assert_eq!(trace.rows[0].get().unwrap().1, "first");
         assert_eq!(trace.next.load(Ordering::Relaxed), LIMIT + 1);
+    }
+
+    #[test]
+    fn heif_base_ids_keep_only_recognized_full_request_keys() {
+        let web = "base-12345678-1234-4321-abcd-1234567890ab";
+        assert_eq!(id(web), web);
+        assert_eq!(id(&format!("base-full-{}", "0".repeat(100))), "other");
+        assert_eq!(id("base-full-9"), "base-full-9");
+        assert_eq!(id("base-full-10"), "base-full-10");
+        for invalid in [
+            "base-grid-9",
+            "base-base-full-9",
+            "base-full-2-3",
+            "base-full-/private",
+        ] {
+            assert_eq!(id(invalid), "other");
+        }
     }
 }
