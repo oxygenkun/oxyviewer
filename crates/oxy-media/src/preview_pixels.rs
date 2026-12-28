@@ -266,12 +266,18 @@ fn pixels(
         // Full retains the portable decoder's native samples. With no crop
         // or resize, transpose directly into the final opaque RGBA buffer.
         if uncropped_jpeg
-            && let Some(rgb) = image.as_rgb8()
             && matches!(orientation.to_exif(), 5..=8)
-            && rgb.width().max(rgb.height()) <= edge
+            && image.width().max(image.height()) <= edge
+            && let DynamicImage::ImageRgb8(rgb) = image
         {
             check_pixel_count(rgb.width(), rgb.height())?;
-            jpeg::transpose_rgba(rgb, orientation, &cancelled)?
+            // Only defer a transpose larger than the maximum fitted frame.
+            // Changing the small-frame handoff left less time for the next
+            // filmstrip thumbnail on consecutive zooms.
+            if profile.is_none() && rgb.width() * rgb.height() > PREVIEW_EDGE * PREVIEW_EDGE {
+                return Ok(NativePixels::Transposed(rgb, orientation));
+            }
+            jpeg::transpose_rgba(&rgb, orientation, &cancelled)?
         } else {
             // Content rectangles are in upright coordinates.
             image.apply_orientation(orientation);
@@ -471,6 +477,7 @@ pub fn into_bgra_frame(mut pixels: RgbaImage) -> image::Frame {
 /// Color-resolved native pixels for sequential tile uploads.
 pub enum NativePixels {
     Rgb(image::RgbImage),
+    Transposed(image::RgbImage, image::metadata::Orientation),
     Rgba(RgbaImage),
 }
 
@@ -478,6 +485,7 @@ impl NativePixels {
     pub fn dimensions(&self) -> (u32, u32) {
         match self {
             Self::Rgb(rgb) => rgb.dimensions(),
+            Self::Transposed(rgb, _) => (rgb.height(), rgb.width()),
             Self::Rgba(rgba) => rgba.dimensions(),
         }
     }
@@ -489,6 +497,10 @@ impl NativePixels {
                     return Err(MediaError::Cancelled);
                 }
                 finish_pixels(DynamicImage::ImageRgb8(rgb).into_rgba8(), None, &cancelled)
+            }
+            Self::Transposed(rgb, orientation) => {
+                let rgba = jpeg::transpose_rgba(&rgb, orientation, &cancelled)?;
+                finish_pixels(rgba, None, &cancelled)
             }
             Self::Rgba(rgba) => Ok(rgba),
         }
@@ -504,6 +516,18 @@ impl NativePixels {
         match self {
             Self::Rgb(rgb) => {
                 copy_tile::<_, 3>(rgb, x, y, width, height, |[r, g, b]| [b, g, r, 255])
+            }
+            Self::Transposed(rgb, orientation) => {
+                let rect = image::math::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+                jpeg::transpose(rgb, *orientation, rect, &|| false, |[r, g, b]| {
+                    [b, g, r, 255]
+                })
+                .map(image::Frame::new)
             }
             Self::Rgba(rgba) => copy_bgra_frame(rgba, x, y, width, height),
         }
@@ -609,7 +633,7 @@ mod tests {
     }
 
     #[test]
-    fn full_tile_source_expands_only_upright_untagged_rgb_at_upload() {
+    fn full_tile_source_expands_upright_untagged_rgb_at_upload() {
         use image::ImageEncoder;
         let source = image::RgbImage::from_fn(1027, 5, |x, y| {
             image::Rgb([x as u8, (y * 41) as u8, (x * y) as u8])
@@ -649,6 +673,39 @@ mod tests {
             pixels(&bytes, None, 16_384, || false),
             Ok(NativePixels::Rgba(_))
         ));
+    }
+
+    #[test]
+    fn full_tile_source_transposes_partial_strips_and_checks_display_bounds() {
+        let rgb = image::RgbImage::from_fn(47, 69, |x, y| {
+            image::Rgb([(x * 73) as u8, (y * 17) as u8, (x * y) as u8])
+        });
+        for code in 5..=8 {
+            let orientation = image::metadata::Orientation::from_exif(code).unwrap();
+            let mut reference = DynamicImage::ImageRgb8(rgb.clone());
+            reference.apply_orientation(orientation);
+            let expected = reference.into_rgba8();
+            let native = NativePixels::Transposed(rgb.clone(), orientation);
+            assert_eq!(native.dimensions(), (69, 47));
+            for (x, y, w, h) in [
+                (0, 0, 69, 47),
+                (3, 8, 51, 17),
+                (37, 28, 32, 19),
+                (68, 46, 1, 1),
+            ] {
+                let tile = native.bgra_frame(x, y, w, h).unwrap();
+                let reference = copy_bgra_frame(&expected, x, y, w, h).unwrap();
+                assert_eq!(tile.buffer(), reference.buffer(), "EXIF {code}");
+            }
+            assert!(native.bgra_frame(68, 46, 2, 1).is_err());
+            assert!(native.bgra_frame(68, 46, 1, 2).is_err());
+            assert!(native.bgra_frame(0, 0, 0, 1).is_err());
+            assert!(native.bgra_frame(u32::MAX, 0, 1, 1).is_err());
+            assert!(matches!(
+                native.into_rgba(|| true),
+                Err(MediaError::Cancelled)
+            ));
+        }
     }
 
     #[test]
@@ -854,6 +911,22 @@ mod tests {
             )
             .unwrap();
             assert!(full_pixels(&bytes, None).unwrap() == reference, "{name}");
+            let native = pixels(&bytes, None, 16_384, || false).unwrap();
+            assert_eq!(
+                matches!(native, NativePixels::Transposed(..)),
+                name != "canon_eos_rp.JPG",
+                "{name}"
+            );
+            let (w, h) = reference.dimensions();
+            assert_eq!(native.dimensions(), (w, h));
+            for y in (0..h).step_by(1024) {
+                for x in (0..w).step_by(1024) {
+                    let (tw, th) = ((w - x).min(1024), (h - y).min(1024));
+                    let tile = native.bgra_frame(x, y, tw, th).unwrap();
+                    let expected = copy_bgra_frame(&reference, x, y, tw, th).unwrap();
+                    assert!(tile.buffer() == expected.buffer(), "{name} at ({x}, {y})");
+                }
+            }
         }
     }
 

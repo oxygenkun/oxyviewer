@@ -2,7 +2,7 @@
 use super::{MAX_DECODE_BYTES, PREVIEW_EDGE, fit_extent, fit_image, resize_rgb};
 use crate::{MediaError, backends::libjpeg, types::EncodedDimensions};
 use fast_image_resize::ResizeOptions;
-use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, metadata::Orientation};
+use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, math::Rect, metadata::Orientation};
 use std::{sync::Mutex, thread};
 
 // One optional helper across both native decoding and preview resizing.
@@ -188,7 +188,39 @@ pub(super) fn transpose_rgba(
     orientation: Orientation,
     cancelled: &impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
+    let frame = Rect {
+        x: 0,
+        y: 0,
+        width: source.height(),
+        height: source.width(),
+    };
+    transpose(source, orientation, frame, cancelled, |[r, g, b]| {
+        [r, g, b, 255]
+    })
+}
+
+/// The requested rectangle is in display coordinates, after EXIF orientation.
+pub(super) fn transpose(
+    source: &RgbImage,
+    orientation: Orientation,
+    rect: Rect,
+    cancelled: &impl Fn() -> bool,
+    convert: impl Fn([u8; 3]) -> [u8; 4],
+) -> Result<RgbaImage, MediaError> {
     const ROWS: usize = 32;
+    if rect.width == 0
+        || rect.height == 0
+        || rect
+            .x
+            .checked_add(rect.width)
+            .is_none_or(|x| x > source.height())
+        || rect
+            .y
+            .checked_add(rect.height)
+            .is_none_or(|y| y > source.width())
+    {
+        return Err(MediaError::InvalidMediaRequest);
+    }
     let reverse_x = matches!(
         orientation,
         Orientation::Rotate270 | Orientation::Rotate270FlipH
@@ -197,10 +229,16 @@ pub(super) fn transpose_rgba(
         orientation,
         Orientation::Rotate90 | Orientation::Rotate270FlipH
     );
-    let (width, height) = source.dimensions();
-    let mut output = RgbaImage::new(height, width);
-    let (w, h) = (width as usize, height as usize);
-    let pixels = source.as_raw().as_chunks::<3>().0;
+    // Source rows become output columns. Restrict the strip traversal
+    // to those rows, keeping the full source stride for each column.
+    let first_row = if reverse_y {
+        source.height() - rect.x - rect.width
+    } else {
+        rect.x
+    } as usize;
+    let mut output = RgbaImage::new(rect.width, rect.height);
+    let (w, h) = (source.width() as usize, rect.width as usize);
+    let pixels = &source.as_raw().as_chunks::<3>().0[first_row * w..(first_row + h) * w];
     let destination = output.as_mut().as_chunks_mut::<4>().0;
     for (index, strip) in pixels.chunks(ROWS * w).enumerate() {
         if cancelled() {
@@ -209,6 +247,7 @@ pub(super) fn transpose_rgba(
         let y = index * ROWS;
         let rows = strip.len() / w;
         for (x, line) in destination.chunks_exact_mut(h).enumerate() {
+            let x = rect.y as usize + x;
             let x = if reverse_x { w - 1 - x } else { x };
             let span = if reverse_y {
                 &mut line[h - y - rows..h - y]
@@ -217,8 +256,7 @@ pub(super) fn transpose_rgba(
             };
             for (i, pixel) in span.iter_mut().enumerate() {
                 let row = if reverse_y { rows - 1 - i } else { i };
-                let [r, g, b] = strip[row * w + x];
-                *pixel = [r, g, b, 255];
+                *pixel = convert(strip[row * w + x]);
             }
         }
     }

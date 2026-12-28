@@ -280,18 +280,19 @@ decoder. Metadata and RAW rendering share a successful dimension probe only
 while the same selected file mapping is alive.
 
 For uncropped RGB JPEG Full images at native size, EXIF orientations 5–8
-transpose directly from portable decoder samples to opaque RGBA in strips
-of up to 32 source rows. Cancellation is checked between strips. This
-keeps the same pixel limit and ICC step without a second full RGB image.
-Crops still use upright coordinates.
+transpose directly from portable decoder samples in strips of up to 32
+source rows. Whole-frame RGBA consumers check cancellation between strips.
+ICC conversion still runs on upright pixels. Crops use upright coordinates.
 
 For upright, uncropped RGB8 JPEGs with no color transform, GPUI retains
-the decoded RGB source while building Full tiles. Each tile expands alpha
-and changes channel order directly into its own BGRA frame. A prefetched
-RGBA hit keeps its existing allocation. Both paths check selection and
-shutdown before each tile and preserve the same upload order and bounds.
-This reduces temporary CPU storage, leaving the number and dimensions of
-the displayed tiles unchanged.
+the decoded RGB source while building Full tiles. The same applies to
+EXIF 5–8 above 4096² pixels. Each tile reads the corresponding source
+rows, applies the orientation and writes directly into its own BGRA frame.
+Smaller rotations retain the whole-frame conversion to preserve the
+timing of the next thumbnail. A prefetched RGBA hit keeps its existing
+allocation. The worker checks selection and shutdown before each tile
+and preserves the upload order and bounds. See the
+[rotated tile comparison](research/2026-12-29-grid-work.md#rotating-rgb-directly-into-native-tiles).
 
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits

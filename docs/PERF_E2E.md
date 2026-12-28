@@ -410,7 +410,7 @@ Rust 复用工作区测试的构建配置，
 
 普通 JPEG 原图的方向、镜像、裁剪、分段取消和 RGB 瓦片边缘已包含在短测中。
 本地有相机夹具时，以下命令另将三张旋转照片的完整 RGBA
-与原解码、旋转和转换顺序逐字节比较，并核对 60 MP Sigma 的全部 BGRA 瓦片。
+与原解码、旋转和转换顺序逐字节比较，并核对这三张照片和 60 MP Sigma 的全部 BGRA 瓦片。
 
 ```sh
 cargo test --locked --release -p oxy-media --lib -- rotated_camera_jpegs full_tile_source_matches_every_sigma_pixel --ignored
