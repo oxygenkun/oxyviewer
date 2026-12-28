@@ -27,21 +27,23 @@ function origin(row) {
   return "unknown";
 }
 
+const producerKey = row => row.event?.startsWith("session_") ? "session-" + row.id : row.job;
+
+function recordInterval(samples, start, end) {
+  if (Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end >= start) {
+    samples.push(end - start);
+  }
+}
+
 // Full sessions and file producers use the same workers. Compute the time
 // all slots spent on cancelled work once, then intersect each selected
 // producer's wait with it. An overlap of individual tails can span many waits.
-function selectedFullWaits(rows, requests) {
-  const admissions = new Map();
+function selectedFullWaits(rows, requests, admissions) {
   const starts = new Map();
   const ends = new Map();
   for (const row of rows) {
-    const key = row.event?.startsWith("session_") ? "session-" + row.id : row.job;
+    const key = producerKey(row);
     switch (row.event) {
-      case "session_enqueue":
-      case "enqueue":
-        if (admissions.has(key)) return null;
-        admissions.set(key, row);
-        break;
       case "start":
         if (row.level !== "Full") break;
         starts.set(key, row);
@@ -116,7 +118,7 @@ export function summarizeTrace(lines) {
   const footer = rows.filter(row => row.dropped !== undefined);
   if (footer.length > 1) throw new Error("Expected one process per trace");
   const requests = new Map();
-  const owners = new Map();
+  const admissions = new Map();
   const groups = {};
   const active = new Map();
   let peak = 0;
@@ -126,7 +128,8 @@ export function summarizeTrace(lines) {
     const key = origin(request);
     return groups[key] ??= { requests: 0, hits: 0, joins: 0, activeJoins: 0, pendingJoins: 0,
       starts: 0, sessions: 0, ends: 0, cancelled: 0, readSamples: 0, readBytes: 0,
-      tailsUs: [], workerUs: [], consumersAtEnd: [], decodeMs: [], decodeGateWaitMs: [] };
+      startPriorities: null, queueWaitUs: [], mediaCallUs: [], tailsUs: [], workerUs: [],
+      consumersAtEnd: [], decodeMs: [], decodeGateWaitMs: [] };
   }
   // Enqueue logging happens after unlocking. A worker can log its start first.
   for (const row of rows) {
@@ -143,12 +146,19 @@ export function summarizeTrace(lines) {
         ambiguous++;
       } else requests.set(row.id, row);
     }
-    if (row.event === "enqueue") owners.set(row.job, row.id);
+    if (row.event === "enqueue" || row.event === "session_enqueue") {
+      const key = producerKey(row);
+      if (admissions.has(key)) {
+        admissions.set(key, null);
+        ambiguous++;
+      } else admissions.set(key, row);
+    }
   }
   for (const row of rows) {
     const session = row.event?.startsWith("session_");
-    const key = session ? "session-" + row.id : row.job;
-    const request = requests.get(row.id ?? owners.get(row.job));
+    const key = producerKey(row);
+    const admission = admissions.get(key);
+    const request = requests.get(row.id ?? admission?.id);
     switch (row.event) {
       case "hit": group(request).hits++; break;
       case "join_active":
@@ -164,6 +174,13 @@ export function summarizeTrace(lines) {
         const stats = group(request);
         stats.starts++;
         if (session) stats.sessions++;
+        // Production tier can change after admission. Native sessions do not
+        // report one, so never substitute the original consumer's priority.
+        if (["Loupe", "Visible", "Nearby", "Preload"].includes(row.priority)) {
+          const counts = stats.startPriorities ??= {};
+          counts[row.priority] = (counts[row.priority] ?? 0) + 1;
+        }
+        recordInterval(stats.queueWaitUs, Number(admission?.queued_us), Number(row.us));
         if (active.has(key)) ambiguous++;
         active.set(key, { stats, started: Number(row.us) });
         peak = Math.max(peak, active.size);
@@ -172,6 +189,7 @@ export function summarizeTrace(lines) {
       case "media_return": {
         // The initial media call does not include any later Interim upgrade.
         const stats = group(request);
+        recordInterval(stats.mediaCallUs, active.get(key)?.started, Number(row.us));
         const bytes = optional(row.read_bytes);
         const decode = optional(row.decode_ms);
         const wait = optional(row.wait_ms);
@@ -190,10 +208,7 @@ export function summarizeTrace(lines) {
         active.delete(key);
         const { stats, started } = producer;
         stats.ends++;
-        const ended = Number(row.us);
-        if (Number.isSafeInteger(started) && Number.isSafeInteger(ended) && ended >= started) {
-          stats.workerUs.push(ended - started);
-        }
+        recordInterval(stats.workerUs, started, Number(row.us));
         // Waiters remaining after cancellation or restart, not delivered images.
         if (!session && /^\d+$/.test(row.consumers)) stats.consumersAtEnd.push(Number(row.consumers));
         if (row.cancelled === "true") stats.cancelled++;
@@ -204,14 +219,14 @@ export function summarizeTrace(lines) {
     }
   }
   for (const stats of Object.values(groups)) {
-    for (const field of ["tailsUs", "workerUs", "consumersAtEnd", "decodeMs", "decodeGateWaitMs"]) {
+    for (const field of ["queueWaitUs", "mediaCallUs", "tailsUs", "workerUs", "consumersAtEnd", "decodeMs", "decodeGateWaitMs"]) {
       stats[field] = distribution(stats[field]);
     }
     if (!stats.readSamples) stats.readBytes = null;
   }
   const dropped = footer.length ? Number(footer[0].dropped) : null;
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
-    ? selectedFullWaits(rows, requests) : null;
+    ? selectedFullWaits(rows, requests, admissions) : null;
   return { dropped, peak, fullWaits,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };
 }

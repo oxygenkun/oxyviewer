@@ -26,6 +26,9 @@ test("a promoted neighbor has one producer, separate waiters and a later cache h
   assert.equal(report.groups.neighbor.workerUs.max, 5);
   assert.equal(report.groups.neighbor.decodeMs.max, 17);
   assert.equal(report.groups.neighbor.decodeGateWaitMs.max, 0);
+  assert.deepEqual(report.groups.neighbor.startPriorities, { Loupe: 1 });
+  assert.equal(report.groups.neighbor.queueWaitUs, null);
+  assert.equal(report.groups.neighbor.mediaCallUs.count, 1);
   assert.equal(report.groups.selected.requests, 2);
   assert.equal(report.groups.selected.starts, 0);
   assert.equal(report.groups.selected.joins, 1);
@@ -35,6 +38,31 @@ test("a promoted neighbor has one producer, separate waiters and a later cache h
   assert.equal(report.groups.selected.readBytes, null);
   assert.equal(report.groups.selected.workerUs, null);
   assert.equal(report.groups.selected.decodeMs, null);
+});
+
+test("keeps a promoted thumbnail's queue, media and gate waits with its original producer", () => {
+  const report = summarizeTrace([
+    "preview_trace us=10 event=request id=grid-1 level=Thumbnail priority=Visible",
+    "preview_trace us=90 event=start job=7 level=Thumbnail priority=Loupe",
+    "preview_trace us=105 event=enqueue id=grid-1 job=7 queued_us=31",
+    "preview_trace us=124 event=request id=grid-2 level=Thumbnail priority=Loupe",
+    "preview_trace us=128 event=join_active id=grid-2 job=7",
+    "preview_trace us=84090 event=media_return job=7 read_bytes=Some(900) decode_ms=None wait_ms=Some(51)",
+    "preview_trace us=90090 event=end job=7 consumers=2 cancelled=false",
+    "jpeg_timing metadata_ms=1.234 decode_ms=56.7 resize_ms=0.5 orient_ms=0.3",
+    "preview_trace dropped=0",
+  ]);
+  const { visible, selected } = report.groups;
+  assert.deepEqual(visible.startPriorities, { Loupe: 1 });
+  assert.deepEqual(visible.queueWaitUs, { count: 1, p50: 59, p95: 59, max: 59 });
+  assert.equal(visible.mediaCallUs.max, 84000);
+  assert.equal(visible.workerUs.max, 90000);
+  assert.equal(visible.decodeGateWaitMs.max, 51);
+  assert.equal(visible.decodeMs, null);
+  assert.equal(selected.activeJoins, 1);
+  assert.equal(selected.queueWaitUs, null);
+  assert.equal(selected.mediaCallUs, null);
+  assert.equal(selected.startPriorities, null);
 });
 
 test("a pending join and departed waiters do not multiply shared work", () => {
@@ -51,6 +79,7 @@ test("a pending join and departed waiters do not multiply shared work", () => {
     "start job=9 level=Thumbnail priority=Preload",
   ));
   const { visible, folder } = report.groups;
+  assert.deepEqual(folder.startPriorities, { Visible: 1, Preload: 1 });
   assert.equal(visible.joins, 1);
   assert.equal(visible.pendingJoins, 1);
   assert.equal(visible.activeJoins, 0);
@@ -60,6 +89,23 @@ test("a pending join and departed waiters do not multiply shared work", () => {
   assert.equal(folder.decodeMs, null);
   assert.equal(folder.decodeGateWaitMs, null);
   assert.equal(report.openAtSnapshot, 1);
+});
+
+test("does not assign work to the last of two conflicting admission records", () => {
+  const report = summarizeTrace(trace(
+    "request id=grid-1 level=Thumbnail priority=Preload",
+    "request id=grid-2 level=Thumbnail priority=Visible",
+    "enqueue id=grid-1 job=4 queued_us=1",
+    "enqueue id=grid-2 job=4 queued_us=2",
+    "start job=4 level=Thumbnail priority=Visible",
+    "media_return job=4 wait_ms=Some(0)",
+  ));
+  assert.equal(report.ambiguous, 1);
+  assert.equal(report.groups.visible.starts, 0);
+  assert.equal(report.groups.folder.starts, 0);
+  assert.equal(report.groups.unknown.starts, 1);
+  assert.equal(report.groups.unknown.queueWaitUs, null);
+  assert.equal(report.groups.unknown.mediaCallUs.count, 1);
 });
 
 test("counts HEIF artifact fallback once and separates sessions from queue jobs", () => {
@@ -118,6 +164,9 @@ const occupied = [
 test("only time shared by both cancelled Full workers counts against a new selection", () => {
   const footer = "preview_trace dropped=0";
   const report = summarizeTrace([...occupied, footer]);
+  assert.equal(report.groups.selected.startPriorities, null);
+  assert.equal(report.groups.selected.mediaCallUs, null);
+  assert.deepEqual(report.groups.selected.queueWaitUs, { count: 2, p50: 1, p95: 12, max: 12 });
   assert.deepEqual(report.fullWaits, {
     slots: 2, censored: 0, cancelledBeforeStart: 0, affected: 1,
     queuedUs: { count: 2, p50: 1, p95: 12, max: 12 },
