@@ -7,7 +7,7 @@ import { Thumbnail } from "@/components/browsing/Thumbnail";
 import type { AssetSummary } from "@/types";
 import {
   retainFolderThumbnail, clearFolderThumbnails, discardFolderThumbnail,
-  getFolderThumbnail, getFolderThumbnailStats, preloadFolderThumbnail,
+  getFolderThumbnail, getFolderThumbnailStats, joinFolderThumbnailLoad, preloadFolderThumbnail,
 } from "./folderThumbnailCache";
 import { setBrowserImageResourceScope } from "./browserImageCache";
 import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
@@ -104,9 +104,12 @@ it("fences an encoded response that arrives after the folder changes", async () 
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, blob: () => new Promise<Blob>((resolve) => { finish = resolve; }) }));
   const warming = preloadFolderThumbnail(asset("late-encoded"), "https://media/thumbnail");
   await Promise.resolve();
+  const joined = joinFolderThumbnailLoad(asset("late-encoded"));
   clearFolderThumbnails();
+  expect(joinFolderThumbnailLoad(asset("late-encoded"))).toBeUndefined();
   finish(new Blob(["jpeg"]));
   await expect(warming).rejects.toMatchObject({ name: "AbortError" });
+  await expect(joined).rejects.toMatchObject({ name: "AbortError" });
   expect(getFolderThumbnail(asset("late-encoded"))).toBeUndefined();
 });
 
@@ -136,11 +139,13 @@ it("shares visible and background fetches while preserving another consumer on a
   const controller = new AbortController();
   const first = preloadFolderThumbnail(asset("shared"), "https://media/a", undefined, controller.signal);
   const second = preloadFolderThumbnail(asset("shared"), "https://media/a");
+  const joined = joinFolderThumbnailLoad(asset("shared"));
+  expect(joined).toBeDefined();
   await Promise.resolve();
   controller.abort();
   await expect(first).rejects.toMatchObject({ name: "AbortError" });
   finish(new Blob(["jpeg"]));
-  await second;
+  await Promise.all([second, joined]);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(getFolderThumbnail(asset("shared"))).toBeDefined();
 });
@@ -258,11 +263,15 @@ it("does not let a late fetch replace a newer same-path thumbnail with the same 
   vi.mocked(fetch).mockResolvedValueOnce({ ok: true, blob: () => late } as Response);
   const stale = preloadFolderThumbnail(original, "https://media/before").catch(error => error.name);
   await Promise.resolve();
+  expect(joinFolderThumbnailLoad(current)).toBeUndefined();
+  expect(joinFolderThumbnailLoad({ ...original, modifiedAtMs: 2 })).toBeUndefined();
+  const joining = joinFolderThumbnailLoad(original)?.catch(error => error.name);
   await preloadFolderThumbnail(current, "https://media/after");
   const ready = getFolderThumbnail(current);
   expect(ready).toBeDefined();
   finish(new Blob(["old"]));
-  await stale;
+  expect(await stale).toBe("AbortError");
+  expect(await joining).toBe("AbortError");
   expect(getFolderThumbnail(current)).toBe(ready);
   expect(getFolderThumbnail(original)).toBeUndefined();
   expect(revokeUrl).not.toHaveBeenCalledWith(ready?.url);

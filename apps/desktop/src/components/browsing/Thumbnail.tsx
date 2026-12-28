@@ -468,7 +468,11 @@ export function Thumbnail({
     if (source) {
       markBrowserImageReady(source, size, image, result?.resource?.resourceId);
       if (result?.renderLevel === "thumbnail" || (!large && directSource)) {
+        // The folder copy may outlive both this mount and the general image cache.
+        const id = result?.resource?.resourceId;
+        const release = id ? retainMediaResource(id) : undefined;
         void preloadFolderThumbnail(asset, source, result?.geometry)
+          .finally(release)
           .then(() => { if (getFolderThumbnail(asset)) discardBrowserImageResource(source); })
           .catch((error) => {
             console.warn(`[OxyPreview] thumbnail retention failed for ${asset.name}`, error);

@@ -18,6 +18,7 @@ const apiMocks = vi.hoisted(() => ({
   generatedPreview: vi.fn(),
   renewMediaResource: vi.fn((_id: string) => Promise.resolve(true)),
   releaseMediaResource: vi.fn(() => Promise.resolve()),
+  preloadFolderThumbnail: vi.fn(() => Promise.resolve()),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -32,7 +33,7 @@ vi.mock("@tauri-apps/api/core", () => ({ convertFileSrc: (path: string) => path 
 // browser probe; these tests isolate the existing native-image lease lifecycle.
 vi.mock("@/lib/cache/folderThumbnailCache", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/cache/folderThumbnailCache")>(),
-  preloadFolderThumbnail: async () => undefined,
+  preloadFolderThumbnail: apiMocks.preloadFolderThumbnail,
   getFolderThumbnail: () => undefined,
   useFolderThumbnail: () => apiMocks.folderThumbnail,
 }));
@@ -404,6 +405,20 @@ describe("filmstrip thumbnail display retention", () => {
     await act(async () => projectStage("thumbnail", 2));
     expect(apiMocks.renewMediaResource).not.toHaveBeenCalledWith("thumbnail");
     expect(container.querySelectorAll("img")).toHaveLength(1);
+  });
+
+  it("keeps the visible transfer alive after unmount and general image eviction", async () => {
+    let finish!: () => void;
+    apiMocks.preloadFolderThumbnail.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+    project(2, "copying");
+    await render("visible");
+    await act(async () => container.querySelector("img")!.dispatchEvent(new Event("load")));
+    await act(async () => root.render(null));
+    discardBrowserImageResource("http://oxy-media.localhost/resource/copying");
+    await Promise.resolve();
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("copying");
+    await act(async () => finish());
+    expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("copying");
   });
 
   it("preserves the displayed resource ID across projection replacement until load", async () => {

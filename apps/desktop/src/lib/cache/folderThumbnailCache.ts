@@ -246,22 +246,34 @@ async function loadFolderThumbnail(
   }
 }
 
-/** Visible mounts and background preloads share fetch/decode work by source.
- * A cancelled consumer releases only its subscription; the last one cancels I/O.
- */
+/** Join only a live transfer. A waiting native request can still be promoted. */
+export function joinFolderThumbnailLoad(asset: AssetSummary, signal?: AbortSignal): Promise<void> | undefined {
+  const source = pending.get(asset.path);
+  if (!source?.load || source.load.controller.signal.aborted || source.key !== folderThumbnailKey(asset)) return;
+  return subscribeLoad(source, source.load, signal);
+}
+
 export async function preloadFolderThumbnail(
   asset: AssetSummary, url: string, geometry?: PreviewGeometry, signal?: AbortSignal,
-  expectedGeneration = generation,
 ): Promise<void> {
+  return startFolderThumbnailLoad(asset, url, geometry, signal)?.consumer;
+}
+
+/** The queue and native lease follow the physical transfer, even if the
+ * initiating consumer leaves while another subscriber is still reading.
+ */
+export function startFolderThumbnailLoad(
+  asset: AssetSummary, url: string, geometry?: PreviewGeometry, signal?: AbortSignal,
+): { consumer: Promise<void>; transfer: Promise<void> } | undefined {
   signal?.throwIfAborted();
-  if (expectedGeneration !== generation || getFolderThumbnail(asset)) return;
+  if (getFolderThumbnail(asset)) return;
   const key = folderThumbnailKey(asset);
   const source = claim(asset.path, key);
   let load = source.load;
   if (!load || load.controller.signal.aborted) {
     const controller = new AbortController();
     const created: PendingLoad = { controller, consumers: 0, promise: Promise.resolve() };
-    created.promise = loadFolderThumbnail(asset, url, geometry, controller.signal, expectedGeneration)
+    created.promise = loadFolderThumbnail(asset, url, geometry, controller.signal, generation)
       .finally(() => {
         if (source.load === created) source.load = undefined;
         forgetIdle(asset.path, source);
@@ -269,7 +281,10 @@ export async function preloadFolderThumbnail(
     load = created;
     source.load = created;
   }
-  const shared = load;
+  return { consumer: subscribeLoad(source, load, signal), transfer: load.promise };
+}
+
+async function subscribeLoad(source: PendingSource, shared: PendingLoad, signal?: AbortSignal) {
   shared.consumers += 1;
   let abort: (() => void) | undefined;
   try {

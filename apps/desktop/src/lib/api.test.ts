@@ -226,6 +226,45 @@ describe("generated preview cancellation", () => {
     await expect(task).resolves.toMatchObject({ name: "AbortError" });
   });
 
+  it("shares a running transfer, its slot and native lease until the last reader leaves", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    mocks.invoke.mockImplementation(async (command: string) =>
+      command === "get_preview" ? thumbnailProjection("reading") : true);
+    const fetcher = vi.fn((_url: string, { signal }: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }));
+    vi.stubGlobal("fetch", fetcher);
+    const loupe = new AbortController();
+    const background = new AbortController();
+    const first = preloadAssetThumbnail(asset, loupe.signal, "loupe").catch(error => error);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const second = preloadAssetThumbnail(asset, background.signal).catch(error => error);
+    let unblock!: () => void;
+    const held = new Promise<void>(resolve => { unblock = resolve; });
+    const next = vi.fn(() => held);
+    const probes = Array.from({ length: browserImageWorkerCount }, () =>
+      browserPreloadQueue.enqueue(0, undefined, next));
+    try {
+      loupe.abort();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mocks.invoke.mock.calls.filter(([name]) => name === "get_preview")).toHaveLength(1);
+      expect(mocks.invoke.mock.calls.filter(([name]) => name === "renew_media_resource")).toHaveLength(1);
+      expect(mocks.invoke).not.toHaveBeenCalledWith("release_media_resource", expect.anything());
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(next).toHaveBeenCalledTimes(browserImageWorkerCount - 1);
+      expect(fetcher.mock.calls[0][1].signal.aborted).toBe(false);
+      await expect(first).resolves.toMatchObject({ name: "AbortError" });
+    } finally {
+      background.abort();
+      unblock();
+      await Promise.all([first, second, ...probes]);
+    }
+    await expect(second).resolves.toMatchObject({ name: "AbortError" });
+    expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(mocks.invoke).toHaveBeenCalledWith("release_media_resource", { resourceId: "reading" });
+  });
+
   it("never fetches a thumbnail replaced during media lease renewal", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
     const fetcher = vi.fn().mockRejectedValue(new Error("stale fetch"));

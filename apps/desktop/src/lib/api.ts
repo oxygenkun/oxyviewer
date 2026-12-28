@@ -144,7 +144,9 @@ function demoEffectiveTagIds(path: string): Set<number> {
   return new Set(demoAssetTags.get(path) ?? []);
 }
 
-import { getFolderThumbnail, getFolderThumbnailGeneration, preloadFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
+import {
+  getFolderThumbnail, getFolderThumbnailGeneration, joinFolderThumbnailLoad, startFolderThumbnailLoad,
+} from "@/lib/cache/folderThumbnailCache";
 import { browserPreloadQueue, orderedPriorityWeight } from "@/lib/preview/previewQueue";
 import { acceptImageProjection, getImageProjection } from "@/lib/projection/imageProjection";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
@@ -1328,36 +1330,30 @@ export async function preloadAssetThumbnail(
 ): Promise<void> {
   signal?.throwIfAborted();
   if (getFolderThumbnail(asset)) return;
+  const active = joinFolderThumbnailLoad(asset, signal);
+  if (active) return active;
   const generation = getFolderThumbnailGeneration();
   const directSource = previewUrl(asset);
-  if (directSource) {
-    await browserPreloadQueue.enqueue(
-      orderedPriorityWeight(priority, rank),
-      signal,
-      () => preloadFolderThumbnail(asset, directSource, undefined, signal, generation),
-    );
-    return;
-  }
-  const result = await generatedPreview(asset, "thumbnail", signal, priority, rank);
-  if (result) {
-    const id = result.resource?.resourceId;
-    const release = id ? retainMediaResource(id) : undefined;
-    try {
-      await browserPreloadQueue.enqueue(
-        orderedPriorityWeight(priority, rank),
-        signal,
-        async () => {
-          signal?.throwIfAborted();
-          if (generation !== getFolderThumbnailGeneration()) return;
-          if (id && !await renewMediaResource(id)) throw new Error("Thumbnail resource expired before preload");
-          // The source may have changed while waiting for a slot or a lease.
-          const current = getImageProjection(asset.path, "thumbnail");
-          if (current?.result?.url !== result.url) return;
-          await preloadFolderThumbnail(asset, result.url, result.geometry, signal, generation);
-        },
-      );
-    } finally { release?.(); }
-  }
+  const result = directSource ? undefined : await generatedPreview(asset, "thumbnail", signal, priority, rank);
+  const url = directSource ?? result?.url;
+  if (!url) return;
+  const id = result?.resource?.resourceId;
+  const release = id ? retainMediaResource(id) : undefined;
+  return new Promise<void>((resolve, reject) => {
+    const transfer = browserPreloadQueue.enqueue(orderedPriorityWeight(priority, rank), signal, async () => {
+      if (generation !== getFolderThumbnailGeneration() || getFolderThumbnail(asset)) return;
+      if (id && !await renewMediaResource(id)) throw new Error("Thumbnail resource expired before preload");
+      // Renewal can race both a folder reset and a new source at the same path.
+      if (generation !== getFolderThumbnailGeneration()) return;
+      if (result && getImageProjection(asset.path, "thumbnail")?.result?.url !== url) return;
+      const load = startFolderThumbnailLoad(asset, url, result?.geometry, signal);
+      if (!load) return;
+      // A cancelled subscriber can move on before the queue frees this slot.
+      load.consumer.then(resolve, reject);
+      return load.transfer;
+    });
+    transfer.finally(release).then(resolve, reject);
+  });
 }
 
 export async function startHeifFull(
