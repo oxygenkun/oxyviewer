@@ -126,7 +126,13 @@ impl HeifDecodeService {
         let source_revision = crate::cache::SourceRevision::observe(path)?;
         let display_sharpening =
             crate::formats::heif::quirks::sony::display_sharpening(path, display_sharpening);
+        if cancellation.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         let size = libheif::dimensions(path)?;
+        if cancellation.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         let cached = crate::pipeline::heif::artifact::cached_heif_full_display(
             path,
             cache_dir,
@@ -144,6 +150,21 @@ impl HeifDecodeService {
             |result| (result.path, HeifBackendPlan::cached_artifact()),
         );
         let selected_backend = backend_plan.first();
+        // FFmpeg may read the source to count tiles. Probe before taking
+        // publication and state locks, then recheck selection under the locks.
+        let backend = selected_backend.kind();
+        #[cfg(target_os = "windows")]
+        let expected_tiles = if backend == HeifBackendKind::FfmpegSoftware {
+            crate::backends::ffmpeg_heif::tile_count(path, &|| cancellation.is_cancelled())
+                .unwrap_or_else(|_| {
+                    tile_coordinates(size.width, size.height, DEFAULT_TILE_SIZE).len()
+                })
+        } else {
+            tile_coordinates(size.width, size.height, DEFAULT_TILE_SIZE).len()
+        } as u32;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        let expected_tiles =
+            tile_coordinates(size.width, size.height, DEFAULT_TILE_SIZE).len() as u32;
         let id = format!(
             "heif-{}",
             self.next_session.fetch_add(1, Ordering::Relaxed) + 1
@@ -173,19 +194,6 @@ impl HeifDecodeService {
             cancelled: cancellation.shared_flag(),
             backend_plan,
         });
-        let backend = selected_backend.kind();
-        #[cfg(target_os = "windows")]
-        let expected_tiles = if backend == HeifBackendKind::FfmpegSoftware {
-            crate::backends::ffmpeg_heif::tile_count(path, &|| cancellation.is_cancelled())
-                .unwrap_or_else(|_| {
-                    tile_coordinates(size.width, size.height, DEFAULT_TILE_SIZE).len()
-                })
-        } else {
-            tile_coordinates(size.width, size.height, DEFAULT_TILE_SIZE).len()
-        } as u32;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        let expected_tiles =
-            tile_coordinates(size.width, size.height, DEFAULT_TILE_SIZE).len() as u32;
         Ok(HeifDecodeSession {
             id,
             generation,
@@ -334,6 +342,9 @@ impl HeifDecodeService {
                 #[cfg(not(target_os = "macos"))]
                 let sharpen_on_crop = display_sharpening;
                 for (x, y) in tile_coordinates(image.width(), image.height(), session.tile_size) {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err(MediaError::Cancelled);
+                    }
                     let tile = crop_rgba(&image, x, y, session.tile_size, sharpen_on_crop);
                     let event = tile_event(session, x, y, tile.width, tile.height, false);
                     if display_sharpening {
@@ -618,9 +629,10 @@ fn decode_session_backend(
         }),
         #[cfg(target_os = "macos")]
         PlannedHeifBackend::Platform(_) => Ok(SessionDecode::Image {
-            image: crate::backends::apple_image_io::decode_rgba8(
+            image: crate::backends::apple_image_io::decode_rgba8_cancellable(
                 path,
                 session.width.max(session.height),
+                cancelled,
             )?,
             codec: "Apple ImageIO HEIF decoder",
             presentation,

@@ -149,7 +149,15 @@ pub fn can_decode(path: &Path) -> Result<(), MediaError> {
 }
 
 pub fn decode_rgba8(path: &Path, max_size: u32) -> Result<DynamicImage, MediaError> {
-    read_rgba8(path, max_size, DecodeMode::Image)
+    decode_rgba8_cancellable(path, max_size, &|| false)
+}
+
+pub(crate) fn decode_rgba8_cancellable(
+    path: &Path,
+    max_size: u32,
+    cancelled: &impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
+    read_rgba8(path, max_size, DecodeMode::Image, cancelled)
 }
 
 /// Decode the isolated camera item as a primary so ImageIO cannot select
@@ -160,11 +168,12 @@ pub(crate) fn camera_thumbnail(bytes: &[u8]) -> Result<DynamicImage, MediaError>
         &[],
         crate::delivery::THUMBNAIL_EDGE,
         DecodeMode::Image,
+        &|| false,
     )
 }
 
 pub(crate) fn embedded_thumbnail(path: &Path, max_size: u32) -> Result<RgbaImage, MediaError> {
-    read_rgba8(path, max_size, DecodeMode::Embedded).map(DynamicImage::into_rgba8)
+    read_rgba8(path, max_size, DecodeMode::Embedded, &|| false).map(DynamicImage::into_rgba8)
 }
 
 enum DecodeMode {
@@ -175,10 +184,18 @@ enum DecodeMode {
     SerialReference,
 }
 
-fn read_rgba8(path: &Path, max_size: u32, mode: DecodeMode) -> Result<DynamicImage, MediaError> {
+fn read_rgba8(
+    path: &Path,
+    max_size: u32,
+    mode: DecodeMode,
+    cancelled: &impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let input = crate::media_input::MediaInput::open(path)?;
     let extension = super::apple_core_image::raw_extension(path);
-    read_rgba8_bytes(input.bytes(), extension, max_size, mode)
+    read_rgba8_bytes(input.bytes(), extension, max_size, mode, cancelled)
 }
 
 /// Decode a validated, in-memory HEIF picture at its declared extent.
@@ -190,11 +207,28 @@ pub(crate) fn decode_heif_bytes(
     if size.0.min(size.1) == 0 || size.0.max(size.1) > 4096 {
         return Err(MediaError::UnqualifiedFrameRepresentation);
     }
-    let image = read_rgba8_bytes(bytes, &[], size.0.max(size.1), DecodeMode::HeifItem)?;
+    let image = read_rgba8_bytes(
+        bytes,
+        &[],
+        size.0.max(size.1),
+        DecodeMode::HeifItem,
+        &|| false,
+    )?;
     if (image.width(), image.height()) != size {
         return Err(MediaError::UnqualifiedFrameRepresentation);
     }
     Ok(image)
+}
+
+// ImageIO owns this allocation until a successful decode hands it to us.
+// A superseded Full should never allocate a second full-size Rust buffer.
+struct NativePixels(*mut u8);
+impl Drop for NativePixels {
+    fn drop(&mut self) {
+        // SAFETY: Non-null output of the successful native decode,
+        // released exactly once using the paired allocator.
+        unsafe { oxy_apple_image_io_free(self.0) };
+    }
 }
 
 fn read_rgba8_bytes(
@@ -202,7 +236,11 @@ fn read_rgba8_bytes(
     extension: &[u8],
     max_size: u32,
     mode: DecodeMode,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<DynamicImage, MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let mut pixels = ptr::null_mut();
     let mut pixels_len = 0;
     let mut width = 0;
@@ -235,6 +273,13 @@ fn read_rgba8_bytes(
             "decode failed at native stage {status}"
         )));
     }
+    if pixels.is_null() {
+        return Err(native_error("decoded RGBA length mismatch"));
+    }
+    let pixels = NativePixels(pixels);
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
     let expected_len = usize::try_from(width)
         .ok()
         .and_then(|width| width.checked_mul(4))
@@ -244,14 +289,12 @@ fn read_rgba8_bytes(
                 .and_then(|height| stride.checked_mul(height))
         })
         .ok_or_else(|| native_error("decoded image buffer size overflow"))?;
-    if pixels.is_null() || pixels_len != expected_len {
-        if !pixels.is_null() {
-            unsafe { oxy_apple_image_io_free(pixels) };
-        }
+    if pixels_len != expected_len || pixels_len > isize::MAX as usize {
         return Err(native_error("decoded RGBA length mismatch"));
     }
-    let data = unsafe { slice::from_raw_parts(pixels, pixels_len).to_vec() };
-    unsafe { oxy_apple_image_io_free(pixels) };
+    // SAFETY: The decoder returned a live buffer of this exact byte length.
+    let data = unsafe { slice::from_raw_parts(pixels.0, pixels_len).to_vec() };
+    drop(pixels);
     let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_vec(width, height, data)
         .ok_or_else(|| native_error("decoded image buffer dimensions do not match"))?;
     Ok(DynamicImage::ImageRgba8(image))
@@ -399,13 +442,31 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
         for name in ["DSC_0090.HIF", "AJKL0637.HIF"] {
             let path = root.join(name);
-            let serial = read_rgba8(&path, 4096, DecodeMode::SerialReference).unwrap();
+            let serial = read_rgba8(&path, 4096, DecodeMode::SerialReference, &|| false).unwrap();
             let preview = decode_rgba8(&path, 4096).unwrap();
             assert_eq!((preview.width(), preview.height()), (4096, 2730));
             assert_eq!(preview.width(), serial.width());
             assert_eq!(preview.height(), serial.height());
             assert!(preview.as_bytes() == serial.as_bytes(), "{name}");
         }
+    }
+
+    #[test]
+    fn cancelled_image_io_skips_open_and_rejects_native_pixels_before_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cancel.png");
+        assert!(matches!(
+            decode_rgba8_cancellable(&path, 8, &|| true),
+            Err(MediaError::Cancelled)
+        ));
+        RgbaImage::new(8, 8).save(&path).unwrap();
+        let checks = std::cell::Cell::new(0);
+        let result = decode_rgba8_cancellable(&path, 8, &|| {
+            checks.set(checks.get() + 1);
+            checks.get() == 3
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(decode_rgba8(&path, 8).unwrap().width(), 8);
     }
 
     #[test]
