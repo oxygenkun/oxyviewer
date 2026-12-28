@@ -561,6 +561,7 @@ async function main() {
       enterLoupe: scenario.enterLoupe,
       scrollToEnd: scenario.scrollToEnd,
       resourceStress: scenario.resourceStress,
+      expectedAssets: scenario.expectedAssets,
       awaitMarks: awaitMarks ?? ["harness:first-page-painted"],
       timeoutMs: scenario.timeoutMs,
       reportPath: path.join(REPORTS_DIR, reportName),

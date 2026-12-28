@@ -249,6 +249,12 @@ peak entries/encoded bytes 不越过配置，等待发布宽限和一次 10 秒�
 
 ### UI cache return and small-thumbnail pressure
 
+`folder-thumbnail-retention-small` exercises the explicit 96-item threshold.
+For a private directory use `"resourceStress": "folder-thumbnails"` and set
+`expectedAssets` to its number of direct photo entries. The default is 1,100.
+The probe waits for the threshold and checks that every listed thumbnail is
+decoded before scrolling back and forth.
+
 `navigation-cache-jpeg` and `navigation-cache-hif` warm two assets through the
 real loupe, then alternate four times (HEIF runs both unsharpened artifact and sharpened
 canvas presentations). Each return must commit the correct asset
