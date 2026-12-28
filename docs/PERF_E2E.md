@@ -345,6 +345,12 @@ The 800/150 ms first-preview budgets are unchanged.
 
 ### 选择后立即放大
 
+修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。
+只改一端可选 `pnpm test:zoom:web` 或 `pnpm test:zoom:rust`。
+前者检查报告校验、快捷键、平移、邻图和 HEIF 瓦片，后者检查 GPUI 单图、
+Full 选择与取消、邻图和缩略图租约。Rust 复用工作区测试的构建配置，
+首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
+
 日常 WebView 改动用 `pnpm perf:zoom` 做一次快速检查。使用包含最新前端的
 Release 构建，可加 `--app <可执行文件>`。它只打开一次隔离窗口，非递归读取
 [归档夹具](../tests/fixtures/README.md)根目录中的 3 张 HIF 和 2 张 ARW。
