@@ -29,7 +29,7 @@ mod preview_pixels;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use preview_pixels::embedded_heif_base;
 pub use preview_pixels::{
-    LargeJpeg, PackedPreview, copy_rgba_tile, full_artifact_pixels, full_pixels,
+    LargeJpeg, PackedPreview, copy_bgra_frame, full_artifact_pixels, full_pixels,
     full_pixels_cancellable, into_bgra_frame, preview_pixels, preview_pixels_cancellable,
     tile_pixels,
 };

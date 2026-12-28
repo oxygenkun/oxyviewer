@@ -1,7 +1,7 @@
 //! Retain a bounded native-pixel window over a large opaque JPEG. Decoding
 //! runs on one replaceable worker. Selection and viewport changes cancel it.
 use super::{Loupe, Tile};
-use crate::{Viewer, app::preview::drawable};
+use crate::Viewer;
 use async_channel::Sender;
 use gpui::{Context, Task};
 use oxy_media::LargeJpeg;
@@ -64,13 +64,13 @@ impl Region {
                 let w = TILE.min(self.w - x);
                 let h = TILE.min(self.h - y);
                 let pixels =
-                    oxy_media::copy_rgba_tile(image, x, y, w, h).map_err(|e| e.to_string())?;
+                    oxy_media::copy_bgra_frame(image, x, y, w, h).map_err(|e| e.to_string())?;
                 tiles.push(Tile {
                     x: self.x + x,
                     y: self.y + y,
                     w,
                     h,
-                    image: drawable(pixels),
+                    image: Arc::new(gpui::RenderImage::new([pixels])),
                 });
             }
         }

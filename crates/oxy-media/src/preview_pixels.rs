@@ -425,14 +425,15 @@ pub fn into_bgra_frame(mut pixels: RgbaImage) -> image::Frame {
     image::Frame::new(pixels)
 }
 
-/// Copy only the visible rows of an upload tile from an admitted RGBA frame.
-pub fn copy_rgba_tile(
+/// Copy only the visible rows into native window channel order. Keep the
+/// admitted source untouched for subsequent tiles and preserve alpha exactly.
+pub fn copy_bgra_frame(
     pixels: &RgbaImage,
     x: u32,
     y: u32,
     width: u32,
     height: u32,
-) -> Result<RgbaImage, MediaError> {
+) -> Result<image::Frame, MediaError> {
     if width == 0
         || height == 0
         || x.checked_add(width)
@@ -444,7 +445,22 @@ pub fn copy_rgba_tile(
     }
     let stride = pixels.width() as usize * 4;
     let start = y as usize * stride + x as usize * 4;
-    copy_rows(&pixels.as_raw()[start..], stride, width, height)
+    let mut output = Vec::with_capacity(width as usize * height as usize);
+    for row in pixels.as_raw()[start..]
+        .chunks(stride)
+        .take(height as usize)
+    {
+        output.extend(
+            row[..width as usize * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|&[r, g, b, a]| [b, g, r, a]),
+        );
+    }
+    let tile = RgbaImage::from_raw(width, height, output.into_flattened())
+        .ok_or(MediaError::InvalidMediaRequest)?;
+    Ok(image::Frame::new(tile))
 }
 
 fn copy_rows(
@@ -506,14 +522,14 @@ mod tests {
     #[test]
     fn upload_rows_preserve_edges_and_drop_padding() {
         let source = RgbaImage::from_fn(5, 3, |x, y| image::Rgba([x as u8, 9, y as u8, 77]));
-        let crop = copy_rgba_tile(&source, 3, 1, 2, 2).unwrap();
-        assert_eq!(
-            crop,
-            image::imageops::crop_imm(&source, 3, 1, 2, 2).to_image()
-        );
-        assert_eq!(copy_rgba_tile(&source, 0, 0, 5, 3).unwrap(), source);
-        assert!(copy_rgba_tile(&source, u32::MAX, 1, 2, 2).is_err());
-        assert!(copy_rgba_tile(&source, 0, 2, 1, 2).is_err());
+        for (x, y, w, h) in [(3, 1, 2, 2), (0, 0, 5, 3), (4, 2, 1, 1), (1, 0, 3, 3)] {
+            let expected = image::imageops::crop_imm(&source, x, y, w, h).to_image();
+            let tile = copy_bgra_frame(&source, x, y, w, h).unwrap();
+            assert_eq!(tile.buffer(), into_bgra_frame(expected).buffer());
+        }
+        assert!(copy_bgra_frame(&source, 1, 1, 0, 1).is_err());
+        assert!(copy_bgra_frame(&source, u32::MAX, 1, 2, 2).is_err());
+        assert!(copy_bgra_frame(&source, 0, 2, 1, 2).is_err());
         let tile = tile_pixels(crate::HeifTile {
             width: 1,
             height: 2,
