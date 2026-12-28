@@ -1498,6 +1498,85 @@ mod tests {
     }
 
     #[test]
+    fn returning_to_a_photo_waits_for_a_real_full_slot_and_shares_the_new_producer() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = CoreRuntime::default();
+        let thumbnail = thumbnail_queue(directory.path());
+        let queues = PreviewQueue {
+            loupe: RenderQueue::new(
+                app.clone(),
+                Arc::clone(&thumbnail.library),
+                Arc::clone(&thumbnail.persistent),
+                Arc::clone(&thumbnail.cache),
+                RenderLevel::Full,
+            ),
+            thumbnail,
+        };
+        let timeout = Duration::from_secs(3);
+        let a = directory.path().join("a.png");
+        let b = directory.path().join("b.hif");
+        image::RgbImage::new(8, 4).save(&a).unwrap();
+
+        // Model native calls that cannot return as soon as cancellation is set.
+        // Wait for each actual worker to enter the call before changing selection.
+        let occupy = |id: &str, path: &std::path::Path| {
+            let (entered, started) = mpsc::channel();
+            let (release, gate) = mpsc::channel::<()>();
+            let selection = queues.select_full(path);
+            queues
+                .enqueue_full_session(id.into(), path.into(), selection, move |token| {
+                    entered.send(token).unwrap();
+                    let _ = gate.recv_timeout(timeout);
+                })
+                .unwrap();
+            (release, started.recv_timeout(timeout).unwrap(), selection)
+        };
+        let (release_a, old_a, original) = occupy("first-a", &a);
+        let (release_b, old_b, _) = occupy("b", &b);
+        let current = queues.select_full(&a);
+        assert!(current > original);
+        assert!(old_a.is_cancelled() && old_b.is_cancelled());
+        let request = |id: &str, selection| {
+            queues.request(
+                &app,
+                PreviewRequest {
+                    selection: Some(selection),
+                    request_id: id.into(),
+                    path: a.clone(),
+                    preview_dir: directory.path().join("previews"),
+                    level: RenderLevel::Full,
+                    priority: PreviewPriority::Loupe,
+                    rank: 0,
+                },
+            )
+        };
+        assert!(request("late-a", original).is_err());
+        let (initial, first) = request("return", current).unwrap();
+        let (joined, second) = request("zoom", current).unwrap();
+        assert_eq!(initial.valid_at, joined.valid_at);
+        let snapshot = queues.loupe.debug_snapshot().unwrap();
+        assert_eq!(snapshot.active.len(), 2);
+        assert_eq!(snapshot.pending.len(), 1);
+        assert_eq!(snapshot.pending[0].consumers, 2);
+
+        release_b.send(()).unwrap();
+        let ready = first.recv_timeout(timeout).unwrap().unwrap();
+        let zoom = second.recv_timeout(timeout).unwrap().unwrap();
+        assert_eq!(ready.valid_at, initial.valid_at);
+        assert_eq!(zoom.valid_at, ready.valid_at);
+        let resource = ready.result.unwrap().resource.unwrap();
+        assert_eq!(
+            zoom.result.unwrap().resource.unwrap().resource_id,
+            resource.resource_id
+        );
+        oxy_media::shared_resource_registry().release(&resource.resource_id);
+        assert!(!app.shutdown(Duration::ZERO));
+        release_a.send(()).unwrap();
+        assert!(app.shutdown(timeout));
+        assert!(queues.loupe.debug_snapshot().unwrap().active.is_empty());
+    }
+
+    #[test]
     fn full_selection_cancels_active_and_pending_artifacts_and_sessions() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("first.hif");
