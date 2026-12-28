@@ -1,7 +1,7 @@
 import { generatedPreview, previewUrl, renewMediaResource } from "@/lib/api";
 import { isBrowserImagePreloading, preloadBrowserImage } from "@/lib/cache/browserImageCache";
-import { hasMediaResourceOwner, retainMediaResource } from "@/lib/cache/mediaResourceLease";
-import { getImageProjection, noteReleasedFullPreload, subscribeImagePath } from "@/lib/projection/imageProjection";
+import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
+import { getImageProjection, noteFullPreload, subscribeImagePath } from "@/lib/projection/imageProjection";
 import type { AssetSummary, PreviewResult } from "@/types";
 
 /** Wait through RAW's interim camera JPEG before advancing to the next photo. */
@@ -54,7 +54,7 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
     if (current?.result?.url !== result.url) return;
     await preloadBrowserImage(result.url, signal, id, result);
   } finally {
+    if (id) noteFullPreload(asset.path, id);
     release?.();
-    if (id && !hasMediaResourceOwner(id)) noteReleasedFullPreload(asset.path, id);
   }
 }

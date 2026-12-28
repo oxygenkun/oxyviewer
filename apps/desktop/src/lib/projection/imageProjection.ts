@@ -1,4 +1,4 @@
-import { releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
+import { mediaResourceOwners, releaseUnretainedMediaResource, type MediaResourceOwners } from "@/lib/cache/mediaResourceLease";
 import { useCallback, useSyncExternalStore } from "react";
 import type { ImageProjection, PreviewResult, RenderLevel } from "@/types";
 import type { PreviewResult as NativePreviewResult } from "@/generated/contracts";
@@ -18,17 +18,19 @@ export interface ImageProjectionMirror extends Omit<ImageProjection, "result"> {
 // changed path. React snapshots are the immutable individual level records.
 type Levels = Partial<Record<RenderLevel, ImageProjectionMirror>>;
 const records = new Map<string, Levels>();
-// A neighbor can lose its last lease without leaving decoded pixels.
-// Keep this local observation separate from the ordered native snapshot.
-const releasedPreloads = new WeakSet<ImageProjectionMirror>();
+// The last owner can leave after a successful preload, e.g. on pixel eviction.
+// A later mount's retain must not turn that old lease back into a live one.
+const preloadOwners = new WeakMap<ImageProjectionMirror, MediaResourceOwners>();
 
-export function noteReleasedFullPreload(path: string, id: string) {
+export function noteFullPreload(path: string, id: string) {
   const current = getImageProjection(path, "full");
-  if (current?.result?.resource?.resourceId === id) releasedPreloads.add(current);
+  if (current?.result?.resource?.resourceId !== id || preloadOwners.has(current)) return;
+  const group = mediaResourceOwners(id);
+  if (group) preloadOwners.set(current, group);
 }
 
 export function releasedFullPreload(record?: ImageProjectionMirror) {
-  return record && releasedPreloads.has(record) ? record.result?.resource?.resourceId : undefined;
+  return record && preloadOwners.get(record)?.count === 0 ? record.result?.resource?.resourceId : undefined;
 }
 
 const listeners = new Map<string, Set<() => void>>();
@@ -106,8 +108,9 @@ export function acceptImageProjection(projection: ImageProjection) {
     : current?.sourceRevision === projection.sourceRevision ? current.result : undefined;
   const levels = records.get(path) ?? {};
   levels[level] = { ...projection, result };
-  if (result?.resource && releasedFullPreload(current) === result.resource.resourceId) {
-    releasedPreloads.add(levels[level]);
+  if (level === "full" && current && result?.resource && current.result?.resource?.resourceId === result.resource.resourceId) {
+    const group = preloadOwners.get(current);
+    if (group) preloadOwners.set(levels[level], group);
   }
   records.set(path, levels);
   if (current) {

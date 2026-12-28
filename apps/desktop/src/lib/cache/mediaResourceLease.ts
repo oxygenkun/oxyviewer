@@ -3,23 +3,29 @@ import { releaseMediaResource } from "@/lib/api";
 // Projection/query results can be shared by a thumbnail and the loupe. The
 // backend lease is per resource, not per component: only the last local owner
 // may release it. Renewal and expired-resource recovery stay with each owner.
-const owners = new Map<string, number>();
+type Owners = { count: number };
+export type MediaResourceOwners = Readonly<Owners>;
+const owners = new Map<string, Owners>();
 const pendingReleases = new Set<string>();
 
-export function hasMediaResourceOwner(resourceId: string): boolean {
-  return owners.has(resourceId);
+// Observing the current owner group does not retain a resource. Once its
+// count reaches zero, reacquiring the same descriptor starts a new group.
+export function mediaResourceOwners(resourceId: string): MediaResourceOwners | undefined {
+  return owners.get(resourceId);
 }
 
 export function retainMediaResource(resourceId: string): () => void {
-  owners.set(resourceId, (owners.get(resourceId) ?? 0) + 1);
+  let group = owners.get(resourceId);
+  if (!group) {
+    group = { count: 0 };
+    owners.set(resourceId, group);
+  }
+  group.count++;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    const remaining = (owners.get(resourceId) ?? 1) - 1;
-    if (remaining > 0) {
-      owners.set(resourceId, remaining);
-    } else {
+    if (--group.count === 0) {
       owners.delete(resourceId);
       releaseUnretainedMediaResource(resourceId);
     }

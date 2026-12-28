@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { releaseMediaResource } from "@/lib/api";
-import { releaseUnretainedMediaResource, retainMediaResource } from "./mediaResourceLease";
+import { mediaResourceOwners, releaseUnretainedMediaResource, retainMediaResource } from "./mediaResourceLease";
 
 vi.mock("@/lib/api", () => ({ releaseMediaResource: vi.fn(async () => {}) }));
 
@@ -30,6 +30,22 @@ describe("shared media resource ownership", () => {
     next();
     await Promise.resolve();
     expect(releaseMediaResource).toHaveBeenCalledExactlyOnceWith("strict");
+  });
+
+  it("keeps the original group at zero when a released descriptor is remounted", async () => {
+    const preload = retainMediaResource("neighbor");
+    const group = mediaResourceOwners("neighbor");
+    const pixels = retainMediaResource("neighbor");
+    preload();
+    expect(group?.count).toBe(1);
+    pixels();
+    await Promise.resolve();
+    expect(releaseMediaResource).toHaveBeenCalledExactlyOnceWith("neighbor");
+    const selected = retainMediaResource("neighbor");
+    expect(group?.count).toBe(0);
+    expect(mediaResourceOwners("neighbor")?.count).toBe(1);
+    selected();
+    await Promise.resolve();
   });
 
   it("coalesces late unclaimed results and tolerates failed teardown IPC", async () => {

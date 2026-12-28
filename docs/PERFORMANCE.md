@@ -384,8 +384,12 @@ result. A foreground selection always proceeds.
 After renewing a native lease, preloads recheck the registered URL before
 fetching. Invalidating a speculative Full cancels its pending browser load.
 A rejected decode cannot populate either image cache. Mounted images keep
-their own leases. The separate folder thumbnail store keeps
-all decoded thumbnails for the active folder.
+their own leases. If evicting a decoded neighbor releases its last lease,
+selecting it still requests Full immediately. The browser keeps the base
+image visible and waits for renewal before loading the old URL. A new
+descriptor or retained pixels can display immediately. Mounting a new
+reader alone cannot confirm the old lease. The separate folder thumbnail
+store keeps all decoded thumbnails for the active folder.
 
 The WebView indexes Rust image projections by path and render level. Each
 accepted revision publishes a new snapshot for that level. A single result

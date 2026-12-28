@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ generated: vi.fn(), renew: vi.fn(), preload: v
 vi.mock("@/lib/api", () => ({ generatedPreview: mocks.generated, previewUrl: () => undefined, renewMediaResource: mocks.renew }));
 vi.mock("@/lib/cache/browserImageCache", () => ({ isBrowserImagePreloading: mocks.loading, preloadBrowserImage: mocks.preload, clearBrowserImageResources: vi.fn(), discardBrowserImageResource: vi.fn() }));
 vi.mock("@/lib/cache/mediaResourceLease", () => ({ retainMediaResource: () => mocks.release,
-  hasMediaResourceOwner: () => false, releaseUnretainedMediaResource: vi.fn() }));
+  mediaResourceOwners: () => ({ count: 1 }), releaseUnretainedMediaResource: vi.fn() }));
 const asset = { id: "raw", path: "/raw", kind: "raw" } as AssetSummary;
 function publish(ready: boolean, path = asset.path) {
   const url = ready ? "full" : "interim";
