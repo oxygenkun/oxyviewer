@@ -1,5 +1,5 @@
 import { retainMediaResource } from "./mediaResourceLease";
-import { clearFolderThumbnails } from "./folderThumbnailCache";
+import { clearFolderThumbnails, drainRetiredUrls } from "./folderThumbnailCache";
 
 interface BrowserImageSize {
   width: number;
@@ -93,6 +93,7 @@ function estimateDecodedBytes(size: BrowserImageSize): number {
 }
 
 function evictOldestResourcesUntilWithinBudget(): void {
+  if (retainedDecodedBytes > BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes) drainRetiredUrls();
   while (
     readyImages.size > BROWSER_IMAGE_RESOURCE_LIMITS.maxEntries
     || retainedDecodedBytes > BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes
@@ -152,6 +153,7 @@ export function markBrowserImageReady(
   // Mounted consumers keep their own pixels and leases. No amount of LRU
   // eviction can fit this image, but its previous entry is now stale.
   if (decodedBytes > BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes) {
+    drainRetiredUrls();
     evictImage(url);
     return;
   }
@@ -170,9 +172,9 @@ export function markBrowserImageReady(
 }
 
 /** Discards all retained resources in response to an explicit app update. */
-export function clearBrowserImageResources(): void {
+export function clearBrowserImageResources(reason: "switch" | "clear" = "clear"): void {
   for (const preload of preloads) preload.invalidate();
-  clearFolderThumbnails();
+  clearFolderThumbnails(reason);
   for (const release of leases.values()) release();
   leases.clear();
   readyImages.clear();
@@ -183,7 +185,7 @@ export function clearBrowserImageResources(): void {
 /** Keeps resources across virtual mounts, but not across asset browsers. */
 export function setBrowserImageResourceScope(scope: string): void {
   if (activeResourceScope !== undefined && activeResourceScope !== scope) {
-    clearBrowserImageResources();
+    clearBrowserImageResources("switch");
   }
   activeResourceScope = scope;
 }

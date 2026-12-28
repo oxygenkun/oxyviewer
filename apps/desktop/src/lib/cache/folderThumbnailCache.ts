@@ -87,7 +87,10 @@ export function getFolderThumbnailStats() {
       unavailable++;
     }
   }
-  return { count: thumbnails.size, decodedBytes, encodedBytes, unavailable, generation };
+  return {
+    count: thumbnails.size, decodedBytes, encodedBytes, unavailable, generation,
+    retiringUrls: retiring.size, retiringBytes,
+  };
 }
 const subscribeResets = (listener: () => void) => {
   resetListeners.add(listener);
@@ -97,17 +100,74 @@ export function useFolderThumbnailGeneration(): number {
   return useSyncExternalStore(subscribeResets, getFolderThumbnailGeneration);
 }
 
-function release(thumbnail: FolderThumbnail): void {
+// Only encoded Blob URLs can outlive a directory switch. Never queue an
+// Image, native descriptor or path that could refer to a new generation.
+const MAX_RETIRING_BYTES = 32 * 1024 * 1024;
+const MAX_RETIRING_URLS = 4096;
+const URLS_PER_SLICE = 128;
+const RETIRE_INTERVAL_MS = 1000 / 120;
+const retiring = new Map<string, number>();
+let retiringBytes = 0;
+let retirementTimer: number | undefined;
+
+export function drainRetiredUrls() {
+  if (retirementTimer === undefined) return;
+  window.clearTimeout(retirementTimer);
+  retirementTimer = undefined;
+  window.removeEventListener("pagehide", drainRetiredUrls);
+  document.removeEventListener("visibilitychange", drainIfHidden);
+  for (const url of retiring.keys()) URL.revokeObjectURL(url);
+  retiring.clear();
+  retiringBytes = 0;
+}
+
+function drainIfHidden() {
+  if (document.hidden) drainRetiredUrls();
+}
+
+function retireSlice() {
+  // WebKit throttles nested timers in a hidden page. No frame to protect.
+  if (document.hidden) return drainRetiredUrls();
+  // Aim below 5% of a 120 Hz frame. Also cap the count on coarse clocks.
+  const start = performance.now();
+  let count = 0;
+  for (const [url, size] of retiring) {
+    URL.revokeObjectURL(url);
+    retiring.delete(url);
+    retiringBytes -= size;
+    if (++count >= URLS_PER_SLICE || performance.now() - start >= 0.4) break;
+  }
+  perfMark("thumbnail:revoke-slice", { count, elapsedMs: performance.now() - start, retiringBytes });
+  if (retiring.size) retirementTimer = window.setTimeout(retireSlice, RETIRE_INTERVAL_MS);
+  else drainRetiredUrls();
+}
+
+function release(thumbnail: FolderThumbnail, deferUrl = false): void {
   thumbnail.image.src = "";
-  URL.revokeObjectURL(thumbnail.url);
+  const { url, encodedBytes } = thumbnail;
+  if (!deferUrl || retiringBytes + encodedBytes > MAX_RETIRING_BYTES || retiring.size >= MAX_RETIRING_URLS) {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  retiring.set(url, encodedBytes);
+  retiringBytes += encodedBytes;
+  if (retirementTimer === undefined) {
+    // Background WebViews can stop delivering animation frames entirely.
+    retirementTimer = window.setTimeout(retireSlice, RETIRE_INTERVAL_MS);
+    window.addEventListener("pagehide", drainRetiredUrls);
+    document.addEventListener("visibilitychange", drainIfHidden);
+  }
 }
 
 /** Directory/source invalidation also fences image loads still in flight. */
-export function clearFolderThumbnails(): void {
+export function clearFolderThumbnails(reason: "switch" | "clear" = "clear"): void {
   generation += 1;
-  const paths = [...thumbnails.keys()];
-  for (const thumbnail of thumbnails.values()) release(thumbnail);
+  if (reason === "clear") drainRetiredUrls();
+  const deferUrls = reason === "switch" && thumbnails.size > URLS_PER_SLICE;
+  const paths = [...listeners.keys()].filter(path => thumbnails.has(path));
+  for (const thumbnail of thumbnails.values()) release(thumbnail, deferUrls);
   thumbnails.clear();
+  if (deferUrls) perfMark("thumbnail:retired", { generation, retiringUrls: retiring.size, retiringBytes });
   for (const source of pending.values()) source.load?.controller.abort();
   pending.clear();
   invalidationListeners.forEach(listener => listener());

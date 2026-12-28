@@ -471,6 +471,84 @@ it("releases the previous folder and rejects a snapshot finishing after invalida
   expect(revokeUrl).toHaveBeenCalledWith(ready?.url);
 });
 
+it("detaches a large folder immediately and revokes old URLs in slices without touching a restored path", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    setBrowserImageResourceScope("many-a");
+    const old = await Promise.all(Array.from({ length: 300 }, (_, i) => retainFolderThumbnail(asset(String(i)), input())));
+    const first = asset("0");
+    markBrowserImageReady("native", { width: 1, height: 1 }, undefined, "pin");
+    const before = getFolderThumbnailStats();
+    setBrowserImageResourceScope("many-b");
+    await Promise.resolve();
+    expect(native.release).toHaveBeenCalledWith("pin");
+    expect(getFolderThumbnail(first)).toBeUndefined();
+    expect(old.every(item => item?.image.src === "")).toBe(true);
+    expect(getFolderThumbnailStats()).toMatchObject({
+      generation: before.generation + 1, count: 0, retiringUrls: 300, retiringBytes: before.encodedBytes,
+    });
+    const restored = await retainFolderThumbnail(first, input());
+    vi.advanceTimersToNextTimer();
+    expect(revokeUrl.mock.calls.length).toBeGreaterThan(0);
+    expect(revokeUrl.mock.calls.length).toBeLessThanOrEqual(128);
+    vi.runAllTimers();
+    expect(getFolderThumbnailStats()).toMatchObject({ count: 1, retiringUrls: 0, retiringBytes: 0 });
+    expect(revokeUrl.mock.calls.map(([url]) => url)).toEqual(old.map(item => item?.url));
+    expect(getFolderThumbnail(first)).toBe(restored);
+    expect(restored?.image.src).toBe(restored?.url);
+  } finally {
+    clearFolderThumbnails();
+    vi.useRealTimers();
+  }
+});
+
+it("bounds tiny pending URLs by count and yields after a slow revoke", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    setBrowserImageResourceScope("tiny");
+    const blob = new Blob(["x"]);
+    for (let i = 0; i < 4097; i++) {
+      const image = new DecodedImage();
+      image.value = URL.createObjectURL(blob);
+      image.naturalWidth = image.naturalHeight = 1;
+      await retainFolderThumbnail(asset(String(i)), image as unknown as HTMLImageElement, undefined, undefined, blob);
+    }
+    setBrowserImageResourceScope("other");
+    expect(getFolderThumbnailStats()).toMatchObject({ retiringUrls: 4096, retiringBytes: 4096 });
+    expect(revokeUrl).toHaveBeenCalledOnce();
+    revokeUrl.mockImplementationOnce(() => vi.advanceTimersByTime(1));
+    vi.advanceTimersToNextTimer();
+    expect(getFolderThumbnailStats().retiringUrls).toBe(4095);
+    clearFolderThumbnails();
+    expect(revokeUrl).toHaveBeenCalledTimes(4097);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    clearFolderThumbnails();
+    vi.useRealTimers();
+  }
+});
+
+it.each(["pagehide", "clear", "pressure", "hidden"])("bounds queued Blob bytes across switches and drains on %s", async reason => {
+  const blob = new Blob([new Uint8Array(256 * 1024)]);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, blob: async () => blob }));
+  setBrowserImageResourceScope("limited-a");
+  for (const next of ["limited-b", "limited-c"]) {
+    await Promise.all(Array.from({ length: 150 }, (_, i) => retainFolderThumbnail(asset(String(i)), input())));
+    setBrowserImageResourceScope(next);
+    expect(getFolderThumbnailStats()).toMatchObject({ retiringUrls: 128, retiringBytes: 32 * 1024 * 1024 });
+  }
+  expect(revokeUrl).toHaveBeenCalledTimes(300 - 128);
+  if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
+  else if (reason === "hidden") {
+    vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+  } else if (reason === "pressure") markBrowserImageReady("oversized", { width: 16384, height: 16384 });
+  else clearFolderThumbnails();
+  expect(getFolderThumbnailStats()).toMatchObject({ retiringUrls: 0, retiringBytes: 0 });
+  expect(revokeUrl).toHaveBeenCalledTimes(300);
+  expect(new Set(revokeUrl.mock.calls.map(([url]) => url)).size).toBe(300);
+});
+
 it("separates Blob bytes, decoded pixels and invalid drawable references", async () => {
   await retainFolderThumbnail(asset("a"), input());
   await preloadFolderThumbnail(asset("b"), "https://media/b");

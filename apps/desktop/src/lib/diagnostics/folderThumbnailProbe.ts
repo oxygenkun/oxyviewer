@@ -144,7 +144,7 @@ export async function runFolderSwitchProbe(
     native = await getMediaResourceStats();
   }
   const retained = getFolderThumbnailStats();
-  if (!native || native.uiLeased || native.readLeased || retained.unavailable || retained.count !== 96) {
+  if (!native || native.uiLeased || native.readLeased || retained.unavailable || retained.retiringUrls || retained.count !== 96) {
     throw new Error(`Folder switch did not settle: ${JSON.stringify({ native, retained })}`);
   }
   perfMark("resource:stress-complete", {

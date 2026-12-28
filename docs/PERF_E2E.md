@@ -668,6 +668,8 @@ cargo run --locked --release -p oxyviewer-gpui --features quality-check \
 的选择总数和两种租约。此模式使用隔离配置、模拟帧和真实工作线程，
 没有真实窗口的事件订阅和刷新节奏。不要把这些耗时混入窗口预算。
 
+#### WebView 切目录与回收
+
 WebView 的 `folder-switch` 通过常规打开入口切换目录。每次检查新目录的
 首个缩略图 URL 已在可画节点上，并记录 `folder-switch:ready`。最后一个目录
 等待所有缩略图就绪，在 5 秒发布保护期和心跳结束后检查租约，最多等 11 秒。
@@ -677,6 +679,11 @@ WebView 的 `folder-switch` 通过常规打开入口切换目录。每次检查�
 缓存的条目数与逻辑 RGBA 字节。整目录缩略图单独计数。在
 `folder-thumbnails:warmed`、`folder-switch:ready` 及对应的结束事件中，
 `encodedBytes` 是保留的 Blob 字节，`decodedBytes` 按宽 × 高 × 4 估算。
+切目录时 `retiringUrls` 和 `retiringBytes` 单列已断开、待撤销的地址数和编码字节。
+`thumbnail:retired` 记录入队后的积压，`thumbnail:revoke-slice` 记录分批撤销数量、
+耗时和剩余字节。最终检查还要求排空旧地址。只改回收时可先运行
+`pnpm --dir apps/desktop exec vitest run src/lib/cache/folderThumbnailCache.test.tsx -t 'large folder|queued Blob|tiny pending'`。
+
 `unavailable` 检查加载状态、固有尺寸和 URL。浏览器仍可自行回收解码面，
 这些数值不能证明页面占用了等量物理内存。读取注入的
 `window.__oxyPerfInspect()` 时，目录统计位于 `retained`，会遍历保留项。
