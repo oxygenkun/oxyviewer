@@ -10,7 +10,8 @@ measurement limits; they do not define current product behavior by themselves.
   overlapping metadata requests,
   decoded folder retention, lease cleanup,
   GPUI viewport jumps, interrupted paging, capacity while awaiting a page,
-  filtered refreshes, JPEG rotation and tile memory,
+  filtered refreshes, scroll position samples from both hosts,
+  JPEG rotation and tile memory,
   Nikon MPF thumbnail validation, preview queue waits, explicit JPEG zoom
   during fitted preview conversion, direct rotation into native tiles
   and short regression checks.

@@ -59,3 +59,34 @@ it("cancels a pending scroll without leaving timers or reporting completion", as
   expect(vi.getTimerCount()).toBe(0);
   expect(perfMark).not.toHaveBeenCalledWith("resource:stress-complete", expect.anything());
 });
+
+it.each([false, true])("samples the applied offset after the wait on the active axis (horizontal=%s)", async horizontal => {
+  const scroller = document.querySelector<HTMLElement>(".asset-scroll")!;
+  scroller.querySelector("img")!.className = "";
+  if (horizontal) {
+    scroller.className = "filmstrip";
+    scroller.querySelector("button")!.setAttribute("data-filmstrip-asset-id", "1");
+    Object.defineProperties(scroller, { clientWidth: { value: 321 }, scrollWidth: { value: 3521 } });
+    scroller.getBoundingClientRect = () => ({ left: 0, right: 321 }) as DOMRect;
+    scroller.querySelector("button")!.getBoundingClientRect = () => ({ left: 0, right: 100 }) as DOMRect;
+  }
+  let position = 13;
+  Object.defineProperty(scroller, horizontal ? "scrollLeft" : "scrollTop", {
+    get: () => position,
+    set: (target: number) => queueMicrotask(() => { position = Math.round(target); }),
+  });
+  const run = runGridScrollProbe(new AbortController().signal, horizontal);
+  await vi.runAllTimersAsync();
+  await run;
+  const prefix = horizontal ? "filmstrip-scroll" : "grid-scroll";
+  const viewportSize = horizontal ? 321 : 600;
+  const details = (event: string) => vi.mocked(perfMark).mock.calls
+    .filter(([name]) => name === `${prefix}:${event}`).map(([, detail]) => detail);
+  const steps = details("step");
+  expect(steps).toHaveLength(96);
+  expect(details("start")[0]).toMatchObject({ phase: 0, scrollOffset: 13, viewportSize });
+  expect(steps[0]).toEqual({ phase: 0, step: 1, scrollOffset: horizontal ? 58 : 89, viewportSize });
+  expect(steps[63]).toEqual({ phase: 1, step: 32, scrollOffset: horizontal ? 3200 : 5400, viewportSize });
+  expect(details("moving")).toHaveLength(12);
+  expect(details("ready")).toHaveLength(3);
+});

@@ -1,6 +1,6 @@
 //! In-window timing proxies. No assumptions about GPU completion.
 use crate::Viewer;
-use gpui::{Context, ScrollStrategy, Window};
+use gpui::{Context, ScrollStrategy, UniformListScrollHandle, Window};
 use std::time::{Duration, Instant};
 
 pub struct GridProbe {
@@ -12,6 +12,13 @@ pub struct GridProbe {
     requests: usize,
     jump: Option<(usize, Instant)>,
     first: Option<Duration>,
+    trace: Option<Vec<Vec<ScrollSample>>>,
+}
+
+struct ScrollSample {
+    t: Duration,
+    offset: f32,
+    height: f32,
 }
 
 impl GridProbe {
@@ -33,8 +40,46 @@ impl GridProbe {
             samples: Vec::new(),
             requests: 0,
             first: None,
+            trace: std::env::var_os("OXY_GPUI_SCROLL_TRACE").map(|_| Vec::new()),
             jump: std::env::var_os("OXY_GPUI_JUMP").map(|_| (0, Instant::now())),
         }
+    }
+
+    fn sample(&mut self, scroll: &UniformListScrollHandle, step: usize) {
+        let Some(trace) = &mut self.trace else { return };
+        if step == 0 {
+            trace.push(Vec::new());
+        }
+        // A jump can wait many callbacks for pixels. Only record the first
+        // observation at its destination, separately from that readiness wait.
+        if let Some(phase) = trace.last_mut()
+            && phase.len() == step
+        {
+            let state = scroll.0.borrow();
+            phase.push(ScrollSample {
+                t: self.start.elapsed(),
+                offset: -f32::from(state.base_handle.offset().y),
+                height: state.base_handle.bounds().size.height.into(),
+            });
+        }
+    }
+
+    fn report_trace(&self) {
+        let Some(trace) = &self.trace else { return };
+        let mut marks = Vec::new();
+        for (phase, samples) in trace.iter().enumerate() {
+            for (step, sample) in samples.iter().enumerate() {
+                marks.push(serde_json::json!({
+                    "name": if step == 0 { "grid-scroll:start" } else { "grid-scroll:step" },
+                    "t": sample.t.as_secs_f64() * 1000.,
+                    "detail": {
+                        "phase": phase, "step": step, "scrollOffset": sample.offset,
+                        "viewportSize": sample.height
+                    }
+                }));
+            }
+        }
+        println!("scroll_trace={}", serde_json::json!({ "marks": marks }));
     }
 }
 
@@ -131,6 +176,7 @@ impl Viewer {
                 if !self.grid.viewport.contains(&(row(phase - 1) * cols)) {
                     return false;
                 }
+                probe.sample(&self.grid.scroll, 1);
                 let ready = self
                     .grid
                     .viewport
@@ -162,6 +208,7 @@ impl Viewer {
             if phase == phases.len() {
                 probe.jump = None;
             } else {
+                probe.sample(&self.grid.scroll, 0);
                 self.grid
                     .scroll
                     .scroll_to_item(row(phase), ScrollStrategy::Center);
@@ -186,6 +233,7 @@ impl Viewer {
             }
             probe.last = Some(now);
             let i = probe.samples.len();
+            probe.sample(&self.grid.scroll, i);
             if i >= 100 {
                 probe.samples.sort_by(f64::total_cmp);
                 println!(
@@ -224,6 +272,7 @@ impl Viewer {
                     "filter_p50_us={:.2} filter_p95_us={:.2} filter_max_us={:.2}",
                     samples[49], samples[94], samples[99]
                 );
+                probe.report_trace();
                 return true;
             }
             let rows = self.session.len().div_ceil(self.grid.columns.max(1));

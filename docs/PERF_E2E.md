@@ -424,6 +424,27 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 各模式最后都检查 100 个热滚动间隔、请求次数、失败和退出租约。
 不设置环境变量则只预热和热滚动。模拟帧不用于窗口放行。
 
+### 复算滚动速度与折返
+
+WebView 的 `--grid-scroll` 和 `filmstrip-scroll-hif` 在每步等待后记录实际偏移、
+对应轴的可见尺寸和观测时间。GPUI 需显式打开 `OXY_GPUI_SCROLL_TRACE=1`，
+在采样完成后输出一条 `scroll_trace=`。每次运行单独存放。
+
+```sh
+OXY_GPUI_SCROLL_TRACE=1 OXY_GPUI_JUMP=1 cargo run --locked --release -p oxyviewer-gpui --features quality-check \
+  -- --perf-scroll --offscreen path/to/folder > target/gpui-scroll.log
+node tests/perf/scroll-report.mjs target/gpui-scroll.log
+node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json tests/perf/.reports/filmstrip-scroll-hif.run1.json
+```
+
+每个文件独立报告各段 `viewportsPerSecond`。取两次偏移之差的绝对值，除以本步
+视口尺寸和实际间隔秒数。静止步计零，保留上次方向，`reversals` 标出反向的步号。
+`jumps` 统计单步至少跨一屏的次数。GPUI 的三次跳页各单列一段，从发起到首次
+观察到目标位置，最后一段为 100 步热滚动。段间等待图片的时间不计入速度。
+这是[程序化滚动的观测值](research/2026-12-29-grid-work.md#scroll-position-samples)，
+不能推断用户手势或屏幕呈现时延。旧报告没有逐步记录时无法复算。
+只改统计时运行 `node --test tests/perf/scroll-report.test.mjs`。
+
 ### 选择后立即放大
 
 修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。

@@ -4,6 +4,8 @@ import { useWorkspaceStore } from "@/store";
 /** Explicit native performance scenario: continuous scrolling, then whole-viewport readiness. */
 export async function runGridScrollProbe(signal: AbortSignal, horizontal = false): Promise<void> {
   const prefix = horizontal ? "filmstrip-scroll" : "grid-scroll";
+  const axis = horizontal ? "scrollLeft" : "scrollTop";
+  const size = horizontal ? "clientWidth" : "clientHeight";
   const wait = (ms: number) => new Promise<void>((resolve, reject) => {
     signal.throwIfAborted();
     const abort = () => { clearTimeout(timer); reject(signal.reason); };
@@ -31,15 +33,18 @@ export async function runGridScrollProbe(signal: AbortSignal, horizontal = false
       const image = card.querySelector<HTMLImageElement>(".thumbnail img:not(.thumbnail__pending-image)");
       return Boolean(image?.complete && image.naturalWidth > 0);
     };
-    const start = horizontal ? scroller.scrollLeft : scroller.scrollTop;
-    perfMark(`${prefix}:start`, { phase });
+    const start = scroller[axis];
+    let viewportSize = scroller[size];
+    perfMark(`${prefix}:start`, { phase, scrollOffset: start, viewportSize });
     for (let step = 1; step <= 32; step += 1) {
-      const target = (horizontal ? scroller.scrollWidth - scroller.clientWidth
-        : scroller.scrollHeight - scroller.clientHeight) * fraction;
-      if (horizontal) scroller.scrollLeft = start + (target - start) * step / 32;
-      else scroller.scrollTop = start + (target - start) * step / 32;
+      const target = ((horizontal ? scroller.scrollWidth : scroller.scrollHeight) - viewportSize) * fraction;
+      scroller[axis] = start + (target - start) * step / 32;
       scroller.dispatchEvent(new Event("scroll", { bubbles: true }));
       await wait(16);
+      // Read the applied offset alongside the next layout reads, never just
+      // after writing it. The mark's clock measures this observation, not paint.
+      viewportSize = scroller[size];
+      perfMark(`${prefix}:step`, { phase, step, scrollOffset: scroller[axis], viewportSize });
       if (step % 8 === 0) {
         const cards = visibleCards();
         perfMark(`${prefix}:moving`, { phase, step, count: cards.length,
@@ -47,7 +52,7 @@ export async function runGridScrollProbe(signal: AbortSignal, horizontal = false
       }
     }
     const stoppedAt = performance.now();
-    perfMark(`${prefix}:stopped`, { phase, scrollOffset: horizontal ? scroller.scrollLeft : scroller.scrollTop });
+    perfMark(`${prefix}:stopped`, { phase, scrollOffset: scroller[axis] });
     let ready = false;
     let firstReadyMs: number | undefined;
     while (performance.now() - stoppedAt < 15_000) {
