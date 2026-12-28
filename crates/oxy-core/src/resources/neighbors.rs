@@ -13,9 +13,65 @@ pub fn offsets(ready: bool, backward: bool, count: usize) -> impl Iterator<Item 
     (1..=end as isize).map(move |i| if backward { -i } else { i })
 }
 
+/// Original raster projections expose source dimensions without synthesizing
+/// a preview. Unknown RAW and TIFF costs must not trigger speculative rendering.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    Skip,
+    CachedOnly,
+    Full,
+}
+
+pub fn admission(
+    kind: AssetKind,
+    size: Option<oxy_media::ImageDimensions>,
+    available: usize,
+) -> Admission {
+    if kind == SKIP || available < 4 {
+        return Admission::Skip;
+    }
+    if let Some(size) = size
+        && (u64::from(size.width) * u64::from(size.height) > (available / 4) as u64
+            || (matches!(kind, AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
+                && size.width.max(size.height) < 4096))
+    {
+        return Admission::Skip;
+    }
+    if kind == AssetKind::Heif
+        || (size.is_none() && matches!(kind, AssetKind::Raw | AssetKind::Tiff))
+    {
+        return Admission::CachedOnly;
+    }
+    Admission::Full
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_excess_cost_before_production_and_preserve_cache_only_paths() {
+        let size = Some((4096, 2048).into());
+        let bytes = 4096 * 2048 * 4;
+        for (kind, hint, free, expected) in [
+            (AssetKind::Raw, size, bytes - 1, Admission::Skip),
+            (AssetKind::Raw, size, bytes, Admission::Full),
+            (AssetKind::Raw, None, bytes, Admission::CachedOnly),
+            (AssetKind::Tiff, None, bytes, Admission::CachedOnly),
+            (AssetKind::Heif, size, bytes, Admission::CachedOnly),
+            (AssetKind::Video, None, bytes, Admission::Skip),
+            (AssetKind::Jpeg, None, 0, Admission::Skip),
+            (
+                AssetKind::Jpeg,
+                Some((256, 256).into()),
+                bytes,
+                Admission::Skip,
+            ),
+            (AssetKind::Jpeg, size, bytes, Admission::Full),
+        ] {
+            assert_eq!(admission(kind, hint, free), expected);
+        }
+    }
 
     #[test]
     fn bounded_display_order_only_after_presentation() {

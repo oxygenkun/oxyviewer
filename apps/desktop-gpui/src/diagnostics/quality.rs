@@ -307,7 +307,7 @@ fn hif_pair() -> Result<(RgbaImage, RgbaImage), String> {
         // Keep the selection alive through the deferred JPEG cache write.
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
-            if let Some(projection) = services.core.resource_service.cached_heif_neighbor(
+            if let Some(projection) = services.core.resource_service.cached_full_neighbor(
                 &path,
                 "quality-cache",
                 false,

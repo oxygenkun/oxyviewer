@@ -396,6 +396,17 @@ impl PreviewQueue {
             .ok_or_else(|| "background full request requires an active selection".into())
     }
 
+    pub(crate) fn cached_full_projection(
+        &self,
+        path: &std::path::Path,
+        dir: &std::path::Path,
+        kind: oxy_media::types::AssetKind,
+    ) -> Result<Option<ImageProjection>, String> {
+        let source = ProjectionSourceRevision::observe(path, dir, kind, RenderLevel::Full)?;
+        self.loupe
+            .cached_projection(&(path.to_owned(), RenderLevel::Full), &source)
+    }
+
     pub(crate) fn loupe_generation(&self) -> u64 {
         self.loupe.request_generation.load(Ordering::Relaxed)
     }

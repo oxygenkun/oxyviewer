@@ -53,6 +53,55 @@ pub struct PreparedPreview {
 }
 
 impl ResourceService {
+    /// Speculative Loupe reads must never start a full decode or tile session.
+    pub fn cached_full_neighbor(
+        &self,
+        path: &std::path::Path,
+        request_id: &str,
+        display_sharpening: bool,
+    ) -> Result<Option<ImageProjection>, String> {
+        if self.runtime.is_stopping() {
+            return Err("application is shutting down".into());
+        }
+        let selection = self
+            .queue
+            .full_request_selection(path, FullPurpose::Neighbor)?;
+        self.queue.check_full_selection(selection, request_id)?;
+        let kind = self.files.get_asset(path).map_err(|e| e.to_string())?.kind;
+        let dir = self.cache.preview_dir();
+        if kind == AssetKind::Heif {
+            let cached = self
+                .queue
+                .cached_heif_full_projection(path, &dir, display_sharpening)?;
+            self.check_full_reply(selection, request_id, cached.as_ref())?;
+            Ok(cached)
+        } else {
+            let cached = self.queue.cached_full_projection(path, &dir, kind)?;
+            // Ordinary projections may share an active descriptor with a new
+            // selection. A stale observer must not shorten its lease.
+            self.queue.check_full_selection(selection, request_id)?;
+            Ok(cached)
+        }
+    }
+
+    fn check_full_reply(
+        &self,
+        selection: u64,
+        request_id: &str,
+        cached: Option<&ImageProjection>,
+    ) -> Result<(), String> {
+        self.queue
+            .check_full_selection(selection, request_id)
+            .inspect_err(|_| {
+                if let Some(resource) = cached
+                    .and_then(|p| p.result.as_ref())
+                    .and_then(|r| r.resource.as_ref())
+                {
+                    oxy_media::shared_resource_registry().release(&resource.resource_id);
+                }
+            })
+    }
+
     pub fn prepare_preview(&self, input: PreviewInput) -> Result<PreparedPreview, String> {
         self.prepare_preview_for(input, FullPurpose::Selected)
     }
@@ -215,6 +264,13 @@ mod tests {
             .resource_service
             .prepare_preview(input(selected.clone(), PreviewPriority::Loupe))
             .unwrap();
+        // A cache-only miss must not attempt to decode even a corrupt source.
+        assert!(
+            app.resource_service
+                .cached_full_neighbor(&neighbor, "miss", false)
+                .unwrap()
+                .is_none()
+        );
         let background = app
             .resource_service
             .prepare_preview_for(
@@ -357,7 +413,7 @@ mod tests {
         );
         assert!(
             service
-                .cached_heif_neighbor(&path, "cached", true)
+                .cached_full_neighbor(&path, "cached", true)
                 .unwrap_err()
                 .contains("cancelled")
         );

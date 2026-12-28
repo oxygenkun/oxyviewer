@@ -59,8 +59,19 @@ impl Warm {
     pub fn begin(&self, paths: &[PathBuf]) -> u64 {
         let mut state = self.0.lock().unwrap();
         state.generation += 1;
-        state.entries.retain(|e| paths.contains(&e.path));
-        state.generation
+        let retired: Vec<_> = state
+            .entries
+            .extract_if(.., |e| !paths.contains(&e.path))
+            .collect();
+        let generation = state.generation;
+        drop(state);
+        drop(retired);
+        generation
+    }
+
+    pub fn available(&self, generation: u64) -> Option<usize> {
+        let state = self.0.lock().unwrap();
+        (state.generation == generation).then(|| state.remaining())
     }
 
     pub fn contains(&self, path: &Path) -> bool {
@@ -86,6 +97,9 @@ impl Warm {
         geometry: Option<PreviewGeometry>,
         pixels: RgbaImage,
     ) {
+        if !self.fits(generation, pixels.width(), pixels.height()) {
+            return;
+        }
         let digest = Sha256::digest(bytes).into();
         let mut state = self.0.lock().unwrap();
         if state.generation != generation
@@ -156,7 +170,12 @@ mod tests {
         let generation = services.warm.begin(std::slice::from_ref(&raw));
         services
             .neighbors
-            .try_send((1, vec![raw.clone()], false, generation))
+            .try_send(crate::app::services::NeighborBatch {
+                id: 1,
+                candidates: vec![(raw.clone(), Some((4672, 7008).into()))],
+                sharpen: false,
+                generation,
+            })
             .unwrap();
         let start = Instant::now();
         while !services.warm.contains(&raw) {
@@ -199,6 +218,8 @@ mod tests {
         let old = cache.begin(std::slice::from_ref(&path));
         assert!(!cache.fits(old, 16384, 16384));
         let current = cache.begin(std::slice::from_ref(&path));
+        assert_eq!(cache.available(old), None);
+        assert_eq!(cache.available(current), Some(LIMIT));
         let put =
             |generation| cache.put(generation, path.clone(), b"one", None, RgbaImage::new(5, 7));
         put(old);

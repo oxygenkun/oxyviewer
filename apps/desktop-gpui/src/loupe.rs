@@ -247,17 +247,29 @@ impl Viewer {
         if offsets.peek().is_none() {
             return;
         }
-        let paths: Vec<_> = offsets
+        let candidates: Vec<_> = offsets
             .map_while(|delta| self.session.neighbor(delta))
-            .map(|i| self.session.path(i).to_owned())
+            .map(|i| {
+                let hint = self
+                    .grid
+                    .images
+                    .get(&i)
+                    .and_then(Option::as_ref)
+                    .and_then(|t| t.display_size);
+                (self.session.path(i).to_owned(), hint)
+            })
             .collect();
+        let paths: Vec<_> = candidates.iter().map(|(path, _)| path.clone()).collect();
         let generation = self.services.warm.begin(&paths);
-        let _ = self.services.neighbors.force_send((
-            self.count,
-            paths,
-            self.layout.sharpen,
-            generation,
-        ));
+        let _ = self
+            .services
+            .neighbors
+            .force_send(crate::app::services::NeighborBatch {
+                id: self.count,
+                candidates,
+                sharpen: self.layout.sharpen,
+                generation,
+            });
     }
 
     pub(crate) fn loupe_options(&self) -> oxy_core::resources::service::LoupeOptions {

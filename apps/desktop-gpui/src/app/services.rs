@@ -21,6 +21,14 @@ use std::{
 
 pub use oxy_core::resources::service::LoupeRequest as Request;
 
+#[derive(Debug)]
+pub struct NeighborBatch {
+    pub id: usize,
+    pub candidates: Vec<(PathBuf, Option<oxy_media::ImageDimensions>)>,
+    pub sharpen: bool,
+    pub generation: u64,
+}
+
 struct Active {
     // Keep one lazy media mapping across thumbnail, preview and inspector work.
     media: Option<oxy_media::MediaReadScope>,
@@ -235,7 +243,7 @@ pub struct Services {
     pub detail_preloads: Sender<(usize, Vec<PathBuf>)>,
     pub warm: crate::loupe::warm::Warm,
     regions: Option<Sender<crate::loupe::region::Job>>,
-    pub neighbors: Sender<(usize, Vec<PathBuf>, bool, u64)>,
+    pub neighbors: Sender<NeighborBatch>,
 }
 
 impl Services {
@@ -318,16 +326,27 @@ impl Services {
         let neighbors = lane(
             &core,
             "gpui-neighbors",
-            move |(id, paths, sharpen, generation): (usize, Vec<PathBuf>, bool, u64)| {
+            move |NeighborBatch {
+                      id,
+                      candidates,
+                      sharpen,
+                      generation,
+                  }| {
+                use oxy_core::resources::neighbors::{Admission, admission};
                 use oxy_core::resources::service::PreviewInput;
-                for (rank, path) in paths.into_iter().enumerate() {
+                for (rank, (path, hint)) in candidates.into_iter().enumerate() {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
                     use oxy_core::contracts::MediaSatisfaction;
-                    if AssetKind::from_path(&path) == Some(oxy_core::resources::neighbors::SKIP)
-                        || cache.contains(&path)
-                    {
+                    let Some(free) = cache.available(generation) else {
+                        break;
+                    };
+                    let Some(kind) = AssetKind::from_path(&path) else {
+                        continue;
+                    };
+                    let plan = admission(kind, hint, free);
+                    if plan == Admission::Skip || cache.contains(&path) {
                         continue;
                     }
                     let request_id = format!("neighbor-{id}-{rank}");
@@ -340,8 +359,8 @@ impl Services {
                     }
                     let priority = PreviewPriority::Preload;
                     let service = &app.resource_service;
-                    let projection = if AssetKind::from_path(&path) == Some(AssetKind::Heif) {
-                        match service.cached_heif_neighbor(&path, &request_id, sharpen) {
+                    let projection = if plan == Admission::CachedOnly {
+                        match service.cached_full_neighbor(&path, &request_id, sharpen) {
                             Ok(Some(projection)) => projection,
                             Ok(None) => continue,
                             Err(_) => break,
@@ -382,14 +401,11 @@ impl Services {
                     {
                         break;
                     }
-                    if !cache.fits(generation, result.width, result.height) {
+                    let Some(free) = cache.available(generation) else {
                         break;
-                    }
-                    if result.width.max(result.height) < 4096
-                        && matches!(
-                            AssetKind::from_path(&projection.path),
-                            Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
-                        )
+                    };
+                    if admission(kind, Some((result.width, result.height).into()), free)
+                        == Admission::Skip
                     {
                         continue;
                     }
@@ -402,7 +418,9 @@ impl Services {
                         break;
                     }
                     let Ok(pixels) = oxy_media::full_artifact_pixels(&bytes, &result, || {
-                        !neighbor_selection.current(id) || app.runtime.is_stopping()
+                        !neighbor_selection.current(id)
+                            || app.runtime.is_stopping()
+                            || cache.available(generation).is_none()
                     }) else {
                         break;
                     };
