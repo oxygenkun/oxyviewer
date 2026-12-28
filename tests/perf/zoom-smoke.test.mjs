@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { zoomSamples } from "./perf-e2e.mjs";
+import { slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
 
 function sample(selection = 1, file = "one.HIF", delay = 0) {
   const mark = (stage, detail) => ({ name: `zoom:${stage}`, detail: { selection, ...detail } });
@@ -52,4 +52,20 @@ test("pan checks require all five successful positions for each selection", () =
   assert.throws(check);
   moves.pop();
   assert.throws(check);
+});
+
+test("slow pan steps retain frame timing when present and accept older geometry-only reports", () => {
+  const marks = [...sample(),
+    { name: "zoom:corner", detail: { selection: 1, elapsed: 195, correct: true } },
+    { name: "zoom:reverse", detail: { selection: 1, elapsed: 2000 / 60, correct: true } },
+    { name: "zoom:center", detail: { selection: 1, elapsed: 16, correct: true } },
+    { name: "zoom:fit", detail: { selection: 1, elapsed: 95, correct: true,
+      dispatchMs: 1, firstFrameMs: 78, frames: 2 } },
+    { name: "zoom:again", detail: { selection: 1, elapsed: 17, correct: true } },
+  ];
+  assert.equal(zoomSamples(marks, ["one.HIF"], true)[0].corner, 195);
+  assert.deepEqual(slowPanSteps(marks), [
+    { selection: 1, step: "corner", elapsed: 195 },
+    { selection: 1, step: "fit", elapsed: 95, dispatchMs: 1, firstFrameMs: 78, frames: 2 },
+  ]);
 });

@@ -24,8 +24,13 @@ export async function checkLoupePan(render: HTMLElement, stage: HTMLElement, sel
     signal.throwIfAborted();
     const begin = performance.now();
     move();
+    const dispatchMs = performance.now() - begin;
+    let frames = 0;
+    let firstFrameMs = 0;
     for (;;) {
       await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      frames++;
+      if (frames === 1) firstFrameMs = performance.now() - begin;
       signal.throwIfAborted();
       if (!render.isConnected || render.dataset.assetId !== asset) throw new Error("Stale pan target");
       const box = render.getBoundingClientRect();
@@ -37,7 +42,8 @@ export async function checkLoupePan(render: HTMLElement, stage: HTMLElement, sel
       const correct = size && render.dataset.fullReady === "true" && Math.abs(dx - x) <= 1 && Math.abs(dy - y) <= 1;
       const elapsed = performance.now() - begin;
       if (!correct && elapsed < 1000) continue;
-      perfMark(`zoom:${name}`, { selection, elapsed, dx, dy, x, y, width: box.width, height: box.height, correct });
+      perfMark(`zoom:${name}`, { selection, elapsed, dispatchMs, firstFrameMs, frames,
+        dx, dy, x, y, width: box.width, height: box.height, correct });
       if (!correct) throw new Error(`Wrong ${name} position or size on selection ${selection}: ${dx}, ${dy}`);
       return;
     }

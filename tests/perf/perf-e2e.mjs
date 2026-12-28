@@ -474,11 +474,13 @@ function p95(values) {
 // Main
 // ---------------------------------------------------------------------------
 
+const panMoves = ["corner", "reverse", "center", "fit", "again"];
+const twoFramesMs = 2000 / 60;
+
 // Keep smoke checks opt-in. Historical baselines predate focus/visible marks.
 export function zoomSamples(marks, files, pan = false) {
   const stages = ["select", "input", "response", "focus", "visible", "viewport"];
-  const moves = ["corner", "reverse", "center", "fit", "again"];
-  if (pan) stages.push(...moves);
+  if (pan) stages.push(...panMoves);
   const names = new Set(stages.map(stage => `zoom:${stage}`));
   const events = marks.filter(mark => names.has(mark.name));
   const failed = events.find(mark => mark.detail?.correct === false);
@@ -503,8 +505,20 @@ export function zoomSamples(marks, files, pan = false) {
     }
     return { file, delay: input.delay, base: input.base, focusReady: input.focusReady,
       response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed,
-      ...Object.fromEntries(steps.map((step, i) => [moves[i], step.elapsed])) };
+      ...Object.fromEntries(steps.map((step, i) => [panMoves[i], step.elapsed])) };
   });
+}
+
+// Earlier reports only timed the geometry match. Leave missing frame data absent.
+export function slowPanSteps(marks) {
+  const steps = [];
+  for (const { name, detail } of marks) {
+    const step = panMoves.find(move => name === `zoom:${move}`);
+    if (!step || detail.elapsed <= twoFramesMs) continue;
+    const { selection, elapsed, dispatchMs, firstFrameMs, frames } = detail;
+    steps.push({ selection, step, elapsed, ...(frames !== undefined && { dispatchMs, firstFrameMs, frames }) });
+  }
+  return steps;
 }
 
 async function main() {
@@ -694,10 +708,16 @@ async function main() {
       }
       if (scenario.expectedZoomFiles) {
         try {
-          const rows = zoomSamples(result.report.marks, scenario.expectedZoomFiles, scenario.resourceStress === "loupe-pan");
+          const pan = scenario.resourceStress === "loupe-pan";
+          const rows = zoomSamples(result.report.marks, scenario.expectedZoomFiles, pan);
           console.table(rows);
-          const slow = rows.filter(row => row.base && row.response > 2000 / 60);
+          const slow = rows.filter(row => row.base && row.response > twoFramesMs);
           if (slow.length) console.warn(`  ${slow.length} response(s) with a base exceeded two 60 Hz frames (record only)`);
+          const moves = pan ? slowPanSteps(result.report.marks) : [];
+          if (moves.length) {
+            console.warn(`  ${moves.length} pan step(s) exceeded two 60 Hz frames (record only)`);
+            console.table(moves);
+          }
         } catch (error) {
           failures.push(`${name} run ${run + 1}: ${error.message}`);
           continue;
