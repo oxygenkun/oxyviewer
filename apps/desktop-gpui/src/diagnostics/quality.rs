@@ -864,11 +864,12 @@ b = ["marking.rating5", "marking.colorGreen"]
             cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                 .map_err(|e| e.to_string())
         };
-        let pointer = |cx: &mut HeadlessAppContext,
+        let gesture = |cx: &mut HeadlessAppContext,
                        x: f32,
                        y: f32,
                        target: Option<f32>,
-                       click_count: usize|
+                       click_count: usize,
+                       modifiers: gpui::Modifiers|
          -> Result<(), String> {
             use gpui::{
                 MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point,
@@ -885,6 +886,7 @@ b = ["marking.rating5", "marking.colorGreen"]
                 position: point(px(x), px(y)),
                 button: MouseButton::Left,
                 click_count,
+                modifiers,
                 ..Default::default()
             }))?;
             if let Some(end) = target {
@@ -897,12 +899,15 @@ b = ["marking.rating5", "marking.colorGreen"]
                 position: point(px(target.unwrap_or(x)), px(y)),
                 button: MouseButton::Left,
                 click_count,
-                ..Default::default()
+                modifiers,
             }))?;
             if target.is_some() {
                 send(movement(x, None))?;
             }
             Ok(())
+        };
+        let pointer = |cx: &mut HeadlessAppContext, x, y, target, count| {
+            gesture(cx, x, y, target, count, gpui::Modifiers::default())
         };
         let click = |cx: &mut HeadlessAppContext, x, y| pointer(cx, x, y, None, 1);
         let context_menu = |cx: &mut HeadlessAppContext, x, y| -> Result<(), String> {
@@ -1634,10 +1639,52 @@ b = ["marking.rating5", "marking.colorGreen"]
             });
             capture(&mut cx, "viewport-jump")?;
 
-            // Exercise the actual arrow bindings at three disjoint page edges.
-            // No simulated frame is delivered until the pending choice is checked.
             use crate::{shell::actions::Command, workspace::slots::NEXT_PAGE};
             let edge = FIRST_PAGE + (target - FIRST_PAGE) / NEXT_PAGE * NEXT_PAGE;
+            // Range selection in the native grid covers loaded photos only.
+            // Set an anchor on the first page without scrolling away from
+            // the distant tile, then exercise the real Shift-click handler.
+            let anchor = FIRST_PAGE - 1;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    v.grid.select(v.session.tiles(), anchor, false, false);
+                    v.load(anchor, cx);
+                });
+            });
+            gesture(
+                &mut cx,
+                x,
+                y,
+                None,
+                1,
+                gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            )?;
+            cx.update(|cx| {
+                model.update(cx, |v, cx| {
+                    assert_eq!(v.session.selected, Some(target));
+                    assert!(!v.session.loaded(edge - 1));
+                    let expected = std::iter::once(anchor)
+                        .chain(edge..=target)
+                        .map(|i| folder.join(format!("IMG_{:06}.png", i + 1)))
+                        .collect::<Vec<_>>();
+                    assert_eq!(v.grid.targets(&v.session), expected);
+                    v.filter(format!("IMG_{:06}", target + 1));
+                    assert_eq!(v.grid.targets(&v.session), &expected[expected.len() - 1..]);
+                    v.filter(String::new());
+                    assert_eq!(v.grid.targets(&v.session), expected);
+                    println!(
+                        "shift_loaded={} anchor={anchor} target={target}",
+                        expected.len()
+                    );
+                    cx.notify();
+                });
+            });
+
+            // Exercise the actual arrow bindings at three disjoint page edges.
+            // No simulated frame is delivered until the pending choice is checked.
             for step in 0..3 {
                 let first = edge - step * NEXT_PAGE;
                 let superseded = step == 2;
