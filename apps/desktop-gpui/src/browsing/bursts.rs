@@ -10,6 +10,7 @@ pub(crate) struct Bursts {
     pub enabled: bool,
     busy: bool,
     scanned: usize,
+    resume: usize,
     generation: usize,
     members: HashMap<usize, (usize, usize)>,
     expanded: HashSet<usize>,
@@ -32,6 +33,7 @@ impl Bursts {
             .retain(|_, (first, _)| !affected.contains(first));
         self.expanded.retain(|first| !affected.contains(first));
         // Recheck the surviving prefix even if the old scan had finished.
+        self.resume = 0;
         self.scanned = self.scanned.min(visible.len().saturating_sub(1));
         self.rebuild(visible);
     }
@@ -95,12 +97,25 @@ impl Session {
         self.tiles().binary_search(&tile).ok()
     }
 
-    fn accept_groups(&mut self, generation: usize, end: usize, groups: Vec<BurstGroup>) {
+    fn accept_groups(
+        &mut self,
+        generation: usize,
+        end: usize,
+        resume: usize,
+        groups: Vec<BurstGroup>,
+    ) {
         if self.bursts.generation != generation || !self.bursts.enabled {
             return;
         }
+        let start = self.bursts.resume;
         self.bursts.scanned = end;
-        self.bursts.members.clear();
+        self.bursts.resume = resume;
+        if start == 0 {
+            // A removal can bridge two previously unrelated runs.
+            self.bursts.members.clear();
+        } else if groups.is_empty() {
+            return;
+        }
         for group in groups {
             let Some(first) = self.index(&group.representative) else {
                 continue;
@@ -144,14 +159,15 @@ impl Viewer {
             let epoch = view.grid.epoch;
             let end = (state.scanned + if state.scanned == 0 { 24 } else { 64 })
                 .min(view.session.visible.partition_point(|&i| i < prefix));
-            // Core caches parsed frames but needs the prefix for runs spanning pages.
-            let paths: Vec<_> = view.session.visible[..end]
+            // Revisit only the run that could extend into this page.
+            let start = state.resume.min(end);
+            let paths: Vec<_> = view.session.visible[start..end]
                 .iter()
                 .map(|&i| view.session.path(i).to_owned())
                 .collect();
             view.run_worker(
                 "gpui-bursts",
-                move |app| Ok(app.burst_scan.scan(&paths)),
+                move |app| Ok(app.burst_scan.scan_page(&paths)),
                 move |view, result, _| {
                     if view.grid.epoch != epoch {
                         return;
@@ -161,7 +177,10 @@ impl Viewer {
                         return;
                     }
                     match result {
-                        Ok(groups) => view.session.accept_groups(generation, end, groups),
+                        Ok((groups, offset)) => {
+                            view.session
+                                .accept_groups(generation, end, start + offset, groups)
+                        }
                         Err(e) => {
                             view.session.bursts.enabled = false;
                             view.session.bursts.invalidate();
@@ -180,6 +199,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extending_the_last_run_preserves_closed_groups_and_expansion() {
+        let mut s = Session::default();
+        s.add((0..6).map(|i| format!("{i}.jpg").into()).collect());
+        s.bursts.enabled = true;
+        let group = |first, count| BurstGroup {
+            representative: format!("{first}.jpg").into(),
+            members: (first..first + count)
+                .map(|i| format!("{i}.jpg").into())
+                .collect(),
+            release_mode: None,
+        };
+        s.accept_groups(0, 4, 2, vec![group(0, 2), group(2, 2)]);
+        s.bursts.toggle(2, &s.visible);
+        s.accept_groups(0, 5, 2, vec![group(2, 3)]);
+        assert_eq!(s.tiles(), [0, 2, 3, 4, 5]);
+        assert_eq!(s.bursts.group(4), Some((2, 3, true)));
+        assert_eq!(s.bursts.group(1), Some((0, 2, false)));
+        s.hide_pending(&["2.jpg".into()]);
+        assert_eq!(s.bursts.resume, 0);
+        s.accept_groups(s.bursts.generation, 5, 5, vec![group(0, 2), group(3, 2)]);
+        assert_eq!(s.tiles(), [0, 3, 5]);
+        s.filter("5".into());
+        assert_eq!(s.bursts.resume, 0);
+        assert_eq!(s.tiles(), [5]);
+    }
+
+    #[test]
     fn collapsed_tiles_do_not_change_loupe_or_accept_stale_scans() {
         let mut s = Session::default();
         s.add(vec!["a.jpg".into(), "b.jpg".into(), "c.jpg".into()]);
@@ -189,7 +235,7 @@ mod tests {
             members: vec!["a.jpg".into(), "b.jpg".into()],
             release_mode: None,
         };
-        s.accept_groups(0, 3, vec![group()]);
+        s.accept_groups(0, 3, 3, vec![group()]);
         s.selected = Some(0);
         assert_eq!(s.tiles(), [0, 2]);
         assert_eq!(s.neighbor(1), Some(1));
@@ -200,10 +246,10 @@ mod tests {
         assert!(s.bursts.toggle(0, &s.visible));
         s.hide_pending(&["d.jpg".into()]);
         assert_eq!(s.tiles(), [0, 2]);
-        s.accept_groups(0, 4, Vec::new());
+        s.accept_groups(0, 4, 4, Vec::new());
         assert_eq!(s.tiles(), [0, 2]);
         s.filter("b".into());
-        s.accept_groups(0, 3, vec![group()]);
+        s.accept_groups(0, 3, 3, vec![group()]);
         assert_eq!(s.tiles(), [1]);
         assert!(s.bursts.group(1).is_none());
     }

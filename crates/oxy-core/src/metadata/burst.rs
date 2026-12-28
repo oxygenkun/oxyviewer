@@ -36,6 +36,12 @@ impl BurstScanner {
     /// loaded page range every time is what lets a burst spanning two pages
     /// group correctly. Files that fail to parse take no part in grouping.
     pub fn scan(&self, paths: &[PathBuf]) -> Vec<BurstGroup> {
+        self.scan_page(paths).0
+    }
+
+    /// Pass the open suffix of the previous batch followed by new paths.
+    /// The returned offset is relative to this slice, including duplicates.
+    pub fn scan_page(&self, paths: &[PathBuf]) -> (Vec<BurstGroup>, usize) {
         // Pagination can publish another page before the previous scan
         // completes. Serialize the short-lived scanner as an admission gate;
         // the frame-cache mutex below still never spans file I/O.
@@ -84,7 +90,7 @@ impl BurstScanner {
                 .filter_map(|path| cache.get(path).cloned())
                 .collect::<Vec<_>>()
         };
-        crate::metadata::types::group_bursts(&frames)
+        crate::metadata::types::group_page(&frames)
     }
 }
 

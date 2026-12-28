@@ -67,10 +67,17 @@ pub struct BurstGroup {
 /// a bracketing drive mode, a jump or a long pause - ends it. Runs of a single
 /// frame are dropped, because a lone frame has nothing to collapse.
 pub fn group_bursts(frames: &[BurstFrame]) -> Vec<BurstGroup> {
+    group_page(frames).0
+}
+
+/// Return the first ordinal that could still join a later page. A lone last
+/// frame and repeated RAW/JPEG indices must be retained even without a group.
+pub(crate) fn group_page(frames: &[BurstFrame]) -> (Vec<BurstGroup>, usize) {
+    let mut resume = frames.len();
     let mut groups: Vec<BurstGroup> = Vec::new();
     let mut run: Vec<&BurstFrame> = Vec::new();
 
-    for frame in frames {
+    for (index, frame) in frames.iter().enumerate() {
         if !frame.takes_part_in_bursts() {
             flush(&mut groups, &mut run);
             continue;
@@ -79,6 +86,7 @@ pub fn group_bursts(frames: &[BurstFrame]) -> Vec<BurstGroup> {
             continue;
         };
         let Some(last) = run.last() else {
+            resume = index;
             run.push(frame);
             continue;
         };
@@ -89,12 +97,16 @@ pub fn group_bursts(frames: &[BurstFrame]) -> Vec<BurstGroup> {
         let continues = last.sequence_number.and_then(|prev| prev.checked_add(1)) == Some(sequence)
             && within_burst_gap(last.captured_at.as_deref(), frame.captured_at.as_deref());
         if !continues {
+            resume = index;
             flush(&mut groups, &mut run);
         }
         run.push(frame);
     }
+    if run.is_empty() {
+        resume = frames.len();
+    }
     flush(&mut groups, &mut run);
-    groups
+    (groups, resume)
 }
 
 fn flush(groups: &mut Vec<BurstGroup>, run: &mut Vec<&BurstFrame>) {
@@ -171,6 +183,29 @@ mod tests {
                     .collect()
             })
             .collect()
+    }
+
+    #[test]
+    fn each_page_boundary_matches_whole_listing_including_pairs_and_breaks() {
+        let frames: Vec<_> = [1, 1, 2, 3, 3, 0, 1, 2, 4, 5, 6, 1, 1, 2, 0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| frame(&i.to_string(), (n != 0).then_some(n), None, ""))
+            .collect();
+        for step in 1..=frames.len() {
+            let mut resume = 0;
+            let mut groups = Vec::new();
+            for end in (1..=frames.len()).step_by(step).chain([frames.len()]) {
+                let (page, boundary) = group_page(&frames[resume..end]);
+                if let Some(first) = frames.get(resume) {
+                    groups.retain(|g: &BurstGroup| g.representative != first.path);
+                }
+                groups.extend(page);
+                assert_eq!(groups, group_bursts(&frames[..end]));
+                resume += boundary;
+            }
+            assert_eq!(resume, frames.len());
+        }
     }
 
     #[test]
