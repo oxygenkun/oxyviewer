@@ -54,6 +54,33 @@ describe("serial preview task queue", () => {
     expect(run).not.toHaveBeenCalled();
   });
 
+  it("removes an abandoned transfer immediately while an active reader holds its slot", async () => {
+    const queue = new SerialTaskQueue();
+    let complete!: () => void;
+    const active = new AbortController();
+    const first = queue.enqueue(0, active.signal, () => new Promise<void>(done => { complete = done; }));
+    const queued = new AbortController();
+    const skipped = vi.fn(async () => undefined);
+    const onCancel = vi.fn();
+    const abandoned = queue.enqueue(1, queued.signal, skipped, "old").catch(onCancel);
+    const next = vi.fn(async () => undefined);
+    const replacement = queue.enqueue(0, undefined, next);
+    try {
+      active.abort();
+      queued.abort("left folder");
+      await Promise.resolve();
+      expect(onCancel).toHaveBeenCalledExactlyOnceWith("left folder");
+      expect(queue.raisePriority("old", 2)).toBe(false);
+      await expect(queue.enqueue(3, queued.signal, skipped)).rejects.toBe("left folder");
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      complete();
+      await Promise.all([first, abandoned, replacement]);
+    }
+    expect(skipped).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledOnce();
+  });
+
   it("runs higher priority queued work first across four tiers", async () => {
     // Unified queue: a loupe request arriving last still wins, then visible,
     // then nearby — regardless of which format/stage produced the request.

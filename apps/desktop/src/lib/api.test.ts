@@ -35,6 +35,7 @@ import {
   getImageProjection,
 } from "@/lib/projection/imageProjection";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
+import { browserImageWorkerCount, browserPreloadQueue } from "@/lib/preview/previewQueue";
 
 const asset: AssetSummary = {
   id: "raw-1",
@@ -199,6 +200,30 @@ describe("generated preview cancellation", () => {
     mocks.listen.mockReset();
     mocks.beginPreviewDebug.mockClear();
     vi.unstubAllGlobals();
+  });
+
+  it("releases a queued thumbnail lease without waiting for a free browser slot", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    mocks.invoke.mockImplementation(async (command: string) =>
+      command === "get_preview" ? thumbnailProjection("queued") : true);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const occupied = Array.from({ length: browserImageWorkerCount },
+      () => browserPreloadQueue.enqueue(1, undefined, () => held));
+    const controller = new AbortController();
+    const task = preloadAssetThumbnail(asset, controller.signal).catch(error => error);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mocks.invoke).toHaveBeenCalledWith("get_preview", expect.anything());
+      controller.abort();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(mocks.invoke).toHaveBeenCalledWith("release_media_resource", { resourceId: "queued" });
+      expect(mocks.invoke).not.toHaveBeenCalledWith("renew_media_resource", expect.anything());
+    } finally {
+      release();
+      await Promise.all(occupied);
+    }
+    await expect(task).resolves.toMatchObject({ name: "AbortError" });
   });
 
   it("never fetches a thumbnail replaced during media lease renewal", async () => {

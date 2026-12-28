@@ -4,6 +4,7 @@ type PendingTask<T> = {
   key?: string;
   priority: number;
   signal?: AbortSignal;
+  onAbort?: () => void;
   run: (effectivePriority: number) => Promise<T>;
   resolve: (value: T) => void;
   reject: (reason: unknown) => void;
@@ -45,14 +46,27 @@ export class SerialTaskQueue {
     key?: string,
   ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
-      this.pending.push({
+      signal?.throwIfAborted();
+      const task: PendingTask<unknown> = {
         key,
         priority,
         signal,
         run,
         resolve: resolve as (value: unknown) => void,
         reject,
-      });
+      };
+      // The caller may already hold a native lease. Let it release that
+      // lease on cancellation even when every transfer slot is stalled.
+      if (signal && this.active >= this.concurrency) {
+        task.onAbort = () => {
+          const index = this.pending.indexOf(task);
+          if (index < 0) return;
+          this.pending.splice(index, 1);
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", task.onAbort, { once: true });
+      }
+      this.pending.push(task);
       this.pending.sort((left, right) => right.priority - left.priority);
       this.drain();
     });
@@ -75,6 +89,8 @@ export class SerialTaskQueue {
     if (this.active >= this.concurrency) return;
     const task = this.pending.shift();
     if (!task) return;
+    // A running transfer owns its slot until its own promise settles.
+    if (task.onAbort) task.signal?.removeEventListener("abort", task.onAbort);
     if (task.signal?.aborted) {
       task.reject(task.signal.reason ?? new DOMException("Aborted", "AbortError"));
       this.drain();
