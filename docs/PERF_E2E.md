@@ -270,6 +270,20 @@ canvas presentations). Each return must commit the correct asset
 and a displayed image within 150 ms; JPEG URLs must match their warmed source,
 and HEIF must emit `heif:memory-cache-hit` instead of starting a new tile session.
 Marks `navigation:cache-return` retain the individual elapsed times.
+
+For a cold RAW return, point a two-file directory fixture at one RAW with
+a small embedded JPEG (e.g. camera fixture `2043.ARW`) and one separate JPEG.
+Use `"resourceStress": "raw-return"`, `"coldCache": true`, `"runs": 1`,
+`"timeoutMs": 20000` and `"awaitMarks": ["resource:stress-complete"]` without
+`selectName`. With neighbor predecode disabled, the probe checks that the
+embedded Interim is displayed, commits the JPEG selection, then returns
+while the RAW is still Interim. It requires a fresh loupe Full request,
+a newer projection for the same source and the developed image on screen.
+`navigation:raw-interim`, `navigation:raw-away` and `navigation:raw-return`
+record the projection versions and request IDs for comparison with
+`OXY_PREVIEW_TRACE=1`. A first visit that finishes development before
+the switch fails the scenario.
+
 `resource-stress-small-grid` scrolls 600 small JPEGs to exercise native registry
 slots independently of the decoded-pixel budget, then runs the existing cache
 maintenance/read and resource-settlement checks.

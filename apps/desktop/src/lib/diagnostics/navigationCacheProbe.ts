@@ -1,10 +1,78 @@
 import { flushSync } from "react-dom";
 import { getBrowserImageStats, isBrowserImageReady } from "@/lib/cache/browserImageCache";
 import { heifDisplayKey } from "@/lib/preview/preview";
+import { getImageProjection } from "@/lib/projection/imageProjection";
 import { onPerfMark, perfMark } from "./perfProbe";
 import { visibleHeifLayer } from "./loupeTileCoverage";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary } from "@/types";
+
+/** Leave a settled Interim query before the native upgrade completes. */
+export async function runRawReturnProbe(assets: readonly AssetSummary[], signal: AbortSignal) {
+  const raw = assets.find(asset => asset.kind === "raw");
+  const other = assets.find(asset => asset.kind === "jpeg");
+  if (assets.length !== 2 || !raw || !other) throw new Error("RAW return requires one RAW and one JPEG");
+  signal.throwIfAborted();
+  const requests: string[] = [];
+  let replies = 0;
+  const stop = onPerfMark(({ name, detail }) => {
+    if (detail?.assetName !== raw.name || detail.level !== "full" || detail.priority !== "loupe") return;
+    if (name === "preview:queued" && typeof detail.requestId === "string") requests.push(detail.requestId);
+    if (name === "preview:result") replies++;
+  });
+  const render = () => document.querySelector<HTMLElement>(".loupe__render");
+  const waitForRaw = async (full: boolean) => {
+    const start = performance.now();
+    do {
+      signal.throwIfAborted();
+      if (full && !requests.length && performance.now() - start > 1000) {
+        throw new Error("RAW return did not request Full");
+      }
+      const projection = getImageProjection(raw.path, "full");
+      const result = projection?.result;
+      if (projection?.status === "error") throw new Error("RAW Full failed");
+      if (!full && result?.satisfaction === "satisfied") throw new Error("Missed RAW Interim");
+      const layer = render();
+      const image = layer?.querySelector<HTMLImageElement>(":scope > .thumbnail img:not(.thumbnail__pending-image)");
+      if (replies === (full ? 2 : 1) && projection?.status === "ready"
+        && result?.satisfaction === (full ? "satisfied" : "interim")
+        && result.imageFacts?.source.origin === (full ? "rawSensor" : "embeddedPreview")
+        && layer?.dataset.assetId === raw.id && layer.dataset.fullReady === String(full)
+        && result.url && image?.src === result.url && image.complete && image.naturalWidth) return projection;
+      await new Promise(resolve => window.setTimeout(resolve, 10));
+    } while (performance.now() - start < (full ? 15_000 : 3000));
+    throw new Error(full ? "RAW return did not display developed Full" : "RAW Interim did not display");
+  };
+  try {
+    const { select } = useWorkspaceStore.getState();
+    flushSync(() => {
+      select(raw.id);
+      useWorkspaceStore.setState({ view: "loupe", displaySharpening: false, fullPredecodeCount: 0 });
+    });
+    const first = await waitForRaw(false);
+    perfMark("navigation:raw-interim", { validAt: first.validAt });
+    flushSync(() => select(other.id));
+    // Let the last observer's deferred abort run before re-subscribing.
+    await new Promise(resolve => window.setTimeout(resolve, 0));
+    signal.throwIfAborted();
+    if (render()?.dataset.assetId !== other.id) throw new Error("JPEG selection did not commit");
+    const current = getImageProjection(raw.path, "full");
+    if (current?.status !== "ready" || current.validAt !== first.validAt || current.result?.satisfaction !== "interim") {
+      throw new Error("RAW upgrade already ended before return");
+    }
+    const initial = requests.shift();
+    if (!initial || requests.length) throw new Error("Expected one initial RAW Full request");
+    perfMark("navigation:raw-away", { requestId: initial });
+    flushSync(() => select(raw.id));
+    const final = await waitForRaw(true);
+    if (requests.length !== 1 || !requests[0] || requests[0] === initial
+      || final.validAt <= first.validAt || final.sourceRevision !== first.sourceRevision) {
+      throw new Error("Expected a new Full request for the same RAW source");
+    }
+    perfMark("navigation:raw-return", { requestId: requests[0], validAt: final.validAt });
+    perfMark("resource:stress-complete", { mode: "raw-return" });
+  } finally { stop(); }
+}
 
 /** Inspect the two default neighbors without advancing on a timer. The isolated
  * fixture supplies three HIFs with unsharpened JPEG delivery, in browse order. */
