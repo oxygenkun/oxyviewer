@@ -117,6 +117,8 @@ enum Replay {
 
 enum ScrollSetup {
     Skip,
+    Folders,
+    CheckFolders,
     Refresh,
     Wait(usize),
     Interrupt,
@@ -142,6 +144,36 @@ impl ScrollSetup {
     ) -> Result<bool, String> {
         match *self {
             Self::Skip => return Ok(false),
+            Self::Folders => {
+                if !v.library.busy && !v.grid.viewport.is_empty() {
+                    // A folder-only first screen and a row shared with photos.
+                    // These cards are never opened or added to the session.
+                    let count = v.grid.columns * (v.grid.max_rows + 1) + 1;
+                    v.grid.folders = (0..count)
+                        .map(|i| {
+                            let name = format!("Folder {i}");
+                            oxy_core::contracts::TagBrowseFolder {
+                                path: root.join(&name),
+                                root: root.to_owned(),
+                                relative_path: name.clone(),
+                                name,
+                                count: 1,
+                            }
+                        })
+                        .collect();
+                    v.grid.reveal_slot(0);
+                    *self = Self::CheckFolders;
+                    cx.notify();
+                }
+            }
+            Self::CheckFolders => {
+                if !v.grid.viewport.is_empty() || v.grid.folders.is_empty() {
+                    return Err("Expected only folder cards before the jump".into());
+                }
+                println!("folder_cards={} visible_photos=0", v.grid.folders.len());
+                *self = Self::Skip;
+                return Ok(false);
+            }
             Self::Jump => {
                 if !v.library.busy && !v.grid.viewport.is_empty() {
                     let target = v.library.total - 1;
@@ -299,6 +331,7 @@ fn replay(mode: Replay) -> Result<(), String> {
         cx.update(crate::ui::theme::init);
         cx.update(crate::shell::actions::install);
         let mut setup = match std::env::var("OXY_GPUI_JUMP").as_deref() {
+            Ok("folders") => ScrollSetup::Folders,
             Ok("filtered") => ScrollSetup::Refresh,
             Ok("interrupted") => ScrollSetup::Interrupt,
             Ok("gap") => ScrollSetup::Jump,

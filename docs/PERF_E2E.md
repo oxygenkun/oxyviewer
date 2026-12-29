@@ -516,6 +516,11 @@ node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json te
 视口尺寸和实际间隔秒数。静止步计零，保留上次方向，`reversals` 标出反向的步号。
 `jumps` 统计单步至少跨一屏的次数。GPUI 的三次跳页各单列一段，从发起到首次
 观察到目标位置，最后一段为 100 步热滚动。段间等待图片的时间不计入速度。
+
+离屏短测用 `OXY_GPUI_JUMP=folders` 在实拍照片前插入模拟文件夹卡片，
+让首屏只有文件夹，再跳转到三处照片。文件夹只占网格位置，不读写目录。
+首张与整屏就绪只统计可见照片，热滚动覆盖全部卡片。
+本次 [30 张 JPEG 短测](research/2026-12-29-grid-work.md#jumping-past-folder-cards)使用同一条离屏命令。
 这是[程序化滚动的观测值](research/2026-12-29-grid-work.md#scroll-position-samples)，
 不能推断用户手势或屏幕呈现时延。旧报告没有逐步记录时无法复算。
 WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接复算派发顺序和排队。

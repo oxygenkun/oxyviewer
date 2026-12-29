@@ -169,7 +169,9 @@ impl Viewer {
             let rows = total.div_ceil(cols);
             let phases = [45, 100, 20];
             let row = |step: usize| rows.saturating_sub(1) * phases[step] / 100;
-            if total == 0 || self.grid.viewport.is_empty() {
+            // The viewport excludes folder cards. The initial screen may
+            // contain only folders even with plenty of photos to jump to.
+            if total == 0 || (self.grid.viewport.is_empty() && self.grid.folders.is_empty()) {
                 return false;
             }
             if phase > 0 {
@@ -209,9 +211,8 @@ impl Viewer {
                 probe.jump = None;
             } else {
                 probe.sample(&self.grid.scroll, 0);
-                self.grid
-                    .scroll
-                    .scroll_to_item(row(phase), ScrollStrategy::Center);
+                // Use the same photo index for navigation and the readiness check.
+                self.grid.reveal(row(phase) * cols);
                 probe.jump = Some((phase + 1, Instant::now()));
                 cx.notify();
             }
@@ -275,7 +276,7 @@ impl Viewer {
                 probe.report_trace();
                 return true;
             }
-            let rows = self.session.len().div_ceil(self.grid.columns.max(1));
+            let rows = (self.grid.folders.len() + total).div_ceil(self.grid.columns.max(1));
             let step = i.min(100 - i) * rows.saturating_sub(1) / 50;
             self.grid
                 .scroll
