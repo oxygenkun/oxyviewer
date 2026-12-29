@@ -1,3 +1,4 @@
+import { holdDirectoryWarmup } from "@/lib/preview/directoryWarmup";
 import { isPerfActive } from "@/lib/diagnostics/perfProbe";
 import { GlobalPersonBoxes } from "@/components/people/GlobalPersonBoxes";
 import type { DisplayedPreviewSize } from "@/lib/preview/previewGeometry";
@@ -389,6 +390,12 @@ function PhotoLoupe({
   const resolvedView = view.pendingFocus && !view.pendingCycles ? centerCycle(scaledView) : scaledView;
   if (resolvedView !== view) setView(resolvedView);
   const { zoom, offset } = imageBounds ? resolvedView : FITTED_VIEW;
+
+  const waitingForDetail = !presentation.full && Boolean(resolvedView.zoom > 1
+    || resolvedView.pendingCycles || resolvedView.pendingPixels || resolvedView.pixels);
+  useLayoutEffect(() => {
+    if (waitingForDetail) return holdDirectoryWarmup();
+  }, [waitingForDetail, visit]);
 
   useEffect(() => {
     if (activeId !== active.id && restoringActiveId !== activeId) select(active.id);

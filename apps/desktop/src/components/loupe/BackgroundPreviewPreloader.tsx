@@ -1,3 +1,4 @@
+import { directoryWarmupDelay } from "@/lib/preview/directoryWarmup";
 import { CandidateCursor, type CandidatePages } from "@/lib/browse/candidatePages";
 import { useEffect, useRef } from "react";
 import { preloadAssetThumbnail } from "@/lib/api";
@@ -52,7 +53,7 @@ export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloader
     const delay = started.current ? 0 : 150;
     started.current = true;
     window.setTimeout(() => {
-      void Promise.resolve().then(() => {
+      void (directoryWarmupDelay() ?? Promise.resolve()).then(() => {
         activeController.signal.throwIfAborted();
         return preloadAssetThumbnail(asset, activeController.signal);
       })

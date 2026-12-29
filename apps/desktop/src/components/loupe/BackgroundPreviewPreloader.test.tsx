@@ -2,6 +2,7 @@
 import { act, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { holdDirectoryWarmup } from "@/lib/preview/directoryWarmup";
 import { BackgroundPreviewPreloader } from "./BackgroundPreviewPreloader";
 import type { AssetSummary } from "@/types";
 
@@ -115,4 +116,21 @@ it("preserves the first candidate across a strict effect remount", async () => {
   await act(async () => root.render(<StrictMode><BackgroundPreviewPreloader pages={[assets]} /></StrictMode>));
   await advance();
   expect(jobs.map(job => job.id)).toEqual(["a"]);
+});
+
+it("waits at dispatch during zoom and preserves the queued candidate and current reader", async () => {
+  await render(assets);
+  const resume = holdDirectoryWarmup();
+  await advance();
+  expect(jobs).toHaveLength(0);
+  resume();
+  await advance(0);
+  expect(jobs[0].id).toBe("a");
+  holdDirectoryWarmup();
+  expect(jobs[0].signal.aborted).toBe(false);
+  await act(async () => jobs[0].finish());
+  await advance(499);
+  expect(jobs).toHaveLength(1);
+  await advance(1);
+  expect(jobs[1].id).toBe("b");
 });

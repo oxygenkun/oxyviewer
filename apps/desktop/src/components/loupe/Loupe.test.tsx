@@ -8,6 +8,7 @@ import { acceptImageProjection, clearImageProjections } from "@/lib/projection/i
 import { useWorkspaceStore } from "@/store";
 import { assetDetailsQueryKey } from "@/lib/preview/preview";
 import type { AssetSummary } from "@/types";
+import { directoryWarmupDelay } from "@/lib/preview/directoryWarmup";
 import { Loupe } from "./Loupe";
 
 const readers = vi.hoisted(() => ({
@@ -343,7 +344,9 @@ it("lets Fit supersede a cycle before dimensions arrive", async () => {
     input: { key: "0", ctrl: false, alt: false, shift: false, meta: false },
   }] } });
   await press();
+  expect(directoryWarmupDelay()).toBeDefined();
   await press("0");
+  expect(directoryWarmupDelay()).toBeUndefined();
   await details(assets[0]);
   await act(async () => layout());
   expect(label()).toBe("13%");
@@ -529,10 +532,12 @@ it.each(["wheel", "pinch", "pan", "actual"])("keeps the RAW point selected by %s
   const before = normalizedX();
   if (input === "actual") expect(before).toBeCloseTo(300 / (2 * 4688), 5);
   else expect(before).toBeCloseTo((input === "pan" ? 1600 : 1800) / (12 * 600 * 341 / 512), 5);
+  expect(directoryWarmupDelay()).toBeDefined();
   await act(async () => publish("full", 4672, 7008));
   const image = host.querySelector<HTMLImageElement>(".loupe__render .thumbnail__pending-image")!;
   Object.defineProperties(image, { naturalWidth: { value: 4672 }, naturalHeight: { value: 7008 } });
   await act(async () => image.dispatchEvent(new Event("load")));
+  expect(directoryWarmupDelay()).toBeUndefined();
   if (input === "actual") {
     const width = parseFloat(host.querySelector<HTMLElement>(".loupe__render")!.style.width);
     expect(width).toBeCloseTo(2 * 4672);
