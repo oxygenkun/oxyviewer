@@ -522,11 +522,13 @@ mod tests {
         // foreground load to correct a stale decision.
         paths.reverse();
         cache.begin(&paths);
-        cache.select_for(&paths[1], false);
+        let (_, wake) = cache.select_and_check_trim(&paths[1], false);
+        assert!(!wake, "the protected path is unchanged");
         previous.prepare_load();
         cache.trim_idle();
         assert!(paths.iter().all(|path| cache.contains(path)));
-        cache.select_for(Path::new("video"), false);
+        let (_, wake) = cache.select_and_check_trim(Path::new("video"), false);
+        assert!(wake);
         cache.pressure_changed(Normal);
         cache.trim_idle();
         assert!(paths.iter().all(|path| cache.contains(path)));

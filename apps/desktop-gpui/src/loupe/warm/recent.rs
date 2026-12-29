@@ -172,7 +172,16 @@ impl Warm {
         self.select_for(std::path::Path::new(""), false)
     }
 
+    #[cfg(test)]
     pub(crate) fn select_for(&self, path: &std::path::Path, loupe: bool) -> Selection {
+        self.select_and_check_trim(path, loupe).0
+    }
+
+    pub(crate) fn select_and_check_trim(
+        &self,
+        path: &std::path::Path,
+        loupe: bool,
+    ) -> (Selection, bool) {
         let mut state = self.0.lock().unwrap();
         if let Some(pending) = state.publishing.as_mut()
             && pending.conversion_bytes.is_some()
@@ -183,11 +192,15 @@ impl Warm {
                 state.publishing = None;
             }
         }
-        // Keep the selection and path under one lock, including grid and
-        // video selections that do not schedule a foreground load.
+        // A grid or video change has no Fit worker to release pixels that
+        // the previous selection protected during an earlier pressure wake.
+        let wake = !loupe
+            && state.pressure.is_critical()
+            && state.recent.selected != path
+            && !(state.recent.entries.is_empty() && state.entries.is_empty());
         path.clone_into(&mut state.recent.selected);
         state.recent.generation += 1;
-        state.recent.selection(self)
+        (state.recent.selection(self), wake)
     }
 
     // The pressure wake can be superseded by a real batch. Either way,

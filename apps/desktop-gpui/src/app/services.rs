@@ -820,8 +820,12 @@ impl Services {
     fn select(&self, request: Request, loupe: bool) -> recent::Selection {
         // Invalidate the old Fit worker before replacing its request. It can
         // still be packing pixels when a grid or video selection skips Fit.
-        let recent = self.warm.select_for(&request.path, loupe);
+        let (recent, wake) = self.warm.select_and_check_trim(&request.path, loupe);
         self.selected.replace(&self.core, request, None);
+        if wake {
+            // A pending batch rechecks the latest path before running.
+            let _ = self.neighbors.try_send(None);
+        }
         recent
     }
 
@@ -1058,6 +1062,46 @@ mod tests {
         let retained = paths.each_ref().map(|path| warm.contains(path));
         assert!(services.core.shutdown(Duration::from_secs(2)));
         assert_eq!(retained, [true, false, true]);
+    }
+
+    #[test]
+    fn idle_pressure_rechecks_a_grid_selection_after_the_first_trim() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+        use std::time::Instant;
+
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let recent = || services.warm.retained_sample().0.0;
+        let wait_for_trim = |before| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while recent() == before && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            recent()
+        };
+        for id in 1..=3 {
+            let path = profile.paths().data_dir.join(format!("{id}.jpg"));
+            image::RgbImage::new(80, 60).save(&path).unwrap();
+            services
+                .preview(Request::new(id, path))
+                .recv_blocking()
+                .unwrap()
+                .unwrap();
+        }
+        // Removing the oldest Fit proves the first wake already ran. The
+        // selected photo and its comparison partner are still protected.
+        let before = recent();
+        services.pressure_handler()(MemoryPressure::Critical);
+        let pair = wait_for_trim(before);
+        assert!(pair > 0 && pair < before);
+
+        // No second pressure signal or foreground load follows this change.
+        services.select_grid(Request::new(4, profile.paths().data_dir.join("other.jpg")));
+        let remaining = wait_for_trim(pair);
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+        assert_eq!(remaining, 0);
     }
 
     #[test]

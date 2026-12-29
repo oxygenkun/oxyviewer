@@ -277,6 +277,8 @@ macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.m
 不替换待处理的预读批次。该线程开始工作时在同一把锁下复查压力、当前路径和预读方向。
 移出未用远邻，保留当前图和不超过 128 MiB 的首个方向槽位，再按下述规则收缩近期预览。
 在锁外释放像素。若线程仍在等待原生工作，回收要等它返回。
+严重压力持续时，若[网格或图库视频换了选中路径](research/2026-12-29-gpui-pressure.md#grid-selection-after-the-first-trim)
+且还有缓存，再尝试唤醒同一线程。无需等待下次压力通知或适屏请求。
 下次适屏或 HEIF Full 工作线程按选择代次移出未用邻图及旧预览，在锁外释放。
 保留选中图，若它在最近两张内且两张共计不超过 128 MiB，保留这对已有预览。
 严重压力下，当前选择拿到[同路径的新文件版本](research/2026-12-29-native-browse.md#replacing-a-file-under-critical-pressure)后，

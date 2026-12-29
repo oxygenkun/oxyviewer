@@ -275,3 +275,32 @@ Full and cannot establish a window speedup. A separate pinned camera
 run with `--full --enforce-budgets` on these four and `DSC_0293.JPG`
 passed native readback and coverage. The slowest first and repeat previews
 took 411.778 and 4.914 ms against the 800 and 150 ms service limits.
+
+## Grid selection after the first trim
+
+Under Critical pressure the first idle trim can protect the current
+photo and its comparison partner. A subsequent grid or gallery video
+selection changes the protected path without scheduling a Fit load.
+If either cache still has entries, the existing selection update can
+request another nonblocking wake. The neighbor worker rechecks pressure
+and the latest selection before trimming. A real batch already queued
+also performs the check. No pixels are dropped on the UI thread.
+
+The service regression waits for the first trim to remove the oldest
+of three generated 80 × 60 previews, then changes the grid selection
+without another pressure event. The old service retained 28,800 bytes
+after two seconds. The updated service released the pair. Separate
+checks keep the same path protected, restore Normal before a delayed
+wake and confirm the next Full can still consume the nearest predecode.
+
+A temporary Release build based on `7268490b` toggled the second wake
+in three AB, BA, AB pairs. Each isolated process on the M1 SSD visited
+`sony_fx3.JPG`, `nikon_z50.JPG` and `canon_eos_r6.JPG` through the GPUI
+preview service. After one simulated Critical notification it selected
+`DSC_0293.JPG` in the grid. All six went from 100,737,024 to 67,117,056
+cached bytes on the first trim. Without a second wake all three still
+held 67,117,056 bytes at 350 ms. With the wake, all three measured
+zero within 2.566 / 2.565 / 2.570 ms of selection, sampling at 2 ms
+intervals. The held photo still exposed 44,744,704 bytes in all runs.
+UI and reader leases drained. The measurement covers the CPU cache,
+excluding system memory pressure, process RSS and GPU allocations.
