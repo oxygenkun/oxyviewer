@@ -431,17 +431,41 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 1.85 秒，GPUI 198 项、Core 38 项和媒体层 20 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 1.89 秒，GPUI 203 项、Core 38 项和媒体层 20 项通过，
 17 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 144 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 147 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+只改[首图前平移与可见瓦片](research/2026-12-29-gpui-pressure.md#panning-before-any-image)
+或[当前照片的标签顺序](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，
+下面 13 项已包含在日常入口中。只跑这组复用构建用时 0.39 秒，无需照片和窗口。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \
+  loupe::scroll::tests:: zoom_tile_notifications_use_the_same panning_after_zoom \
+  actual_keeps_a_drag consecutive_zoom_steps tag_batch
+```
+
+只改[HSP 邻图接手](research/2026-12-29-native-browse.md#selecting-an-hsp-during-neighbor-conversion)
+或[稳定预览的内存估算](research/2026-12-29-native-browse.md#streaming-the-camera-sdr-preview-during-hsp-full)
+时按下方过滤。macOS 7 项含 `_PAN0301.HSP` 实拍，编译后共 1.21 秒。
+没有这张照片时移除 `--include-ignored`。只测独立视频遮盖时用
+本页视频专项中的 `quality-check` 配置，过滤
+`video_between_thumbnail_and_full video_hides_partial_full_updates`。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  streamed_hsp_preview hsp_cached_full hsp_selection_joins tiff_conversion_preserves \
+  cancelled_native_stage_requires cancelled_transcode_stops png_encoding_preserves \
+  --include-ignored --test-threads=1
+```
 
 只改[连续缩放与导航器](research/2026-12-29-gpui-pressure.md#dragging-the-navigator-between-zoom-steps)、
 [新视口绘制前的远邻预热](research/2026-12-29-gpui-fit-input.md#distant-reads-before-the-new-viewport-is-drawn)
