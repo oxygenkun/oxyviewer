@@ -430,6 +430,34 @@ test("pairs recent and neighbor bytes in the same frame even when both maxima oc
   assert.throws(() => gpuiZoomReport([text.replace("recent=55", "recent=9007199254740991")]), /bytes/);
 });
 
+test("counts unavailable warm samples and preserves independently observed device and UI bytes", () => {
+  const read = (...rows) => gpuiZoomReport([[...rows, log].join("\n")]).sessions[0].resources.retainedBytes;
+  const complete = "offscreen=1 recent=2 neighbors=3 grid=4 photo=5 tiles=6 interim=7" +
+    " atlas_images=2 atlas_textures=1 atlas_bytes=40 metal_bytes=60 trace_us=11";
+  const busy = "offscreen=2 warm_busy=true grid=7 photo=60 tiles=0 interim=1" +
+    " atlas_images=3 atlas_textures=2 atlas_bytes=80 metal_bytes=90 trace_us=15";
+  const known = read(complete);
+  assert.ok(!("warmBusyFrames" in known));
+  const mixed = read(busy, complete, busy);
+  assert.equal(mixed.frames, 1);
+  assert.equal(mixed.warmBusyFrames, 2);
+  assert.deepEqual(mixed.warmPeak, known.warmPeak);
+  assert.deepEqual(mixed.peak, known.peak);
+  assert.deepEqual(mixed.maxima, { ...known.maxima, grid: 7, photo: 60 });
+  assert.deepEqual(mixed.atlasPeak, { selection: 2, images: 3, textures: 2, bytes: 80, logicalBytes: null });
+  assert.deepEqual(mixed.metalPeak, { selection: 2, bytes: 90, logicalBytes: null, atlasBytes: 80 });
+  const unknown = read(busy);
+  assert.equal(unknown.frames, 0);
+  assert.equal(unknown.warmBusyFrames, 1);
+  assert.equal(unknown.peak, null);
+  assert.equal(unknown.warmPeak, null);
+  assert.deepEqual(unknown.maxima, { recent: null, neighbors: null, grid: 7, photo: 60, tiles: 0, interim: 1 });
+  for (const invalid of [busy.replace("true", "false"), busy + " neighbors=0", busy + " recent=3"]) {
+    assert.throws(() => read(invalid), /warm_busy/);
+  }
+  assert.throws(() => read(busy.replace("grid=7", "grid=-3")), /retained bytes/);
+});
+
 test("reports the texture allocation peak with logical pixels from that same frame only", () => {
   const first = "offscreen=1 recent=10 neighbors=70 grid=5 photo=0 tiles=0 interim=2";
   const second = "offscreen=2 recent=20 neighbors=0 grid=7 photo=35 tiles=50 interim=0";
@@ -764,6 +792,67 @@ function stage(selection, us, name) {
   return `preview_trace us=${us} event=loupe_stage id=full-${selection} stage=${name}`;
 }
 
+test("samples one compressed input and separately accounts for input and source at handoff", () => {
+  const read = (...entries) => gpuiZoomReport([[log, ...entries, "preview_trace dropped=0"].join("\n")])
+    .sessions[0].resources.retainedBytes;
+  const frame = (id, us, grid) =>
+    `offscreen=${id} recent=1 neighbors=2 grid=${grid} photo=4 tiles=5 interim=6 trace_us=${us}`;
+  const input = (id, storage, bytes) => [stage(id, 10, "Selected"), `preview_trace us=12 event=request id=full-${id}`,
+    stage(id, 15, id === 1 ? "FullValidationStarted" : "FullReadStarted"), stage(id, 20, "FullBytesReady"),
+    stage(id, 40, `FullPixelsReady storage=${storage} input_bytes=${bytes} pixel_bytes=100`),
+    stage(id, 50, "FullTilesSent"), stage(id, 60, "SelectionEnded")];
+  const shared = input(1, "Transposed", 30);
+  const busy = "offscreen=1 warm_busy=true grid=9999 photo=0 tiles=0 interim=0 trace_us=30";
+  const first = read(...shared, stage(1, 24, "FullDecodeStarted"), busy, frame(1, 22, 8), frame(1, 33, 4),
+    frame(1, 45, 100), ...input(2, "Rgba", 50), frame(2, 50, 999), frame(3, 22, 200));
+  assert.deepEqual(first.inputOverlapPeak, {
+    selection: 1, traceUs: 22, inputBytes: 30, logicalBytes: 26, total: 56,
+  });
+  assert.deepEqual(first.inputHandoff, {
+    count: 2, peak: { selection: 2, storage: "Rgba", inputBytes: 50, sourceBytes: 100, total: 150 },
+  });
+  assert.equal(first.sourceOverlapPeak.total, 218);
+  const prepared = read(...input(2, "Tiles", 60), frame(2, 21, 1));
+  assert.equal(prepared.inputOverlapPeak.total, 79);
+  assert.ok(!("inputHandoff" in prepared));
+  const unavailable = read(...shared, busy);
+  assert.equal(unavailable.inputOverlapPeak, null);
+  assert.equal(unavailable.inputHandoff.peak.total, 130);
+  for (const us of [19, 20, 40, 41]) assert.equal(read(...shared, frame(1, us, 2)).inputOverlapPeak, null);
+  assert.equal(read(...shared, frame(1, 30, 1), frame(1, 31, 2).replace(" trace_us=31", "")).inputOverlapPeak, null);
+});
+
+test("rejects incomplete, ambiguous or out-of-order Full input lifetimes", () => {
+  const read = (...entries) => gpuiZoomReport([[log, ...entries, "preview_trace dropped=0",
+    "offscreen=1 recent=1 neighbors=2 grid=300 photo=4 tiles=5 interim=6 trace_us=25"].join("\n")])
+    .sessions[0].resources.retainedBytes;
+  const request = "preview_trace us=12 event=request id=full-1";
+  const events = [stage(1, 10, "Selected"), request, stage(1, 15, "FullReadStarted"),
+    stage(1, 20, "FullBytesReady"), stage(1, 30, "FullPixelsReady storage=Rgb input_bytes=12 pixel_bytes=30"),
+    stage(1, 60, "SelectionEnded")];
+  assert.equal(read(...events).inputOverlapPeak.total, 330);
+  const absent = rows => {
+    const sample = read(...rows);
+    assert.ok(!("inputOverlapPeak" in sample));
+    assert.ok(!("inputHandoff" in sample));
+  };
+  for (const event of events) {
+    absent(events.filter(entry => entry !== event));
+    absent([...events, event]);
+  }
+  for (const extra of [stage(1, 15, "FullValidationStarted"), stage(1, 19, "FullDecodeStarted"),
+    stage(1, 30, "FullDecodeStarted"), stage(1, 15, "PageSourceReady"), stage(1, 15, "PageSourceMerged"),
+    "preview_trace us=17 event=loupe_region id=full-1 revision=1 stage=Requested",
+    request.replace("request", "heif_request"), "preview_trace dropped=1"]) absent([...events, extra]);
+  for (const [from, to] of [["us=12 ", "us=16 "], ["us=20 ", "us=30 "], ["us=60 ", "us=29 "],
+    ["event=request", "event=heif_request"], ["input_bytes=12", "input_bytes=0"]]) {
+    absent(events.map(entry => entry.replace(from, to)));
+  }
+  const sized = bytes => read(...events.map(entry => entry.replace("input_bytes=12", `input_bytes=${bytes}`)));
+  assert.throws(() => sized(Number.MAX_SAFE_INTEGER), /input handoff bytes/);
+  assert.throws(() => sized(Number.MAX_SAFE_INTEGER - 40), /input overlap bytes/);
+});
+
 test("adds only the selected worker's live source to pixels held in the same frame", () => {
   const frame = (id, us, tiles) =>
     `offscreen=${id} recent=10 neighbors=20 grid=5 photo=25 tiles=${tiles} interim=0 trace_us=${us}`;
@@ -820,6 +909,9 @@ test("counts the source and copied tiles together when delivery finishes between
   });
 
   const valid = frame(1, 45, 120);
+  const busy = valid.replace("recent=7 neighbors=6", "warm_busy=true");
+  assert.deepEqual(read(...events, busy).delivery, read(...events, valid).delivery);
+  assert.equal(read(...events, valid, busy.replace("tiles=120", "tiles=0")).delivery, null);
   const tied = events.map(e => e.replace("us=30 ", "us=40 "));
   assert.equal(read(...tied, valid).delivery.peak.total, 210);
   assert.throws(() => read(...source(1, "Rgb", Number.MAX_SAFE_INTEGER), valid), /delivery bytes/);

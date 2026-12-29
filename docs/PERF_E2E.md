@@ -1043,9 +1043,18 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `maxima` 是各项独立峰值，不能相加。核对 GPUI 共享缓存的 256 MiB 上限时，
 看 [`retainedBytes.warmPeak`](research/2026-12-29-gpui-pressure.md#measuring-the-shared-cache)。
 它按同一帧、同一次加锁读取的 `recent` 和 `neighbors` 之和选取峰值，保留两项构成与选择编号。
+缓存锁忙时该帧记录 `warm_busy=true`，计入 `warmBusyFrames`，不补零也不沿用旧帧。
+`frames` 只统计六项齐全的帧。忙帧仍记录可见像素、图集和设备分配，当帧逻辑合计为 `null`。
+若全部帧都忙，`peak`、`warmPeak` 及两个缓存分项的最大值均为 `null`。
 缺少离屏像素采样时 `retainedBytes` 为 `null`。
 
 用 `OXY_PREVIEW_TRACE=1` 采集离屏放大时，每帧的 `trace_us` 沿用工作线程的时钟。
+[`retainedBytes.inputOverlapPeak`](research/2026-12-30-gpui-neighbors.md#compressed-input-and-live-pixels)
+在 `FullBytesReady` 和 `FullPixelsReady` 之间选取压缩输入容量与同帧六类逻辑像素之和的峰值，
+不含两个端点。仅采纳能唯一关联普通 Full、读取或校验及交付的选择。未采到重叠时为 `null`。
+`inputHandoff` 独立记录压缩输入和解码源图在交接时同时持有的容量之和，含有效次数和峰值明细。
+预制瓦片不计入解码源图。证据不足时省略相应字段。两项都不能与下列峰值相加。
+
 [`retainedBytes.sourceOverlapPeak`](research/2026-12-29-gpui-fit-input.md#full-source-pixels-during-tile-delivery)
 只在同一选择的 `FullPixelsReady` 和 `FullTilesSent` 之间取样，排除端点和选择结束后的样本。
 `total` 是源图容量 `sourceBytes` 与同帧六类逻辑像素 `logicalBytes` 之和。

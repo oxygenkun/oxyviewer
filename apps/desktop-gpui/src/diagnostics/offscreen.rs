@@ -98,19 +98,33 @@ fn sample(
         .flatten()
         .map(|t| bytes(&t.image))
         .sum();
-    let ((recent, neighbors), sampled_at) = view.services.warm.retained_sample();
-    let mut extra = if let Some(atlas) = atlas {
+    let sample = view.services.warm.try_retained_sample();
+    let sampled_at = sample.map_or_else(std::time::Instant::now, |(_, time)| time);
+    let mut line = format!("offscreen={}", view.count);
+    if let Some(((recent, neighbors), _)) = sample {
+        write!(line, " recent={recent} neighbors={neighbors}").unwrap();
+    } else {
+        line.push_str(" warm_busy=true");
+    }
+    write!(
+        line,
+        " grid={grid} photo={photo} tiles={tiles} interim={interim}"
+    )
+    .unwrap();
+    if let Some(atlas) = atlas {
         let AtlasUsage {
             images,
             textures,
             bytes,
         } = atlas_usage(atlas, &seen)?;
-        format!(" atlas_images={images} atlas_textures={textures} atlas_bytes={bytes}")
-    } else {
-        String::new()
-    };
+        write!(
+            line,
+            " atlas_images={images} atlas_textures={textures} atlas_bytes={bytes}"
+        )
+        .unwrap();
+    }
     if let Some(bytes) = metal_bytes {
-        write!(extra, " metal_bytes={bytes}").unwrap();
+        write!(line, " metal_bytes={bytes}").unwrap();
     }
     if let Some(us) = view
         .services
@@ -118,12 +132,9 @@ fn sample(
         .queue_diagnostics
         .preview_trace_timestamp_us(sampled_at)
     {
-        write!(extra, " trace_us={us}").unwrap();
+        write!(line, " trace_us={us}").unwrap();
     }
-    println!(
-        "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles} interim={interim}{extra}",
-        view.count
-    );
+    println!("{line}");
     Ok(())
 }
 

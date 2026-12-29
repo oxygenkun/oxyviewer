@@ -108,6 +108,35 @@ function liveSource(row, pair) {
     row.trace_us < FullTilesSent && row.trace_us < SelectionEnded ? buffer : null;
 }
 
+// Full records both capacities before dropping its input. During the
+// preceding interval only the compressed buffer is known to be live.
+function selectedInputs(measurements, requests) {
+  const live = new Map();
+  let count = 0;
+  let peak = null;
+  for (const { selection, leave_ms } of measurements) {
+    if (leave_ms === undefined) continue;
+    const pair = requests.get(String(selection));
+    if (!pair?.storage || pair.regions || "PageSourceReady" in pair || "PageSourceMerged" in pair) continue;
+    // A native HEIF or a second request invalidates the artifact join.
+    const starts = ["FullReadStarted", "FullValidationStarted"].filter(key => key in pair);
+    if (starts.length !== 1) continue;
+    const times = [pair.Selected, pair.full, pair[starts[0]], pair.FullBytesReady,
+      ...("FullDecodeStarted" in pair ? [pair.FullDecodeStarted] : []), pair.FullPixelsReady, pair.SelectionEnded];
+    if (!times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] < us))) continue;
+    live.set(selection, pair);
+    // Prepared tiles move out of the warm cache. Keep them out of the
+    // input + decoded source handoff, even if we observed their input.
+    const { storage, inputBytes, pixelBytes: sourceBytes } = pair.storage;
+    if (storage === "Tiles") continue;
+    const total = inputBytes + sourceBytes;
+    if (!Number.isSafeInteger(total)) throw new Error("Invalid input handoff bytes");
+    if (!peak || total > peak.total) peak = { selection, storage, inputBytes, sourceBytes, total };
+    count++;
+  }
+  return { live, handoff: peak && { count, peak } };
+}
+
 // At the last send, all copied tiles are in the channel or the viewer,
 // and the worker still owns the source. A successful merge lets a later
 // frame establish their size even if no frame observed the worker.
@@ -133,8 +162,9 @@ function deliveryBytes(mergedTiles, requests) {
 // The headless probe deduplicates image IDs within each frame. Never add
 // independent maxima, and keep these logical sizes separate from process RSS.
 function retainedBytes(measurements, requests) {
-  const owners = ["recent", "neighbors", "grid", "photo", "tiles", "interim"];
-  const maxima = Object.fromEntries(owners.map(key => [key, 0]));
+  const visible = ["grid", "photo", "tiles", "interim"];
+  const owners = ["recent", "neighbors", ...visible];
+  const maxima = Object.fromEntries(owners.map(key => [key, null]));
   let peak = null;
   let warmPeak = null;
   let atlasPeak = null;
@@ -142,19 +172,50 @@ function retainedBytes(measurements, requests) {
   let metalPeak = null;
   let completeMetal = true;
   let frames = 0;
+  let warmBusyFrames = 0;
   let timed = 0;
+  const inputs = selectedInputs(measurements, requests);
+  let inputOverlapPeak = null;
   let sourceOverlapPeak = null;
   const mergedTiles = new Map();
   for (const row of measurements) {
     if (!("offscreen" in row)) continue;
+    const busy = "warm_busy" in row;
+    if (busy && (row.warm_busy !== "true" || "recent" in row || "neighbors" in row)) {
+      throw new Error("Invalid warm_busy sample");
+    }
     // Earlier captures omitted some owners. A partial sum would be misleading.
-    if (owners.some(key => !(key in row))) return null;
-    let total = 0;
-    for (const key of owners) {
+    const available = busy ? visible : owners;
+    if (available.some(key => !(key in row))) return null;
+    let total = busy ? null : 0;
+    for (const key of available) {
       const bytes = row[key];
       if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error("Invalid retained bytes");
-      maxima[key] = Math.max(maxima[key], bytes);
-      total += bytes;
+      maxima[key] = Math.max(maxima[key] ?? 0, bytes);
+      if (!busy) total += bytes;
+    }
+    // The device counters and visible images remain available when
+    // try_lock misses. There is no simultaneous logical sum for that frame.
+    completeAtlas &&= atlasFields.every(key => key in row);
+    if (completeAtlas && (!atlasPeak || row.atlas_bytes > atlasPeak.bytes)) {
+      atlasPeak = { selection: row.offscreen, images: row.atlas_images, textures: row.atlas_textures,
+        bytes: row.atlas_bytes, logicalBytes: total };
+    }
+    completeMetal &&= "metal_bytes" in row;
+    if (completeMetal && (!metalPeak || row.metal_bytes > metalPeak.bytes)) {
+      metalPeak = { selection: row.offscreen, bytes: row.metal_bytes, logicalBytes: total,
+        atlasBytes: atlasFields.every(key => key in row) ? row.atlas_bytes : null };
+    }
+    const pair = requests.get(String(row.offscreen));
+    if (pair && pair.FullMerged < row.trace_us && row.trace_us < pair.SelectionEnded) {
+      // A changing or empty total after merge invalidates this selection,
+      // including observations made while the warm cache is busy.
+      const prior = mergedTiles.get(row.offscreen) ?? row.tiles;
+      mergedTiles.set(row.offscreen, prior === row.tiles ? row.tiles : 0);
+    }
+    if (busy) {
+      warmBusyFrames++;
+      continue;
     }
     if (!Number.isSafeInteger(total)) throw new Error("Invalid retained bytes");
     frames++;
@@ -163,11 +224,15 @@ function retainedBytes(measurements, requests) {
     }
     if ("trace_us" in row) {
       timed++;
-      const pair = requests.get(String(row.offscreen));
-      if (pair && pair.FullMerged < row.trace_us && row.trace_us < pair.SelectionEnded) {
-        // A changing or empty total after merge invalidates this selection.
-        const prior = mergedTiles.get(row.offscreen) ?? row.tiles;
-        mergedTiles.set(row.offscreen, prior === row.tiles ? row.tiles : 0);
+      const input = inputs.live.get(row.offscreen);
+      if (input && input.FullBytesReady < row.trace_us && row.trace_us < input.FullPixelsReady) {
+        const { inputBytes } = input.storage;
+        const combined = total + inputBytes;
+        if (!Number.isSafeInteger(combined)) throw new Error("Invalid input overlap bytes");
+        if (!inputOverlapPeak || combined > inputOverlapPeak.total) {
+          inputOverlapPeak = { selection: row.offscreen, traceUs: row.trace_us, inputBytes,
+            logicalBytes: total, total: combined };
+        }
       }
       const source = liveSource(row, pair);
       if (source && (!sourceOverlapPeak || total + source.pixelBytes > sourceOverlapPeak.total)) {
@@ -183,24 +248,15 @@ function retainedBytes(measurements, requests) {
     if (!warmPeak || recent + neighbors > warmPeak.total) {
       warmPeak = { selection: row.offscreen, recent, neighbors, total: recent + neighbors };
     }
-    // Textures can back several images. Keep the logical size at this frame
-    // for comparison, without adding either value to the other.
-    completeAtlas &&= atlasFields.every(key => key in row);
-    if (completeAtlas && (!atlasPeak || row.atlas_bytes > atlasPeak.bytes)) {
-      atlasPeak = { selection: row.offscreen, images: row.atlas_images, textures: row.atlas_textures,
-        bytes: row.atlas_bytes, logicalBytes: total };
-    }
-    completeMetal &&= "metal_bytes" in row;
-    if (completeMetal && (!metalPeak || row.metal_bytes > metalPeak.bytes)) {
-      metalPeak = { selection: row.offscreen, bytes: row.metal_bytes, logicalBytes: total,
-        atlasBytes: atlasFields.every(key => key in row) ? row.atlas_bytes : null };
-    }
   }
-  return peak ? { frames, maxima, peak, warmPeak,
+  if (!peak && !warmBusyFrames) return null;
+  return { frames, ...(warmBusyFrames && { warmBusyFrames }), maxima, peak, warmPeak,
+    ...(inputs.live.size && { inputOverlapPeak: timed === frames ? inputOverlapPeak : null }),
+    ...(inputs.handoff && { inputHandoff: inputs.handoff }),
     ...(timed > 0 && { sourceOverlapPeak: timed === frames ? sourceOverlapPeak : null }),
     delivery: timed === frames ? deliveryBytes(mergedTiles, requests) : null,
     atlasPeak: completeAtlas ? atlasPeak : null,
-    metalPeak: completeMetal ? metalPeak : null } : null;
+    metalPeak: completeMetal ? metalPeak : null };
 }
 
 function logResources(text, measurements, requests) {

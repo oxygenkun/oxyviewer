@@ -31,3 +31,29 @@ cases cover padding, a balance that fits exactly, loss of space between
 tiles, rotation, cancellation, and the nearest position. A foreground
 claim transfers before this check. The nearest position keeps its
 retained-output allowance. Neither path enlarges the 256 MiB cache.
+
+## Compressed input and live pixels
+
+Reparse the [six F sessions](2026-12-30-gpui-cancel.md#centering-a-tiff-upgrade)
+in 21.7 ms after loading the files. The six sessions had 130, 126, 129,
+124, 125 and 126 complete offscreen frames. In each session the D850
+on selection 2 held 71,150,465 bytes of compressed input while the frame
+held 48,601,248 logical bytes. The largest sum during decode was
+119,751,713 bytes. Each session had three verified handoffs. The D850
+had the largest at 252,914,561 bytes for input plus RGBA. At the last
+tile send the separate source and destination measurement was 363,528,192
+bytes. These events have different lifetimes. GPU memory and RSS are
+independent counters.
+
+Require the selected Full request, one read or validation, input ready,
+pixel ready and selection end in order. Check decode start when present.
+Exclude native sessions, pages and ambiguous requests. Count input in
+a frame only strictly between the ready events. A transfer of prepared
+tiles does not create another decoded source.
+
+The probe now tries the shared cache lock once per measured frame. A
+unit test holds that lock across the call and checks that the next
+sample succeeds after release. Synthetic traces cover mixed and entirely
+busy sessions. They retain tile and device observations without inferring
+the two missing cache sizes. No busy frame occurred in the first six
+new control sessions.

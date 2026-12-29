@@ -281,6 +281,13 @@ impl State {
     fn remaining(&self) -> usize {
         LIMIT - self.used()
     }
+
+    #[cfg(any(test, feature = "quality-check"))]
+    fn retained_sample(&self) -> ((usize, usize), std::time::Instant) {
+        let recent = self.recent.bytes();
+        // Anchor the sample before a worker can move a neighbor into Full.
+        ((recent, self.used() - recent), std::time::Instant::now())
+    }
 }
 
 impl Warm {
@@ -306,11 +313,13 @@ impl Warm {
     }
 
     #[cfg(any(test, feature = "quality-check"))]
+    pub(crate) fn try_retained_sample(&self) -> Option<((usize, usize), std::time::Instant)> {
+        Some(self.0.try_lock().ok()?.retained_sample())
+    }
+
+    #[cfg(test)]
     pub(crate) fn retained_sample(&self) -> ((usize, usize), std::time::Instant) {
-        let state = self.0.lock().unwrap();
-        let recent = state.recent.bytes();
-        // Anchor the sample before a worker can move a neighbor into Full.
-        ((recent, state.used() - recent), std::time::Instant::now())
+        self.0.lock().unwrap().retained_sample()
     }
 
     pub fn clear(&self) {
@@ -655,6 +664,15 @@ mod tests {
         assert_eq!(registry.stats().read_leased, 0);
         cache.begin(&paths);
         assert!(!allowed());
+    }
+
+    #[test]
+    fn retained_sample_skips_a_busy_cache_during_draw() {
+        let cache = Warm::default();
+        let guard = cache.0.lock().unwrap();
+        assert!(cache.try_retained_sample().is_none());
+        drop(guard);
+        assert_eq!(cache.try_retained_sample().unwrap().0, (0, 0));
     }
 
     #[test]
