@@ -121,6 +121,9 @@ const AssetCard = memo(function AssetCard({
   // again must not cancel and restart its native request.
   const [admitted, setAdmitted] = useState(canStartThumbnail);
   if (!admitted && canStartThumbnail) setAdmitted(true);
+  // Reserve the first visible dispatch for the active card. Only the
+  // viewport schedule may promote it to Loupe, without restarting a decode.
+  const dispatchRank = priority === "nearby" ? rank : focused ? 0 : rank + 1;
   const drag = useAssetDrag(asset, onAssetDrag);
   const expandedFromCollapsedAtRef = useRef(Number.NEGATIVE_INFINITY);
   const handleContextMenu = useCallback((event: React.MouseEvent) => {
@@ -162,7 +165,7 @@ const AssetCard = memo(function AssetCard({
         asset={asset}
         enabled={admitted}
         priority={priority}
-        rank={rank}
+        rank={dispatchRank}
       />
       {burst ? (
         <span

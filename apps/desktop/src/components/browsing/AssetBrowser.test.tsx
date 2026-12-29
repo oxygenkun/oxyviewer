@@ -80,8 +80,10 @@ vi.mock("@/lib/api", async (importOriginal) => {
 });
 
 vi.mock("./Thumbnail", () => ({
-  Thumbnail: ({ enabled, onContextMenu }: { enabled?: boolean; onContextMenu?: React.MouseEventHandler<HTMLSpanElement> }) => (
-    <span className="thumbnail" data-enabled={enabled} onContextMenu={onContextMenu} />
+  Thumbnail: ({ enabled, priority, rank, onContextMenu }: {
+    enabled?: boolean; priority?: string; rank?: number; onContextMenu?: React.MouseEventHandler<HTMLSpanElement>;
+  }) => (
+    <span className="thumbnail" data-enabled={enabled} data-priority={priority} data-rank={rank} onContextMenu={onContextMenu} />
   ),
 }));
 
@@ -280,6 +282,7 @@ it("defers new distant mounts during scroll without cancelling admitted rows on 
 it("limits only new mounts after a jump and reprioritizes the leading side on reversal", async () => {
   vi.useFakeTimers();
   const photos = Array.from({ length: 120 }, (_, i) => asset(i));
+  useWorkspaceStore.setState({ activeId: "a71", selectedIds: ["a64", "a71"] });
   virtual.maxRows = 2;
   await render("grid", photos);
   const scroller = host.querySelector<HTMLElement>(".asset-scroll")!;
@@ -302,6 +305,10 @@ it("limits only new mounts after a jump and reprioritizes the leading side on re
   virtual.firstRow = 10;
   virtual.maxRows = 14;
   expect((await move(194 * 16, 200))?.[0]).toBe(photos[72].path);
+  const active = host.querySelector<HTMLElement>('[data-grid-key="a71"] .thumbnail')!;
+  expect(active.dataset).toMatchObject({ priority: "visible", rank: "0" });
+  expect(host.querySelectorAll('[data-priority="visible"][data-rank="0"]')).toHaveLength(1);
+  expect(host.querySelectorAll('[data-priority="loupe"]')).toHaveLength(0);
   expect(enabled(40)).toBe("false");
   expect(enabled(64)).toBe("true");
   expect(enabled(80)).toBe("true");
@@ -309,6 +316,9 @@ it("limits only new mounts after a jump and reprioritizes the leading side on re
   expect((await move(194 * 15, 20))?.slice(0, 8)).toEqual([
     ...photos.slice(56, 60), ...photos.slice(52, 56),
   ].map(item => item.path));
+  expect(active.dataset.priority).toBe("nearby");
+  expect(vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2]
+    .find(intent => intent.path === photos[71].path)?.priority).toBe("nearby");
   expect(enabled(40)).toBe("true");
   expect(enabled(80)).toBe("true");
   virtual.direction = null;
