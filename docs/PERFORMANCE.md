@@ -405,15 +405,17 @@ The native decoder, grayscale path and portable fallback still read the
 complete JPEG. Full keeps the original pixel and orientation checks.
 
 For an explicit zoom on a JPEG predecode miss, GPUI can start the usual
-Full worker after the thumbnail frame, while the fitted preview is still
-converting. This requires a drawable thumbnail, the same selection and
-continued zoom at the callback. A pending [Space cycle](research/2026-12-29-grid-work.md#space-during-jpeg-fit-in-the-window)
+Full worker after the thumbnail or [standalone embedded preview](research/2026-12-29-loupe-pan.md#explicit-zoom-over-a-standalone-embedded-preview)
+gets its first frame, while the fitted preview is still converting.
+The callback requires a drawable base, the same selection and continued
+zoom. A pending [Space cycle](research/2026-12-29-grid-work.md#space-during-jpeg-fit-in-the-window)
 can schedule this check during the draw that resolves its scale. Returning
 to Fit before the callback suppresses the overlap. Core compares the encoded
 input size plus both drawable extents at four bytes per pixel with the
 unused portion of the 256 MiB recent and neighbor budget. The fitted
-short edge rounds up for this estimate. This is an admission estimate for
-overlap. Decoder scratch, active tiles and textures remain separate costs.
+short edge rounds up. With a standalone embedded base, the estimate
+also includes its buffer and one native RGBA source alongside the tiles.
+Decoder scratch, active tiles and textures still have independent costs.
 A normal selection, a smaller image, an unverified original or insufficient
 headroom keeps the previous start time.
 

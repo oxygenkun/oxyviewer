@@ -710,14 +710,17 @@ cargo test --locked --release -p oxy-media --lib -- libjpeg::restart:: gfx_inter
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- gfx_interim --include-ignored
 ```
 
-只检查单张 Nikon JPEG 时，使用下面两条短测。第一条覆盖无胶片栏、已有缩略图、
-适屏预览复用和租约。第二条只传一个路径，检查首次 100% 缩放。
+只检查单张 Nikon JPEG 时，第一条复用工作区测试构建，覆盖预算边界、无胶片栏、
+已有缩略图、适屏预览复用、换源和租约。第二条只传一个路径，检查首次 100% 缩放。
 离屏日志中 `interim` 从 0 升至 1749600 字节，适屏预览接手后回到 0。
+已有 Release 质量构建时可直接使用最后一条命令，检查回到适屏后再次放大。
+此项需要有合格机内预览且满足提前申请预算的照片。普通 JPEG 应保留原瓦片。
 
 ```sh
-cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui --features quality-check -- standalone_jpeg_interim --ignored
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- standalone_jpeg jpeg_overlap space_checks_the_validated_original prefetched_jpeg --include-ignored
 cargo run --locked --release -p oxyviewer-gpui --features quality-check \
   -- --perf-zoom --offscreen "$PWD/tests/fixtures/cameras/nikon_z50.JPG"
+OXY_GPUI_STANDALONE_JPEG="$PWD/tests/fixtures/cameras/nikon_z50.JPG" target/release/oxyviewer-gpui --quality
 ```
 
 日常 WebView 改动用 `pnpm perf:zoom` 做一次快速检查。使用包含最新前端的

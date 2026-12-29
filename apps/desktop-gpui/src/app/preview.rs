@@ -34,6 +34,7 @@ pub enum EarlyPage {
     Interim {
         image: Arc<RenderImage>,
         size: (u32, u32),
+        original: bool,
     },
     Paged {
         source: Arc<oxy_media::LargeJpeg>,
@@ -163,12 +164,29 @@ pub fn load(
             // The filmstrip can deliver the selected thumbnail after selection.
             // The viewer checks for pixels again before consuming the hint.
             let can_show_thumbnail = !page.needs_base || !page.standalone;
+            let share_original = |interim_bytes| {
+                if !request.can_overlap_jpeg(
+                    result.width,
+                    result.height,
+                    bytes.capacity(),
+                    interim_bytes,
+                    recent.available(),
+                ) {
+                    return false;
+                }
+                let Some(key) = recent::Identity::from_projection(&projection) else {
+                    return false;
+                };
+                selection.share_original(request.id, key, &bytes);
+                true
+            };
             if page.standalone
                 && page.needs_base
                 && let Some(pixels) = oxy_media::jpeg_interim_base(&bytes, size, cancelled)
             {
                 check()?;
                 let _ = page.tx.try_send(EarlyPage::Interim {
+                    original: share_original(pixels.as_raw().capacity()),
                     image: drawable(pixels),
                     size,
                 });
@@ -176,14 +194,7 @@ pub fn load(
                 if can_show_thumbnail {
                     let _ = page.tx.try_send(EarlyPage::Prefetched);
                 }
-            } else if request.can_overlap_jpeg(
-                result.width,
-                result.height,
-                bytes.len(),
-                recent.available(),
-            ) && let Some(key) = recent::Identity::from_projection(&projection)
-            {
-                selection.share_original(request.id, key, &bytes);
+            } else if share_original(0) {
                 let _ = page.tx.try_send(EarlyPage::Original);
             } else if can_show_thumbnail && recent.finishing_prefetch(&request.path) {
                 // Hashing can finish during the thumbnail draw. Check again
@@ -292,9 +303,15 @@ mod tests {
             );
             let page = display.page.unwrap().recv_blocking();
             if id == 1 {
-                let Ok(EarlyPage::Interim { image, size }) = page else {
+                let Ok(EarlyPage::Interim {
+                    image,
+                    size,
+                    original,
+                }) = page
+                else {
                     panic!("expected an upright interim image");
                 };
+                assert!(original);
                 assert_eq!(size, (3712, 5568));
                 assert_eq!(image.as_bytes(0).unwrap().len(), 540 * 810 * 4);
                 let previous = Arc::downgrade(&image);

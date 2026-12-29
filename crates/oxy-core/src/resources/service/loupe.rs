@@ -70,7 +70,14 @@ impl Default for LoupeOptions {
 impl LoupeRequest {
     /// Estimate the extra overlap against unused recent/neighbor capacity.
     /// Current Full still starts normally after Fit when there is no headroom.
-    pub fn can_overlap_jpeg(&self, width: u32, height: u32, encoded: usize, free: usize) -> bool {
+    pub fn can_overlap_jpeg(
+        &self,
+        width: u32,
+        height: u32,
+        encoded: usize,
+        interim: usize,
+        free: usize,
+    ) -> bool {
         let long = width.max(height);
         let short = width.min(height);
         if AssetKind::from_path(&self.path) != Some(AssetKind::Jpeg)
@@ -79,11 +86,14 @@ impl LoupeRequest {
         {
             return false;
         }
-        // Charge the encoded input and both drawable extents at four bytes
-        // per pixel. Decoder and texture limits apply independently.
+        // Fit and the native tiles both use four bytes per pixel. For a
+        // standalone embedded base, also allow the native decoder's RGBA
+        // source to coexist with its tiles and the temporary display image.
         let fitted = (4096 * short).div_ceil(long);
-        let pixels = u64::from(long) * u64::from(short) + 4096 * u64::from(fitted);
-        pixels <= (free.saturating_sub(encoded) / 4) as u64
+        let native = u64::from(long) * u64::from(short);
+        let copies = if interim == 0 { 1 } else { 2 };
+        let pixels = copies * native + 4096 * u64::from(fitted);
+        pixels <= (free.saturating_sub(encoded).saturating_sub(interim) / 4) as u64
     }
 
     pub fn parallel_full(&self) -> bool {
@@ -394,15 +404,29 @@ mod tests {
     fn jpeg_overlap_counts_source_fit_and_native_before_admission() {
         let req = LoupeRequest::new(1, "photo.jpg".into());
         let needed = 123 + 4 * (6000 * 4000 + 4096 * 2731);
-        assert!(req.can_overlap_jpeg(6000, 4000, 123, needed));
-        assert!(req.can_overlap_jpeg(4000, 6000, 123, needed));
-        assert!(!req.can_overlap_jpeg(6000, 4000, 123, needed - 1));
-        assert!(!req.can_overlap_jpeg(6000, 4000, usize::MAX, needed));
-        assert!(!req.can_overlap_jpeg(4095, 3000, 123, needed));
-        assert!(!req.can_overlap_jpeg(4096, 0, 0, needed));
-        assert!(!req.can_overlap_jpeg(u32::MAX, u32::MAX, 0, needed));
+        assert!(req.can_overlap_jpeg(6000, 4000, 123, 0, needed));
+        assert!(req.can_overlap_jpeg(4000, 6000, 123, 0, needed));
+        assert!(!req.can_overlap_jpeg(6000, 4000, 123, 0, needed - 1));
+        assert!(!req.can_overlap_jpeg(6000, 4000, usize::MAX, 0, needed));
+        assert!(!req.can_overlap_jpeg(4095, 3000, 123, 0, needed));
+        assert!(!req.can_overlap_jpeg(4096, 0, 0, 0, needed));
+        assert!(!req.can_overlap_jpeg(u32::MAX, u32::MAX, 0, 0, needed));
         let raw = LoupeRequest::new(2, "photo.nef".into());
-        assert!(!raw.can_overlap_jpeg(6000, 4000, 123, needed));
+        assert!(!raw.can_overlap_jpeg(6000, 4000, 123, 0, needed));
+    }
+
+    #[test]
+    fn standalone_jpeg_reserves_the_interim_and_native_decode_before_overlap() {
+        let req = LoupeRequest::new(1, "photo.jpg".into());
+        let interim = 810 * 540 * 4;
+        let encoded = 8_975_811;
+        let needed = encoded + interim + 4 * (2 * 5568 * 3712 + 4096 * 2731);
+        assert!(req.can_overlap_jpeg(3712, 5568, encoded, interim, needed));
+        assert!(!req.can_overlap_jpeg(5568, 3712, encoded, interim, needed - 1));
+        assert!(!req.can_overlap_jpeg(5568, 3712, encoded, usize::MAX, needed));
+        let free = 256 * 1024 * 1024;
+        assert!(req.can_overlap_jpeg(8256, 5504, 18_490_190, 0, free));
+        assert!(!req.can_overlap_jpeg(8256, 5504, 18_490_190, interim, free));
     }
 
     #[test]

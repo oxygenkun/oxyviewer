@@ -257,10 +257,16 @@ impl Viewer {
                         return false;
                     }
                     match page {
-                        preview::EarlyPage::Interim { image, size } => {
+                        preview::EarlyPage::Interim {
+                            image,
+                            size,
+                            original,
+                        } => {
                             if viewer.loupe_base().is_none() {
                                 viewer.loupe.size = Some(size);
                                 viewer.loupe.interim = Some(image);
+                                viewer.loupe.original = original;
+                                parallel = original;
                                 viewer.image_changed(cx);
                             }
                         }

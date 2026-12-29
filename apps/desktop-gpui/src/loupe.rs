@@ -512,10 +512,11 @@ impl Viewer {
             return;
         }
         let Some(photo) = &self.photo else {
-            // Give the thumbnail its first frame before starting a second
-            // decode or uploading prefetched tiles. Fit can still win.
+            // Give the thumbnail or embedded preview its first frame before
+            // starting a second decode. Fit can still win.
             let has_thumbnail = self.selected_thumbnail().is_some();
-            let zoom_original = self.loupe.check_original_after_draw(self.zoom) && has_thumbnail;
+            let zoom_original = self.loupe.check_original_after_draw(self.zoom)
+                && (has_thumbnail || self.loupe.interim.is_some());
             let zoom_raw = self.loupe.check_raw_after_draw(
                 self.zoom,
                 has_thumbnail,
@@ -531,7 +532,8 @@ impl Viewer {
                         && !view.grid.shown
                         && view.error.is_none()
                         && view.loupe.started.is_none()
-                        && view.selected_thumbnail().is_some()
+                        && (view.selected_thumbnail().is_some()
+                            || (zoom_original && view.loupe.interim.is_some()))
                         && (zoom_original
                             || view
                                 .session

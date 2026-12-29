@@ -2389,6 +2389,44 @@ b = ["marking.rating5", "marking.colorGreen"]
             press(&mut cx, "right")?;
             cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(19)));
         }
+        if stage == "filmstrip"
+            && let Some(path) = std::env::var_os("OXY_GPUI_STANDALONE_JPEG")
+        {
+            use crate::shell::actions::Command;
+            let path = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+            win.update(&mut cx, |_, window, cx| {
+                model.update(cx, |view, cx| {
+                    view.clear_folder(cx);
+                    view.library = Default::default();
+                    view.grid.shown = false;
+                    view.add(vec![path], cx);
+                    view.run(&Command::Actual, window, cx);
+                });
+            })
+            .map_err(|e| e.to_string())?;
+            wait(&mut cx, "Standalone JPEG", |view| {
+                view.photo.is_some() && view.loupe.done
+            })?;
+            let (id, tile) = cx.update(|cx| {
+                let view = model.read(cx);
+                assert!(view.zoom && view.loupe.error.is_none());
+                assert!(view.loupe.original && view.loupe.interim.is_none());
+                (view.count, Arc::downgrade(&view.loupe.tiles[0].image))
+            });
+            for (command, zoom) in [(Command::Fit, false), (Command::Actual, true)] {
+                win.update(&mut cx, |_, window, cx| {
+                    model.update(cx, |view, cx| view.run(&command, window, cx));
+                })
+                .map_err(|e| e.to_string())?;
+                cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                    .map_err(|e| e.to_string())?;
+                cx.update(|cx| {
+                    let view = model.read(cx);
+                    assert_eq!((view.count, view.zoom), (id, zoom));
+                    assert!(tile.ptr_eq(&Arc::downgrade(&view.loupe.tiles[0].image)));
+                });
+            }
+        }
         if stage == "camera-loading" {
             // A selected thumbnail and EXIF can arrive before the large preview.
             loading_inspector =
