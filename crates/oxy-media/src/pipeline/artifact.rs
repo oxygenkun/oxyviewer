@@ -1329,6 +1329,73 @@ pub(crate) fn join_pixel_output(
 }
 
 #[cfg(test)]
+pub(super) fn assert_foreground_during_staging<T: Send + 'static>(
+    cache: &DiskMediaCache,
+    produce: impl FnOnce(&crate::control::CancellationToken) -> Result<T, MediaError> + Send + 'static,
+    foreground: impl FnOnce(&dyn Fn() -> bool) -> bool,
+) {
+    use crate::control::CancellationToken;
+    use fs2::FileExt;
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+        thread,
+    };
+    let staging = cache.root().join(".backend-tmp");
+    let token = CancellationToken::timed();
+    let neighbor = token.clone();
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(cache.root().join(".cache.lock"))
+        .unwrap();
+    FileExt::try_lock_exclusive(&lock).unwrap();
+    let worker = thread::spawn(move || produce(&neighbor));
+
+    // The empty file exists between creation and acquisition of its
+    // disk lease. The exclusive cache lock keeps this interval open.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let staged = loop {
+        if fs::read_dir(&staging).is_ok_and(|mut entries| entries.next().is_some()) {
+            break true;
+        }
+        if worker.is_finished() || Instant::now() >= deadline {
+            break false;
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    token.cancel();
+    // Permit only the first admission attempt. Release both resources
+    // before checking results, even when the neighbor owns the slot.
+    let checks = AtomicUsize::new(0);
+    let admitted = foreground(&|| checks.fetch_add(1, Ordering::Relaxed) > 0);
+    drop(lock);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !worker.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        worker.is_finished(),
+        "neighbor did not stop after cache unlock"
+    );
+    let result = worker.join().unwrap();
+    assert!(staged, "neighbor never reached staging");
+    assert!(matches!(result, Err(MediaError::Cancelled)));
+    assert!(token.decode_started_at().is_none());
+    assert!(fs::read_dir(staging).unwrap().next().is_none());
+    assert!(
+        fs::read_dir(cache.root().join(".leases"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(
+        admitted,
+        "neighbor reserved capacity while awaiting its disk lease"
+    );
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use image::{DynamicImage, ImageFormat};

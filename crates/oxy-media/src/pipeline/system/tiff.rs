@@ -4,8 +4,11 @@ use crate::{
     CacheColorState, MediaError, SourceRevision,
     cache::{ArtifactPresentation, OrientationState, SharpeningState},
     control::CancellationToken,
+    decode_control::{self, DecodePriority},
     formats::tiff::Frame,
+    media_input::MediaInput,
     pipeline::{
+        artifact::{ArtifactCache, ArtifactEncoding, BackendOutput},
         input::{MediaPixels, check_cancelled},
         pixels,
     },
@@ -172,7 +175,44 @@ pub(super) fn presentation() -> ArtifactPresentation {
     }
 }
 
-pub(super) fn write_full(
+fn over_budget(requested: usize) -> MediaError {
+    MediaError::ResourceBudgetExhausted {
+        budget: "thumbnail conversion",
+        current: 0,
+        limit: decode_control::CONVERSION_BYTES,
+        requested,
+    }
+}
+
+pub(super) fn strip(input: &MediaInput, raster_cost: usize) -> Result<Frame<'_>, MediaError> {
+    crate::formats::tiff::probe(input.bytes()).ok_or_else(|| over_budget(raster_cost))
+}
+
+pub(super) fn stage_full(
+    path: &Path,
+    artifacts: &ArtifactCache,
+    source: &SourceRevision,
+    raster_cost: usize,
+    priority: DecodePriority,
+    cancellation: &CancellationToken,
+) -> Result<(BackendOutput, ArtifactFacts), MediaError> {
+    let bytes = reservation(source, RenderLevel::Full)?;
+    if bytes > decode_control::CONVERSION_BYTES {
+        return Err(over_budget(bytes));
+    }
+    // Acquiring the staging lease can wait for a cache writer. Charge the
+    // mapping and compressor only from source open through the last row.
+    check_cancelled(cancellation)?;
+    let destination = artifacts.temporary_output(ArtifactEncoding::Png)?;
+    let _permit =
+        decode_control::acquire_conversion(priority, bytes, &|| cancellation.is_cancelled())?;
+    let input = MediaInput::open_for_revision(path, source)?;
+    let frame = strip(&input, raster_cost)?;
+    let facts = write_full(&frame, &destination, cancellation)?;
+    Ok((destination, facts))
+}
+
+fn write_full(
     frame: &Frame<'_>,
     destination: &Path,
     cancellation: &CancellationToken,
@@ -240,7 +280,7 @@ fn display_row<'a>(frame: &'a Frame<'_>, y: usize, row: &'a mut [u8]) -> &'a [u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode_control::{DecodePriority, LAST_CONVERSION_PRIORITY};
+    use crate::decode_control::LAST_CONVERSION_PRIORITY;
     use image::ImageDecoder;
 
     #[test]
@@ -319,6 +359,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tiff_rejects_cancelled_or_oversized_full_before_staging() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("input.tif");
+        std::fs::write(&path, []).unwrap();
+        let cache = crate::DiskMediaCache::new(scratch.path(), 8).unwrap();
+        let artifacts = ArtifactCache::new(&path, scratch.path()).unwrap();
+        let stage = |source: &SourceRevision, token: &CancellationToken| {
+            stage_full(
+                &path,
+                &artifacts,
+                source,
+                usize::MAX,
+                DecodePriority::Background,
+                token,
+            )
+        };
+        let mut source = SourceRevision::observe(&path).unwrap();
+        let cancelled = CancellationToken::default();
+        cancelled.cancel();
+        assert!(matches!(
+            stage(&source, &cancelled),
+            Err(MediaError::Cancelled)
+        ));
+        source.size_bytes = decode_control::CONVERSION_BYTES as u64;
+        assert!(matches!(
+            stage(&source, &CancellationToken::default()),
+            Err(MediaError::ResourceBudgetExhausted { requested, .. })
+                if requested == decode_control::CONVERSION_BYTES + 16 * 1024 * 1024
+        ));
+        assert!(!cache.root().join(".backend-tmp").exists());
+    }
+
+    #[test]
+    #[ignore = "requires Nikon TIFF fixtures and exclusive conversion slots (--test-threads=1)"]
+    fn blocked_neighbor_staging_leaves_the_tiff_preview_budget_free() {
+        use crate::{DiskMediaCache, pipeline::artifact::assert_foreground_during_staging};
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let path = root.join("nikon_d850.tif");
+        let source = SourceRevision::observe(&path).unwrap();
+        let preview = SourceRevision::observe(&root.join("nikon_z_6.tif")).unwrap();
+        let required = reservation(&preview, RenderLevel::Preview).unwrap();
+        let full = reservation(&source, RenderLevel::Full).unwrap();
+        assert!(required + full > decode_control::CONVERSION_BYTES);
+        let cost = super::super::conversion_cost(&path, source.size_bytes).unwrap();
+        assert!(cost > decode_control::CONVERSION_BYTES);
+        let scratch = tempfile::tempdir().unwrap();
+        let cache = DiskMediaCache::new(scratch.path(), 8).unwrap();
+        let artifacts = ArtifactCache::new(&path, scratch.path()).unwrap();
+        assert_foreground_during_staging(
+            &cache,
+            move |token| {
+                stage_full(
+                    &path,
+                    &artifacts,
+                    &source,
+                    cost,
+                    DecodePriority::Background,
+                    token,
+                )
+            },
+            |stop| {
+                decode_control::acquire_conversion(DecodePriority::Foreground, required, &stop)
+                    .is_ok()
+            },
+        );
     }
 
     #[test]

@@ -1015,90 +1015,35 @@ mod tests {
     #[test]
     #[ignore = "run alone with --test-threads=1 for exclusive use of the RAW sensor slot"]
     fn blocked_neighbor_staging_leaves_the_raw_sensor_slot_free() {
-        use crate::{DiskMediaCache, MediaCache, pipeline::artifact::with_app_publication};
-        use fs2::FileExt;
-        use std::{
-            fs,
-            sync::atomic::{AtomicUsize, Ordering},
-            thread,
-            time::{Duration, Instant},
+        use crate::{
+            DiskMediaCache, MediaCache,
+            pipeline::artifact::{assert_foreground_during_staging, with_app_publication},
         };
-
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("neighbor.arw");
-        fs::write(&path, []).unwrap();
+        std::fs::write(&path, []).unwrap();
         let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
         let generation = cache.generation().unwrap();
         let (artifacts, _) =
             with_app_publication(|| ArtifactCache::new(&path, directory.path()).unwrap());
         let request = planner::full_developed_request(&artifacts);
-        let staging = cache.root().join(".backend-tmp");
-        let token = CancellationToken::timed();
-        let neighbor = token.clone();
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(cache.root().join(".cache.lock"))
-            .unwrap();
-        FileExt::try_lock_exclusive(&lock).unwrap();
-        let worker = thread::spawn(move || {
-            render_developed(
-                &path,
-                &artifacts,
-                None,
-                RenderLevel::Full,
-                DecodePriority::Background,
-                None,
-                generation,
-                &request,
-                &neighbor,
-                None,
-            )
-        });
-
-        // The empty file exists between creation and acquisition of its
-        // disk lease. The exclusive cache lock keeps this interval open.
-        let deadline = Instant::now() + Duration::from_secs(2);
-        let staged = loop {
-            if fs::read_dir(&staging).is_ok_and(|mut entries| entries.next().is_some()) {
-                break true;
-            }
-            if worker.is_finished() || Instant::now() >= deadline {
-                break false;
-            }
-            thread::sleep(Duration::from_millis(1));
-        };
-        token.cancel();
-        // Permit only the first admission attempt. Release both resources
-        // before checking results, even when the neighbor owns the slot.
-        let checks = AtomicUsize::new(0);
-        let admitted = acquire_raw_full_decode(DecodePriority::Foreground, &|| {
-            checks.fetch_add(1, Ordering::Relaxed) > 0
-        })
-        .is_ok();
-        drop(lock);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while !worker.is_finished() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(1));
-        }
-        assert!(
-            worker.is_finished(),
-            "neighbor did not stop after cache unlock"
-        );
-        let result = worker.join().unwrap();
-        assert!(staged, "neighbor never reached staging");
-        assert!(matches!(result, Err(MediaError::Cancelled)));
-        assert!(token.decode_started_at().is_none());
-        assert!(fs::read_dir(staging).unwrap().next().is_none());
-        assert!(
-            fs::read_dir(cache.root().join(".leases"))
-                .unwrap()
-                .next()
-                .is_none()
-        );
-        assert!(
-            admitted,
-            "neighbor reserved the sensor while awaiting its disk lease"
+        assert_foreground_during_staging(
+            &cache,
+            move |neighbor| {
+                render_developed(
+                    &path,
+                    &artifacts,
+                    None,
+                    RenderLevel::Full,
+                    DecodePriority::Background,
+                    None,
+                    generation,
+                    &request,
+                    neighbor,
+                    None,
+                )
+            },
+            |stop| acquire_raw_full_decode(DecodePriority::Foreground, &stop).is_ok(),
         );
     }
 

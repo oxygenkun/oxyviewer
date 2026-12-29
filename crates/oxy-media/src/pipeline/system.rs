@@ -103,6 +103,19 @@ pub(crate) fn preview_with_size(
                 conversion_cost(path, source.size_bytes)?
             };
             let large = cost > decode_control::CONVERSION_BYTES && !hsp;
+            if large && level == RenderLevel::Full {
+                let (destination, facts) =
+                    tiff::stage_full(path, &artifacts, source, cost, priority, cancellation)?;
+                return artifacts.publish_staged(
+                    destination,
+                    facts,
+                    tiff::presentation(),
+                    target,
+                    level,
+                    generation,
+                    &request,
+                );
+            }
             let reservation = if large {
                 tiff::reservation(source, level)?
             } else {
@@ -113,27 +126,7 @@ pub(crate) fn preview_with_size(
             })?;
             let frame = if large {
                 let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
-                let strip = crate::formats::tiff::probe(input.bytes()).ok_or(
-                    MediaError::ResourceBudgetExhausted {
-                        budget: "thumbnail conversion",
-                        current: 0,
-                        limit: decode_control::CONVERSION_BYTES,
-                        requested: cost,
-                    },
-                )?;
-                if level == RenderLevel::Full {
-                    let destination = artifacts.temporary_output(ArtifactEncoding::Png)?;
-                    let facts = tiff::write_full(&strip, &destination, cancellation)?;
-                    return artifacts.publish_staged(
-                        destination,
-                        facts,
-                        tiff::presentation(),
-                        target,
-                        level,
-                        generation,
-                        &request,
-                    );
-                }
+                let strip = tiff::strip(&input, cost)?;
                 tiff::preview(&strip, source, max_size, cancellation)?
             } else {
                 decode_with_limit(path, source, max_size, cost, cancellation)?
