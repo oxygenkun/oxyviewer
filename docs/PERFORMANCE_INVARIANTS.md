@@ -78,6 +78,10 @@
   新版摘要的星级、旗标和颜色均未变化时，只推进该行拒绝旧回复的版本，
   [保留多选统计](research/2026-12-29-gpui-stages.md#unchanged-marks-in-newer-summaries)。标签仍单独核对。
 
+- 手动标签扫描核对[缺失分支](research/2026-12-29-browse-admission.md#between-missing-tag-branches)
+  时，在逐个复查路径前让行。等待期间不占用读写连接和快照锁。恢复后复核取消和路径，
+  保留独立根与重新出现的目录，不在已开始的事务中等待前台。
+
 ## 2. 快路径中不得遍历整个缓存
 
 本次主要退化来自每次 `DiskMediaCache` 构造都遍历 staging，以及每张图完成后立即全库清理。

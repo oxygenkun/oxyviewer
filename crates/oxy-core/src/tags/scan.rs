@@ -298,9 +298,9 @@ impl TagScanService {
                                 &root,
                                 &directory,
                                 &children,
-                                &registered,
-                                revision,
+                                (&registered, revision),
                                 &cancelled,
+                                &checkpoint,
                             )
                             .is_err()
                         {

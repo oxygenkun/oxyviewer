@@ -924,9 +924,9 @@ impl BrowseSnapshots {
         root: &Path,
         directory: &Path,
         children: &[PathBuf],
-        roots: &[PathBuf],
-        roots_revision: u64,
+        (roots, roots_revision): (&[PathBuf], u64),
         cancelled: &impl Fn() -> bool,
+        checkpoint: &impl Fn(),
     ) -> Result<(), BrowseError> {
         use std::collections::HashSet;
         if cancelled() {
@@ -964,8 +964,17 @@ impl BrowseSnapshots {
             if roots
                 .iter()
                 .any(|registered| registered != root && registered.starts_with(&branch))
-                || !std::fs::symlink_metadata(&branch)
-                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                continue;
+            }
+            // Each missing branch can require a separate transaction. Yield
+            // outside the snapshot fences, before observing the path again.
+            checkpoint();
+            if cancelled() {
+                return Ok(());
+            }
+            if !std::fs::symlink_metadata(&branch)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
                 continue;
             }
@@ -1058,9 +1067,9 @@ mod tests {
                 &root,
                 &root,
                 std::slice::from_ref(&listed),
-                &roots,
-                revision,
+                (&roots, revision),
                 &|| false,
+                &|| {},
             )
             .unwrap();
         let db = library.write();
@@ -1071,6 +1080,64 @@ mod tests {
             assert_eq!(
                 repo::load_snapshot(&db, &root, path).unwrap().as_deref(),
                 Some("")
+            );
+        }
+    }
+
+    #[test]
+    fn tag_scan_yields_before_rechecking_each_missing_branch() {
+        use std::cell::Cell;
+
+        let volume = tempdir().unwrap();
+        let root = volume.path().canonicalize().unwrap();
+        let library = Library::in_memory().unwrap();
+        library.add_root(&root).unwrap();
+        let snapshots = &library.snapshots;
+        let (roots, revision) = snapshots.tag_scan_roots().unwrap();
+        let paths = [root.join("a"), root.join("b")];
+        let slots = paths.each_ref().map(|path| {
+            repo::store_snapshot(&library.write(), &root, path, "[]").unwrap();
+            snapshots.directory_slot(&root, path).unwrap()
+        });
+        let writer = snapshots.store.shared_connection();
+        let checks = Cell::new(0usize);
+        let checkpoint = || {
+            assert!(snapshots.directory_snapshots.slots.try_lock().is_some());
+            assert!(
+                slots
+                    .iter()
+                    .all(|slot| slot.persistence_fence.try_lock().is_some())
+            );
+            let remaining = {
+                let db = writer.try_lock().unwrap();
+                paths
+                    .iter()
+                    .filter(|path| repo::has_snapshot(&db, &root, path).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(remaining.len() + checks.get(), paths.len());
+            checks.set(checks.get() + 1);
+            // Whichever sibling came first has already committed. The
+            // other can return while a foreground read holds up this scan.
+            if let [path] = remaining.as_slice() {
+                fs::create_dir(path).unwrap();
+            }
+        };
+        snapshots
+            .retire_missing_tag_branches(
+                &root,
+                &root,
+                &[],
+                (&roots, revision),
+                &|| false,
+                &checkpoint,
+            )
+            .unwrap();
+        assert_eq!(checks.get(), 2);
+        for path in &paths {
+            assert_eq!(
+                repo::has_snapshot(&library.write(), &root, path).unwrap(),
+                path.exists()
             );
         }
     }
@@ -1090,10 +1157,17 @@ mod tests {
             checks.set(0);
             library
                 .snapshots
-                .retire_missing_tag_branches(&root, &root, &children, &roots, revision, &|| {
-                    checks.set(checks.get() + 1);
-                    checks.get() >= cancel_after
-                })
+                .retire_missing_tag_branches(
+                    &root,
+                    &root,
+                    &children,
+                    (&roots, revision),
+                    &|| {
+                        checks.set(checks.get() + 1);
+                        checks.get() >= cancel_after
+                    },
+                    &|| panic!("no filesystem checks expected"),
+                )
                 .unwrap();
         };
         retire(usize::MAX);

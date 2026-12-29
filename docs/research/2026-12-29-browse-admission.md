@@ -431,3 +431,20 @@ trace within 0.037 ms. The report reader was not relaxed. Capture streams
 separately on subsequent runs. All sessions ended with zero UI and read
 leases and zero trace drops. These offscreen results leave window timing,
 sustained indexing, model inference and other media open.
+
+## Between missing tag branches
+
+On December 30 a manual scan checked foreground work before reading
+the list of missing branches. A single parent could then require many
+path checks and separate commits. Check again before each unprotected
+candidate, using the scan's existing 8 ms slice. Resume with a fresh
+cancellation and filesystem check. A registered root inside the branch
+continues to protect it. Keep the root revision check in the transaction.
+
+The isolated regression `tag_scan_yields_before_rechecking_each_missing_branch`
+seeds two missing directories. Both checkpoints can acquire the writer,
+slot table and both persistence fences. At the second checkpoint one
+commit is visible. Recreate the other directory before resuming. Only
+that directory retains its snapshot. The continuous browsing, pause,
+shutdown and retry controls passed. This checks where the scan can
+yield. It does not establish an improvement in frame timing.
