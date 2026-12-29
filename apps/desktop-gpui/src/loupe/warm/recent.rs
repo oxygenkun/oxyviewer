@@ -760,7 +760,7 @@ mod tests {
         let reserved = LIMIT - 2049 * 4;
         let free = || cache.available(generation).map(|n| n - reserved);
         let mut checks = 0;
-        let frames = Pixels::prepare(source, || {
+        let frames = Pixels::prepare(source, AssetKind::Jpeg, 0, 0, || {
             checks += 1;
             if checks == 2 {
                 cache.select().remember(key(0), &opaque(8, 6), 100);
@@ -772,8 +772,60 @@ mod tests {
         assert_eq!(checks, 2);
         // A later, smaller candidate can still use this generation.
         let small = NativePixels::Rgb(image::RgbImage::new(1024, 1));
-        assert!(Pixels::prepare(small, free).unwrap().is_some());
+        assert!(
+            Pixels::prepare(small, AssetKind::Jpeg, 0, 0, free)
+                .unwrap()
+                .is_some()
+        );
         assert!(cache.select().get(&key(0)).is_some());
+    }
+
+    #[test]
+    fn distant_jpeg_rechecks_the_live_working_set_between_tiles() {
+        let cache = Warm::default();
+        let generation = cache.begin(&[]);
+        let selection = cache.select();
+        let rotated = || {
+            NativePixels::Transposed(
+                image::RgbImage::new(4096, 2),
+                image::metadata::Orientation::Rotate90,
+            )
+        };
+        let input = 4096;
+        let reserved = LIMIT - (4096 * 2 * 7 + input);
+        let free = || cache.available(generation).map(|n| n - reserved);
+        let mut checks = 0;
+        let frames = Pixels::prepare(rotated(), AssetKind::Jpeg, 1, input, || {
+            checks += 1;
+            if checks == 2 {
+                // The complete BGRA output still fits, but its overlap
+                // with the compressed input and the RGB source no longer does.
+                std::thread::scope(|s| {
+                    s.spawn(|| selection.remember(key(0), &opaque(8, 6), 100));
+                });
+            }
+            free()
+        })
+        .unwrap();
+        assert!(frames.is_none());
+        assert_eq!(checks, 2);
+        assert!(selection.get(&key(0)).is_some());
+
+        let nearest = Pixels::prepare(rotated(), AssetKind::Jpeg, 0, input, free)
+            .unwrap()
+            .unwrap();
+        assert_eq!(nearest.dimensions(), (2, 4096));
+        let smaller = || NativePixels::Rgb(image::RgbImage::new(4096, 1));
+        assert!(
+            Pixels::prepare(smaller(), AssetKind::Jpeg, 2, input, free)
+                .unwrap()
+                .is_some()
+        );
+        cache.clear();
+        assert!(matches!(
+            Pixels::prepare(smaller(), AssetKind::Jpeg, 2, input, free),
+            Err(oxy_media::MediaError::Cancelled)
+        ));
     }
 
     #[test]

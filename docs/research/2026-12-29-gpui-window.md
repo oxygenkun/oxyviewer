@@ -611,3 +611,36 @@ bound waits behind a partially written directory or a slow device.
 The focused scheduling and migration checks also exercise late file
 arrival, explicit refresh, a missing completion marker, a migrated
 child with two parked roots and single publication of each new result.
+
+## Compressed input and RGB during neighbor conversion
+
+The [earlier per-tile check](#losing-space-while-converting-a-neighbor)
+caught a shortfall for the BGRA result. While the compressed input and
+RGB source are still alive, a second JPEG neighbor also needs room for
+those buffers. Repeat Core admission using the oriented dimensions and
+encoded capacity before each conversion. The nearest neighbor keeps
+its retained-pixel rule. A handoff directly to Full bypasses this step.
+
+A temporary Release driver used the production tile loop and one copy
+of each original decoded to RGB outside the timer. Start with room for
+seven bytes per pixel plus the compressed capacity. Reduce available
+space by 1 MiB after tile one. This leaves enough for all BGRA tiles.
+Use the nearest rule to exercise the old four-byte check, then the
+distant rule. Alternate AB, BA, AB. The timer includes dropping the
+source and discarded partial work. Count completed tiles first.
+
+| Input | Retained-only tiles | Distant tiles | Retained-only µs | Distant µs |
+| --- | ---: | ---: | --- | --- |
+| nikon_z50.JPG, 5568 × 3712 | 24 | 1 | 22279, 22307, 24828 | 1065, 705, 1084 |
+| canon_eos_r6.JPG, 5472 × 3648 | 24 | 1 | 30428, 21541, 17029 | 763, 2052, 816 |
+
+The regression uses a second thread to cache an opaque Fit during a
+rotated conversion, then checks a smaller distant candidate and a
+generation change. The driver deliberately creates this budget loss.
+Its timings included concurrent build activity. It establishes avoided
+conversions, without estimating how often the race happens in a window.
+
+In a separate Release window check using [the three JPEGs](2026-12-29-grid-work.md#distant-jpeg-working-set),
+both neighbors hit at 500 ms and neither hit at 80 ms. The last image
+responded in 16.41 and 66.57 ms respectively, with focus and viewport
+at 49.77 and 183.23 ms. Both windows drained leases and reads.

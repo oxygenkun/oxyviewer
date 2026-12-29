@@ -554,17 +554,23 @@ impl Services {
                                 return Ok(None);
                             }
                         }
-                        crate::loupe::warm::Pixels::prepare(pixels, || {
-                            if app.runtime.is_stopping() {
-                                return None;
-                            }
-                            let current = neighbor_selection.current(id);
-                            match &pending {
-                                Some(entry) => entry.available(current),
-                                None if current => cache.available(generation),
-                                None => None,
-                            }
-                        })
+                        crate::loupe::warm::Pixels::prepare(
+                            pixels,
+                            kind,
+                            rank,
+                            bytes.capacity(),
+                            || {
+                                if app.runtime.is_stopping() {
+                                    return None;
+                                }
+                                let current = neighbor_selection.current(id);
+                                match &pending {
+                                    Some(entry) => entry.available(current),
+                                    None if current => cache.available(generation),
+                                    None => None,
+                                }
+                            },
+                        )
                     });
                     if let Some(start) = start {
                         let handoff = handed_to

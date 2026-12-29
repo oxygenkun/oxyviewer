@@ -116,6 +116,9 @@ impl Pixels {
     // No space skips this candidate. A lost generation ends the entire batch.
     pub(crate) fn prepare(
         source: NativePixels,
+        kind: AssetKind,
+        rank: usize,
+        encoded_capacity: usize,
         mut available: impl FnMut() -> Option<usize>,
     ) -> Result<Option<Self>, oxy_media::MediaError> {
         if matches!(source, NativePixels::Rgba(_)) {
@@ -126,10 +129,16 @@ impl Pixels {
         let mut frames = Vec::new();
         let mut bytes = 0;
         for (x, y, w, h) in tile_rects(size) {
-            // The selected Fit can enter the shared cache during decode or
-            // conversion. Only a complete image can be published.
+            // Fit can arrive during decode or conversion. Distant JPEGs
+            // still hold their encoded input and RGB source alongside the
+            // tiles. Repeat admission with the actual oriented dimensions.
             let free = available().ok_or(oxy_media::MediaError::Cancelled)?;
-            if pixels > free as u64 / 4 {
+            let fits = if kind == AssetKind::Jpeg && rank > 0 {
+                admission(kind, rank, Some(size.into()), free, encoded_capacity) != Admission::Skip
+            } else {
+                pixels <= free as u64 / 4
+            };
+            if !fits {
                 return Ok(None);
             }
             let frame = source.bgra_frame(x, y, w, h)?;
@@ -347,9 +356,11 @@ mod tests {
             let expected = image::DynamicImage::ImageRgb8(expected).into_rgba8();
             let size = expected.dimensions();
             let generation = cache.begin(std::slice::from_ref(&path));
-            let prepared = Pixels::prepare(source, || cache.available(generation))
-                .unwrap()
-                .unwrap();
+            let prepared = Pixels::prepare(source, AssetKind::Jpeg, 0, 0, || {
+                cache.available(generation)
+            })
+            .unwrap()
+            .unwrap();
             assert_eq!(prepared.dimensions(), size);
             let Pixels::Tiles { ref frames, .. } = prepared else {
                 panic!("expected tiles")
@@ -379,14 +390,17 @@ mod tests {
         let started = std::cell::Cell::new(false);
         let rgb = NativePixels::Rgb(image::RgbImage::new(1025, 1));
         assert!(matches!(
-            Pixels::prepare(rgb, || (!started.replace(true)).then_some(LIMIT)),
+            Pixels::prepare(rgb, AssetKind::Jpeg, 0, 0, || (!started.replace(true))
+                .then_some(LIMIT)),
             Err(oxy_media::MediaError::Cancelled)
         ));
         let rgba = image::RgbaImage::new(8, 9);
         let original = rgba.as_ptr();
-        let warm = Pixels::prepare(NativePixels::Rgba(rgba), || Some(LIMIT))
-            .unwrap()
-            .unwrap();
+        let warm = Pixels::prepare(NativePixels::Rgba(rgba), AssetKind::Raw, 0, 0, || {
+            Some(LIMIT)
+        })
+        .unwrap()
+        .unwrap();
         assert!(matches!(warm, Pixels::Source(NativePixels::Rgba(p)) if p.as_ptr() == original));
     }
 
@@ -404,7 +418,7 @@ mod tests {
         for bytes in [b"same", b"edit"] {
             let pending = start();
             let mut tiles = 0;
-            let prepared = Pixels::prepare(rgb(), || {
+            let prepared = Pixels::prepare(rgb(), AssetKind::Jpeg, 0, 0, || {
                 if tiles == 1 {
                     let selected = cache.select_for(Some(&path));
                     assert!(selected.finishing_prefetch(&path));
