@@ -202,20 +202,23 @@ impl RenderQueue {
                 diag.and_then(|d| d.queue_wait_ms)
             )
         });
+        let original = result.as_ref().ok().filter(|r| {
+            r.render_level == RenderLevel::Full && r.kind == oxy_media::types::PreviewKind::Original
+        });
         let projection = if cancellation.is_cancelled() {
-            if let Ok(result) = &result {
-                oxy_media::shared_resource_registry().release_unpublished_original(result);
-            }
             Err("preview request cancelled".to_owned())
         } else {
             match &result {
-                Ok(result) => self.transition(ProjectionUpdate {
-                    source_revision: source_revision.clone(),
-                    valid_at,
-                    status: ResourceLoadStatus::Ready,
-                    result: Some(result.clone()),
-                    error: None,
-                }),
+                Ok(result) => self.transition_checked(
+                    ProjectionUpdate {
+                        source_revision: source_revision.clone(),
+                        valid_at,
+                        status: ResourceLoadStatus::Ready,
+                        result: Some(result.clone()),
+                        error: None,
+                    },
+                    original.map(|_| &cancellation),
+                ),
                 Err(error) => self.transition(ProjectionUpdate {
                     source_revision: source_revision.clone(),
                     valid_at,
@@ -225,6 +228,19 @@ impl RenderQueue {
                 }),
             }
         };
+        // A newer projection may also have won during the write. Only the
+        // returned descriptor could have become visible through this call.
+        if let Some(result) = original
+            && let Some(resource) = &result.resource
+            && projection
+                .as_ref()
+                .ok()
+                .and_then(|p| p.result.as_ref())
+                .and_then(|r| r.resource.as_ref())
+                .is_none_or(|live| live.resource_id != resource.resource_id)
+        {
+            oxy_media::shared_resource_registry().release_unpublished_original(result);
+        }
         let (projection, accepted) = match projection {
             Ok(projection)
                 if projection.status == ResourceLoadStatus::Ready

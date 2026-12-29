@@ -246,6 +246,14 @@ impl RenderQueue {
     }
 
     pub(super) fn transition(&self, update: ProjectionUpdate) -> Result<ImageProjection, String> {
+        self.transition_checked(update, None)
+    }
+
+    pub(super) fn transition_checked(
+        &self,
+        update: ProjectionUpdate,
+        cancellation: Option<&crate::jobs::CancellationToken>,
+    ) -> Result<ImageProjection, String> {
         let ProjectionUpdate {
             source_revision,
             valid_at,
@@ -290,6 +298,11 @@ impl RenderQueue {
             .projections
             .write()
             .expect("image projection lock poisoned");
+        // SQLite stores no live descriptor. A cancellation during the write
+        // can still prevent this ID from reaching the map or any subscriber.
+        if cancellation.is_some_and(crate::jobs::CancellationToken::is_cancelled) {
+            return Err("preview request cancelled".to_owned());
+        }
         if let Some(current) = projections.get(&key)
             && current.state_revision >= projection.state_revision
         {
@@ -450,6 +463,55 @@ mod tests {
     use super::*;
     use oxy_media::types::{MediaPersistence, PreviewKind};
     use std::sync::Arc;
+
+    #[test]
+    fn cancellation_at_publication_keeps_only_restorable_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(dir.path());
+        let path = dir.path().join("photo.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let source = ProjectionSourceRevision::observe(
+            &path,
+            &dir.path().join("cache"),
+            AssetKind::Png,
+            RenderLevel::Full,
+        )
+        .unwrap();
+        let token = crate::jobs::CancellationToken::default();
+        let result = oxy_media::preview_for_app(
+            &path,
+            &source.preview_dir,
+            source.level,
+            oxy_media::types::PreviewPriority::Loupe,
+            source.kind,
+            &token,
+        )
+        .unwrap();
+        let id = result.resource.as_ref().unwrap().resource_id.clone();
+        let key = (path, source.level);
+        token.cancel();
+        assert!(
+            queue
+                .transition_checked(
+                    ProjectionUpdate {
+                        source_revision: source.clone(),
+                        valid_at: 1,
+                        status: ResourceLoadStatus::Ready,
+                        result: Some(result.clone()),
+                        error: None,
+                    },
+                    Some(&token)
+                )
+                .is_err()
+        );
+        assert!(!queue.projections.read().unwrap().contains_key(&key));
+        let registry = oxy_media::shared_resource_registry();
+        registry.release_unpublished_original(&result);
+        let restored = queue.cached_projection(&key, &source).unwrap().unwrap();
+        let fresh = restored.result.unwrap().resource.unwrap().resource_id;
+        assert_ne!(id, fresh);
+        registry.release(&fresh);
+    }
 
     #[test]
     fn interim_projection_is_displayable_but_not_terminal() {
