@@ -80,6 +80,43 @@ fn offscreen_thumbnails_resume_idle_summaries_through_the_last_partial_batch() {
 }
 
 #[test]
+fn tag_batch_does_not_repeat_visible_rows_after_a_bulk_edit() {
+    let mut session = Session::default();
+    session.add((0..64).map(|i| format!("{i}.jpg").into()).collect());
+    let mut state = Management {
+        cursor: 32,
+        ..Default::default()
+    };
+    state.committed_tag(&mut session, (0..64).collect(), 7, true);
+    let visible = &session.visible[32..];
+    let (requests, priority) = state.summary_batch(visible, 64, false);
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    assert_eq!(requests, (32..64).collect());
+    assert_eq!(state.tag_batch(&requests), (0..64).collect());
+
+    // The sequential pass skips the same visible rows. No tag-only read
+    // should remain after the first batch covered the whole edit.
+    let (next, _) = state.summary_batch(visible, 64, false);
+    assert!(next.is_empty());
+    assert!(state.tag_batch(&next).is_empty());
+}
+
+#[test]
+fn tag_batch_keeps_overflow_and_changes_during_the_read() {
+    let mut state = Management {
+        dirty: (0..66).collect(),
+        ..Default::default()
+    };
+    // Metadata retries can fill all 64 slots before tag-only work.
+    let requests = (1..65).collect();
+    let batch = state.tag_batch(&requests);
+    assert_eq!(batch, requests);
+    state.dirty.insert(42);
+    assert!(state.apply_summary_rows(&mut Session::default(), batch, 0, vec![], vec![]));
+    assert_eq!(state.tag_batch(&BTreeSet::new()), [0, 42, 65].into());
+}
+
+#[test]
 fn committed_tag_updates_frozen_targets_and_filmstrip_without_reloading_details() {
     let mut session = Session::default();
     session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());

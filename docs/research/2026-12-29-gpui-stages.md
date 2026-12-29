@@ -54,3 +54,30 @@ The final selection was number two. The window footer counts selections.
 The old parser rejected this offscreen log. After adjusting only the
 offscreen count, the replay retained two timer intervals and one zoom.
 The separate GFX 50S II and X100VI repeats also consumed prepared tiles.
+
+## Overlapping summary requests
+
+After a bulk edit of rows 0 through 63, start the sequential cursor at 32
+and request the last 32 visible rows. Adding the first 32 dirty rows filled
+the 64-row batch. The remaining dirty indices were already covered, but
+triggered another tag read and another scan of global usage. Claiming the
+overlap before dispatch removes that read. New edits, overflow and stale
+results can still schedule work. The two `tag_batch_` tests exercise the
+queue separately from the following query measurements.
+
+Replay Release `Tags::summaries` on the first 64 distinct sorted camera
+`.JPG` paths in a temporary local WAL database. Compare a 64-row call
+followed by the last 32 against the 64-row call alone. Run ten iterations
+per arm in each of three warm pairs (AB, BA, AB) in one process. Exclude
+setup, result checking and destruction. Check the vocabulary, ordered
+assignments and embedded versions, including 32 nonempty versions in
+the populated case. No mirror writes or fixture changes were made.
+
+| Database | Two calls P50 / P95 | One call P50 / P95 |
+| --- | --- | --- |
+| Empty | 144 / 164 µs | 86 / 89 µs |
+| 2,000 labels, 100,000 synthetic assignments | 45.73 / 46.39 ms | 22.89 / 23.09 ms |
+
+Populated pair means were 45.73, 45.79, 45.74 ms and 22.98, 22.97,
+22.85 ms. The saving applies to this overlapping worker workload. It
+does not measure the time from an edit to a displayed frame.

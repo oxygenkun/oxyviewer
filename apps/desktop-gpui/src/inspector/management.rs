@@ -291,6 +291,24 @@ impl Management {
         (requests, priority)
     }
 
+    fn tag_batch(&mut self, requests: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let mut indices = requests.clone();
+        while indices.len() < 64
+            && let Some(i) = self.dirty.pop_first()
+        {
+            indices.insert(i);
+        }
+        // A full batch may leave higher indices queued even though the
+        // metadata requests (including retries) already read their tags.
+        // Claim them before dispatch so a later edit can queue them again.
+        if !self.dirty.is_empty() {
+            for i in requests {
+                self.dirty.remove(i);
+            }
+        }
+        indices
+    }
+
     fn apply_scans(
         &mut self,
         scanned: &BTreeSet<PathBuf>,
@@ -636,13 +654,7 @@ impl Viewer {
         {
             requests.insert(i);
         }
-        let mut indices = requests.clone();
-
-        while indices.len() < 64
-            && let Some(i) = state.dirty.pop_first()
-        {
-            indices.insert(i);
-        }
+        let mut indices = state.tag_batch(&requests);
         // Video posters and playback use the media service. Photo summary
         // requests would parse an unrelated same-stem sidecar.
         indices.retain(|&i| {

@@ -180,7 +180,9 @@ separate.
 GPUI reads filmstrip labels from the same tag summaries as the inspector.
 [Each batch](research/2026-12-29-grid-work.md#one-tag-snapshot-per-gpui-batch)
 reads global picker usage once alongside ordered assignment IDs and embedded
-versions in one read snapshot. The next batch checks again. Receiving the
+versions in one read snapshot. [Rows already in a metadata batch](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)
+leave the tag refresh queue before dispatch. Edits during the read can
+queue them again. The next batch checks usage again. Receiving the
 same Ready projection through both the inbox and batch reply invalidates
 selection statistics only once.
 [Scanning another directory](research/2026-12-29-grid-work.md#scanning-a-different-folder)
