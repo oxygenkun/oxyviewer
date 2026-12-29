@@ -475,7 +475,10 @@ impl RenderQueue {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PreviewRequest, tests::thumbnail_queue};
+    use super::super::{
+        PreviewRequest,
+        tests::{take_loading, thumbnail_queue},
+    };
     use super::*;
     use std::time::Duration;
 
@@ -483,7 +486,7 @@ mod tests {
     fn replacing_a_file_after_enqueue_rejects_the_old_request_and_allows_a_retry() {
         let directory = tempfile::tempdir().unwrap();
         let queue = thumbnail_queue(directory.path());
-        let app = CoreRuntime::default();
+        let (app, events) = CoreRuntime::channel();
         let path = directory.path().join("changed.png");
         image::RgbImage::new(8, 4).save(&path).unwrap();
         let request = |id: &str| {
@@ -510,11 +513,13 @@ mod tests {
             };
             queue.run_preview(&app, key, active, position);
         };
-        let (original, first) = request("before");
+        let (replay, first) = request("before");
+        let original = take_loading(&events, replay);
         image::RgbImage::new(32, 16).save(&path).unwrap();
         run();
         assert!(first.recv_timeout(Duration::from_secs(2)).unwrap().is_err());
-        let (changed, second) = request("after");
+        let (replay, second) = request("after");
+        let changed = take_loading(&events, replay);
         assert_ne!(original.source_revision, changed.source_revision);
         run();
         let reply = second
@@ -532,7 +537,7 @@ mod tests {
     fn promoted_full_joins_the_active_producer_and_keeps_both_waiters() {
         let directory = tempfile::tempdir().unwrap();
         let queue = thumbnail_queue(directory.path());
-        let app = CoreRuntime::default();
+        let (app, events) = CoreRuntime::channel();
         let path = directory.path().join("shared.png");
         image::RgbImage::new(8, 4).save(&path).unwrap();
         let request = |id: &str, priority| {
@@ -551,14 +556,17 @@ mod tests {
                 )
                 .unwrap()
         };
-        let (initial, first) = request("first", PreviewPriority::Nearby);
+        let (replay, first) = request("first", PreviewPriority::Nearby);
+        let initial = take_loading(&events, replay);
         let Some(WorkerTask::Preview(key, active, position)) =
             queue.work.0.lock().unwrap().start_task()
         else {
             panic!("missing producer")
         };
         let (promoted, second) = request("second", PreviewPriority::Loupe);
+        let promoted = promoted.unwrap();
         assert_eq!(promoted.valid_at, initial.valid_at);
+        assert_eq!(promoted.state_revision, initial.state_revision);
         assert!(!active.lock().unwrap().cancellation.is_cancelled());
         assert!(queue.work.0.lock().unwrap().start_task().is_none());
         queue.run_preview(&app, key, active, position);
@@ -580,7 +588,7 @@ mod tests {
     fn finishing_a_replaced_decode_preserves_its_successor_and_both_waiters() {
         let directory = tempfile::tempdir().unwrap();
         let queue = thumbnail_queue(directory.path());
-        let app = CoreRuntime::default();
+        let (app, events) = CoreRuntime::channel();
         let path = directory.path().join("shared.png");
         image::RgbImage::new(8, 4).save(&path).unwrap();
         let request = |id: &str, priority| {
@@ -611,9 +619,11 @@ mod tests {
             assert!(work.pending_keys.is_empty());
             (key, active, position)
         };
-        let (initial, nearby) = request("nearby", PreviewPriority::Nearby);
+        let (replay, nearby) = request("nearby", PreviewPriority::Nearby);
+        let initial = take_loading(&events, replay);
         let (old_key, old, _) = start();
-        let (promoted, selected) = request("selected", PreviewPriority::Loupe);
+        let (replay, selected) = request("selected", PreviewPriority::Loupe);
+        let promoted = take_loading(&events, replay);
         let (key, replacement, position) = start();
         assert_eq!(key, old_key);
         assert!(promoted.valid_at > initial.valid_at);
@@ -633,6 +643,7 @@ mod tests {
             assert_eq!(reply.valid_at, promoted.valid_at);
         }
         let (cached, _) = request("cached", PreviewPriority::Visible);
+        let cached = cached.unwrap();
         assert_eq!(cached.valid_at, promoted.valid_at);
         assert_eq!(cached.status, ResourceLoadStatus::Ready);
         let resource = cached.result.unwrap().resource.unwrap();

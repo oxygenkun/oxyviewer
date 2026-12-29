@@ -133,14 +133,16 @@ impl ResourceService {
 
     /// Run on a blocking executor; decode remains in the owned render queue.
     pub fn resolve_preview(&self, prepared: PreparedPreview) -> Result<ImageProjection, String> {
-        let (loading, receiver) = if prepared.cross_folder {
+        let (replay, receiver) = if prepared.cross_folder {
             self.queue.request_history(&self.runtime, prepared.request)
         } else {
             self.queue.request(&self.runtime, prepared.request)
         }?;
-        let _ = self
-            .runtime
-            .publish(CoreEvent::ImageProjectionUpdated(Box::new(loading)));
+        if let Some(initial) = replay {
+            let _ = self
+                .runtime
+                .publish(CoreEvent::ImageProjectionUpdated(Box::new(initial)));
+        }
         let projection = receiver
             .recv()
             .map_err(|e| format!("preview queue stopped: {e}"))??;
@@ -231,6 +233,55 @@ mod tests {
     use super::*;
     use crate::{AppPaths, OxyApp};
     use std::time::Duration;
+
+    #[test]
+    fn preview_announces_loading_once_and_replays_a_cached_result() {
+        use crate::resources::types::ResourceLoadStatus::{Loading, Ready};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let (app, events) = OxyApp::open(AppPaths::from_roots(
+            dir.path().join("data"),
+            dir.path().join("cache"),
+        ))
+        .unwrap();
+        let service = &app.resource_service;
+        let request = |id: &str, cross_folder| {
+            let prepared = service
+                .prepare_preview(PreviewInput {
+                    request_id: id.into(),
+                    path: path.clone(),
+                    level: RenderLevel::Full,
+                    priority: PreviewPriority::Loupe,
+                    rank: 0,
+                    cross_folder,
+                })
+                .unwrap();
+            service.resolve_preview(prepared).unwrap()
+        };
+        let statuses = |valid_at| {
+            events
+                .try_iter()
+                .filter_map(|event| match event {
+                    CoreEvent::ImageProjectionUpdated(p) if p.valid_at == valid_at => {
+                        Some(p.status)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let first = request("first", false);
+        let initial = statuses(first.valid_at);
+        let cached = request("history", true);
+        let replay = statuses(cached.valid_at);
+        let resource = cached.result.unwrap().resource.unwrap();
+        oxy_media::shared_resource_registry().release(&resource.resource_id);
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert_eq!(first.valid_at, cached.valid_at);
+        assert_eq!(initial, [Loading, Ready]);
+        assert_eq!(replay, [Ready]);
+    }
 
     #[test]
     fn background_full_admission_preserves_selection_and_rejects_late_work() {

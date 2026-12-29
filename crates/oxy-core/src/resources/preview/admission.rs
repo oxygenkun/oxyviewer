@@ -1,22 +1,17 @@
 //! Serialize admission per source and level. The queue lock is released for
 //! projection I/O, then selection, generation and cancellation are checked again.
 use super::{
-    PreviewRequest, PreviewScheduleKey, RenderQueue, RequestKey, Waiter, WorkRequest,
+    PreviewRequest, PreviewScheduleKey, PreviewSubscription, RenderQueue, RequestKey, Waiter,
+    WorkRequest,
     projection::{ProjectionSourceRevision, ProjectionUpdate},
     schedule_position, trace,
 };
 use crate::{
-    events::CoreEvent,
-    jobs::OmittedIntentPolicy,
-    resources::types::{ImageProjection, ResourceLoadStatus},
+    events::CoreEvent, jobs::OmittedIntentPolicy, resources::types::ResourceLoadStatus,
     runtime::CoreRuntime,
 };
 use oxy_media::types::{AssetKind, RenderLevel};
-use std::sync::{
-    Arc,
-    atomic::Ordering,
-    mpsc::{self, Receiver},
-};
+use std::sync::{Arc, atomic::Ordering, mpsc};
 
 /// Keep the same consumer proofs across the path gate and both I/O steps.
 struct Admission<'a> {
@@ -53,7 +48,7 @@ impl RenderQueue {
         &self,
         app: &CoreRuntime,
         request: PreviewRequest,
-    ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
+    ) -> Result<PreviewSubscription, String> {
         self.request_scoped(app, request, false)
     }
 
@@ -62,7 +57,7 @@ impl RenderQueue {
         app: &CoreRuntime,
         request: PreviewRequest,
         cross_folder: bool,
-    ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
+    ) -> Result<PreviewSubscription, String> {
         if app.is_stopping() {
             return Err("application is shutting down".into());
         }
@@ -112,7 +107,7 @@ impl RenderQueue {
         request: PreviewRequest,
         consumer: &Admission<'_>,
         kind: AssetKind,
-    ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
+    ) -> Result<PreviewSubscription, String> {
         {
             // A consumer can leave while waiting for its per-source gate.
             // Consume that cancellation before opening even a cached source.
@@ -148,7 +143,7 @@ impl RenderQueue {
             });
             let (sender, receiver) = mpsc::channel();
             let _ = sender.send(Ok(cached.clone()));
-            return Ok((cached, receiver));
+            return Ok((Some(cached), receiver));
         }
 
         let (sender, receiver) = mpsc::channel();
@@ -216,7 +211,7 @@ impl RenderQueue {
                     projection.valid_at
                 )
             });
-            return Ok((projection, receiver));
+            return Ok((Some(projection), receiver));
         }
 
         // 相同 RequestKey 已 pending
@@ -247,7 +242,7 @@ impl RenderQueue {
                     projection.valid_at
                 )
             });
-            return Ok((projection, receiver));
+            return Ok((Some(projection), receiver));
         }
 
         drop(work);
@@ -332,8 +327,8 @@ impl RenderQueue {
                 )
             });
         }
-        let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(loading.clone())));
+        let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(loading)));
         self.work.1.notify_one();
-        Ok((loading, receiver))
+        Ok((None, receiver))
     }
 }

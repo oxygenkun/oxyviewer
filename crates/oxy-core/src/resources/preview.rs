@@ -110,6 +110,13 @@ pub struct PreviewRequest {
     pub rank: u32,
 }
 
+/// Only a subscriber joining existing work or a cache hit needs a replay.
+/// A new producer announces its initial projection before waking a worker.
+pub(super) type PreviewSubscription = (
+    Option<ImageProjection>,
+    Receiver<Result<ImageProjection, String>>,
+);
+
 pub struct PreviewIdentity {
     pub path: PathBuf,
     pub level: RenderLevel,
@@ -474,7 +481,7 @@ impl PreviewQueue {
         &self,
         app: &CoreRuntime,
         request: PreviewRequest,
-    ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
+    ) -> Result<PreviewSubscription, String> {
         self.queue(request.level).request(app, request)
     }
 
@@ -484,7 +491,7 @@ impl PreviewQueue {
         &self,
         app: &CoreRuntime,
         request: PreviewRequest,
-    ) -> Result<(ImageProjection, Receiver<Result<ImageProjection, String>>), String> {
+    ) -> Result<PreviewSubscription, String> {
         self.queue(request.level).request_scoped(app, request, true)
     }
 
@@ -1015,6 +1022,7 @@ fn priority_from_position(position: SchedulePosition) -> PreviewPriority {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{events::CoreEvent, resources::types::ResourceLoadStatus};
     use oxy_media::types::AssetKind;
     use std::sync::mpsc;
 
@@ -1110,6 +1118,22 @@ mod tests {
             path: key.source_revision.path.clone(),
             level: key.source_revision.level,
         }
+    }
+
+    pub(super) fn take_loading(
+        events: &Receiver<CoreEvent>,
+        replay: Option<ImageProjection>,
+    ) -> ImageProjection {
+        assert!(replay.is_none());
+        events
+            .try_iter()
+            .find_map(|event| match event {
+                CoreEvent::ImageProjectionUpdated(p) if p.status == ResourceLoadStatus::Loading => {
+                    Some(*p)
+                }
+                _ => None,
+            })
+            .expect("new work must announce Loading before admission returns")
     }
 
     pub(super) fn thumbnail_queue(directory: &std::path::Path) -> RenderQueue {
@@ -1553,7 +1577,7 @@ mod tests {
     #[test]
     fn returning_to_a_photo_waits_for_a_real_full_slot_and_shares_the_new_producer() {
         let directory = tempfile::tempdir().unwrap();
-        let app = CoreRuntime::default();
+        let (app, events) = CoreRuntime::channel();
         let thumbnail = thumbnail_queue(directory.path());
         let queues = PreviewQueue {
             loupe: RenderQueue::new(
@@ -1604,9 +1628,12 @@ mod tests {
             )
         };
         assert!(request("late-a", original).is_err());
-        let (initial, first) = request("return", current).unwrap();
+        let (replay, first) = request("return", current).unwrap();
+        let initial = take_loading(&events, replay);
         let (joined, second) = request("zoom", current).unwrap();
+        let joined = joined.unwrap();
         assert_eq!(initial.valid_at, joined.valid_at);
+        assert_eq!(initial.state_revision, joined.state_revision);
         let snapshot = queues.loupe.debug_snapshot().unwrap();
         assert_eq!(snapshot.active.len(), 2);
         assert_eq!(snapshot.pending.len(), 1);

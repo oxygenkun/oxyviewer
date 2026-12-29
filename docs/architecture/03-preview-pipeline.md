@@ -310,6 +310,9 @@ Tauri `get_preview` 的逻辑是：
 4. worker 调用 `oxy_media::preview(...)` 并把 artifact path 提交给 SQLite；
 5. command 返回已接受、带 revision 的 `ImageProjection`，而不是另一份裸图片结果。
 
+新任务入队时先发布一次 Loading 投影，再唤醒工作线程。加入已有生产者或命中缓存时，
+服务在校验订阅者后补发当前投影。客户端仍按投影版本拒绝重复和过期事件。
+
 视窗调度另有三个轻量 IPC：`reconcile_preview_schedule` 原子替换一个 scope，
 `upsert_preview_schedule` 把单项放到某 tier 的队首/队尾，`release_preview_schedule` 释放单项
 intent。它们只更新队列元数据，不读取或传输图片。
