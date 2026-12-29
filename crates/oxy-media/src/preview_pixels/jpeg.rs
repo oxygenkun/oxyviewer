@@ -16,25 +16,23 @@ pub(super) fn preview(
 ) -> Result<RgbaImage, MediaError> {
     let (width, height) = decoder.dimensions();
     let source = EncodedDimensions((width, height).into());
-    let image = if decoder.total_bytes() > MAX_DECODE_BYTES {
+    let oversized = decoder.total_bytes() > MAX_DECODE_BYTES;
+    drop(decoder);
+    let image = if oversized {
         // The portable decoder owns a copy of the input and would allocate
         // the complete raster. Never fall back to it for oversized originals.
-        drop(decoder);
         let plan = reduced_preview(source, bytes.len())?;
         libjpeg::decode_cancellable(bytes, plan, cancelled)?
     } else {
         // Preserve 1:1 IDCT for the triangle filter when native samples fit.
         let plan = libjpeg::plan_decode(source, width.max(height));
         match libjpeg::decode_cancellable(bytes, plan, cancelled) {
-            Ok(image) => {
-                drop(decoder);
-                image
-            }
+            Ok(image) => image,
             Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
             Err(_) if cancelled() => return Err(MediaError::Cancelled),
             // The native wrapper treats even libjpeg warnings as errors. Retain
             // compatibility with images accepted by the portable decoder.
-            Err(_) => DynamicImage::from_decoder(decoder)?,
+            Err(_) => DynamicImage::from_decoder(super::pixel_decoder(bytes)?)?,
         }
     };
     present(image, orientation, cancelled)

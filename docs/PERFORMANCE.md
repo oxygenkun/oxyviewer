@@ -372,6 +372,11 @@ The worker checks the current bytes and geometry before using those pixels.
 The fitted frame can still initiate Full first. See the
 [prefetch handoff measurements](research/2026-12-29-grid-work.md#prefetched-jpeg-handoff).
 
+For uncropped JPEG Fit over 64 KiB, the portable metadata decoder can
+use [only the header through the start of the first scan](research/2026-12-29-grid-work.md#jpeg-fit-metadata-input).
+The native decoder, grayscale path and portable fallback still read the
+complete JPEG. Full keeps the original pixel and orientation checks.
+
 For an explicit zoom on a JPEG predecode miss, GPUI can start the usual
 Full worker after the thumbnail frame, while the fitted preview is still
 converting. This requires a drawable thumbnail, the same selection and

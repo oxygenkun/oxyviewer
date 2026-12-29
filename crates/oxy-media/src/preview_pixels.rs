@@ -218,6 +218,16 @@ fn native_jpeg(facts: &crate::types::ArtifactFacts) -> bool {
         && matches!(facts.processing.last(), Some(ImageOperation::Encode { format }) if format == "jpeg")
 }
 
+fn pixel_decoder(bytes: &[u8]) -> Result<impl ImageDecoder, MediaError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(MAX_DECODE_BYTES);
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    reader.limits(limits);
+    Ok(reader.into_decoder()?)
+}
+
 fn pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
@@ -227,27 +237,45 @@ fn pixels(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-    let uncropped_jpeg = geometry.is_none() && reader.format() == Some(image::ImageFormat::Jpeg);
-    let mut limits = image::Limits::default();
-    limits.max_alloc = Some(MAX_DECODE_BYTES);
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
+    // The portable JPEG decoder copies its entire input. A fitted RGB
+    // preview only needs it for metadata unless native decoding fails.
+    let uncropped_jpeg = geometry.is_none() && bytes.starts_with(&[0xff, 0xd8, 0xff]);
+    let header = if uncropped_jpeg
+        && edge == PREVIEW_EDGE
+        && bytes.len() > crate::formats::jpeg::HEADER_BUFFER
+    {
+        match crate::formats::jpeg::probe(&mut Cursor::new(bytes), bytes.len() as u64, &cancelled) {
+            Ok(header) => Some(header),
+            Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let input = header
+        .as_ref()
+        .and_then(|h| h.metadata_prefix(bytes))
+        .unwrap_or(bytes);
+    let mut decoder = pixel_decoder(input)?;
     let jpeg_preview =
         edge == PREVIEW_EDGE && uncropped_jpeg && decoder.color_type() == image::ColorType::Rgb8;
     if !jpeg_preview && decoder.total_bytes() > MAX_DECODE_BYTES {
         return Err(MediaError::InvalidMediaRequest);
     }
     let orientation = decoder.orientation()?;
-    let profile = crate::formats::jpeg::color::resolve(bytes, decoder.icc_profile()?)?;
+    let profile = match header {
+        Some(header) => crate::formats::jpeg::color::profile(&header, decoder.icc_profile()?)?,
+        None => crate::formats::jpeg::color::resolve(bytes, decoder.icc_profile()?)?,
+    };
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
     let pixels = if jpeg_preview {
         jpeg::preview(bytes, decoder, orientation, &cancelled)?
     } else {
+        if input.len() != bytes.len() {
+            decoder = pixel_decoder(bytes)?;
+        }
         let mut image = DynamicImage::from_decoder(decoder)?;
         if cancelled() {
             return Err(MediaError::Cancelled);
@@ -833,6 +861,54 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_fit_keeps_complete_pixels_for_grayscale_and_native_fallback() {
+        use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
+        for (color, channels) in [(ExtendedColorType::L8, 1), (ExtendedColorType::Rgb8, 3)] {
+            let mut bytes = Vec::new();
+            let input = (0..512 * 512 * channels)
+                .map(|i| ((i * 127 + i / 71) % 256) as u8)
+                .collect::<Vec<_>>();
+            JpegEncoder::new_with_quality(&mut bytes, 97)
+                .encode(&input, 512, 512, color)
+                .unwrap();
+            assert!(bytes.len() > crate::formats::jpeg::HEADER_BUFFER);
+            if channels == 3 {
+                // libjpeg rejects the missing EOI. The portable decoder
+                // accepts the complete final scan, but needs its entropy.
+                bytes.truncate(bytes.len() - 2);
+                let plan = crate::backends::libjpeg::plan_decode(
+                    crate::types::EncodedDimensions((512, 512).into()),
+                    512,
+                );
+                assert!(
+                    crate::backends::libjpeg::decode_cancellable(&bytes, plan, &|| false).is_err()
+                );
+            }
+            let expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert!(preview_pixels(&bytes, None).unwrap() == expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the pinned camera JPEGs"]
+    fn jpeg_fit_metadata_prefix_preserves_camera_pixels() {
+        let cameras =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for name in ["nikon_z50.JPG", "fujifilm_gfx_50s_ii.JPG"] {
+            let bytes = std::fs::read(cameras.join(name)).unwrap();
+            let mut decoder = pixel_decoder(&bytes).unwrap();
+            let orientation = decoder.orientation().unwrap();
+            let profile =
+                crate::formats::jpeg::color::resolve(&bytes, decoder.icc_profile().unwrap())
+                    .unwrap();
+            let frame = jpeg::preview(&bytes, decoder, orientation, &|| false).unwrap();
+            let reference = finish_pixels(frame, profile.as_deref(), &|| false).unwrap();
+            let actual = preview_pixels(&bytes, None).unwrap();
+            assert!(actual == reference, "{name}");
+        }
+    }
+
+    #[test]
     fn exif_orientation_is_applied_once() {
         use image::ImageEncoder;
         let source = image::RgbImage::from_fn(16, 8, |x, _| {
@@ -858,6 +934,9 @@ mod tests {
                 if code <= 4 { (16, 8) } else { (8, 16) }
             );
             let preview = preview_pixels(&bytes, None).unwrap();
+            let mut padded = bytes.clone();
+            padded.resize(crate::formats::jpeg::HEADER_BUFFER + 1, 0);
+            assert_eq!(preview_pixels(&padded, None).unwrap(), preview);
             assert_eq!(preview.dimensions(), oriented.dimensions());
             for image in [&oriented, &preview] {
                 let pixel = image.get_pixel(0, 0);
