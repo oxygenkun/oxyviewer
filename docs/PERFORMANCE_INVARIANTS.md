@@ -301,7 +301,10 @@ UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-
 macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
 仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。
 每块按会话和代次领取一次，在锁外生成 BGRA。取消时释放未领取的区域，不能因一个尾块保留整帧。
+原生单次读取会话取消时也要在锁外释放[未领取的独立 JPEG 和 RGBA](research/2026-12-30-gpui-cancel.md#unread-heif-tiles)，已经取走的瓦片由读取方持有。
 延迟写盘仍核对来源、代次和取消，仅写入 Display 变体。WebView 保留按地址重复读取的能力。
+取消[延迟写盘](research/2026-12-30-gpui-cancel.md#cancelling-a-delayed-heif-write)后直接归还 Full 工作线程。
+仅在缓存成功时传路径给清理任务，下一次显示仍要重新验证来源和申请租约。
 
 异步图像结果仍立即合并。首次可见变化立即通知 GPUI，下一次 Viewer 渲染开始前的
 后续图像变化共用该次通知。[网格中的摘要、详情和进度](research/2026-12-29-gpui-handoff.md#grid-notifications)

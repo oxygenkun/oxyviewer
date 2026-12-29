@@ -128,7 +128,6 @@ impl ResourceService {
         }
         let service = self.heif.clone();
         let cache = self.cache.clone();
-        let queue = self.queue.clone();
         let runtime = self.runtime.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         let trace_id = trace::session_id(&request_id);
@@ -155,7 +154,7 @@ impl ResourceService {
                     return;
                 }
                 let mut first_tile = trace_id.as_deref();
-                let result = service.decode_with_backend(
+                let result = service.decode_with_cache_path(
                     &session,
                     &preview_dir,
                     access,
@@ -195,28 +194,15 @@ impl ResourceService {
                         let _ = runtime.publish(CoreEvent::HeifStatusUpdated(event));
                     },
                 );
-                if result.is_ok() {
-                    // Lookup only; never decode again after a cancelled dwell/cache failure.
-                    match queue.cached_heif_full_projection(
-                        &asset.path,
-                        &preview_dir,
-                        display_sharpening,
-                    ) {
-                        Ok(Some(projection)) => {
-                            if let Some(artifact) = projection.result {
-                                cache.schedule_prune(Some(artifact.path));
-                                if let Some(resource) = artifact.resource {
-                                    oxy_media::shared_resource_registry()
-                                        .release(&resource.resource_id);
-                                }
-                            }
-                        }
-                        Ok(None) => {}
-                        Err(error) => eprintln!("failed to inspect HEIF full cache: {error}"),
-                    }
-                }
                 let event = match result {
-                    Ok(_) => None,
+                    // A completed tile stream may skip its delayed write.
+                    // Never reopen the source or register a UI lease just to prune.
+                    Ok((_, cached)) => {
+                        if let Some(path) = cached {
+                            cache.schedule_prune(Some(path));
+                        }
+                        None
+                    }
                     Err(oxy_media::MediaError::Cancelled) => Some(status_event(
                         &session,
                         HeifDecodeStatus::Cancelled,
@@ -262,6 +248,79 @@ mod tests {
     use super::*;
     use crate::{AppPaths, OxyApp};
     use std::time::{Duration, Instant};
+
+    #[test]
+    #[ignore = "requires OXY_HIF_FIXTURE and an installed native HEIF decoder"]
+    fn cancelled_heif_dwell_releases_the_full_worker_while_cache_is_locked() {
+        let path = PathBuf::from(std::env::var_os("OXY_HIF_FIXTURE").expect("set OXY_HIF_FIXTURE"));
+        let directory = tempfile::tempdir().unwrap();
+        let (app, events) = OxyApp::open(AppPaths {
+            data_dir: directory.path().join("data"),
+            preview_dir: directory.path().join("previews"),
+        })
+        .unwrap();
+        let cache = oxy_media::DiskMediaCache::new(&app.cache.preview_dir(), 8).unwrap();
+        let service = &app.resource_service;
+        let prepared = service
+            .prepare_heif_full(HeifFullInput {
+                purpose: FullPurpose::Selected,
+                request_id: "full-1".into(),
+                path,
+                generation: 1,
+                display_sharpening: false,
+                priority: PreviewPriority::Loupe,
+            })
+            .unwrap();
+        let HeifFullPresentation::Tiles { session } = service.resolve_heif_tiles(prepared).unwrap()
+        else {
+            panic!("expected tiles in a fresh profile");
+        };
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            if let CoreEvent::HeifStatusUpdated(event) = events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+                && event.session_id == session.id
+            {
+                assert_eq!(event.status, HeifDecodeStatus::Complete);
+                break;
+            }
+        }
+
+        // All tiles have been sent. A cancelled dwell produces no new
+        // artifact, even if the next selection needs this worker immediately.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(cache.root().join(".cache.lock"))
+            .unwrap();
+        fs2::FileExt::try_lock_exclusive(&lock).unwrap();
+        let wait_for_active = |expected| {
+            let deadline = Instant::now() + Duration::from_secs(1);
+            // A busy queue may skip the snapshot. Only count an observed state.
+            while Instant::now() < deadline {
+                if service.queue.debug_snapshot()[0]
+                    .as_ref()
+                    .is_some_and(|q| q.active.iter().any(|entry| entry.key == "full-1") == expected)
+                {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            false
+        };
+        assert!(wait_for_active(true));
+        let start = Instant::now();
+        assert!(service.cancel_heif(&session.id));
+        let released = wait_for_active(false);
+        eprintln!(
+            "HEIF worker release while cache locked: {released} after {:?}",
+            start.elapsed()
+        );
+        drop(lock);
+        assert!(app.shutdown(Duration::from_secs(5)));
+        assert!(released, "cancelled HEIF session waited for cache lookup");
+    }
 
     #[test]
     #[ignore = "requires OXY_HIF_FIXTURE and an installed native HEIF decoder"]

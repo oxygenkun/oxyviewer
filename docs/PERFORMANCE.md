@@ -263,6 +263,11 @@ consumer. The frame must match the declared layout and fit the existing
 256 MiB assembly limit. Per-tile sharpening, unsharpened sessions, other
 layouts and WebView reads keep separate tile payloads. The GPUI queue
 still holds at most 24 MiB of pending pixel data.
+A cancelled native session [drops all unread payloads](research/2026-12-30-gpui-cancel.md#unread-heif-tiles).
+A successful delayed write returns its path for cache maintenance.
+When a selection changes during the dwell, the [Full worker can exit](research/2026-12-30-gpui-cancel.md#storage-replay)
+without a second display lookup. The next display still validates the
+revision and acquires a fresh lease.
 
 In the WebView, partial HEIF tiles can appear over a preview with matching
 display dimensions. A late preview with conflicting dimensions hides those

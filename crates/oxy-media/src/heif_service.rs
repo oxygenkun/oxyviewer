@@ -118,6 +118,7 @@ struct ServiceState {
 struct ActiveSession {
     id: String,
     generation: u64,
+    access: HeifTileAccess,
     path: PathBuf,
     decode_path: PathBuf,
     source_revision: crate::cache::SourceRevision,
@@ -241,6 +242,7 @@ impl HeifDecodeService {
         state.active = Some(ActiveSession {
             id: id.clone(),
             generation,
+            access: HeifTileAccess::Shared,
             path: path.to_owned(),
             decode_path,
             source_revision,
@@ -293,22 +295,42 @@ impl HeifDecodeService {
         session: &HeifDecodeSession,
         cache_dir: &Path,
         access: HeifTileAccess,
+        attempting: impl FnMut(HeifBackendKind),
+        publish: impl FnMut(HeifTilePublication),
+        complete: impl FnMut(&HeifDiagnostics),
+    ) -> Result<HeifDiagnostics, MediaError> {
+        self.decode_with_cache_path(session, cache_dir, access, attempting, publish, complete)
+            .map(|(diagnostics, _)| diagnostics)
+    }
+
+    /// The optional path is only a hint for cache maintenance after the
+    /// delayed write. A future display request still needs a validated lease.
+    pub fn decode_with_cache_path(
+        &self,
+        session: &HeifDecodeSession,
+        cache_dir: &Path,
+        access: HeifTileAccess,
         mut attempting: impl FnMut(HeifBackendKind),
         mut publish: impl FnMut(HeifTilePublication),
         mut complete: impl FnMut(&HeifDiagnostics),
-    ) -> Result<HeifDiagnostics, MediaError> {
+    ) -> Result<(HeifDiagnostics, Option<PathBuf>), MediaError> {
         let started = Instant::now();
         let (path, decode_path, source_revision, cancellation, display_sharpening, backend_plan) = {
-            let state = self
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(active) = &state.active else {
+            let Some(active) = &mut state.active else {
                 return Err(MediaError::Cancelled);
             };
-            if active.id != session.id || active.generation != session.generation {
+            if active.id != session.id
+                || active.generation != session.generation
+                || active.cancellation.is_cancelled()
+            {
                 return Err(MediaError::Cancelled);
             }
+            // Bind the consumer before any backend can publish a tile.
+            active.access = access;
             (
                 active.path.clone(),
                 active.decode_path.clone(),
@@ -473,7 +495,9 @@ impl HeifDecodeService {
         if !self.complete_if_current(session, &cancelled, diagnostics.clone(), &mut complete) {
             return Err(MediaError::Cancelled);
         }
-        if backend != HeifBackendKind::CachedArtifact {
+        let cached = if backend == HeifBackendKind::CachedArtifact {
+            None
+        } else {
             cache_session_artifact_if_stable(&cancellation, &source_revision, || {
                 if let Some((image, presentation)) = cache_image.as_ref() {
                     crate::pipeline::heif::artifact::cache_full_image(
@@ -550,9 +574,9 @@ impl HeifDecodeService {
                         },
                     )
                 }
-            });
-        }
-        Ok(diagnostics)
+            })
+        };
+        Ok((diagnostics, cached))
     }
 
     #[cfg(test)]
@@ -651,12 +675,9 @@ impl HeifDecodeService {
             return false;
         }
         active.cancellation.cancel();
-        // Every tile in a session has the same storage. A single unread
-        // native region would otherwise pin the entire display image.
-        if matches!(
-            state.tiles.values().next(),
-            Some(StoredTile::Display { .. })
-        ) {
+        // Native consumers abandon every unread region, including standalone
+        // RGBA and JPEG buffers. Protocol readers can revisit published tiles.
+        if active.access == HeifTileAccess::Take {
             let retired = std::mem::take(&mut state.tiles);
             drop(state);
             drop(retired);
@@ -837,24 +858,25 @@ fn cache_session_image_if_stable(
             || false,
         )
     })
+    .is_some()
 }
 
 fn cache_session_artifact_if_stable(
     cancellation: &CancellationToken,
     source_revision: &crate::cache::SourceRevision,
     persist: impl FnOnce() -> Result<PathBuf, MediaError>,
-) -> bool {
+) -> Option<PathBuf> {
     // A short dwell period prevents a fast arrow-key sweep from launching a
     // full-resolution JPEG encode for every transient selection.
     for _ in 0..25 {
         if cancellation.is_cancelled() {
-            return false;
+            return None;
         }
         cancellation.wait_for_cancel(Duration::from_millis(40));
     }
     let _cache_write_permit = loop {
         if cancellation.is_cancelled() {
-            return false;
+            return None;
         }
         if let Some(permit) = try_acquire_heif_session_cache_write() {
             break permit;
@@ -865,16 +887,18 @@ fn cache_session_artifact_if_stable(
         || crate::cache::SourceRevision::observe(&source_revision.canonical_path)
             .map_or(true, |revision| revision != *source_revision)
     {
-        return false;
+        return None;
     }
-    if let Err(error) = persist() {
-        eprintln!(
-            "failed to cache HEIF loupe image {}: {error}",
-            source_revision.canonical_path.display()
-        );
-        return false;
+    match persist() {
+        Ok(path) => Some(path),
+        Err(error) => {
+            eprintln!(
+                "failed to cache HEIF loupe image {}: {error}",
+                source_revision.canonical_path.display()
+            );
+            None
+        }
     }
-    true
 }
 
 #[cfg(test)]
@@ -1181,26 +1205,32 @@ mod tests {
         let service = HeifDecodeService::default();
         let session = begin(&service, &fixture, 1, false).unwrap();
         let cancelled = {
-            let state = service.state.lock().unwrap();
-            state.active.as_ref().unwrap().cancellation.shared_flag()
+            let mut state = service.state.lock().unwrap();
+            let active = state.active.as_mut().unwrap();
+            active.access = HeifTileAccess::Take;
+            active.cancellation.shared_flag()
         };
         let image = Arc::new(DynamicImage::new_rgba8(1, 1));
         let retained = Arc::downgrade(&image);
-        assert!(service.publish_tile_if_current(
-            &session,
-            &cancelled,
-            StoredTile::Display {
-                image,
-                width: 1,
-                height: 1
-            },
-            tile_event(&session, 0, 0, 1, 1, false),
-            &mut |_| {},
-        ));
+        let publish = |image| {
+            service.publish_tile_if_current(
+                &session,
+                &cancelled,
+                StoredTile::Display {
+                    image,
+                    width: 1,
+                    height: 1,
+                },
+                tile_event(&session, 0, 0, 1, 1, false),
+                &mut |_| {},
+            )
+        };
+        assert!(publish(image));
         assert!(!service.cancel("older selection"));
         assert!(retained.upgrade().is_some());
         assert!(service.cancel(&session.id));
         assert!(retained.upgrade().is_none());
+        assert!(!publish(Arc::new(DynamicImage::new_rgba8(1, 1))));
         let mut completed = false;
         let diagnostics = HeifDiagnostics {
             backend: session.backend,
@@ -1217,6 +1247,110 @@ mod tests {
                 .complete_if_current(&session, &cancelled, diagnostics, &mut |_| completed = true,)
         );
         assert!(!completed);
+    }
+
+    #[test]
+    fn native_session_cancel_releases_only_unread_tiles() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let revision = crate::cache::SourceRevision::observe(file.path()).unwrap();
+        for access in [HeifTileAccess::Shared, HeifTileAccess::Take] {
+            let service = HeifDecodeService::default();
+            let payload = |x| {
+                let bytes: Arc<[u8]> = Arc::from([x, 2, 3, 255]);
+                let weak = Arc::downgrade(&bytes);
+                let payload = if x == 1 {
+                    HeifTileData::Jpeg(bytes)
+                } else {
+                    HeifTileData::Rgba { stride: 4, bytes }
+                };
+                let tile = HeifTile {
+                    width: 1,
+                    height: 1,
+                    payload,
+                };
+                service.state.lock().unwrap().tiles.insert(
+                    ("current".into(), 9, u32::from(x), 0),
+                    StoredTile::Ready(tile),
+                );
+                weak
+            };
+            service.state.lock().unwrap().active = Some(ActiveSession {
+                id: "current".into(),
+                generation: 9,
+                access,
+                path: file.path().to_owned(),
+                decode_path: file.path().to_owned(),
+                source_revision: revision.clone(),
+                display_sharpening: false,
+                cancellation: CancellationToken::default(),
+                backend_plan: HeifBackendPlan::cached_artifact(),
+            });
+            let reader = payload(0);
+            let jpeg = payload(1);
+            let rgba = payload(2);
+            let held = service.take_tile("current", 9, 0, 0).unwrap();
+            assert!(!service.cancel("old"));
+            assert!(jpeg.upgrade().is_some() && rgba.upgrade().is_some());
+            assert!(service.cancel("current"));
+            assert!(reader.upgrade().is_some());
+            drop(held);
+            assert!(reader.upgrade().is_none());
+            let shared = access == HeifTileAccess::Shared;
+            assert_eq!(jpeg.upgrade().is_some(), shared);
+            assert_eq!(rgba.upgrade().is_some(), shared);
+            for _ in 0..2 {
+                assert_eq!(service.tile("current", 9, 2, 0).is_some(), shared);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a multi-tile HIF fixture"]
+    fn native_session_cancel_after_camera_publication() {
+        let fixture = crate::sony_hif_fixture().expect("set OXY_HIF_FIXTURE");
+        let cache = tempfile::tempdir().unwrap();
+        let service = HeifDecodeService::default();
+        let session = service.begin(&fixture, cache.path(), 1, false).unwrap();
+        let bytes = || {
+            let state = service.state.lock().unwrap();
+            state
+                .tiles
+                .values()
+                .map(|tile| {
+                    let StoredTile::Ready(tile) = tile else {
+                        panic!("expected ready tiles")
+                    };
+                    match &tile.payload {
+                        HeifTileData::Jpeg(bytes) | HeifTileData::Rgba { bytes, .. } => bytes.len(),
+                    }
+                })
+                .sum::<usize>()
+        };
+        let mut first = None;
+        service
+            .decode_with_backend(
+                &session,
+                cache.path(),
+                HeifTileAccess::Take,
+                |_| {},
+                |event| {
+                    if first.is_none() {
+                        first =
+                            service.take_tile(&session.id, session.generation, event.x, event.y);
+                        assert!(first.is_some());
+                    }
+                },
+                |_| {
+                    let unread = bytes();
+                    assert!(unread > 0);
+                    assert!(service.cancel(&session.id));
+                    let retained = bytes();
+                    eprintln!("HEIF unread tile bytes {unread} -> {retained}");
+                    assert_eq!(retained, 0);
+                },
+            )
+            .unwrap();
+        assert!(first.is_some());
     }
 
     fn interrupt_session_cache_wait(interval: Duration, delay: Duration) -> Duration {
@@ -1295,11 +1429,12 @@ mod tests {
         let revision = crate::cache::SourceRevision::observe(&source).unwrap();
         let token = CancellationToken::default().with_wait_signal();
         token.cancel();
-        assert!(!cache_session_artifact_if_stable(
-            &token,
-            &revision,
-            || panic!("cancelled screen session must not start canonical work"),
-        ));
+        assert!(
+            cache_session_artifact_if_stable(&token, &revision, || panic!(
+                "cancelled screen session must not start canonical work"
+            ),)
+            .is_none()
+        );
     }
 
     #[cfg(target_os = "windows")]
@@ -1469,8 +1604,8 @@ mod tests {
         let session = service.begin(&fixture, cache.path(), 1, true).unwrap();
         let mut source = None;
         let mut count = 0;
-        service
-            .decode_with_backend(
+        let (_, cached) = service
+            .decode_with_cache_path(
                 &session,
                 cache.path(),
                 HeifTileAccess::Take,
@@ -1500,6 +1635,7 @@ mod tests {
         let display = crate::cached_heif_full_for_display(&fixture, cache.path(), true)
             .unwrap()
             .unwrap();
+        assert_eq!(cached.as_deref(), Some(display.path.as_path()));
         let steps = display.image_facts.unwrap().processing;
         assert!(steps.ends_with(&[
             ImageOperation::Sharpen,

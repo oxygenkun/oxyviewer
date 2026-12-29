@@ -42,3 +42,79 @@ available and the cache empty. A new request for the real file decoded
 the thumbnail and the next hit reused it without another inspection.
 The 160 px thumbnail and preview still share their artifact. An inspection
 already in progress remains synchronous.
+
+## Unread HEIF tiles
+
+The GPUI consumer takes each tile once. Record the access mode on the
+current session before the first backend attempt. On cancellation of a
+matching single-reader session, move the tile map out of the lock and
+drop unread JPEG, RGBA and shared-frame entries. Preserve a tile already
+taken by the consumer. A shared protocol session still permits repeat
+reads. A stale cancellation cannot retire a newer session.
+
+With Sony DSC00449.HIF, sharpening off, the test took one tile and
+cancelled from the completion callback. The service still held
+129,916,928 bytes of unread tile payloads after cancellation on the
+baseline. With the fix it went from 129,916,928 bytes to zero. These
+counts exclude in-flight copies, the decoder cache and GPU allocations.
+The weak-reference test covers both access modes, cancellation before
+completion and an attempted late publication.
+
+## Cancelling a delayed HEIF write
+
+After all tiles are published, an uninterrupted selection may still
+produce a reusable full-size artifact. Previously Core asked for another
+display projection after every successful tile stream, even if the user
+had already left during the one-second dwell. That lookup could revisit
+a network source and block a Full worker on the cache lock.
+
+Hold the cache lock after Complete on a fresh Sony HIF, cancel and
+observe the Full job in the queue. The old worker was still active at
+1,001.4 ms. Returning the optional path from the persistence step let it
+leave within 1.57 ms while the lock remained held. A busy queue snapshot
+does not count as an exit. Only a successful cache operation supplies a
+path to pruning. The next independent display request still checks the
+source revision and obtains a lease. Both a sharpened Metal display hit
+and the shared-reader reuse test passed.
+
+### Storage replay
+
+Use a fresh profile for every Release `--perf-rapid --offscreen` run
+with `OXY_GPUI_SLOW_TOUR=1`, the atlas on, sharpening off, preview
+and lease tracing on. Visit three HIF files at 500 ms each, then zoom
+the same local Z50 JPEG immediately. Use either the SMB originals or
+byte-verified APFS copies (37,937,152 bytes in total). The copy warmed
+the source. OS and server caches remained uncontrolled. Compare the
+same build changes through tile reclamation and video redraw suppression
+(B) with the additional cache-path return (C). Pair orders on SSD were
+BC, CB, BC and on SMB were CB, BC, CB.
+
+Every cancellation followed HEIF Complete. The three values per row
+measure cancellation to removal of the corresponding Full job in µs.
+The final JPEG was predecoded on all 12 runs. Its focus and viewport
+proxies coincided. Neither was ready at input. Times are offscreen
+proxies in ms. Peak footprint is for the entire process.
+
+| Source | Run | HIF tails, µs | JPEG response | JPEG focus and viewport | Peak MiB |
+|---|---|---|---:|---:|---:|
+| SSD | B1 | 642, 644, 1194 | 27.93 | 89.09 | 1241 |
+| SSD | C1 | 22, 28, 40 | 26.86 | 77.66 | 1240 |
+| SSD | C2 | 22, 26, 38 | 29.20 | 69.56 | 1226 |
+| SSD | B2 | 579, 754, 545 | 24.00 | 49.38 | 1229 |
+| SSD | B3 | 645, 746, 1182 | 27.32 | 88.89 | 1229 |
+| SSD | C3 | 22, 26, 40 | 29.41 | 80.12 | 1229 |
+| SMB | C1 | 13, 37, 31 | 24.76 | 46.03 | 1222 |
+| SMB | B1 | 3374, 2649, 1382 | 24.53 | 66.56 | 1151 |
+| SMB | B2 | 461, 2594, 1451 | 20.79 | 62.40 | 1206 |
+| SMB | C2 | 33, 49, 35 | 23.96 | 43.80 | 1185 |
+| SMB | C3 | 15, 38, 21 | 22.51 | 59.31 | 1141 |
+| SMB | B3 | 551, 1288, 1209 | 24.93 | 48.28 | 1152 |
+
+For nine cancellations per version per volume, median exit time fell
+from 645 to 26 µs on SSD and from 1,382 to 33 µs on SMB. All 12 runs
+closed with zero UI and read leases, dropped events or open jobs.
+Keep the change for worker availability. The JPEG response increased
+in two of three pairs on each volume and viewport order reversed in
+one pair on each volume. Three zooms per group cannot establish a
+latency or memory improvement. The Mac was locked. No external physical
+drive was attached.
