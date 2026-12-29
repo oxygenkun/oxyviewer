@@ -732,7 +732,7 @@ mod tests {
             .map(|i| session.path(i).to_owned())
             .filter(|path| {
                 let kind = AssetKind::from_path(path).unwrap();
-                neighbors::admission(kind, None, usize::MAX) != Admission::Skip
+                neighbors::admission(kind, 0, None, usize::MAX, 0) != Admission::Skip
             })
             .collect();
             assert_eq!(paths, case.gpui.unwrap_or(case.expected), "{}", case.name);

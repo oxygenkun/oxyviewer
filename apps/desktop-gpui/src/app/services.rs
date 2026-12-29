@@ -12,6 +12,7 @@ use oxy_core::{
         RenderLevel,
     },
     events::CoreEvent,
+    resources::neighbors::{Admission, admission},
     resources::service::{LoupeOptions, LoupePreviews},
     resources::thumbnails::THUMBNAIL_SLOTS,
 };
@@ -371,7 +372,6 @@ impl Services {
                       sharpen,
                       generation,
                   }| {
-                use oxy_core::resources::neighbors::{Admission, admission};
                 use oxy_core::resources::service::PreviewInput;
                 for (rank, (path, hint)) in candidates.into_iter().enumerate() {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
@@ -384,7 +384,7 @@ impl Services {
                     let Some(kind) = AssetKind::from_path(&path) else {
                         continue;
                     };
-                    let plan = admission(kind, hint, free);
+                    let plan = admission(kind, rank, hint, free, 0);
                     if trace {
                         println!("selection={id} neighbor={rank} plan={plan:?} warm_free={free}");
                     }
@@ -447,9 +447,8 @@ impl Services {
                     let Some(free) = cache.available(generation) else {
                         break;
                     };
-                    if admission(kind, Some((result.width, result.height).into()), free)
-                        == Admission::Skip
-                    {
+                    let size = Some((result.width, result.height).into());
+                    if admission(kind, rank, size, free, 0) == Admission::Skip {
                         continue;
                     }
                     let Some(lease) = lease else { break };
@@ -459,6 +458,16 @@ impl Services {
                     drop(lease);
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
+                    }
+                    // Only now is the input capacity known. Fit may also have
+                    // entered the shared cache during the read.
+                    if rank > 0 {
+                        let Some(free) = cache.available(generation) else {
+                            break;
+                        };
+                        if admission(kind, rank, size, free, bytes.capacity()) == Admission::Skip {
+                            continue;
+                        }
                     }
                     let start = trace.then(std::time::Instant::now);
                     let stale =

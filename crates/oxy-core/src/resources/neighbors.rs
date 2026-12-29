@@ -24,14 +24,24 @@ pub enum Admission {
 
 pub fn admission(
     kind: AssetKind,
+    rank: usize,
     size: Option<oxy_media::ImageDimensions>,
     available: usize,
+    encoded_capacity: usize,
 ) -> Admission {
     if kind == SKIP || available < 4 {
         return Admission::Skip;
     }
+    // The nearest photo keeps its retained-pixel allowance. Farther JPEGs
+    // must also fit the RGB source while BGRA tiles accumulate. Include
+    // the compressed input as soon as the caller knows its capacity.
+    let max_pixels = if rank > 0 && kind == AssetKind::Jpeg {
+        available.saturating_sub(encoded_capacity) / 7
+    } else {
+        available / 4
+    };
     if let Some(size) = size
-        && (u64::from(size.width) * u64::from(size.height) > (available / 4) as u64
+        && (u64::from(size.width) * u64::from(size.height) > max_pixels as u64
             || (matches!(kind, AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
                 && size.width.max(size.height) < 4096))
     {
@@ -69,8 +79,28 @@ mod tests {
             ),
             (AssetKind::Jpeg, size, bytes, Admission::Full),
         ] {
-            assert_eq!(admission(kind, hint, free), expected);
+            assert_eq!(admission(kind, 0, hint, free, 0), expected);
         }
+    }
+
+    #[test]
+    fn distant_jpeg_admission_includes_rgb_tiles_and_encoded_input() {
+        let size = Some((4608, 3456).into());
+        let free = 98_117_632;
+        let encoded = 3_397_566;
+        let peak = 4608 * 3456 * 7 + encoded;
+        let jpeg = |rank, size, free, bytes| admission(AssetKind::Jpeg, rank, size, free, bytes);
+        assert_eq!(jpeg(1, None, free, 0), Admission::Full);
+        assert_eq!(jpeg(1, size, free, 0), Admission::Skip);
+        assert_eq!(jpeg(1, size, peak - 1, 0), Admission::Full);
+        assert_eq!(jpeg(1, size, peak - 1, encoded), Admission::Skip);
+        assert_eq!(jpeg(1, size, peak, encoded), Admission::Full);
+        assert_eq!(jpeg(1, size, free, usize::MAX), Admission::Skip);
+        assert_eq!(jpeg(0, size, free, encoded), Admission::Full);
+        assert_eq!(
+            admission(AssetKind::Png, 1, size, free, encoded),
+            Admission::Full
+        );
     }
 
     #[test]
