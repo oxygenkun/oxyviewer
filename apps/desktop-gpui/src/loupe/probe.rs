@@ -1,5 +1,5 @@
 //! Isolated window replay. The frame callback is an application proxy, not GPU presentation.
-use super::{Command, LoupeStage, Viewer, geometry, region};
+use super::{Command, Loupe, LoupeStage, Viewer, geometry, region};
 use gpui::{Context, Window};
 use oxy_core::resources::diagnostics::LoupeView;
 use std::time::{Duration, Instant};
@@ -72,24 +72,61 @@ impl ZoomProbe {
     }
 }
 
-fn covered(view: &Viewer, extent: f32) -> bool {
-    let l = &view.loupe;
-    let Some((w, h)) = l.size else { return false };
-    if l.tiles.is_empty() {
-        return l.paged.is_none() && l.done && l.error.is_none() && view.photo.is_some();
+// The first Actual always starts from Fit. The last rendered transform
+// still describes Fit at input. Project the centered, pixel-snapped target
+// just as Loupe::layer will, without mutating the view or requesting pixels.
+fn coverage(
+    loupe: &Loupe,
+    base: Option<geometry::Base<'_>>,
+    photo: bool,
+    input_scale: Option<f32>,
+) -> Option<(bool, bool)> {
+    let unavailable = Some((false, false));
+    let Some(size @ (w, h)) = loupe.size else {
+        return unavailable;
+    };
+    if w == 0 || h == 0 || loupe.error.is_some() || (loupe.needs_base() && base.is_none()) {
+        return unavailable;
     }
-    let base = view.loupe_base();
-    if l.needs_base() && base.is_none() {
-        return false;
+    if loupe.tiles.is_empty() {
+        let ready = loupe.paged.is_none() && loupe.done && photo;
+        return Some((ready, ready));
     }
-    if let Some((image, _)) = base
-        && !geometry::can_present_tiles(base, l.size)
-        && l.draws_base(image, (w, h), view.zoom)
-    {
-        // Even a covered focus tile is hidden behind an incompatible crop.
-        return false;
+    let aligned = geometry::can_present_tiles(base, Some(size));
+    if !aligned && loupe.paged.is_none() && !loupe.done {
+        // An incompatible crop hides every ordinary tile until Full takes over.
+        return unavailable;
     }
-    region::Region::visible(l, (w, h), extent).covered_by(&l.tiles)
+    let (width, height) = loupe.viewport;
+    let (origin, ratio) = if let Some(scale) = input_scale {
+        if ![width, height, scale]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.)
+        {
+            // Complete pixels cover any target, even before the first layout.
+            return region::Region { x: 0, y: 0, w, h }
+                .covered_by(&loupe.tiles)
+                .then_some((true, true));
+        }
+        let ratio = 1. / scale;
+        let center =
+            |span: f32, edge: u32| ((span - edge as f32 * ratio) * 0.5 * scale).round() / scale;
+        ((center(width, w), center(height, h)), ratio)
+    } else {
+        (loupe.origin, loupe.ratio)
+    };
+    let covers = |extent| {
+        region::Region::visible_at(loupe.viewport, origin, ratio, size, extent)
+            .covered_by(&loupe.tiles)
+    };
+    let viewport = covers(f32::INFINITY);
+    // A mismatched page can replace its base only across the entire viewport.
+    let focus = viewport || ((aligned || loupe.paged.is_none()) && covers(128.));
+    Some((focus, viewport))
+}
+
+fn covered(view: &Viewer) -> (bool, bool) {
+    coverage(&view.loupe, view.loupe_base(), view.photo.is_some(), None).unwrap_or_default()
 }
 
 impl Viewer {
@@ -128,7 +165,7 @@ impl Viewer {
             if !self.zoom || self.loupe.factor != 1. {
                 return Err(format!("selection={id} did not restore Actual"));
             }
-            advance = self.loupe.done && covered(self, f32::INFINITY);
+            advance = self.loupe.done && covered(self).1;
             if advance {
                 LoupeView::Rezoom.covered(id, self.loupe.merged_region_revision());
                 println!(
@@ -180,7 +217,7 @@ impl Viewer {
             if self.loupe.ratio > 0.
                 && (self.loupe.ratio * window.scale_factor() - 1.).abs() < 0.001
             {
-                let focus = covered(self, 128.);
+                let (focus, viewport) = covered(self);
                 if !probe.response && (self.loupe_base().is_some() || focus) {
                     LoupeStage::ResponseProxy.record(id);
                     println!("selection={id} response_proxy_ms={ms:.2}");
@@ -191,7 +228,7 @@ impl Viewer {
                     println!("selection={id} focus_proxy_ms={ms:.2}");
                     probe.focus = true;
                 }
-                if !probe.viewport && covered(self, f32::INFINITY) {
+                if !probe.viewport && viewport {
                     LoupeStage::ViewportProxy.record(id);
                     LoupeView::Actual.covered(id, self.loupe.merged_region_revision());
                     println!("selection={id} viewport_proxy_ms={ms:.2}");
@@ -200,7 +237,7 @@ impl Viewer {
                 advance = probe.focus && probe.viewport && self.loupe.done;
                 if advance && let Some((step, since)) = &mut probe.pan {
                     advance = false;
-                    if covered(self, f32::INFINITY) {
+                    if viewport {
                         let moves = [LoupeView::Pan, LoupeView::PanBack];
                         if *step > 0 {
                             moves[*step - 1].covered(id, self.loupe.merged_region_revision());
@@ -239,10 +276,20 @@ impl Viewer {
                 }
             }
         } else if !skipping && elapsed >= Duration::from_millis(delay) {
+            let base = self.loupe_base();
+            let ready = coverage(
+                &self.loupe,
+                base,
+                self.photo.is_some(),
+                Some(window.scale_factor()),
+            );
+            let flag = |value: bool| if value { "true" } else { "false" };
+            let (focus, viewport) =
+                ready.map_or(("unknown", "unknown"), |(f, v)| (flag(f), flag(v)));
             println!(
-                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={}",
+                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={} focus_ready={focus} viewport_ready={viewport}",
                 elapsed.as_secs_f64() * 1000.,
-                self.loupe_base().is_some(),
+                base.is_some(),
                 self.loupe.done && self.loupe.paged.is_none() && self.loupe.error.is_none()
             );
             probe.input = Some(Instant::now());
@@ -283,5 +330,120 @@ impl Viewer {
         } else {
             Ok(false)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{app::preview::drawable, loupe::full::Tile};
+    use image::RgbaImage;
+
+    fn tile(x: u32, y: u32, w: u32, h: u32) -> Tile {
+        Tile {
+            x,
+            y,
+            w,
+            h,
+            image: drawable(RgbaImage::new(w, h)),
+        }
+    }
+
+    #[test]
+    fn input_coverage_uses_the_centered_actual_transform_before_the_first_zoom_frame() {
+        let size = (768, 768);
+        let viewport = (200., 128.);
+        let mut loupe = Loupe {
+            size: Some(size),
+            tiles: vec![tile(0, 0, 256, 256)],
+            ..Default::default()
+        };
+        let fit = crate::loupe::fitted_scale(viewport, size, 2.);
+        loupe.layer(None, size, false, viewport, 2., fit);
+        assert_eq!(
+            coverage(&loupe, None, false, Some(2.)),
+            Some((false, false))
+        );
+        loupe.tiles.push(tile(256, 256, 256, 256));
+        let at_input = coverage(&loupe, None, false, Some(2.));
+        assert_eq!(at_input, Some((true, false)));
+        assert_eq!(coverage(&loupe, None, false, Some(1.)), Some((true, true)));
+        let padded = drawable(RgbaImage::new(16, 9));
+        assert_eq!(
+            coverage(&loupe, Some((&padded, None)), false, Some(2.)),
+            Some((false, false))
+        );
+        loupe.set_actual(false);
+        loupe.layer(None, size, true, viewport, 2., fit);
+        assert_eq!(coverage(&loupe, None, false, None), at_input);
+
+        // With an odd source width the snapped center exposes one more column.
+        loupe.size = Some((769, 768));
+        assert_eq!(
+            coverage(&loupe, None, false, Some(2.)),
+            Some((false, false))
+        );
+    }
+
+    #[test]
+    fn input_coverage_distinguishes_missing_geometry_from_missing_or_complete_pixels() {
+        let image = drawable(RgbaImage::new(64, 32));
+        let base = Some((&image, None));
+        let mut loupe = Loupe {
+            size: Some((64, 32)),
+            done: true,
+            ..Default::default()
+        };
+        assert_eq!(coverage(&loupe, base, true, Some(2.)), Some((true, true)));
+        assert_eq!(
+            coverage(&loupe, base, false, Some(2.)),
+            Some((false, false))
+        );
+        loupe.done = false;
+        loupe.tiles.push(tile(0, 0, 32, 32));
+        assert_eq!(coverage(&loupe, base, true, Some(2.)), None);
+        loupe.viewport = (480., 320.);
+        assert_eq!(coverage(&loupe, base, true, Some(0.)), None);
+        loupe.tiles.push(tile(32, 0, 32, 32));
+        loupe.original = true;
+        assert_eq!(
+            coverage(&loupe, None, false, Some(2.)),
+            Some((false, false))
+        );
+        loupe.done = true;
+        loupe.viewport = (0., 0.);
+        assert_eq!(coverage(&loupe, None, false, Some(2.)), Some((true, true)));
+        loupe.size = Some((0, 32));
+        assert_eq!(coverage(&loupe, base, true, Some(2.)), Some((false, false)));
+    }
+
+    #[test]
+    fn input_coverage_requires_a_page_and_hides_unaligned_partial_tiles() {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(512, 160))
+            .unwrap();
+        let mut loupe = Loupe {
+            viewport: (180., 100.),
+            done: true,
+            ..Default::default()
+        };
+        loupe.set_page(std::sync::Arc::new(
+            oxy_media::LargeJpeg::open(bytes, None).unwrap(),
+        ));
+        let image = drawable(RgbaImage::new(32, 10));
+        let base = Some((&image, None));
+        let padded = drawable(RgbaImage::new(32, 32));
+        let crop = Some((&padded, None));
+        assert_eq!(coverage(&loupe, base, true, Some(2.)), Some((false, false)));
+        loupe.tiles.push(tile(128, 0, 256, 160));
+        assert_eq!(coverage(&loupe, base, true, Some(2.)), Some((true, false)));
+        assert_eq!(coverage(&loupe, crop, true, Some(2.)), Some((false, false)));
+        loupe.viewport.0 = 128.;
+        assert_eq!(coverage(&loupe, crop, true, Some(2.)), Some((true, true)));
+        assert_eq!(
+            coverage(&loupe, None, false, Some(2.)),
+            Some((false, false))
+        );
     }
 }

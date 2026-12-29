@@ -88,3 +88,58 @@ Removed the counters before the ordinary Release camera checks.
 ```sh
 cargo test --locked --release -p oxy-media --lib -- jpeg_fit --include-ignored --test-threads=1
 ```
+
+## Coverage at zoom input
+
+The first Actual starts at Fit. Project the centered position at one
+source pixel per device pixel, including the snap used by the layer.
+Inspect the focus square and the viewport before dispatch. A complete
+viewport can precede the final merge. An incompatible crop can also
+hide tiles. Record both flags independently of `full_ready` and keep
+zero-layout partial coverage unknown. A test with a 768 × 768 source
+and a single central 256 × 256 tile covers the focus at 2× and the
+whole 200 × 128 logical viewport at 1×. An extra source column changes
+the snapped edge and invalidates the focus hit.
+
+Three AB, BA, AB pairs used the preceding Release binary and the build
+with the source lock, strip, input and coverage changes. The screen was
+locked. Each process replayed Sony FX3 JPEG, DSC01419.HIF, 2043.ARW and
+Nikon Z50 JPEG with requested input delays of 0, 50, 150 and 500 ms.
+Each zoom included a pan and return. All 24 completed, each return
+reached zero offset, and all sessions ended at zero leases, reads and
+trace drops. The table gives medians and maxima in milliseconds, with
+12 operations per build.
+
+| Callback from input | Previous | Updated |
+| --- | --- | --- |
+| Response with base, 9 per build | 23.16 / 26.46 | 23.18 / 26.66 |
+| Response without base, 3 per build | 31.11 / 37.81 | 32.36 / 38.39 |
+| Focus and viewport | 112.14 / 408.44 | 113.47 / 459.03 |
+| Pan | 12.94 / 23.24 | 16.35 / 24.10 |
+| Return | 22.48 / 30.95 | 22.18 / 30.83 |
+
+The slowest updated HIF spent 395 ms decoding and 95 ms publishing.
+The other two spent 329/331 and 67/67 ms, with 352.23/381.32 ms to
+focus. All three updated sessions saw only Nikon ready at input for
+each of the three flags. In the first, the RAW viewport callback
+arrived at 500.205 ms from selection and Full merged at 579.037 ms.
+The input at 151.615 ms had missed both. Moving HIF or RAW to the end
+also produced no partial hit at input. Do not infer a hit from a later
+callback. These samples do not establish a window speedup or a tail
+latency budget.
+
+The two paged GFX JPEGs each panned by 1024 pixels, returned to zero,
+released all tiles at Fit, and covered the viewport on rezoom in
+60.01 and 37.53 ms. An independent slow JPEG to RAW tour also drained.
+The report suite passed 91 tests. Reprocessing six historical window
+logs of 30 operations each matched the two previous reports byte for
+byte. No coverage flags were inferred from those sessions.
+
+```sh
+node --test tests/perf/{preview-work,gpui-zoom-report,zoom-smoke}.test.mjs
+cargo build --locked --release -p oxyviewer-gpui --features quality-check
+c=tests/fixtures/cameras
+OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 OXY_GPUI_ATLAS=1 OXY_GPUI_PAN=1 \
+  target/release/oxyviewer-gpui --perf-zoom --offscreen "$c/sony_fx3.JPG" \
+  "$c/DSC01419.HIF" "$c/2043.ARW" "$c/nikon_z50.JPG"
+```

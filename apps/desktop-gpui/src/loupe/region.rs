@@ -23,7 +23,17 @@ impl Region {
     // Clip the visible source pixels before adding any paging margin.
     // A finite extent restricts the check to the center of the viewport.
     pub(super) fn visible(loupe: &Loupe, size: (u32, u32), extent: f32) -> Self {
-        if loupe.ratio <= 0. {
+        Self::visible_at(loupe.viewport, loupe.origin, loupe.ratio, size, extent)
+    }
+
+    pub(super) fn visible_at(
+        viewport: (f32, f32),
+        origin: (f32, f32),
+        ratio: f32,
+        size: (u32, u32),
+        extent: f32,
+    ) -> Self {
+        if ratio <= 0. {
             return Self {
                 x: 0,
                 y: 0,
@@ -32,13 +42,13 @@ impl Region {
             };
         }
         let axis = |origin: f32, span: f32, limit: u32| {
-            let inset = (span * 0.5 - extent * loupe.ratio).max(0.);
-            let start = (((inset - origin) / loupe.ratio).floor() as u32).min(limit);
-            let end = ((span - inset - origin) / loupe.ratio).ceil() as u32;
+            let inset = (span * 0.5 - extent * ratio).max(0.);
+            let start = (((inset - origin) / ratio).floor() as u32).min(limit);
+            let end = ((span - inset - origin) / ratio).ceil() as u32;
             (start, end.min(limit).saturating_sub(start))
         };
-        let (x, w) = axis(loupe.origin.0, loupe.viewport.0, size.0);
-        let (y, h) = axis(loupe.origin.1, loupe.viewport.1, size.1);
+        let (x, w) = axis(origin.0, viewport.0, size.0);
+        let (y, h) = axis(origin.1, viewport.1, size.1);
         Self { x, y, w, h }
     }
 

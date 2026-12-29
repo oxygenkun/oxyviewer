@@ -707,7 +707,13 @@ pnpm --filter @oxyviewer/desktop exec vitest run src/components/browsing/Thumbna
 cargo test --locked --release -p oxy-media --lib -- rotated_camera_jpegs full_tile_source_matches_every_sigma_pixel --ignored
 ```
 
-已有 GPUI 普通放大回放时，直接按输入延迟、底图是否就绪复算毫秒分布和 Full 就绪率。
+已有 GPUI 普通放大回放时，直接按输入延迟、底图是否就绪复算毫秒分布和就绪率。
+新版在 `input_ms` 同一行记录[放大前的原图覆盖](research/2026-12-29-gpui-fit-input.md#coverage-at-zoom-input)。
+`focus_ready` 检查 100% 下中心 256 × 256 设备像素，`viewport_ready` 检查裁到有效画面的整个视口。
+两者使用将要绘制的像素位置，不能用缩略图、压缩来源或被不同裁幅遮住的瓦片代替。
+`full_ready` 仍单独表示整张已就绪。对应统计为 `focusReadyRate`、`viewportReadyRate` 和 `fullReadyRate`。
+前两项缺少目标几何时记为 `unknown`。单组有未知值或混用旧记录时，`targetUnknown` 计入缺失样本，
+两项覆盖率均为 `null`。纯旧日志保留原字段，快速切图只统计实际放大的一张。
 每轮保留第一次和响应、焦点、视口分别最慢的样本。仅修改统计时可只跑第一条。
 GPUI 和 WebView 的各组结果都用 `responseWithBase` 检查输入时已有画面的响应，
 用 `responseWithoutBase` 单列到第一张正确画面的等待。缺少对应样本时为 `null`。
@@ -741,7 +747,8 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 
 查看某次选片的[时间线](research/2026-12-29-gpui-handoff.md#following-a-selection-through-core)时，
 直接复算已有追踪日志。每轮 `sessions[].timeline` 按 `selection` 排列。
-没有可用选择起点、追踪丢行或没有追踪时，整轮时间线为空。缺少单个端点时仅该项为空。
+没有可用选择起点、追踪丢行或没有追踪时，新版仍保留输入时的覆盖状态，`stagesMs` 为空。
+此时若整轮也没有输入覆盖记录，时间线为空。缺少单个端点时仅该项为空。
 
 - `stagesMs` 和请求的 `atMs` 从本次选中起算。输入到焦点清晰用 `focus - input`。
   `firstTile` 和 `fullMerged` 是 GPUI 合并时间，不能据此判定显示器何时呈现。

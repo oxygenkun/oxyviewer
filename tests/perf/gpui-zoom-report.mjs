@@ -301,11 +301,13 @@ function neighborTimeline(entries, selected) {
 // Use the trace clock throughout. Keep one entry per selection, including
 // the middle of a run, without repeating it in every slowest-sample group.
 function timeline(results, requests, trace) {
-  if (!results.some(row => Number.isSafeInteger(requests.get(String(row.selection))?.Selected))) return null;
+  if (!results.some(row => "focusReady" in row ||
+      Number.isSafeInteger(requests.get(String(row.selection))?.Selected))) return null;
   const native = nativeZoomSessions(trace);
-  return results.map(({ selection, firstLayer }) => {
+  return results.map(({ selection, firstLayer, fullReady, focusReady, viewportReady }) => {
+    const target = focusReady === undefined ? {} : { fullReady, focusReady, viewportReady };
     const pair = requests.get(String(selection));
-    if (!Number.isSafeInteger(pair?.Selected)) return { selection, stagesMs: null };
+    if (!Number.isSafeInteger(pair?.Selected)) return { selection, ...target, stagesMs: null };
     const at = key => key === null ? null : elapsedMs(pair.Selected, pair[key]);
     const request = kind => {
       const atMs = at(kind);
@@ -326,7 +328,7 @@ function timeline(results, requests, trace) {
     const worker = at("FullWorkerEnded");
     const tracked = "SelectionEnded" in pair || "FullWorkerEnded" in pair;
     return {
-      selection, firstLayer,
+      selection, firstLayer, ...target,
       stagesMs: {
         baseRead: at("BaseReadStarted"), baseBytes: at("BaseBytesReady"),
         input: at("ZoomInput"), firstLayer: at("FirstLayer"), baseReady: at("BaseReady"),
@@ -465,10 +467,23 @@ function navigationSteps(events, count, intervalMs, labelled) {
   return { intervalMs, steps, cancelled: steps.filter(step => step.cancelled).length, dwellMs: distribution(dwell) };
 }
 
+function targetAtInput({ focus_ready: focus, viewport_ready: viewport }) {
+  if (focus === undefined && viewport === undefined) return {};
+  if (focus === "unknown" && viewport === "unknown") return { focusReady: null, viewportReady: null };
+  if (!["true", "false"].includes(focus) || !["true", "false"].includes(viewport) ||
+      (viewport === "true" && focus !== "true")) {
+    throw new Error("Invalid GPUI target coverage at zoom input");
+  }
+  return { focusReady: focus === "true", viewportReady: viewport === "true" };
+}
+
 function selections(measurements, run, scenario, {
   resources, files, windowCount = files?.length, trace = [], legacy = false,
 }) {
   const interval = navigationIntervals.get(scenario);
+  if (measurements.some(row => ("focus_ready" in row || "viewport_ready" in row) && !("input_ms" in row))) {
+    throw new Error("GPUI target coverage outside zoom input");
+  }
   if (interval && files) {
     const ids = replaySelections(files, measurements);
     if (!ids) throw new Error("Invalid GPUI navigation sequence");
@@ -534,7 +549,8 @@ function selections(measurements, run, scenario, {
       }
       return row;
     };
-    const { delay_ms: delay, base, full_ready: ready, input_ms: input } = take("input_ms");
+    const event = take("input_ms");
+    const { delay_ms: delay, base, full_ready: ready, input_ms: input } = event;
     const response = take("response_proxy_ms").response_proxy_ms;
     const focus = take("focus_proxy_ms").focus_proxy_ms;
     const viewport = take("viewport_proxy_ms").viewport_proxy_ms;
@@ -557,6 +573,7 @@ function selections(measurements, run, scenario, {
     // component after a dotted directory, even for extensionless files.
     const format = win32.extname(files?.[i] ?? "").slice(1).toUpperCase() || "unknown";
     return { run, selection, format, delay, base: base === "true", fullReady: ready === "true",
+      ...targetAtInput(event),
       loupeRequest: Number.isSafeInteger(pair.loupe) && pair.outcome ? pair.outcome : "unknown",
       loupeToFullRequestMs: elapsedMs(pair.loupe, pair.full),
       firstLayer,
@@ -580,6 +597,18 @@ function selections(measurements, run, scenario, {
   return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace), resources };
 }
 
+// A legacy capture or an unknown target cannot be counted as a miss or
+// silently removed from the denominator when comparing input timings.
+function targetRates(rows) {
+  if (!rows.some(row => "focusReady" in row)) return {};
+  const focusReady = rows.filter(row => row.focusReady).length;
+  const viewportReady = rows.filter(row => row.viewportReady).length;
+  const targetUnknown = rows.filter(row => row.focusReady == null).length;
+  return { focusReady, viewportReady, targetUnknown,
+    focusReadyRate: targetUnknown ? null : focusReady / rows.length,
+    viewportReadyRate: targetUnknown ? null : viewportReady / rows.length };
+}
+
 function summarize(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   const metrics = ["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
@@ -587,6 +616,7 @@ function summarize(rows) {
     ...regionMetrics, "input", "response", "focus", "viewport", "leave"];
   if ("panOut" in rows[0]) metrics.push("panOut", "panBack", "fit", "fitPreview", "rezoom");
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
+    ...targetRates(rows),
     ...zoomResponses(rows),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
     predecodedHitCount: rows.filter(row => row.predecodedHit).length || null,

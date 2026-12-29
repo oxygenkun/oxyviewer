@@ -77,6 +77,57 @@ const rapid = [
 const rapidLog = [...rapid, { offscreen_finished: 3, leases: 0, reads: 0 }]
   .map(row => Object.entries(row).map(([key, value]) => key + "=" + value).join(" ")).join("\n");
 
+test("records the focus and viewport already covered at input independently of Full", () => {
+  let selection = 0;
+  const measured = log.replaceAll(/full_ready=\w+/g, full =>
+    `${full} focus_ready=${++selection >= 2} viewport_ready=${selection >= 3}`);
+  const win = JSON.parse(windowReport);
+  for (const { measurements } of win.samples) {
+    for (const row of measurements.filter(row => "input_ms" in row)) {
+      row.focus_ready = String(row.selection >= 2);
+      row.viewport_ready = String(row.selection >= 3);
+    }
+  }
+  for (const data of [measured, JSON.stringify(win)]) {
+    const { total, sessions, byDelay } = gpuiZoomReport([data]);
+    assert.equal(total.fullReadyRate, 0.25);
+    assert.equal(total.viewportReadyRate, 0.5);
+    assert.equal(total.focusReadyRate, 0.75);
+    assert.equal(total.targetUnknown, 0);
+    assert.equal(byDelay[50].focusReady, sessions.length);
+    assert.equal(byDelay[50].viewportReady, 0);
+    assert.deepEqual(sessions[0].timeline[2], {
+      selection: 3, fullReady: false, focusReady: true, viewportReady: true, stagesMs: null,
+    });
+  }
+  const rapidInput = rapidLog.replace("input_ms=", "focus_ready=true viewport_ready=false input_ms=");
+  const { total, sessions } = gpuiZoomReport([rapidInput], "rapid");
+  assert.equal(total.focusReadyRate, 1);
+  assert.equal(total.viewportReadyRate, 0);
+  assert.equal(sessions[0].timeline[0].focusReady, undefined);
+  assert.equal(sessions[0].timeline[2].focusReady, true);
+});
+
+test("keeps missing target coverage unknown and rejects inconsistent input fields", () => {
+  const add = flags => log.replace("input_ms=", flags + " input_ms=");
+  const legacy = gpuiZoomReport([log]);
+  assert.equal(legacy.total.focusReadyRate, undefined);
+  assert.equal(legacy.sessions[0].timeline, null);
+  const unknown = add("focus_ready=unknown viewport_ready=unknown");
+  const hit = add("focus_ready=true viewport_ready=true");
+  const report = gpuiZoomReport([unknown, hit, log]);
+  assert.equal(report.total.targetUnknown, 11);
+  assert.equal(report.total.viewportReady, 1);
+  assert.equal(report.byDelay[0].focusReadyRate, null);
+  assert.equal(report.total.viewportReadyRate, null);
+  assert.equal(report.sessions[0].first.focusReady, null);
+  for (const flags of ["focus_ready=false", "viewport_ready=true", "focus_ready=false viewport_ready=true",
+    "focus_ready=unknown viewport_ready=false", "focus_ready=1 viewport_ready=0"]) {
+    assert.throws(() => gpuiZoomReport([add(flags)]), /target coverage/);
+  }
+  assert.throws(() => gpuiZoomReport([log.replace("leave_ms=", "focus_ready=false leave_ms=")]), /outside/);
+});
+
 test("rapid navigation keeps skipped producers separate from the final zoom", () => {
   const trace = [stage(1, 100, "Selected"), stage(1, 111, "FirstThumbnailLayer"),
     stage(3, 205, "Selected"), stage(3, 210, "ZoomInput"), "preview_trace dropped=0"];
