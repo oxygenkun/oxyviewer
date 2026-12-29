@@ -2510,15 +2510,34 @@ b = ["marking.rating5", "marking.colorGreen"]
                 (view.count, Arc::downgrade(&view.loupe.tiles[0].image))
             });
             for (command, zoom) in [(Command::Fit, false), (Command::Actual, true)] {
-                win.update(&mut cx, |_, window, cx| {
-                    model.update(cx, |view, cx| view.run(&command, window, cx));
-                })
-                .map_err(|e| e.to_string())?;
+                let pan = cx
+                    .update_window(win.into(), |_, window, cx| {
+                        model.update(cx, |view, cx| view.run(&command, window, cx));
+                        // Send the pan to the Fit layer before Actual draws.
+                        let loupe = &model.read(cx).loupe;
+                        let width = loupe.size.unwrap().0 as f32 / window.scale_factor();
+                        if zoom && width >= loupe.viewport.0 + 16. {
+                            window.dispatch_event(
+                                gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                                    position: gpui::point(px(480.), px(280.)),
+                                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(8.), px(0.))),
+                                    touch_phase: gpui::TouchPhase::Started,
+                                    ..Default::default()
+                                }),
+                                cx,
+                            );
+                            8.
+                        } else {
+                            0.
+                        }
+                    })
+                    .map_err(|e| e.to_string())?;
                 cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
                     .map_err(|e| e.to_string())?;
                 cx.update(|cx| {
                     let view = model.read(cx);
                     assert_eq!((view.count, view.zoom), (id, zoom));
+                    assert_eq!(view.loupe.offset, (pan, 0.));
                     assert!(tile.ptr_eq(&Arc::downgrade(&view.loupe.tiles[0].image)));
                 });
             }

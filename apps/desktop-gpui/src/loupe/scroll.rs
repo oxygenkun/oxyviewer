@@ -42,7 +42,7 @@ impl Viewer {
     pub(super) fn loupe_scroll_events(
         &self,
         canvas: Div,
-        dimensions: Option<(f32, f32)>,
+        image_size: Option<(u32, u32)>,
         cx: &Context<Self>,
     ) -> Div {
         canvas
@@ -65,8 +65,9 @@ impl Viewer {
                         cx.notify();
                     }
                     Some(Motion::Pan(x, y)) => {
-                        if let Some(dims) = dimensions {
-                            view.loupe.pan(x, y, dims);
+                        if let Some(size) = image_size {
+                            view.loupe
+                                .pan_input((x, y), size, view.zoom, window.scale_factor());
                             cx.notify();
                         }
                     }

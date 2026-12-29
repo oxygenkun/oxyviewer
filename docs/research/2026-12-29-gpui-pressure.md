@@ -230,3 +230,48 @@ This demonstrates avoided work. The short replay cannot establish a
 window latency gain, physical disk traffic or interruption of a native
 call already in progress. A registry regression tests the exact 128 MiB
 limit, one extra row, recovery and generation changes.
+
+## Zoom and pan before the next draw
+
+The mouse and horizontal scroll handlers used the last rendered bounds.
+At Fit, a pan immediately after a zoom could reset both axes. Recalculate
+the scaled dimensions from the current zoom and the displayed image.
+Clamp the zoom anchor first, so a movement back from an edge takes effect
+immediately. An effective change of offset or scale also invalidates the
+last visible tile for distant filmstrip preloads until the next draw.
+The selected photo, visible thumbnails and in-flight work keep their slots.
+
+The regression zooms to twice Fit around (80, −60), then pans by (1, 0).
+Without an intervening draw the old result was (0, 0). Both orders now
+yield (−79, 60). Near the edge both yield (−348, 267). This covers 1×
+and 2× backing scales and a temporary thumbnail. Another regression
+checks the filmstrip hold after a pan moves the only visible tile
+outside the viewport, then returns to the center and zooms again.
+
+The Release Metal check used the [standalone Nikon Z 50](../PERF_E2E.md#选择后立即放大).
+In one window update it switched from Fit to Actual and delivered an
+8-point horizontal scroll to the existing layer. The next draw preserved
+the offset, selection and original tiles. The earlier attempt with
+`L0104435.JPG` failed the pre-existing early-original assertion before
+the gesture. This fixture passed the ordinary Full and pan checks below.
+All 15 baseline scenes passed. The native loupe, native HIF and zoom
+slider PNGs matched byte for byte. Partial and complete edge checks
+reported zero mismatches at 1×, 1.25×, 1.5×, 2× and 3×.
+
+One pair on the same local M1 used `OXY_GPUI_PAN=1`, the atlas, preview
+and lease tracing with `--perf-zoom --offscreen`. The earlier centered
+JPEG build ran first. Values are milliseconds, in selection order.
+
+| Input | Response | Focus and viewport | Pan out | Return |
+| --- | --- | --- | --- | --- |
+| L0104435.JPG, no base | 395.63 → 318.58 | 883.34 → 891.31 | 16.74 → 13.50 | 23.19 → 21.90 |
+| nikon_z50.JPG | 22.68 → 23.08 | 52.32 → 49.80 | 25.35 → 25.57 | 10.83 → 10.92 |
+| DSC00449.HIF | 20.33 → 22.98 | 147.17 → 139.51 | 14.13 → 14.06 | 22.70 → 22.36 |
+| DSC00529.ARW | 19.90 → 20.69 | 19.90 → 20.69 | 20.57 → 20.70 | 20.82 → 21.26 |
+
+Both runs returned to zero on all four photos and drained all leases,
+readers and trace events. These timings cover ordinary panning after
+Full and cannot establish a window speedup. A separate pinned camera
+run with `--full --enforce-budgets` on these four and `DSC_0293.JPG`
+passed native readback and coverage. The slowest first and repeat previews
+took 411.778 and 4.914 ms against the 800 and 150 ms service limits.
