@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { checkReplaySetup, slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
 import { zoomReport } from "./zoom-report.mjs";
-import { checkWindowDisplay } from "./window-display.mjs";
+import { checkWindowDisplay, watchWindowProgress } from "./window-display.mjs";
 
 test("Window checks only stop for a confirmed lock on the active macOS console", () => {
   const locked = { kCGSSessionOnConsoleKey: true, CGSSessionScreenIsLocked: true };
@@ -17,6 +17,44 @@ test("Window checks only stop for a confirmed lock on the active macOS console",
   let calls = 0;
   checkWindowDisplay("linux", () => { calls++; });
   assert.equal(calls, 0);
+});
+
+test("GPUI rechecks a quiet window after dwell and stops once on a confirmed lock", t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let bytes = 0, queries = 0, interrupted = 0;
+  const run = tool => {
+    if (tool === "/usr/sbin/ioreg") return "";
+    queries++;
+    if (queries === 1) throw new Error("missing console state");
+    return JSON.stringify([{ kCGSSessionOnConsoleKey: true, CGSSessionScreenIsLocked: queries > 2 }]);
+  };
+  const dwellMs = 2000;
+  const interval = 5000 + dwellMs;
+  const cancel = watchWindowProgress(() => bytes, () => interrupted++, { platform: "darwin", run, dwellMs });
+  bytes++;
+  t.mock.timers.tick(2 * interval - 1);
+  assert.equal(queries, 0);
+  t.mock.timers.tick(interval + 1);
+  assert.equal(queries, 2);
+  assert.equal(interrupted, 0);
+  t.mock.timers.tick(3 * interval);
+  assert.equal(queries, 3);
+  assert.equal(interrupted, 1);
+  cancel();
+});
+
+test("GPUI leaves other platforms, exited viewers and completed runs alone", t => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  let queries = 0, samples = 0;
+  const run = () => { queries++; };
+  const progress = () => { samples++; return 0; };
+  watchWindowProgress(progress, assert.fail, { platform: "linux", run })();
+  assert.equal(samples, 0);
+  watchWindowProgress(progress, assert.fail, { platform: "darwin", run })();
+  watchWindowProgress(() => null, assert.fail, { platform: "darwin", run });
+  t.mock.timers.tick(15000);
+  assert.equal(samples, 1);
+  assert.equal(queries, 0);
 });
 
 test("rejects a file filter on the scenario-wide completion mark before opening the window", () => {

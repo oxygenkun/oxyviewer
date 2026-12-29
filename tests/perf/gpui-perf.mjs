@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 import { replaySelections } from "./gpui-zoom-report.mjs";
-import { checkWindowDisplay } from "./window-display.mjs";
+import { checkWindowDisplay, watchWindowProgress } from "./window-display.mjs";
 
 const [scenario, count, ...files] = process.argv.slice(2);
 const mode = ({ jump: "scroll", pan: "zoom", "pan-step": "zoom", tour: "rapid" })[scenario] ?? scenario;
@@ -78,12 +78,22 @@ async function measure(args, variant) {
     });
   }, dwellMs ? Math.min(1000, Math.max(100, dwellMs / 2)) : 100) : undefined;
   const timer = setTimeout(stop, 60000 + (20000 + dwellMs) * sequence.length);
+  let displayLocked = false;
+  const stopWatching = watchWindowProgress(
+    () => child.exitCode === null && child.signalCode === null ? stdout.length : null,
+    () => {
+      displayLocked = true;
+      stop();
+    },
+    { dwellMs },
+  );
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
   try {
     const [status, signal] = await once(child, "close");
-    return { status, signal, stdout, stderr, resident };
+    return { status, signal, stdout, stderr, resident, displayLocked };
   } finally {
+    stopWatching();
     clearInterval(sampler);
     clearTimeout(timer);
     process.off("SIGINT", stop);
@@ -125,12 +135,14 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     const moved = scenario !== "pan-step" || pans.every((row, i) =>
       row.selection === selections?.[Math.floor(i / 2)] && row.pan_step === i % 2 + 1 &&
       row.offset_px === (i % 2 ? 0 : 1024) && Number.isFinite(row.pan_proxy_ms));
-    if ((panning && pans.length !== 2 * expected) || !moved ||
+    if (result.displayLocked || (panning && pans.length !== 2 * expected) || !moved ||
         (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
       const failed = { run, variant, status: result.status, signal: result.signal,
         measurements, resident: result.resident, trace };
+      if (result.displayLocked) failed.displayLocked = true;
       writeFileSync(report + ".failed", JSON.stringify(failed, null, 2));
-      const reason = result.signal ? `GPUI interrupted (${result.signal}). Verify the display is unlocked.\n` : "";
+      const reason = result.displayLocked ? "GPUI stopped after the macOS display locked.\n"
+        : result.signal ? `GPUI interrupted (${result.signal}). Verify the display is unlocked.\n` : "";
       throw new Error(reason + result.stdout + "\n" + result.stderr);
     }
     const rss = result.stderr.match(/(\d+)\s+maximum resident set size/);
