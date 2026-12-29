@@ -86,9 +86,37 @@ test("GPUI finds one trace in a text log and keeps direction through a stationar
   const trace = "scroll_trace=" + JSON.stringify({ marks });
   const report = scrollReport(["scroll_p50_ms=30", trace, "leases=0"].join("\r\n"));
   assert.equal(report.host, "gpui");
+  assert.equal(report.loading, undefined);
+  assert.throws(() => scrollReport(trace + "\nleases=0 reads=1"), /did not drain/);
+  assert.throws(() => scrollReport(trace + "\noffscreen_finished=12 leases=1 reads=0"), /did not drain/);
   assert.deepEqual(report.phases[0].reversals, [3]);
   assert.deepEqual(report.phases[0].viewportsPerSecond, { count: 3, p50: 10, p95: 20, max: 20 });
   assert.throws(() => scrollReport(trace + "\n" + trace), /one GPUI/);
+});
+
+test("loading reports thumbnail callbacks separately from startup and the hot sweep", () => {
+  const marks = [sample(0, 0, 205, 0), sample(0, 1, 220, 20)];
+  const read = (loading, loadingDropped = 0) =>
+    scrollReport("scroll_trace=" + JSON.stringify({ marks, loading, loadingDropped }));
+  const start = { tUs: 100000, replies: 1, workUs: 390, longestUs: 390 };
+  const idle = { tUs: 150000, replies: 0, workUs: 0, longestUs: 0 };
+  const burst = { tUs: 205000, replies: 3, workUs: 630, longestUs: 300 };
+  const report = read([start, idle, burst]);
+  assert.deepEqual(report.loading, {
+    firstCallbackMs: 100,
+    intervalsMs: { count: 2, p50: 50, p95: 55, max: 55 },
+    longestInterval: { endMs: 205, durationMs: 55, replies: 3, workUs: 630 },
+    overTwoFrames60Hz: 2, over50Ms: 1,
+    replies: 4, mostReplies: 3, longestReplyUs: 390, mostWorkUs: 630,
+  });
+  assert.equal(report.phases[0].elapsedMs, 15);
+  assert.equal(read([start]).loading.intervalsMs, null);
+  assert.throws(() => read([start], 1), /Incomplete/);
+  assert.throws(() => read([]), /Incomplete/);
+  for (const invalid of [start, null, { ...idle, workUs: 1 }, { ...burst, longestUs: 631 },
+    { ...burst, tUs: 100100 }, { ...burst, replies: 1.5 }]) {
+    assert.throws(() => read([start, invalid]), /Invalid/);
+  }
 });
 
 test("incomplete, out-of-order or mixed samples cannot produce speeds", () => {

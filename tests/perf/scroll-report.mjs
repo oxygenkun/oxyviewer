@@ -84,15 +84,61 @@ function attachCoverage(phases, marks, surface) {
   }
 }
 
+// Loading starts before the first frame callback. Its opening bucket
+// counts replies, but only pairs of callbacks define frame intervals.
+function loadingReport({ loading, loadingDropped }) {
+  if (!Array.isArray(loading) || !loading.length || loadingDropped !== 0) {
+    throw new Error("Incomplete GPUI grid loading trace");
+  }
+  const gaps = [];
+  let longestInterval = null;
+  let previous = 0;
+  let replies = 0;
+  let mostReplies = 0;
+  let longestReplyUs = 0;
+  let mostWorkUs = 0;
+  for (const row of loading) {
+    const { tUs, replies: count, workUs, longestUs } = row ?? {};
+    if (![tUs, count, workUs, longestUs].every(value => Number.isSafeInteger(value) && value >= 0)
+        || tUs <= previous || workUs > tUs - previous || longestUs > workUs
+        || (!count && workUs) || (count === 1 && longestUs !== workUs)) {
+      throw new Error("Invalid GPUI grid loading sample");
+    }
+    if (previous) {
+      const durationMs = (tUs - previous) / 1000;
+      gaps.push(durationMs);
+      if (!longestInterval || durationMs > longestInterval.durationMs) {
+        longestInterval = { endMs: tUs / 1000, durationMs, replies: count, workUs };
+      }
+    }
+    previous = tUs;
+    replies += count;
+    mostReplies = Math.max(mostReplies, count);
+    longestReplyUs = Math.max(longestReplyUs, longestUs);
+    mostWorkUs = Math.max(mostWorkUs, workUs);
+  }
+  return {
+    firstCallbackMs: loading[0].tUs / 1000,
+    intervalsMs: distribution(gaps), longestInterval,
+    overTwoFrames60Hz: gaps.filter(ms => ms > 1000 / 30).length,
+    over50Ms: gaps.filter(ms => ms > 50).length,
+    replies, mostReplies, longestReplyUs, mostWorkUs,
+  };
+}
+
 export function scrollReport(text, nativeTrace) {
   const traces = [...text.matchAll(/^scroll_trace=(.*)$/gm)];
   if (traces.length > 1) throw new Error("Expected one GPUI scroll trace per log");
-  let marks;
+  if (traces.length && /^(?:offscreen_finished=\d+ )?leases=(?:[1-9]|0 reads=[1-9])/m.test(text)) {
+    throw new Error("GPUI media leases did not drain");
+  }
+  let report;
   try {
-    marks = JSON.parse(traces[0]?.[1] ?? text)?.marks;
+    report = JSON.parse(traces[0]?.[1] ?? text);
   } catch {
     throw new Error("Expected WebView JSON or a GPUI scroll_trace line");
   }
+  const marks = report?.marks;
   if (!Array.isArray(marks)) throw new Error("Missing scroll marks");
   const samples = marks.filter(mark => /^(grid|filmstrip)-scroll:(start|step)$/.test(mark.name));
   if (!samples.length) throw new Error("Missing scroll samples");
@@ -134,6 +180,8 @@ export function scrollReport(text, nativeTrace) {
   }
   return {
     host: traces.length ? "gpui" : "webview", surface,
+    ...(traces.length && ("loading" in report || "loadingDropped" in report)
+      ? { loading: loadingReport(report) } : {}),
     phases: phases.map(({ speeds, startTime, ...phase }) => {
       if (!speeds.length) throw new Error("Missing scroll steps");
       return { ...phase, viewportsPerSecond: distribution(speeds) };

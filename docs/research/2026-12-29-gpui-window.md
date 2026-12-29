@@ -893,3 +893,46 @@ read leases. No failures, missing final frames or dropped trace rows.
 The policy and timer were removed. These comparisons settle the
 tested JPEG and HEIF variants only. They did not introduce a separate
 RAW camera preview producer or validate a different host.
+
+## Grid loading and folder retirement
+
+Use the [scroll replay](../PERF_E2E.md#复算滚动速度与折返) with both
+`OXY_GPUI_SCROLL_TRACE=1` and `OXY_GPUI_JUMP=1` in a real window.
+The same callbacks that drive the jumps now record loading through
+the callback that starts the warm sweep. The first timestamp includes
+startup. It supplies no interval by itself. Times for accepted thumbnail
+replies include retention, scheduling and notification or summary wakeup
+on the UI thread. They exclude the wait for the receiver, unrelated
+callbacks, drawing and GPU work. Capturing stops at warmup. The report
+prints after the existing 100 hot intervals.
+
+Release on the M1 at 60 Hz, local SSD, fresh profiles and uncontrolled
+OS cache. One run per folder. The PNG folder was directory 2 in the
+generated folder-switch fixture.
+
+| Population | First callback ms | Loading gaps ms | Warm at ms | Hot P50 / P95 / max ms |
+|---|---:|---|---:|---|
+| 36 camera JPEGs | 157.63 | 65 gaps, P50 16.666, P95 16.686, max 23.587 | 1240.88 | 16.67 / 16.68 / 16.69 |
+| 96 PNGs | 133.85 | 16.726, 16.587, 23.681, 9.645 | 200.49 | 16.67 / 16.69 / 16.74 |
+
+All 36 and 96 replies were observed. JPEG had at most three replies in
+a bucket, 28 µs for one reply and 44 µs cumulative. PNG had 35 replies
+and 256 µs cumulative before the first callback, with a longest single
+reply of 49 µs across the run. The longest intervals had one reply
+taking 24 µs and ten totaling 46 µs respectively. Neither run had a
+gap above two frames, duplicate requests on the warm sweep, errors or
+final leases. There is no evidence here for delaying ordinary replies.
+The short PNG run tests a burst of results. It does not demonstrate a
+full directory of disk cache hits.
+
+The [short switch replay](#a-short-folder-switch-check) used the same
+build. Capture weak references immediately before the successful
+directory replacement. Start timing only after capture. Across 20
+switches, 1,117 old thumbnails were present when opening started.
+Four switches received another eight in total before replacement.
+All 1,125 were checked. Synchronous clear P50/P95/max was 38/104/123 µs,
+and first thumbnail time was 26.95/41.07/42.65 ms. The peak count of
+old drawables with a strong reference after clearing was zero, as was
+the count at each checkpoint. Pixel and path checks passed. UI and read
+leases drained. The switch timings are offscreen and do not measure
+display latency or physical GPU releases.

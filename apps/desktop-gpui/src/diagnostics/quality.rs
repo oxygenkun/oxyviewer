@@ -526,6 +526,41 @@ fn wait_for_view(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Retirement {
+    images: Vec<std::sync::Weak<RenderImage>>,
+    captured: usize,
+    result: Option<(Duration, usize)>,
+}
+
+impl Retirement {
+    // The old directory remains active during the listing request. Include
+    // thumbnails that arrived after Open, outside the measured clear time.
+    pub(crate) fn capture(&mut self, grid: &crate::grid::Grid) -> std::time::Instant {
+        assert!(self.result.is_none());
+        let before = self.images.len();
+        self.images.extend(
+            grid.images
+                .values()
+                .flatten()
+                .map(|t| Arc::downgrade(&t.image)),
+        );
+        self.captured = self.images.len() - before;
+        std::time::Instant::now()
+    }
+
+    pub(crate) fn cleared(&mut self, elapsed: Duration) {
+        // A retired drawable cannot become live again after its last Arc
+        // drops. The count immediately after clearing includes earlier epochs.
+        self.result = Some((elapsed, self.live()));
+    }
+
+    fn live(&mut self) -> usize {
+        self.images.retain(|image| image.strong_count() > 0);
+        self.images.len()
+    }
+}
+
 // Both quality and short offscreen runs use the WebView folder-switch
 // fixture. Alternate leaving early with draining the current folder.
 // Each directory has a distinct red channel. Track only weak references.
@@ -537,7 +572,7 @@ pub(super) fn switch_folders(
 ) -> Result<usize, String> {
     use crate::browsing::library::Operation;
     const SWITCHES: u8 = 20;
-    let mut retired = Vec::new();
+    cx.update(|cx| model.update(cx, |v, _| v.retirement = Some(Box::default())));
     for step in 0..=SWITCHES {
         let folder = if step == 0 {
             root.to_owned()
@@ -551,17 +586,12 @@ pub(super) fn switch_folders(
             ));
         }
         let started = std::time::Instant::now();
-        cx.update(|cx| {
+        let at_open = cx.update(|cx| {
             model.update(cx, |v, cx| {
-                retired.extend(
-                    v.grid
-                        .images
-                        .values()
-                        .flatten()
-                        .map(|t| Arc::downgrade(&t.image)),
-                );
+                let loaded = v.grid.images.values().flatten().count();
                 v.browse(Operation::Open(folder.clone()), cx);
-            });
+                loaded
+            })
         });
         wait_for_view(cx, win, model, "switched folder thumbnail", |v| {
             !v.library.busy
@@ -575,28 +605,39 @@ pub(super) fn switch_folders(
             })?;
         }
         cx.update(|cx| {
-            let v = model.read(cx);
-            assert_eq!(v.library.directory.as_ref(), Some(&folder));
-            for (&index, thumbnail) in &v.grid.images {
-                assert_eq!(v.session.path(index).parent(), Some(folder.as_path()));
-                let pixels = thumbnail.as_ref().unwrap().image.as_bytes(0).unwrap();
-                assert_eq!(pixels[2], step * 10, "stale thumbnail in folder {step}");
-            }
-            retired.retain(|image| image.strong_count() > 0);
-            println!(
-                "folder_step={step} first_ms={:.2} elapsed_ms={:.2} loaded={} retired={}",
-                first.as_secs_f64() * 1000.,
-                started.elapsed().as_secs_f64() * 1000.,
-                v.grid.images.len(),
-                retired.len()
-            );
+            model.update(cx, |v, _| {
+                assert_eq!(v.library.directory.as_ref(), Some(&folder));
+                for (&index, thumbnail) in &v.grid.images {
+                    assert_eq!(v.session.path(index).parent(), Some(folder.as_path()));
+                    let pixels = thumbnail.as_ref().unwrap().image.as_bytes(0).unwrap();
+                    assert_eq!(pixels[2], step * 10, "stale thumbnail in folder {step}");
+                }
+                let retired = v.retirement.as_mut().unwrap();
+                let (clear, peak) = retired.result.take().expect("folder must be replaced");
+                assert!(retired.captured >= at_open);
+                assert!(step == 0 || at_open > 0);
+                println!(
+                    "folder_step={step} first_ms={:.2} elapsed_ms={:.2} loaded={} \
+                     retired={} clear_us={} retired_peak={peak} at_open={at_open} captured={}",
+                    first.as_secs_f64() * 1000.,
+                    started.elapsed().as_secs_f64() * 1000.,
+                    v.grid.images.len(),
+                    retired.live(),
+                    clear.as_micros(),
+                    retired.captured,
+                );
+            });
         });
     }
     wait_for_view(cx, win, model, "folder leases", |v| {
         let stats = v.services.core.media_resources.stats();
         stats.ui_leased == 0 && stats.read_leased == 0
     })?;
-    assert!(retired.iter().all(|image| image.strong_count() == 0));
+    cx.update(|cx| {
+        model.update(cx, |v, _| {
+            assert_eq!(v.retirement.take().unwrap().live(), 0);
+        });
+    });
     Ok(usize::from(SWITCHES))
 }
 

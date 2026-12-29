@@ -234,9 +234,16 @@ impl Viewer {
         );
         if stats.ui_leased != 0 || stats.read_leased != 0 {
             self.failed("Media leases did not drain".into(), cx);
+            // Scroll and zoom replays are not in smoke mode. Their last
+            // frame callback has already run and cannot schedule a close.
+            if !self.smoke {
+                self.close_window(window, cx);
+            }
             return;
         }
-        println!("smoke complete: {} previews", self.count);
+        if self.probe.is_none() {
+            println!("smoke complete: {} previews", self.count);
+        }
         self.close_window(window, cx);
     }
 

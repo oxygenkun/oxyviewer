@@ -42,6 +42,8 @@ struct Viewer {
     management: management::Management,
     grid: grid::Grid,
     probe: Option<perf::GridProbe>,
+    #[cfg(feature = "quality-check")]
+    retirement: Option<Box<diagnostics::quality::Retirement>>,
     metadata: Option<MetadataProjection>,
     details: Option<Result<AssetDetails, String>>,
     paths: VecDeque<PathBuf>,

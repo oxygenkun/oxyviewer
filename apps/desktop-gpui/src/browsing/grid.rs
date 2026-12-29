@@ -425,6 +425,8 @@ fn thumbnail_priority(
 
 impl Viewer {
     pub fn clear_folder(&mut self, cx: &mut Context<Self>) {
+        #[cfg(feature = "quality-check")]
+        let started = self.retirement.as_mut().map(|r| r.capture(&self.grid));
         self.grid.close_thumbnail_replies();
         self.services.core.tag_scan.stop_warming();
         self.services.discard_pending_thumbnails();
@@ -448,6 +450,10 @@ impl Viewer {
         self.management.reset();
         self.clear_selection(cx);
         self.scroll = UniformListScrollHandle::new();
+        #[cfg(feature = "quality-check")]
+        if let (Some(start), Some(retirement)) = (started, &mut self.retirement) {
+            retirement.cleared(start.elapsed());
+        }
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
@@ -618,6 +624,10 @@ impl Viewer {
                 if view.grid.epoch != epoch || !view.grid.claim_reply(index, &rx) {
                     return;
                 }
+                let start = view
+                    .probe
+                    .as_ref()
+                    .and_then(crate::perf::GridProbe::start_reply);
                 view.finish_thumbnail(index, result.ok().and_then(Result::ok), cx);
                 if view.session.selected == Some(index)
                     || view
@@ -632,6 +642,9 @@ impl Viewer {
                     .summaries_due(view.grid.images.len(), view.session.prefix())
                 {
                     view.summaries(cx);
+                }
+                if let (Some(start), Some(probe)) = (start, &mut view.probe) {
+                    probe.finish_reply(start);
                 }
             });
         })

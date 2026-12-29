@@ -12,7 +12,35 @@ pub struct GridProbe {
     requests: usize,
     jump: Option<(usize, Instant)>,
     first: Option<Duration>,
-    trace: Option<Vec<Vec<ScrollSample>>>,
+    trace: Option<Box<ScrollTrace>>,
+}
+
+#[derive(Default)]
+struct ScrollTrace {
+    phases: Vec<Vec<ScrollSample>>,
+    loading: Vec<(Duration, Replies)>,
+    dropped: usize,
+    pending: Replies,
+}
+
+#[derive(Default)]
+struct Replies {
+    count: usize,
+    total: Duration,
+    longest: Duration,
+}
+
+impl ScrollTrace {
+    fn checkpoint(&mut self, elapsed: Duration) {
+        // A blocked source can outlast the replay. Bound diagnostics even
+        // then and make incomplete coverage explicit to the offline reader.
+        let replies = std::mem::take(&mut self.pending);
+        if self.loading.len() < 16_384 {
+            self.loading.push((elapsed, replies));
+        } else {
+            self.dropped += 1;
+        }
+    }
 }
 
 struct ScrollSample {
@@ -40,19 +68,32 @@ impl GridProbe {
             samples: Vec::new(),
             requests: 0,
             first: None,
-            trace: std::env::var_os("OXY_GPUI_SCROLL_TRACE").map(|_| Vec::new()),
+            trace: std::env::var_os("OXY_GPUI_SCROLL_TRACE").map(|_| Box::default()),
             jump: std::env::var_os("OXY_GPUI_JUMP").map(|_| (0, Instant::now())),
+        }
+    }
+
+    pub(crate) fn start_reply(&self) -> Option<Instant> {
+        (self.trace.is_some() && self.last.is_none()).then(Instant::now)
+    }
+
+    pub(crate) fn finish_reply(&mut self, start: Instant) {
+        if let Some(trace) = &mut self.trace {
+            let elapsed = start.elapsed();
+            trace.pending.count += 1;
+            trace.pending.total += elapsed;
+            trace.pending.longest = trace.pending.longest.max(elapsed);
         }
     }
 
     fn sample(&mut self, scroll: &UniformListScrollHandle, step: usize) {
         let Some(trace) = &mut self.trace else { return };
         if step == 0 {
-            trace.push(Vec::new());
+            trace.phases.push(Vec::new());
         }
         // A jump can wait many callbacks for pixels. Only record the first
         // observation at its destination, separately from that readiness wait.
-        if let Some(phase) = trace.last_mut()
+        if let Some(phase) = trace.phases.last_mut()
             && phase.len() == step
         {
             let state = scroll.0.borrow();
@@ -67,7 +108,7 @@ impl GridProbe {
     fn report_trace(&self) {
         let Some(trace) = &self.trace else { return };
         let mut marks = Vec::new();
-        for (phase, samples) in trace.iter().enumerate() {
+        for (phase, samples) in trace.phases.iter().enumerate() {
             for (step, sample) in samples.iter().enumerate() {
                 marks.push(serde_json::json!({
                     "name": if step == 0 { "grid-scroll:start" } else { "grid-scroll:step" },
@@ -79,7 +120,24 @@ impl GridProbe {
                 }));
             }
         }
-        println!("scroll_trace={}", serde_json::json!({ "marks": marks }));
+        let loading: Vec<_> = trace
+            .loading
+            .iter()
+            .map(|(t, replies)| {
+                serde_json::json!({
+                    "tUs": t.as_micros(),
+                    "replies": replies.count,
+                    "workUs": replies.total.as_micros(),
+                    "longestUs": replies.longest.as_micros(),
+                })
+            })
+            .collect();
+        println!(
+            "scroll_trace={}",
+            serde_json::json!({
+                "marks": marks, "loading": loading, "loadingDropped": trace.dropped
+            })
+        );
     }
 }
 
@@ -141,7 +199,7 @@ impl Viewer {
 
     fn scroll_probe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.step_scroll(window, cx) {
-            self.close_window(window, cx);
+            self.finish_smoke(Instant::now(), window, cx);
         } else {
             cx.on_next_frame(window, Self::scroll_probe);
         }
@@ -164,6 +222,13 @@ impl Viewer {
             self.session.tiles().len()
         };
         let probe = self.probe.as_mut().unwrap();
+        // Include the callback where warming completes. Do not charge the
+        // first callback's startup time to a frame or a hot scroll interval.
+        if probe.last.is_none()
+            && let Some(trace) = &mut probe.trace
+        {
+            trace.checkpoint(probe.start.elapsed());
+        }
         if let Some((phase, start)) = probe.jump {
             let cols = self.grid.columns.max(1);
             let rows = total.div_ceil(cols);

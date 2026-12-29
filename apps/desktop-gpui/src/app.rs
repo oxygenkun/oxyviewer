@@ -82,6 +82,8 @@ impl Viewer {
             imports: Default::default(),
             folder_search: Default::default(),
             probe: None,
+            #[cfg(feature = "quality-check")]
+            retirement: None,
             grid: grid::Grid {
                 size: layout.thumb_size,
                 ..Default::default()

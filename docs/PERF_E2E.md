@@ -562,6 +562,15 @@ node tests/perf/scroll-report.mjs target/gpui-scroll.log
 node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json tests/perf/.reports/filmstrip-scroll-hif.run1.json
 ```
 
+GPUI 同一次回放的 [`loading`](research/2026-12-29-gpui-window.md#grid-loading-and-folder-retirement)
+覆盖首个回调至全部预热完成，包含跳转及等待图片的回调。去掉 `--offscreen` 可测实际窗口。
+`firstCallbackMs` 单列启动时间。`intervalsMs` 只计相邻回调，不混入随后 100 个热滚动间隔。
+`longestInterval` 同时给出终点、间隔、收到的缩略图回复数和处理总微秒数。
+`mostReplies`、`longestReplyUs`、`mostWorkUs` 含首个回调之前的回复，
+只计 UI 线程接纳回复后保留图片、调度后续请求与通知或唤醒摘要的同步时间。
+绘制和 GPU 上传另计。超过 16,384 次采样时记录丢弃数，复算拒绝不完整记录。
+旧日志没有 `loading` 时仍可复算速度。实窗滚动与放大共用原有的退出租约检查。
+
 WebView 同时输出各段 [`coverage`](research/2026-12-29-grid-work.md#webview-coverage-after-stopping)。
 每八步观察一次，`photoSamples` 是可见照片或封面数量大于零的采样次数，
 `emptyPhotoSamples` 是其中一张也没加载的次数。`noImageAfterStopMs` 在末步
@@ -1169,6 +1178,9 @@ OXY_GPUI_JUMP=switch target/release/oxyviewer-gpui --perf-scroll --offscreen \
 
 检查从根目录开始，输出 21 个 `folder_step`，结束时应有
 `offscreen_finished=20 leases=0 reads=0`。此模式不执行普通滚动或跨页场景。
+第 0 步是初始化。其余各步比较发出打开请求时的 `at_open` 和实际清理前的 `captured`。
+`clear_us` 只计同步清理，不含采集弱引用。`retired_peak` 统计清理返回后仍有强引用的
+旧目录图片，包含更早的目录。`retired` 在新目录首张或整批到达时复核。两者不代表 GPU 字节。
 里程碑检查再生成 `folder-open-100k` 和 `folder-switch` 两个场景的夹具，运行
 
 ```sh
