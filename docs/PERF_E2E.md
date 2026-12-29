@@ -431,8 +431,9 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.04 秒，GPUI 166 项、Core 38 项和媒体层 14 项通过，
-11 项外部样片或长测默认跳过。包含[多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.36 秒，GPUI 168 项、Core 38 项和媒体层 14 项通过，
+11 项外部样片或长测默认跳过。包含[标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
+[多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
@@ -1252,7 +1253,16 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- manual_ta
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- resetting_prefetch jpeg_decode_handoff only_matching_jpeg_full grid_selection_invalidates_pending_fit
 ```
 
-若涉及独立视频，给下方质量检查增加 `OXY_GPUI_VIDEO_FIXTURE`，传入本地可播放的短片路径，
+只查缩略图可画到下一帧之间打开独立视频的情况，可复用质量构建的测试功能。
+用临时 JPEG 和空窗口推进帧回调。视频覆盖时不得新启动隐藏照片的 Full。
+按 Escape 后保留倍率，重新绘制时只提交一次。此项无需视频解码。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --lib --bin oxyviewer-gpui -- video_between_thumbnail_and_full
+```
+
+若涉及已启动的 Full，给下方质量检查增加 `OXY_GPUI_VIDEO_FIXTURE`，传入本地可播放的短片路径，
 并按视频短测指定 `OXY_VIDEO_RUNTIME`。检查在 HIF 回复前启动播放，等待选中详情和 Full，
 退出后核对选片代次、首块瓦片和两批延后的邻图工作。没有视频夹具时跳过这一段。
 

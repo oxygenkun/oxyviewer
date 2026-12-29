@@ -562,18 +562,24 @@ impl Viewer {
                 &self.services.warm,
             );
             let needs_zoom = zoom_original || zoom_raw;
-            if needs_zoom || self.loupe.take_prefetch_hint(has_thumbnail) {
+            let prefetched = !needs_zoom && self.loupe.take_prefetch_hint(has_thumbnail);
+            if needs_zoom || prefetched {
                 let id = self.count;
                 cx.on_next_frame(window, move |view, _, cx| {
                     let can_draw = view.selected_thumbnail().is_some()
                         || (zoom_original && view.loupe.interim.is_some());
                     if view.count != id
                         || (needs_zoom && !view.zoom)
-                        || view.grid.shown
                         || view.error.is_some()
                         || view.loupe.started.is_some()
                         || !can_draw
                     {
+                        return;
+                    }
+                    // A grid or standalone player can cover this same photo
+                    // between frames. Return its one-shot hint for the next draw.
+                    if view.grid.shown || view.video.is_some() {
+                        view.loupe.prefetched |= prefetched;
                         return;
                     }
                     // A neighbor can finish between this draw and its callback.
@@ -1028,6 +1034,85 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn video_between_thumbnail_and_full_defers_the_prefetch_until_escape() {
+        use crate::{
+            app::{
+                preview::drawable,
+                profile::Profile,
+                services::{Request, Services, isolate_preview_registry},
+            },
+            browsing::grid::Thumbnail,
+        };
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let path = profile.paths().data_dir.join("selected.jpg");
+        let pixels = image::RgbImage::new(4096, 8);
+        pixels.save(&path).unwrap();
+        let generation = services.warm.begin(std::slice::from_ref(&path));
+        services.warm.put(
+            generation,
+            path.clone(),
+            &std::fs::read(&path).unwrap(),
+            None,
+            warm::Pixels::Source(oxy_media::NativePixels::Rgb(pixels)),
+        );
+        services.select_grid(Request::new(1, path.clone()));
+        let mut cx = gpui::TestAppContext::single();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut v = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                v.count = 1;
+                v.session.selected = v.session.add(vec![path.clone()]);
+                v.grid.images.insert(
+                    0,
+                    Some(Thumbnail {
+                        image: drawable(image::RgbaImage::new(512, 1)),
+                        display_size: Some((4096, 8).into()),
+                    }),
+                );
+                v.loupe.prefetched = true;
+                v.zoom = true;
+                v
+            })
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            model.update(cx, |v, cx| {
+                v.begin_full(window, cx);
+                // The player covers the stage before its file has to open.
+                v.open_video(path.with_extension("mp4"), cx);
+                assert!(v.video.is_some() && !v.gallery_video);
+            });
+            assert!(window.simulate_next_frame(cx) > 0);
+            model.update(cx, |v, cx| {
+                assert!(v.loupe.started.is_none());
+                assert!(v.loupe.prefetched);
+                v.run(&Command::Escape, window, cx);
+                assert!(v.video.is_none() && v.zoom);
+                v.begin_full(window, cx);
+                assert!(!v.loupe.prefetched);
+            });
+            window.simulate_next_frame(cx);
+            model.update(cx, |v, cx| {
+                let started = v.loupe.started.unwrap();
+                v.begin_full(window, cx);
+                assert_eq!(v.loupe.started, Some(started));
+            });
+        })
+        .unwrap();
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
 
     #[test]
     fn critical_pressure_releases_only_the_hidden_fit_texture_once() {
