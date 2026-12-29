@@ -382,22 +382,10 @@ pub fn thumbnail(
     if cancelled() {
         return Err(oxy_media::MediaError::Cancelled.to_string());
     }
-    let result = app
+    let (result, bytes) = app
         .resource_service
-        .resolve_preview(input)?
-        .result
-        .ok_or("No thumbnail")?;
+        .resolve_native_thumbnail(input, &cancelled)?;
     let display_size = oxy_core::resources::service::HeifBase::preview_display_size(&result);
-    let key = result
-        .resource
-        .ok_or("Missing thumbnail resource")?
-        .resource_id;
-    let registry = &app.media_resources;
-    let lease = registry.resolve(&key);
-    registry.release(&key);
-    let bytes = registry
-        .materialize_cancellable(&lease.ok_or("Expired thumbnail")?, &cancelled)
-        .map_err(|e| e.to_string())?;
     let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, &cancelled)
         .map_err(|e| e.to_string())?;
     if cancelled() {

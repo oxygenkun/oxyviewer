@@ -1,15 +1,16 @@
 //! Transient HEIF base layers shared by native and WebView Loupe selections.
 //! A rendered grid image stays with its host. Never publish a smaller base
 //! into the persistent Preview projection or wait for it before submitting Full.
-use super::{PreparedHeifFull, PreviewInput, ResourceService, loupe::Lane};
+use super::{PreparedHeifFull, PreparedPreview, PreviewInput, ResourceService, loupe::Lane};
 use crate::jobs::CancellationToken;
 use oxy_media::{
-    ImageDimensions, SourceRevision,
-    types::{AssetKind, PreviewPriority, RenderLevel},
+    ImageDimensions, ResourceReadLease, SourceRevision,
+    types::{AssetKind, PreviewPriority, PreviewResult, RenderLevel},
 };
 use parking_lot::Mutex;
 use std::{
-    path::PathBuf,
+    collections::HashMap,
+    path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -96,12 +97,74 @@ impl HeifBase {
 
 pub(super) type Receive = Arc<dyn Fn(HeifBase) + Send + Sync>;
 
+// The grid and quick base can receive one descriptor via a joined job
+// or a cache hit. Either can finish reading before the other wakes up.
+#[derive(Default)]
+struct NativeThumbnails(Mutex<Vec<WaitingThumbnail>>);
+
+struct WaitingThumbnail {
+    path: Arc<Path>,
+    pins: HashMap<String, Arc<ResourceReadLease>>,
+}
+
+struct ThumbnailWait<'a> {
+    waiting: &'a NativeThumbnails,
+    path: Arc<Path>,
+}
+
+impl NativeThumbnails {
+    fn start(&self, path: &Path) -> ThumbnailWait<'_> {
+        let path = Arc::from(path);
+        self.0.lock().push(WaitingThumbnail {
+            path: Arc::clone(&path),
+            pins: HashMap::new(),
+        });
+        ThumbnailWait {
+            waiting: self,
+            path,
+        }
+    }
+}
+
+impl ThumbnailWait<'_> {
+    // Keep the address alive only for existing waiters. They still resolve
+    // their own result, even if the same path now names a different file.
+    fn acquired(self, key: &str, lease: ResourceReadLease) -> Arc<ResourceReadLease> {
+        let lease = Arc::new(lease);
+        for other in self.waiting.0.lock().iter_mut() {
+            if other.path == self.path && !Arc::ptr_eq(&other.path, &self.path) {
+                other
+                    .pins
+                    .entry(key.to_owned())
+                    .or_insert_with(|| Arc::clone(&lease));
+            }
+        }
+        lease
+    }
+}
+
+impl Drop for ThumbnailWait<'_> {
+    fn drop(&mut self) {
+        // Each registration has a distinct Arc, including repeated paths.
+        // Drop any borrowed pins outside the lock, also on cancellation.
+        let mut waiting = self.waiting.0.lock();
+        let index = waiting
+            .iter()
+            .position(|w| Arc::ptr_eq(&w.path, &self.path))
+            .unwrap();
+        let retired = waiting.swap_remove(index);
+        drop(waiting);
+        drop(retired);
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct HeifBases {
     warmed: AtomicBool,
     active: Mutex<Option<(String, CancellationToken)>>,
     medium: OnceLock<Result<Arc<Lane>, String>>,
     quick: OnceLock<Result<Arc<Lane>, String>>,
+    native_thumbnails: NativeThumbnails,
 }
 
 impl HeifBases {
@@ -127,6 +190,36 @@ pub(super) struct Selection {
 }
 
 impl ResourceService {
+    /// Run on a native thumbnail worker. Only HEIF can also have a quick
+    /// base waiting for this thumbnail. Other formats keep a single read.
+    pub fn resolve_native_thumbnail(
+        &self,
+        input: PreparedPreview,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(PreviewResult, Vec<u8>), String> {
+        if input.request.level != RenderLevel::Thumbnail {
+            return Err("Expected a thumbnail request".into());
+        }
+        let waiting = (AssetKind::from_path(&input.request.path) == Some(AssetKind::Heif))
+            .then(|| self.heif_bases.native_thumbnails.start(&input.request.path));
+        let mut result = self.resolve_preview(input)?.result.ok_or("No thumbnail")?;
+        let key = result
+            .resource
+            .take()
+            .ok_or("Missing thumbnail resource")?
+            .resource_id;
+        let registry = oxy_media::shared_resource_registry();
+        let lease = ThumbnailLeaseOwner::NativeBase
+            .read(&registry, &key)
+            .ok_or("Expired thumbnail")?;
+        let bytes = match waiting {
+            Some(wait) => registry.materialize_cancellable(&wait.acquired(&key, lease), cancelled),
+            None => registry.materialize_cancellable(&lease, cancelled),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok((result, bytes))
+    }
+
     /// Register after capturing the Full selection and before dispatching it.
     pub(super) fn register_heif_base(
         self: &Arc<Self>,
@@ -302,16 +395,22 @@ impl Selection {
                 cross_folder: false,
             })
             .ok()?;
-        let result = self.service.resolve_preview(input).ok()?.result?;
-        let size = HeifBase::preview_display_size(&result);
-        let key = result.resource?.resource_id;
-        let registry = oxy_media::shared_resource_registry();
-        let lease = owner.read(&registry, &key)?;
         let stale = || self.cancelled() || self.upgraded.load(Ordering::Acquire);
-        if stale() {
-            return None;
-        }
-        let bytes = registry.materialize(&lease).ok()?;
+        let (result, bytes) = match owner {
+            ThumbnailLeaseOwner::NativeBase => {
+                self.service.resolve_native_thumbnail(input, stale).ok()?
+            }
+            ThumbnailLeaseOwner::WebView => {
+                let result = self.service.resolve_preview(input).ok()?.result?;
+                let registry = oxy_media::shared_resource_registry();
+                let lease = owner.read(&registry, &result.resource.as_ref()?.resource_id)?;
+                if stale() {
+                    return None;
+                }
+                (result, registry.materialize(&lease).ok()?)
+            }
+        };
+        let size = HeifBase::preview_display_size(&result);
         let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, stale).ok()?;
         self.publish(source, pixels, size?, started, false);
         Some(())
@@ -414,6 +513,153 @@ mod tests {
             let stats = registry.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         }
+    }
+
+    #[test]
+    fn native_thumbnail_pins_end_on_acquisition_or_cancellation() {
+        use oxy_media::{ImageOrigin, ResourceRegistry, ResourceRegistryLimits};
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(3, 1024));
+        let native = NativeThumbnails::default();
+        let path = Path::new("shared.HIF");
+        let publish = |color| {
+            registry
+                .register_encoded(
+                    vec![color; 4].into(),
+                    "image/jpeg",
+                    (1, 1).into(),
+                    ImageOrigin::EmbeddedPreview,
+                )
+                .unwrap()
+                .descriptor
+                .resource_id
+        };
+        let read = |wait: ThumbnailWait<'_>, key: &str| {
+            let lease = ThumbnailLeaseOwner::NativeBase
+                .read(&registry, key)
+                .unwrap();
+            wait.acquired(key, lease)
+        };
+        let counts = || {
+            let stats = registry.stats();
+            (native.0.lock().len(), stats.ui_leased, stats.read_leased)
+        };
+
+        // An unrelated waiter must not extend an exclusive read.
+        let unrelated = native.start(Path::new("other.HIF"));
+        drop(read(native.start(path), &publish(1)));
+        assert_eq!(counts(), (1, 0, 0));
+        drop(unrelated);
+        assert_eq!(counts(), (0, 0, 0));
+
+        let cancelled = native.start(path);
+        drop(read(native.start(path), &publish(2)));
+        assert_eq!(counts(), (1, 0, 1));
+        drop(cancelled);
+        assert_eq!(counts(), (0, 0, 0));
+
+        let waiting = native.start(path);
+        let shared = publish(5);
+        drop(read(native.start(path), &shared));
+        let other = publish(6);
+        registry.release(&other);
+        let late = read(waiting, &shared);
+        assert_eq!(counts(), (0, 0, 1));
+        assert_eq!(registry.materialize(&late).unwrap(), [5; 4]);
+        drop(late);
+        assert_eq!(counts(), (0, 0, 0));
+
+        // A late reader can receive a replacement at the same path.
+        let waiting = native.start(path);
+        drop(read(native.start(path), &publish(3)));
+        let replacement = read(waiting, &publish(4));
+        assert_eq!(counts(), (0, 0, 1));
+        assert_eq!(registry.materialize(&replacement).unwrap(), [4; 4]);
+        drop(replacement);
+        assert_eq!(counts(), (0, 0, 0));
+    }
+
+    #[test]
+    #[ignore = "requires the local DSC00449.HIF camera fixture"]
+    fn grid_can_read_the_shared_thumbnail_after_the_native_base_leaves() {
+        use crate::{
+            AppPaths, OxyApp,
+            events::CoreEvent,
+            resources::service::{FullPurpose, HeifFullInput},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let (app, events) = OxyApp::open(AppPaths::from_roots(
+            dir.path().join("data"),
+            dir.path().join("cache"),
+        ))
+        .unwrap();
+        let service = &app.resource_service;
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/DSC00449.HIF")
+            .canonicalize()
+            .unwrap();
+        let prepared = service
+            .prepare_heif_full(HeifFullInput {
+                purpose: FullPurpose::Selected,
+                request_id: "full-1".into(),
+                path: path.clone(),
+                generation: 1,
+                display_sharpening: false,
+                priority: PreviewPriority::Loupe,
+            })
+            .unwrap();
+        let selection = service
+            .register_heif_base(&prepared, Arc::new(|_| {}))
+            .unwrap();
+        // Suspend the grid between receiving Ready and acquiring its read.
+        let input = service
+            .prepare_preview(PreviewInput {
+                request_id: "grid-0-1".into(),
+                path: path.clone(),
+                level: RenderLevel::Thumbnail,
+                priority: PreviewPriority::Visible,
+                rank: 0,
+                cross_folder: false,
+            })
+            .unwrap();
+        let waiting = service.heif_bases.native_thumbnails.start(&path);
+        let grid = service.resolve_preview(input).unwrap().result.unwrap();
+        let shared = grid.resource.unwrap().resource_id;
+        events.try_iter().for_each(drop);
+        selection
+            .load_thumbnail(ThumbnailLeaseOwner::NativeBase)
+            .unwrap();
+        assert!(events.try_iter().any(|event| matches!(
+            event,
+            CoreEvent::ImageProjectionUpdated(p)
+                if p.path == path && p.level == RenderLevel::Thumbnail
+                    && p.result.as_ref().and_then(|r| r.resource.as_ref())
+                        .is_some_and(|r| r.resource_id == shared)
+        )));
+        service.cancel_preview(path, RenderLevel::Full, "full-1");
+        assert!(selection.cancelled());
+
+        // Moving to another photo can publish a different thumbnail first.
+        let registry = &app.media_resources;
+        let other = registry
+            .register_encoded(
+                vec![1, 2, 3, 4].into(),
+                "image/jpeg",
+                (1, 1).into(),
+                oxy_media::ImageOrigin::EmbeddedPreview,
+            )
+            .unwrap();
+        registry.release(&other.descriptor.resource_id);
+        drop(other);
+        let lease = ThumbnailLeaseOwner::NativeBase
+            .read(registry, &shared)
+            .map(|read| waiting.acquired(&shared, read));
+        let bytes = lease.and_then(|read| registry.materialize(&read).ok());
+        assert!(service.heif_bases.native_thumbnails.0.lock().is_empty());
+        assert!(app.shutdown(Duration::from_secs(5)));
+        assert!(
+            bytes.is_some_and(|data| !data.is_empty()),
+            "expired grid thumbnail"
+        );
     }
 
     #[test]

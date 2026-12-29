@@ -99,3 +99,26 @@ by image changed from 545, 1136, 737, 248, 262 to 466, 1007, 632,
 961, 947. First wall time increased from 3.99 to 4.60 seconds.
 The next two changed from 4.09 and 3.96 to 3.52 and 3.63. All 12
 processes ended with zero leases, zero reads and no dropped events.
+
+## Overlapping HEIF thumbnail reads
+
+Hold a GPUI grid request after Ready for `DSC00449.HIF`. The native
+quick base then reads the same resource from the cached projection and
+releases its UI lease. Cancel Full and publish an unrelated image. The
+baseline lost the delayed grid read when the registry evicted the first
+descriptor. A joined job can also deliver one descriptor to both readers.
+
+Register only native HEIF thumbnail requests for the duration of
+resolution. A reader that acquires its lease keeps the address pinned
+for other readers already waiting on that path. Each still resolves
+the ID on its own result. The borrowed pins expire on acquisition,
+error or cancellation, outside the lock. A blocking source call must
+return before cleanup. WebView retains its separate UI lease behavior.
+
+The same delayed consumer now reads the original thumbnail. Isolated
+tests also checked a different path, cancellation and replacement at
+the same path. Registration, UI and read counts returned to zero.
+One window pair on `DSC00449.HIF`, `DSC01419.HIF` and `7M405992.HIF`
+reported focus and viewport at 377, 317, 67 versus 360, 317, 67.
+Both exited normally with zero leases. The controlled interleaving
+establishes the fix. The pair alone cannot measure the race frequency.
