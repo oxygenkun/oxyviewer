@@ -484,6 +484,11 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   centered_jpeg_matches_row_order_for_every_camera_tile --ignored --test-threads=1
 ```
 
+只改 [RAW 升级后的交付顺序](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)时，
+日常先过滤 `raw_upgrade_uses_only_the_last centered_jpeg_requires centered_jpeg_delivers`。
+比对实拍时，沿用上方命令，把测试名替换为 `centered_raw_upgrade_matches_row_order`。
+需要 `tests/fixtures/cameras/2043.ARW`，覆盖首次显影和第二次命中缓存。编译后原生运行用时 1.53 秒。
+
 日常短测使用空文件验证 RAW 取消，使用小像素缓冲验证空闲回收。只核对某条实拍路径时，
 可从下列两条命令中选一条，沿用工作区构建。第一条在临时目录中复制 `2043.ARW`，
 检查[已取消的邻图没有开始提取](research/2026-12-29-gpui-pressure.md#cancelling-a-raw-neighbor-during-lookup)。

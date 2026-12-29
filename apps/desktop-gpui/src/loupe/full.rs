@@ -245,7 +245,8 @@ impl Job {
         let shared = selected.take_original(self.request.id, &projection);
         let mut result = projection.result.ok_or("No full artifact")?;
         use oxy_core::contracts::MediaSatisfaction;
-        if result.satisfaction == Some(MediaSatisfaction::Interim) {
+        let upgrading = result.satisfaction == Some(MediaSatisfaction::Interim);
+        if upgrading {
             if let Some(key) = result.resource.take() {
                 app.media_resources.release(&key.resource_id);
             }
@@ -370,8 +371,15 @@ impl Job {
         drop(bytes);
         let (width, height) = pixels.dimensions();
         checked(width, height)?;
+        // Use the most recent centered view once, after the upgrade has
+        // produced upright pixels. Never reorder a running tile stream.
+        let target = if upgrading {
+            selected.raw_view(id)
+        } else {
+            self.initial
+        };
         self.send(app, selected, Update::Begin(width, height))?;
-        for (index, (x, y, w, h)) in delivery_rects(&pixels, self.initial).enumerate() {
+        for (index, (x, y, w, h)) in delivery_rects(&pixels, target).enumerate() {
             if !selected.current(self.request.id)
                 || app.runtime.is_stopping()
                 || self.output.is_closed()
@@ -496,6 +504,22 @@ mod tests {
     #[test]
     #[ignore = "requires the local landscape, rotated and Adobe RGB camera JPEGs"]
     fn centered_jpeg_matches_row_order_for_every_camera_tile() {
+        compare_camera_tiles(&[
+            "nikon_z50.JPG",
+            "canon_eos_r6.JPG",
+            "nikon_z7.JPG",
+            "sony_a7r_iiia.JPG",
+        ]);
+    }
+
+    #[test]
+    #[ignore = "requires the local 2043.ARW and RAW development"]
+    fn centered_raw_upgrade_matches_row_order_for_every_camera_tile() {
+        compare_camera_tiles(&["2043.ARW"]);
+    }
+
+    fn compare_camera_tiles(names: &[&str]) {
+        use oxy_core::contracts::AssetKind;
         let _registry = crate::app::services::isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
@@ -507,23 +531,26 @@ mod tests {
         .unwrap();
         let folder =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
-        for (index, name) in [
-            "nikon_z50.JPG",
-            "canon_eos_r6.JPG",
-            "nikon_z7.JPG",
-            "sony_a7r_iiia.JPG",
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (index, name) in names.iter().enumerate() {
             let path = folder.join(name).canonicalize().unwrap();
+            let raw = AssetKind::from_path(&path) == Some(AssetKind::Raw);
             let mut reference = std::collections::BTreeMap::new();
             let mut size = None;
             for pass in 0..2 {
-                let request = Request::new(2 * index + pass + 1, path.clone());
+                let id = 2 * index + pass + 1;
+                let request = Request::new(id, path.clone());
                 services.preview(request).recv_blocking().unwrap().unwrap();
-                let target = (pass == 1).then(|| CenteredActual::new((534., 400.), 2.).unwrap());
-                let updates = services.full_with(Default::default(), target);
+                // Only the first RAW pass upgrades an interim result. Supply
+                // its target after submitting Full, just as the viewer does.
+                let centered = if raw { pass == 0 } else { pass == 1 };
+                let target = centered.then(|| CenteredActual::new((534., 400.), 2.).unwrap());
+                let updates = if raw {
+                    let updates = services.full();
+                    services.update_raw_view(id, target);
+                    updates
+                } else {
+                    services.full_with(Default::default(), target)
+                };
                 let mut count = 0;
                 loop {
                     match updates.recv_blocking().unwrap() {
@@ -531,16 +558,19 @@ mod tests {
                         Update::Begin(w, h) => assert_eq!(*size.get_or_insert((w, h)), (w, h)),
                         Update::Pixels(tile) => {
                             let key = (tile.x, tile.y, tile.w, tile.h);
+                            if count == 0 {
+                                if let Some(target) = target {
+                                    // The focus can straddle a tile boundary.
+                                    let (focus, _) = target.regions(size.unwrap());
+                                    assert!((tile.x..tile.x + tile.w).contains(&focus.x), "{name}");
+                                    assert!((tile.y..tile.y + tile.h).contains(&focus.y), "{name}");
+                                } else {
+                                    assert_eq!((tile.x, tile.y), (0, 0));
+                                }
+                            }
                             if pass == 0 {
                                 assert!(reference.insert(key, tile.image).is_none());
                             } else {
-                                if count == 0 {
-                                    // Row order starts at the focus's top left. On the Z7
-                                    // the center pixel lies across the next tile boundary.
-                                    let (focus, _) = target.unwrap().regions(size.unwrap());
-                                    assert!((tile.x..tile.x + tile.w).contains(&focus.x), "{name}");
-                                    assert!((tile.y..tile.y + tile.h).contains(&focus.y), "{name}");
-                                }
                                 let expected = reference.remove(&key).unwrap();
                                 assert!(
                                     tile.image.as_bytes(0).unwrap()

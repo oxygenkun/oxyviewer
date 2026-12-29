@@ -53,6 +53,7 @@ struct Active {
     revision: Option<u64>,
     overlap: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
     full: Option<mpsc::Sender<CoreEvent>>,
+    raw_view: Option<CenteredActual>,
     neighbor: Option<NeighborRequest>,
     detail_revision: u64,
 }
@@ -78,6 +79,15 @@ impl Active {
 pub struct Selection(Arc<Mutex<Option<Active>>>);
 
 impl Selection {
+    pub(crate) fn raw_view(&self, id: usize) -> Option<CenteredActual> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|active| active.request.id == id)
+            .and_then(|active| active.raw_view)
+    }
+
     pub fn current(&self, id: usize) -> bool {
         self.0
             .lock()
@@ -213,6 +223,7 @@ impl Selection {
             revision: None,
             overlap: None,
             full: None,
+            raw_view: None,
             neighbor: None,
             detail_revision: 0,
         });
@@ -761,6 +772,16 @@ impl Services {
         hint.bytes <= hint.recent.available() && self.selected.prepare_zoom(id, hint.source, None)
     }
 
+    // RAW development can start before the first zoom. A draw must never
+    // wait for the worker in order to suggest a tile order.
+    pub(crate) fn update_raw_view(&self, id: usize, view: Option<CenteredActual>) {
+        if let Ok(mut slot) = self.selected.0.try_lock()
+            && let Some(active) = slot.as_mut().filter(|a| a.request.id == id)
+        {
+            active.raw_view = view;
+        }
+    }
+
     pub fn full_with(
         &self,
         options: LoupeOptions,
@@ -982,6 +1003,33 @@ mod tests {
     use super::*;
     use oxy_core::contracts::ResourceLoadStatus;
     use std::time::Duration;
+
+    #[test]
+    fn raw_upgrade_uses_only_the_last_draw_of_the_current_selection() {
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let path = profile.paths().data_dir.join("same.arw");
+        let target = CenteredActual::new((880., 640.), 2.);
+        services.select(Request::new(1, path.clone()), true);
+        assert!(services.selected.raw_view(1).is_none());
+        // A busy selection is skipped without blocking the draw.
+        {
+            let _busy = services.selected.0.lock().unwrap();
+            services.update_raw_view(1, target);
+        }
+        assert!(services.selected.raw_view(1).is_none());
+        services.update_raw_view(1, target);
+        assert!(services.selected.raw_view(1).is_some());
+        services.update_raw_view(1, None);
+        assert!(services.selected.raw_view(1).is_none());
+        services.update_raw_view(1, target);
+        services.select(Request::new(2, path), true);
+        services.update_raw_view(1, target);
+        assert!(services.selected.raw_view(1).is_none());
+        assert!(services.selected.raw_view(2).is_none());
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
 
     #[test]
     fn blocked_reads_bound_workers_and_shutdown_releases_queued_replies() {

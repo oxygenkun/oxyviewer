@@ -516,3 +516,74 @@ with `c78294f2`. After Full, `L0104435.JPG`, `nikon_z50.JPG`,
 on both builds. Return took 16.63–16.66 and 16.65–16.68 ms. The twelve
 main sessions, twelve short checks and two pan sessions finished with
 known targets, zero trace drops and no outstanding reads or leases.
+
+## Centered detail during a RAW upgrade
+
+The selected Full can already be developing the RAW when the first
+zoom arrives. Until the dimensions arrive, a RAW draw can update the
+active selection with its unambiguous centered 100% view. Fit and pan
+clear the suggestion. Skip an update on lock contention. The worker
+samples the most recent successful update once after the interim
+upgrade, before sending dimensions. A later change cannot interrupt
+delivery. Reuse the JPEG focus and viewport partition on random-access
+pixels, with the same six-tile limit, storage, cancellation and row
+order within each group. Embedded Full without an upgrade stays in
+row order. A suggestion can become stale, affecting order only.
+
+Compare `144fe76d` with this change on the M1 in Release, using fresh
+profiles, the warm local SSD, offscreen zoom, atlas, preview and lease
+traces and no HIF sharpening. First replay positions 25–28 of the
+[mixed order](2026-12-29-native-browse.md#mixed-window-milestone)
+with the [scan workload](2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)
+in BA, AB, BA order.
+
+| 2043.ARW at 150 ms, ms | Before | After |
+| --- | --- | --- |
+| Response | 22.90, 17.76, 20.99 | 23.48, 23.21, 23.23 |
+| First tile merged to focus | 77.34, 70.41, 73.20 | 6.68, 8.96, 6.39 |
+| Core Full worker | 867.35, 866.10, 869.52 | 1005.05, 864.74, 864.00 |
+| Input to viewport | 1026.93, 1023.22, 1038.24 | 1108.07, 961.84, 964.42 |
+
+B1 lost more time in development than it saved at delivery. Compare
+again in AB, BA, AB order without background work. Use 2043.ARW through
+2046.ARW, DSC00529.ARW, 1332.CR2, 1382.CR2, 1531.NEF, 1532.NEF and
+DSC02948.ARW. Each session has four sensor upgrades and six embedded
+Full images. These are all the sensor samples, by input delay.
+
+| Photo and delay, focus and viewport ms | Before | After |
+| --- | --- | --- |
+| 2043.ARW, 0 | 1270.2, 1252.9, 1233.0 | 1164.5, 1171.0, 1203.5 |
+| 2044.ARW, 50 | 1029.5, 842.3, 852.2 | 802.0, 770.3, 802.4 |
+| 2045.ARW, 150 | 902.4, 831.2, 806.8 | 812.6, 775.4, 769.1 |
+| 2046.ARW, 500 | 548.8, 405.3, 386.3 | 332.3, 365.4, 335.3 |
+
+| Ten-photo sessions, ms P50 / P95 / max | Before | After |
+| --- | --- | --- |
+| Response with a base, 27 | 22.74 / 33.53 / 33.82 | 22.42 / 33.62 / 33.79 |
+| Focus and viewport, 30 | 218.99 / 1252.89 / 1270.23 | 225.32 / 1171.04 / 1203.45 |
+| Sensor focus and viewport, 12 | 842.35 / 1270.24 / 1270.24 | 775.38 / 1203.45 / 1203.45 |
+| Embedded focus and viewport, 18 | 188.17 / 312.83 / 312.83 | 192.97 / 312.78 / 312.78 |
+| First tile merged to sensor focus, 12 | 56.29 / 77.37 / 77.37 | 7.03 / 9.93 / 9.93 |
+
+Subgroups use unrounded trace clocks. Position 8 was ready before input
+in all six runs. The first responses took 51.36, 52.45, 53.43 versus
+53.40, 57.68, 51.96 ms. CPU took 6.06, 6.23, 6.14 versus 6.23, 6.20,
+6.22 s. Peak footprint was 3007, 3019, 3006 versus 2839, 2840, 2844 MiB.
+
+All twelve sensor inputs gained earlier detail. The median time from
+pixels to Full merge rose from 150.20 to 169.07 ms. Time through the
+last send rose from 129.69 to 148.20 ms. Final handoff took 21.13
+versus 20.56 ms. The offscreen harness draws every simulated frame.
+Between the first nonempty and complete tile samples it usually took
+six intervals before and seven after. This does not measure extra window
+notifications. Keep the benefit limited to upgrades and recheck response
+and Full completion in a real window. Every replay drained with zero
+trace drops and no UI or reader leases.
+
+The [camera tile check](../PERF_E2E.md#网格与胶片栏快速检查) confirmed that
+the first tile covers the top left of the focus and that all 48 tiles
+match a row-order read of the cached result. The native Apple Core
+Image run took 1.53 s and the sandbox's LibRaw fallback took 2.53 s.
+This compares each backend to its own output. The existing [camera
+reference discrepancy](2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)
+remains separate.

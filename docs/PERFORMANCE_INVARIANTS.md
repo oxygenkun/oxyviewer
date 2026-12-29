@@ -228,6 +228,11 @@ GPUI [居中放大 JPEG](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-
 最后补齐屏外。每组保持行序，每块只交付一次，沿用容量、取消和退出检查。已转换的预读帧必须按原坐标
 和行序取出。分页另走区域路径。在途放大和平移不重启整图，也不改变这次交付顺序。
 
+[RAW 临时画面升级](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)可能早于用户放大。
+完整尺寸到达前，在普通绘制中按选择编号更新已确认的居中 100% 目标，适屏或平移时清除，
+选择锁忙则跳过。升级成功后，在开始交付前读取一次，按最终尺寸复用同一顺序。
+该提示仅影响瓦片顺序。已开始交付的整图、直接满足 Full 的内嵌预览和预转换帧保持原顺序。
+
 上述目标需要现解 [DCF Adobe RGB 大图](research/2026-12-29-native-browse.md#color-conversion-during-a-centered-zoom)时，
 仅对正向、未裁剪、无需缩放且匹配内置配置的 RGB8 JPEG，在至少 32 × 1024² 像素、
 可用并行度至少四且已有 JPEG 辅助槽空闲时，按完整像素分两段原地转换。各段独立使用颜色转换器，

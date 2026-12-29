@@ -135,10 +135,16 @@ impl Loupe {
         scale: f32,
         kind: Option<AssetKind>,
     ) -> Option<region::CenteredActual> {
+        if kind != Some(AssetKind::Jpeg) {
+            return None;
+        }
+        self.centered_actual(zoom, scale)
+    }
+
+    fn centered_actual(&self, zoom: bool, scale: f32) -> Option<region::CenteredActual> {
         // The request can precede resolution of the Fit floor and camera
         // focus. Only a known centered 100% target has predictable bounds.
         if !zoom
-            || kind != Some(AssetKind::Jpeg)
             || self.factor != 1.
             || self.offset != (0., 0.)
             || self.zoom_anchor != (0., 0.)
@@ -1016,6 +1022,10 @@ impl Viewer {
             dimensions = Some(dims);
             let mut layer = layer;
             if self.session.current().and_then(AssetKind::from_path) == Some(AssetKind::Raw) {
+                if self.loupe.started.is_some() && self.loupe.size.is_none() && !self.loupe.done {
+                    self.services
+                        .update_raw_view(self.count, self.loupe.centered_actual(zoom, scale));
+                }
                 let (x, y) = self.loupe.origin;
                 layer = layer.child(
                     div()

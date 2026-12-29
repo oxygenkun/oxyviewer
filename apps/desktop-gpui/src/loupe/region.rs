@@ -27,7 +27,7 @@ pub(crate) struct CenteredActual {
 }
 
 impl CenteredActual {
-    pub(super) fn new(viewport: (f32, f32), scale: f32) -> Option<Self> {
+    pub(crate) fn new(viewport: (f32, f32), scale: f32) -> Option<Self> {
         [viewport.0, viewport.1, scale]
             .iter()
             .all(|v| v.is_finite() && *v > 0.)
