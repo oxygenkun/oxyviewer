@@ -429,6 +429,18 @@ impl ResourceRegistry {
             .contains_key(resource_id)
     }
 
+    /// Check a retained descriptor without renewing it. An in-flight read
+    /// can keep a released address in the registry past its UI lifetime.
+    pub fn has_ui_lease(&self, resource_id: &str) -> bool {
+        self.inner
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(resource_id)
+            .is_some_and(|entry| entry.ui_lease_until > Instant::now())
+    }
+
     pub fn resolve(&self, resource_id: &str) -> Option<ResourceReadLease> {
         let (media_type, dimensions, origin, payload, file_revision, lease) =
             self.inner.resolve(resource_id, |expected| {
@@ -1143,6 +1155,23 @@ pub struct ActivePublicationHit {
     pub completion: Option<Receiver<PersistenceCompletion>>,
 }
 
+/// A lookup can also match an interim artifact to prove that a producer
+/// has completed its search. Check delivery before extending a handoff.
+#[derive(Clone, Copy)]
+pub(crate) enum ArtifactDelivery {
+    AnyMatch,
+    SatisfiedOnly,
+}
+
+impl ArtifactDelivery {
+    pub(crate) fn check(self, satisfaction: Satisfaction) -> Result<(), MediaError> {
+        if matches!(self, Self::SatisfiedOnly) && satisfaction == Satisfaction::Interim {
+            return Err(MediaError::UnqualifiedFrameRepresentation);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PersistenceCompletion {
     Persisted {
@@ -1553,7 +1582,7 @@ impl ArtifactPublisher {
         &self,
         request: &CacheRequest,
     ) -> Result<Option<ActivePublicationHit>, MediaError> {
-        self.active_hit(request, true)
+        self.active_hit(request, Some(ArtifactDelivery::AnyMatch))
     }
 
     /// Reuse a live producer without extending or ending a UI handoff.
@@ -1562,7 +1591,7 @@ impl ArtifactPublisher {
         &self,
         request: &CacheRequest,
     ) -> Result<Option<(Vec<u8>, crate::types::ArtifactFacts)>, MediaError> {
-        let Some(hit) = self.active_hit(request, false)? else {
+        let Some(hit) = self.active_hit(request, None)? else {
             return Ok(None);
         };
         let Some(lease) = self.registry.resolve(&hit.resource.resource_id) else {
@@ -1574,10 +1603,10 @@ impl ArtifactPublisher {
         )))
     }
 
-    fn active_hit(
+    pub(crate) fn active_hit(
         &self,
         request: &CacheRequest,
-        publish: bool,
+        delivery: Option<ArtifactDelivery>,
     ) -> Result<Option<ActivePublicationHit>, MediaError> {
         let current_generation = self.cache.generation()?;
         let mut active = self
@@ -1601,7 +1630,11 @@ impl ArtifactPublisher {
         let Some((index, satisfaction)) = selected else {
             return Ok(None);
         };
+        if let Some(delivery) = delivery {
+            delivery.check(satisfaction)?;
+        }
         let publication = &mut publications[index];
+        let publish = delivery.is_some();
         if publish
             && !self
                 .registry
@@ -1839,7 +1872,9 @@ mod tests {
         let reader = registry.resolve(&id).unwrap();
         assert_eq!(registry.materialize(&reader).unwrap(), [1]);
         registry.release(&id);
+        assert!(!registry.has_ui_lease(&id));
         assert!(registry.refresh_publication_grace(&id));
+        assert!(registry.has_ui_lease(&id));
         assert!(registry.renew(&id));
         registry.release(&id);
         drop(handle);
@@ -2623,6 +2658,22 @@ mod tests {
         let leased = registry.stats().ui_leased;
         registry.release(&id);
         let second = publisher.read_active(&request);
+        let upgrade = CacheRequest {
+            detail: DetailRequirement::MinimumDimensions {
+                min_long_edge: 90,
+                min_short_edge: 54,
+            },
+            allow_interim: true,
+            ..request.clone()
+        };
+        let interim = publisher.active_hit(&upgrade, Some(ArtifactDelivery::SatisfiedOnly));
+        let subscribers = publisher
+            .active
+            .lock()
+            .unwrap()
+            .get(&request.source_revision.revision_id)
+            .and_then(|entries| entries.first())
+            .map(|entry| entry.subscribers.len());
         let released = registry.stats();
         let hit = publisher.lookup_active(&request);
         let (gate_lock, notify) = &*gate;
@@ -2639,6 +2690,11 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.0, jpeg().as_ref());
         assert_eq!(first.1, hit.artifact.facts);
+        assert!(matches!(
+            interim,
+            Err(MediaError::UnqualifiedFrameRepresentation)
+        ));
+        assert_eq!(subscribers, Some(0));
         assert_eq!(leased, 1);
         assert_eq!((released.ui_leased, released.read_leased), (0, 0));
         assert_eq!(registry.stats().ui_leased, 1);

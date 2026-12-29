@@ -1159,6 +1159,8 @@ mod tests {
             .media_resources
             .release(&result.resource.unwrap().resource_id);
         assert!(services.core.shutdown(Duration::from_secs(8)));
+        let stats = services.core.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
     }
 
     #[test]

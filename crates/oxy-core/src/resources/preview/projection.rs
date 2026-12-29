@@ -238,7 +238,10 @@ impl RenderQueue {
         }
         projections.insert(key, restored.clone());
         drop(projections);
-        if let Some(resource) = new_resource
+        // Only a newly registered replacement belongs to this lookup. A
+        // retained address can still be in use after a concurrent update.
+        if new_resource != old_resource
+            && let Some(resource) = new_resource
             && restored
                 .result
                 .as_ref()
@@ -376,6 +379,10 @@ fn restore_projection_resource(
         projection.result = None;
         return Ok(projection);
     }
+    // A speculative Full lookup cannot deliver an interim result. Preview
+    // restoration still provides a displayable base while detail loads.
+    let pending_full =
+        projection.level == RenderLevel::Full && !projection_is_terminal(&projection);
     let Some(result) = projection.result.as_mut() else {
         return Ok(projection);
     };
@@ -386,6 +393,16 @@ fn restore_projection_resource(
             || facts.source.revision_id != expected_revision.media_revision.revision_id
     }) {
         projection.result = None;
+        return Ok(projection);
+    }
+    if pending_full {
+        // Loading and joined requests can replay an existing viewer's
+        // descriptor, but probing it must not extend that viewer's lease.
+        if result.resource.as_ref().is_some_and(|resource| {
+            !oxy_media::shared_resource_registry().has_ui_lease(&resource.resource_id)
+        }) {
+            result.resource = None;
+        }
         return Ok(projection);
     }
     if result.resource.as_ref().is_some_and(|resource| {
@@ -469,31 +486,39 @@ mod tests {
     use oxy_media::types::{MediaPersistence, PreviewKind};
     use std::sync::Arc;
 
-    #[test]
-    fn cancellation_at_publication_keeps_only_restorable_facts() {
-        let dir = tempfile::tempdir().unwrap();
-        let queue = thumbnail_queue(dir.path());
-        let path = dir.path().join("photo.png");
+    fn full_png(
+        dir: &std::path::Path,
+        token: &crate::jobs::CancellationToken,
+    ) -> (ProjectionSourceRevision, PreviewResult) {
+        let path = dir.join("photo.png");
         image::RgbImage::new(8, 4).save(&path).unwrap();
         let source = ProjectionSourceRevision::observe(
             &path,
-            &dir.path().join("cache"),
+            &dir.join("cache"),
             AssetKind::Png,
             RenderLevel::Full,
         )
         .unwrap();
-        let token = crate::jobs::CancellationToken::default();
         let result = oxy_media::preview_for_app(
             &path,
             &source.preview_dir,
             source.level,
             oxy_media::types::PreviewPriority::Loupe,
             source.kind,
-            &token,
+            token,
         )
         .unwrap();
+        (source, result)
+    }
+
+    #[test]
+    fn cancellation_at_publication_keeps_only_restorable_facts() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(dir.path());
+        let token = crate::jobs::CancellationToken::default();
+        let (source, result) = full_png(dir.path(), &token);
         let id = result.resource.as_ref().unwrap().resource_id.clone();
-        let key = (path, source.level);
+        let key = (source.path.clone(), source.level);
         token.cancel();
         assert!(
             queue
@@ -516,6 +541,59 @@ mod tests {
         let fresh = restored.result.unwrap().resource.unwrap().resource_id;
         assert_ne!(id, fresh);
         registry.release(&fresh);
+    }
+
+    #[test]
+    fn interim_full_cache_miss_preserves_other_leases_without_republishing() {
+        let dir = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(dir.path());
+        let (source, mut result) = full_png(dir.path(), &crate::jobs::CancellationToken::default());
+        let key = (source.path.clone(), source.level);
+        let id = result.resource.as_ref().unwrap().resource_id.clone();
+        result.satisfaction = Some(MediaSatisfaction::Interim);
+        queue
+            .transition(ProjectionUpdate {
+                source_revision: source.clone(),
+                valid_at: 1,
+                status: ResourceLoadStatus::Ready,
+                result: Some(result),
+                error: None,
+            })
+            .unwrap();
+        let registry = oxy_media::shared_resource_registry();
+        let retained_id = || {
+            queue.projections.read().unwrap()[&key]
+                .result
+                .as_ref()
+                .and_then(|result| result.resource.as_ref())
+                .map(|resource| resource.resource_id.clone())
+        };
+
+        // An existing viewer can still be showing this interim.
+        assert!(registry.renew(&id));
+        assert!(queue.cached_projection(&key, &source).unwrap().is_none());
+        assert!(registry.has_ui_lease(&id));
+        assert_eq!(retained_id().as_ref(), Some(&id));
+
+        // A native pin keeps the address alive. The miss must neither
+        // renew it nor expose the released address in a loading replay.
+        let read = registry.resolve(&id).unwrap();
+        registry.release(&id);
+        assert!(queue.cached_projection(&key, &source).unwrap().is_none());
+        assert!(!registry.has_ui_lease(&id));
+        assert_eq!(retained_id(), None);
+        drop(read);
+
+        let retained = queue.projections.write().unwrap().remove(&key).unwrap();
+
+        // A restart-safe interim must not acquire a new descriptor either.
+        assert!(queue.cached_projection(&key, &source).unwrap().is_none());
+        let stored = queue
+            .persistent
+            .image_projection(&source.path, source.level, source.token())
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.state_revision, retained.state_revision);
     }
 
     #[test]

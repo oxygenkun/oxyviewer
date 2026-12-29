@@ -1,5 +1,6 @@
 //! Helpers shared by preview artifact pipelines.
 
+use crate::publication::ArtifactDelivery;
 use crate::types::{AssetKind, PreviewKind, PreviewResult, RenderLevel};
 use crate::{
     MediaError,
@@ -306,6 +307,10 @@ impl ArtifactCache {
         &self.source.revision_id
     }
 
+    pub(super) fn publishes_to_app(&self) -> bool {
+        self.async_publication
+    }
+
     pub(crate) fn source_lock_key(&self, lane: &str) -> String {
         format!("{}:{lane}", self.source.revision_id)
     }
@@ -496,7 +501,7 @@ impl ArtifactCache {
         level: RenderLevel,
     ) -> Result<Option<PreviewResult>, MediaError> {
         if self.async_publication
-            && let Some(result) = self.lookup_active(request, level)?
+            && let Some(result) = self.lookup_active(request, level, ArtifactDelivery::AnyMatch)?
         {
             return Ok(Some(result));
         }
@@ -524,19 +529,32 @@ impl ArtifactCache {
         alternatives: &[CacheRequest],
         level: RenderLevel,
     ) -> Result<ArtifactPreparation, MediaError> {
+        self.prepare_for_delivery(request, alternatives, level, ArtifactDelivery::AnyMatch)
+    }
+
+    pub(super) fn prepare_for_delivery(
+        &self,
+        request: &CacheRequest,
+        alternatives: &[CacheRequest],
+        level: RenderLevel,
+        delivery: ArtifactDelivery,
+    ) -> Result<ArtifactPreparation, MediaError> {
         if self.async_publication
-            && let Some(result) = self.lookup_active(request, level)?
+            && let Some(result) = self.lookup_active(request, level, delivery)?
         {
             return Ok(ArtifactPreparation::Cached(Box::new(result)));
         }
         match self.cache.lookup_candidates(request, alternatives)? {
-            crate::cache::CacheLookup::Hit(hit) => Ok(ArtifactPreparation::Cached(Box::new(
-                self.preview_from_hit(*hit, level)?,
-            ))),
+            crate::cache::CacheLookup::Hit(hit) => {
+                delivery.check(hit.satisfaction)?;
+                Ok(ArtifactPreparation::Cached(Box::new(
+                    self.preview_from_hit(*hit, level)?,
+                )))
+            }
             crate::cache::CacheLookup::Generate { cache_generation } => {
                 if self.async_publication {
                     for candidate in alternatives {
-                        if let Some(result) = self.lookup_active(candidate, level)? {
+                        if let Some(result) = self.lookup_active(candidate, level, delivery)? {
                             return Ok(ArtifactPreparation::Cached(Box::new(result)));
                         }
                     }
@@ -550,12 +568,13 @@ impl ArtifactCache {
         &self,
         request: &CacheRequest,
         level: RenderLevel,
+        delivery: ArtifactDelivery,
     ) -> Result<Option<PreviewResult>, MediaError> {
         let Some(hit) = self
             .publisher
             .as_ref()
             .expect("app publication cache has a publisher")
-            .lookup_active(request)?
+            .active_hit(request, Some(delivery))?
         else {
             return Ok(None);
         };

@@ -29,6 +29,7 @@ use crate::{
     pipeline::artifact::{ArtifactCache, ArtifactPreparation, applied_srgb},
     policy::{RAW_PREVIEW, RAW_THUMBNAIL},
     presentation::{CAMERA_JPEG, RAW_DEVELOPED_JPEG},
+    publication::ArtifactDelivery,
 };
 #[cfg(test)]
 use image::metadata::Orientation;
@@ -220,8 +221,7 @@ pub(crate) fn full_with_interim(
     {
         return Ok(result);
     }
-    let production_request = plan.embedded_production();
-
+    let production_request = plan.embedded_production(&artifacts, allow_interim);
     if (!retry_development || allow_interim)
         && let Ok(mut embedded) = produce_embedded_with_request(
             path,
@@ -335,10 +335,16 @@ fn produce_embedded_with_request(
     // largest JPEG is too small for full; reuse it before development fallback.
     let mut completed_request = request.clone();
     completed_request.allow_interim = max_size == 0;
-    let generation = match artifacts.prepare(&completed_request, level)? {
-        ArtifactPreparation::Cached(result) => return Ok(*result),
-        ArtifactPreparation::Generate { cache_generation } => cache_generation,
+    let delivery = if level == RenderLevel::Full && !request.allow_interim {
+        ArtifactDelivery::SatisfiedOnly
+    } else {
+        ArtifactDelivery::AnyMatch
     };
+    let generation =
+        match artifacts.prepare_for_delivery(&completed_request, &[], level, delivery)? {
+            ArtifactPreparation::Cached(result) => return Ok(*result),
+            ArtifactPreparation::Generate { cache_generation } => cache_generation,
+        };
     #[cfg(target_os = "macos")]
     if (level == RenderLevel::Thumbnail || level == RenderLevel::Preview && max_size == 0)
         && let Some(candidate) = hdr::Candidate::open(path, request, level)?

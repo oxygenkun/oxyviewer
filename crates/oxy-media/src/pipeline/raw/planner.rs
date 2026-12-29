@@ -121,9 +121,16 @@ impl RawFullPlan {
         }
     }
 
-    pub fn embedded_production(&self) -> CacheRequest {
+    pub fn embedded_production(
+        &self,
+        artifacts: &ArtifactCache,
+        allow_interim: bool,
+    ) -> CacheRequest {
+        // A terminal app upgrade may still discover a qualifying JPEG.
+        // Keep smaller extractions out of the UI publisher, but preserve
+        // offline caching for a later Preview.
         CacheRequest {
-            allow_interim: true,
+            allow_interim: allow_interim || !artifacts.publishes_to_app(),
             ..self.embedded.clone()
         }
     }
@@ -164,7 +171,7 @@ mod tests {
     use crate::types::{MediaSatisfaction, PreviewKind, RenderLevel};
     use crate::{
         media_source::PixelDimensions,
-        pipeline::artifact::{ArtifactPreparation, applied_srgb},
+        pipeline::artifact::{ArtifactPreparation, applied_srgb, with_app_publication},
     };
     use image::{DynamicImage, ImageFormat};
     use std::{io::Cursor, sync::Arc};
@@ -258,6 +265,16 @@ mod tests {
         height: u32,
         developed: bool,
     ) -> crate::types::PreviewResult {
+        try_publish(artifacts, request, width, height, developed).unwrap()
+    }
+
+    fn try_publish(
+        artifacts: &ArtifactCache,
+        request: &CacheRequest,
+        width: u32,
+        height: u32,
+        developed: bool,
+    ) -> Result<crate::types::PreviewResult, crate::MediaError> {
         let ArtifactPreparation::Generate { cache_generation } =
             artifacts.prepare(request, RenderLevel::Full).unwrap()
         else {
@@ -267,29 +284,27 @@ mod tests {
         DynamicImage::new_rgb8(width, height)
             .write_to(&mut bytes, ImageFormat::Jpeg)
             .unwrap();
-        artifacts
-            .publish(
-                Arc::from(bytes.into_inner()),
-                crate::media_source::test_facts(
-                    if developed {
-                        ImageOrigin::RawSensor
-                    } else {
-                        ImageOrigin::EmbeddedPreview
-                    },
-                    PixelDimensions { width, height },
-                    developed,
-                ),
-                applied_srgb(),
+        artifacts.publish(
+            Arc::from(bytes.into_inner()),
+            crate::media_source::test_facts(
                 if developed {
-                    full_target(artifacts)
+                    ImageOrigin::RawSensor
                 } else {
-                    LARGEST_EMBEDDED_JPEG_TARGET.into()
+                    ImageOrigin::EmbeddedPreview
                 },
-                RenderLevel::Full,
-                cache_generation,
-                request,
-            )
-            .unwrap()
+                PixelDimensions { width, height },
+                developed,
+            ),
+            applied_srgb(),
+            if developed {
+                full_target(artifacts)
+            } else {
+                LARGEST_EMBEDDED_JPEG_TARGET.into()
+            },
+            RenderLevel::Full,
+            cache_generation,
+            request,
+        )
     }
 
     #[cfg(target_os = "windows")]
@@ -304,7 +319,13 @@ mod tests {
             height: 60,
         };
         let previous = RawFullPlan::new(&artifacts, dimensions);
-        publish(&artifacts, &previous.embedded_production(), 90, 54, false);
+        publish(
+            &artifacts,
+            &previous.embedded_production(&artifacts, false),
+            90,
+            54,
+            false,
+        );
         publish(&artifacts, &previous.developed, 100, 60, true);
         assert!(!previous.regenerate);
 
@@ -364,7 +385,7 @@ mod tests {
             let (width, height) = if near_native { (90, 54) } else { (32, 20) };
             let selected = publish(
                 &artifacts,
-                &plan.embedded_production(),
+                &plan.embedded_production(&artifacts, false),
                 width,
                 height,
                 false,
@@ -413,6 +434,59 @@ mod tests {
     }
 
     #[test]
+    fn full_upgrade_does_not_publish_a_new_interim_camera_jpeg() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.raw");
+        std::fs::write(&source, b"source revision").unwrap();
+        let (reply, completions) = with_app_publication(|| {
+            let app = ArtifactCache::new(&source, &directory.path().join("cache")).unwrap();
+            let plan = RawFullPlan::new(&app, (100, 60).into());
+            try_publish(&app, &plan.embedded_production(&app, false), 32, 20, false)
+        });
+        assert!(matches!(reply, Err(crate::MediaError::CacheArtifact(_))));
+        assert!(completions.is_empty());
+    }
+
+    #[test]
+    fn full_upgrade_does_not_publish_a_cached_interim_camera_jpeg() {
+        for (near_native, allow_interim) in [(true, false), (false, true), (false, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let source = directory.path().join("source.raw");
+            std::fs::write(&source, b"source revision").unwrap();
+            let cache_dir = directory.path().join("cache");
+            let artifacts = ArtifactCache::new(&source, &cache_dir).unwrap();
+            let plan = RawFullPlan::new(&artifacts, (100, 60).into());
+            let (width, height) = if near_native { (90, 54) } else { (32, 20) };
+            let request = plan.embedded_production(&artifacts, false);
+            publish(&artifacts, &request, width, height, false);
+
+            let (reply, _) = with_app_publication(|| {
+                let app = ArtifactCache::new(&source, &cache_dir).unwrap();
+                super::super::produce_embedded_with_request(
+                    &source,
+                    &app,
+                    0,
+                    RenderLevel::Full,
+                    &plan.embedded_production(&app, allow_interim),
+                    crate::decode_control::DecodePriority::Foreground,
+                    &crate::control::CancellationToken::default(),
+                )
+            });
+            if !near_native && !allow_interim {
+                assert!(matches!(
+                    reply,
+                    Err(crate::MediaError::UnqualifiedFrameRepresentation)
+                ));
+                continue;
+            }
+            let accepted = reply.unwrap();
+            assert_eq!(accepted.kind, PreviewKind::Embedded);
+            assert_eq!((accepted.width, accepted.height), (width, height));
+            crate::shared_resource_registry().release(&accepted.resource.unwrap().resource_id);
+        }
+    }
+
+    #[test]
     fn small_largest_camera_jpeg_satisfies_preview_but_not_full() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source.raw");
@@ -426,7 +500,13 @@ mod tests {
                 height: 60,
             },
         );
-        publish(&artifacts, &plan.embedded_production(), 32, 20, false);
+        publish(
+            &artifacts,
+            &plan.embedded_production(&artifacts, false),
+            32,
+            20,
+            false,
+        );
         assert!(
             artifacts
                 .lookup(&plan.embedded, RenderLevel::Full)
