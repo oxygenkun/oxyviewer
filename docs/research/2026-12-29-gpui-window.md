@@ -165,3 +165,45 @@ checkpoints and no final leases. First thumbnail P50 / P95 / maximum
 across switches was 35.1 / 52.2 / 53.2 → 32.5 / 46.4 / 52.1 ms.
 One pair checks correctness under churn. The measured endpoint is
 arrival at the grid. No screen latency improvement is assumed.
+
+## Losing space while converting a neighbor
+
+After the read passes admission, a selected fitted preview can take
+space while the native decoder is running or RGB tiles are being
+converted. Reuse the existing per-tile cancellation check to ask whether
+the complete BGRA result can still be retained. Stop before allocating
+the next tile if it cannot. A smaller candidate can still fit. Keep
+the separate admission rule for distant JPEGs and the final check on
+publication. Handing the source to the new selection takes precedence.
+
+A temporary Release driver compared the previous conversion loop and
+the new loop in one binary. Decode each original to RGB and prepare a
+fresh copy outside the timer. Begin with exactly enough room for the
+BGRA result. Subtract 1 MiB from the reported free space after tile one.
+This deliberately forces the race. Timings in µs include releasing the
+source and, on cancellation, the partial frames. Pairs ran AB, BA, AB.
+
+| JPEG | Tile count | Original µs | Early exit µs |
+| --- | ---: | --- | --- |
+| Nikon Z50, 5568 × 3712 | 24 → 1 | 12384, 11571, 11963 | 704, 371, 709 |
+| DSC_0293, 8256 × 5504 | 54 → 1 | 26203, 25921, 26032 | 669, 377, 673 |
+
+For both images the candidate stopped before any output allocation if
+space was already gone at tile zero. The original built all tiles.
+With space unchanged both versions built all
+82,673,664 and 181,764,096 bytes. The new loop then took
+11811/12554/11843 and 26127/25725/29614 µs against
+11761/11844/12255 and 25514/26213/26482 µs. The regression inserts an
+actual fitted frame into a scaled budget at the second checkpoint and
+checks the next, smaller candidate. No estimate of natural frequency
+or process memory savings follows from this forced timing.
+
+Replay the [three real JPEGs](2026-12-29-grid-work.md#distant-jpeg-working-set)
+with the same two combined builds as the directory check. At 500 ms all
+three pairs hit both neighbors. Last response was 25/27/28 → 29/24/25 ms
+and focus and viewport were 51/52/52 → 51/52/51 ms. At 80 ms both
+builds missed both neighbors. Last response across five pairs was
+28/26/28/28/28 → 28/31/28/28/28 ms. Focus was
+135/125/150/133/133 → 151/141/140/124/114 ms. The first two increases
+did not repeat in the following three pairs. All 16 offscreen sessions
+returned both lease counts to zero. No zoom speedup is claimed.

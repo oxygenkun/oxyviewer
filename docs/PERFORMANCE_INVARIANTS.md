@@ -212,6 +212,9 @@ UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-
 读取后还须复核代次、交付尺寸和最新余额，因为这时适屏帧可能已经入缓存。
 最近邻按每像素 4 字节计算。更远的 JPEG 还要为 RGB 源和 BGRA 瓦片同时留出
 每像素 7 字节，读取后加上压缩缓冲容量复核。余额不足跳过该候选。
+原生解码已交给当前 Full 时不再做邻图转换。仍属预读的 RGB 源在
+[每块转换前](research/2026-12-29-gpui-window.md#losing-space-while-converting-a-neighbor)按整张 BGRA 的保留成本复核余额。
+空间不足只跳过该图，释放局部结果，允许下一张较小的候选继续。失效代次结束整批。
 切到网格新选项或图库视频时，[旧选片的适屏帧](research/2026-12-29-grid-work.md#rechecking-the-shared-preview-budget)
 即使已经开始打包也不能再写入近期缓存。只撤销旧写入，已缓存的访问记录仍可复用。
 这是[推测性工作的准入估算](research/2026-12-29-grid-work.md#distant-jpeg-working-set)，不限制当前图的解码。

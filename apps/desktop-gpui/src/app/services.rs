@@ -522,8 +522,9 @@ impl Services {
                     });
                     // Stop accepting claims before preparing speculative frames.
                     let consumer = decoding.and_then(|d| d.finish());
+                    let claimed = consumer.is_some();
                     let mut handed_to = None;
-                    let pixels = source.ok().and_then(|pixels| {
+                    let pixels = source.and_then(|pixels| {
                         if let Some((owner, tx)) = consumer {
                             if !app.runtime.is_stopping()
                                 && neighbor_selection.current(owner)
@@ -531,12 +532,14 @@ impl Services {
                             {
                                 handed_to = Some(owner);
                             }
-                            return None;
+                            return Ok(None);
                         }
                         crate::loupe::warm::Pixels::prepare(pixels, || {
-                            stale() || !neighbor_selection.current(id)
+                            if app.runtime.is_stopping() || !neighbor_selection.current(id) {
+                                return None;
+                            }
+                            cache.available(generation)
                         })
-                        .ok()
                     });
                     if let Some(start) = start {
                         let handoff = handed_to
@@ -547,12 +550,16 @@ impl Services {
                             bytes.len(),
                             pixels
                                 .as_ref()
+                                .ok()
+                                .and_then(Option::as_ref)
                                 .map_or(0, crate::loupe::warm::Pixels::storage_bytes),
                             neighbor_selection.current(id)
                         );
                     }
-                    let Some(pixels) = pixels else {
-                        break;
+                    let pixels = match pixels {
+                        Ok(Some(pixels)) => pixels,
+                        Ok(None) if !claimed => continue,
+                        _ => break,
                     };
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;

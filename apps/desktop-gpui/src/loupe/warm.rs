@@ -60,29 +60,34 @@ pub(crate) enum Pixels {
 impl Pixels {
     // RGB already needs a destination to expand into. Write the final CPU
     // frames once, without retaining any GPUI IDs or duplicating RGBA inputs.
+    // No space skips this candidate. A lost generation ends the entire batch.
     pub(crate) fn prepare(
         source: NativePixels,
-        cancelled: impl Fn() -> bool,
-    ) -> Result<Self, oxy_media::MediaError> {
+        mut available: impl FnMut() -> Option<usize>,
+    ) -> Result<Option<Self>, oxy_media::MediaError> {
         if matches!(source, NativePixels::Rgba(_)) {
-            return Ok(Self::Source(source));
+            return Ok(Some(Self::Source(source)));
         }
         let size = source.dimensions();
+        let pixels = u64::from(size.0) * u64::from(size.1);
         let mut frames = Vec::new();
         let mut bytes = 0;
         for (x, y, w, h) in tile_rects(size) {
-            if cancelled() {
-                return Err(oxy_media::MediaError::Cancelled);
+            // The selected Fit can enter the shared cache during decode or
+            // conversion. Only a complete image can be published.
+            let free = available().ok_or(oxy_media::MediaError::Cancelled)?;
+            if pixels > free as u64 / 4 {
+                return Ok(None);
             }
             let frame = source.bgra_frame(x, y, w, h)?;
             bytes += frame.buffer().as_raw().capacity();
             frames.push(frame);
         }
-        Ok(Self::Tiles {
+        Ok(Some(Self::Tiles {
             size,
             bytes,
             frames: frames.into_iter(),
-        })
+        }))
     }
 
     pub(crate) fn storage_bytes(&self) -> usize {
@@ -279,7 +284,9 @@ mod tests {
             let expected = image::DynamicImage::ImageRgb8(expected).into_rgba8();
             let size = expected.dimensions();
             let generation = cache.begin(std::slice::from_ref(&path));
-            let prepared = Pixels::prepare(source, || false).unwrap();
+            let prepared = Pixels::prepare(source, || cache.available(generation))
+                .unwrap()
+                .unwrap();
             assert_eq!(prepared.dimensions(), size);
             let Pixels::Tiles { ref frames, .. } = prepared else {
                 panic!("expected tiles")
@@ -309,12 +316,14 @@ mod tests {
         let started = std::cell::Cell::new(false);
         let rgb = NativePixels::Rgb(image::RgbImage::new(1025, 1));
         assert!(matches!(
-            Pixels::prepare(rgb, || started.replace(true)),
+            Pixels::prepare(rgb, || (!started.replace(true)).then_some(LIMIT)),
             Err(oxy_media::MediaError::Cancelled)
         ));
         let rgba = image::RgbaImage::new(8, 9);
         let original = rgba.as_ptr();
-        let warm = Pixels::prepare(NativePixels::Rgba(rgba), || false).unwrap();
+        let warm = Pixels::prepare(NativePixels::Rgba(rgba), || Some(LIMIT))
+            .unwrap()
+            .unwrap();
         assert!(matches!(warm, Pixels::Source(NativePixels::Rgba(p)) if p.as_ptr() == original));
     }
 

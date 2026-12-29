@@ -688,6 +688,32 @@ mod tests {
     }
 
     #[test]
+    fn neighbor_stops_converting_when_a_fit_takes_the_remaining_space() {
+        let cache = Warm::default();
+        let generation = cache.begin(&[]);
+        let source = NativePixels::Rgb(image::RgbImage::new(2049, 1));
+        // Model an almost full cache. The first of three tiles fits exactly
+        // with the rest of the image until a selected preview is retained.
+        let reserved = LIMIT - 2049 * 4;
+        let free = || cache.available(generation).map(|n| n - reserved);
+        let mut checks = 0;
+        let frames = Pixels::prepare(source, || {
+            checks += 1;
+            if checks == 2 {
+                cache.select().remember(key(0), &opaque(8, 6), 100);
+            }
+            free()
+        })
+        .unwrap();
+        assert!(frames.is_none());
+        assert_eq!(checks, 2);
+        // A later, smaller candidate can still use this generation.
+        let small = NativePixels::Rgb(image::RgbImage::new(1024, 1));
+        assert!(Pixels::prepare(small, free).unwrap().is_some());
+        assert!(cache.select().get(&key(0)).is_some());
+    }
+
+    #[test]
     fn fitting_the_current_photo_preserves_its_pending_full_and_recent_visits() {
         let cache = Warm::default();
         let frame = opaque(64, 64);
