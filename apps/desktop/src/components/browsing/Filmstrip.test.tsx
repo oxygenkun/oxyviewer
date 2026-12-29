@@ -168,7 +168,7 @@ it("reuses the active position and selection through a 100,000-item jump and rev
   const readSelection = vi.fn(() => active.id);
   Object.defineProperty(selectedIds, 0, { get: readSelection });
   const viewport: ViewportAssets = {
-    loaded: photos,
+    loaded: photos, remotePages: [],
     at: index => photos[index],
     indexOf: vi.fn((id?: string) => photos.findIndex(photo => photo.id === id)),
     request: vi.fn(), step: vi.fn(), range: vi.fn(), retry: vi.fn(), busy: false,

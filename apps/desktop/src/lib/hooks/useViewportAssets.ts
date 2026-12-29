@@ -44,6 +44,8 @@ interface Cache {
 export interface ViewportAssets {
   /** Dense, ordered items for actions on a selection. Use at() for virtual positions. */
   loaded: AssetSummary[];
+  /** Ordered page references beyond the sequential prefix for background work. */
+  remotePages: AssetSummary[][];
   at: (index: number) => AssetSummary | undefined;
   indexOf: (id?: string) => number | undefined;
   request: (first: number, last: number, center: number) => void;
@@ -82,6 +84,7 @@ export function useViewportAssets({
   const projection = useMemo(() => {
     if (!source) return;
     const loaded = pages.size ? prefix.slice() : prefix;
+    const remotePages: AssetSummary[][] = [];
     const removed: number[] = [];
     const remote = new Map<string, number>();
     if (hidden.size) prefix.forEach((item, index) => {
@@ -89,7 +92,9 @@ export function useViewportAssets({
     });
     for (const offset of [...pages.keys()].sort((a, b) => a - b)) {
       if (offset < prefix.length) continue;
-      pages.get(offset)!.forEach((item, index) => {
+      const page = pages.get(offset)!;
+      remotePages.push(page);
+      page.forEach((item, index) => {
         loaded.push(item);
         if (hidden.has(item.path)) removed.push(offset + index);
         else remote.set(item.id, offset + index);
@@ -106,7 +111,7 @@ export function useViewportAssets({
       ? prefix[index] : pages.get(pageOf(index))?.[index % size];
     const find = (id?: string) => id ? remote.get(id) ?? prefix.findIndex(item => item.id === id) : -1;
     return {
-      loaded, raw, find, atRaw,
+      loaded, remotePages, raw, find, atRaw,
       at: (index: number) => atRaw(raw(index)),
       indexOf: (id?: string) => {
         const index = find(id);
@@ -209,7 +214,8 @@ export function useViewportAssets({
   }, [intent, projection, selectionPage, hidden]);
 
   return useMemo<ViewportAssets | undefined>(() => projection ? {
-    loaded: projection.loaded, indexOf: projection.indexOf, at: projection.at, request,
+    loaded: projection.loaded, remotePages: projection.remotePages,
+    indexOf: projection.indexOf, at: projection.at, request,
     step(index) {
       const target = projection.raw(index);
       if (target < 0 || target >= total) return;

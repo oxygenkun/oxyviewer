@@ -437,6 +437,15 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 ### 复算滚动速度与折返
 
+仅改 WebView 跳页或筛选后的预热时，以下短测覆盖组合筛选与零匹配、
+远端页移动与取消、顺序分页追平、XMP 和缩略图恢复位置。
+
+```sh
+pnpm --dir apps/desktop exec vitest run src/App.browsingFormats.test.tsx \
+  src/lib/browse/candidatePages.test.ts src/lib/hooks/useViewportAssets.test.tsx \
+  src/lib/hooks/useSidecarMetadata.test.tsx src/components/loupe/BackgroundPreviewPreloader.test.tsx
+```
+
 仅调整胶片栏调度时先跑对应宿主的短测。前端检查跳转、折返和实际请求，
 GPUI 检查水平速度、自动定位及切回网格时的顺序。
 

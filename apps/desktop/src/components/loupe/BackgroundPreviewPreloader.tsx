@@ -20,14 +20,12 @@ export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloader
   const cursor = useRef(new CandidateCursor());
   const resume = useRef<number | undefined>(undefined);
   const started = useRef(false);
-  const controller = useRef<AbortController | undefined>(undefined);
-  const currentKey = useRef<string | undefined>(undefined);
-  const running = useRef(false);
+  const active = useRef<{ key: string; page: number; controller: AbortController } | undefined>(undefined);
   const mounted = useRef(true);
   const pump = useRef<() => void>(() => undefined);
 
   pump.current = () => {
-    if (!mounted.current || running.current || resume.current !== undefined) return;
+    if (!mounted.current || active.current || resume.current !== undefined) return;
     let asset: AssetSummary | undefined;
     // A replaced listing can already have every thumbnail in memory.
     // Yield between chunks even if no new request needs to be sent.
@@ -49,9 +47,7 @@ export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloader
 
     const key = folderThumbnailKey(asset);
     const activeController = new AbortController();
-    running.current = true;
-    currentKey.current = key;
-    controller.current = activeController;
+    active.current = { key, page: cursor.current.pageIndex, controller: activeController };
 
     const delay = started.current ? 0 : 150;
     started.current = true;
@@ -68,19 +64,22 @@ export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloader
           failed.current.add(key);
         })
         .finally(() => {
-          if (controller.current === activeController) controller.current = undefined;
-          if (currentKey.current === key) currentKey.current = undefined;
-          running.current = false;
+          active.current = undefined;
           pump.current();
         });
     }, delay);
   };
 
   useEffect(() => {
-    const appended = cursor.current.update(pages);
-    const key = currentKey.current;
-    if (!appended && key && !pages.some(page => page.some(asset => folderThumbnailKey(asset) === key))) {
-      controller.current?.abort();
+    const shared = cursor.current.update(pages);
+    const job = active.current;
+    if (job && job.page >= shared) {
+      // A distant page can move as the sequential prefix grows. Follow the
+      // same version across moves without scanning the unchanged prefix.
+      const page = pages.findIndex((items, index) =>
+        index >= shared && items.some(asset => folderThumbnailKey(asset) === job.key));
+      if (page < 0) job.controller.abort();
+      else job.page = page;
     }
     pump.current();
   }, [pages]);
@@ -90,7 +89,7 @@ export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloader
     previousGeneration.current = generation;
     failed.current.clear();
     cursor.current.rewind();
-    controller.current?.abort();
+    active.current?.controller.abort();
     pump.current();
   }, [generation]);
 
@@ -102,7 +101,7 @@ export function BackgroundPreviewPreloader({ pages }: BackgroundPreviewPreloader
       window.clearTimeout(resume.current);
       resume.current = undefined;
       cursor.current.rewind();
-      controller.current?.abort();
+      active.current?.controller.abort();
     };
   }, []);
 

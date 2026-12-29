@@ -66,8 +66,13 @@ it("loads the 90,000th offset first, fences the revision and bounds the overscan
   expect(view!.at(90001)?.id).toBe("90001");
   expect(view!.indexOf("90001")).toBe(90001);
   expect(view!.at(251)).toBeUndefined();
+  expect(view!.remotePages.map(page => page[0].id)).toEqual(["89750", "90000", "90250"]);
+  const remote = view!.remotePages[1];
+  await show(42, true, prefix.concat(page(250).items));
+  expect(view!.remotePages[1]).toBe(remote);
   await jump(40000);
-  expect(view!.loaded).toHaveLength(500);
+  expect(view!.remotePages.map(page => page[0].id)).toEqual(["40000"]);
+  expect(view!.loaded).toHaveLength(750);
   expect(view!.at(90001)).toBeUndefined();
   expect(view!.at(10)?.id).toBe("10");
 });

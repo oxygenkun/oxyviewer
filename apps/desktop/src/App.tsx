@@ -661,12 +661,14 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
       return rest;
     };
   }, [listed, Boolean(extraPages?.length)]);
+  const remotePages = viewport?.remotePages;
   const preloadPages = useMemo(() => {
-    const first = listed === sequentialAssets ? sequentialPages : [listed];
+    const first = progressivelyFilterMetadata ? [listed]
+      : remotePages?.length ? [...sequentialPages, ...remotePages] : sequentialPages;
     return extraPages && excludeListed
       ? [...first, ...extraPages.map(page => excludeListed(page.items))]
       : first;
-  }, [listed, sequentialAssets, sequentialPages, extraPages, excludeListed]);
+  }, [progressivelyFilterMetadata, listed, remotePages, sequentialPages, extraPages, excludeListed]);
   const sidecarSnapshotRevision = firstPage?.directoryRevision
     ?? firstPage?.snapshotRevision
     ?? progressiveMetadataQuery.data?.pages[0]?.directoryRevision

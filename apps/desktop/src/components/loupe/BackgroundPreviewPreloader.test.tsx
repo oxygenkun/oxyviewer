@@ -96,6 +96,21 @@ it("resumes an appended page without looking up retained prefix keys again", asy
   expect(jobs[1].id).toBe("a");
 });
 
+it("follows a moved remote job and cancels it when only that page leaves", async () => {
+  const [first, appended, remote] = assets.map(asset => [asset]);
+  mock.ready.add("a");
+  await render(first, remote);
+  await advance();
+  expect(jobs[0].id).toBe("c");
+  mock.ready.clear();
+  await render(first, appended, remote);
+  expect(jobs[0].signal.aborted).toBe(false);
+  await render(first, appended);
+  expect(jobs[0].signal.aborted).toBe(true);
+  await advance();
+  expect(jobs.map(job => job.id)).toEqual(["c", "b"]);
+});
+
 it("preserves the first candidate across a strict effect remount", async () => {
   await act(async () => root.render(<StrictMode><BackgroundPreviewPreloader pages={[assets]} /></StrictMode>));
   await advance();
