@@ -159,6 +159,11 @@ impl Selection {
         self.cache.contains(path)
     }
 
+    pub fn finishing_prefetch(&self, path: &std::path::Path) -> bool {
+        let state = self.cache.0.lock().unwrap();
+        state.publishing.as_deref() == Some(path) || state.contains(path)
+    }
+
     pub fn get(&self, key: &Identity) -> Option<Arc<Preview>> {
         let mut state = self.cache.0.lock().unwrap();
         let recent = &mut state.recent;
@@ -406,11 +411,11 @@ mod tests {
         let cache = Warm::default();
         let frame = Frame::new(RgbaImage::new(8, 6));
         let generation = cache.begin(&[]);
-        assert!(cache.fits(generation, 8192, 8192));
+        assert!(cache.0.lock().unwrap().fits(generation, 8192, 8192));
         for id in 0..RECENT_LIMIT {
             cache.select().remember(key(id), &frame, 100);
         }
-        assert!(!cache.fits(generation, 8192, 8192));
+        assert!(!cache.0.lock().unwrap().fits(generation, 8192, 8192));
         let selected = cache.select();
         assert!(selected.get(&key(0)).is_some());
         selected.remember(key(RECENT_LIMIT), &frame, 100);

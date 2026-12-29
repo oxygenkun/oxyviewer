@@ -347,6 +347,9 @@ after the fitted frame. HEIF can start in parallel. GPUI can also request a
 prefetched JPEG Full over a drawable thumbnail on the next frame, once the
 current original has been read. This applies to uncropped originals with a
 long edge of at least 4096 px. A matching path is only a scheduling hint.
+If the neighbor is still hashing the source, the [first frame can recheck
+the cache](research/2026-12-29-grid-work.md#checking-a-neighbor-at-the-first-frame)
+without forcing a redraw. Only a published entry advances the request.
 The worker checks the current bytes and geometry before using those pixels.
 The fitted frame can still initiate Full first. See the
 [prefetch handoff measurements](research/2026-12-29-grid-work.md#prefetched-jpeg-handoff).

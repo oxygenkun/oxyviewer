@@ -469,6 +469,11 @@ impl Viewer {
                         && view.error.is_none()
                         && view.loupe.started.is_none()
                         && view.selected_thumbnail().is_some()
+                        && (zoom_original
+                            || view
+                                .session
+                                .current()
+                                .is_some_and(|path| view.services.warm.contains(path)))
                     {
                         view.request_full(cx);
                     }

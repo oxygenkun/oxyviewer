@@ -21,6 +21,8 @@ struct State {
     hits: usize,
     generation: u64,
     entries: Vec<Entry>,
+    // The single neighbor worker has pixels but is still hashing the source.
+    publishing: Option<PathBuf>,
     recent: recent::Recent,
 }
 struct Entry {
@@ -112,6 +114,15 @@ impl Pixels {
 }
 
 impl State {
+    fn contains(&self, path: &Path) -> bool {
+        self.entries.iter().any(|e| e.path == path)
+    }
+
+    fn fits(&self, generation: u64, width: u32, height: u32) -> bool {
+        self.generation == generation
+            && u64::from(width) * u64::from(height) <= self.remaining() as u64 / 4
+    }
+
     fn used(&self) -> usize {
         self.recent.bytes()
             + self
@@ -137,6 +148,7 @@ impl Warm {
     pub fn clear(&self) {
         let mut state = self.0.lock().unwrap();
         state.generation += 1;
+        state.publishing = None;
         let entries = std::mem::take(&mut state.entries);
         let recent = state.recent.clear();
         drop(state);
@@ -148,6 +160,7 @@ impl Warm {
     pub fn begin(&self, paths: &[PathBuf]) -> u64 {
         let mut state = self.0.lock().unwrap();
         state.generation += 1;
+        state.publishing = None;
         let retired: Vec<_> = state
             .entries
             .extract_if(.., |e| !paths.contains(&e.path))
@@ -164,18 +177,7 @@ impl Warm {
     }
 
     pub fn contains(&self, path: &Path) -> bool {
-        self.0
-            .lock()
-            .unwrap()
-            .entries
-            .iter()
-            .any(|entry| entry.path == path)
-    }
-
-    pub fn fits(&self, generation: u64, width: u32, height: u32) -> bool {
-        let state = self.0.lock().unwrap();
-        state.generation == generation
-            && u64::from(width) * u64::from(height) <= state.remaining() as u64 / 4
+        self.0.lock().unwrap().contains(path)
     }
 
     pub fn put(
@@ -187,17 +189,22 @@ impl Warm {
         pixels: Pixels,
     ) {
         let (width, height) = pixels.dimensions();
-        if !self.fits(generation, width, height) {
-            return;
+        {
+            let mut state = self.0.lock().unwrap();
+            if !state.fits(generation, width, height) {
+                return;
+            }
+            state.publishing = Some(path.clone());
         }
         let digest = Sha256::digest(bytes).into();
         let mut state = self.0.lock().unwrap();
-        if state.generation != generation
-            || state.entries.len() >= oxy_core::resources::neighbors::MAX_COUNT
-        {
+        if state.generation != generation {
             return;
         }
-        if pixels.storage_bytes() <= state.remaining() {
+        state.publishing = None;
+        if state.entries.len() < oxy_core::resources::neighbors::MAX_COUNT
+            && pixels.storage_bytes() <= state.remaining()
+        {
             state.entries.push(Entry {
                 path,
                 digest,
@@ -287,6 +294,33 @@ mod tests {
         let original = rgba.as_ptr();
         let warm = Pixels::prepare(NativePixels::Rgba(rgba), || false).unwrap();
         assert!(matches!(warm, Pixels::Source(NativePixels::Rgba(p)) if p.as_ptr() == original));
+    }
+
+    #[test]
+    fn publishing_only_schedules_a_prefetch_recheck() {
+        let cache = Warm::default();
+        let path = PathBuf::from("next.jpg");
+        let other = PathBuf::from("other.jpg");
+        let selection = cache.select();
+        let paths = std::slice::from_ref(&path);
+        let generation = cache.begin(paths);
+        // Pause after conversion but before the digest reaches the cache.
+        cache.0.lock().unwrap().publishing = Some(path.clone());
+        assert!(selection.finishing_prefetch(&path));
+        assert!(!selection.finishing_prefetch(&other));
+        assert!(!cache.contains(&path));
+        assert!(cache.take(&path, b"bytes", None).is_none());
+        cache.begin(paths);
+        assert!(!selection.finishing_prefetch(&path));
+        let pixels = || Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        cache.put(generation, path.clone(), b"bytes", None, pixels());
+        assert!(!cache.contains(&path));
+        let current = cache.begin(paths);
+        cache.put(current, path.clone(), b"bytes", None, pixels());
+        assert!(selection.finishing_prefetch(&path));
+        assert!(cache.contains(&path));
+        cache.clear();
+        assert!(!selection.finishing_prefetch(&path));
     }
 
     #[test]
@@ -436,7 +470,7 @@ mod tests {
         let cache = Warm::default();
         let path = PathBuf::from("photo.arw");
         let old = cache.begin(std::slice::from_ref(&path));
-        assert!(!cache.fits(old, 16384, 16384));
+        assert!(!cache.0.lock().unwrap().fits(old, 16384, 16384));
         let current = cache.begin(std::slice::from_ref(&path));
         assert_eq!(cache.available(old), None);
         assert_eq!(cache.available(current), Some(LIMIT));

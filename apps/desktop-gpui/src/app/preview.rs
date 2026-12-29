@@ -158,6 +158,10 @@ pub fn load(
             {
                 selection.share_original(request.id, key, &bytes);
                 let _ = page.tx.try_send(EarlyPage::Original);
+            } else if !page.needs_base && recent.finishing_prefetch(&request.path) {
+                // Hashing can finish during the thumbnail draw. Check again
+                // at its frame callback without delaying Fit or explicit zoom.
+                let _ = page.tx.try_send(EarlyPage::Prefetched);
             }
         }
         None
