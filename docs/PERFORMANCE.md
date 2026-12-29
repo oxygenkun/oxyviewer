@@ -666,6 +666,10 @@ Otherwise RAW preview selects the largest usable embedded camera JPEG, even belo
 4096 pixels. A 160×120 Nikon icon whose aspect conflicts with a proven active
 area falls back to RAW development. A bounded LibRaw fallback that would
 miss its target at half resolution shares the full sensor decode permit.
+The [single RAW permit](research/2026-12-29-loupe-pan.md#two-raw-files-waiting-for-one-sensor-slot)
+wakes waiters on release. Queued Loupe requests go ahead of waiting
+prefetch and background pixel analysis. An active decode runs to its
+next cancellation point or completion.
 The [seven-brand window check](../tests/cameras/README.md) measures consecutive
 selections and records stalled frame state even without another display callback.
 When a usable camera JPEG exists, Full can publish it before required

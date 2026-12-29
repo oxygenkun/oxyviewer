@@ -666,6 +666,7 @@ fn resolves_full_detail_raw_fixture() {
     let warm = raw::full_with_interim(
         &raw_path,
         directory.path(),
+        crate::decode_control::DecodePriority::Foreground,
         true,
         &CancellationToken::default(),
     )

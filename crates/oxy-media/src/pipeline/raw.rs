@@ -70,7 +70,7 @@ pub(crate) fn preview(
             cancellation,
         )
     } else {
-        full_with_interim(path, cache_dir, allow_interim, cancellation)
+        full_with_interim(path, cache_dir, priority, allow_interim, cancellation)
     }
 }
 
@@ -150,6 +150,7 @@ pub(crate) fn preview_with_priority(
                 &artifacts,
                 Some(max_size),
                 level,
+                priority,
                 embedded.err().map(|error| error.to_string()),
                 generation,
                 &request,
@@ -165,12 +166,19 @@ pub(crate) fn full(
     cache_dir: &Path,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
-    full_with_interim(path, cache_dir, false, cancellation)
+    full_with_interim(
+        path,
+        cache_dir,
+        DecodePriority::Foreground,
+        false,
+        cancellation,
+    )
 }
 
 pub(crate) fn full_with_interim(
     path: &Path,
     cache_dir: &Path,
+    priority: DecodePriority,
     allow_interim: bool,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
@@ -208,7 +216,7 @@ pub(crate) fn full_with_interim(
     }
     #[cfg(target_os = "macos")]
     if !retry_development
-        && let Some(result) = hdr::full(path, &artifacts, &plan.embedded, cancellation)?
+        && let Some(result) = hdr::full(path, &artifacts, &plan.embedded, priority, cancellation)?
     {
         return Ok(result);
     }
@@ -221,7 +229,7 @@ pub(crate) fn full_with_interim(
             0,
             RenderLevel::Full,
             &production_request,
-            DecodePriority::Foreground,
+            priority,
             cancellation,
         )
     {
@@ -249,12 +257,13 @@ pub(crate) fn full_with_interim(
         "raw-compatible-development",
         || cancellation.is_cancelled(),
         |generation| {
-            let _decode_guard = acquire_raw_full_decode(&|| cancellation.is_cancelled())?;
+            let _decode_guard = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
             render_developed(
                 path,
                 &artifacts,
                 None,
                 RenderLevel::Full,
+                priority,
                 None,
                 generation,
                 &plan.developed,
@@ -584,6 +593,7 @@ fn decode_for_artifact(
     path: &Path,
     backend: RawBackend,
     max_size: Option<u32>,
+    priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
     if backend == RawBackend::LibRawDevelopment
@@ -592,7 +602,7 @@ fn decode_for_artifact(
     {
         // Full requests and analysis inputs already hold this permit. A
         // bounded display fallback using the full sensor needs it too.
-        let _guard = acquire_raw_full_decode(&|| cancellation.is_cancelled())?;
+        let _guard = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
         let mut decoded = decode_backend(path, backend, None, cancellation)?;
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
@@ -627,6 +637,7 @@ fn render_developed(
     artifacts: &ArtifactCache,
     max_size: Option<u32>,
     level: RenderLevel,
+    priority: DecodePriority,
     initial_error: Option<String>,
     generation: u64,
     request: &crate::cache::CacheRequest,
@@ -654,18 +665,20 @@ fn render_developed(
             }
             _ => {
                 let decoding = std::time::Instant::now();
-                decode_for_artifact(path, backend, max_size, cancellation).and_then(|decoded| {
-                    decode_ms = Some(decoding.elapsed().as_millis() as u64);
-                    let encoding = std::time::Instant::now();
-                    completed_facts = Some(encode_developed(
-                        decoded,
-                        &destination,
-                        quality,
-                        cancellation,
-                    )?);
-                    encode_ms = Some(encoding.elapsed().as_millis() as u64);
-                    Ok(())
-                })
+                decode_for_artifact(path, backend, max_size, priority, cancellation).and_then(
+                    |decoded| {
+                        decode_ms = Some(decoding.elapsed().as_millis() as u64);
+                        let encoding = std::time::Instant::now();
+                        completed_facts = Some(encode_developed(
+                            decoded,
+                            &destination,
+                            quality,
+                            cancellation,
+                        )?);
+                        encode_ms = Some(encoding.elapsed().as_millis() as u64);
+                        Ok(())
+                    },
+                )
             }
         };
         if cancellation.is_cancelled() {

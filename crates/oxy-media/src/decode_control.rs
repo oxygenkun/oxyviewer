@@ -12,7 +12,7 @@ use std::{
 
 // Thumbnail extraction and full rendering have independent admission capacity.
 // RAW development additionally serializes its large native working set.
-static RAW_FULL_DECODE_LOCK: Mutex<()> = Mutex::new(());
+static RAW_FULL_DECODE_GATE: DecodeGate = DecodeGate::with_capacity(1);
 static THUMBNAIL_DECODE_GATE: LazyLock<DecodeGate> =
     LazyLock::new(|| DecodeGate::with_capacity(crate::control::image_worker_count()));
 static FULL_DECODE_GATE: LazyLock<DecodeGate> =
@@ -314,11 +314,14 @@ pub(crate) fn acquire_file_lock<'a>(
     }
 }
 
-/// Keep expensive RAW development independent of progressive source decoding.
+/// Keep the single large RAW working set separate from source decoding.
+/// A selected photo can pass waiting analysis or prefetch work, but never
+/// interrupts the running decoder. Release wakes waiters immediately.
 pub(crate) fn acquire_raw_full_decode(
+    priority: DecodePriority,
     cancelled: &impl Fn() -> bool,
-) -> Result<MutexGuard<'static, ()>, crate::MediaError> {
-    acquire_file_lock(&RAW_FULL_DECODE_LOCK, cancelled)
+) -> Result<DecodePermit<'static>, crate::MediaError> {
+    RAW_FULL_DECODE_GATE.acquire(priority, cancelled)
 }
 
 #[cfg(test)]
@@ -370,6 +373,19 @@ mod tests {
             DecodePriority::from(PreviewPriority::Loupe),
             DecodePriority::Foreground
         );
+    }
+
+    #[test]
+    fn cancelled_raw_waiter_never_takes_the_running_sensor_slot() {
+        let active = acquire_raw_full_decode(DecodePriority::Background, &|| false).unwrap();
+        // Let the selected request join the queue before cancelling it.
+        let checks = AtomicUsize::new(0);
+        let waiting = acquire_raw_full_decode(DecodePriority::Foreground, &|| {
+            checks.fetch_add(1, Ordering::Relaxed) > 0
+        });
+        assert!(matches!(waiting, Err(crate::MediaError::Cancelled)));
+        drop(active);
+        let _next = acquire_raw_full_decode(DecodePriority::Foreground, &|| false).unwrap();
     }
 
     #[test]

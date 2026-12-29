@@ -60,7 +60,10 @@ pub(crate) fn decode_pixels(
     let _permit = decode_control::acquire_pixel_input(cost, &|| cancellation.is_cancelled())?;
     // Share the existing large RAW working-set exclusion with foreground full
     // development. Never hold a preview queue slot while waiting for it.
-    let _raw = decode_control::acquire_raw_full_decode(&|| cancellation.is_cancelled())?;
+    let _raw = decode_control::acquire_raw_full_decode(
+        decode_control::DecodePriority::Background,
+        &|| cancellation.is_cancelled(),
+    )?;
     let decoded = super::decode_developed_pixels(
         path,
         if request.detail == crate::DetailRequirement::NativeDetail {

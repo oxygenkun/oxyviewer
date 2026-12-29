@@ -38,6 +38,7 @@ pub(super) fn full(
     path: &Path,
     artifacts: &ArtifactCache,
     embedded: &CacheRequest,
+    priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<Option<PreviewResult>, MediaError> {
     if Picture::for_path(path, true).is_none() {
@@ -66,7 +67,7 @@ pub(super) fn full(
         GRID,
         || cancellation.is_cancelled(),
         |generation| {
-            let _permit = acquire_raw_full_decode(&|| cancellation.is_cancelled())?;
+            let _permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
             candidate.publish(artifacts, &request, generation, cancellation)
         },
     ))

@@ -21,6 +21,7 @@ pub fn raw_backend(
         let result = crate::pipeline::raw::full_with_interim(
             path,
             output,
+            crate::decode_control::DecodePriority::Foreground,
             false,
             &crate::control::CancellationToken::default(),
         )?;
