@@ -178,6 +178,67 @@ function previewRows(lines) {
     Object.fromEntries(line.split(" ").slice(1).map(field => field.split("="))));
 }
 
+// One immutable resource can be returned to several consumers. Match by
+// process-local serial and native pin, never by path or arrival order.
+function leaseSummary(rows) {
+  if (rows.filter(row => row.event === "lease_begin").length !== 1) return null;
+  const linked = new Set();
+  const resources = new Map();
+  const pins = new Map();
+  const ended = new Set();
+  let reads = 0, publications = 0, unmatchedEnds = 0;
+  for (const row of rows) {
+    if (["hit", "media_return", "end"].includes(row.event)) {
+      const serial = /^Some\((\d+)\)$/.exec(row.serial)?.[1];
+      if (serial) linked.add(serial);
+    }
+  }
+  // Different threads can reserve rows before sampling the clock. Stable
+  // ordering keeps a read and its subsequent release in the same microsecond.
+  const events = rows.filter(row => row.event === "lease").sort((a, b) => Number(a.us) - Number(b.us));
+  for (const [index, row] of events.entries()) {
+    const t = Number(row.us);
+    if (!/^\d+$/.test(row.serial) || !Number.isSafeInteger(t) || t < 0) return null;
+    const state = resources.get(row.serial) ?? { release: -1, tail: 0 };
+    resources.set(row.serial, state);
+    if (row.action === "Released" || row.action === "Renewed") {
+      state.release = row.action === "Released" ? index : -1;
+      state.tail = 0;
+    } else {
+      const match = /^(Published|Read|Unpinned)\((\d+)\)$/.exec(row.action);
+      if (!match) return null;
+      const [, action, token] = match;
+      if (ended.has(token)) return null;
+      const pin = pins.get(token);
+      if (action === "Unpinned") {
+        ended.add(token);
+        // The probe can start with existing pins in the shared registry.
+        if (!pin) { unmatchedEnds++; continue; }
+        if (pin.state !== state) return null;
+        pins.delete(token);
+        if (pin.read && pin.start < state.release) {
+          state.tail = Math.max(state.tail, t - Number(events[state.release].us));
+        }
+      } else {
+        if (pin) return null;
+        if (action === "Read") reads++;
+        else publications++;
+        pins.set(token, { state, start: index, read: action === "Read" });
+      }
+    }
+  }
+  const tails = [];
+  let released = 0, linkedResources = 0;
+  for (const [serial, state] of resources) {
+    if (linked.has(serial)) linkedResources++;
+    if (state.release < 0) continue;
+    released++;
+    if (state.tail > 0) tails.push(state.tail);
+  }
+  return { resources: resources.size, linkedResources, publications, reads, released,
+    unmatchedEnds, openPins: pins.size, readTailAfterReleaseUs: distribution(tails) };
+}
+
 // Only use these keys in-process. The report must never contain request IDs.
 export function nativeHeifSessions(lines) {
   const rows = previewRows(lines);
@@ -331,6 +392,7 @@ export function summarizeTrace(lines) {
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
   return { dropped, peak, fullWaits, peopleAnalysisMs, slowestThumbnailWorker,
+    leases: dropped === 0 ? leaseSummary(rows) : null,
     heifSessions: dropped === 0 ? Array.from(heifSessions(rows).values(), session => session.timings) : null,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };
 }

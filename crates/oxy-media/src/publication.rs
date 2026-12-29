@@ -130,8 +130,20 @@ pub struct ResourceRegistry {
     inner: Arc<RegistryInner>,
 }
 
+/// Diagnostic notifications after unlocking the registry. A publisher's
+/// initial pin and a protocol reader's pin have separate registry tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResourceLeaseEvent {
+    Published(u64),
+    Read(u64),
+    Unpinned(u64),
+    Renewed,
+    Released,
+}
+
 struct RegistryInner {
     state: Mutex<RegistryState>,
+    lease_observer: OnceLock<fn(u64, ResourceLeaseEvent)>,
     limits: ResourceRegistryLimits,
     materialized_responses: AtomicUsize,
     materialized_bytes: AtomicUsize,
@@ -279,10 +291,26 @@ pub(crate) fn shared_publisher(cache_dir: &Path) -> Result<Arc<ArtifactPublisher
 }
 
 impl ResourceRegistry {
+    /// Numeric join key for a local diagnostic replay. Never emit a URL,
+    /// external ID, or the process namespace.
+    pub fn diagnostic_serial(id: &str) -> Option<u64> {
+        id.strip_prefix("resource-")?
+            .strip_prefix(resource_process_namespace())?
+            .strip_prefix('-')?
+            .parse()
+            .ok()
+    }
+
+    /// One nonblocking observer for the lifetime of an isolated replay.
+    pub fn observe_leases(&self, observer: fn(u64, ResourceLeaseEvent)) -> bool {
+        self.inner.lease_observer.set(observer).is_ok()
+    }
+
     pub fn new(limits: ResourceRegistryLimits) -> Self {
         Self {
             inner: Arc::new(RegistryInner {
                 state: Mutex::new(RegistryState::default()),
+                lease_observer: OnceLock::new(),
                 limits,
                 materialized_responses: AtomicUsize::new(0),
                 materialized_bytes: AtomicUsize::new(0),
@@ -374,6 +402,8 @@ impl ResourceRegistry {
                 SourceRevision::observe(&expected.canonical_path)
                     .is_ok_and(|actual| actual == *expected)
             })?;
+        self.inner
+            .observe(resource_id, ResourceLeaseEvent::Read(lease.token));
         Some(ResourceReadLease {
             media_type,
             dimensions,
@@ -550,6 +580,8 @@ impl ResourceRegistry {
         state.lru.retain(|candidate| candidate != resource_id);
         state.lru.push_back(resource_id.to_owned());
         remove_expired(&mut state);
+        drop(state);
+        self.inner.observe(resource_id, ResourceLeaseEvent::Renewed);
         true
     }
 
@@ -565,6 +597,9 @@ impl ResourceRegistry {
             entry.ui_lease_until = Instant::now();
             state.lru.retain(|candidate| candidate != resource_id);
             state.lru.push_front(resource_id.to_owned());
+            drop(state);
+            self.inner
+                .observe(resource_id, ResourceLeaseEvent::Released);
         }
     }
 
@@ -647,6 +682,8 @@ impl ResourceRegistry {
             state.lru.push_back(id.clone());
             self.inner.acquire_locked(&mut state, &id)
         };
+        self.inner
+            .observe(&id, ResourceLeaseEvent::Published(lease.token));
         Ok(ResourceHandle {
             descriptor: ResourceDescriptor {
                 resource_id: id.clone(),
@@ -756,6 +793,14 @@ impl Drop for MaterializedReservation {
 }
 
 impl RegistryInner {
+    fn observe(&self, id: &str, event: ResourceLeaseEvent) {
+        if let Some(observer) = self.lease_observer.get()
+            && let Some(serial) = ResourceRegistry::diagnostic_serial(id)
+        {
+            observer(serial, event);
+        }
+    }
+
     fn acquire_locked(self: &Arc<Self>, state: &mut RegistryState, id: &str) -> ResourceLease {
         state.next_lease = state.next_lease.wrapping_add(1);
         let token = state.next_lease;
@@ -818,11 +863,15 @@ impl RegistryInner {
     }
 
     fn release(&self, token: u64) {
-        self.state
+        let id = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .leases
             .remove(&token);
+        if let Some(id) = id {
+            self.observe(&id, ResourceLeaseEvent::Unpinned(token));
+        }
     }
 }
 
@@ -1613,6 +1662,49 @@ mod tests {
         assert!(!reserve_pending_bytes(&counter, 10, 5));
         counter.fetch_sub(6, Ordering::AcqRel);
         assert!(reserve_pending_bytes(&counter, 10, 10));
+    }
+
+    #[test]
+    fn lease_trace_separates_ui_release_from_native_pins() {
+        use ResourceLeaseEvent::*;
+        static EVENTS: Mutex<Vec<(u64, ResourceLeaseEvent)>> = Mutex::new(Vec::new());
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(1, 16));
+        assert!(registry.observe_leases(|serial, event| {
+            EVENTS.lock().unwrap().push((serial, event));
+        }));
+        assert!(!registry.observe_leases(|_, _| unreachable!()));
+        assert_eq!(ResourceRegistry::diagnostic_serial("/private-1"), None);
+        let handle = registry
+            .register_encoded(
+                Arc::from([1_u8]),
+                "image/jpeg",
+                PixelDimensions {
+                    width: 1,
+                    height: 1,
+                },
+                ImageOrigin::EmbeddedPreview,
+            )
+            .unwrap();
+        let id = handle.descriptor.resource_id.clone();
+        let serial = ResourceRegistry::diagnostic_serial(&id).unwrap();
+        let reader = registry.resolve(&id).unwrap();
+        assert!(registry.renew(&id));
+        registry.release(&id);
+        drop(handle);
+        assert_eq!(registry.stats().read_leased, 1);
+        drop(reader);
+        assert_eq!(registry.stats().read_leased, 0);
+        assert_eq!(
+            *EVENTS.lock().unwrap(),
+            [
+                (serial, Published(1)),
+                (serial, Read(2)),
+                (serial, Renewed),
+                (serial, Released),
+                (serial, Unpinned(1)),
+                (serial, Unpinned(2)),
+            ]
+        );
     }
 
     #[test]

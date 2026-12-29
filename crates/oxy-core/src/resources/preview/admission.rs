@@ -140,9 +140,10 @@ impl RenderQueue {
         if let Some(cached) = self.cached_projection(&state_key, &source_revision)? {
             trace::record(|| {
                 format!(
-                    "event=hit id={} job={}",
+                    "event=hit id={} job={} serial={:?}",
                     trace::id(consumer.id),
-                    cached.valid_at
+                    cached.valid_at,
+                    trace::serial(cached.result.as_ref()),
                 )
             });
             let (sender, receiver) = mpsc::channel();

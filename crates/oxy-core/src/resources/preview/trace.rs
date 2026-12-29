@@ -9,8 +9,24 @@ use std::time::Instant;
 
 const LIMIT: usize = 16_384;
 static TRACE: LazyLock<Option<Trace>> = LazyLock::new(|| {
-    (std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref())).then(Trace::default)
+    if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() != Some("1".as_ref()) {
+        return None;
+    }
+    let trace = Trace::default();
+    // Keep the normal trace budget available to long folder replays.
+    if std::env::var_os("OXY_PREVIEW_LEASE_TRACE").as_deref() == Some("1".as_ref())
+        && oxy_media::shared_resource_registry().observe_leases(|serial, action| {
+            record(|| format!("event=lease serial={serial} action={action:?}"));
+        })
+    {
+        trace.record("event=lease_begin".into());
+    }
+    Some(trace)
 });
+
+pub(super) fn serial(result: Option<&oxy_media::types::PreviewResult>) -> Option<u64> {
+    oxy_media::ResourceRegistry::diagnostic_serial(&result?.resource.as_ref()?.resource_id)
+}
 
 struct Trace {
     start: Instant,

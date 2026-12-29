@@ -766,6 +766,17 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
 每次运行输出一行 JSON。先核对 `dropped`、`ambiguous`、`unmatchedEnds`
 和 `openAtSnapshot`。缺少末尾计数时 `dropped` 为 null。
 
+- 同时设 `OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1` 可在短回放中记录
+  共享注册表的原生持有、读取、归还和续租。仍使用同一份 16,384 行预算。
+  用 `serial` 对照同一进程的 `media_return`、`end`、`hit` 和 `lease`。
+  同一工作再次命中时可能已换资源编号。`leases.linkedResources` 按编号去重。
+  `publications` 与 `reads` 统计注册和读取的次数，`openPins` 是尚未观察到归还的持有数，
+  `unmatchedEnds` 单列没有对应起点的归还。两者都不能替代退出时的注册表检查。
+  `released` 统计最后一次显式归还后未再观察到续租的资源数。
+  `readTailAfterReleaseUs` 取每个资源跨越该次归还的读取中最晚结束的正尾时。
+  记录点在注册表解锁后，同微秒按记录顺序复算，不能推断系统实际回收时刻。
+  未开启、日志截断或丢行时 `leases` 为 null。[混合回放](research/2026-12-29-grid-work.md#following-native-pins-after-ui-release)
+  可用 `node --test tests/perf/preview-work.test.mjs` 检查复算逻辑。
 - `heifSessions` 按请求标识关联已启动的 HEIF 瓦片会话。可用
   `node --test tests/perf/preview-work.test.mjs` 单独验证复算。原生端记录每次
   `heif_attempt`、首块发布和全部发布。多次尝试时不推断是哪次产生首块。

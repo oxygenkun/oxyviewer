@@ -4,6 +4,31 @@ import { summarizeReport, summarizeTrace } from "./preview-work.mjs";
 
 const trace = (...events) => events.map((event, i) => `preview_trace us=${i} event=${event}`);
 
+test("counts distinct pins and measures only reads spanning the last observed UI release", () => {
+  const rows = trace("lease_begin", "lease serial=11 action=Published(1)",
+    "media_return job=5 serial=Some(11)", "end job=5 serial=Some(11)", "hit id=grid-1 serial=Some(11)",
+    "lease serial=11 action=Read(2)", "lease serial=11 action=Read(3)",
+    "lease serial=11 action=Released", "lease serial=11 action=Unpinned(2)",
+    "lease serial=11 action=Unpinned(3)", "lease serial=11 action=Unpinned(1)",
+    "lease serial=12 action=Read(4)", "lease serial=12 action=Released",
+    "lease serial=12 action=Renewed", "lease serial=12 action=Unpinned(4)",
+    "lease serial=13 action=Unpinned(5)", "lease serial=13 action=Read(6)");
+  const report = lines => summarizeTrace([...lines, "preview_trace dropped=0"]).leases;
+  assert.deepEqual(report(rows), {
+    resources: 3, linkedResources: 1, publications: 1, reads: 4, released: 1, unmatchedEnds: 1, openPins: 1,
+    readTailAfterReleaseUs: { count: 1, p50: 2, p95: 2, max: 2 },
+  });
+  assert.equal(report(rows.slice(1)), null);
+  assert.equal(report([...rows, ...trace("lease serial=14 action=Unpinned(6)")]), null);
+  assert.equal(summarizeTrace([...rows, "preview_trace dropped=1"]).leases, null);
+  const tied = trace("lease_begin", "lease serial=1 action=Read(1)",
+    "lease serial=1 action=Released", "lease serial=1 action=Unpinned(1)");
+  tied[1] = tied[1].replace("us=1", "us=2");
+  assert.equal(report(tied).readTailAfterReleaseUs.max, 1);
+  [tied[1], tied[2]] = [tied[2], tied[1]];
+  assert.equal(report(tied).readTailAfterReleaseUs, null);
+});
+
 test("separates shared media outcomes, worker acceptance and cancellation without guessing from timing", () => {
   const replay = (outcome, accepted) => summarizeTrace(trace(
     "request id=base-full-1 level=Thumbnail priority=Loupe",

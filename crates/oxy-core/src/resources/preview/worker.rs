@@ -195,7 +195,8 @@ impl RenderQueue {
                 Err(error) => (trace::media_failure(error), None),
             };
             format!(
-                "event=media_return job={valid_at} outcome={outcome} read_bytes={:?} decode_ms={:?} wait_ms={:?}",
+                "event=media_return job={valid_at} outcome={outcome} serial={:?} read_bytes={:?} decode_ms={:?} wait_ms={:?}",
+                trace::serial(preview.as_ref().ok().map(|p| &p.result)),
                 diag.and_then(|d| d.source_read_bytes),
                 diag.and_then(|d| d.decode_ms),
                 diag.and_then(|d| d.queue_wait_ms)
@@ -317,9 +318,10 @@ impl RenderQueue {
             .finish_preview(&key, &request);
         trace::record(|| {
             format!(
-                "event=end job={valid_at} consumers={} accepted={} {}",
+                "event=end job={valid_at} consumers={} accepted={} serial={:?} {}",
                 waiters.len(),
                 final_accepted.is_ok(),
+                trace::serial(final_accepted.as_ref().ok().and_then(|p| p.result.as_ref())),
                 trace::cancellation(&cancellation),
             )
         });
