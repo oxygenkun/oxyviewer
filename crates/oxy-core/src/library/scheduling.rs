@@ -23,6 +23,8 @@ pub(crate) struct LibraryIndexQueue {
     library: Arc<Library>,
     files: Arc<FsCatalog>,
     work: Arc<Mutex<LibraryIndexWork>>,
+    // The foreground gate polls cancellation without taking the queue lock.
+    interrupt_idle_wait: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -66,6 +68,7 @@ impl LibraryIndexQueue {
             library,
             files,
             work: Arc::default(),
+            interrupt_idle_wait: Arc::default(),
         }
     }
 
@@ -86,11 +89,25 @@ impl LibraryIndexQueue {
         work.failures.remove(root);
         if let Some(active) = work.activity(root) {
             active.cancelled.store(true, Ordering::Release);
+            self.interrupt_idle_wait.store(true, Ordering::Release);
         }
     }
 
     pub fn schedule(&self, app: CoreRuntime, root: PathBuf) {
         self.enqueue(app, root, false);
+    }
+
+    /// The migration transaction already invalidated each ancestor's index.
+    /// A deferred completion must not absorb that request. Only the new
+    /// destination can join a normal open that raced the post-commit wake.
+    pub(crate) fn schedule_after_migration(
+        &self,
+        app: CoreRuntime,
+        root: PathBuf,
+        destination: &Path,
+    ) {
+        let invalidated = root != destination;
+        self.enqueue(app, root, invalidated);
     }
 
     fn enqueue(&self, app: CoreRuntime, root: PathBuf, replace: bool) {
@@ -111,6 +128,7 @@ impl LibraryIndexQueue {
             }
             work.failures.remove(&root);
             work.pending.push_back(root);
+            self.interrupt_idle_wait.store(true, Ordering::Release);
             if work.running {
                 return;
             }

@@ -576,3 +576,38 @@ allocation during HIF work. Samples cannot isolate the decoder from the
 two temporary sharpening buffers, reveal device residency or bound
 between-frame spikes. These views overlap on unified memory. Neither
 summing them nor subtracting them from RSS gives a scratch budget.
+
+## Another root before idle
+
+After its last batch a background index used to hold the worker and the
+migration lock while waiting for the foreground to go idle. The worker
+now parks the scan with its original ID, releases the directory list
+and serves runnable roots. A new root or cancellation interrupts the
+foreground wait via its existing cancellation check. Final cleanup
+still requires idle and rechecks registration and directory completion.
+A successful migration cancels the old root and replaces the scans of
+ancestors whose completion markers the transaction removed.
+
+Use [the earlier Release driver](#starting-an-index-during-continuous-browsing)
+with the same 36 real local JPEGs, split into two roots with nine photos
+at the top level and nine in a child each. Register A after read 1 and B
+after read 9 of 18 at 80 ms intervals. Compare Core from 8fd590ec with
+deferred completion in order AB, BA, AB. No migration during timing.
+Use fresh data and cache roots for every process. Times in ms from
+driver start. In the idle check, register both immediately.
+
+| Milestone | Original | Deferred cleanup |
+| --- | --- | --- |
+| First tree, browsing | 328, 318, 334 | 328, 330, 334 |
+| Second tree, browsing | 1675, 1679, 1678 | 1012, 1019, 1018 |
+| Committed assets at 1440 ms | 18 + waiting, each run | 18 + 18, each run |
+| Both complete, browsing | 1679, 1685, 1684 | 1671, 1679, 1680 |
+| Both complete, idle | 4, 5, 5 | 5, 5, 5 |
+| Foreground reads P50 / P95 / max, 54 each | 8.07 / 14.36 / 16.86 | 7.20 / 11.71 / 14.03 |
+
+Both completions reported 18 photos. No outstanding leases, shutdown
+under 1 ms. This isolates progress after the last batch. It does not
+bound waits behind a partially written directory or a slow device.
+The focused scheduling and migration checks also exercise late file
+arrival, explicit refresh, a missing completion marker, a migrated
+child with two parked roots and single publication of each new result.

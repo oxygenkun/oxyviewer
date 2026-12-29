@@ -64,6 +64,13 @@ impl AssetPlan<'_> {
         self.buffered.is_some()
     }
 
+    pub(in crate::library) fn wait_for_idle(&self, interrupted: impl Fn() -> bool) {
+        self.reservation
+            .library
+            .foreground
+            .wait_for_background_or_cancel(&|| self.reservation.invalidated() || interrupted());
+    }
+
     pub(in crate::library) fn progress(&self) -> IndexProgress {
         let root = &self.reservation.root;
         IndexProgress {
@@ -256,7 +263,9 @@ impl Library {
         }
         let progress = plan.progress();
         let Some(directory) = plan.directories.pop_front() else {
-            return Ok(AssetStep::Cancelled);
+            // A deferred completion still needs the checks above. Never
+            // enumerate or commit a directory a second time on resumption.
+            return self.finish_or_defer_index(plan, &stopped);
         };
         let bounded =
             plan.buffered.is_some() || matches!(plan.admission, ScanAdmission::Background(_));
@@ -352,16 +361,30 @@ impl Library {
         if let Some(error) = plan.first_error.take() {
             return Err(error);
         }
-        if bounded {
-            // Final reconciliation is not limited to the size of one slice.
+        // A deferred plan keeps its scan reservation and counts only.
+        plan.directories = VecDeque::new();
+        if bounded && matches!(plan.admission, ScanAdmission::UntilIdle) {
             self.foreground.wait_for_background_or_cancel(&cancelled);
         }
+        self.finish_or_defer_index(plan, &stopped)
+    }
+
+    fn finish_or_defer_index(
+        &self,
+        plan: &AssetPlan<'_>,
+        stopped: &impl Fn() -> bool,
+    ) -> Result<AssetStep, LibraryError> {
+        // Reconciliation can touch unbounded old rows. Return the turn
+        // before waiting, leaving the worker and migration gate available.
+        if matches!(plan.admission, ScanAdmission::Background(_)) && self.foreground.is_busy() {
+            return Ok(AssetStep::More);
+        }
         if !self.finish_index(
-            root,
+            &plan.reservation.root,
             plan.scan_id,
             plan.stats.asset_count,
             plan.stats.directory_count,
-            &stopped,
+            stopped,
         )? {
             return Ok(AssetStep::Cancelled);
         }

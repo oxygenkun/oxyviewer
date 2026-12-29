@@ -11,16 +11,29 @@ pub(super) struct Turn {
     root: PathBuf,
     pub(super) token: Arc<AtomicBool>,
     assets: bool,
+    wait_for_idle: bool,
 }
 
 impl LibraryIndexWork {
-    fn next_assets(&mut self) -> Option<Active> {
+    fn next_assets(&mut self, busy: bool) -> Option<Active> {
         // A third listing waits until one of the two existing readers has
         // drained. Within each eligible set, preserve FIFO order.
         if self.ready.len() > MAX_BUFFERED_DIRECTORIES
             && self.ready.iter().filter(|item| item.buffered).count() >= MAX_BUFFERED_DIRECTORIES
         {
             let next = self.ready.iter().position(|item| item.buffered)?;
+            return self.ready.remove(next);
+        }
+        if busy {
+            // A completed listing has no directories left to visit. Keep
+            // its scan ID but let runnable roots use the worker first.
+            let next = self.ready.iter().position(|item| {
+                item.cancelled.load(Ordering::Acquire)
+                    || item
+                        .progress
+                        .as_ref()
+                        .is_some_and(|p| p.pending_directory_count > 0)
+            })?;
             return self.ready.remove(next);
         }
         self.ready.pop_front()
@@ -31,6 +44,7 @@ impl LibraryIndexWork {
             root: active.root.clone(),
             token: Arc::clone(&active.cancelled),
             assets: active.progress.is_some(),
+            wait_for_idle: false,
         };
         self.active = Some(active);
         turn
@@ -50,12 +64,21 @@ impl LibraryIndexWork {
 
 impl LibraryIndexQueue {
     pub(super) fn next(&self) -> Option<Turn> {
+        let busy = self.library.foreground.is_busy();
         let mut work = self.work.lock();
-        if let Some(ready) = work.next_assets() {
+        if let Some(ready) = work.next_assets(busy) {
             return Some(work.activate(ready));
         }
         if let Some(root) = work.pending.pop_front() {
             return Some(work.start_discovery(root));
+        }
+        if let Some(ready) = work.ready.pop_front() {
+            // Only deferred completions remain. Arm under the same lock as
+            // enqueue so a new root cannot miss the wakeup.
+            self.interrupt_idle_wait.store(false, Ordering::Release);
+            let mut turn = work.activate(ready);
+            turn.wait_for_idle = true;
+            return Some(turn);
         }
         work.running = false;
         None
@@ -93,6 +116,11 @@ impl<'a> Worker<'a> {
     fn run_turn(&mut self, turn: Turn) {
         let queue = self.queue;
         let cancelled = || turn.token.load(Ordering::Acquire) || self.app.is_stopping();
+        if turn.wait_for_idle
+            && let Some(plan) = self.plans.get(&turn.root)
+        {
+            plan.wait_for_idle(|| cancelled() || queue.interrupt_idle_wait.load(Ordering::Acquire));
+        }
         let Some(gate) = queue.library.lock_index(&cancelled) else {
             self.plans.remove(&turn.root);
             self.finish(turn, Ok(Outcome::Cancelled));

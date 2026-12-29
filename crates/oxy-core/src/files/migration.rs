@@ -341,6 +341,9 @@ impl FolderMigrationService {
         };
         drop(photo_writes);
         drop(file_actions);
+        // The transaction replaced this root if it was registered. Its
+        // deferred completion must not outlive the index cutover.
+        self.library.index.forget(&source);
         drop(index);
 
         for path in [&source, &destination, source_parent, destination_parent] {
@@ -349,9 +352,11 @@ impl FolderMigrationService {
             self.files.metadata.invalidate_directory(path);
         }
         for root in reindex {
-            self.library
-                .index
-                .schedule(self.files.runtime.clone(), root);
+            self.library.index.schedule_after_migration(
+                self.files.runtime.clone(),
+                root,
+                &destination,
+            );
         }
         self.files.tag_sync.schedule();
         Ok(())

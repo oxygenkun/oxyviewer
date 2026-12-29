@@ -313,10 +313,13 @@ fn fill_directory(root: &Path, count: usize) {
 #[test]
 fn new_root_yields_then_indexes_during_continuous_browsing() {
     let temp = tempdir().unwrap();
-    let root = temp.path().canonicalize().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("first");
+    let second = base.join("second");
     // One foreground wait per entry would take over 19 seconds.
     fill_directory(&root.join("child"), 64);
-    let queue = manual_queue(&[&root]);
+    fill_directory(&second, 3);
+    let queue = manual_queue(&[&root, &second]);
     let (app, events) = CoreRuntime::channel();
     queue.schedule(app.clone(), root.clone());
     std::thread::scope(|scope| {
@@ -343,13 +346,206 @@ fn new_root_yields_then_indexes_during_continuous_browsing() {
                 .is_none()
         );
         assert!(events.try_recv().is_err());
+
+        // A new root arrives only after the first has committed its final
+        // slice. Waiting for idle must leave both cutover and discovery free.
+        let gate = queue
+            .library
+            .index_gate
+            .try_lock_for(Duration::from_secs(1))
+            .unwrap();
+        fs::File::create(root.join("child/arrived-late.jpg")).unwrap();
+        queue.schedule(app.clone(), second.clone());
+        drop(gate);
+        assert!(matches!(
+            events.recv_timeout(Duration::from_secs(3)),
+            Ok(CoreEvent::LibraryDirectoriesIndexed(update)) if update.root_path == second
+        ));
+        let second_scan = queue.asset_search_state(&second).0.unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while committed_assets(&queue, second_scan) < 3 {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _gate = queue
+            .library
+            .index_gate
+            .try_lock_for(Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(queue.asset_search_state(&root), (Some(scan_id), true));
+        assert!(
+            queue
+                .library
+                .completed_index_stats(&second)
+                .unwrap()
+                .is_none()
+        );
+        assert!(events.try_recv().is_err());
         drop(foreground);
     });
-    assert!(
-        matches!(events.try_recv(), Ok(CoreEvent::LibraryIndexed(update))
-        if update.root_path == root && update.asset_count == 64)
-    );
-    assert!(events.try_recv().is_err());
+    let mut completed = events
+        .try_iter()
+        .map(|event| match event {
+            CoreEvent::LibraryIndexed(update) => (update.root_path, update.asset_count),
+            other => panic!("unexpected event {other:?}"),
+        })
+        .collect::<Vec<_>>();
+    completed.sort();
+    assert_eq!(completed, [(root, 64), (second, 3)]);
+}
+
+fn defer_final_commit<'a>(worker: &mut Worker<'a>, turn: Turn) -> crate::jobs::ForegroundGuard<'a> {
+    let queue = worker.queue;
+    let mut plan = worker.plans.remove(&turn.root).unwrap();
+    let gate = queue.library.index_gate.lock();
+    // Inject foreground activity exactly after the final asset commit.
+    let mut foreground = None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let step = queue
+        .library
+        .index_asset_directory(
+            &gate,
+            &mut plan,
+            |progress| {
+                if progress.pending_directory_count == 0 {
+                    foreground = Some(queue.library.foreground.enter_continuation());
+                }
+                queue.update_progress(progress);
+            },
+            || worker.checkpoint(&gate),
+            &|| Instant::now() >= deadline,
+        )
+        .unwrap();
+    assert!(matches!(step, AssetStep::More));
+    assert!(!plan.has_buffered_directory());
+    worker.finish(turn, Ok(Outcome::Ready(plan)));
+    foreground.unwrap()
+}
+
+#[test]
+fn migration_restarts_a_deferred_ancestor_while_another_root_waits_for_idle() {
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let [a, b, destination] = ["A", "B", "C"].map(|name| base.join(name));
+    let source = b.join("moved");
+    fill_directory(&a, 1);
+    fill_directory(&source, 1);
+    let queue = manual_queue(&[&a, &b]);
+    let (app, events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    queue.schedule(app.clone(), a.clone());
+    queue.schedule(app.clone(), b.clone());
+    worker.run_turn(queue.next().unwrap());
+    // A's first checkpoint discovers B. Complete both listings and park
+    // them in order, with A active and B waiting behind it.
+    drop(defer_final_commit(&mut worker, queue.next().unwrap()));
+    worker.run_turn(queue.next().unwrap());
+    let busy = queue.library.foreground.enter_continuation();
+    let child = queue.next().unwrap();
+    assert_eq!(child.root, b);
+    drop(busy);
+    let foreground = defer_final_commit(&mut worker, child);
+    let old_scan = queue.asset_search_state(&b).0.unwrap();
+    let waiting = queue.next().unwrap();
+    assert!(waiting.wait_for_idle && waiting.root == a);
+
+    // Repeat the index portion of folder_migration::commit.
+    {
+        let _cutover = queue.library.index_gate.lock();
+        fs::rename(&source, &destination).unwrap();
+        let mut db = queue.library.write();
+        let tx = db.transaction().unwrap();
+        crate::library::repo::insert_root(&tx, &destination.to_string_lossy()).unwrap();
+        crate::library::repo::index::invalidate_subtree(&tx, &b, &source).unwrap();
+        tx.commit().unwrap();
+    }
+    queue.files.invalidate_directory(&b);
+    queue.schedule_after_migration(app.clone(), b.clone(), &destination);
+    queue.schedule_after_migration(app.clone(), destination.clone(), &destination);
+    queue.schedule(app.clone(), b.clone());
+    assert_eq!(queue.asset_search_state(&b), (None, true));
+    assert_eq!(queue.work.lock().pending.len(), 2);
+    worker.run_turn(waiting);
+    let cancelled = queue.next().unwrap();
+    assert!(cancelled.root == b && cancelled.token.load(Ordering::Acquire));
+    worker.run_turn(cancelled);
+    let restart = queue.next().unwrap();
+    assert!(restart.root == b && !restart.wait_for_idle);
+    worker.run_turn(restart);
+    assert_ne!(queue.asset_search_state(&b).0.unwrap(), old_scan);
+    assert!(queue.search(&b, "moved").unwrap().matches.is_empty());
+
+    drop(foreground);
+    while let Some(turn) = queue.next() {
+        worker.run_turn(turn);
+    }
+    let mut completed = events
+        .try_iter()
+        .filter_map(|event| match event {
+            CoreEvent::LibraryIndexed(update) => Some((update.root_path, update.asset_count)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    completed.sort();
+    assert_eq!(completed, [(a, 1), (b, 0), (destination, 1)]);
+}
+
+#[test]
+fn deferred_completion_rechecks_migration_and_refresh_before_cleanup() {
+    for refresh in [false, true] {
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        fill_directory(&root, 1);
+        let queue = manual_queue(&[&root]);
+        let (app, events) = CoreRuntime::channel();
+        let mut worker = Worker {
+            queue: &queue,
+            app: &app,
+            plans: HashMap::new(),
+        };
+        queue.schedule(app.clone(), root.clone());
+        worker.run_turn(queue.next().unwrap());
+        let foreground = defer_final_commit(&mut worker, queue.next().unwrap());
+        let waiting = queue.next().unwrap();
+        assert!(waiting.wait_for_idle);
+        fs::File::create(root.join("new.jpg")).unwrap();
+        if refresh {
+            queue.refresh(app.clone(), &root).unwrap();
+            assert!(waiting.token.load(Ordering::Acquire));
+            worker.run_turn(waiting);
+            drop(foreground);
+        } else {
+            {
+                let _cutover = queue.library.index_gate.lock();
+                forget_directory_completion(&queue.library.write(), &root).unwrap();
+            }
+            drop(foreground);
+            worker.run_turn(waiting);
+        }
+        assert_eq!(queue.asset_search_state(&root), (None, true));
+        assert!(
+            queue
+                .library
+                .completed_index_stats(&root)
+                .unwrap()
+                .is_none()
+        );
+        while let Some(turn) = queue.next() {
+            worker.run_turn(turn);
+        }
+        let counts = events
+            .try_iter()
+            .filter_map(|event| match event {
+                CoreEvent::LibraryIndexed(update) => Some(update.asset_count),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counts, [2]);
+    }
 }
 
 #[test]
