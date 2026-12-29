@@ -491,8 +491,8 @@ node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json te
 
 修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。
 只改一端可选 `pnpm test:zoom:web` 或 `pnpm test:zoom:rust`。
-总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、资源恢复、目录缩略图和 HEIF 瓦片，
-后者检查 GPUI 单图、JPEG 区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
+总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、RAW 中间图折返、资源恢复、目录缩略图和 HEIF 瓦片，
+后者检查 GPUI 单图、JPEG 适屏回退、区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 
