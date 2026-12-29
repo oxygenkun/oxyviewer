@@ -182,6 +182,47 @@ test("attributes late neighbor conversions to the originating input without infe
   assert.equal(work.superseded.sourceBytes, 100);
 });
 
+test("pairs a live neighbor transfer with its Full consumer without counting a cache hit or wasted work", () => {
+  const sent = "selection=1 neighbor=0 decode_us=141225 source_bytes=123 pixel_bytes=0 current=false handed_to=2";
+  const received = "selection=2 predecoded=joined";
+  const abandoned = "selection=2 neighbor=0 decode_us=370 current=false";
+  const report = gpuiZoomReport([[received, log, sent, abandoned].join("\n")]);
+  assert.equal(report.total.predecodedHitCount, null);
+  assert.equal(report.byDelay[0].predecodedJoinedCount, null);
+  assert.equal(report.byDelay[50].predecodedJoinedCount, 1);
+  assert.equal(report.sessions[0].first.neighborDecodes[0].handedTo, 2);
+  assert.equal(report.sessions[0].slowestViewport.predecodedJoin, "confirmed");
+  assert.equal(report.byDelay[0].neighborWork.handedOff.elapsedMs, 141.225);
+  assert.equal(report.total.neighborWork.handedOff.sourceBytes, 123);
+  assert.equal(report.total.neighborWork.superseded.elapsedMs, 0.37);
+  assert.equal(report.total.neighborWork.unconfirmed, null);
+  for (const extra of [sent.replace("neighbor=0", "neighbor=1"), received, "selection=2 predecoded=hit"]) {
+    assert.throws(() => gpuiZoomReport([[log, sent, received, extra].join("\n")]), /neighbor/);
+  }
+  for (const target of ["1", "5", "?"]) {
+    assert.throws(() => gpuiZoomReport([log + "\n" + sent.replace("handed_to=2", "handed_to=" + target)]), /handoff/);
+  }
+});
+
+test("keeps unpaired handoffs separate across window processes and preserves old decode records", () => {
+  const win = JSON.parse(windowReport);
+  const decode = { selection: 1, neighbor: 0, decode_us: 200, current: "false" };
+  win.samples[0].measurements.push({ ...decode, handed_to: 2 });
+  win.samples[1].measurements.push(decode, { selection: 2, predecoded: "joined" });
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  assert.equal(report.total.predecodedJoinedCount, null);
+  assert.equal(report.total.unconfirmedJoinCount, 1);
+  assert.equal(report.total.neighborWork.handedOff, null);
+  assert.equal(report.total.neighborWork.unconfirmed.count, 2);
+  assert.equal(report.total.neighborWork.superseded.count, 0);
+  assert.equal(report.sessions[1].slowestViewport.predecodedJoin, "unconfirmed");
+  win.samples[1].measurements.pop();
+  const legacy = gpuiZoomReport([JSON.stringify(win)]);
+  assert.equal(legacy.total.neighborWork.superseded.count, 1);
+  assert.equal(legacy.total.neighborWork.unconfirmed.count, 1);
+  assert.equal(legacy.total.unconfirmedJoinCount, null);
+});
+
 test("counts consumed predecoded Full pixels once per selection, independently of preview reuse", () => {
   const recorded = [
     "selection=1 neighbor=0 decode_us=500 current=true", "sample=1 preview_reused=true",

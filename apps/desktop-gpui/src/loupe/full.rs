@@ -201,6 +201,7 @@ impl Job {
         selected: &Selection,
         projection: ImageProjection,
     ) -> Result<(), String> {
+        let identity = super::warm::recent::Identity::from_projection(&projection);
         let shared = selected.take_original(self.request.id, &projection);
         let mut result = projection.result.ok_or("No full artifact")?;
         use oxy_core::contracts::MediaSatisfaction;
@@ -289,18 +290,25 @@ impl Job {
                 .map_err(|e| format!("Large JPEG ({:?}): {e}", result.geometry))?;
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }
+        let cancelled = || !selected.current(self.request.id) || app.runtime.is_stopping();
         let mut pixels =
             if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry) {
                 if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
                     println!("selection={} predecoded=hit", self.request.id);
                 }
                 warm
+            } else if let Some(source) = identity
+                .as_ref()
+                .and_then(|key| self.warm.join(self.request.id, key, &bytes, cancelled))
+            {
+                if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
+                    println!("selection={} predecoded=joined", self.request.id);
+                }
+                super::warm::Pixels::Source(source)
             } else {
                 super::warm::Pixels::Source(
-                    oxy_media::full_artifact_source(&bytes, &result, || {
-                        !selected.current(self.request.id) || app.runtime.is_stopping()
-                    })
-                    .map_err(|e| e.to_string())?,
+                    oxy_media::full_artifact_source(&bytes, &result, cancelled)
+                        .map_err(|e| e.to_string())?,
                 )
             };
         drop(bytes);

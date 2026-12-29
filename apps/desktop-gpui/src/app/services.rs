@@ -429,6 +429,7 @@ impl Services {
                         };
                         projection
                     };
+                    let key = recent::Identity::from_projection(&projection);
                     let Some(mut result) = projection.result else {
                         break;
                     };
@@ -460,16 +461,41 @@ impl Services {
                         break;
                     }
                     let start = trace.then(std::time::Instant::now);
-                    let cancelled = || {
-                        !neighbor_selection.current(id)
-                            || app.runtime.is_stopping()
-                            || cache.available(generation).is_none()
-                    };
-                    let pixels = oxy_media::full_artifact_source(&bytes, &result, cancelled)
-                        .and_then(|pixels| crate::loupe::warm::Pixels::prepare(pixels, cancelled));
+                    let stale =
+                        || app.runtime.is_stopping() || cache.available(generation).is_none();
+                    let bytes = Arc::new(bytes);
+                    let decoding = key.and_then(|key| cache.decoding(generation, key, &bytes));
+                    let source = oxy_media::full_artifact_source(&bytes, &result, || {
+                        stale()
+                            || !(neighbor_selection.current(id)
+                                || decoding
+                                    .as_ref()
+                                    .and_then(|d| d.consumer.get())
+                                    .is_some_and(|(owner, _)| neighbor_selection.current(*owner)))
+                    });
+                    // Stop accepting claims before preparing speculative frames.
+                    let consumer = decoding.and_then(|d| d.consumer.get().cloned());
+                    let mut handed_to = None;
+                    let pixels = source.ok().and_then(|pixels| {
+                        if let Some((owner, tx)) = consumer {
+                            if !stale()
+                                && neighbor_selection.current(owner)
+                                && tx.send(pixels).is_ok()
+                            {
+                                handed_to = Some(owner);
+                            }
+                            return None;
+                        }
+                        crate::loupe::warm::Pixels::prepare(pixels, || {
+                            stale() || !neighbor_selection.current(id)
+                        })
+                        .ok()
+                    });
                     if let Some(start) = start {
+                        let handoff = handed_to
+                            .map_or_else(String::new, |owner| format!(" handed_to={owner}"));
                         println!(
-                            "selection={id} neighbor={rank} decode_us={} source_bytes={} pixel_bytes={} current={}",
+                            "selection={id} neighbor={rank} decode_us={} source_bytes={} pixel_bytes={} current={}{handoff}",
                             start.elapsed().as_micros(),
                             bytes.len(),
                             pixels
@@ -478,7 +504,7 @@ impl Services {
                             neighbor_selection.current(id)
                         );
                     }
-                    let Ok(pixels) = pixels else {
+                    let Some(pixels) = pixels else {
                         break;
                     };
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {

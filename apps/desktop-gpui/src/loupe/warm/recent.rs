@@ -354,14 +354,19 @@ mod tests {
         assert!(Identity::from_projection(&p).is_none());
     }
 
-    #[test]
-    fn jpeg_overlap_distinguishes_policy_changes_from_file_replacement() {
+    fn jpeg_projection() -> ImageProjection {
         let mut p = projection();
         p.path = "test.jpg".into();
         p.level = RenderLevel::Full;
         let result = p.result.as_mut().unwrap();
         result.render_level = RenderLevel::Full;
         result.kind = PreviewKind::Original;
+        p
+    }
+
+    #[test]
+    fn jpeg_overlap_distinguishes_policy_changes_from_file_replacement() {
+        let mut p = jpeg_projection();
         let key = Identity::from_projection(&p).unwrap();
         p.source_revision = "new-cache-directory".into();
         assert!(key.same_source(&p));
@@ -398,6 +403,68 @@ mod tests {
         assert!(cache.select().get(&key(&p)).is_none());
         facts(&mut p).source.revision_id.clear();
         assert!(Identity::from_projection(&p).is_none());
+    }
+
+    #[test]
+    fn only_matching_jpeg_full_can_claim_a_decode_before_invalidation() {
+        let cache = Warm::default();
+        let mut p = jpeg_projection();
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let generation = cache.begin(std::slice::from_ref(&p.path));
+        let producer = cache.decoding(generation, key(), &bytes).unwrap();
+        p.valid_at += 1;
+        let other = Identity::from_projection(&p).unwrap();
+        assert!(cache.join(2, &other, &bytes, || false).is_none());
+        assert!(cache.join(2, &key(), &[1, 2, 4], || false).is_none());
+        assert!(cache.join(2, &key(), &bytes, || true).is_none());
+        assert!(producer.consumer.get().is_none());
+        cache.clear();
+        assert!(cache.decoding(generation, key(), &bytes).is_none());
+        assert!(cache.join(2, &key(), &bytes, || false).is_none());
+    }
+
+    #[test]
+    fn jpeg_decode_handoff_moves_pixels_once_and_wakes_on_failure_or_clear() {
+        use std::time::{Duration, Instant};
+        for outcome in ["success", "failed", "cleared"] {
+            let cache = Warm::default();
+            let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+            let bytes = Arc::new(vec![1, 2, 3]);
+            let generation = cache.begin(&["test.jpg".into()]);
+            let producer = cache.decoding(generation, key(), &bytes).unwrap();
+            std::thread::scope(|scope| {
+                let delivery = scope.spawn(|| cache.join(2, &key(), &bytes, || false));
+                let start = Instant::now();
+                while producer.consumer.get().is_none() {
+                    assert!(start.elapsed() < Duration::from_secs(2));
+                    std::thread::yield_now();
+                }
+                let (id, tx) = producer.consumer.get().unwrap();
+                assert_eq!(*id, 2);
+                assert!(cache.join(3, &key(), &bytes, || false).is_none());
+                match outcome {
+                    "success" => {
+                        let image = RgbaImage::new(8, 6);
+                        let address = image.as_ptr();
+                        tx.send(NativePixels::Rgba(image)).unwrap();
+                        let Some(NativePixels::Rgba(received)) = delivery.join().unwrap() else {
+                            panic!("expected transferred pixels");
+                        };
+                        assert_eq!(received.as_ptr(), address);
+                    }
+                    "failed" => {
+                        drop(producer);
+                        assert!(delivery.join().unwrap().is_none());
+                    }
+                    _ => {
+                        cache.clear();
+                        assert!(delivery.join().unwrap().is_none());
+                        assert!(tx.send(NativePixels::Rgba(RgbaImage::new(8, 6))).is_err());
+                    }
+                }
+            });
+        }
     }
 
     fn key(id: usize) -> Identity {

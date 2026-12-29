@@ -1,5 +1,6 @@
 //! Selected previews and prefetched full images share one CPU pixel budget.
 //! Neither retains resource leases, GPUI drawables or textures.
+mod decoding;
 pub(crate) mod recent;
 use image::Frame;
 use oxy_core::contracts::PreviewGeometry;
@@ -23,6 +24,7 @@ struct State {
     entries: Vec<Entry>,
     // The single neighbor worker has pixels but is still hashing the source.
     publishing: Option<PathBuf>,
+    decoding: std::sync::Weak<decoding::Decoding>,
     recent: recent::Recent,
 }
 struct Entry {
@@ -148,6 +150,7 @@ impl Warm {
     pub fn clear(&self) {
         let mut state = self.0.lock().unwrap();
         state.generation += 1;
+        state.decoding = Default::default();
         state.publishing = None;
         let entries = std::mem::take(&mut state.entries);
         let recent = state.recent.clear();
@@ -160,6 +163,7 @@ impl Warm {
     pub fn begin(&self, paths: &[PathBuf]) -> u64 {
         let mut state = self.0.lock().unwrap();
         state.generation += 1;
+        state.decoding = Default::default();
         state.publishing = None;
         let retired: Vec<_> = state
             .entries

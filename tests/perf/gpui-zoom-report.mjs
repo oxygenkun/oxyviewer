@@ -97,6 +97,16 @@ function loupeRequests(trace) {
 // worker finishes after leave. A returned buffer is not evidence of a hit.
 function neighborDecodes(measurements, count) {
   const grouped = new Map();
+  const joined = new Map();
+  const sent = new Set();
+  // The two workers can report in either order. Pair them before grouping by delay.
+  for (const { predecoded, selection } of measurements) {
+    if (predecoded !== "joined") continue;
+    if (!Number.isSafeInteger(selection) || selection < 2 || selection > count || joined.has(selection)) {
+      throw new Error("Invalid or duplicate neighbor join");
+    }
+    joined.set(selection, "unconfirmed");
+  }
   for (const row of measurements) {
     if (!("neighbor" in row && "decode_us" in row)) continue;
     const { selection, neighbor: rank, decode_us: us, current } = row;
@@ -107,11 +117,34 @@ function neighborDecodes(measurements, count) {
     for (const key of ["source_bytes", "pixel_bytes"]) {
       if (key in row && (!Number.isSafeInteger(row[key]) || row[key] < 0)) throw new Error("Invalid neighbor bytes");
     }
-    entries.push({ rank, decodeUs: us, current: current === "true",
-      sourceBytes: row.source_bytes ?? null, pixelBytes: row.pixel_bytes ?? null });
+    const entry = { rank, decodeUs: us, current: current === "true",
+      sourceBytes: row.source_bytes ?? null, pixelBytes: row.pixel_bytes ?? null };
+    if ("handed_to" in row) {
+      const target = row.handed_to;
+      if (!Number.isSafeInteger(target) || target <= selection || target > count || sent.has(target) || entry.current) {
+        throw new Error("Invalid or duplicate neighbor handoff");
+      }
+      sent.add(target);
+      entry.handedTo = target;
+      entry.handoff = joined.has(target) ? "handedOff" : "unconfirmed";
+      if (joined.has(target)) joined.set(target, "confirmed");
+    }
+    entries.push(entry);
     grouped.set(selection, entries);
   }
-  return grouped;
+  // Early captures had only the consumer marker. Do not guess which prior
+  // conversion supplied the pixels or count a possible donor as wasted work.
+  let lastUnconfirmed = 0;
+  for (const [target, status] of joined) {
+    if (status === "unconfirmed") lastUnconfirmed = Math.max(lastUnconfirmed, target);
+  }
+  for (const [owner, entries] of grouped) {
+    if (owner >= lastUnconfirmed) continue;
+    for (const entry of entries) {
+      if (!entry.current) entry.handoff ??= "unconfirmed";
+    }
+  }
+  return { grouped, joined };
 }
 
 function neighborWork(rows) {
@@ -122,7 +155,10 @@ function neighborWork(rows) {
     return { count: entries.length, elapsedMs: sum("decodeUs") / 1000, sourceBytes: sum("sourceBytes"),
       pixelBytes: sum("pixelBytes"), decodeMs: distribution(entries.map(e => e.decodeUs / 1000)) };
   }
-  return { current: work(decodes.filter(e => e.current)), superseded: work(decodes.filter(e => !e.current)) };
+  const groups = Map.groupBy(decodes, e => e.handoff ?? (e.current ? "current" : "superseded"));
+  return { current: work(groups.get("current") ?? []), superseded: work(groups.get("superseded") ?? []),
+    handedOff: groups.has("handedOff") ? work(groups.get("handedOff")) : null,
+    unconfirmed: groups.has("unconfirmed") ? work(groups.get("unconfirmed")) : null };
 }
 
 function selections(measurements, files, run, trace = []) {
@@ -140,10 +176,13 @@ function selections(measurements, files, run, trace = []) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
   const requests = loupeRequests(trace);
-  const neighbors = neighborDecodes(measurements, count);
+  const { grouped: neighbors, joined } = neighborDecodes(measurements, count);
   const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
   // Only a selected Full consuming the pixels is a hit. Older markers had no selection ID.
   const predecoded = new Set(measurements.filter(row => row.predecoded === "hit").map(row => row.selection));
+  for (const target of joined.keys()) {
+    if (predecoded.has(target)) throw new Error("Conflicting neighbor hit and join");
+  }
   const previews = Map.groupBy(measurements.filter(row => Number.isSafeInteger(row.sample)), row => row.sample);
   return Array.from({ length: count }, (_, i) => {
     const selection = i + 1;
@@ -178,6 +217,7 @@ function selections(measurements, files, run, trace = []) {
       zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
       originalShared: shared.has(selection) ? true : null,
       predecodedHit: predecoded.has(selection) ? true : null,
+      predecodedJoin: joined.get(selection) ?? null,
       neighborDecodes: neighbors.get(selection) ?? [],
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, leave };
@@ -190,6 +230,8 @@ function summarize(rows) {
     ...zoomResponses(rows),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
     predecodedHitCount: rows.filter(row => row.predecodedHit).length || null,
+    predecodedJoinedCount: rows.filter(row => row.predecodedJoin === "confirmed").length || null,
+    unconfirmedJoinCount: rows.filter(row => row.predecodedJoin === "unconfirmed").length || null,
     neighborWork: neighborWork(rows),
     ...Object.fromEntries(["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
       "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"].map(key =>
