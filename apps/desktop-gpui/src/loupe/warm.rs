@@ -5,7 +5,7 @@ pub(crate) mod recent;
 use image::Frame;
 use oxy_core::{
     contracts::{AssetKind, PreviewGeometry},
-    resources::neighbors::{Admission, NeighborPressure, admission},
+    resources::neighbors::{Admission, NeighborPressure, admission, rgb_tiles_fit},
 };
 use oxy_media::NativePixels;
 use sha2::{Digest, Sha256};
@@ -167,24 +167,24 @@ impl Pixels {
         encoded_capacity: usize,
         mut available: impl FnMut() -> Option<usize>,
     ) -> Result<Option<Self>, oxy_media::MediaError> {
-        if matches!(source, NativePixels::Rgba(_)) {
-            return Ok(Some(Self::Source(source)));
-        }
+        let rgb_capacity = match &source {
+            NativePixels::Rgba(_) => return Ok(Some(Self::Source(source))),
+            NativePixels::Rgb(p) | NativePixels::Transposed(p, _) => p.as_raw().capacity(),
+        };
         let size = source.dimensions();
-        let pixels = u64::from(size.0) * u64::from(size.1);
         let mut frames = Vec::new();
         let mut bytes = 0;
         for (x, y, w, h) in tile_rects(size) {
-            // Fit can arrive during decode or conversion. Distant JPEGs
-            // still hold their encoded input and RGB source alongside the
-            // tiles. Repeat admission with the actual oriented dimensions.
+            // A newly retained Fit can consume space between any two tiles.
             let free = available().ok_or(oxy_media::MediaError::Cancelled)?;
-            let fits = if kind == AssetKind::Jpeg && rank > 0 {
-                admission(kind, rank, Some(size.into()), free, encoded_capacity) != Admission::Skip
-            } else {
-                pixels <= free as u64 / 4
-            };
-            if !fits {
+            if !rgb_tiles_fit(
+                kind,
+                rank,
+                size.into(),
+                free,
+                encoded_capacity,
+                rgb_capacity,
+            ) {
                 return Ok(None);
             }
             let frame = source.bgra_frame(x, y, w, h)?;
@@ -992,6 +992,37 @@ mod tests {
         assert!(cache.contains(raw));
         assert!(cache.take(raw, b"replacement", None).is_none());
         assert!(!loupe.check_raw_after_draw(true, true, Some(raw), &cache));
+    }
+
+    #[test]
+    #[ignore = "requires nikon_z_6.tif"]
+    fn distant_camera_tiff_skips_tiles_when_only_output_fits() {
+        use oxy_media::types::{PreviewPriority, RenderLevel};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_z_6.tif");
+        let scratch = tempfile::tempdir().unwrap();
+        let result = oxy_media::preview(
+            &path,
+            scratch.path(),
+            RenderLevel::Full,
+            PreviewPriority::Preload,
+            AssetKind::Tiff,
+            &Default::default(),
+        )
+        .unwrap();
+        let bytes = std::fs::read(&result.path).unwrap();
+        let source = oxy_media::full_artifact_source(&bytes, &result, || false).unwrap();
+        assert!(matches!(source, NativePixels::Rgb(_)));
+        assert_eq!(source.dimensions(), (6048, 4024));
+        let mut checks = 0;
+        let tiles = Pixels::prepare(source, AssetKind::Tiff, 1, bytes.capacity(), || {
+            checks += 1;
+            Some(98_117_632)
+        })
+        .unwrap();
+        assert!(tiles.is_none());
+        assert_eq!(checks, 1);
     }
 
     #[test]

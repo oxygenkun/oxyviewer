@@ -1162,6 +1162,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn distant_rgb_conversion_charges_the_source_and_input_until_the_last_tile() {
+        let width = 4097;
+        let encoded = 315;
+        let new_source = || {
+            // Native decoders may return a buffer with unused capacity.
+            let mut bytes = Vec::with_capacity(width * 3 + 128);
+            bytes.resize(width * 3, 1);
+            let capacity = bytes.capacity();
+            let image = image::RgbImage::from_raw(width as u32, 1, bytes).unwrap();
+            (NativePixels::Rgb(image), capacity + width * 4 + encoded)
+        };
+        for kind in [
+            AssetKind::Tiff,
+            AssetKind::Png,
+            AssetKind::Raw,
+            AssetKind::Jpeg,
+        ] {
+            let (source, peak) = new_source();
+            let mut checks = 0;
+            let outcome = Pixels::prepare(source, kind, 1, encoded, || {
+                checks += 1;
+                Some(peak - usize::from(checks > 1))
+            })
+            .unwrap();
+            assert!(outcome.is_none(), "{kind:?} exceeded its conversion budget");
+            assert_eq!(checks, 2);
+            let (source, peak) = new_source();
+            assert!(
+                Pixels::prepare(source, kind, 1, encoded, || Some(peak))
+                    .unwrap()
+                    .is_some()
+            );
+            let (source, _) = new_source();
+            assert!(
+                Pixels::prepare(source, kind, 0, encoded, || Some(4 * width))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+
+    #[test]
     fn distant_jpeg_rechecks_the_live_working_set_between_tiles() {
         let cache = Warm::default();
         let generation = cache.begin(&[]);

@@ -100,11 +100,7 @@ pub fn admission(
     } else {
         available / 4
     };
-    if let Some(size) = size
-        && (u64::from(size.width) * u64::from(size.height) > max_pixels as u64
-            || (matches!(kind, AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
-                && size.width.max(size.height) < 4096))
-    {
+    if size.is_some_and(|size| !fits(kind, size, max_pixels)) {
         return Admission::Skip;
     }
     if kind == AssetKind::Heif
@@ -113,6 +109,31 @@ pub fn admission(
         return Admission::CachedOnly;
     }
     Admission::Full
+}
+
+fn fits(kind: AssetKind, size: oxy_media::ImageDimensions, max_pixels: usize) -> bool {
+    let small_original = matches!(kind, AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
+        && size.width.max(size.height) < 4096;
+    !small_original && u64::from(size.width) * u64::from(size.height) <= max_pixels as u64
+}
+
+/// After decode the layout is known, including for RAW and TIFF artifacts.
+/// Distant RGB conversions keep both allocations until all BGRA tiles exist.
+pub fn rgb_tiles_fit(
+    kind: AssetKind,
+    rank: usize,
+    size: oxy_media::ImageDimensions,
+    available: usize,
+    encoded_capacity: usize,
+    rgb_capacity: usize,
+) -> bool {
+    if rank == 0 {
+        return u64::from(size.width) * u64::from(size.height) <= available as u64 / 4;
+    }
+    let remaining = available
+        .saturating_sub(encoded_capacity)
+        .saturating_sub(rgb_capacity);
+    fits(kind, size, remaining / 4)
 }
 
 #[cfg(test)]
@@ -190,6 +211,22 @@ mod tests {
             admission(AssetKind::Png, 1, size, free, encoded),
             Admission::Full
         );
+    }
+
+    #[test]
+    fn distant_rgb_tiles_use_decoded_capacity_including_padding() {
+        let size = (6048, 4024).into();
+        let encoded = 26_960_927;
+        let rgb = 73_011_456;
+        let peak = encoded + rgb + 97_348_608;
+        let tiff =
+            |rank, size, free, rgb| rgb_tiles_fit(AssetKind::Tiff, rank, size, free, encoded, rgb);
+        assert!(tiff(1, size, peak, rgb));
+        assert!(!tiff(1, size, peak, rgb + 1));
+        assert!(!tiff(1, size, 98_117_632, rgb));
+        assert!(tiff(0, size, 98_117_632, rgb));
+        assert!(!tiff(1, size, usize::MAX, usize::MAX));
+        assert!(!tiff(1, (u32::MAX, u32::MAX).into(), usize::MAX, 0));
     }
 
     #[test]
