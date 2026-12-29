@@ -327,7 +327,7 @@ fn pixels(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let pixels = if jpeg_preview {
+    let mut pixels = if jpeg_preview {
         jpeg::preview(bytes, decoder, orientation, &cancelled)?
     } else {
         if input.len() != bytes.len() {
@@ -383,6 +383,24 @@ fn pixels(
             fit(image, geometry, edge)?
         }
     };
+    // Keep the established RGBA allocation and profile transform. The
+    // selected TIFF upgrade can borrow the existing idle color helper.
+    if matches!(read, DecodeCheck::Zoom { .. })
+        && let Some(profile) = profile.as_deref()
+        && geometry.is_none()
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && !is_generated_srgb(profile)
+    {
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if let Some(result) =
+            jpeg::parallel_color(pixels.as_mut(), profile, PixelFormat::RGBA_8, read)
+        {
+            result?;
+            return finish_pixels(pixels, None, &cancelled).map(NativePixels::Rgba);
+        }
+    }
     finish_pixels(pixels, profile.as_deref(), &cancelled).map(NativePixels::Rgba)
 }
 
@@ -904,8 +922,47 @@ mod tests {
     #[test]
     #[ignore = "requires the Nikon Z6 camera TIFF"]
     fn full_tile_source_matches_every_nikon_z6_png_pixel() {
+        let bytes = camera_png("nikon_z_6.tif");
+        assert!(
+            pixel_decoder(&bytes)
+                .unwrap()
+                .icc_profile()
+                .unwrap()
+                .is_none()
+        );
+        assert_rgb_tiles(&bytes);
+    }
+
+    #[test]
+    #[ignore = "requires the Nikon D850 camera TIFF"]
+    fn full_tile_source_matches_every_nikon_d850_png_pixel() {
+        let bytes = camera_png("nikon_d850.tif");
+        let profile = pixel_decoder(&bytes)
+            .unwrap()
+            .icc_profile()
+            .unwrap()
+            .unwrap();
+        assert_eq!(profile.len(), 492);
+        let requested = std::cell::Cell::new(false);
+        let zoom = DecodeCheck::Zoom {
+            requested: &|| {
+                requested.set(true);
+                true
+            },
+            cancelled: &|| false,
+        };
+        let actual = pixels(&bytes, None, 16_384, zoom).unwrap();
+        assert!(requested.get());
+        assert!(matches!(actual, NativePixels::Rgba(_)));
+        let expected = pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
+        let expected = expected.into_rgba(|| false).unwrap();
+        assert_tiles(actual, expected);
+    }
+
+    fn camera_png(name: &str) -> Vec<u8> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/cameras/nikon_z_6.tif");
+            .join("../../tests/fixtures/cameras")
+            .join(name);
         let scratch = tempfile::tempdir().unwrap();
         let full = crate::pipeline::system::preview(
             &path,
@@ -922,7 +979,7 @@ mod tests {
             image::guess_format(&bytes).unwrap(),
             image::ImageFormat::Png
         );
-        assert_rgb_tiles(&bytes);
+        bytes
     }
 
     #[test]
@@ -939,7 +996,11 @@ mod tests {
     fn assert_rgb_tiles(bytes: &[u8]) {
         let native = pixels(bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
         assert!(matches!(native, NativePixels::Rgb(_)));
-        let expected = into_bgra_frame(image::load_from_memory(bytes).unwrap().into_rgba8());
+        assert_tiles(native, image::load_from_memory(bytes).unwrap().into_rgba8());
+    }
+
+    fn assert_tiles(native: NativePixels, expected: RgbaImage) {
+        let expected = into_bgra_frame(expected);
         let (w, h) = expected.buffer().dimensions();
         assert_eq!(native.dimensions(), (w, h));
         for y in (0..h).step_by(1024) {

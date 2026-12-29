@@ -439,6 +439,14 @@ when their long edge exceeds 4096 px and no orientation, geometry,
 resize or ICC conversion is required. A tagged PNG or alpha channel
 keeps the existing RGBA path.
 
+A centered 100% [TIFF upgrade](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
+can borrow the idle JPEG helper for the ICC conversion of an uncropped
+PNG. Recheck the selection and view at conversion time. Split only at
+whole pixels and keep the original RGBA layout. Each half uses a private
+transform and checks cancellation at least every 256 Ki pixels. The
+existing 32 Mi pixel threshold and four-way host minimum apply. A busy
+helper leaves the original serial conversion in place.
+
 On a [TIFF](research/2026-12-30-gpui-cancel.md#centering-a-tiff-upgrade)
 or [RAW](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)
 interim upgrade, GPUI can learn the centered 100% view while Full is

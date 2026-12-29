@@ -384,7 +384,16 @@ impl Job {
             Pixels::Source(source)
         } else {
             LoupeStage::FullDecodeStarted.record(id);
-            let decoded = oxy_media::zoom_artifact_source(&bytes, &result, || centered, cancelled);
+            // An interim can finish long before color conversion starts.
+            // Only lend the idle helper to a still-centered TIFF upgrade.
+            let zooming = || {
+                use oxy_core::contracts::AssetKind;
+                centered
+                    || (upgrading
+                        && AssetKind::from_path(&self.request.path) == Some(AssetKind::Tiff)
+                        && selected.upgrade_view(id).is_some())
+            };
+            let decoded = oxy_media::zoom_artifact_source(&bytes, &result, zooming, cancelled);
             Pixels::Source(decoded.map_err(|e| e.to_string())?)
         };
         pixels.record_storage(id, bytes.capacity());

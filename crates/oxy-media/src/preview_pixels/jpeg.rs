@@ -7,6 +7,7 @@ use fast_image_resize::{
     pixels::U8x3,
 };
 use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, math::Rect, metadata::Orientation};
+use lcms2::PixelFormat;
 use std::{
     num::NonZeroU32,
     sync::{
@@ -22,10 +23,11 @@ static HELPER: Mutex<()> = Mutex::new(());
 fn convert_bands(
     pixels: &mut [u8],
     profile: &[u8],
+    layout: PixelFormat,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), MediaError> {
-    let transform = super::srgb_transform(profile, lcms2::PixelFormat::RGB_8)?;
-    for band in pixels.chunks_mut(3 * 256 * 1024) {
+    let transform = super::srgb_transform(profile, layout)?;
+    for band in pixels.chunks_mut(layout.bytes_per_pixel() * 256 * 1024) {
         transform.transform_in_place(band);
         if cancelled() {
             return Err(MediaError::Cancelled);
@@ -39,19 +41,29 @@ pub(super) fn convert_dcf(
     profile: &[u8],
     read: super::DecodeCheck<'_>,
 ) -> Result<(), MediaError> {
+    let layout = PixelFormat::RGB_8;
+    parallel_color(pixels, profile, layout, read)
+        .unwrap_or_else(|| convert_bands(pixels, profile, layout, read.cancellation()))
+}
+
+pub(super) fn parallel_color(
+    pixels: &mut [u8],
+    profile: &[u8],
+    layout: PixelFormat,
+    read: super::DecodeCheck<'_>,
+) -> Option<Result<(), MediaError>> {
     if let super::DecodeCheck::Zoom {
         requested,
         cancelled,
     } = read
-        && pixels.len() >= 3 * 32 * 1024 * 1024
+        && pixels.len() >= layout.bytes_per_pixel() * 32 * 1024 * 1024
         && requested()
         && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
         && let Ok(_slot) = HELPER.try_lock()
-        && let Some(result) = convert_halves(pixels, profile, cancelled)
     {
-        return result;
+        return convert_halves(pixels, profile, layout, cancelled);
     }
-    convert_bands(pixels, profile, read.cancellation())
+    None
 }
 
 // Split on a whole pixel. Each thread owns its LCMS transform and its
@@ -59,18 +71,22 @@ pub(super) fn convert_dcf(
 fn convert_halves(
     pixels: &mut [u8],
     profile: &[u8],
+    layout: PixelFormat,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<Result<(), MediaError>> {
-    let (left, right) = pixels.split_at_mut(pixels.len() / 6 * 3);
+    let stride = layout.bytes_per_pixel();
+    let (left, right) = pixels.split_at_mut(pixels.len() / stride / 2 * stride);
     thread::scope(|scope| {
         let worker = thread::Builder::new()
             .name("zoom-color".into())
-            .spawn_scoped(scope, move || convert_bands(right, profile, cancelled))
+            .spawn_scoped(scope, move || {
+                convert_bands(right, profile, layout, cancelled)
+            })
             .ok()?;
-        let result = convert_bands(left, profile, cancelled);
+        let result = convert_bands(left, profile, layout, cancelled);
         let other = worker
             .join()
-            .unwrap_or_else(|_| Err(MediaError::CacheArtifact("JPEG color worker failed".into())));
+            .unwrap_or_else(|_| Err(MediaError::CacheArtifact("Color worker failed".into())));
         Some(result.and(other))
     })
 }
@@ -426,15 +442,21 @@ mod tests {
 
     #[test]
     fn full_tile_source_converts_large_dcf_halves_exactly_and_stops_both() {
+        for layout in [PixelFormat::RGB_8, PixelFormat::RGBA_8] {
+            check_color_halves(layout);
+        }
+    }
+
+    fn check_color_halves(layout: PixelFormat) {
         use std::sync::atomic::AtomicUsize;
         let profile = crate::formats::jpeg::color::adobe_rgb().unwrap();
         // Split inside a row. Both halves include a short final band.
-        let mut actual: Vec<_> = (0..(3 * 4097 * 129))
+        let mut actual: Vec<_> = (0..(layout.bytes_per_pixel() * 4097 * 129))
             .map(|i| (i ^ (i >> 9)) as u8)
             .collect();
         let mut expected = actual.clone();
-        convert_bands(&mut expected, profile, &|| false).unwrap();
-        convert_halves(&mut actual, profile, &|| false)
+        convert_bands(&mut expected, profile, layout, &|| false).unwrap();
+        convert_halves(&mut actual, profile, layout, &|| false)
             .unwrap()
             .unwrap();
         assert!(actual == expected);
@@ -444,13 +466,15 @@ mod tests {
             checks.fetch_add(1, Ordering::Relaxed);
             true
         };
-        let result = convert_halves(&mut actual, profile, &cancelled).unwrap();
+        let result = convert_halves(&mut actual, profile, layout, &cancelled).unwrap();
         assert!(matches!(result, Err(MediaError::Cancelled)));
         assert_eq!(checks.load(Ordering::Relaxed), 2);
 
         // A cancellation noticed only by the helper still rejects the image.
         let caller = thread::current().id();
-        let result = convert_halves(&mut actual, profile, &|| thread::current().id() != caller);
+        let result = convert_halves(&mut actual, profile, layout, &|| {
+            thread::current().id() != caller
+        });
         assert!(matches!(result, Some(Err(MediaError::Cancelled))));
     }
 

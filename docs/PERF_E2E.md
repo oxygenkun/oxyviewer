@@ -431,8 +431,8 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.10 秒，GPUI 205 项、Core 39 项和媒体层 29 项通过，
-21 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.16 秒，GPUI 209 项、Core 41 项和媒体层 29 项通过，
+22 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
@@ -442,6 +442,16 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+仅复核 [TIFF 放大、邻图预算和逐视口诊断](research/2026-12-30-gpui-neighbors.md)时，
+下列 9 项涵盖颜色转换、缩略图、标签分支、缓存和目标图层。复用构建用时 1.01 秒。
+已运行 `pnpm test:gpui:browse` 时不用另跑。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  distant_rgb_ retained_sample_skips filmstrip_holds_only tag_scan_yields_before_rechecking \
+  full_tile_source_converts_large_dcf target_layer
+```
 
 改动 [HIF 退出、TIFF 转换或 RGB 分块](research/2026-12-30-gpui-cancel.md)时，可先跑以下 13 项。
 复用编译产物用时 0.60 秒，另两项实拍检查默认跳过。按测试名比对，这 13 项已全部包含在
@@ -615,6 +625,13 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 实拍检查可单独过滤 `centered_tiff_upgrade_matches_row_order` 并加 `--ignored`，
 需要相机目录下的 `nikon_d850.tif` 和 `nikon_z_6.tif`。验证首次放大先送焦点、
 缓存命中沿用行序，以及两次每块像素相同。仅调整统计时可直接复算已有日志。
+检查 [TIFF 颜色](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
+时用下列命令，覆盖 D850 的 ICC、并行和串行逐块对照、Z6 无配置图像及远邻预算。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  full_tile_source_matches_every_nikon distant_camera_tiff_skips_tiles --ignored --test-threads=1
+```
 
 日常短测使用空文件验证 RAW 取消，使用小像素缓冲验证空闲回收。只核对某条实拍路径时，
 可从下列两条命令中选一条，沿用工作区构建。第一条在临时目录中复制 `2043.ARW`，

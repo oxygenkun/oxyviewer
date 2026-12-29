@@ -264,11 +264,15 @@ GPUI [居中放大 JPEG](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-
 [TIFF 临时画面升级](research/2026-12-30-gpui-cancel.md#centering-a-tiff-upgrade)可能早于用户放大。
 完整尺寸到达前，在普通绘制中按选择编号更新已确认的居中 100% 目标，适屏或平移时清除，
 选择锁忙则跳过。升级成功后，在开始交付前读取一次，按最终尺寸复用同一顺序。
-该提示仅影响瓦片顺序。已开始交付的整图、直接满足 Full 的内嵌预览和预转换帧保持原顺序。
+已开始交付的整图、直接满足 Full 的内嵌预览和预转换帧保持原顺序。
 
-上述目标需要现解 [DCF Adobe RGB 大图](research/2026-12-29-native-browse.md#color-conversion-during-a-centered-zoom)时，
-仅对正向、未裁剪、无需缩放且匹配内置配置的 RGB8 JPEG，在至少 32 × 1024² 像素、
-可用并行度至少四且已有 JPEG 辅助槽空闲时，按完整像素分两段原地转换。各段独立使用颜色转换器，
+居中 100% 放大时，两类颜色转换可以借用已有的 JPEG 辅助槽。
+[DCF Adobe RGB 大图](research/2026-12-29-native-browse.md#color-conversion-during-a-centered-zoom)
+要求正向、未裁剪、无需缩放且匹配内置配置的 RGB8 JPEG。
+[TIFF 临时图升级](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
+要求无裁剪的带配置 PNG，在转换前复核当前选片的居中目标。保留 RGBA 和原有颜色配置。
+仅在至少 32 × 1024² 像素、可用并行度至少四且辅助槽空闲时，按完整像素分两段原地转换。
+各段独立使用颜色转换器，
 每处理至多 256 × 1024 个像素检查一次选择和退出。等待两段结束，任一段失败或取消均不发布。
 辅助槽繁忙或线程未启动则串行处理。普通预读和适屏请求不借用该槽做颜色转换。
 [选中 Full 接手邻图解码](research/2026-12-29-native-browse.md#when-a-selected-zoom-joins-the-jpeg-decoder)时，

@@ -162,3 +162,173 @@ Replaying three earlier logs from ordinary zoom, panning and rapid
 selection produced byte-identical reports for 4, 2 and 10 selections
 respectively. A missing event preserves the historical schema. A
 duplicate or out-of-order event yields an unknown layer time.
+
+## Color conversion on the original RGBA buffer
+
+The D850 generates a PNG with a 492-byte camera profile. Its decoded
+source and all copied tiles still use 181,764,096 bytes each. At a
+centered 100% zoom, recheck the selected TIFF upgrade when it reaches
+the ICC transform. Use the existing optional JPEG helper if it is idle,
+the machine has at least four available CPUs and the image has at least
+32 × 1024² pixels. No change to the decoder limits, worker pool or tile
+queue. The helper and caller transform separate whole pixels with private
+Little CMS state. Both must finish. Cancellation or failure on either
+side discards the output. Otherwise, when the helper is unavailable, the
+existing serial conversion remains valid.
+
+Repeat the [four-camera sequence](2026-12-30-gpui-cancel.md#mixed-camera-samples)
+with a temporary switch in one Release executable. Alternate CP, PC,
+CP, PC, CP, PC. C requests serial color. P allows the idle helper.
+The switch has been removed. All timings are in ms, measured from zoom
+input. Medians describe six independent sessions per arm. These samples
+do not establish a P95 or physical display latency. No Full was ready at
+input. Every zoom reached coverage. All sessions drained without residual
+leases, reads, jobs or lost trace events.
+
+| Camera | Response C / P | Focus C / P | Viewport C / P | Earlier viewport with helper |
+| --- | ---: | ---: | ---: | ---: |
+| Nikon Z50 JPEG | 31.48 / 32.20 | 198.27 / 194.90 | 198.27 / 194.90 | 3/6 |
+| Nikon D850 TIFF | 26.99 / 25.66 | 902.96 / 713.68 | 902.96 / 713.68 | 6/6 |
+| Nikon Z6 TIFF | 23.21 / 23.05 | 164.94 / 166.22 | 164.94 / 166.22 | 3/6 |
+| DSC_0090.HIF | 19.21 / 19.89 | 327.10 / 326.17 | 327.10 / 326.17 | 4/6 |
+
+D850 decode to pixels ready fell from 589.91 to 404.23 ms. Pixels ready
+to final merge fell from 197.15 to 189.30 ms. Peak footprint medians
+were 1,412 and 1,413 MiB. Retain the change for earlier D850 coverage.
+The Z6 viewport and the Z50 and HIF responses were slightly slower at
+the median. No general improvement in these controls is established.
+
+The D850 test checks the ICC length separately, confirms the zoom
+predicate was reached, then compares every BGRA tile against a serial
+RGBA decode. The Z6 check confirms it has no ICC. Both passed. The
+GPUI comparison of centered and row-order delivery also passed for
+both photographs. Separate tests check RGB and RGBA at an odd split,
+cancellation on either side and a partial final band.
+
+### Retained comparison
+
+Cells for individual photographs give response, focus and viewport
+coverage, in that order. The column suffix is the requested input
+delay. Decode is from Full decode start to pixels ready. Merge is from
+pixels ready to final merge. Peak is process footprint in MiB.
+
+| Run | Z50 at 0 | D850 at 50 | Z6 at 150 | HIF at 500 | D850 decode | D850 merge | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| rgba-c-0 | 31.72/208.46/208.46 | 27.11/895.03/895.03 | 23.24/165.53/165.53 | 20.14/320.69/320.69 | 589.1 | 153.14 | 1413 |
+| rgba-p-0 | 31.53/193.74/193.74 | 14.23/678.73/678.73 | 23.3/166.8/166.8 | 20.07/327.34/327.34 | 403.68 | 186.81 | 1414 |
+| rgba-c-1 | 38.27/193.29/193.29 | 27.34/907.31/907.31 | 18.02/159.11/159.11 | 20.09/327.76/327.76 | 590.73 | 201.63 | 1411 |
+| rgba-p-1 | 32.47/195.79/195.79 | 25.86/706.36/706.36 | 23.23/165.63/165.63 | 20.11/314.57/314.57 | 404.66 | 183.98 | 1412 |
+| rgba-c-2 | 29.14/201.69/201.69 | 27.52/902.83/902.83 | 23.36/183.4/183.4 | 17.47/326.43/326.43 | 592.98 | 164.59 | 1411 |
+| rgba-p-2 | 34.12/201.38/201.38 | 14.59/730.85/730.85 | 23.44/182.65/182.65 | 24.15/325.0/325.0 | 406.99 | 195.05 | 1412 |
+| rgba-c-3 | 31.25/201.42/201.42 | 10.41/909.05/909.05 | 23.2/181.65/181.65 | 16.06/323.08/323.08 | 594.27 | 192.67 | 1414 |
+| rgba-p-3 | 30.43/208.38/208.38 | 25.45/723.2/723.2 | 22.58/162.26/162.26 | 19.24/330.31/330.31 | 402.28 | 199.48 | 1415 |
+| rgba-c-4 | 32.5/195.13/195.13 | 26.87/903.09/903.09 | 23.17/164.35/164.35 | 19.59/343.54/343.54 | 588.45 | 202.4 | 1418 |
+| rgba-p-4 | 31.92/193.94/193.94 | 26.39/721.0/721.0 | 20.42/161.21/161.21 | 19.72/331.6/331.6 | 405.61 | 191.79 | 1418 |
+| rgba-c-5 | 28.97/193.45/193.45 | 16.47/880.75/880.75 | 23.22/164.26/164.26 | 18.84/334.07/334.07 | 588.37 | 203.57 | 1410 |
+| rgba-p-5 | 38.44/194.01/194.01 | 27.24/705.2/705.2 | 22.86/185.8/185.8 | 17.74/321.8/321.8 | 403.79 | 169.12 | 1412 |
+
+### Final binary
+
+Rebuild the normal probe without any comparison switch. The same four
+inputs had response / focus / viewport of 30.43 / 198.84 / 198.84,
+18.10 / 667.90 / 667.90, 23.22 / 143.32 / 143.32 and 24.62 / 340.34 /
+340.34 ms. D850 kept the RGBA layout and took 401.43 ms from decode
+start to pixels ready. The new trace contained 4 target layers and
+ended with zero leases, reads, dropped events or unfinished jobs.
+
+On this build run `tests/cameras/check.py --full --enforce-budgets`
+with those four pinned fixtures. All passed the service budgets and
+reference checks. The Sony HIF still produced two metadata ordering
+warnings. The table shows service times independently of zoom. MAE
+is the largest per-channel mean absolute error.
+
+| Input | First preview ms | Repeat preview ms | First Full ms | Full MAE | Metal MAE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Z50 | 172.81 | 4.73 | 168.85 | 0.193 | 0.023 |
+| D850 | 64.81 | 0.84 | 943.84 | 0.021 | 0 |
+| Z6 | 61.89 | 0.84 | 295.91 | 0.062 | 0 |
+| DSC_0090.HIF | 406.78 | 4.74 | 924.03 | 0.272 | 0 |
+
+The Metal check with video ran in 10.87 s. All 40 edge comparisons
+returned zero mismatched pixels. The native loupe snapshot matched the
+preceding build byte for byte.
+
+### Rejected packed color conversions
+
+Try retaining the tagged D850 as RGB after applying its ICC transform.
+The input and decoded pixels at handoff fell from 252,914,561 to
+207,473,537 bytes. At the last tile send the source and copied tiles
+fell from 363,528,192 to 318,087,168 bytes. The entire process footprint
+showed no consistent decrease. All D850 tiles matched the old RGBA
+result. Check the next photos independently.
+
+| Trial | Pairs | D850 viewport C / trial | HIF viewport C / trial | HIF slower |
+| --- | ---: | ---: | ---: | ---: |
+| Parallel RGB, separate builds | 10 | 911.73 / 630.97 | 328.94 / 340.02 | 9/10 |
+| Serial RGB, separate builds | 6 | 909.78 / 769.48 | 325.23 / 342.98 | 5/6 |
+| Parallel RGB, same executable | 6 | 909.78 / 651.75 | 337.47 / 352.41 | 4/6 |
+
+In the first trial D850 improved in all ten pairs, but the following HIF
+took longer in nine. Removing the helper preserved the HIF difference
+and raised the Z6 viewport median from 165.59 to 181.62 ms. A temporary
+switch in one binary still showed a longer HIF median. These traces do
+not isolate a cause. Reject the packed color change. Only the existing
+untagged PNG optimization remains.
+
+The following trials used the same columns as the retained comparison.
+`zoom` and `within` alternate CP and PC. `rgb` alternates XC and CX.
+C is the ordinary RGBA control. X and P are serial and parallel RGB.
+All sessions reached coverage and drained. Keep slow and first samples
+in these tables. No trial had Full ready at input.
+
+<details>
+<summary>Individual sessions for the discarded variants</summary>
+
+| Run | Z50 at 0 | D850 at 50 | Z6 at 150 | HIF at 500 | D850 decode | D850 merge | Peak |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| zoom-c-0 | 34.96/197.21/197.21 | 26.91/920.49/920.49 | 22.74/167.95/167.95 | 20.53/323.61/323.61 | 594.61 | 201.5 | 1413 |
+| zoom-p-0 | 29.97/196.62/196.62 | 17.89/623.63/623.63 | 23.1/183.65/183.65 | 19.51/328.07/328.07 | 331.26 | 197.04 | 1414 |
+| zoom-c-1 | 29.27/200.41/200.41 | 24.6/925.67/925.67 | 23.13/185.98/185.98 | 21.69/323.17/323.17 | 597.5 | 180.52 | 1411 |
+| zoom-p-1 | 30.42/191.46/191.46 | 16.04/642.62/642.62 | 17.25/222.89/222.89 | 19.62/338.15/338.15 | 331.65 | 163.3 | 1411 |
+| zoom-c-2 | 29.41/193.27/193.27 | 27.23/938.72/938.72 | 23.34/167.5/167.5 | 32.78/426.48/426.48 | 624.94 | 169.43 | 1419 |
+| zoom-p-2 | 53.45/227.17/227.17 | 26.72/634.65/634.65 | 23.41/160.72/160.72 | 24.18/346.35/346.35 | 330.0 | 177.09 | 1416 |
+| zoom-c-3 | 29.73/205.22/205.22 | 26.81/913.92/913.92 | 18.29/161.63/161.63 | 19.86/322.09/322.09 | 597.82 | 190.68 | 1413 |
+| zoom-p-3 | 33.31/202.11/202.11 | 17.86/619.22/619.22 | 23.09/167.78/167.78 | 18.87/332.41/332.41 | 328.55 | 206.12 | 1415 |
+| zoom-c-4 | 30.39/192.38/192.38 | 26.62/907.68/907.68 | 17.31/159.66/159.66 | 17.6/331.94/331.94 | 594.53 | 186.77 | 1411 |
+| zoom-p-4 | 30.46/190.4/190.4 | 27.27/638.94/638.94 | 23.23/166.61/166.61 | 19.65/336.24/336.24 | 331.33 | 192.57 | 1423 |
+| zoom-c-5 | 30.37/207.05/207.05 | 27.66/934.9/934.9 | 23.14/165.99/165.99 | 19.7/327.28/327.28 | 596.88 | 194.66 | 1413 |
+| zoom-p-5 | 30.42/190.65/190.65 | 27.22/644.93/644.93 | 23.22/159.98/159.98 | 20.05/346.51/346.51 | 327.88 | 201.79 | 1416 |
+| zoom-c-6 | 102.59/272.52/272.52 | 26.01/909.55/909.55 | 23.12/166.77/166.77 | 17.8/333.47/333.47 | 590.45 | 188.01 | 1407 |
+| zoom-p-6 | 37.7/205.55/205.55 | 17.87/604.31/604.31 | 23.35/207.49/207.49 | 20.51/341.9/341.9 | 326.87 | 194.2 | 1413 |
+| zoom-c-7 | 32.52/201.79/201.79 | 26.89/905.84/905.84 | 23.33/191.26/191.26 | 20.22/330.61/330.61 | 592.47 | 192.46 | 1413 |
+| zoom-p-7 | 37.51/193.13/193.13 | 21.0/629.34/629.34 | 23.22/164.17/164.17 | 17.56/333.13/333.13 | 326.52 | 195.69 | 1420 |
+| zoom-c-8 | 32.47/198.18/198.18 | 27.05/899.21/899.21 | 23.11/191.47/191.47 | 19.89/319.48/319.48 | 595.77 | 188.57 | 1414 |
+| zoom-p-8 | 38.36/195.39/195.39 | 27.48/632.6/632.6 | 23.36/167.48/167.48 | 17.38/348.47/348.47 | 327.54 | 153.5 | 1414 |
+| zoom-c-9 | 29.38/196.51/196.51 | 23.32/903.41/903.41 | 23.35/178.56/178.56 | 19.37/402.82/402.82 | 597.93 | 194.57 | 1419 |
+| zoom-p-9 | 31.43/199.15/199.15 | 17.63/613.11/613.11 | 19.48/157.42/157.42 | 19.43/528.29/528.29 | 326.65 | 202.85 | 1409 |
+| rgb-c-0 | 30.43/194.63/194.63 | 26.93/918.19/918.19 | 22.99/163.09/163.09 | 19.19/318.35/318.35 | 611.42 | 152.01 | 1412 |
+| rgb-x-0 | 45.22/197.55/197.55 | 27.21/772.19/772.19 | 23.06/183.94/183.94 | 24.8/326.95/326.95 | 465.09 | 172.53 | 1413 |
+| rgb-c-1 | 29.85/193.06/193.06 | 27.49/914.62/914.62 | 23.17/166.34/166.34 | 19.77/322.5/322.5 | 593.97 | 209.18 | 1413 |
+| rgb-x-1 | 32.12/207.24/207.24 | 17.82/732.08/732.08 | 23.12/181.6/181.6 | 23.61/339.39/339.39 | 463.26 | 190.22 | 1412 |
+| rgb-c-2 | 29.47/192.24/192.24 | 27.13/898.75/898.75 | 23.38/180.26/180.26 | 20.17/324.72/324.72 | 596.59 | 153.57 | 1409 |
+| rgb-x-2 | 29.79/193.08/193.08 | 26.86/777.86/777.86 | 22.81/167.13/167.13 | 19.7/435.72/435.72 | 462.62 | 153.2 | 1412 |
+| rgb-c-3 | 30.13/203.53/203.53 | 27.19/897.77/897.77 | 22.99/162.35/162.35 | 20.75/362.64/362.64 | 593.24 | 190.16 | 1411 |
+| rgb-x-3 | 38.42/226.24/226.24 | 18.08/733.34/733.34 | 20.61/181.63/181.63 | 21.03/335.45/335.45 | 461.45 | 193.26 | 1418 |
+| rgb-c-4 | 30.93/200.56/200.56 | 26.79/912.3/912.3 | 23.17/185.77/185.77 | 17.31/325.73/325.73 | 603.02 | 196.68 | 1415 |
+| rgb-x-4 | 30.48/208.96/208.96 | 27.34/766.77/766.77 | 23.28/165.05/165.05 | 19.02/369.97/369.97 | 461.74 | 194.87 | 1407 |
+| rgb-c-5 | 30.58/200.23/200.23 | 27.39/907.27/907.27 | 23.15/164.85/164.85 | 20.65/333.19/333.19 | 596.81 | 177.67 | 1412 |
+| rgb-x-5 | 39.72/199.65/199.65 | 27.09/772.55/772.55 | 23.0/209.4/209.4 | 19.2/346.57/346.57 | 465.5 | 167.38 | 1415 |
+| within-c-0 | 46.33/199.08/199.08 | 24.82/926.18/926.18 | 22.99/159.87/159.87 | 23.3/324.88/324.88 | 611.61 | 186.33 | 1412 |
+| within-p-0 | 29.52/190.71/190.71 | 18.02/623.67/623.67 | 23.07/161.79/161.79 | 19.41/348.79/348.79 | 338.82 | 201.43 | 1415 |
+| within-c-1 | 29.49/205.45/205.45 | 27.14/907.93/907.93 | 23.4/162.19/162.19 | 18.96/339.69/339.69 | 594.44 | 191.04 | 1419 |
+| within-p-1 | 31.38/201.5/201.5 | 27.35/655.54/655.54 | 23.39/167.03/167.03 | 17.8/389.53/389.53 | 339.85 | 194.56 | 1411 |
+| within-c-2 | 28.95/207.99/207.99 | 17.92/870.3/870.3 | 23.13/185.18/185.18 | 19.58/343.33/343.33 | 595.68 | 184.97 | 1414 |
+| within-p-2 | 28.82/194.09/194.09 | 22.75/633.65/633.65 | 23.2/194.55/194.55 | 20.29/356.03/356.03 | 330.93 | 169.39 | 1422 |
+| within-c-3 | 32.37/194.06/194.06 | 27.05/911.63/911.63 | 22.78/181.16/181.16 | 19.14/385.23/385.23 | 594.26 | 201.76 | 1417 |
+| within-p-3 | 32.24/206.22/206.22 | 27.01/647.96/647.96 | 23.25/167.64/167.64 | 19.97/309.56/309.56 | 329.05 | 187.77 | 1411 |
+| within-c-4 | 30.5/198.1/198.1 | 17.44/891.78/891.78 | 20.48/185.48/185.48 | 21.52/327.47/327.47 | 595.9 | 208.7 | 1421 |
+| within-p-4 | 30.19/197.34/197.34 | 26.82/657.67/657.67 | 23.19/167.32/167.32 | 15.84/550.97/550.97 | 336.32 | 199.57 | 1415 |
+| within-c-5 | 31.63/199.76/199.76 | 27.46/911.71/911.71 | 23.29/186.22/186.22 | 19.97/335.24/335.24 | 597.19 | 198.75 | 1412 |
+| within-p-5 | 32.56/220.63/220.63 | 25.73/660.82/660.82 | 23.49/182.95/182.95 | 20.2/322.27/322.27 | 329.14 | 202.11 | 1414 |
+
+</details>
