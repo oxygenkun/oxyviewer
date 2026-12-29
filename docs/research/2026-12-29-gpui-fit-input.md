@@ -222,3 +222,47 @@ cargo test --locked --release -p oxy-media --lib -- session_cache_wait_ \
   cancelled_session_never_starts_artifact_preparation cancelled_transient_session_skips_full_jpeg_cache \
   --include-ignored --nocapture --test-threads=1
 ```
+
+## The first visible JPEG tile
+
+On an 8000 × 6000 image with an 888 × 656 viewport at Actual, the
+first top-left tile is entirely outside the viewport. It used to
+release distant thumbnail reads. Reuse the existing layer's crop,
+intersection and pixel rounding checks. No second pass over tiles is
+needed. The regression failed with the first tile, then passed with
+the new check. It also covers a central tile received before drawing,
+an incompatible crop, Fit, completion and a different selection.
+
+Repeat the [ten camera JPEGs](2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+in the same order with the two binaries from the preceding comparison.
+No HIF participates. Three fresh offscreen session pairs in AB, BA, AB
+order completed all 60 zooms with zero trace drops or outstanding
+leases and reads. Each session started ten thumbnails including four
+distant ones. The original first selection had no base at input.
+
+| First JPEG, ms from first merge | Previous | Updated |
+| --- | --- | --- |
+| First zoom tile in layer | Unmeasured | 94.338 / 70.287 / 70.291 |
+| First distant thumbnail start | 1.104 / 0.801 / 1.231 | 95.152 / 71.245 / 71.251 |
+| Focus callback | 96.289 / 113.643 / 114.874 | 122.599 / 96.772 / 96.856 |
+
+All three new first starts followed the first visible zoom tile.
+Starts before the first focus callback fell from 2/3/2 to 1/1/2.
+The hold ends at the first visible detail. The whole focus square
+can take another frame. The new trace saw the first zoom tile layer
+for all 30 zooms.
+
+| From input, ms | Previous P50 / P95 / max | Updated P50 / P95 / max |
+| --- | --- | --- |
+| With a base, 27 per build | 22.43 / 25.00 / 25.04 | 22.77 / 24.32 / 27.22 |
+| Focus and viewport, 30 per build | 323.92 / 990.80 / 1013.71 | 308.20 / 970.57 / 1078.27 |
+
+Without a base the three responses were 323.30/370.30/315.73 and
+339.98/323.66/316.03 ms. Each build had three zooms ready at input.
+The slowest updated first image took 545.89 ms to reach BaseReady,
+before the hold could start, and 122.60 ms from first merge to
+focus. The other two first images reached focus in 955.20 and 970.57 ms
+from input, against 983.66 and 990.80 ms. Keep the visible tile check
+for admission. The maximum and the 0 ms delay subgroup remain open
+for window verification. Do not use this comparison to claim improved
+end-to-end latency.

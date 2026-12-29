@@ -468,8 +468,11 @@ headroom keeps the previous start time.
 
 Once a JPEG base can be drawn, explicit zoom also [holds new distant
 thumbnail reads](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
-until the first detail tile. The visible filmstrip and nearby requests
-stay eligible. An M1 window comparison moved four reads per session out
+until a detail tile [enters the zoom layer](research/2026-12-29-gpui-fit-input.md#the-first-visible-jpeg-tile).
+The tile must intersect the viewport and pass the crop check. A completed
+load or the end of zoom also releases the hold. The visible filmstrip and
+nearby requests stay eligible. An earlier M1 window comparison with the
+hold ending at the first merge moved four reads per session out
 of that interval with no change in total thumbnail starts. The slowest
 initial response increased from 473 to 498 ms. Keep initial response
 separate from the 16.6 ms P95 once a base is ready.

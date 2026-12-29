@@ -36,6 +36,7 @@ pub enum LoupeStage {
     FullTilesSent,
     FullWorkerEnded,
     FirstTileMerged,
+    FirstZoomTileLayer,
     FullMerged,
     FocusProxy,
     ViewportProxy,

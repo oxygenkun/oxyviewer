@@ -89,6 +89,7 @@ pub struct Loupe {
     pub started: Option<Instant>,
     pub done: bool,
     pub presented: bool,
+    pub(super) drew_zoom_tile: bool,
     pub error: Option<String>,
     pub base_error: Option<String>,
     pub factor: f32,
@@ -120,6 +121,10 @@ impl Loupe {
 
     pub(crate) fn waiting_for_detail(&self, zoom: bool) -> bool {
         !self.done && self.zoom_requested(zoom)
+    }
+
+    pub(crate) fn waiting_for_zoom_tile(&self, zoom: bool) -> bool {
+        self.waiting_for_detail(zoom) && !self.drew_zoom_tile
     }
 
     // Space resolves later in this draw. Reserve the frame callback now,
@@ -267,12 +272,16 @@ impl Loupe {
         let y = (((area_h - dims.1) * 0.5 + offset.1) * scale).round() / scale;
         self.ratio = ratio;
         self.origin = (x, y);
-        let layer = image_layer(self, preview, (w, h), dims, scale, zoom);
+        // Reuse the crop and viewport checks from this draw. A merged tile
+        // can be hidden, and the filmstrip can refill between draws.
+        let (layer, visible_tile) = image_layer(self, preview, (w, h), dims, scale, zoom);
+        self.drew_zoom_tile = zoom && visible_tile;
         (layer, dims)
     }
 
     pub fn reset(&mut self) {
         self.factor = 1.;
+        self.drew_zoom_tile = false;
         self.pending_scale = None;
         self.pending_fit_center = None;
         self.pending_cycles = 0;
@@ -446,7 +455,7 @@ fn image_layer(
     dims: (f32, f32),
     scale: f32,
     zoom: bool,
-) -> Div {
+) -> (Div, bool) {
     use gpui::{ObjectFit, StyledImage};
     let mut layer = div()
         .relative()
@@ -474,13 +483,14 @@ fn image_layer(
         );
         // Partial tiles cannot be registered to an unverified crop.
         if !aligned || (paged && !zoom) {
-            return layer;
+            return (layer, false);
         }
     }
     // Snap shared source edges before layout. Rounding the position and
     // width independently can leave gaps or double-blend a transparent seam.
     let edge = |p: u32| snap(p as f32 * loupe.ratio);
-    layer.children(loupe.tiles.iter().filter_map(|tile| {
+    let mut visible_tile = false;
+    let layer = layer.children(loupe.tiles.iter().filter_map(|tile| {
         let (tx, ty) = (x + edge(tile.x), y + edge(tile.y));
         let (r, b) = (x + edge(tile.x + tile.w), y + edge(tile.y + tile.h));
         if r <= tx
@@ -492,6 +502,7 @@ fn image_layer(
         {
             return None;
         }
+        visible_tile = true;
         Some(
             img(Arc::clone(&tile.image))
                 .object_fit(ObjectFit::Fill)
@@ -502,7 +513,8 @@ fn image_layer(
                 .w(px(r - tx))
                 .h(px(b - ty)),
         )
-    }))
+    }));
+    (layer, visible_tile)
 }
 
 impl Viewer {
@@ -1209,6 +1221,55 @@ mod tests {
             assert_eq!(style.border_color, Some(rgb(0x30d158).into()));
             assert_eq!(style.border_style.unwrap_or_default(), expected);
         }
+    }
+
+    #[test]
+    fn filmstrip_waits_for_a_visible_zoom_tile_before_distant_preloads() {
+        use crate::app::preview::drawable;
+        use image::RgbaImage;
+
+        let size = (8000, 6000);
+        let viewport = (888., 656.);
+        let base = drawable(RgbaImage::new(80, 60));
+        let other_crop = drawable(RgbaImage::new(80, 40));
+        let image = drawable(RgbaImage::new(1024, 1024));
+        let tile = |x, y| Tile {
+            x,
+            y,
+            w: 1024,
+            h: 1024,
+            image: Arc::clone(&image),
+        };
+        let mut loupe = Loupe {
+            size: Some(size),
+            factor: 1.,
+            tiles: vec![tile(0, 0)],
+            ..Default::default()
+        };
+        // The ordinary producer starts in the top left, outside Actual.
+        loupe.layer(Some(&base), size, true, viewport, 1., 0.1);
+        assert!(loupe.waiting_for_zoom_tile(true));
+        loupe.tiles.push(tile(3072, 2048));
+        assert!(loupe.waiting_for_zoom_tile(true));
+        loupe.layer(Some(&base), size, true, viewport, 1., 0.1);
+        assert!(!loupe.waiting_for_zoom_tile(true));
+        // Fit releases the hold but cannot supply a tile for the next zoom.
+        loupe.reset();
+        assert!(!loupe.waiting_for_zoom_tile(false));
+        assert!(loupe.waiting_for_zoom_tile(true));
+        loupe.layer(Some(&base), size, false, viewport, 1., 0.1);
+        assert!(loupe.waiting_for_zoom_tile(true));
+        loupe.layer(Some(&base), size, true, viewport, 1., 0.1);
+        assert!(!loupe.waiting_for_zoom_tile(true));
+        // A different crop hides even intersecting tiles until completion.
+        loupe.layer(Some(&other_crop), size, true, viewport, 1., 0.1);
+        assert!(loupe.waiting_for_zoom_tile(true));
+        loupe.done = true;
+        assert!(!loupe.waiting_for_zoom_tile(true));
+
+        let next = Loupe::default();
+        assert!(next.waiting_for_zoom_tile(true));
+        assert!(!next.waiting_for_zoom_tile(false));
     }
 
     #[test]

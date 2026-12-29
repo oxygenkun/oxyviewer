@@ -11,6 +11,7 @@ pub(crate) struct ZoomProbe {
     interval: Duration,
     pan: Option<(usize, Instant)>,
     first_layer: bool,
+    first_zoom_tile: bool,
     response: bool,
     focus: bool,
     viewport: bool,
@@ -29,6 +30,7 @@ impl ZoomProbe {
             },
             pan: std::env::var_os("OXY_GPUI_PAN").map(|_| (0, Instant::now())),
             first_layer: false,
+            first_zoom_tile: false,
             response: false,
             focus: false,
             viewport: false,
@@ -45,6 +47,10 @@ impl ZoomProbe {
         zoom: bool,
         photo: bool,
     ) {
+        if !self.first_zoom_tile && self.input.is_some() && loupe.drew_zoom_tile {
+            LoupeStage::FirstZoomTileLayer.record(id);
+            self.first_zoom_tile = true;
+        }
         if self.first_layer {
             return;
         }

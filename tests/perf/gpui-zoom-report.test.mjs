@@ -710,7 +710,8 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
     event(355, "lease serial=10 action=Released"),
     event(510, "end job=8 serial=Some(11) cancelled=false first_decode_us=Some(410)"),
     event(515, "lease serial=11 action=Released"),
-    stage(2, 1400, "FirstTileMerged"), stage(2, 1600, "FocusProxy"), stage(2, 1800, "FullMerged"),
+    stage(2, 1400, "FirstTileMerged"), stage(2, 1500, "FirstZoomTileLayer"),
+    stage(2, 1600, "FocusProxy"), stage(2, 1800, "FullMerged"),
     "preview_trace dropped=0",
   ];
   const run = rows => gpuiZoomReport([[log, ...rows].join("\n")]).sessions[0].timeline;
@@ -728,6 +729,9 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
   assert.equal(raw.full.firstResource.requestToLastReleaseUs, 55);
   assert.equal(raw.full.resource.requestToLastReleaseUs, 215);
   assert.equal(raw.stagesMs.firstTile, 1.2);
+  assert.equal(raw.stagesMs.firstZoomTileLayer, 1.3);
+  assert.equal(jpeg.stagesMs.firstZoomTileLayer, undefined);
+  assert.equal(run([...trace, stage(2, 1560, "FirstZoomTileLayer")])[1].stagesMs.firstZoomTileLayer, null);
   assert.equal(raw.stagesMs.focus, 1.4);
   assert.equal(raw.stagesMs.fullMerged, 1.6);
   assert.equal(missing.stagesMs, null);

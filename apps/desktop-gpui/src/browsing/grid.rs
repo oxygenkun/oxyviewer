@@ -513,7 +513,7 @@ impl Viewer {
         let warm_prefix = ThumbnailSchedule::warm_prefix(
             prefix,
             waiting_for,
-            has_base && self.loupe.tiles.is_empty(),
+            has_base && self.loupe.waiting_for_zoom_tile(self.zoom),
         );
         // Reorder outstanding work even when all four slots are occupied or
         // the loupe is holding back further background requests.

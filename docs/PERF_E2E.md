@@ -431,13 +431,14 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.53 秒，GPUI 173 项、Core 38 项和媒体层 15 项通过，
-14 项外部样片或长测默认跳过。包含[标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.45 秒，GPUI 181 项、Core 38 项和媒体层 19 项通过，
+15 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、屏外瓦片和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+[标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 121 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 129 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
@@ -756,6 +757,8 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 
 - `stagesMs` 和请求的 `atMs` 从本次选中起算。输入到焦点清晰用 `focus - input`。
   `firstTile` 和 `fullMerged` 是 GPUI 合并时间，不能据此判定显示器何时呈现。
+  `firstZoomTileLayer` 是第一块通过视口和裁幅检查的细节加入放大图层的时刻。可与远处缩略图的
+  `Preload` 启动顺序对照。它不保证焦点已覆盖，未采集时省略该字段。
 - [`views`](research/2026-12-29-browse-admission.md#matching-a-replay-step-to-a-page) 按同一选择下的
   放大、平移、折返、适屏、再放大列出回放操作。每步的 `inputAtMs` 和 `coveredAtMs` 从选中起算。
   `elapsedMs` 为两者之差。适屏计到预览升级，撤下原尺寸瓦片另见 `fit_proxy_ms`。

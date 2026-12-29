@@ -211,7 +211,7 @@ function loupeRequests(trace) {
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
       if (!layer && !artifactStages.includes(stage) &&
         !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
-        "FirstTileMerged", "FullMerged", "SelectionEnded", "FullWorkerEnded",
+        "FirstTileMerged", "FirstZoomTileLayer", "FullMerged", "SelectionEnded", "FullWorkerEnded",
         "BaseReadStarted", "BaseBytesReady", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
       // These layers are mutually exclusive. Even two different types
       // invalidate the sample, regardless of the order of the trace lines.
@@ -333,6 +333,7 @@ function timeline(results, requests, trace) {
         baseRead: at("BaseReadStarted"), baseBytes: at("BaseBytesReady"),
         input: at("ZoomInput"), firstLayer: at("FirstLayer"), baseReady: at("BaseReady"),
         response: at("ResponseProxy"), firstTile: at("FirstTileMerged"), focus: at("FocusProxy"),
+        ...("FirstZoomTileLayer" in pair && { firstZoomTileLayer: at("FirstZoomTileLayer") }),
         viewport: at("ViewportProxy"), fullMerged: at("FullMerged"),
         ...(tracked && { selectionEnded: ended, fullWorkerEnded: worker }),
       },
