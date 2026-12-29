@@ -10,7 +10,7 @@ use std::{
         Arc, RwLock,
         atomic::{AtomicU8, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub const DEFAULT_MAX_SIZE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
@@ -201,11 +201,8 @@ impl CacheManager {
     // Yield for at most one more interval before opening the cache. Never
     // wait under media locks or restart an enumeration on foreground activity.
     fn admit_prune(&self, budget: Duration) -> bool {
-        let deadline = Instant::now() + budget;
-        self.foreground.wait_for_background_or_cancel(&|| {
-            self.runtime.is_stopping() || Instant::now() >= deadline
-        });
-        !self.runtime.is_stopping() && !self.foreground.is_stopped()
+        self.foreground
+            .admit_background(budget, &|| self.runtime.is_stopping())
     }
 
     fn try_start_prune(&self) -> bool {
@@ -329,6 +326,7 @@ mod tests {
     use std::{
         sync::{Arc, Barrier, mpsc},
         thread,
+        time::Instant,
     };
 
     #[test]

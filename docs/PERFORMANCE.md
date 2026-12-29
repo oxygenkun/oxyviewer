@@ -789,6 +789,13 @@ compares real JPEG decoding, GPU inference and SQLite commits; it does not
 qualify foreground responsiveness during analysis. See
 [People workflow](PERSON_WORKFLOW.md) for format and delivery limits.
 
+Before claiming the next detector task, the preparation worker
+[waits for foreground reads](research/2026-12-29-grid-work.md#foreground-admission-for-person-analysis)
+for up to one 300 ms quiet period. Continuing pressure still allows progress.
+Cancellation and shutdown stop admission. Inference, result commits and
+mirror work do not wait on this gate. With `OXY_ANALYSIS_TIMING=1`,
+`prepare_admission` reports the wait separately from `prepare_claim`.
+
 JPEG pixel preparation above the 512-edge thumbnail tier uses single-threaded
 SIMD triangle convolution with RGB16 intermediates and eight fractional bits. Fractional samples are retained
 until the final RGB8 conversion; integer intermediate rounding failed the

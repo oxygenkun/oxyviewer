@@ -36,6 +36,7 @@ pub(super) fn execute(
         crate::people::stage_fingerprint(manifest, catalog::ENCODER).map_err(|e| e.to_string())?;
     let backend = models.providers().detector.description();
     let result = pipeline::execute(
+        &operation.foreground,
         || {
             if !people
                 .person_analysis_is_current(&run.run_id)

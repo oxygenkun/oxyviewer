@@ -27,6 +27,16 @@ impl Default for ForegroundGate {
 }
 
 impl ForegroundGate {
+    pub(crate) const QUIET_PERIOD: Duration = Duration::from_millis(300);
+
+    /// Limit the delay for one unit of work even when foreground reads never
+    /// stop. The cancellation check must not acquire the foreground lock.
+    pub(crate) fn admit_background(&self, budget: Duration, cancelled: &impl Fn() -> bool) -> bool {
+        let deadline = Instant::now() + budget;
+        self.wait_for_background_or_cancel(&|| cancelled() || Instant::now() >= deadline);
+        !cancelled() && !self.is_stopped()
+    }
+
     pub fn enter(&self) -> ForegroundGuard<'_> {
         self.state.lock().active += 1;
         ForegroundGuard {
@@ -104,7 +114,7 @@ impl Drop for ForegroundGuard<'_> {
         let mut state = self.gate.state.lock();
         state.active -= 1;
         if self.extend_quiet_period {
-            state.quiet_after = Instant::now() + Duration::from_millis(300);
+            state.quiet_after = Instant::now() + ForegroundGate::QUIET_PERIOD;
         }
         self.gate.changed.notify_all();
     }

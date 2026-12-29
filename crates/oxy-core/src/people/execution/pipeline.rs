@@ -1,5 +1,6 @@
 //! Three independently scheduled stages with bounded ownership hand-offs.
 //! At most one prepared frame and one inferred result wait between workers.
+use crate::jobs::ForegroundGate;
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -65,6 +66,7 @@ fn guarded(stop: &AtomicBool, work: impl FnOnce() -> Result<(), String>) -> Resu
 /// Preparation and inference get dedicated scoped threads; the caller saves.
 /// Shutdown joins both workers, including native calls already in progress.
 pub(super) fn execute<P: Send, O: Send>(
+    foreground: &ForegroundGate,
     mut prepare_next: impl FnMut() -> Result<Option<P>, String> + Send,
     mut infer: impl FnMut(P) -> O + Send,
     mut save: impl FnMut(O) -> Result<(), String>,
@@ -79,7 +81,11 @@ pub(super) fn execute<P: Send, O: Send>(
         let stopped = &stopped;
         let producer = scope.spawn(move || {
             guarded(stop, || {
-                while !stopped() {
+                // Only delay new claims. Inference and persistence can drain
+                // both channels, including commits for the preceding asset.
+                while measured("prepare_admission", || {
+                    foreground.admit_background(ForegroundGate::QUIET_PERIOD, stopped)
+                }) {
                     let Some(prepared) = measured("prepare_claim", &mut prepare_next)? else {
                         break;
                     };

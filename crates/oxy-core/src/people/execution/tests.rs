@@ -75,6 +75,7 @@ fn three_stages_really_overlap_and_preserve_order() {
     let mut next = 0;
     let mut saved = Vec::new();
     pipeline::execute(
+        &Default::default(),
         || {
             let value = next;
             next += 1;
@@ -103,9 +104,78 @@ fn three_stages_really_overlap_and_preserve_order() {
 }
 
 #[test]
+fn foreground_defers_the_next_claim_but_allows_commit_and_bounded_progress() {
+    let foreground = Arc::new(crate::jobs::ForegroundGate::default());
+    let operations = PersonOperations::with_foreground(Arc::clone(&foreground));
+    let work = operation(&operations);
+    let mut reading = None;
+    let mut started = None;
+    let mut saved = Vec::new();
+    let mut claims = 0;
+    pipeline::execute(
+        &work.foreground,
+        || {
+            claims += 1;
+            match claims {
+                1 => {
+                    reading = Some(foreground.enter_continuation());
+                    started = Some(Instant::now());
+                    Ok(Some(1))
+                }
+                2 => {
+                    assert!(
+                        started.unwrap().elapsed() >= crate::jobs::ForegroundGate::QUIET_PERIOD
+                    );
+                    drop(reading.take());
+                    Ok(Some(2))
+                }
+                _ => Ok(None),
+            }
+        },
+        std::convert::identity,
+        |asset| {
+            if asset == 1 {
+                assert!(foreground.is_busy());
+            }
+            saved.push(asset);
+            Ok(())
+        },
+        || work.is_cancelled(),
+    )
+    .unwrap();
+    assert_eq!(saved, [1, 2]);
+}
+
+#[test]
+fn cancellation_during_foreground_pressure_does_not_claim_another_asset() {
+    let operations = PersonOperations::default();
+    let work = operation(&operations);
+    let mut reading = None;
+    let mut claims = 0;
+    pipeline::execute(
+        &work.foreground,
+        || {
+            claims += 1;
+            reading = Some(work.foreground.enter_continuation());
+            Ok(Some(claims))
+        },
+        std::convert::identity,
+        |_| {
+            operations.cancel_current();
+            Ok(())
+        },
+        || work.is_cancelled(),
+    )
+    .unwrap();
+    assert!(work.is_cancelled());
+    assert_eq!(claims, 1);
+}
+
+#[test]
 fn save_failure_releases_blocked_upstream_workers() {
     let mut produced = 0;
     let result = pipeline::execute(
+        &Default::default(),
         || {
             produced += 1;
             Ok(Some(produced))
@@ -122,6 +192,7 @@ fn save_failure_releases_blocked_upstream_workers() {
 fn inference_panic_closes_channels_instead_of_hanging() {
     let mut next = 0;
     let result = pipeline::execute(
+        &Default::default(),
         || {
             next += 1;
             Ok(Some(next))
@@ -138,6 +209,7 @@ fn cancellation_inside_inference_discards_queued_results() {
     let cancel = AtomicBool::new(false);
     let mut saved = 0;
     pipeline::execute(
+        &Default::default(),
         || Ok(Some(1)),
         |value| {
             cancel.store(true, Ordering::Release);
@@ -162,6 +234,7 @@ fn preparation_failure_does_not_prevent_other_assets_from_finishing() {
     let operations = PersonOperations::default();
     let work = operation(&operations);
     pipeline::execute(
+        &work.foreground,
         || {
             people
                 .claim_person_analysis_stage(&run.run_id, "detect", None)
