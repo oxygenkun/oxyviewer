@@ -509,3 +509,62 @@ matched the [prior 4.36 native and 5.07 Full errors](2026-12-29-browse-admission
 Sony 2043.ARW matched the [prior 4.95 Full error](2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade).
 Keep these failures open and preserve the output transforms and
 reference thresholds.
+
+## Timing the TIFF upgrade
+
+Repeat the eight-photo sequence from [the first-base test](#holding-distant-reads-before-the-first-base)
+with the selected D850 first and the Z6 seventh. Use six isolated
+processes, the same GPUI quality build settings, preview and lease
+tracing and `/usr/bin/time -l`. Each pair of rows belongs to one process.
+The first three processes split the worker into seven intervals.
+The last three also measured file writes below the PNG output buffer.
+These runs check attribution. They do not compare two optimizations.
+
+Each worker total equals the sum of the next seven values in µs.
+The first interval includes any interim reply. The source interval
+covers opening the mapping and parsing the strip. The uncompressed
+RGB strip has no native pixel decode. Row access can fault in pages
+during streaming. Write time is part of streaming, and counts only
+file write calls. File bytes measure logical output. Publication can
+return before persistence. The viewport column is time from zoom
+input to coverage in ms. Page faults are per process, repeated for
+both images.
+
+| Run | Faults | Camera | Worker | To stage | Staging | Permit | Source | Stream | Publish | To end | Write µs | Bytes | Viewport ms |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| trace 0 | 13631 | D850 | 1037416 | 24010 | 2747 | 1 | 49 | 1009411 | 646 | 552 | – | – | 1566.49 |
+| trace 0 | 13631 | Z6 | 614612 | 1637 | 333 | 0 | 55 | 611423 | 609 | 555 | – | – | 640.509 |
+| trace 1 | 0 | D850 | 289603 | 1028 | 3545 | 1 | 60 | 283928 | 644 | 397 | – | – | 853.032 |
+| trace 1 | 0 | Z6 | 151346 | 1475 | 286 | 1 | 49 | 148637 | 513 | 385 | – | – | 163.179 |
+| trace 2 | 0 | D850 | 315143 | 11904 | 4096 | 0 | 44 | 298028 | 602 | 469 | – | – | 851.136 |
+| trace 2 | 0 | Z6 | 167523 | 12762 | 306 | 1 | 48 | 153460 | 528 | 418 | – | – | 214.785 |
+| write 0 | 0 | D850 | 278221 | 20649 | 390 | 0 | 47 | 255950 | 636 | 549 | 33267 | 71150465 | 869.427 |
+| write 0 | 0 | Z6 | 143797 | 1718 | 486 | 1 | 61 | 140604 | 548 | 379 | 12994 | 26960927 | 164.736 |
+| write 1 | 0 | D850 | 315410 | 4566 | 497 | 1 | 42 | 309009 | 681 | 614 | 81717 | 71150465 | 833.582 |
+| write 1 | 0 | Z6 | 147595 | 1682 | 344 | 1 | 54 | 144656 | 506 | 352 | 13006 | 26960927 | 164.922 |
+| write 2 | 0 | D850 | 319951 | 1599 | 465 | 1 | 62 | 316812 | 618 | 394 | 85780 | 71150465 | 841.197 |
+| write 2 | 0 | Z6 | 143683 | 1316 | 256 | 0 | 40 | 141166 | 548 | 357 | 12872 | 26960927 | 161.224 |
+
+On the slow run the D850 spent 1,009.411 ms streaming and 1 µs waiting for
+the conversion permit. The earlier b6 process reported 13,099 page faults.
+The slow follow-up reported 13,631. None of the other five follow-ups
+reported page faults. This cannot identify the file that caused a fault.
+The slower run predates the write counters, so its write time is unknown.
+On the last three runs the D850 writes took 33.267 to 85.780 ms.
+The Z6 writes took 12.872 to 13.006 ms. All six sessions drained with
+zero leases, active reads and dropped events. The old b6 replay still
+produced the same zoom report.
+
+### Checking the output buffer
+
+A separate local Rust check replayed the size and call pattern of 1,085
+64 KiB IDAT chunks after an 818 byte prefix. The data was synthetic.
+Write an unlinked temporary file, count accepted bytes and calls under
+`BufWriter` and time through flush. Alternate the default capacity with
+263,216 bytes, enough for four chunks and framing. The output size was
+71,120,398 bytes in each case. Calls fell from 2,171 to 272. Elapsed
+times in µs, default / larger, were 52,742 / 40,058, 51,863 / 54,954,
+44,182 / 72,857, 52,269 / 56,161, 76,562 / 39,292 and 62,544 / 39,836.
+Three pairs favored each size. This test excludes source reads, compression,
+publication and GPUI. Keep the default buffer. It avoids another
+allocation increase without relying on a timing win from the call count.

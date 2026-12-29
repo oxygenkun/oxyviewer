@@ -3,7 +3,7 @@
 use crate::{
     CacheColorState, MediaError, SourceRevision,
     cache::{ArtifactPresentation, OrientationState, SharpeningState},
-    control::CancellationToken,
+    control::{CancellationToken, TiffWrites},
     decode_control::{self, DecodePriority},
     formats::tiff::Frame,
     media_input::MediaInput,
@@ -22,6 +22,7 @@ use std::{
     fs::File,
     io::{BufWriter, Write},
     path::Path,
+    time::Instant,
 };
 
 const MAX_SIDE: u32 = 16_384;
@@ -203,13 +204,55 @@ pub(super) fn stage_full(
     // Acquiring the staging lease can wait for a cache writer. Charge the
     // mapping and compressor only from source open through the last row.
     check_cancelled(cancellation)?;
+    let timing = cancellation.tiff_probe();
+    if let Some(t) = timing {
+        t.stage.get_or_init(Instant::now);
+    }
     let destination = artifacts.temporary_output(ArtifactEncoding::Png)?;
+    if let Some(t) = timing {
+        t.wait.get_or_init(Instant::now);
+    }
     let _permit =
         decode_control::acquire_conversion(priority, bytes, &|| cancellation.is_cancelled())?;
+    if let Some(t) = timing {
+        t.source.get_or_init(Instant::now);
+    }
+    cancellation.start_source();
     let input = MediaInput::open_for_revision(path, source)?;
     let frame = strip(&input, raster_cost)?;
+    if let Some(t) = timing {
+        t.encode.get_or_init(Instant::now);
+    }
     let facts = write_full(&frame, &destination, cancellation)?;
+    if let Some(t) = timing {
+        t.written.get_or_init(Instant::now);
+    }
     Ok((destination, facts))
+}
+
+// Measure below BufWriter. Small header writes can stay in memory until
+// the next chunk. Only the worker that owns this file updates its counts.
+struct PngFile {
+    file: File,
+    writes: Option<TiffWrites>,
+}
+
+impl Write for PngFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let Some(writes) = &mut self.writes else {
+            return self.file.write(buf);
+        };
+        let start = Instant::now();
+        let result = self.file.write(buf);
+        writes.elapsed += start.elapsed();
+        let n = result?;
+        writes.bytes += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 fn write_full(
@@ -224,7 +267,11 @@ fn write_full(
     info.color_type = png::ColorType::Rgb;
     info.icc_profile = frame.icc.map(Cow::Borrowed);
     let error = |e: png::EncodingError| MediaError::CacheArtifact(e.to_string());
-    let mut output = BufWriter::new(File::create_new(destination)?);
+    let timing = cancellation.tiff_probe();
+    let mut output = BufWriter::new(PngFile {
+        file: File::create_new(destination)?,
+        writes: timing.map(|_| TiffWrites::default()),
+    });
     let mut encoder = png::Encoder::with_info(&mut output, info).map_err(error)?;
     encoder.set_compression(png::Compression::Fastest);
     encoder.set_filter(png::Filter::Up);
@@ -238,6 +285,9 @@ fn write_full(
     stream.finish().map_err(error)?;
     writer.finish().map_err(error)?;
     output.flush()?;
+    if let (Some(t), Some(writes)) = (timing, output.get_ref().writes) {
+        let _ = t.writes.set(writes);
+    }
     check_cancelled(cancellation)?;
     if frame.orientation != 1 {
         facts.processing.push(ImageOperation::Orient {
@@ -288,8 +338,12 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let icc = lcms2::Profile::new_srgb().icc().unwrap();
         let image = image::RgbImage::from_fn(23, 17, |x, y| image::Rgb([x as u8, 100, y as u8]));
-        let token = CancellationToken::default();
         for orientation in 1..=8 {
+            let token = if orientation == 1 {
+                CancellationToken::timed()
+            } else {
+                CancellationToken::default()
+            };
             let frame = Frame {
                 encoded: EncodedDimensions(image.dimensions().into()),
                 orientation,
@@ -312,6 +366,10 @@ mod tests {
             expected.apply_orientation(Orientation::from_exif(orientation).unwrap());
             assert_eq!(got, expected.into_rgb8());
             let source = SourceRevision::observe(&destination).unwrap();
+            if let Some(t) = token.tiff_probe() {
+                assert_eq!(t.writes.get().unwrap().bytes, source.size_bytes);
+                assert_eq!(token.tiff_full_stages(), None);
+            }
             let preview = preview(&frame, &source, 12, &token).unwrap();
             assert!(preview.facts.is_consistent() && !preview.facts.native_detail());
             assert_eq!(preview.icc_profile.as_deref(), Some(icc.as_slice()));
@@ -379,12 +437,14 @@ mod tests {
             )
         };
         let mut source = SourceRevision::observe(&path).unwrap();
-        let cancelled = CancellationToken::default();
+        let cancelled = CancellationToken::timed();
         cancelled.cancel();
         assert!(matches!(
             stage(&source, &cancelled),
             Err(MediaError::Cancelled)
         ));
+        assert_eq!(cancelled.tiff_full_stages(), None);
+        assert_eq!(cancelled.source_started_at(), None);
         source.size_bytes = decode_control::CONVERSION_BYTES as u64;
         assert!(matches!(
             stage(&source, &CancellationToken::default()),
@@ -439,15 +499,14 @@ mod tests {
         ] {
             let path = root.join(name);
             let scratch = tempfile::tempdir().unwrap();
-            let token = CancellationToken::default();
-            let load = |level| {
+            let load = |level, token: &CancellationToken| {
                 let result = super::super::preview(
                     &path,
                     scratch.path(),
                     level,
                     DecodePriority::Foreground,
                     false,
-                    &token,
+                    token,
                 )
                 .unwrap();
                 let facts = result.image_facts.unwrap();
@@ -460,16 +519,31 @@ mod tests {
                 );
                 (facts.source.candidate_id, (result.width, result.height))
             };
-            assert_eq!(load(RenderLevel::Full), ("primary".into(), size));
-            for _ in 0..2 {
-                assert_eq!(
-                    load(RenderLevel::Thumbnail),
-                    ("nikon-tiff-preview".into(), (512, 341))
-                );
-                assert_eq!(
-                    load(RenderLevel::Preview),
-                    ("nikon-tiff-preview".into(), (1620, 1080))
-                );
+            let token = CancellationToken::timed();
+            assert_eq!(load(RenderLevel::Full, &token), ("primary".into(), size));
+            let (stages, writes) = token.tiff_full_stages().unwrap();
+            assert!(stages.is_sorted());
+            assert!(writes.elapsed <= stages[4] - stages[3]);
+            assert!(writes.bytes > 0);
+            assert!((stages[2]..=stages[3]).contains(&token.source_started_at().unwrap()));
+            assert_eq!(token.decode_started_at(), None);
+            let hit = CancellationToken::timed();
+            assert_eq!(load(RenderLevel::Full, &hit), ("primary".into(), size));
+            assert_eq!(hit.tiff_full_stages(), None);
+            assert_eq!(hit.source_started_at(), None);
+            for cold in [true, false] {
+                for (level, dimensions) in [
+                    (RenderLevel::Thumbnail, (512, 341)),
+                    (RenderLevel::Preview, (1620, 1080)),
+                ] {
+                    let token = CancellationToken::timed();
+                    assert_eq!(
+                        load(level, &token),
+                        ("nikon-tiff-preview".into(), dimensions)
+                    );
+                    assert_eq!(token.source_started_at().is_some(), cold);
+                    assert_eq!(token.tiff_full_stages(), None);
+                }
             }
         }
     }

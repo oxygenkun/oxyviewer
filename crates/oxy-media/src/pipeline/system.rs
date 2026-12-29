@@ -106,7 +106,7 @@ pub(crate) fn preview_with_size(
             if large && level == RenderLevel::Full {
                 let (destination, facts) =
                     tiff::stage_full(path, &artifacts, source, cost, priority, cancellation)?;
-                return artifacts.publish_staged(
+                let result = artifacts.publish_staged(
                     destination,
                     facts,
                     tiff::presentation(),
@@ -114,7 +114,11 @@ pub(crate) fn preview_with_size(
                     level,
                     generation,
                     &request,
-                );
+                )?;
+                if let Some(t) = cancellation.tiff_probe() {
+                    t.published.get_or_init(std::time::Instant::now);
+                }
+                return Ok(result);
             }
             let reservation = if large {
                 tiff::reservation(source, level)?
@@ -125,6 +129,7 @@ pub(crate) fn preview_with_size(
                 cancellation.is_cancelled()
             })?;
             let frame = if large {
+                cancellation.start_source();
                 let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
                 let strip = tiff::strip(&input, cost)?;
                 tiff::preview(&strip, source, max_size, cancellation)?

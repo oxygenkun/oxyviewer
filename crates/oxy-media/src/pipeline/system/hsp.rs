@@ -68,6 +68,7 @@ pub(super) fn decode(
     target: u32,
     cancellation: &CancellationToken,
 ) -> Result<MediaPixels, MediaError> {
+    cancellation.start_source();
     let input = MediaInput::open_for_revision(path, source)?;
     let frame = hsp::probe(input.bytes()).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
     let mut primary = jpeg::Header {
@@ -146,6 +147,7 @@ pub(super) fn full(
         stage.as_ref(),
         |generation| {
             check_cancelled(cancellation)?;
+            cancellation.start_source();
             let input = MediaInput::open_for_revision(path, &request.source_revision)?;
             let frame =
                 hsp::probe(input.bytes()).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
@@ -253,8 +255,8 @@ mod tests {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/_PAN0301.HSP");
         let cache = tempfile::tempdir().unwrap();
-        let token = CancellationToken::default();
         let load = |level, admission| {
+            let token = CancellationToken::timed();
             LAST_CONVERSION_PRIORITY.set(None);
             let result = crate::preview(
                 &path,
@@ -266,6 +268,8 @@ mod tests {
             )
             .unwrap();
             assert_eq!(LAST_CONVERSION_PRIORITY.take(), admission, "{level:?}");
+            assert_eq!(token.source_started_at().is_some(), admission.is_some());
+            assert_eq!(token.tiff_full_stages(), None);
             if level == RenderLevel::Preview && admission.is_some() {
                 let revision = SourceRevision::observe(&path).unwrap();
                 let decoded = decode(&path, &revision, EDGE, &token).unwrap();

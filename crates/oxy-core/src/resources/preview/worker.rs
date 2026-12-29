@@ -357,6 +357,21 @@ impl RenderQueue {
             if let Some(job) = cancellation.reused_raw_job() {
                 write!(line, " reused_raw_job={job}").expect("write to trace string");
             }
+            if let Some((stages, writes)) = cancellation.tiff_full_stages() {
+                let names = ["stage", "wait", "source", "encode", "written", "published"];
+                for (name, instant) in names.into_iter().zip(stages) {
+                    if let Some(us) = trace::timestamp_us(Some(instant)) {
+                        write!(line, " tiff_{name}_us={us}").expect("write to trace string");
+                    }
+                }
+                write!(
+                    line,
+                    " tiff_write_us={} tiff_write_bytes={}",
+                    writes.elapsed.as_micros(),
+                    writes.bytes,
+                )
+                .expect("write to trace string");
+            }
             line
         });
         for waiter in waiters {

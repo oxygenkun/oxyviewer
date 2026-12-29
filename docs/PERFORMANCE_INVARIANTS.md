@@ -121,6 +121,8 @@
   预读 Full 不得以当前图优先级排队。macOS 的 HSP 和 HEIF 在等待转码锁时、取锁后都要复查取消。
   [大幅 TIFF 的 Full](research/2026-12-30-gpui-cancel.md#staging-a-large-tiff) 先确认预算上限并取得临时文件租约，
   再按原优先级申请转换额度。源映射和 PNG 编码完成后归还额度，再发布缓存。
+  [分段计时](research/2026-12-30-gpui-neighbors.md#timing-the-tiff-upgrade)限已启用诊断的生产者，
+  只在发布成功后报告。逐行转换会访问映射页，不能将编码区间全部归为 CPU 时间。
   已进入的原生调用仍持有额度，直到返回。
   macOS GPUI 选中[正在预读的 HSP](research/2026-12-29-native-browse.md#selecting-an-hsp-during-neighbor-conversion)时，
   有可画缩略图才提前申请普通 Full。已取消的后台转码不能发布，只可交给精确匹配的在等前台。

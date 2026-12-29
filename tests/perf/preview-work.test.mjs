@@ -556,6 +556,69 @@ test("HEIF fallback, incomplete sessions and WebView traces never invent host ti
 });
 
 const nativeTrace = (...events) => [...events.map(row => "preview_trace us=" + row), "preview_trace dropped=0"];
+
+const tiffProducer = [
+  "30 event=request id=loupe-3 level=Full priority=Loupe",
+  "40 event=enqueue id=loupe-3 job=7 queued_us=40",
+  "100 event=start job=7 level=Full",
+  "110 event=media_return job=7 source_us=None decode_us=None",
+  "400 event=end job=7 cancelled=false first_decode_us=None tiff_stage_us=123 tiff_wait_us=145 " +
+    "tiff_source_us=167 tiff_encode_us=181 tiff_written_us=257 tiff_published_us=321",
+];
+
+test("partitions a Full TIFF producer across the interim upgrade without inferring decode", () => {
+  const rows = [...tiffProducer, "170 event=request id=full-3 level=Full priority=Loupe",
+    "172 event=join_active id=full-3 job=7"];
+  const { full } = nativeZoomSessions(nativeTrace(...rows.toReversed()));
+  const { producer } = full.get("loupe-3");
+  assert.deepEqual(producer.tiff, {
+    startToStageUs: 23, stagingUs: 22, admissionUs: 22, sourceUs: 14, encodeUs: 76, publishUs: 64, publishToEndUs: 79,
+  });
+  assert.equal(Object.values(producer.tiff).reduce((a, b) => a + b), producer.workerUs);
+  assert.equal(producer.startToDecodeUs, null);
+  assert.equal(producer.interimToDecodeUs, null);
+  assert.deepEqual(full.get("full-3").producer.tiff, producer.tiff);
+  const tied = tiffProducer.map(line => line.replace("tiff_wait_us=145", "tiff_wait_us=123"));
+  assert.equal(nativeZoomSessions(nativeTrace(...tied)).full.get("loupe-3").producer.tiff.stagingUs, 0);
+});
+
+test("omits TIFF phases without a unique complete ordered Full timeline", () => {
+  const read = rows => nativeZoomSessions(nativeTrace(...rows)).full.get("loupe-3")?.producer;
+  const end = tiffProducer.at(-1);
+  const change = replacement => tiffProducer.with(-1, replacement);
+  assert.ok(!("tiff" in read(change(end.split(" tiff_stage_us")[0]))));
+  for (const field of end.match(/tiff_\w+_us=\d+/g)) {
+    assert.ok(!("tiff" in read(change(end.replace(" " + field, "")))));
+    assert.equal(read(change(end + " " + field)), undefined);
+  }
+  for (const [from, to] of [["123", "99"], ["167", "182"], ["321", "401"], ["181", "-1"],
+    ["257", "257.1"], ["145", "NaN"], ["321", "9007199254740992"], ["400", "4e2"]]) {
+    assert.ok(!("tiff" in read(change(end.replace(from, to)))));
+  }
+  assert.equal(read([...tiffProducer, end]), undefined);
+  assert.equal(read([...tiffProducer, tiffProducer[2]]), undefined);
+  const preview = tiffProducer.map(line => line.replace("level=Full", "level=Preview"));
+  assert.ok(!("tiff" in nativeZoomSessions(nativeTrace(...preview)).preview.get("loupe-3").producer));
+});
+
+test("keeps TIFF staging writes inside the encoding interval and out of the phase sum", () => {
+  const read = (fields = "", end = tiffProducer.at(-1)) =>
+    nativeZoomSessions(nativeTrace(...tiffProducer.with(-1, end + fields))).full.get("loupe-3").producer;
+  const legacy = read();
+  assert.ok(!("tiffWrites" in legacy));
+  for (const us of [0, 32, 76]) {
+    const producer = read(` tiff_write_us=${us} tiff_write_bytes=456`);
+    assert.deepEqual(producer, { ...legacy, tiffWrites: { us, bytes: 456 } });
+  }
+  for (const fields of [" tiff_write_us=1", " tiff_write_bytes=456", " tiff_write_us=77 tiff_write_bytes=1",
+    " tiff_write_us=-1 tiff_write_bytes=456", " tiff_write_us=1 tiff_write_bytes=0",
+    " tiff_write_us=1.2 tiff_write_bytes=1", " tiff_write_us=1 tiff_write_bytes=9007199254740992"]) {
+    assert.deepEqual(read(fields), legacy);
+  }
+  const invalid = read(" tiff_write_us=1 tiff_write_bytes=456", tiffProducer.at(-1).replace("123", "99"));
+  assert.ok(!("tiff" in invalid) && !("tiffWrites" in invalid));
+});
+
 const storeEvents = [
   "100 event=heif_request id=full-7 generation=8 purpose=Selected",
   "130 event=session_start id=full-7",

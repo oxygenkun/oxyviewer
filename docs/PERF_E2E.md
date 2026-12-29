@@ -1004,6 +1004,15 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 - `loupe` 是底图请求，等级可能已是 Full。`full` 是独立的细节请求。
   相同 `job` 的 `producer` 只统计一次。排队、首次访问来源、进入解码和工作线程占用沿用
   Core 的微秒字段。首次返回临时图时，`mediaUs` 不含升级，`workerUs` 包含后续工作。
+- [大幅 TIFF 的逐行转换](research/2026-12-30-gpui-neighbors.md#timing-the-tiff-upgrade)成功发布后，
+  `producer.tiff` 按微秒拆分 `workerUs`。开始到申请暂存文件是 `startToStageUs`，
+  包括可能先返回的临时图。取得暂存文件用时 `stagingUs`，等转换额度用时 `admissionUs`。
+  `sourceUs` 计打开映射和解析条带，`encodeUs` 包含按行访问像素、编码 PNG 和刷新写缓冲。
+  缓存发布计入 `publishUs`，发布返回到任务结束为 `publishToEndUs`。
+  共享请求按原生产者计一次。缓存命中、未发布、时间点不全或乱序时省略整组。
+  `producer.tiffWrites` 单列其中暂存文件接受的 `bytes` 和底层写调用累计的 `us`。
+  写入时间已经包含在 `encodeUs` 里。其余时间仍含映射缺页、像素处理和调度等待。
+  字节数按写入文件的逻辑长度统计，物理磁盘写入量和持久化时间需另测。
 - 同时启用 `OXY_PREVIEW_LEASE_TRACE=1` 后，可核对 `resource`。
   原始入队请求首次返回和结束时地址不同且两者可追踪时，`firstResource` 单列首次返回。
   两者的归还时间均从本次请求起算。共享地址按最后观察到的释放计时。
@@ -1561,6 +1570,7 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   来源访问包括复用映射与读取尺寸。解码入口覆盖缩略图 JPEG 转换、普通栅格转换、
   RAW 显影和 HDR、HEIF 预览与转码，记录的是首次尝试。直接交付原图或机内 JPEG、
   从缓存派生以及未布点的后端可能缺少一项或两项。独立 HEIF 会话另计。
+  大幅 TIFF、HSP 也记录打开源映射的时刻。直接读取未压缩 RGB 条带时没有原生解码入口。
 - macOS RAW 邻图取消后，如果选中请求使用已完成的显影并成功发布，结束事件带
   `reused_raw_job`。在同一进程中核对原解码、取消、当前 Full 和发布编号。
   [GPUI 时间线](research/2026-12-29-native-browse.md#tracing-reused-development)用

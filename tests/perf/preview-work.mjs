@@ -75,6 +75,24 @@ function interimToDecodeUs(start, media, end) {
     start >= 0 && start <= returned && returned <= decoded && decoded <= finished ? decoded - returned : null;
 }
 
+// TIFF conversion can run after an interim reply. The row writer spans
+// both source processing and PNG output, so keep decode timing separate.
+function tiffTimings(start, end) {
+  if (start?.level !== "Full" || end?.tiff_stage_us === undefined) return;
+  const times = [start.us, end.tiff_stage_us, end.tiff_wait_us, end.tiff_source_us,
+    end.tiff_encode_us, end.tiff_written_us, end.tiff_published_us, end.us].map(quantity);
+  if (!times.every((us, i) => us !== undefined && (!i || times[i - 1] <= us))) return;
+  const [begin, stage, wait, source, encode, written, published, finish] = times;
+  const tiff = {
+    startToStageUs: stage - begin, stagingUs: wait - stage, admissionUs: source - wait,
+    sourceUs: encode - source, encodeUs: written - encode, publishUs: published - written,
+    publishToEndUs: finish - published,
+  };
+  // File.write wall time is already included in encodeUs.
+  const us = quantity(end.tiff_write_us), bytes = quantity(end.tiff_write_bytes);
+  return { tiff, ...(us <= tiff.encodeUs && bytes > 0 && { tiffWrites: { us, bytes } }) };
+}
+
 // Full sessions and file producers use the same workers. Compute the time
 // all slots spent on cancelled work once, then intersect each selected
 // producer's wait with it. An overlap of individual tails can span many waits.
@@ -467,6 +485,7 @@ function imageRequests(rows) {
       startToDecodeUs: fromStart(media?.decode_us),
       ...(end?.first_decode_us !== undefined ?
         { interimToDecodeUs: interimToDecodeUs(Number(start.us), media, end) } : {}),
+      ...tiffTimings(start, end),
       mediaUs: elapsed(start.us, media?.us),
       workerUs: elapsed(start.us, end?.us),
       ...(end?.cancelled === "true" && end.cancelled_us !== undefined ?

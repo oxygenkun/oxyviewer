@@ -26,6 +26,28 @@ struct Timings {
     cancel: OnceLock<Instant>,
     source: OnceLock<Instant>,
     decode: OnceLock<Instant>,
+    tiff: OnceLock<Box<TiffProbe>>,
+}
+
+/// A packed TIFF strip has no native decode step. Track the conversion
+/// permit and staged output separately from decoding the resulting PNG.
+#[derive(Debug, Default)]
+pub(crate) struct TiffProbe {
+    pub stage: OnceLock<Instant>,
+    pub wait: OnceLock<Instant>,
+    pub source: OnceLock<Instant>,
+    pub encode: OnceLock<Instant>,
+    pub writes: OnceLock<TiffWrites>,
+    pub written: OnceLock<Instant>,
+    pub published: OnceLock<Instant>,
+}
+
+/// Wall time in file writes and bytes accepted by the staged PNG file.
+/// These writes are a subset of the streaming interval.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TiffWrites {
+    pub elapsed: Duration,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -108,6 +130,25 @@ impl CancellationToken {
         self.timings.as_ref()?.decode.get().copied()
     }
 
+    pub(crate) fn tiff_probe(&self) -> Option<&TiffProbe> {
+        Some(self.timings.as_ref()?.tiff.get_or_init(Box::default))
+    }
+
+    /// Staging, conversion wait, source open, PNG write, flush and
+    /// publication for a successfully streamed Full. Cache hits skip it.
+    pub fn tiff_full_stages(&self) -> Option<([Instant; 6], TiffWrites)> {
+        let t = self.timings.as_ref()?.tiff.get()?;
+        let stages = [
+            *t.stage.get()?,
+            *t.wait.get()?,
+            *t.source.get()?,
+            *t.encode.get()?,
+            *t.written.get()?,
+            *t.published.get()?,
+        ];
+        Some((stages, *t.writes.get()?))
+    }
+
     pub(crate) fn start_source(&self) {
         if let Some(timings) = &self.timings {
             timings.source.get_or_init(Instant::now);
@@ -172,9 +213,12 @@ mod tests {
         plain.start_decode();
         assert_eq!(plain.source_started_at(), None);
         assert_eq!(plain.decode_started_at(), None);
+        assert!(plain.tiff_probe().is_none());
 
         let token = CancellationToken::timed();
         let worker = token.clone();
+        worker.tiff_probe().unwrap().stage.get_or_init(Instant::now);
+        assert_eq!(token.tiff_full_stages(), None);
         worker.start_source();
         let source = token.source_started_at().unwrap();
         assert!(token.decode_started_at().is_none());
