@@ -99,10 +99,24 @@ pub fn load(
             });
         }
     }
-    let asset = app
-        .files
-        .get_asset(&request.path)
-        .map_err(|e| e.to_string())?;
+    // Only a verified original has the same length as the selected file.
+    // Its read lease already validates the file, so avoid probing both
+    // the photo and its sidecar again just to display the byte count.
+    let original = result.path == request.path
+        && result.image_facts.as_ref().is_some_and(|facts| {
+            facts.byte_integrity == oxy_media::types::ByteIntegrity::SourceFile
+        })
+        && matches!(&lease.payload, oxy_media::ResourcePayload::File(path) if *path == request.path);
+    let source_bytes = if original {
+        None
+    } else {
+        Some(
+            app.files
+                .get_asset(&request.path)
+                .map_err(|e| e.to_string())?
+                .size_bytes,
+        )
+    };
     check()?;
     let cancelled = || check().is_err();
     LoupeStage::BaseReadStarted.record(request.id);
@@ -112,6 +126,7 @@ pub fn load(
     LoupeStage::BaseBytesReady.record(request.id);
     drop(lease);
     check()?;
+    let source_bytes = source_bytes.unwrap_or(bytes.len() as u64);
     let began = Instant::now();
     let bytes = Arc::new(bytes);
     // The base request already owns the original. Let native detail use it
@@ -187,13 +202,13 @@ pub fn load(
     check()?;
     let frame = oxy_media::into_bgra_frame(pixels);
     if let Some(key) = identity {
-        recent.remember(key, &frame, asset.size_bytes);
+        recent.remember(key, &frame, source_bytes);
     }
     check()?;
     Ok(Photo {
         size: frame.buffer().dimensions(),
         display_size,
-        bytes: asset.size_bytes,
+        bytes: source_bytes,
         image: Arc::new(RenderImage::new([frame])),
         ready,
         pixels: began.elapsed(),
@@ -239,9 +254,11 @@ mod tests {
         };
         let first = load(1);
         assert!(!first.reused);
+        assert_eq!(first.bytes, path.metadata().unwrap().len());
         assert!(first.size.1 >= 4095);
         let second = load(2);
         assert!(second.reused);
+        assert_eq!(second.bytes, first.bytes);
         assert_eq!(second.size, first.size);
         assert_eq!(second.display_size, first.display_size);
         assert!(second.image.as_bytes(0).unwrap() == first.image.as_bytes(0).unwrap());
@@ -329,6 +346,7 @@ mod tests {
             }
             let photo = display.base.recv_blocking().unwrap().unwrap();
             assert_eq!(photo.size, (3072, 4096));
+            assert_eq!(photo.bytes, path.metadata().unwrap().len());
             assert_eq!(photo.reused, id == 2);
             let stats = services.core.media_resources.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
@@ -423,6 +441,7 @@ mod tests {
                 assert!(display.page.is_none());
             }
             assert_eq!(photo.size, (800, 600));
+            assert_eq!(photo.bytes, path.metadata().unwrap().len());
             assert_eq!(photo.reused, matches!(id, 1 | 2));
             let bytes = photo.image.as_bytes(0).unwrap();
             assert!(bytes[2] > bytes[1] && bytes[1] > bytes[0]);
