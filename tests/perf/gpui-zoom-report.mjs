@@ -353,12 +353,14 @@ function neighborTimeline(entries, selected) {
 
 // Use the trace clock throughout. Keep one entry per selection, including
 // the middle of a run, without repeating it in every slowest-sample group.
-function timeline(results, requests, trace) {
+function timeline(results, requests, trace, senders) {
   if (!results.some(row => "focusReady" in row ||
       Number.isSafeInteger(requests.get(String(row.selection))?.Selected))) return null;
   const native = nativeZoomSessions(trace);
   return results.map(({ selection, firstLayer, fullReady, focusReady, viewportReady }) => {
     const target = focusReady === undefined ? {} : { fullReady, focusReady, viewportReady };
+    const sender = senders.get(selection);
+    if (sender) target.handedOffFrom = sender;
     const pair = requests.get(String(selection));
     if (!Number.isSafeInteger(pair?.Selected)) return { selection, ...target, stagesMs: null };
     const at = key => key === null ? null : elapsedMs(pair.Selected, pair[key]);
@@ -407,7 +409,7 @@ function timeline(results, requests, trace) {
 function neighborDecodes(measurements, count) {
   const grouped = new Map();
   const joined = new Map();
-  const sent = new Set();
+  const senders = new Map();
   // The two workers can report in either order. Pair them before grouping by delay.
   for (const { predecoded, selection } of measurements) {
     if (predecoded !== "joined") continue;
@@ -430,10 +432,11 @@ function neighborDecodes(measurements, count) {
       sourceBytes: row.source_bytes ?? null, pixelBytes: row.pixel_bytes ?? null };
     if ("handed_to" in row) {
       const target = row.handed_to;
-      if (!Number.isSafeInteger(target) || target <= selection || target > count || sent.has(target) || entry.current) {
+      if (!Number.isSafeInteger(target) || target <= selection || target > count || senders.has(target) || entry.current) {
         throw new Error("Invalid or duplicate neighbor handoff");
       }
-      sent.add(target);
+      // Reserve unpaired targets for duplicate checks without attributing their work.
+      senders.set(target, joined.has(target) ? { selection, rank, decodeUs: us } : null);
       entry.handedTo = target;
       entry.handoff = joined.has(target) ? "handedOff" : "unconfirmed";
       if (joined.has(target)) joined.set(target, "confirmed");
@@ -453,7 +456,7 @@ function neighborDecodes(measurements, count) {
       if (!entry.current) entry.handoff ??= "unconfirmed";
     }
   }
-  return { grouped, joined };
+  return { grouped, joined, senders };
 }
 
 function neighborWork(rows) {
@@ -575,7 +578,7 @@ function selections(measurements, run, scenario, {
   if (!Number.isSafeInteger(count) || count < 1 || events.length < minimum) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
-  const { grouped: neighbors, joined } = neighborDecodes(measurements, count);
+  const { grouped: neighbors, joined, senders } = neighborDecodes(measurements, count);
   const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
   // Only a selected Full consuming the pixels is a hit. Older markers had no selection ID.
   const predecoded = new Set(measurements.filter(row => row.predecoded === "hit").map(row => row.selection));
@@ -650,7 +653,8 @@ function selections(measurements, run, scenario, {
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
   if (navigation) navigation.neighborWork = neighborWork(all.slice(0, -1));
   const scan = scanSummary(measurements, end.offscreen_finished);
-  return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace), resources, scan };
+  return { results: navigation ? all.slice(-1) : all, navigation,
+    timeline: timeline(all, requests, trace, senders), resources, scan };
 }
 
 // A legacy capture or an unknown target cannot be counted as a miss or

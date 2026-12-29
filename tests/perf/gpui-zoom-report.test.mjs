@@ -557,6 +557,21 @@ test("pairs a live neighbor transfer with its Full consumer without counting a c
   }
 });
 
+test("links a middle selection to its confirmed decoder even if the consumer logs first", () => {
+  const sent = "selection=1 neighbor=0 decode_us=478611 current=false handed_to=3";
+  const received = "selection=3 predecoded=joined";
+  const trace = [log, stage(3, 100, "Selected"), stage(3, 120, "FullBytesReady"),
+    stage(3, 391244, "FullPixelsReady"), "preview_trace dropped=0"];
+  const { sessions } = gpuiZoomReport([[received, sent], [sent], [received]].map(events =>
+    [...events, ...trace].join("\n")));
+  const { timeline } = sessions[0];
+  assert.deepEqual(timeline[2].handedOffFrom, { selection: 1, rank: 0, decodeUs: 478611 });
+  assert.equal(timeline[2].artifact.bytesToPixelsMs, 391.124);
+  assert.equal(timeline[2].artifact.decodeMs, null);
+  assert.equal(timeline[1].handedOffFrom, undefined);
+  for (const session of sessions.slice(1)) assert.equal(session.timeline[2].handedOffFrom, undefined);
+});
+
 test("keeps unpaired handoffs separate across window processes and preserves old decode records", () => {
   const win = JSON.parse(windowReport);
   const decode = { selection: 1, neighbor: 0, decode_us: 200, current: "false" };

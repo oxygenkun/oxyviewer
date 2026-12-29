@@ -396,3 +396,19 @@ ownership and selection checks without timing thresholds. On the old
 build the producer retained the waiter after a selection change. The
 new tests also exercise a late cancellation with the same request ID
 and a later selection generation.
+
+## Timing the consumer of a live JPEG
+
+The [zoom report](../PERF_E2E.md#选择后立即放大) pairs the two existing
+markers within each process. In the consumer's timeline, `handedOffFrom`
+records the original selection, rank and the producer's full elapsed
+decode time. A missing marker leaves the field absent. Do not add that
+duration to the selected worker's bytes-to-pixels interval. For example,
+selection 2 of the second [loaded replay](2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)
+waited 391.124 ms within selection 1's 478,611 µs decode at rank zero.
+
+Reprocess 90 prior window zooms, 90 offscreen zooms and both arms of
+the loaded replay, 90 each. The 4, 7, 4 and 7 confirmed transfers all
+matched their session counts. Removing this one optional field gave
+identical reports. The tests include a nonadjacent transfer, consumer
+first, missing markers in separate sessions and duplicate senders.

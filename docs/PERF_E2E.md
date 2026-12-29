@@ -861,6 +861,9 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `selection=N predecoded=joined`。`predecodedJoinedCount` 计入接收方，
 与已完成的预解码命中分开。只有接收端记录时单列为 `unconfirmedJoinCount`。
+配对成功后，`sessions[].timeline[].handedOffFrom` 列出原选择、预读序号和完整解码耗时
+`decodeUs`。它可能在选中当前照片前已经开始，与接收端的 `artifact.bytesToPixelsMs`
+有重叠。两段时间分开查看。同一路径反复选择仍按同一会话内的编号配对。
 
 `neighborWork` 按发起预读的选择统计。只计有 `decode_us` 的返回记录，分别报告
 仍选中原图的 `current`、已切图的 `superseded`、已确认接管的 `handedOff` 和
