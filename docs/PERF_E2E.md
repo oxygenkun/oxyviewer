@@ -431,17 +431,28 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机两次用时 2.57 和 1.82 秒，GPUI 191 项、Core 38 项和媒体层 20 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.51 秒，GPUI 193 项、Core 38 项和媒体层 20 项通过，
 17 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 137 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 139 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+只改[选中图取用邻图像素](research/2026-12-29-gpui-pressure.md#a-neighbor-finishing-its-digest-after-full)时，
+保留下面前三个过滤词即可。只改[目录发现让行](research/2026-12-29-browse-admission.md#between-two-commits-for-the-same-parent)时，
+保留后四个。两组合跑共 7 项，复用构建后用时 1.18 秒。无需相机样片或窗口。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  selected_full_prevents_a_late_neighbor_digest selected_full_leaves_another_path \
+  jpeg_conversion_follows_only_the_next_loupe_selection background_directory_batches_yield \
+  cancelled_index_enumeration single_root_yields_to_foreground_between_commits new_root_yields_then_indexes
+```
 
 同时改动 [JPEG 解码接手](research/2026-12-29-native-browse.md#when-a-selected-zoom-joins-the-jpeg-decoder)、
 [RAW 升级](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)
@@ -536,6 +547,16 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
   blocked_neighbor_staging --ignored --test-threads=1
+```
+
+只改 [HDR 解码许可和缓存](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)
+时，可用下面两项 macOS 测试。第一项用 `AJKC0638.CR3`，第二项还需 `DSC_0090.NEF` 和 `3382.CR3`。编译后共 1.94 秒。
+第一项在解码和几何复核阶段分别尝试前台显影，并在复核期间取消后重试。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  hdr_grid_releases_the_raw_slot_before_geometry hdr_preview_and_grid_retain_distinct_cache_identities \
+  --ignored --test-threads=1
 ```
 
 仅在改动网格通知时追加实际事件双通道检查，选用包含 `quality-check` 的构建。

@@ -534,7 +534,8 @@ first and repeat previews took 379.94 and 5.19 ms.
 
 ## Returning the Canon HDR slot before geometry
 
-Canon HDR PQ previews and full grids now release their decode permit
+Canon HDR PQ thumbnails, previews and full grids, along with Nikon HLG
+thumbnails and previews, now release their decode permit
 when JPEG encoding consumes the last pixels. The source revision,
 geometry and cache generation still apply. Check cancellation again
 after the potentially blocking geometry lookup.
