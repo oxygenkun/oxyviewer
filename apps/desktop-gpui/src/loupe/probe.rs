@@ -103,31 +103,23 @@ fn coverage(
         // An incompatible crop hides every ordinary tile until Full takes over.
         return unavailable;
     }
-    let (width, height) = loupe.viewport;
-    let (origin, ratio) = if let Some(scale) = input_scale {
-        if ![width, height, scale]
-            .iter()
-            .all(|v| v.is_finite() && *v > 0.)
-        {
+    let (focus, viewport) = if let Some(scale) = input_scale {
+        let Some(target) = region::CenteredActual::new(loupe.viewport, scale) else {
             // Complete pixels cover any target, even before the first layout.
             return region::Region { x: 0, y: 0, w, h }
                 .covered_by(&loupe.tiles)
                 .then_some((true, true));
-        }
-        let ratio = 1. / scale;
-        let center =
-            |span: f32, edge: u32| ((span - edge as f32 * ratio) * 0.5 * scale).round() / scale;
-        ((center(width, w), center(height, h)), ratio)
+        };
+        target.regions(size)
     } else {
-        (loupe.origin, loupe.ratio)
+        (
+            region::Region::visible(loupe, size, 128.),
+            region::Region::visible(loupe, size, f32::INFINITY),
+        )
     };
-    let covers = |extent| {
-        region::Region::visible_at(loupe.viewport, origin, ratio, size, extent)
-            .covered_by(&loupe.tiles)
-    };
-    let viewport = covers(f32::INFINITY);
+    let viewport = viewport.covered_by(&loupe.tiles);
     // A mismatched page can replace its base only across the entire viewport.
-    let focus = viewport || ((aligned || loupe.paged.is_none()) && covers(128.));
+    let focus = viewport || ((aligned || loupe.paged.is_none()) && focus.covered_by(&loupe.tiles));
     Some((focus, viewport))
 }
 

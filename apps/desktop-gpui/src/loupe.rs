@@ -127,6 +127,30 @@ impl Loupe {
         self.waiting_for_detail(zoom) && !self.drew_zoom_tile
     }
 
+    fn initial_jpeg_view(
+        &self,
+        zoom: bool,
+        scale: f32,
+        kind: Option<AssetKind>,
+    ) -> Option<region::CenteredActual> {
+        // The request can precede resolution of the Fit floor and camera
+        // focus. Only a known centered 100% target has predictable bounds.
+        if !zoom
+            || kind != Some(AssetKind::Jpeg)
+            || self.factor != 1.
+            || self.offset != (0., 0.)
+            || self.zoom_anchor != (0., 0.)
+            || self.pending_scale.is_some()
+            || self.pending_fit_center.is_some()
+            || self.pending_cycles != 0
+            || self.pending_focus
+            || !matches!(self.pending_factor, None | Some(PendingFactor::Actual))
+        {
+            return None;
+        }
+        region::CenteredActual::new(self.viewport, scale)
+    }
+
     // Space resolves later in this draw. Reserve the frame callback now,
     // then check the resolved zoom before requesting the original.
     fn check_original_after_draw(&self, zoom: bool) -> bool {
@@ -613,7 +637,7 @@ impl Viewer {
             let prefetched = !needs_zoom && self.loupe.take_prefetch_hint(has_thumbnail);
             if needs_zoom || prefetched {
                 let id = self.count;
-                cx.on_next_frame(window, move |view, _, cx| {
+                cx.on_next_frame(window, move |view, window, cx| {
                     let can_draw = view.selected_thumbnail().is_some()
                         || (zoom_original && view.loupe.interim.is_some());
                     if view.count != id
@@ -644,7 +668,7 @@ impl Viewer {
                                 .is_some_and(|path| view.services.warm.contains(path))
                     };
                     if ready {
-                        view.request_full(cx);
+                        view.request_full(window.scale_factor(), cx);
                     }
                 });
             }
@@ -661,12 +685,17 @@ impl Viewer {
             self.predecode();
             return;
         }
-        self.request_full(cx);
+        self.request_full(window.scale_factor(), cx);
     }
 
-    fn request_full(&mut self, cx: &mut Context<Self>) {
+    fn request_full(&mut self, scale: f32, cx: &mut Context<Self>) {
         let started = Instant::now();
-        let updates = self.services.full_with(self.loupe_options());
+        let initial = self.loupe.initial_jpeg_view(
+            self.zoom,
+            scale,
+            self.session.current().and_then(AssetKind::from_path),
+        );
+        let updates = self.services.full_with(self.loupe_options(), initial);
         self.receive_full(started, updates, cx);
     }
 
@@ -927,6 +956,7 @@ impl Viewer {
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        self.loupe.viewport = (width, area_h);
         self.begin_full(window, cx);
         if self.loupe.interim.is_some() && self.selected_thumbnail().is_some() {
             self.release_interim(cx);
@@ -934,7 +964,6 @@ impl Viewer {
         let scale = window.scale_factor();
         let invert_focus = window.modifiers().alt;
         let mut dimensions = None;
-        self.loupe.viewport = (width, area_h);
         let frame = self.loupe_frame();
         let canvas = if let Some(frame) = &frame {
             #[cfg(target_os = "macos")]
@@ -1221,6 +1250,50 @@ mod tests {
             assert_eq!(style.border_color, Some(rgb(0x30d158).into()));
             assert_eq!(style.border_style.unwrap_or_default(), expected);
         }
+    }
+
+    #[test]
+    fn centered_jpeg_requires_an_unambiguous_actual_target() {
+        let eligible = |loupe: &Loupe| {
+            loupe
+                .initial_jpeg_view(true, 2., Some(AssetKind::Jpeg))
+                .is_some()
+        };
+        let mut loupe = Loupe::default();
+        loupe.set_actual(false);
+        assert!(!eligible(&loupe));
+        loupe.viewport = (880., 640.);
+        assert!(eligible(&loupe));
+        assert!(
+            loupe
+                .initial_jpeg_view(false, 2., Some(AssetKind::Jpeg))
+                .is_none()
+        );
+        assert!(
+            loupe
+                .initial_jpeg_view(true, 2., Some(AssetKind::Raw))
+                .is_none()
+        );
+        assert!(
+            loupe
+                .initial_jpeg_view(true, 2., Some(AssetKind::Heif))
+                .is_none()
+        );
+        loupe.offset = (1., 0.);
+        assert!(!eligible(&loupe));
+        loupe.offset = (0., 0.);
+        loupe.zoom_anchor = (0., 20.);
+        assert!(!eligible(&loupe));
+        loupe.zoom_anchor = (0., 0.);
+        loupe.pending_cycles = 1;
+        assert!(!eligible(&loupe));
+        let mut zoom = true;
+        loupe.set_percent(1., &mut zoom);
+        assert!(!eligible(&loupe));
+        loupe.reset();
+        zoom = loupe.step(2., false, (80., 0.));
+        loupe.set_actual(zoom);
+        assert!(!eligible(&loupe));
     }
 
     #[test]

@@ -417,9 +417,18 @@ final CPU BGRA tiles. A hit transfers these buffers after validation.
 The [prefetch comparison](research/2026-12-29-grid-work.md#moving-prepared-frames-into-the-selected-photo)
 shows the reduction in peak memory. Cache admission still estimates
 four bytes per pixel and charges the retained buffer capacities.
-The worker checks selection and shutdown before each tile and preserves
-the upload order and bounds. See the
+The worker checks selection and shutdown before each tile. Rotation keeps
+the same tile bounds. See the
 [rotated tile comparison](research/2026-12-29-grid-work.md#rotating-rgb-directly-into-native-tiles).
+
+For a [centered JPEG at Full submission](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)
+at 100%, the worker converts tiles intersecting the center first, then
+the rest of the visible area, then the remainder. Each group keeps row
+order. This requires random access to the full source. Prepared frames
+keep their original sequence. A later zoom or pan leaves an active job
+alone. The offscreen comparison reduced viewport P95 from 938 to 869 ms
+but increased selection-to-Full-merge P95 from 1045 to 1100 ms. Window
+timings remain open.
 
 For an upright, uncropped Full JPEG larger than 4096 on the long edge,
 the exact [generated Adobe RGB profile](research/2026-12-29-native-browse.md#camera-jpegs-in-adobe-rgb)

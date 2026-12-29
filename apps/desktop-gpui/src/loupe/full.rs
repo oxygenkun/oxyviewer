@@ -1,5 +1,9 @@
 //! Full-resolution delivery stays on the core's selected full queue.
 //! One worker transforms tiles, never the event receiver or GPUI thread.
+use super::{
+    region::{CenteredActual, Region},
+    warm::{Pixels, tile_rects},
+};
 use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
 use oxy_core::{
@@ -62,10 +66,41 @@ fn try_send(
 }
 
 pub struct Job {
+    pub initial: Option<CenteredActual>,
     pub warm: crate::loupe::warm::Warm,
     pub request: Request,
     pub events: mpsc::Receiver<CoreEvent>,
     pub output: async_channel::Sender<Update>,
+}
+
+// Only source pixels support random access. Prepared frames have already
+// been converted in row order and must keep their original coordinates.
+fn delivery_rects(
+    pixels: &Pixels,
+    initial: Option<CenteredActual>,
+) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<> {
+    let size = pixels.dimensions();
+    let target = match (pixels, initial) {
+        (Pixels::Source(_), Some(view)) => Some(view.regions(size)),
+        _ => None,
+    };
+    // Partition coordinates only. Leave conversion and admission lazy,
+    // with no tile copies, extra queue or tracking once the job starts.
+    let rank = move |&(x, y, w, h): &(u32, u32, u32, u32)| {
+        let Some((focus, viewport)) = target else {
+            return 2;
+        };
+        let intersects = |r: Region| x < r.x + r.w && y < r.y + r.h && x + w > r.x && y + h > r.y;
+        if intersects(focus) {
+            0
+        } else if intersects(viewport) {
+            1
+        } else {
+            2
+        }
+    };
+    let first = if target.is_some() { 0 } else { 2 };
+    (first..=2).flat_map(move |pass| tile_rects(size).filter(move |tile| rank(tile) == pass))
 }
 
 fn checked(w: u32, h: u32) -> Result<(), String> {
@@ -323,10 +358,10 @@ impl Job {
                 if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
                     println!("selection={} predecoded=joined", self.request.id);
                 }
-                super::warm::Pixels::Source(source)
+                Pixels::Source(source)
             } else {
                 LoupeStage::FullDecodeStarted.record(id);
-                super::warm::Pixels::Source(
+                Pixels::Source(
                     oxy_media::full_artifact_source(&bytes, &result, cancelled)
                         .map_err(|e| e.to_string())?,
                 )
@@ -336,7 +371,7 @@ impl Job {
         let (width, height) = pixels.dimensions();
         checked(width, height)?;
         self.send(app, selected, Update::Begin(width, height))?;
-        for (x, y, w, h) in super::warm::tile_rects((width, height)) {
+        for (index, (x, y, w, h)) in delivery_rects(&pixels, self.initial).enumerate() {
             if !selected.current(self.request.id)
                 || app.runtime.is_stopping()
                 || self.output.is_closed()
@@ -349,7 +384,7 @@ impl Job {
             }
             let image = Arc::new(RenderImage::new([tile]));
             self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
-            if x == 0 && y == 0 {
+            if index == 0 {
                 LoupeStage::FirstTileSent.record(id);
             }
         }
@@ -362,6 +397,60 @@ impl Job {
 mod tests {
     use super::*;
     use oxy_core::contracts::PreviewPriority;
+
+    #[test]
+    fn centered_jpeg_delivers_focus_then_viewport_without_reordering_prepared_pixels() {
+        use oxy_core::contracts::AssetKind;
+        use oxy_media::NativePixels;
+
+        let size = (3073, 2051);
+        let view = CenteredActual::new((1200., 400.), 2.);
+        let original: Vec<_> = tile_rects(size).collect();
+        let mut rgb = image::RgbImage::new(size.0, size.1);
+        for &(x, y, _, _) in &original {
+            rgb.put_pixel(x, y, image::Rgb([(x / 1024) as u8, (y / 1024) as u8, 49]));
+        }
+        let mut pixels = Pixels::Source(NativePixels::Rgb(rgb));
+        assert!(delivery_rects(&pixels, None).eq(original.iter().copied()));
+        let mut order: Vec<_> = delivery_rects(&pixels, view).collect();
+        // The focus straddles two rows. Four more tiles cover the viewport.
+        assert_eq!(
+            &order[..6],
+            &[
+                original[1],
+                original[5],
+                original[0],
+                original[2],
+                original[4],
+                original[6]
+            ]
+        );
+        order.sort_by_key(|&(x, y, ..)| (y, x));
+        assert_eq!(order, original);
+        assert_eq!(order.last(), Some(&(3072, 2048, 1, 3)));
+
+        let check = |pixels: &mut Pixels| {
+            for (x, y, w, h) in delivery_rects(pixels, view) {
+                let tile = pixels.next_frame(x, y, w, h).unwrap();
+                assert_eq!(tile.buffer().dimensions(), (w, h));
+                assert_eq!(
+                    tile.buffer().get_pixel(0, 0).0,
+                    [49, (y / 1024) as u8, (x / 1024) as u8, 255]
+                );
+            }
+        };
+        check(&mut pixels);
+        let Pixels::Source(source) = pixels else {
+            unreachable!()
+        };
+        let mut prepared =
+            Pixels::prepare(source, AssetKind::Jpeg, 0, 0, || Some(64 * 1024 * 1024))
+                .unwrap()
+                .unwrap();
+        assert!(matches!(prepared, Pixels::Tiles { .. }));
+        assert!(delivery_rects(&prepared, view).eq(original));
+        check(&mut prepared);
+    }
 
     #[test]
     fn completion_follows_queued_tiles_without_reserving_more_pixels() {
@@ -402,6 +491,69 @@ mod tests {
             rx.close();
             assert!(matches!(send(), Err(TrySendError::Closed(_))));
         }
+    }
+
+    #[test]
+    #[ignore = "requires the local landscape and rotated camera JPEGs"]
+    fn centered_jpeg_matches_row_order_for_every_camera_tile() {
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = crate::app::services::Services::start(
+            Arc::new(app),
+            events,
+            async_channel::bounded(1).0,
+        )
+        .unwrap();
+        let folder =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (index, name) in ["nikon_z50.JPG", "canon_eos_r6.JPG"]
+            .into_iter()
+            .enumerate()
+        {
+            let path = folder.join(name).canonicalize().unwrap();
+            let mut reference = std::collections::BTreeMap::new();
+            let mut size = None;
+            for pass in 0..2 {
+                let request = Request::new(2 * index + pass + 1, path.clone());
+                services.preview(request).recv_blocking().unwrap().unwrap();
+                let target = (pass == 1).then(|| CenteredActual::new((534., 400.), 2.).unwrap());
+                let updates = services.full_with(Default::default(), target);
+                let mut count = 0;
+                loop {
+                    match updates.recv_blocking().unwrap() {
+                        Update::Paged(_) => panic!("unexpected paged fixture"),
+                        Update::Begin(w, h) => assert_eq!(*size.get_or_insert((w, h)), (w, h)),
+                        Update::Pixels(tile) => {
+                            let key = (tile.x, tile.y, tile.w, tile.h);
+                            if pass == 0 {
+                                assert!(reference.insert(key, tile.image).is_none());
+                            } else {
+                                if count == 0 {
+                                    let (w, h) = size.unwrap();
+                                    assert!((tile.x..tile.x + tile.w).contains(&(w / 2)));
+                                    assert!((tile.y..tile.y + tile.h).contains(&(h / 2)));
+                                }
+                                let expected = reference.remove(&key).unwrap();
+                                assert!(
+                                    tile.image.as_bytes(0).unwrap()
+                                        == expected.as_bytes(0).unwrap(),
+                                    "{name} {key:?}"
+                                );
+                            }
+                            count += 1;
+                        }
+                        Update::Finished(result) => {
+                            result.unwrap();
+                            break;
+                        }
+                    }
+                }
+                assert_eq!(count, tile_rects(size.unwrap()).count());
+            }
+            assert!(reference.is_empty());
+        }
+        assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

@@ -266,3 +266,92 @@ from input, against 983.66 and 990.80 ms. Keep the visible tile check
 for admission. The maximum and the 0 ms delay subgroup remain open
 for window verification. Do not use this comparison to claim improved
 end-to-end latency.
+
+## Centered JPEG at Full submission
+
+The [moving focus trial](2026-12-28-browse-zoom.md#pixel-target-and-tile-order-trial)
+increased window latency. Here the viewer takes one snapshot when it
+submits Full. Only a known centered 100% JPEG view with valid bounds
+qualifies. Pending relative steps, a Fit anchor, a percentage yet to
+resolve, a Space cycle or a camera focus request leave the order alone.
+Once upright dimensions are known the worker uses the same pixel snapping
+as the input coverage probe. It visits existing 1024-pixel cells in three
+groups, preserving row order within each group.
+
+1. Cells touching the central 256 × 256 source pixels.
+2. Other cells intersecting the viewport.
+3. All remaining cells.
+
+Only random-access sources qualify. Prepared frames must follow their
+original coordinates. Paged JPEGs still use region requests. The worker
+keeps its existing conversion, cancellation and backpressure checks.
+There is no extra pixel storage, worker or per-frame sorting. Later input
+and panning can reuse every tile without restarting the request.
+
+Compare `941bf936` with this change on the M1 using the same
+[ten camera JPEGs](2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile).
+Build both with `cargo build --locked --release -p oxyviewer-gpui --features quality-check`.
+Run `--perf-zoom --offscreen` with `OXY_GPUI_ATLAS=1`, `OXY_PREVIEW_TRACE=1`
+and `OXY_PREVIEW_LEASE_TRACE=1`. Use fresh profiles in AB, BA, AB order
+and repeat the 0, 50, 150, 500 ms input sequence in each process.
+All 60 operations completed with no dropped traces or outstanding reads
+or leases. Both builds had three zooms ready at input for each of focus,
+viewport and Full. Times below measure application callbacks.
+
+| Elapsed ms | Row order P50 / P95 / max | Center first P50 / P95 / max |
+| --- | --- | --- |
+| Input to response with a base, 27 each | 22.79 / 25.22 / 27.47 | 22.95 / 24.13 / 24.38 |
+| Input to focus, 30 each | 320.17 / 937.88 / 985.29 | 287.16 / 868.67 / 889.59 |
+| Input to viewport, 30 each | 320.17 / 937.88 / 985.29 | 287.16 / 868.67 / 889.59 |
+| Selection to Full merge, 30 each | 405.52 / 1045.33 / 1084.52 | 427.80 / 1099.95 / 1102.11 |
+
+For the first JPEG in each session the interval from first merge to
+first visible detail in the zoom layer was 93.902/54.594/57.451 ms in
+row order and 0.175/0.220/0.220 ms with the center first. Across all selections,
+0/30 and 21/30 respectively reached that layer within 1 ms of first
+merge. First responses without a base took 323.67/320.14/314.36 and
+323.35/334.69/320.79 ms. First viewports took 985.29/937.88/929.78
+and 858.95/889.59/868.67 ms. The new order brings visible pixels forward
+while total decode volume stays the same. Whole-image completion was slower.
+
+| Delay, ms | N per build | Focus P50 / max, row → center | Viewport P50 / max, row → center |
+| ---: | ---: | --- | --- |
+| 0 | 9 | 758.13 / 985.29 → 690.90 / 889.59 | 776.28 / 985.29 → 690.90 / 889.59 |
+| 50 | 9 | 328.95 / 418.96 → 296.87 / 308.06 | 328.95 / 418.96 → 296.87 / 308.06 |
+| 150 | 6 | 93.84 / 238.55 → 110.84 / 237.07 | 93.84 / 259.96 → 110.84 / 237.07 |
+| 500 | 6 | 22.82 / 271.20 → 21.45 / 287.16 | 22.82 / 271.20 → 21.45 / 287.16 |
+
+At 150 ms the third photo had already submitted Full in all six
+sessions. Its focus took 91.68/84.77/93.84 and 88.90/95.04/110.84 ms.
+The seventh submitted after input and took 232.72/236.43/238.55 and
+237.07/209.59/212.44 ms. Both 500 ms photos had also submitted before
+input. In three earlier exploratory pairs using a single binary with
+a temporary switch, focus P95 fell from 987.29 to 869.86 ms. The 150 ms
+median was 111.07 and 110.58 ms and the 500 ms maximum was 287.56 and
+280.62 ms. A 32.67 ms response with a base in that trial preceded the
+first tile by 59 ms. These subgroups and the slower Full merge need a
+window comparison. The console was locked during this run.
+
+The regular tests check odd dimensions, partial edge tiles, exact
+coverage and prepared-frame order. A [separate camera regression](../PERF_E2E.md#网格与胶片栏快速检查)
+compared every BGRA byte by coordinate and dimensions across both
+orders for a rotated Nikon Z50 and a landscape Canon EOS R6. Both passed.
+A four-photo JPEG, HIF, RAW and rotated JPEG pan returned to zero on
+each selection. After ten distinct JPEGs at 80 ms intervals the last
+viewport took 220.65 ms after input. Both sessions drained.
+
+The release Metal quality run passed the 15 scenes against the previous
+build. The native loupe, native HIF and zoom slider captures matched byte
+for byte. Partial and complete edge checks found zero mismatches at
+1×, 1.25×, 1.5×, 2× and 3×. These checks do not measure window presentation.
+
+### Verification for this series
+
+Workspace Rust tests passed 1,427 with 99 ignored. Formatting, Clippy
+with and without GPUI quality checks, dependency checks and the standard
+Release GPUI build passed. The focused release media tests passed 49
+including two GPU tests rerun with Metal access. The reporting tests
+passed 91 and six archived window logs covering 180 zooms reproduced
+the same reports. The WebView check covered six related suites, 155
+tests. The [short GPUI check](../PERF_E2E.md#网格与胶片栏快速检查)
+passed 240 with 16 ignored in 1.83 s with a warm build.

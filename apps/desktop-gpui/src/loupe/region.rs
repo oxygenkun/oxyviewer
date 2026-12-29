@@ -19,6 +19,36 @@ pub(crate) struct Region {
     pub h: u32,
 }
 
+/// The centered 1:1 view can be requested before the source size is known.
+#[derive(Clone, Copy)]
+pub(crate) struct CenteredActual {
+    viewport: (f32, f32),
+    scale: f32,
+}
+
+impl CenteredActual {
+    pub(super) fn new(viewport: (f32, f32), scale: f32) -> Option<Self> {
+        [viewport.0, viewport.1, scale]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.)
+            .then_some(Self { viewport, scale })
+    }
+
+    // Match the pixel-snapped edges of Loupe::layer, including odd source sizes.
+    pub(super) fn regions(self, size: (u32, u32)) -> (Region, Region) {
+        let scale = self.scale;
+        let ratio = 1. / scale;
+        let center =
+            |span: f32, edge: u32| ((span - edge as f32 * ratio) * 0.5 * scale).round() / scale;
+        let origin = (
+            center(self.viewport.0, size.0),
+            center(self.viewport.1, size.1),
+        );
+        let visible = |extent| Region::visible_at(self.viewport, origin, ratio, size, extent);
+        (visible(128.), visible(f32::INFINITY))
+    }
+}
+
 impl Region {
     // Clip the visible source pixels before adding any paging margin.
     // A finite extent restricts the check to the center of the viewport.
@@ -26,7 +56,7 @@ impl Region {
         Self::visible_at(loupe.viewport, loupe.origin, loupe.ratio, size, extent)
     }
 
-    pub(super) fn visible_at(
+    fn visible_at(
         viewport: (f32, f32),
         origin: (f32, f32),
         ratio: f32,

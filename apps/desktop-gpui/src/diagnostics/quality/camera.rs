@@ -263,10 +263,13 @@ fn measure(services: &Services, path: &Path, output: &Path, full: bool) -> Value
     }
     if full {
         let start = Instant::now();
-        let updates = services.full_with(oxy_core::resources::service::LoupeOptions {
-            display_sharpening: false,
-            ..Default::default()
-        });
+        let updates = services.full_with(
+            oxy_core::resources::service::LoupeOptions {
+                display_sharpening: false,
+                ..Default::default()
+            },
+            None,
+        );
         let delivered = updates
             .recv_blocking()
             .map_err(|e| e.to_string())

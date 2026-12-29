@@ -2431,7 +2431,7 @@ b = ["marking.rating5", "marking.colorGreen"]
                     assert_eq!(view.session.current(), Some(file.as_path()));
                     view.load(1, cx);
                     let started = std::time::Instant::now();
-                    let updates = view.services.full_with(view.loupe_options());
+                    let updates = view.services.full_with(view.loupe_options(), None);
                     view.receive_full(started, updates, cx);
                     assert!(!view.loupe.done);
                     (view.count, started, view.loupe.factor)

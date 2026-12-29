@@ -2,7 +2,7 @@
 //! image upgrades. Metadata delivery is bounded independently of image loading.
 use crate::app::preview::{self, Photo};
 use crate::browsing::grid::{Thumbnail, thumbnail};
-use crate::loupe::warm::recent;
+use crate::loupe::{region::CenteredActual, warm::recent};
 use crate::shell::drag::IndexOutcome;
 use async_channel::{Receiver, Sender};
 use oxy_core::{
@@ -748,7 +748,7 @@ impl Services {
 
     #[cfg(test)]
     pub fn full(&self) -> async_channel::Receiver<crate::loupe::full::Update> {
-        self.full_with(LoupeOptions::default())
+        self.full_with(LoupeOptions::default(), None)
     }
 
     pub(crate) fn prepare_raw_zoom(&self, id: usize, hint: preview::RawZoom) -> bool {
@@ -758,8 +758,9 @@ impl Services {
     pub fn full_with(
         &self,
         options: LoupeOptions,
+        initial: Option<CenteredActual>,
     ) -> async_channel::Receiver<crate::loupe::full::Update> {
-        let (job, rx) = self.full_receiver();
+        let (job, rx) = self.full_receiver(initial);
         if let Some(job) = job {
             let app = Arc::clone(&self.core);
             let selected = self.selected.clone();
@@ -773,6 +774,7 @@ impl Services {
 
     fn full_receiver(
         &self,
+        initial: Option<CenteredActual>,
     ) -> (
         Option<crate::loupe::full::Job>,
         Receiver<crate::loupe::full::Update>,
@@ -782,6 +784,7 @@ impl Services {
         let job = self.selected.0.lock().unwrap().as_mut().map(|active| {
             active.full = Some(tx);
             crate::loupe::full::Job {
+                initial,
                 warm: self.warm.clone(),
                 request: active.request.clone(),
                 events,
@@ -882,7 +885,7 @@ impl Services {
             }
         };
         if let Some(options) = options.filter(|_| request.parallel_full()) {
-            let (job, full) = self.full_receiver();
+            let (job, full) = self.full_receiver(None);
             let app = Arc::clone(&self.core);
             let selected = self.selected.clone();
             let current = selected.clone();
