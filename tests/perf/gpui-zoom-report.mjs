@@ -6,6 +6,7 @@ import { distribution, nativeZoomSessions, zoomReadiness, zoomResponses } from "
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const clocks = [...stages, "pan_proxy_ms", "fit_proxy_ms", "fit_preview_proxy_ms", "rezoom_proxy_ms"];
 const delays = [0, 50, 150, 500];
+const navigationIntervals = new Map([["rapid", 80], ["tour", 500]]);
 const atlasFields = ["atlas_images", "atlas_textures", "atlas_bytes"];
 
 function elapsedMs(start, end) {
@@ -311,19 +312,54 @@ function panMeasurements(scenario, take, has, legacy, run, selection) {
   return motion;
 }
 
+// Rapid replay advances on a timer and zooms only the last selection. A
+// repeated click restarts the timer without leaving the current producer.
+function navigationSteps(events, count, intervalMs, labelled) {
+  let selection = 1;
+  const steps = events.slice(0, -stages.length).map(row => {
+    if (row.reselect === selection && Object.keys(row).length === 2 &&
+        Number.isFinite(row.after_ms) && row.after_ms >= intervalMs) {
+      return { reselect: selection, after: row.after_ms };
+    }
+    if (row.selection !== selection || Object.keys(row).length !== 3 ||
+        !Number.isFinite(row.leave_ms) || row.leave_ms < intervalMs ||
+        !["true", "false"].includes(row.cancelled)) throw new Error("Invalid GPUI navigation step");
+    selection++;
+    return { selection: row.selection, leave: row.leave_ms, cancelled: row.cancelled === "true" };
+  });
+  if (selection !== count) throw new Error("Missing or duplicate GPUI navigation steps");
+  const dwell = steps.map(step => step.leave ?? step.after);
+  // Raw logs and old manifests have no scenario. Do not silently include
+  // a 500 ms tour in the 80 ms sample when every step fits both.
+  if (!labelled && !dwell.length) throw new Error("Missing GPUI navigation steps");
+  if (!labelled && intervalMs === 80 && dwell.every(ms => ms >= 500)) {
+    throw new Error("Ambiguous GPUI rapid timing, check for a tour");
+  }
+  return { intervalMs, steps, cancelled: steps.filter(step => step.cancelled).length, dwellMs: distribution(dwell) };
+}
+
 function selections(measurements, run, scenario, { files, windowCount = files?.length, trace = [], legacy = false }) {
-  if (measurements.some(row => "reselect" in row)) throw new Error("Cannot pool reselections with sequential zooms");
+  const interval = navigationIntervals.get(scenario);
+  if (interval && files) {
+    const ids = replaySelections(files, measurements);
+    if (!ids) throw new Error("Invalid GPUI navigation sequence");
+    files = files.filter((_, i) => ids[i] !== ids[i - 1]);
+    windowCount = files.length;
+  } else if (!interval && measurements.some(row => "reselect" in row)) {
+    throw new Error("Cannot pool reselections with sequential zooms");
+  }
   const events = measurements.filter(row =>
-    "leases" in row || "reads" in row || "offscreen_finished" in row ||
+    "leases" in row || "reads" in row || "offscreen_finished" in row || "reselect" in row ||
     ("selection" in row && !("neighbor" in row) && !("original" in row) && !("predecoded" in row)) ||
     clocks.some(stage => stage in row) || "pan_step" in row || "fit_tiles" in row || "offset_px" in row);
   const end = events.pop();
-  if (end?.leases !== 0 || end.reads !== 0 || "selection" in end ||
+  if (end?.leases !== 0 || end.reads !== 0 || "selection" in end || "reselect" in end ||
       ("offscreen_finished" in end) !== (windowCount === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
   const count = windowCount ?? end.offscreen_finished;
-  if (!Number.isSafeInteger(count) || count < 1 || events.length < count * stages.length) {
+  const minimum = interval ? count - 1 + stages.length : count * stages.length;
+  if (!Number.isSafeInteger(count) || count < 1 || events.length < minimum) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
   const requests = loupeRequests(trace);
@@ -335,12 +371,20 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
     if (predecoded.has(target)) throw new Error("Conflicting neighbor hit and join");
   }
   const previews = Map.groupBy(measurements.filter(row => Number.isSafeInteger(row.sample)), row => row.sample);
-  let cursor = 0;
-  const results = Array.from({ length: count }, (_, i) => {
+  const navigation = interval && navigationSteps(events, count, interval, files && !legacy);
+  const panning = scenario === "pan" || scenario === "pan-step";
+  let cursor = navigation?.steps.length ?? 0;
+  const all = Array.from({ length: count }, (_, i) => {
     const selection = i + 1;
+    const pair = requests.get(String(selection)) ?? {};
+    // Compare only trace timestamps. Never substitute a rounded probe measurement.
+    const selectedToFirstLayerMs = elapsedMs(pair.Selected, pair.FirstLayer);
+    const firstLayer = selectedToFirstLayerMs === null ? "unknown" : pair.firstLayer;
+    const neighborDecodes = neighbors.get(selection) ?? [];
+    if (navigation && selection < count) return { selection, firstLayer, neighborDecodes };
     const take = key => {
       const row = events[cursor++];
-      if (row?.selection !== selection || !Number.isFinite(row[key]) || row[key] < 0 ||
+      if (row?.selection !== selection || "reselect" in row || !Number.isFinite(row[key]) || row[key] < 0 ||
           clocks.some(other => other !== key && other in row) ||
           ("pan_step" in row) !== (key === "pan_proxy_ms") || ("fit_tiles" in row) !== (key === "fit_proxy_ms") ||
           ("offset_px" in row && key !== "pan_proxy_ms")) {
@@ -352,31 +396,28 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
     const response = take("response_proxy_ms").response_proxy_ms;
     const focus = take("focus_proxy_ms").focus_proxy_ms;
     const viewport = take("viewport_proxy_ms").viewport_proxy_ms;
-    const motion = scenario === "zoom" ? {} :
-      panMeasurements(scenario, take, key => events[cursor]?.[key] !== undefined, legacy, run, selection);
+    const motion = panning ?
+      panMeasurements(scenario, take, key => events[cursor]?.[key] !== undefined, legacy, run, selection) : {};
     // Both Fit clocks start at the same input.
     const elapsed = input + viewport + (motion.panOut ?? 0) + (motion.panBack ?? 0) +
       (motion.fitPreview ?? motion.fit ?? 0) + (motion.rezoom ?? 0);
     const { leave_ms: leave, cancelled } = take("leave_ms");
     // Input and leave start at selection. Each clock rounds to 0.01 ms.
-    if (delay !== delays[i % delays.length] || input < delay ||
-        response > focus || focus > viewport || leave + (scenario === "zoom" ? 0.02 : 0.05) < elapsed ||
+    if (delay !== (navigation ? 0 : delays[i % delays.length]) || input < delay ||
+        response > focus || focus > viewport || leave + (panning ? 0.05 : 0.02) < elapsed ||
         !["true", "false"].includes(base) || !["true", "false"].includes(ready) ||
         cancelled !== "false") {
       throw new Error(`Run ${run}: invalid zoom events at selection ${selection}`);
     }
     const samples = previews.get(selection);
     const reused = samples?.length === 1 ? samples[0].preview_reused : undefined;
-    const pair = requests.get(String(selection)) ?? {};
-    // Compare only trace timestamps. Never substitute a rounded probe measurement.
-    const selectedToFirstLayerMs = elapsedMs(pair.Selected, pair.FirstLayer);
     // A saved window report can come from either OS. Never expose a path
     // component after a dotted directory, even for extensionless files.
     const format = win32.extname(files?.[i] ?? "").slice(1).toUpperCase() || "unknown";
     return { run, selection, format, delay, base: base === "true", fullReady: ready === "true",
       loupeRequest: Number.isSafeInteger(pair.loupe) && pair.outcome ? pair.outcome : "unknown",
       loupeToFullRequestMs: elapsedMs(pair.loupe, pair.full),
-      firstLayer: selectedToFirstLayerMs === null ? "unknown" : pair.firstLayer,
+      firstLayer,
       selectedToInputMs: elapsedMs(pair.Selected, pair.ZoomInput),
       selectedToFirstLayerMs,
       selectedToBaseReadyMs: elapsedMs(pair.Selected, pair.BaseReady),
@@ -388,12 +429,13 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
       originalShared: shared.has(selection) ? true : null,
       predecodedHit: predecoded.has(selection) ? true : null,
       predecodedJoin: joined.get(selection) ?? null,
-      neighborDecodes: neighbors.get(selection) ?? [],
+      neighborDecodes,
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, ...motion, leave };
   });
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
-  return { results, timeline: timeline(results, requests, trace) };
+  if (navigation) navigation.neighborWork = neighborWork(all.slice(0, -1));
+  return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace) };
 }
 
 function summarize(rows) {
@@ -414,7 +456,8 @@ function summarize(rows) {
 }
 
 export function gpuiZoomReport(inputs, scenario = "zoom") {
-  if (!["zoom", "pan", "pan-step"].includes(scenario)) throw new Error("Invalid GPUI zoom scenario");
+  const rapid = navigationIntervals.has(scenario);
+  if (!rapid && !["zoom", "pan", "pan-step"].includes(scenario)) throw new Error("Invalid GPUI zoom scenario");
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
   let source;
   const sessions = [];
@@ -450,7 +493,8 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     const { mode, scenario: recorded, files, samples } = JSON.parse(text);
     if (recorded !== undefined && recorded !== scenario) throw new Error("Cannot mix GPUI zoom scenarios");
     sequence ??= JSON.stringify(files);
-    if (mode !== "zoom" || !Array.isArray(files) || !files.length || files.some(f => typeof f !== "string" || !f) ||
+    if (mode !== (rapid ? "rapid" : "zoom") || !Array.isArray(files) || !files.length ||
+        files.some(f => typeof f !== "string" || !f) ||
         !Array.isArray(samples) || !samples.length || sequence !== JSON.stringify(files)) {
       throw new Error("Expected matching GPUI zoom reports");
     }
@@ -462,6 +506,12 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     }
   }
   const runs = sessions.map(session => session.results);
+  if (rapid) {
+    // Leaves are sequential. Only the position of repeated clicks can vary.
+    const schedules = sessions.map(({ navigation }) =>
+      JSON.stringify(navigation.steps.map(step => step.reselect ?? null)));
+    if (new Set(schedules).size !== 1) throw new Error("Different GPUI navigation sequences");
+  }
   if (runs.some(run => run.length !== runs[0].length)) throw new Error("Different zoom sequence lengths");
   if (runs.some(run => run.some((row, i) =>
       ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
@@ -479,6 +529,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: resources[i], timeline: sessions[i].timeline,
+      ...(rapid && { navigation: sessions[i].navigation }),
       first: run[0], last: run.at(-1),
       slowestResponse: slowest(run, "response"),
       slowestFocus: slowest(run, "focus"), slowestViewport: slowest(run, "viewport") })) };

@@ -936,12 +936,28 @@ Actual 快捷键。前者在选择后依次等待 0、50、150、500 ms，后者
 
 GPUI Release 可用 `pnpm gpui:perf zoom 3 <照片路径…>` 和
 `pnpm gpui:perf rapid 3 <照片路径…>`。默认用正式窗口和临时数据目录，
-保留邻图预读。rapid 在首个达到 80 ms 的帧回调切图，仅最后一张放大。
+保留邻图预读。rapid 在首个达到 80 ms 的帧回调切图，`pnpm gpui:perf tour 3 <照片路径…>`
+把间隔改为 500 ms。两者都仅在最后一张放大。
 检查实际 input_ms 和 leave_ms，不将目标间隔当成实测间隔。
 response、focus 和 viewport 的 proxy_ms 均从 Actual 起算，分别观察应用帧回调中的
 可画图层、中心 256 × 256 原始像素和整个可见区域的分块覆盖。它们不测 GPU
 呈现或物理显示延迟。用 OXY_GPUI_BINARY 选择另存的同协议构建，
 OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均应调查。
+
+[已有的连续切图记录](research/2026-12-29-native-browse.md#replaying-rapid-navigation)可直接复算。
+窗口 JSON、原始窗口日志、离屏日志分开传入，每组保持输入顺序和重复点击位置相同。
+
+```sh
+node tests/perf/gpui-zoom-report.mjs --rapid tests/perf/.reports/gpui-rapid.json
+node tests/perf/gpui-zoom-report.mjs --tour tests/perf/.reports/gpui-tour.json
+node tests/perf/gpui-zoom-report.mjs --tour window1.log window2.log
+```
+
+`total` 和各组放大统计每轮只计一次末张输入。`sessions[].navigation` 保留此前各步
+实际间隔、分布 `dwellMs` 和途中选图发起的邻图转换。重复点击同图只重计间隔，
+不增加选择编号。`cancelled` 统计离开时尚未完成的选择，不能据此推断原生解码已取消。
+有可用选择追踪时，`timeline` 保留全部选择。无场景标记的记录须至少切换或重复点击一次。
+所有间隔都达到 500 ms 时，先核对原始命令，避免把慢速巡检混入快速切图。
 
 只改普通 JPEG 放大与适屏交接时，先跑预算边界、原图变更、缓存策略变化、无底图等待和已有预读五项检查。
 

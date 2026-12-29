@@ -69,6 +69,74 @@ test("counts consecutive repeat inputs without inventing a second media selectio
   assert.throws(() => gpuiZoomReport(["reselect=1 after_ms=80\n" + log]), /reselections/);
 });
 
+const rapid = [
+  { selection: 1, leave_ms: 83, cancelled: "true" },
+  { selection: 2, leave_ms: 91, cancelled: "false" },
+  ...measurements.slice(0, 5).map(row => ({ ...row, selection: 3 })),
+];
+const rapidLog = [...rapid, { offscreen_finished: 3, leases: 0, reads: 0 }]
+  .map(row => Object.entries(row).map(([key, value]) => key + "=" + value).join(" ")).join("\n");
+
+test("rapid navigation keeps skipped producers separate from the final zoom", () => {
+  const trace = [stage(1, 100, "Selected"), stage(1, 111, "FirstThumbnailLayer"),
+    stage(3, 205, "Selected"), stage(3, 210, "ZoomInput"), "preview_trace dropped=0"];
+  const rows = ["selection=1 neighbor=0 decode_us=330 current=false", rapidLog, ...trace];
+  const report = gpuiZoomReport([rows.join("\n")], "rapid");
+  const { navigation, timeline, last } = report.sessions[0];
+  assert.equal(report.total.count, 1);
+  assert.equal(last.selection, 3);
+  assert.equal(last.delay, 0);
+  assert.equal(last.viewport, 25);
+  assert.equal(navigation.cancelled, 1);
+  assert.equal(navigation.dwellMs.p95, 91);
+  assert.equal(navigation.neighborWork.superseded.count, 1);
+  assert.equal(report.total.neighborWork, null);
+  assert.equal(timeline.length, 3);
+  assert.equal(timeline[0].firstLayer, "thumbnail");
+  assert.equal(timeline[1].stagesMs, null);
+  assert.equal(timeline[2].stagesMs.input, 0.005);
+  assert.throws(() => gpuiZoomReport([rapidLog], "tour"));
+  assert.throws(() => gpuiZoomReport([rapidLog], "zoom"));
+});
+
+test("rapid and tour verify all steps, matching repeats and manifest order", () => {
+  const manifest = (scenario, files, rows) => JSON.stringify({
+    mode: "rapid", scenario, files, samples: [{ run: 0, measurements: [...rows, { leases: 0, reads: 0 }] }],
+  });
+  const paths = ["private/a.jpg", "private/a.jpg", "b.hif", "c.ARW"];
+  const steps = [{ reselect: 1, after_ms: 83 }, ...rapid];
+  const source = manifest("rapid", paths, steps);
+  const report = gpuiZoomReport([source], "rapid");
+  assert.equal(report.byFormatAndDelay["ARW/0"].count, 1);
+  assert.equal(report.sessions[0].navigation.steps.length, 3);
+  assert.equal(report.sessions[0].navigation.steps[0].reselect, 1);
+  assert.ok(!JSON.stringify(report).includes("private"));
+  assert.throws(() => gpuiZoomReport([source.replace("private/a.jpg", "different")], "rapid"));
+  assert.throws(() => gpuiZoomReport([source], "tour"));
+  const tour = rapidLog.replace("leave_ms=83", "leave_ms=501").replace("leave_ms=91", "leave_ms=520");
+  const window = tour.replace("offscreen_finished=3 ", "") + "\nsmoke complete: 3 previews\ncore stopped";
+  assert.equal(gpuiZoomReport([window], "tour").total.count, 1);
+  assert.throws(() => gpuiZoomReport([window], "rapid"));
+  const slow = source.replace('"after_ms":83', '"after_ms":500')
+    .replace('"leave_ms":83', '"leave_ms":501').replace('"leave_ms":91', '"leave_ms":520');
+  assert.equal(gpuiZoomReport([slow], "rapid").sessions[0].navigation.dwellMs.p95, 520);
+  assert.throws(() => gpuiZoomReport([slow.replace('"scenario":"rapid",', "")], "rapid"));
+  assert.throws(() => gpuiZoomReport([source.replace('"after_ms":83', '"after_ms":79')], "rapid"));
+  assert.throws(() => gpuiZoomReport([source.replace('"mode":"rapid"', '"mode":"zoom"')], "rapid"));
+  const single = [...lines.slice(0, 5), "offscreen_finished=1 leases=0 reads=0"].join("\n");
+  assert.throws(() => gpuiZoomReport([single], "tour"));
+  for (const invalid of [rapidLog.replace("leave_ms=83", "leave_ms=79"),
+    rapidLog.replace("selection=2", "selection=1"), rapidLog.replace("cancelled=true", "cancelled=x"),
+    rapidLog.replace("selection=2", "selection=2 focus_proxy_ms=8"),
+    rapidLog.replace("delay_ms=0", "delay_ms=50"), rapidLog.replace("leases=0", "leases=1"),
+    rapidLog.replace("selection=3 leave_ms=80 cancelled=false", "selection=3 leave_ms=80 cancelled=true")]) {
+    assert.throws(() => gpuiZoomReport([invalid], "rapid"));
+  }
+  assert.throws(() => gpuiZoomReport([rapidLog, "reselect=1 after_ms=81\n" + rapidLog], "rapid"));
+  assert.throws(() => gpuiZoomReport(["reselect=1 after_ms=81\n" + rapidLog,
+    rapidLog.replace("selection=2", "reselect=2 after_ms=82\nselection=2")], "rapid"));
+});
+
 const stepRows = [
   { selection: 1, pan_step: 1, pan_proxy_ms: 6, offset_px: 1024 },
   { selection: 1, pan_step: 2, pan_proxy_ms: 7, offset_px: 0 },

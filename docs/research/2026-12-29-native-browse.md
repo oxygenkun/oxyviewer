@@ -281,3 +281,32 @@ Sony full camera-reference MAE was 3.06, 3.11, 4.95, above the
 report exactly. System-reference MAE stayed at or below 0.86 and
 Metal system-reference MAE at or below 0.63. Keep the camera
 comparison open. The system comparison has a different reference.
+
+## Replaying rapid navigation
+
+Run `node tests/perf/gpui-zoom-report.mjs --rapid` or `--tour` on existing
+captures. The timer covers each input up to the last. The final selection
+alone contributes to zoom latency. A leave marked `cancelled` means that
+the loupe was unfinished on departure. The trace is needed to establish
+what happened to its workers.
+
+Two earlier window JSON files used the same ordered list of 100 photos.
+Each gave 99 timed steps and one zoom. These are recordings from different
+sessions, with no usable selection-stage trace for reconstructing first paint.
+
+| Target interval | Dwell P50 / P95 | Unfinished on leave | Last response | Last focus and viewport |
+| --- | --- | --- | --- | --- |
+| 80 ms | 99.99 / 100.03 | 94 | 33.14 | 499.82 |
+| 500 ms | 516.65 / 516.67 | 50 | 16.47 | 499.81 |
+
+Also replayed three 30-photo rapid sessions each on SSD and SMB,
+separately because their file sequences differed. Each yielded 29 steps
+and one zoom. Three five-input offscreen logs gave four steps and one
+zoom each. Neither source was pooled with the other runs.
+
+The six two-photo RAW window logs reproduced the 1583.27 and 916.58 ms
+viewport medians. The separate offscreen capture with explicit donor
+tracing retained job 19 on selection 2. All six ordinary 30-photo window
+reports were byte-identical before and after the parser change. The three
+Node test files above ran 80 tests in 0.08 s. No new window runs were
+needed for this check.
