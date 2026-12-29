@@ -279,7 +279,7 @@ impl Render for Viewer {
                     })
                     .when(!self.grid.shown, |d| {
                         d.child(self.loupe_view(
-                            cols.center,
+                            cols,
                             f32::from(size.height) - HEADER - STATUS,
                             window,
                             cx,

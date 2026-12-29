@@ -43,15 +43,25 @@ fn pinch_factor(event: &PinchEvent, sensitivity: u16) -> Option<f32> {
 }
 
 impl Viewer {
-    pub(super) fn loupe_scroll_events(&self, canvas: Div, cx: &Context<Self>) -> Div {
+    pub(super) fn loupe_scroll_events(
+        &self,
+        canvas: Div,
+        center: (f32, f32),
+        cx: &Context<Self>,
+    ) -> Div {
+        // Events still target this stage if navigation reset the incoming
+        // loupe before layout. Use the geometry that received the gesture.
+        let anchor = move |p: gpui::Point<gpui::Pixels>| {
+            (f32::from(p.x) - center.0, f32::from(p.y) - center.1)
+        };
         canvas
-            .on_pinch(cx.listener(|view, e: &PinchEvent, window, cx| {
+            .on_pinch(cx.listener(move |view, e: &PinchEvent, _, cx| {
                 if let Some(factor) = pinch_factor(e, view.layout.sensitivity) {
-                    view.zoom_at(factor, e.position, window);
+                    view.zoom_around(factor, anchor(e.position));
                     cx.notify();
                 }
             }))
-            .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
+            .on_scroll(cx.listener(move |view, event: &ScrollEvent, _, cx| {
                 match motion(event, view.layout.wheel_zoom) {
                     Some(Motion::Zoom(amount)) => {
                         let sensitivity = if event.delta.precise() {
@@ -60,7 +70,7 @@ impl Viewer {
                             1.
                         };
                         let ratio = (amount * sensitivity).exp();
-                        view.zoom_at(ratio, event.position, window);
+                        view.zoom_around(ratio, anchor(event.position));
                         cx.notify();
                     }
                     Some(Motion::Pan(x, y)) => {

@@ -60,6 +60,7 @@ use crate::{
     shell::actions::Command,
     ui::components::*,
     ui::theme::*,
+    workspace::Columns,
 };
 use geometry::Frame;
 use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, rgb};
@@ -861,16 +862,6 @@ impl Viewer {
         .detach();
     }
 
-    fn zoom_at(&mut self, ratio: f32, point: Point<Pixels>, window: &gpui::Window) {
-        let left = self
-            .layout
-            .columns(window.viewport_size().width.into())
-            .left;
-        let x = f32::from(point.x) - left - self.loupe.viewport.0 * 0.5;
-        let y = f32::from(point.y) - HEADER - self.loupe.viewport.1 * 0.5;
-        self.zoom_around(ratio, (x, y));
-    }
-
     pub fn can_zoom(&self) -> bool {
         self.photo.is_some() || (self.session.selected.is_some() && self.error.is_none())
     }
@@ -956,11 +947,12 @@ impl Viewer {
 
     pub fn loupe_view(
         &mut self,
-        width: f32,
+        cols: Columns,
         height: f32,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let width = cols.center;
         let show_strip = self.session.visible.len() > 1 && (!self.smoke || self.full_smoke);
         // Keep the floating controls inside the native stage even with a
         // maximized filmstrip and large accessibility text.
@@ -988,7 +980,7 @@ impl Viewer {
             video.update(cx, |player, _| player.gallery(width, previous, next));
             div().flex_1().min_h_0().child(video.clone())
         } else {
-            self.photo_stage(width, area_h, window, cx)
+            self.photo_stage(cols, area_h, window, cx)
         };
         div()
             .flex()
@@ -1029,11 +1021,12 @@ impl Viewer {
 
     fn photo_stage(
         &mut self,
-        width: f32,
+        cols: Columns,
         area_h: f32,
         window: &mut gpui::Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        let width = cols.center;
         self.loupe.viewport = (width, area_h);
         self.begin_full(window, cx);
         if self.loupe.interim.is_some() && self.selected_thumbnail().is_some() {
@@ -1136,7 +1129,8 @@ impl Viewer {
             self.loupe.drawn_image = None;
             self.empty_canvas(cx.theme())
         };
-        let canvas = self.loupe_scroll_events(canvas, cx);
+        let center = (cols.left + width * 0.5, HEADER + area_h * 0.5);
+        let canvas = self.loupe_scroll_events(canvas, center, cx);
         let canvas = if let Some(i) = self.session.selected {
             canvas
                 .context_menu(self.photo_menu(i, cx))

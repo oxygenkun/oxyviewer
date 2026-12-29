@@ -379,3 +379,25 @@ leases were zero after shutdown. The separate Interim tests went
 from two subscribers to one on warning, critical pressure and a
 selection change. These are subscription timings. Native decoder
 occupancy ends only when that call returns.
+
+## A gesture between navigation and layout
+
+After selecting photo 19 in the filmstrip, load photo 18 and send a
+four-line wheel zoom within the same window update. The previous
+stage is 574 × 400 logical pixels. A pointer 80 pixels right and
+60 pixels above its center used to register at (367, 140). Selecting
+the new photo had cleared the viewport before the next draw.
+
+Pass the rendered column widths and stage height to the existing
+scroll and pinch listeners. Both now retain the center that received
+the event. The photo, offsets and pending zoom state still reset on
+navigation. The same GPUI Release check measured (80, −60) before
+the first photo arrived. The check runs inside the existing filmstrip
+stage. No extra window or camera replay is required.
+
+The Metal check captured 136 snapshots across 36 workspace stages,
+passed the 15 fixed style comparisons with the existing fading
+scrollbar mask, and reported zero mismatches in 40 rendering checks.
+The two GFX JPEGs each reached all five zoom and pan targets. The
+test dispatches an event to GPUI. It cannot measure hardware input
+latency or a physical display while the console is locked.

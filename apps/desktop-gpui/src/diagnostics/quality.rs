@@ -2505,6 +2505,34 @@ b = ["marking.rating5", "marking.colorGreen"]
             cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(18)));
             press(&mut cx, "right")?;
             cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(19)));
+            // Navigate and dispatch to the still-drawn stage before a new
+            // layout. The incoming loupe has neither dimensions nor pixels.
+            cx.update_window(win.into(), |_, window, cx| {
+                let view = model.read(cx);
+                let left = view
+                    .layout
+                    .columns(window.viewport_size().width.into())
+                    .left;
+                let (w, h) = view.loupe.viewport;
+                assert!(w > 160. && h > 120.);
+                let position = point(
+                    px(left + w / 2. + 80.),
+                    px(crate::ui::tokens::HEADER + h / 2. - 60.),
+                );
+                model.update(cx, |view, cx| view.load(18, cx));
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position,
+                        delta: ScrollDelta::Lines(point(0., 4.)),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                let view = model.read(cx);
+                assert!(view.zoom && view.photo.is_none());
+                assert_eq!(view.loupe.zoom_anchor, (80., -60.));
+            })
+            .map_err(|e| e.to_string())?;
         }
         if stage == "filmstrip"
             && let Some(path) = std::env::var_os("OXY_GPUI_STANDALONE_JPEG")
