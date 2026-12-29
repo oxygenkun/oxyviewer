@@ -46,6 +46,26 @@ impl Viewer {
         }));
     }
 
+    // Navigation may replace the selection between either pair of frames.
+    // A larger preview of the same selection still owns its first timer.
+    pub(crate) fn after_preview_frames(
+        &self,
+        window: &mut Window,
+        cx: &Context<Self>,
+        report: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let id = self.count;
+        cx.on_next_frame(window, move |view, window, cx| {
+            if view.count == id {
+                cx.on_next_frame(window, move |view, window, cx| {
+                    if view.count == id {
+                        report(view, window, cx);
+                    }
+                });
+            }
+        });
+    }
+
     pub(crate) fn frame(&mut self, started: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let Some(photo) = &self.photo else { return };
         let (w, h) = photo.size;
@@ -68,32 +88,30 @@ impl Viewer {
             let width = if wide { 1040. } else { 680. };
             window.resize(size(px(width), px(640.)));
             cx.notify();
-            cx.on_next_frame(window, move |_, window, cx| {
-                cx.on_next_frame(window, move |view, window, cx| {
-                    if !view.zoom {
-                        view.failed("Actual pixels command was not handled".into(), cx);
-                        return;
-                    }
-                    window.focus_next(cx);
-                    if view.focus.is_focused(window) || !view.focus.contains_focused(window, cx) {
-                        view.failed("Tab did not focus a workspace control".into(), cx);
-                        return;
-                    }
-                    window.focus(&view.focus, cx);
-                    let viewport = f32::from(window.viewport_size().width);
-                    let columns = view.layout.columns(viewport);
-                    if (columns.right > 0.) != wide
-                        || columns.center < 360.
-                        || (!wide && columns.left > viewport * 0.35)
-                    {
-                        view.failed(
-                            format!("Unexpected columns at {viewport}px: {columns:?}"),
-                            cx,
-                        );
-                        return;
-                    }
-                    view.finish_sample(window, cx);
-                });
+            self.after_preview_frames(window, cx, move |view, window, cx| {
+                if !view.zoom {
+                    view.failed("Actual pixels command was not handled".into(), cx);
+                    return;
+                }
+                window.focus_next(cx);
+                if view.focus.is_focused(window) || !view.focus.contains_focused(window, cx) {
+                    view.failed("Tab did not focus a workspace control".into(), cx);
+                    return;
+                }
+                window.focus(&view.focus, cx);
+                let viewport = f32::from(window.viewport_size().width);
+                let columns = view.layout.columns(viewport);
+                if (columns.right > 0.) != wide
+                    || columns.center < 360.
+                    || (!wide && columns.left > viewport * 0.35)
+                {
+                    view.failed(
+                        format!("Unexpected columns at {viewport}px: {columns:?}"),
+                        cx,
+                    );
+                    return;
+                }
+                view.finish_sample(window, cx);
             });
         }
     }
@@ -120,9 +138,7 @@ impl Viewer {
                     (30., -30.)
                 };
                 cx.notify();
-                cx.on_next_frame(window, |_, window, cx| {
-                    cx.on_next_frame(window, Self::finish_sample);
-                });
+                self.after_preview_frames(window, cx, Self::finish_sample);
                 return;
             }
             if let Some(e) = &self.loupe.error {
@@ -249,4 +265,63 @@ impl Viewer {
 
     // Native GPUI allows only 200 ms in on_app_quit. Join before requesting
     // teardown so a large folder snapshot can finish outside that deadline.
+}
+
+#[cfg(all(test, feature = "quality-check"))]
+#[test]
+fn preview_frames_reject_both_stale_callbacks_but_keep_the_current_upgrade() {
+    use crate::app::{
+        preview::{Photo, drawable},
+        profile::Profile,
+        services::Services,
+    };
+    use gpui::AppContext;
+    use std::{cell::Cell, rc::Rc, sync::Arc};
+
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let mut cx = gpui::TestAppContext::single();
+    let window = cx.add_window(|_, _| gpui::Empty);
+    let model = cx
+        .update(|cx| cx.new(|cx| Viewer::new(services, Default::default(), cx.focus_handle(), cx)));
+    let photo = |edge| Photo {
+        image: drawable(image::RgbaImage::new(edge, edge)),
+        size: (edge, edge),
+        display_size: None,
+        bytes: 0,
+        ready: Duration::ZERO,
+        pixels: Duration::ZERO,
+        reused: false,
+        diagnostics: None,
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        model.update(cx, |view, cx| {
+            for id in [1, 2] {
+                view.count = id;
+                view.photo = Some(photo(id as u32));
+                view.after_preview_frames(window, cx, move |_, _, _| panic!("stale sample {id}"));
+            }
+        });
+        // Only selection 2 can schedule a second callback.
+        assert_eq!(window.simulate_next_frame(cx), 2);
+        let observed = Rc::new(Cell::new(None));
+        let result = Rc::clone(&observed);
+        model.update(cx, |view, cx| {
+            view.count = 3;
+            view.photo = Some(photo(3));
+            view.after_preview_frames(window, cx, move |view, _, _| {
+                result.set(Some((view.count, view.photo.as_ref().unwrap().size)));
+            });
+        });
+        assert_eq!(window.simulate_next_frame(cx), 2);
+        assert!(observed.get().is_none());
+        model.update(cx, |view, _| view.photo = Some(photo(4)));
+        assert_eq!(window.simulate_next_frame(cx), 1);
+        assert_eq!(observed.get(), Some((3, (4, 4))));
+    })
+    .unwrap();
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
 }

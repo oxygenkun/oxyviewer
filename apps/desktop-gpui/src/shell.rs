@@ -149,10 +149,8 @@ impl Render for Viewer {
         self.summaries(cx);
         self.schedule_bursts(window, cx);
         if let Some(started) = self.measure.take() {
-            cx.on_next_frame(window, move |_, window, cx| {
-                cx.on_next_frame(window, move |view, window, cx| {
-                    view.frame(started, window, cx);
-                });
+            self.after_preview_frames(window, cx, move |view, window, cx| {
+                view.frame(started, window, cx);
             });
         }
         if self.probe.is_some() {

@@ -143,3 +143,31 @@ OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 OXY_GPUI_ATLAS=1 OXY_GPUI_PAN=1 \
   target/release/oxyviewer-gpui --perf-zoom --offscreen "$c/sony_fx3.JPG" \
   "$c/DSC01419.HIF" "$c/2043.ARW" "$c/nikon_z50.JPG"
 ```
+
+## Preview callbacks after returning to a photo
+
+Run Nikon Z50 JPEG, Canon EOS R6 JPEG, Nikon Z50 JPEG with the normal
+0/50/150 ms delays in fresh offscreen processes. In two of three old
+captures the last selection received two `sample=3` lines. The first
+reported 193.07 and 188.60 ms while the respective selection durations
+were only 172.78 and 176.56 ms. A timer from the Canon had picked up
+the new selection ID and pixels. One old capture also interleaved a
+thumbnail diagnostic with the first response on a combined output
+stream. The report rejected that capture. Its two intact sample lines
+are direct evidence only.
+
+Both callbacks now check the selection that scheduled them. All three
+new captures had exactly one sample for selection three and passed
+the report checks. Two returned fresh pixels and one reused pixels.
+The new captures overlapped a build. This comparison checks the
+selection ID only. When recording offscreen, capture stdout and stderr
+separately and combine them after a successful exit.
+
+The GPUI test substitutes a selection before each callback in turn
+and then upgrades the current photo in place. Only the last timer
+fires, reading the larger preview.
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --lib --bin oxyviewer-gpui -- preview_frames_reject_both_stale_callbacks
+```
