@@ -567,7 +567,7 @@ impl Viewer {
         } else {
             &self.session.visible
         };
-        let range = self.grid.visible.clone();
+        let range = self.grid.thumbnail_range();
         let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
         let filtering = self.session.filters != Filters::default();
         let limit = if filtering {

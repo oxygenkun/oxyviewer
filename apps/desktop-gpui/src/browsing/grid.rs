@@ -208,8 +208,21 @@ impl Grid {
         }
     }
 
-    // Completion can refill a slot before the new view's first measurement.
-    // Never compare a filmstrip offset with a row in the grid.
+    // The last measured range and motion belong to the same axis. A refill
+    // before layout must not claim that range for the other view.
+    pub(crate) fn thumbnail_range(&self) -> Range<usize> {
+        if self.tracking_filmstrip == self.shown {
+            return 0..0;
+        }
+        self.visible.clone()
+    }
+
+    fn awaiting_viewport(&self, photos: usize) -> bool {
+        // An empty grid or a single photo without a strip won't report cells.
+        self.tracking_filmstrip == self.shown && (photos > 1 || (self.shown && photos == 1))
+    }
+
+    // Only a real grid or filmstrip measurement switches axes.
     pub(crate) fn thumbnail_motion(&mut self) -> &mut oxy_core::resources::motion::ScrollMotion {
         let filmstrip = !self.shown;
         if self.tracking_filmstrip != filmstrip {
@@ -226,9 +239,8 @@ impl Grid {
         matches: Option<&[usize]>,
         snapshot: bool,
     ) -> Option<(usize, PreviewPriority)> {
-        self.thumbnail_motion();
         let margin = if self.shown { self.columns.max(1) } else { 2 };
-        let visible = self.visible.clone();
+        let visible = self.thumbnail_range();
         let (order, visible) = if snapshot && order.len() > len {
             snapshot_window(order, visible, margin)
         } else {
@@ -377,8 +389,8 @@ impl Viewer {
 
     pub(crate) fn focus_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
         let order = self.grid.order_for_thumbnails(&self.session);
-        let visible = &order
-            [self.grid.visible.start.min(order.len())..self.grid.visible.end.min(order.len())];
+        let range = self.grid.thumbnail_range();
+        let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
         let target = (!self.grid.images.contains_key(&index)
             && (self.grid.shown || order.len() > 1))
             .then(|| (index, self.session.path(index).to_owned()));
@@ -410,10 +422,14 @@ impl Viewer {
             && !self.grid.viewport.is_empty()
             && self.grid.visible.is_empty()
             && self.library.failed.is_none();
+        // Leave capacity for the first measured viewport. As for a missing
+        // page, one warm reader may progress and selection can always advance.
+        let awaiting_viewport = (self.video.is_none() || self.gallery_video)
+            && self.grid.awaiting_viewport(self.session.visible.len());
         while !self
             .grid
             .thumbnails
-            .defer_background(waiting_for, missing_page)
+            .defer_background(waiting_for, missing_page || awaiting_viewport)
             && let Some((index, priority)) = self.grid.next(
                 self.grid.order_for_thumbnails(&self.session),
                 self.session.prefix(),
@@ -472,7 +488,7 @@ impl Viewer {
                         .grid
                         .order_for_thumbnails(&view.session)
                         .binary_search(&index)
-                        .is_ok_and(|i| view.grid.visible.contains(&i))
+                        .is_ok_and(|i| view.grid.thumbnail_range().contains(&i))
                 {
                     view.image_changed(cx);
                 } else if view
@@ -584,6 +600,7 @@ impl Viewer {
                         }
                         view.photo_viewport(view.grid.visible_photos(visible.clone(), count));
                         view.grid.max_rows = view.grid.max_rows.max(visible.len());
+                        view.grid.thumbnail_motion();
                         if !view.grid.thumbnails_complete(&view.session) {
                             let (offset, extent) = {
                                 let scroll = view.grid.scroll.0.borrow();
@@ -592,9 +609,11 @@ impl Viewer {
                                     scroll.base_handle.bounds().size.height.into(),
                                 )
                             };
-                            view.grid
-                                .thumbnail_motion()
-                                .observe(offset, extent, Instant::now());
+                            view.grid.thumbnails.grid_motion.observe(
+                                offset,
+                                extent,
+                                Instant::now(),
+                            );
                             view.pump(cx);
                         }
                         view.summaries(cx);
@@ -1123,6 +1142,7 @@ mod tests {
     #[test]
     fn tag_folder_slots_do_not_shift_photo_requests() {
         let mut grid = Grid {
+            shown: true,
             columns: 3,
             folders: (0..4)
                 .map(|n| TagBrowseFolder {
@@ -1151,6 +1171,7 @@ mod tests {
         for shown in [false, true] {
             let mut grid = Grid {
                 shown,
+                tracking_filmstrip: !shown,
                 columns: 4,
                 visible: 4..6,
                 ..Default::default()
@@ -1181,6 +1202,69 @@ mod tests {
     }
 
     #[test]
+    fn completions_before_layout_cannot_reuse_the_other_views_range() {
+        let order: Vec<_> = (0..120).collect();
+        for shown in [true, false] {
+            let mut grid = Grid {
+                shown,
+                tracking_filmstrip: !shown,
+                visible: 90..110,
+                ..Default::default()
+            };
+            grid.shown = !shown;
+            // Even a second completion must not promote a card at the old
+            // position or advance its motion. Only the warm prefix may run.
+            for i in 0..2 {
+                assert!(grid.awaiting_viewport(order.len()));
+                assert!(grid.thumbnail_range().is_empty());
+                assert_eq!(
+                    grid.next(&order, order.len(), None, false),
+                    Some((i, PreviewPriority::Preload))
+                );
+                grid.images.insert(i, None);
+            }
+            grid.thumbnails.started(2, PathBuf::new(), String::new());
+            assert!(
+                grid.thumbnails
+                    .defer_background(None, grid.awaiting_viewport(order.len()))
+            );
+            grid.shown = shown;
+            assert_eq!(grid.thumbnail_range(), 90..110);
+            grid.shown = !shown;
+            grid.visible = 3..9;
+            grid.thumbnail_motion();
+            assert!(!grid.awaiting_viewport(order.len()));
+            assert_eq!(
+                grid.next(&order, order.len(), None, false),
+                Some((3, PreviewPriority::Visible))
+            );
+        }
+    }
+
+    #[test]
+    fn absent_rows_and_single_photo_without_a_strip_keep_warming() {
+        for (shown, order) in [(true, &[][..]), (false, &[][..]), (false, &[7][..])] {
+            let mut grid = Grid {
+                shown,
+                tracking_filmstrip: shown,
+                visible: 0..4,
+                ..Default::default()
+            };
+            assert!(!grid.awaiting_viewport(order.len()));
+            grid.thumbnails.started(3, PathBuf::new(), String::new());
+            assert!(
+                !grid
+                    .thumbnails
+                    .defer_background(None, grid.awaiting_viewport(order.len()))
+            );
+            assert_eq!(
+                grid.next(order, 10, None, false),
+                Some((0, PreviewPriority::Preload))
+            );
+        }
+    }
+
+    #[test]
     fn filmstrip_ignores_reverse_grid_motion_and_keeps_its_two_neighbors() {
         let mut grid = Grid {
             shown: false,
@@ -1192,6 +1276,7 @@ mod tests {
         grid.thumbnails.grid_motion.observe(800., 400., now);
         grid.thumbnails.grid_motion.observe(400., 400., now);
         assert!(grid.thumbnails.grid_motion.current(now).unwrap().backward);
+        grid.thumbnail_motion();
         let order: Vec<_> = (0..12).collect();
         for index in grid.visible.clone() {
             grid.images.insert(index, None);
@@ -1235,6 +1320,7 @@ mod tests {
             }
             grid.shown = true;
             grid.visible = 18..20;
+            grid.thumbnail_motion();
             grid.images.insert(18, None);
             grid.images.insert(19, None);
             assert_eq!(
@@ -1353,6 +1439,7 @@ mod tests {
     #[test]
     fn viewport_precedes_background_and_range_uses_filtered_order() {
         let mut grid = Grid {
+            shown: true,
             visible: 2..4,
             ..Grid::default()
         };
