@@ -18,7 +18,11 @@ use gpui::{
     App, Bounds, Context, FocusHandle, PathPromptOptions, QuitMode, ScrollStrategy,
     UniformListScrollHandle, Window, WindowBounds, WindowOptions, prelude::*, px, size,
 };
-use oxy_core::{OxyApp, contracts::MetadataProjection, resources::diagnostics::LoupeStage};
+use oxy_core::{
+    OxyApp,
+    contracts::{AssetKind, MetadataProjection},
+    resources::diagnostics::LoupeStage,
+};
 
 use profile::Profile;
 use services::{Request, Services};
@@ -322,7 +326,11 @@ impl Viewer {
                             viewer.image_changed(cx);
                         }
                         Err(error)
-                            if parallel && viewer.loupe.started.is_some() && !viewer.smoke =>
+                            if viewer.loupe.started.is_some()
+                                && !viewer.smoke
+                                && (parallel
+                                    || viewer.session.current().and_then(AssetKind::from_path)
+                                        == Some(AssetKind::Raw)) =>
                         {
                             // A failed base must not hide independent full tiles.
                             if viewer.photo.is_none() {

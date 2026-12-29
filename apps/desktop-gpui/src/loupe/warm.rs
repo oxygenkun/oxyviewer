@@ -410,6 +410,37 @@ mod tests {
     }
 
     #[test]
+    fn prefetched_raw_can_advance_zoom_over_a_thumbnail_before_fit() {
+        let cache = Warm::default();
+        let raw = Path::new("selected.ARW");
+        let jpeg = Path::new("next.jpg");
+        let generation = cache.begin(&[raw.into(), jpeg.into()]);
+        let mut loupe = crate::loupe::Loupe::default();
+        assert!(!loupe.check_raw_after_draw(true, true, Some(raw), &cache));
+        for path in [raw, jpeg] {
+            cache.put(
+                generation,
+                path.into(),
+                b"old",
+                None,
+                Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7))),
+            );
+        }
+        assert!(!loupe.check_raw_after_draw(true, true, Some(jpeg), &cache));
+        assert!(!loupe.check_raw_after_draw(true, false, Some(raw), &cache));
+        assert!(!loupe.check_raw_after_draw(false, true, Some(raw), &cache));
+        loupe.pending_cycles = 1;
+        assert!(loupe.check_raw_after_draw(false, true, Some(raw), &cache));
+        loupe.reset();
+        assert!(!loupe.check_raw_after_draw(false, true, Some(raw), &cache));
+        assert!(loupe.check_raw_after_draw(true, true, Some(raw), &cache));
+        // The hint leaves ownership and source validation to the Full worker.
+        assert!(cache.contains(raw));
+        assert!(cache.take(raw, b"replacement", None).is_none());
+        assert!(!loupe.check_raw_after_draw(true, true, Some(raw), &cache));
+    }
+
+    #[test]
     #[ignore = "requires DSC00529.ARW"]
     fn next_camera_full_consumes_predecoded_pixels() {
         let _registry = crate::app::services::isolate_preview_registry();

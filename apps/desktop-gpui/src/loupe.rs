@@ -108,6 +108,22 @@ impl Loupe {
         self.original && self.zoom_requested(zoom)
     }
 
+    // A RAW Preview and Full have separate projections. A cache entry can
+    // advance the normal Full request, never supply pixels without validation.
+    fn check_raw_after_draw(
+        &self,
+        zoom: bool,
+        has_thumbnail: bool,
+        current: Option<&std::path::Path>,
+        warm: &warm::Warm,
+    ) -> bool {
+        has_thumbnail
+            && self.zoom_requested(zoom)
+            && current.is_some_and(|path| {
+                AssetKind::from_path(path) == Some(AssetKind::Raw) && warm.contains(path)
+            })
+    }
+
     // Wait for a drawable thumbnail even when the hint arrived first.
     fn take_prefetch_hint(&mut self, has_thumbnail: bool) -> bool {
         has_thumbnail && std::mem::take(&mut self.prefetched)
@@ -494,11 +510,18 @@ impl Viewer {
             // decode or uploading prefetched tiles. Fit can still win.
             let has_thumbnail = self.selected_thumbnail().is_some();
             let zoom_original = self.loupe.check_original_after_draw(self.zoom) && has_thumbnail;
-            if zoom_original || self.loupe.take_prefetch_hint(has_thumbnail) {
+            let zoom_raw = self.loupe.check_raw_after_draw(
+                self.zoom,
+                has_thumbnail,
+                self.session.current(),
+                &self.services.warm,
+            );
+            let needs_zoom = zoom_original || zoom_raw;
+            if needs_zoom || self.loupe.take_prefetch_hint(has_thumbnail) {
                 let id = self.count;
                 cx.on_next_frame(window, move |view, _, cx| {
                     if view.count == id
-                        && (!zoom_original || view.zoom)
+                        && (!needs_zoom || view.zoom)
                         && !view.grid.shown
                         && view.error.is_none()
                         && view.loupe.started.is_none()
