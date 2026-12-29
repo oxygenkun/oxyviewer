@@ -514,26 +514,6 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     enabled: Boolean(!tagsMode && activeSession && currentPath && !progressivelyFilterMetadata),
     staleTime: Infinity,
   });
-  const preloadAssetsQuery = useInfiniteQuery({
-    queryKey: ["preload-assets", activeSession?.id, currentPath],
-    queryFn: ({ pageParam }) => listAssets(
-      activeSession!.id,
-      currentPath!,
-      preloadQuery,
-      pageParam.offset,
-      pageParam.snapshotRevision,
-    ),
-    initialPageParam: firstBrowseCursor,
-    getNextPageParam: nextBrowseCursor,
-    enabled: Boolean(
-      !tagsMode && shouldPreloadFilteredAssets &&
-      !assetsQuery.isLoading &&
-      !progressivelyFilterMetadata &&
-      activeSession &&
-      currentPath,
-    ),
-    staleTime: Infinity,
-  });
   const progressiveMetadataQuery = useInfiniteQuery({
     queryKey: ["progressive-metadata-assets", activeSession?.id, currentPath, progressiveMetadataBatchQuery],
     gcTime: tagPresence !== "all" ? 0 : undefined,
@@ -553,6 +533,27 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
     initialPageParam: firstBrowseCursor,
     getNextPageParam: nextBrowseCursor,
     enabled: Boolean(!tagsMode && !waitingForBrowseMedia && progressivelyFilterMetadata && activeSession && currentPath),
+    staleTime: Infinity,
+  });
+  // Tag presence is applied before paging. Only unfiltered metadata batches
+  // contain every file in the folder. Finish finding matches before warming the rest.
+  const reuseMetadataPages = progressivelyFilterMetadata && tagPresence === "all";
+  const preloadDirectory = !tagsMode && shouldPreloadFilteredAssets && !reuseMetadataPages &&
+    (progressivelyFilterMetadata
+      ? progressiveMetadataQuery.isSuccess && !progressiveMetadataQuery.hasNextPage
+      : !assetsQuery.isLoading);
+  const preloadAssetsQuery = useInfiniteQuery({
+    queryKey: ["preload-assets", activeSession?.id, currentPath],
+    queryFn: ({ pageParam }) => listAssets(
+      activeSession!.id,
+      currentPath!,
+      preloadQuery,
+      pageParam.offset,
+      pageParam.snapshotRevision,
+    ),
+    initialPageParam: firstBrowseCursor,
+    getNextPageParam: nextBrowseCursor,
+    enabled: Boolean(preloadDirectory && activeSession && currentPath),
     staleTime: Infinity,
   });
   const resultScope = JSON.stringify([activeSession?.id, currentPath, query]);
@@ -644,7 +645,8 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
   const migrationView = useRef({ currentPath, query, progressivelyFilterMetadata, assets });
   migrationView.current = { currentPath, query, progressivelyFilterMetadata, assets };
   const listed = progressivelyFilterMetadata ? assets : cheapAssets;
-  const extraPages = progressivelyFilterMetadata ? progressiveMetadataQuery.data?.pages : preloadAssetsQuery.data?.pages;
+  const extraPages = reuseMetadataPages ? progressiveMetadataQuery.data?.pages
+    : preloadDirectory ? preloadAssetsQuery.data?.pages : undefined;
   // Preserve page identity across appends. Only a filtered listing needs to
   // exclude its visible IDs from the background tail.
   const excludeListed = useMemo(() => {
@@ -842,7 +844,7 @@ export function App({ perfScenario }: { perfScenario?: PerfScenario }) {
 
   useBackgroundAssetPagination({
     scopeKey: JSON.stringify([activeSession?.id, currentPath]),
-    enabled: !tagsMode && shouldPreloadFilteredAssets && !progressivelyFilterMetadata,
+    enabled: preloadDirectory,
     pageCount: preloadAssetsQuery.data?.pages.length ?? 0,
     hasNextPage: preloadAssetsQuery.hasNextPage,
     isFetching: preloadAssetsQuery.isFetching,

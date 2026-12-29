@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { App } from "./App";
-import { openGalleryVideo, closeVideo, updateVideo, listAssets, listLibraryRoots, requestMetadata, retrySearchIndex, setMediaSelection } from "@/lib/api";
+import { openGalleryVideo, closeVideo, updateVideo, listAssets, listLibraryRoots, preloadAssetThumbnail, requestMetadata, retrySearchIndex, setMediaSelection } from "@/lib/api";
 import { filterAndSortAssets } from "@/lib/assets/assetFiltering";
 import { saveFolderOnboarding } from "@/lib/browse/workspacePersistence";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
@@ -182,6 +182,64 @@ it("stops metadata filter pagination on error and retries the failed page", asyn
     client.clear();
     useWorkspaceStore.setState(initialState);
     vi.mocked(requestMetadata).mockReset();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { tagPresence: "tagged", minimumRating: 3, matches: 1, pages: [32, 250, 250] },
+  { tagPresence: "untagged", minimumRating: 3, matches: 0, pages: [32, 32, 250, 250] },
+  { tagPresence: "all", minimumRating: 3, matches: 1, pages: [32] },
+  { tagPresence: "tagged", minimumRating: undefined, matches: 1, pages: [250, 250, 250] },
+] as const)("warms matches before all hidden files for $tagPresence with rating $minimumRating", async ({
+  tagPresence, minimumRating, matches, pages,
+}) => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const folder = "/demo/Filtered";
+  const photos = ["a", "b", "c"].map((id): AssetSummary => ({
+    id, name: id + ".jpg", path: `${folder}/${id}.jpg`, extension: "jpg",
+    kind: "jpeg", sizeBytes: 10, modifiedAtMs: 1, hasSidecar: false,
+  }));
+  const tagged = photos[1];
+  const candidates = tagPresence === "all" ? photos : photos.filter(photo => (photo === tagged) === (tagPresence === "tagged"));
+  vi.mocked(listLibraryRoots).mockResolvedValue([folder]);
+  vi.mocked(listAssets).mockClear().mockImplementation(async (_session, _directory, query, offset) => {
+    if (query.tagPresence === "untagged") {
+      return offset ? { items: [photos[2]], total: 2 } : { items: [photos[0]], total: 2, nextCursor: 1 };
+    }
+    if (query.tagPresence === "tagged") return { items: [tagged], total: 1 };
+    if (query.tagPresence === "all") return { items: photos, total: 3 };
+    return offset ? { items: photos.slice(2), total: 3 } : { items: photos.slice(0, 2), total: 3, nextCursor: 2 };
+  });
+  vi.mocked(requestMetadata).mockClear().mockImplementation(async (paths, priority) => priority !== "filter" ? [] :
+    paths.map(path => ({
+      path, sourceRevision: "source", stateRevision: 1, validAt: 1, status: "ready",
+      rating: path === tagged.path ? 5 : 1, colorLabel: null, pickLabel: null,
+    })));
+  vi.mocked(preloadAssetThumbnail).mockClear();
+  saveFolderOnboarding("done");
+  const original = useWorkspaceStore.getState();
+  useWorkspaceStore.setState({ locale: "en", view: "grid", search: "", tagPresence, minimumRating });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<QueryClientProvider client={client}><App /></QueryClientProvider>));
+    for (let frame = 0; frame < 10; frame++) await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(host.querySelector(".statusbar")?.textContent).toContain(`/ ${matches} photos`);
+    expect(vi.mocked(requestMetadata).mock.calls.filter(([, priority]) => priority === "filter").flatMap(([paths]) => paths))
+      .toEqual(minimumRating ? candidates.map(photo => photo.path) : []);
+    expect(vi.mocked(preloadAssetThumbnail).mock.calls.map(([asset]) => asset.id))
+      .toEqual(matches ? ["b", "a", "c"] : ["a", "b", "c"]);
+    expect(vi.mocked(listAssets).mock.calls.map(([, , query]) => query.pageSize)).toEqual(pages);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+    client.clear();
+    useWorkspaceStore.setState(original);
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
