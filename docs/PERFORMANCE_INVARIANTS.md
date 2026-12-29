@@ -209,6 +209,12 @@ GPUI 每次 Full 交付只有一个发送者。普通 1024² BGRA 瓦片最多�
 UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-heif-delivery.md#queueing-completion-after-the-last-tile)
 不携带像素，可排在所有瓦片之后的空槽位中。通道满 24 项仍等待，不能越过瓦片。
 队列满时，切换选择、关闭接收端和退出都能结束发送等待。
+
+macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
+仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。
+每块按会话和代次领取一次，在锁外生成 BGRA。取消时释放未领取的区域，不能因一个尾块保留整帧。
+延迟写盘仍核对来源、代次和取消，仅写入 Display 变体。WebView 保留按地址重复读取的能力。
+
 异步图像结果仍立即合并。首次可见变化立即通知 GPUI，下一次 Viewer 渲染开始前的
 后续图像变化共用该次通知。输入和选择变化独立通知。
 单图尚无底图时，已有的绘制机会可[直接领取选中缩略图](research/2026-12-29-gpui-window.md#drawing-a-ready-selection)。

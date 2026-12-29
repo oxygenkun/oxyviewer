@@ -44,6 +44,59 @@ pub enum HeifTileData {
     Jpeg(Arc<[u8]>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeifTileAccess {
+    /// The protocol can read a tile repeatedly until the session changes.
+    Shared,
+    /// One native consumer removes each tile as it prepares the upload.
+    Take,
+}
+
+#[derive(Clone)]
+enum StoredTile {
+    Ready(HeifTile),
+    // The published coordinates address the exact pixels used for the
+    // Display cache. No tile-sized allocation until the native reader runs.
+    Display {
+        image: Arc<DynamicImage>,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl StoredTile {
+    fn into_tile(self, x: u32, y: u32) -> HeifTile {
+        match self {
+            Self::Ready(tile) => tile,
+            Self::Display {
+                image,
+                width,
+                height,
+            } => crop_rgba_rect(
+                image.as_rgba8().expect("display RGBA"),
+                x,
+                y,
+                width,
+                height,
+                false,
+            ),
+        }
+    }
+
+    fn into_frame(self, x: u32, y: u32) -> Result<image::Frame, MediaError> {
+        match self {
+            Self::Ready(tile) => crate::tile_pixels(tile).map(crate::into_bgra_frame),
+            Self::Display {
+                image,
+                width,
+                height,
+            } => {
+                crate::copy_bgra_frame(image.as_rgba8().expect("display RGBA"), x, y, width, height)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HeifTilePublication {
     pub session_id: String,
@@ -58,7 +111,7 @@ pub struct HeifTilePublication {
 #[derive(Default)]
 struct ServiceState {
     active: Option<ActiveSession>,
-    tiles: HashMap<(String, u64, u32, u32), HeifTile>,
+    tiles: HashMap<(String, u64, u32, u32), StoredTile>,
 }
 
 struct ActiveSession {
@@ -169,7 +222,7 @@ impl HeifDecodeService {
             "heif-{}",
             self.next_session.fetch_add(1, Ordering::Relaxed) + 1
         );
-        let _publication = self
+        let publication = self
             .publication
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -183,7 +236,7 @@ impl HeifDecodeService {
         if let Some(active) = state.active.take() {
             active.cancelled.store(true, Ordering::Release);
         }
-        state.tiles.clear();
+        let retired = std::mem::take(&mut state.tiles);
         state.active = Some(ActiveSession {
             id: id.clone(),
             generation,
@@ -194,6 +247,10 @@ impl HeifDecodeService {
             cancelled: cancellation.shared_flag(),
             backend_plan,
         });
+        // A single pending region may be the last owner of a native frame.
+        drop(state);
+        drop(publication);
+        drop(retired);
         Ok(HeifDecodeSession {
             id,
             generation,
@@ -218,7 +275,14 @@ impl HeifDecodeService {
         F: FnMut(HeifTilePublication),
         G: FnMut(&HeifDiagnostics),
     {
-        self.decode_with_backend(session, cache_dir, |_| {}, publish, complete)
+        self.decode_with_backend(
+            session,
+            cache_dir,
+            HeifTileAccess::Shared,
+            |_| {},
+            publish,
+            complete,
+        )
     }
 
     /// Report each actual attempt, including a fallback after a successful
@@ -227,6 +291,7 @@ impl HeifDecodeService {
         &self,
         session: &HeifDecodeSession,
         cache_dir: &Path,
+        access: HeifTileAccess,
         mut attempting: impl FnMut(HeifBackendKind),
         mut publish: impl FnMut(HeifTilePublication),
         mut complete: impl FnMut(&HeifDiagnostics),
@@ -292,7 +357,7 @@ impl HeifDecodeService {
                         if !self.publish_tile_if_current(
                             session,
                             &cancelled,
-                            stored.clone(),
+                            StoredTile::Ready(stored.clone()),
                             event,
                             &mut publish,
                         ) {
@@ -317,7 +382,7 @@ impl HeifDecodeService {
         let acceleration = decoded.backend.acceleration();
         let fallback_reason = format_attempt_diagnostics(&decoded.diagnostics);
         let tile_started = Instant::now();
-        let (codec, canonical_image) = match decoded.value {
+        let (codec, cache_image) = match decoded.value {
             #[cfg(target_os = "windows")]
             SessionDecode::PublishedTiles => {
                 // Only Arc references are retained here. DCT stitching (or pixel
@@ -327,10 +392,8 @@ impl HeifDecodeService {
             SessionDecode::Image {
                 image,
                 codec,
-                presentation,
+                mut presentation,
             } => {
-                // A Display session persists its displayed tiles. An unsharpened
-                // session keeps canonical pixels for the None cache variant.
                 let image = image.into_rgba8();
                 #[cfg(target_os = "macos")]
                 let (image, sharpen_on_crop) = {
@@ -341,27 +404,55 @@ impl HeifDecodeService {
                 };
                 #[cfg(not(target_os = "macos"))]
                 let sharpen_on_crop = display_sharpening;
-                for (x, y) in tile_coordinates(image.width(), image.height(), session.tile_size) {
+                let coordinates =
+                    tile_coordinates(image.width(), image.height(), session.tile_size);
+                // Only whole-frame sharpening leaves the displayed RGBA in
+                // the source buffer. CPU sharpening still occurs in the crop.
+                // A constraint on cache assembly must not prevent delivery.
+                // Keep the existing path for oversize frames or a fallback
+                // backend that changed the session's layout.
+                let share_display = access == HeifTileAccess::Take
+                    && display_sharpening
+                    && !sharpen_on_crop
+                    && image.dimensions() == (session.width, session.height)
+                    && coordinates.len() == session.expected_tiles as usize
+                    && image.as_raw().len() as u64 <= tile_cache::MAX_ASSEMBLY_BYTES;
+                if share_display {
+                    presentation.sharpening = crate::cache::SharpeningState::Display;
+                }
+                let image = Arc::new(DynamicImage::ImageRgba8(image));
+                let rgba = image.as_rgba8().expect("session RGBA");
+                for (x, y) in coordinates {
                     if cancelled.load(Ordering::Acquire) {
                         return Err(MediaError::Cancelled);
                     }
-                    let tile = crop_rgba(&image, x, y, session.tile_size, sharpen_on_crop);
-                    let event = tile_event(session, x, y, tile.width, tile.height, false);
-                    if display_sharpening {
-                        cache_tiles.push(tile_cache::PositionedTile {
-                            x,
-                            y,
-                            tile: tile.clone(),
-                        });
-                    }
+                    let width = session.tile_size.min(rgba.width() - x);
+                    let height = session.tile_size.min(rgba.height() - y);
+                    let event = tile_event(session, x, y, width, height, false);
+                    let tile = if share_display {
+                        StoredTile::Display {
+                            image: Arc::clone(&image),
+                            width,
+                            height,
+                        }
+                    } else {
+                        let tile = crop_rgba_rect(rgba, x, y, width, height, sharpen_on_crop);
+                        if display_sharpening {
+                            cache_tiles.push(tile_cache::PositionedTile {
+                                x,
+                                y,
+                                tile: tile.clone(),
+                            });
+                        }
+                        StoredTile::Ready(tile)
+                    };
                     if !self.publish_tile_if_current(session, &cancelled, tile, event, &mut publish)
                     {
                         return Err(MediaError::Cancelled);
                     }
                 }
-                let canonical = (!display_sharpening)
-                    .then_some((DynamicImage::ImageRgba8(image), presentation));
-                (codec, canonical)
+                let frame = (!display_sharpening || share_display).then_some((image, presentation));
+                (codec, frame)
             }
         };
         // Do not let a large JPEG encode or fsync serialize the next selected
@@ -382,13 +473,16 @@ impl HeifDecodeService {
         }
         if backend != HeifBackendKind::CachedArtifact {
             cache_session_artifact_if_stable(&cancelled, &source_revision, || {
-                if let Some((image, presentation)) = canonical_image.as_ref() {
+                if let Some((image, presentation)) = cache_image.as_ref() {
                     crate::pipeline::heif::artifact::cache_full_image(
                         &source_revision,
                         cache_dir,
                         image,
                         *presentation,
                         codec,
+                        // Only Display writes were previously cancellable
+                        // after their cache permit had been acquired.
+                        || display_sharpening && cancelled.load(Ordering::Acquire),
                     )
                 } else {
                     let mut presentation =
@@ -475,9 +569,10 @@ impl HeifDecodeService {
         if cancelled.load(Ordering::Acquire) || !active_matches(&state, session) {
             return false;
         }
-        state
-            .tiles
-            .insert((session.id.clone(), session.generation, x, y), tile);
+        state.tiles.insert(
+            (session.id.clone(), session.generation, x, y),
+            StoredTile::Ready(tile),
+        );
         true
     }
 
@@ -485,7 +580,7 @@ impl HeifDecodeService {
         &self,
         session: &HeifDecodeSession,
         cancelled: &AtomicBool,
-        tile: HeifTile,
+        tile: StoredTile,
         event: HeifTilePublication,
         publish: &mut F,
     ) -> bool
@@ -543,7 +638,7 @@ impl HeifDecodeService {
     }
 
     pub fn cancel(&self, session_id: &str) -> bool {
-        let state = self
+        let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -554,11 +649,39 @@ impl HeifDecodeService {
             return false;
         }
         active.cancelled.store(true, Ordering::Release);
+        // Every tile in a session has the same storage. A single unread
+        // native region would otherwise pin the entire display image.
+        if matches!(
+            state.tiles.values().next(),
+            Some(StoredTile::Display { .. })
+        ) {
+            let retired = std::mem::take(&mut state.tiles);
+            drop(state);
+            drop(retired);
+        }
         true
     }
 
     /// Transfer a tile to a single native consumer after publication.
     pub fn take_tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<HeifTile> {
+        self.remove_tile(session, generation, x, y)
+            .map(|tile| tile.into_tile(x, y))
+    }
+
+    /// Take one published region and convert to BGRA outside the store lock.
+    pub fn take_tile_frame(
+        &self,
+        session: &str,
+        generation: u64,
+        x: u32,
+        y: u32,
+    ) -> Result<Option<image::Frame>, MediaError> {
+        self.remove_tile(session, generation, x, y)
+            .map(|tile| tile.into_frame(x, y))
+            .transpose()
+    }
+
+    fn remove_tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<StoredTile> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -567,12 +690,14 @@ impl HeifDecodeService {
     }
 
     pub fn tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<HeifTile> {
-        self.state
+        let stored = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .tiles
             .get(&(session.to_owned(), generation, x, y))
-            .cloned()
+            .cloned()?;
+        Some(stored.into_tile(x, y))
     }
 }
 
@@ -707,6 +832,7 @@ fn cache_session_image_if_stable(
             image,
             presentation,
             "test decoder",
+            || false,
         )
     })
 }
@@ -749,6 +875,7 @@ fn cache_session_artifact_if_stable(
     true
 }
 
+#[cfg(test)]
 fn crop_rgba(
     image: &RgbaImage,
     x: u32,
@@ -908,6 +1035,39 @@ mod tests {
         assert_eq!(bytes.len(), 88 * 38 * 4);
     }
 
+    #[test]
+    fn native_display_regions_transfer_once_in_upload_order() {
+        let service = HeifDecodeService::default();
+        let image = Arc::new(DynamicImage::ImageRgba8(RgbaImage::from_fn(
+            517,
+            519,
+            |x, y| image::Rgba([x as u8, 41, y as u8, (x + y) as u8]),
+        )));
+        let rgba = image.as_rgba8().unwrap();
+        for (x, y) in tile_coordinates(517, 519, 512) {
+            let original = crop_rgba(rgba, x, y, 512, false);
+            let region = StoredTile::Display {
+                image: Arc::clone(&image),
+                width: original.width,
+                height: original.height,
+            };
+            service
+                .state
+                .lock()
+                .unwrap()
+                .tiles
+                .insert(("test".into(), 7, x, y), region);
+            assert!(service.take_tile_frame("test", 6, x, y).unwrap().is_none());
+            let shared = service.tile("test", 7, x, y).unwrap();
+            assert_eq!(rgba_payload(&shared), rgba_payload(&original));
+            let expected = crate::into_bgra_frame(crate::tile_pixels(original).unwrap());
+            let actual = service.take_tile_frame("test", 7, x, y).unwrap().unwrap();
+            assert!(actual.buffer() == expected.buffer(), "tile {x},{y}");
+            assert!(service.take_tile_frame("test", 7, x, y).unwrap().is_none());
+            assert_eq!(Arc::strong_count(&image), 1);
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires a Metal device"]
@@ -1022,7 +1182,23 @@ mod tests {
             let state = service.state.lock().unwrap();
             Arc::clone(&state.active.as_ref().unwrap().cancelled)
         };
+        let image = Arc::new(DynamicImage::new_rgba8(1, 1));
+        let retained = Arc::downgrade(&image);
+        assert!(service.publish_tile_if_current(
+            &session,
+            &cancelled,
+            StoredTile::Display {
+                image,
+                width: 1,
+                height: 1
+            },
+            tile_event(&session, 0, 0, 1, 1, false),
+            &mut |_| {},
+        ));
+        assert!(!service.cancel("older selection"));
+        assert!(retained.upgrade().is_some());
         assert!(service.cancel(&session.id));
+        assert!(retained.upgrade().is_none());
         let mut completed = false;
         let diagnostics = HeifDiagnostics {
             backend: session.backend,
@@ -1207,6 +1383,68 @@ mod tests {
             "cache work from the previous selection blocked the foreground decode gate"
         );
         first_worker.join().unwrap().unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Metal device and the Sony HIF fixture"]
+    fn native_display_session_shares_one_frame_and_caches_only_display() {
+        use crate::types::ImageOperation;
+        let fixture = crate::sony_hif_fixture().expect("set OXY_HIF_FIXTURE");
+        let cache = tempfile::tempdir().unwrap();
+        let service = HeifDecodeService::default();
+        let session = service.begin(&fixture, cache.path(), 1, true).unwrap();
+        let mut source = None;
+        let mut count = 0;
+        service
+            .decode_with_backend(
+                &session,
+                cache.path(),
+                HeifTileAccess::Take,
+                |_| {},
+                |event| {
+                    {
+                        let state = service.state.lock().unwrap();
+                        let key = (session.id.clone(), session.generation, event.x, event.y);
+                        let StoredTile::Display { image, .. } = &state.tiles[&key] else {
+                            panic!("expected a Metal display region");
+                        };
+                        let first = source.get_or_insert_with(|| Arc::downgrade(image));
+                        assert!(first.ptr_eq(&Arc::downgrade(image)));
+                    }
+                    let frame = service
+                        .take_tile_frame(&session.id, session.generation, event.x, event.y)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(frame.buffer().dimensions(), (event.width, event.height));
+                    count += 1;
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(count, session.expected_tiles);
+        assert!(source.unwrap().upgrade().is_none());
+        let display = crate::cached_heif_full_for_display(&fixture, cache.path(), true)
+            .unwrap()
+            .unwrap();
+        let steps = display.image_facts.unwrap().processing;
+        assert!(steps.ends_with(&[
+            ImageOperation::Sharpen,
+            ImageOperation::Encode {
+                format: "jpeg".into()
+            }
+        ]));
+        assert!(
+            !steps
+                .iter()
+                .any(|op| matches!(op, ImageOperation::Assemble { .. }))
+        );
+        crate::shared_resource_registry().release(&display.resource.unwrap().resource_id);
+        assert!(
+            crate::cached_heif_full_for_display(&fixture, cache.path(), false)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

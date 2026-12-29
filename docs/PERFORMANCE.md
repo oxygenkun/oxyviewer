@@ -252,6 +252,16 @@ embedded decode. After that it requests a missing thumbnail only if the embedded
 read fails. The temporary base never satisfies a 4096 px Preview. Neighbor reads
 only predecode matching HEIF cache entries. The HEIF probe records cold and
 warm selections separately in each run.
+
+On macOS, GPUI can [share the sharpened HEIF frame](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
+between the native tile consumer and the delayed Display cache writer.
+After successful whole-frame Metal sharpening, publish regions of that
+immutable frame. Each region is taken once and copied to BGRA on the
+consumer. The frame must match the declared layout and fit the existing
+256 MiB assembly limit. Per-tile sharpening, unsharpened sessions, other
+layouts and WebView reads keep separate tile payloads. The GPUI queue
+still holds at most 24 MiB of pending pixel data.
+
 In the WebView, partial HEIF tiles can appear over a preview with matching
 display dimensions. A late preview with conflicting dimensions hides those
 tiles before paint unless an aligned native base already covers the frame.

@@ -52,7 +52,9 @@ pub use cache::{
     SourceRevision, VariantIdentity, satisfies,
 };
 pub use error::MediaError;
-pub use heif_service::{HeifDecodeService, HeifTile, HeifTileData, HeifTilePublication};
+pub use heif_service::{
+    HeifDecodeService, HeifTile, HeifTileAccess, HeifTileData, HeifTilePublication,
+};
 pub use media_source::{DisplayDimensions, EncodedDimensions, ImageDimensions, dimensions};
 pub use pipeline::dispatcher::{
     AppPreview, preview, preview_for_app, preview_for_app_upgrade, preview_for_app_with_completion,

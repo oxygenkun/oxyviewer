@@ -531,7 +531,7 @@ pub(crate) fn cache_full(path: &Path, cache_dir: &Path) -> Result<PathBuf, Media
     full(path, cache_dir, &CancellationToken::default()).map(|result| result.path)
 }
 
-/// Persists canonical, orientation-applied pixels already obtained by a tile
+/// Persists orientation-applied pixels already obtained by a tile
 /// session. The supplied presentation records whether the backend verified an
 /// sRGB transform; fallback pixels remain unprofiled rather than relabeled.
 /// This path must not reopen or decode the HEIF source.
@@ -541,13 +541,14 @@ pub(crate) fn cache_full_image(
     image: &DynamicImage,
     presentation: ArtifactPresentation,
     backend: &str,
+    cancelled: impl Fn() -> bool,
 ) -> Result<PathBuf, MediaError> {
     cache_full_image_from(
         source_revision,
         cache_dir,
         presentation,
         backend,
-        || false,
+        cancelled,
         || Ok(Cow::Borrowed(image)),
     )
 }

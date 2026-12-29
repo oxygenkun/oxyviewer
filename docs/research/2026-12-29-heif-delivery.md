@@ -244,3 +244,84 @@ in window latency. The five pinned inputs passed the camera suite with
 no missing files. Maximum first metadata, thumbnail, preview and Full
 times were 2.323, 162.198, 513.930 and 679.092 ms. The independent GPU
 check on DSC00449.HIF covered all 140 native and 35 artifact tiles.
+
+## Sharing the Metal display frame
+
+Measure native publication first. Previously macOS could sharpen one
+whole frame on Metal, split it into RGBA payloads, copy the payloads for
+the GPUI consumer and later rebuild the same frame for JPEG encoding.
+Keep one immutable frame for the native session whenever the dimensions,
+tile count and existing 256 MiB assembly limit permit it. Publish each
+region in the existing order. The sole consumer takes the region and
+copies it to BGRA outside the store lock. Drop pending regions on
+cancellation or replacement. Preserve the one-second dwell, background
+permit, generation and source checks for writing the Display variant.
+CPU sharpening, other layouts and repeatable WebView reads retain their
+original path.
+
+On the M1 Mac compare the Release build with the camera preview changes
+against the same build with shared regions. Use a fresh profile per
+process, local SSD with the OS cache left in place and three pairs in
+AB/BA/AB order. The first two sequences use simulated frames during
+screen lock. Use the first five paths for the shorter sequence.
+
+```sh
+d=tests/fixtures/cameras
+OXY_GPUI_HIF_SHARPEN=1 OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
+  target/release/oxyviewer-gpui --perf-zoom --offscreen \
+  tests/fixtures/DSC00449.HIF "$d/7M405992.HIF" "$d/DSC01419.HIF" \
+  "$d/DSC03385.HIF" "$d/DSC04673.HIF" tests/fixtures/DSC00511.HIF \
+  tests/fixtures/DSC00526.HIF "$d/20241120-214155-cam0-000-000004-0.HIF" \
+  "$d/FSC00119.HIF" "$d/JAM07897.HIF"
+```
+
+Ten photos per launch, 30 zooms per version. Times in ms use nearest
+rank. Publication includes sharpening. First publication to completion
+measures the remaining event publications. The consumer still has to
+convert and merge the pixels after those events arrive.
+
+| Interval | Control P50 / P95 / max | Shared P50 / P95 / max |
+| --- | ---: | ---: |
+| Native publication | 52 / 221 / 229 | 31 / 72 / 130 |
+| First publication to native completion | 20.65 / 61.45 / 65.98 | 0.051 / 0.089 / 0.094 |
+| First publication to first tile merged | 7.95 / 20.57 / 20.82 | 8.64 / 22.57 / 22.77 |
+| First tile merged to Full merged | 115.7 / 225.2 / 231.6 | 116.1 / 207.9 / 208.7 |
+| Input to focus and viewport | 188.1 / 426.6 / 560.8 | 186.6 / 355.4 / 435.4 |
+| Input to Full merged | 283.8 / 621.5 / 758.8 | 278.3 / 554.3 / 609.6 |
+| Input to response, 27 with base | 22.3 / 34.3 / 35.4 | 22.5 / 34.8 / 35.4 |
+
+Three per version already had Full. Three lacked a base. The latter
+responded in 42/44/43 → 49/49/47 ms, before first tile publication.
+Their focus times were 304/319/304 → 319/321/329 ms. Process CPU seconds
+were 6.69/6.45/6.33 → 6.21/6.21/6.10. Peak RSS was 3215/3506/3732 →
+3481/3464/3570 MiB. No consistent process memory gain on this sequence.
+
+With five photos, first response medians were 42 → 43 ms and first focus
+317 → 301 ms. Median peak RSS was 2571 → 2296 MiB, CPU 4.23 → 4.12 s.
+Repeat two pairs with the final JPEG row splitter and RAW source guard.
+Peak RSS was 2575/2688 → 2280/2283 MiB. Publication medians were 57 →
+32 ms, but first focus was 331/304 → 347/303 ms. The short sequences
+confirm less producer work. They do not establish faster first focus.
+
+After unlocking the console, remove `--offscreen` and run three more
+five-photo pairs at 60 Hz. The control uses the earlier four-strip JPEG
+splitter and RAW guards. The candidate includes their final refinements.
+Neither enters the sharpened HEIF session. All 30 selections reached
+focus, viewport and Full. No outstanding reads, UI leases or dropped
+trace events. Publication medians were 83 → 34 ms and first publication
+to native completion 31.51 → 0.05 ms. The first tile reached the viewer
+in another 0.20 → 0.27 ms at the median. Both builds had a maximum
+response of 16.7 ms on the 12 inputs with a base. First response without
+a base was 218/130/109 → 160/136/193 ms. First focus took 435/480/392 →
+394/372/510 ms. Last focus took 300/250/200 → 233/200/200 ms.
+Peak RSS was 2471/2612/2579 → 2319/2321/2319 MiB and CPU seconds
+4.66/4.32/4.14 → 4.44/4.12/3.98. These are application callbacks.
+The first-focus tail remains open.
+
+With `OXY_HIF_FIXTURE` set to DSC00449.HIF, the native Metal check
+consumed all regions from the same allocation, released the frame after
+the dwell and found only a Display artifact with one sharpening step
+and no assembly. A separate synthetic check compares each BGRA byte
+including alpha and partial edges, rejects a stale generation and takes
+each region once. Cancellation releases the last unread region. The
+unsharpened camera suite uses a different path.

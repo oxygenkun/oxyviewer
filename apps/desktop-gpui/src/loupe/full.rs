@@ -1,9 +1,6 @@
 //! Full-resolution delivery stays on the core's selected full queue.
 //! One worker transforms tiles, never the event receiver or GPUI thread.
-use crate::{
-    app::preview::drawable,
-    app::services::{Request, Selection},
-};
+use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
 use oxy_core::{
     OxyApp,
@@ -157,12 +154,12 @@ impl Job {
                     if !selected.current(self.request.id) || app.runtime.is_stopping() {
                         return Err("Cancelled".into());
                     }
-                    let tile = app
+                    let frame = app
                         .heif
-                        .take_tile(&session.id, t.generation, t.x, t.y)
+                        .take_tile_frame(&session.id, t.generation, t.x, t.y)
+                        .map_err(|e| e.to_string())?
                         .ok_or("Expired HEIF tile")?;
-                    let pixels = oxy_media::tile_pixels(tile).map_err(|e| e.to_string())?;
-                    if pixels.dimensions() != (t.width, t.height)
+                    if frame.buffer().dimensions() != (t.width, t.height)
                         || (slots == SMALL_TILE_SLOTS && t.width.max(t.height) > session.tile_size)
                         || t.x.saturating_add(t.width) > session.width
                         || t.y.saturating_add(t.height) > session.height
@@ -177,7 +174,7 @@ impl Job {
                             y: t.y,
                             w: t.width,
                             h: t.height,
-                            image: drawable(pixels),
+                            image: Arc::new(RenderImage::new([frame])),
                         }),
                         slots,
                     )?;

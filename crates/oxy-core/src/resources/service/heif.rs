@@ -7,6 +7,7 @@ use crate::{
         types::{HeifFullPresentation, HeifStatusEvent},
     },
 };
+use oxy_media::HeifTileAccess;
 use oxy_media::types::{
     AssetKind, HeifDecodeSession, HeifDecodeStatus, HeifDiagnostics, PreviewPriority, RenderLevel,
 };
@@ -48,7 +49,7 @@ impl ResourceService {
         &self,
         prepared: PreparedHeifFull,
     ) -> Result<HeifFullPresentation, String> {
-        self.resolve_heif_presentation(prepared, false)
+        self.resolve_heif_presentation(prepared, HeifTileAccess::Shared)
     }
 
     /// Native clients can consume published tiles directly, including on hosts
@@ -58,13 +59,13 @@ impl ResourceService {
         &self,
         prepared: PreparedHeifFull,
     ) -> Result<HeifFullPresentation, String> {
-        self.resolve_heif_presentation(prepared, true)
+        self.resolve_heif_presentation(prepared, HeifTileAccess::Take)
     }
 
     fn resolve_heif_presentation(
         &self,
         prepared: PreparedHeifFull,
-        prefer_tiles: bool,
+        access: HeifTileAccess,
     ) -> Result<HeifFullPresentation, String> {
         let PreparedHeifFull {
             input,
@@ -95,11 +96,13 @@ impl ResourceService {
         let cached =
             self.queue
                 .cached_heif_full_projection(&path, &preview_dir, display_sharpening)?;
-        let use_artifact = if cached.is_some() || display_sharpening || prefer_tiles {
-            false
-        } else {
-            oxy_media::full_uses_artifact(&path, &preview_dir, false).map_err(|e| e.to_string())?
-        };
+        let use_artifact =
+            if cached.is_some() || display_sharpening || access == HeifTileAccess::Take {
+                false
+            } else {
+                oxy_media::full_uses_artifact(&path, &preview_dir, false)
+                    .map_err(|e| e.to_string())?
+            };
         self.check_full_reply(selection, &request_id, cached.as_ref())?;
         if let Some(projection) = cached {
             return Ok(HeifFullPresentation::Artifact {
@@ -155,6 +158,7 @@ impl ResourceService {
                 let result = service.decode_with_backend(
                     &session,
                     &preview_dir,
+                    access,
                     |backend| {
                         use oxy_media::types::HeifBackendKind;
                         if let Some(id) = &trace_id {

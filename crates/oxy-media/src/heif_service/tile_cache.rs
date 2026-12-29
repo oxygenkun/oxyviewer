@@ -6,7 +6,7 @@ use crate::MediaError;
 use image::{DynamicImage, RgbImage, RgbaImage};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const MAX_ASSEMBLY_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_ASSEMBLY_BYTES: u64 = 256 * 1024 * 1024;
 
 pub(super) struct PositionedTile {
     pub x: u32,
