@@ -936,3 +936,54 @@ old drawables with a strong reference after clearing was zero, as was
 the count at each checkpoint. Pixel and path checks passed. UI and read
 leases drained. The switch timings are offscreen and do not measure
 display latency or physical GPU releases.
+
+### Disk hits after a fresh process
+
+A separate temporary Release build reused a new isolated profile for four
+successive processes on the same 36 real JPEGs. Each process opened a new
+window. A worker count of results with backend `cached artifact` verified
+disk reuse independently of the per-window retained images. The first
+process saw 0/36 hits, the next three each saw 36/36. OS cache state was
+uncontrolled. This compares cache conditions with identical code.
+
+| Process | First callback ms | Warm ms | Loading callback intervals ms | Max replies / bucket | Max single / total reply work µs | Hot P95 / max ms |
+|---|---:|---:|---|---:|---:|---:|
+| Empty | 134.40 | 1184.38 | 63 intervals, P50 16.668, P95 16.714, max 20.490 | 3 | 38 / 56 | 16.69 / 16.70 |
+| Disk 1 | 146.95 | 213.57 | 16.526, 16.692, 23.347, 10.058 | 22 | 85 / 250 | 16.69 / 16.71 |
+| Disk 2 | 142.60 | 209.27 | 16.742, 16.594, 25.296, 8.030 | 24 | 48 / 145 | 16.69 / 16.96 |
+| Disk 3 | 148.49 | 215.02 | 16.509, 23.733, 9.611, 16.672 | 23 | 59 / 179 | 16.69 / 21.43 |
+
+The longest loading interval in each disk run contained zero thumbnail
+replies. All four sweeps made zero repeat requests, retained 36 images
+and finished without errors or outstanding leases. The checks for keeping
+the selected texture and viewport on deletion and restoring one photo
+without undoing other deletions or filters also passed. The profile override
+and backend counter were removed. The released scroll probe still uses a
+fresh temporary profile every time.
+
+### Main thread CPU between callbacks
+
+Repeat with three independent profile pairs. Launch the empty profile
+first and reopen it in a second process. The same backend counts were
+0/36 and 36/36 in each pair. A temporary macOS probe sampled
+`clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)` at construction and on
+the existing scroll callbacks. Verify that every sample used the initial
+thread. The table lists ms from those callbacks. CPU includes all work
+on that thread in the interval. Startup ends at the first callback.
+Each warm sweep covers exactly 100 intervals.
+
+| Profile | Startup wall / CPU | Loading intervals | Longest loading gap / CPU in that gap | Max CPU while loading | Max CPU on hot sweep |
+|---|---:|---:|---:|---:|---:|
+| 1 empty | 156.83 / 85.31 | 66 | 26.13 / 2.61 | 3.73 | 4.93 |
+| 1 disk | 163.21 / 87.98 | 4 | 24.18 / 3.20 | 5.11 | 5.35 |
+| 2 empty | 145.69 / 74.77 | 64 | 25.15 / 2.43 | 3.38 | 6.64 |
+| 2 disk | 146.52 / 79.77 | 6 | 25.85 / 4.24 | 4.24 | 6.10 |
+| 3 empty | 163.69 / 82.01 | 63 | 26.00 / 2.57 | 3.88 | 5.41 |
+| 3 disk | 148.30 / 76.57 | 4 | 23.69 / 3.96 | 4.83 | 4.79 |
+
+The longest hot interval took 19.40 ms with 2.22 ms of main thread CPU.
+All six windows retained 36 images, made no repeat requests, reported
+zero errors and stopped with no leases. Callback spacing alone cannot
+attribute time spent waiting to GPU, other threads or the window system.
+These totals do not identify the duration of an individual framework
+task. No thread clock or persistent profile override remains in the app.
