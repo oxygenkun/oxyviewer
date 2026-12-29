@@ -47,3 +47,27 @@ The two `browse::snapshots::tests::tag_scan_` tests use an isolated
 database. They cover a listed child removed after enumeration, a
 reappearing branch, a similarly named missing branch, nested snapshots,
 an offline independent root, early exit and cancellation.
+
+## An interim RAW neighbor
+
+GPUI previously forgot the neighbor subscription on the first reply.
+An embedded interim reply still owns a place in the Core Full queue.
+The worker can continue to develop sensor detail under that ID after
+the temporary resource has been released. Keep the existing ID until
+the selection or its prefetch settings change. A concurrent reset must
+never be undone by a late reply.
+
+With the local 2043.ARW and a fresh profile, a cache-only lookup missed.
+The ordinary GPUI neighbor lookup produced a 1616 × 1080 interim image.
+A second request joined the active upgrade. Changing the grid selection
+without changing the Full epoch reduced its subscriber count from two
+to one. The remaining request received a satisfied 7952 × 5304 sensor
+image at the original revision. The isolated debug check took 1.27 s.
+The fast reset test also covers cancellation before admission and a
+separate ID for the same path. Neither result proves a native call can
+be interrupted or a sensor slot reused before that call returns.
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  switching_after_raw_neighbor_interim --ignored --test-threads=1
+```

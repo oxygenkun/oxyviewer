@@ -8,8 +8,8 @@ use async_channel::{Receiver, Sender};
 use oxy_core::{
     OxyApp,
     contracts::{
-        AssetDetailsResult, AssetKind, ImageProjection, MetadataProjection, PreviewPriority,
-        RenderLevel,
+        AssetDetailsResult, AssetKind, ImageProjection, MediaSatisfaction, MetadataProjection,
+        PreviewPriority, RenderLevel,
     },
     events::CoreEvent,
     resources::neighbors::{Admission, admission},
@@ -91,6 +91,15 @@ impl Selection {
             active.neighbor = Some((path.clone(), key.clone()));
         }
         let result = load(path, key);
+        // Core keeps the same subscriber while upgrading an interim Full.
+        // This ends the neighbor batch. Keep its cancellation handle in
+        // place unless a new selection or a prefetch reset already took it.
+        if let Ok(Some(projection)) = &result
+            && projection.result.as_ref().and_then(|p| p.satisfaction)
+                == Some(MediaSatisfaction::Interim)
+        {
+            return result;
+        }
         let mut slot = self.0.lock().unwrap();
         if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
             active.neighbor = None;
@@ -427,7 +436,6 @@ impl Services {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    use oxy_core::contracts::MediaSatisfaction;
                     let Some(free) = cache.available_for(generation, rank) else {
                         break;
                     };
@@ -1012,9 +1020,29 @@ mod tests {
         assert!(services.warm.available(generation).is_none());
         assert_eq!(pending.next(), None);
         assert!(selection.current(1));
+        let mut projection = service.resolve_preview(other).unwrap();
+        let result = projection.result.as_mut().unwrap();
+        let resource = result.resource.as_ref().unwrap();
+        services.core.media_resources.release(&resource.resource_id);
+
+        // Simulate the interim reply. Use a prepared request as a probe
+        // for withdrawal of that ID, independently of the native decoder.
+        result.satisfaction = Some(MediaSatisfaction::Interim);
+        let path = projection.path.clone();
+        let key = "neighbor-1-0-2".to_owned();
+        let upgrade = prepare(key.clone(), path.clone());
+        let other = prepare("still-wanted".into(), path.clone());
+        selection
+            .load_neighbor(1, path, key, |_, _| Ok(Some(projection)))
+            .unwrap()
+            .unwrap();
+        services.reset_prefetch();
+        let error = service.resolve_preview(upgrade).unwrap_err();
+        assert!(error.contains("cancelled before admission"));
         let projection = service.resolve_preview(other).unwrap();
         let resource = projection.result.unwrap().resource.unwrap();
         services.core.media_resources.release(&resource.resource_id);
+
         let details = services.details(visit(1)).recv_blocking().unwrap().unwrap();
         assert_eq!(details.metadata_projection.path, selected);
         assert!(
@@ -1026,6 +1054,111 @@ mod tests {
                 .reused
         );
         assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and RAW development"]
+    fn switching_after_raw_neighbor_interim_preserves_another_full_subscriber() {
+        use oxy_core::resources::service::{FullPurpose, PreviewInput};
+        use std::time::Instant;
+
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let selected = profile.paths().data_dir.join("selected.jpg");
+        image::RgbImage::new(80, 60).save(&selected).unwrap();
+        services
+            .preview(Request::new(1, selected))
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        let raw = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/2043.ARW")
+            .canonicalize()
+            .unwrap();
+        let service = &services.core.resource_service;
+        let load = |path, request_id| {
+            let input = service.prepare_preview_for(
+                PreviewInput {
+                    request_id,
+                    path,
+                    level: RenderLevel::Full,
+                    priority: PreviewPriority::Preload,
+                    rank: 1,
+                    cross_folder: false,
+                },
+                FullPurpose::Neighbor,
+            )?;
+            service.resolve_preview(input)
+        };
+        assert!(
+            service
+                .cached_full_neighbor(&raw, "cache-only", false)
+                .unwrap()
+                .is_none()
+        );
+        let initial = services
+            .selected
+            .load_neighbor(1, raw.clone(), "neighbor-1-1-1".into(), |path, key| {
+                load(path, key).map(Some)
+            })
+            .unwrap()
+            .unwrap();
+        let result = initial.result.unwrap();
+        assert_eq!(result.satisfaction, Some(MediaSatisfaction::Interim));
+        services
+            .core
+            .media_resources
+            .release(&result.resource.unwrap().resource_id);
+        let consumers = || {
+            let snapshot = services
+                .core
+                .queue_diagnostics
+                .collect(Instant::now())
+                .unwrap();
+            if snapshot.stale_queues.iter().any(|q| q == "loupe") {
+                return None;
+            }
+            let queue = snapshot.queues.iter().find(|q| q.name == "loupe")?;
+            Some(
+                queue
+                    .active
+                    .iter()
+                    .find(|item| item.path.as_ref() == Some(&raw))
+                    .map_or(0, |item| item.consumers),
+            )
+        };
+        let terminal = std::thread::scope(|scope| {
+            let other = scope.spawn(|| load(raw.clone(), "other".into()));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while consumers() != Some(2) {
+                assert!(
+                    !other.is_finished() && Instant::now() < deadline,
+                    "missed the shared RAW upgrade"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // A Preview-only selection does not change Core's Full epoch.
+            services.select_grid(Request::new(2, raw.with_file_name("next.ARW")));
+            loop {
+                if let Some(remaining) = consumers() {
+                    assert_eq!(remaining, 1);
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            other.join().unwrap().unwrap()
+        });
+        assert_eq!(terminal.valid_at, initial.valid_at);
+        let result = terminal.result.unwrap();
+        assert_eq!(result.satisfaction, Some(MediaSatisfaction::Satisfied));
+        services
+            .core
+            .media_resources
+            .release(&result.resource.unwrap().resource_id);
+        assert!(services.core.shutdown(Duration::from_secs(8)));
     }
 
     #[test]
