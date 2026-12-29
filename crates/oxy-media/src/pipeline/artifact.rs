@@ -216,14 +216,22 @@ pub(crate) fn register_original_resource(
     )
 }
 
+impl PreviewResult {
+    /// An embedded interim can be a fresh registration of a cached thumbnail.
+    /// The consuming Full request must guard its handoff to the projection.
+    pub fn is_guarded_embedded_full(&self, source: AssetKind) -> bool {
+        self.render_level == RenderLevel::Full
+            && self.kind == PreviewKind::Embedded
+            && matches!(source, AssetKind::Raw | AssetKind::Tiff)
+    }
+}
+
 impl crate::publication::ResourceRegistry {
     /// End only the dispatcher's initial grace when Core rejected a Full
     /// result. A concurrent active hit refreshes grace under the same lock.
     pub fn release_unpublished_full(&self, kind: AssetKind, result: &PreviewResult) {
         use crate::types::MediaPersistence;
-        if kind == AssetKind::Raw
-            && result.render_level == RenderLevel::Full
-            && result.kind == PreviewKind::Embedded
+        if result.is_guarded_embedded_full(kind)
             // Skipped output can be handed directly to another decoder waiter
             // without going through active_hit and refreshing the deadline.
             && matches!(result.persistence, Some(MediaPersistence::Pending | MediaPersistence::Persisted))
@@ -1537,7 +1545,13 @@ mod tests {
     }
 
     #[test]
-    fn rejected_raw_full_only_ends_its_unshared_publication_grace() {
+    fn rejected_embedded_full_only_ends_its_unshared_publication_grace() {
+        for source in [AssetKind::Raw, AssetKind::Tiff] {
+            check_rejected_embedded_full(source);
+        }
+    }
+
+    fn check_rejected_embedded_full(source: AssetKind) {
         use crate::{
             publication::{ResourceRegistry, ResourceRegistryLimits},
             types::{MediaPersistence, MediaResourceDescriptor},
@@ -1578,20 +1592,20 @@ mod tests {
             let held = &renewed.resource.as_ref().unwrap().resource_id;
             assert!(registry.refresh_publication_grace(live));
             assert!(registry.renew(held));
-            registry.release_unpublished_full(AssetKind::Raw, &shared);
-            registry.release_unpublished_full(AssetKind::Raw, &renewed);
+            registry.release_unpublished_full(source, &shared);
+            registry.release_unpublished_full(source, &renewed);
             registry.release_unpublished_full(AssetKind::Heif, &rejected);
             rejected.render_level = RenderLevel::Preview;
-            registry.release_unpublished_full(AssetKind::Raw, &rejected);
+            registry.release_unpublished_full(source, &rejected);
             rejected.render_level = RenderLevel::Full;
             rejected.persistence = Some(MediaPersistence::Skipped);
-            registry.release_unpublished_full(AssetKind::Raw, &rejected);
+            registry.release_unpublished_full(source, &rejected);
             assert_eq!(registry.stats().ui_leased, 3);
 
             rejected.persistence = Some(persistence);
             let id = &rejected.resource.as_ref().unwrap().resource_id;
             let read = registry.resolve(id).unwrap();
-            registry.release_unpublished_full(AssetKind::Raw, &rejected);
+            registry.release_unpublished_full(source, &rejected);
             let stats = registry.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (2, 1));
             assert!(!registry.materialize(&read).unwrap().is_empty());

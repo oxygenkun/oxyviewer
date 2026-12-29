@@ -423,7 +423,8 @@ Full 原图新地址的宽限期。SQLite 写入后、更新内存投影前重�
 缩略图和适屏预览即使返回原图，也可能来自共享任务。
 同路径已有的地址、共享结果和其他读者的租约保持有效。
 
-[RAW 内嵌 Full](research/2026-12-29-gpui-window.md#rejected-raw-full-handoffs)
+[RAW 内嵌 Full](research/2026-12-29-gpui-window.md#rejected-raw-full-handoffs) 和
+[TIFF 内嵌 Full](research/2026-12-30-gpui-cancel.md#rejecting-the-d850-interim)
 在持久化排队中或已完成时，Core 拒绝交付也只结束该地址尚未转交的初始宽限期。
 检查和释放在同一把注册表锁内完成。已复用、已续租的地址和正在进行的读取继续有效，
 持久化照常完成。因反压跳过持久化的结果可能直接转交其他订阅者，不做这项释放。

@@ -154,6 +154,47 @@ impl RenderQueue {
         self.work.1.notify_all();
     }
 
+    fn transition_ready(
+        &self,
+        source_revision: &ProjectionSourceRevision,
+        valid_at: u64,
+        result: &oxy_media::types::PreviewResult,
+        cancellation: &CancellationToken,
+    ) -> Result<ImageProjection, String> {
+        let guarded = result.is_guarded_embedded_full(source_revision.kind)
+            || (result.render_level == RenderLevel::Full
+                && result.kind == oxy_media::types::PreviewKind::Original);
+        let projection = if cancellation.is_cancelled() {
+            Err("preview request cancelled".to_owned())
+        } else {
+            self.transition_checked(
+                ProjectionUpdate {
+                    source_revision: source_revision.clone(),
+                    valid_at,
+                    status: ResourceLoadStatus::Ready,
+                    result: Some(result.clone()),
+                    error: None,
+                },
+                guarded.then_some(cancellation),
+            )
+        };
+        // A newer projection may also have won during the write. Only the
+        // returned descriptor could have become visible through this call.
+        if guarded
+            && let Some(resource) = &result.resource
+            && projection
+                .as_ref()
+                .ok()
+                .and_then(|p| p.result.as_ref())
+                .and_then(|r| r.resource.as_ref())
+                .is_none_or(|live| live.resource_id != resource.resource_id)
+        {
+            oxy_media::shared_resource_registry()
+                .release_unpublished_full(source_revision.kind, result);
+        }
+        projection
+    }
+
     fn run_preview(
         &self,
         app: &CoreRuntime,
@@ -210,49 +251,17 @@ impl RenderQueue {
             Ok(preview) => (Ok(preview.result), preview.completions),
             Err(error) => (Err(error.to_string()), Vec::new()),
         };
-        let guarded = result.as_ref().ok().filter(|r| {
-            use oxy_media::types::{AssetKind, PreviewKind};
-            r.render_level == RenderLevel::Full
-                && (r.kind == PreviewKind::Original
-                    || (source_revision.kind == AssetKind::Raw && r.kind == PreviewKind::Embedded))
-        });
-        let projection = if cancellation.is_cancelled() {
-            Err("preview request cancelled".to_owned())
-        } else {
-            match &result {
-                Ok(result) => self.transition_checked(
-                    ProjectionUpdate {
-                        source_revision: source_revision.clone(),
-                        valid_at,
-                        status: ResourceLoadStatus::Ready,
-                        result: Some(result.clone()),
-                        error: None,
-                    },
-                    guarded.map(|_| &cancellation),
-                ),
-                Err(error) => self.transition(ProjectionUpdate {
-                    source_revision: source_revision.clone(),
-                    valid_at,
-                    status: ResourceLoadStatus::Error,
-                    result: None,
-                    error: Some(error.clone()),
-                }),
-            }
+        let projection = match &result {
+            Ok(result) => self.transition_ready(&source_revision, valid_at, result, &cancellation),
+            Err(_) if cancellation.is_cancelled() => Err("preview request cancelled".to_owned()),
+            Err(error) => self.transition(ProjectionUpdate {
+                source_revision: source_revision.clone(),
+                valid_at,
+                status: ResourceLoadStatus::Error,
+                result: None,
+                error: Some(error.clone()),
+            }),
         };
-        // A newer projection may also have won during the write. Only the
-        // returned descriptor could have become visible through this call.
-        if let Some(result) = guarded
-            && let Some(resource) = &result.resource
-            && projection
-                .as_ref()
-                .ok()
-                .and_then(|p| p.result.as_ref())
-                .and_then(|r| r.resource.as_ref())
-                .is_none_or(|live| live.resource_id != resource.resource_id)
-        {
-            oxy_media::shared_resource_registry()
-                .release_unpublished_full(source_revision.kind, result);
-        }
         let (projection, accepted) = match projection {
             Ok(projection)
                 if projection.status == ResourceLoadStatus::Ready
@@ -506,6 +515,63 @@ mod tests {
     };
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    #[ignore = "requires the Nikon D850 TIFF"]
+    fn cancelled_tiff_full_releases_only_the_unpublished_interim() {
+        use oxy_media::types::{AssetKind, PreviewKind};
+        let dir = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(dir.path());
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_d850.tif");
+        let cache = dir.path().join("cache");
+        let token = CancellationToken::default();
+        oxy_media::preview(
+            &path,
+            &cache,
+            RenderLevel::Thumbnail,
+            PreviewPriority::Visible,
+            AssetKind::Tiff,
+            &token,
+        )
+        .unwrap();
+        let source =
+            ProjectionSourceRevision::observe(&path, &cache, AssetKind::Tiff, RenderLevel::Full)
+                .unwrap();
+        let lookup = || {
+            oxy_media::preview_for_app(
+                &path,
+                &cache,
+                RenderLevel::Full,
+                PreviewPriority::Preload,
+                AssetKind::Tiff,
+                &token,
+            )
+            .unwrap()
+        };
+        let current = lookup();
+        let rejected = lookup();
+        assert_eq!(rejected.kind, PreviewKind::Embedded);
+        assert_eq!(rejected.persistence, Some(MediaPersistence::Persisted));
+        assert_eq!(rejected.satisfaction, Some(MediaSatisfaction::Interim));
+        let registry = oxy_media::shared_resource_registry();
+        let live = &current.resource.as_ref().unwrap().resource_id;
+        let stale = &rejected.resource.as_ref().unwrap().resource_id;
+        assert_ne!(live, stale);
+        assert!(registry.has_ui_lease(stale));
+        token.cancel();
+        assert!(
+            queue
+                .transition_ready(&source, 1, &rejected, &token)
+                .is_err()
+        );
+        let leaked = registry.has_ui_lease(stale);
+        let preserved = registry.has_ui_lease(live);
+        registry.release(live);
+        registry.release(stale);
+        assert!(preserved);
+        assert!(!leaked);
+    }
 
     #[test]
     fn stale_persistence_schedules_pruning_only_after_a_successful_write() {
