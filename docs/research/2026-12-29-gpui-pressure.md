@@ -397,3 +397,79 @@ Without an intervening draw the previous conversion shifted the image
 146.94 logical pixels instead of 183.67. The regression now gets 183.67
 in both orders. This exercises the conversion and pan bounds in memory.
 The real window was locked, so pointer delivery remains unmeasured.
+
+## Packing Fit while the selection can change
+
+A prepared Fit frame could spend a full frame interval making a
+speculative cache copy before delivery. Check the selection, pressure
+and shared budget before packing each 256 Ki pixels. Fill equal-length
+slices in one pass over the source, reducing alpha while copying BGR.
+On any non-opaque pixel, release the partial copy and check the full
+four-byte cost before copying BGRA in blocks of at most 1 MiB. The
+cache mutex never spans a pixel copy. There is still a final check
+before publication. Active readers keep their own references.
+
+On the M1, resize the Sony A7R IIIA JPEG to 4096 × 2732 outside the
+timed section, then feed both implementations the same BGRA buffer.
+A standalone optimized Rust probe alternated AB and BA, discarded two
+warm-up pairs and timed 30 pairs per case, including a budget lock
+and disposal of the result. The cancellation case denied the second
+admission. Alpha cases changed one byte of the test buffer. Both
+round trips matched the complete input. The permanent tests also
+cover a chunk boundary inside a row, hidden colors and cancellation
+during the four-channel copy.
+
+| Case | Previous P50 / P95 ms | Chunked P50 / P95 ms |
+| --- | ---: | ---: |
+| Opaque | 17.42 / 17.63 | 1.49 / 1.90 |
+| Revoked after 1 MiB | 17.41 / 17.53 | 0.030 / 0.043 |
+| First pixel transparent | 18.83 / 19.59 | 1.47 / 2.05 |
+| Only last pixel transparent | 18.85 / 19.31 | 2.86 / 3.43 |
+
+Chunking alone left the opaque median near 17.41 ms. A separate
+alpha pass took 18.71 ms. Filling blocks of 16 pixels took 5.51 ms.
+Keep the direct slice loop for packing. For unpacking, the same change
+raised the median from 1.95–1.96 to 2.03–2.04 ms over three independent
+runs of 30 pairs, so unpacking retains the old implementation.
+
+### GPUI JPEG replay
+
+Use the [ten JPEGs in this order](2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+with `--perf-zoom --offscreen`, atlas and both traces. One Release
+quality build alternated the original packing routine at `46207d27`
+(A) and the slice loop (B). Only this temporary build included the
+selector and timers. Each process had a new profile. The OS cache
+remained populated. All six sessions packed 344,002,560 bytes each
+in total, with 10 unique selections, zero drops and no outstanding
+leases or reads. The table below reports peak memory separately.
+
+| Metric in ms | A P50 / P95 / max | B P50 / P95 / max |
+| --- | ---: | ---: |
+| Pack, 30 each | 17.64 / 20.18 / 20.22 | 1.69 / 2.11 / 2.28 |
+| Fit pixel work, 30 each | 195.16 / 439.65 / 456.39 | 179.12 / 426.31 / 431.84 |
+| Fit frame callback, 30 each | 229.63 / 467.44 / 541.24 | 216.69 / 449.18 / 467.30 |
+| Response with base, 27 each | 22.68 / 24.19 / 32.77 | 22.94 / 24.55 / 24.72 |
+| Focus and viewport, 30 each | 290.91 / 861.70 / 956.22 | 279.75 / 842.04 / 877.77 |
+
+| Process | Wall s | User + kernel s | Peak RSS MiB | First response without base ms | First and slowest viewport ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A1 | 7.15 | 7.78 | 1541.53 | 336.10 | 956.22 |
+| B1 | 5.89 | 7.56 | 1541.45 | 337.89 | 877.77 |
+| B2 | 5.86 | 7.47 | 1549.42 | 325.17 | 842.04 |
+| A2 | 6.14 | 7.70 | 1549.80 | 314.59 | 861.70 |
+| A3 | 5.84 | 7.61 | 1539.69 | 320.67 | 856.57 |
+| B3 | 5.74 | 7.44 | 1539.73 | 318.67 | 840.58 |
+
+Each arm had three focus, viewport and Full hits at input. The change
+reduces packing cost. It does not establish better input response or
+lower process peaks. At 500 ms planned delay the viewport median rose
+from 21.63 to 21.95 ms. The offscreen callbacks cannot establish window
+latency. The macOS console remained locked.
+
+After removing the comparison code, Metal quality passed in 10.03 s,
+including all 40 edge checks. The Sony A7R IIIA and Canon EOS 800D
+passed native readback and preview budgets. Their first and repeat
+previews took 280.19 / 4.80 and 267.20 / 4.76 ms. A single five-photo
+mixed run finished in 3.40 s with scanning and 3.24 s without. Index
+and tag work finished in 532 and 556 ms. Neither run lost trace events
+or left outstanding leases or reads.

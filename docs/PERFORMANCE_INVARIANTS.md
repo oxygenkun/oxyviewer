@@ -328,6 +328,9 @@ RGB 源和整张 BGRA。其他候选复核整张 BGRA 的保留成本。
 空间不足只跳过该图，释放局部结果，允许下一张较小的候选继续。失效代次结束整批。
 切到网格新选项或图库视频时，[旧选片的适屏帧](research/2026-12-29-grid-work.md#rechecking-the-shared-preview-budget)
 即使已经开始打包也不能再写入近期缓存。只撤销旧写入，已缓存的访问记录仍可复用。
+[适屏预览打包](research/2026-12-29-gpui-pressure.md#packing-fit-while-the-selection-can-change)
+每处理至多 1 MiB 输入复核一次选片、压力和整图预算。发现 alpha 小于 255 的像素后先释放三通道副本，
+改按四通道成本复核并保留透明像素下的色值。复制在锁外，写回前另做最终复核。
 这是[推测性工作的准入估算](research/2026-12-29-grid-work.md#distant-jpeg-working-set)，不限制当前图的解码。
 命中时核对原文件字节摘要和几何后再移交，不在预读阶段创建 GPUI 图像或纹理。
 最近一张 JPEG 已解码、[正在转换 BGRA](research/2026-12-29-gpui-window.md#switching-during-jpeg-tile-conversion)

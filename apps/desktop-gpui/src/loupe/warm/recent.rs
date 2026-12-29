@@ -344,15 +344,18 @@ impl Selection {
     }
 
     fn remember_with_budget(&self, key: Identity, frame: &Frame, source_bytes: u64, budget: usize) {
-        // Even an opaque packed preview needs three bytes per pixel.
-        let bytes = frame.buffer().as_raw().len();
-        if bytes > LIMIT
-            || !self.can_remember(&self.cache.0.lock().unwrap(), &key, bytes / 4 * 3, budget)
-        {
+        if frame.buffer().as_raw().len() > LIMIT {
             return;
         }
+        // A new selection or pressure signal can invalidate this optional
+        // copy. The admission lock never spans pixel work.
+        let Some(pixels) = PackedPreview::pack_if(frame.buffer(), |size| {
+            self.can_remember(&self.cache.0.lock().unwrap(), &key, size, budget)
+        }) else {
+            return;
+        };
         let preview = Arc::new(Preview {
-            pixels: PackedPreview::new(frame.buffer()),
+            pixels,
             source_bytes,
         });
         self.remember_packed(key, preview, budget);
