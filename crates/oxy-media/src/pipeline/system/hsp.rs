@@ -22,6 +22,46 @@ pub(super) fn cost(bytes: u64) -> Result<usize, MediaError> {
     pixels::estimate(PREVIEW.0, 24, bytes)
 }
 
+// The HSP probe verifies a 1620 × 1080 camera JPEG. At this size there
+// is no resampling. The JPEG coefficient memory is gone before PNG encoding.
+// Allow an RGBA plane and three planes for output and growth, with two
+// more bytes per pixel of margin plus the usual input and 16 MiB scratch.
+pub(super) fn preview_cost(bytes: u64) -> Result<usize, MediaError> {
+    pixels::estimate(PREVIEW.0, 18, bytes)
+}
+
+pub(super) fn encode_preview(
+    image: image::DynamicImage,
+    profile: Option<Vec<u8>>,
+    cancellation: &CancellationToken,
+) -> Result<Vec<u8>, MediaError> {
+    use crate::pipeline::input::check_cancelled;
+    use std::{borrow::Cow, io::Write};
+
+    check_cancelled(cancellation)?;
+    let rgba = image.into_rgba8();
+    let mut info = png::Info::with_size(rgba.width(), rgba.height());
+    info.color_type = png::ColorType::Rgba;
+    info.icc_profile = profile.map(Cow::Owned);
+    let error = |e: png::EncodingError| MediaError::CacheArtifact(e.to_string());
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::with_info(&mut bytes, info).map_err(error)?;
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Adaptive);
+    let mut writer = encoder.write_header().map_err(error)?;
+    // Stream IDAT chunks straight into the publication buffer. A whole
+    // compressed plane plus an uncompressed fallback would exceed the estimate.
+    let mut stream = writer.stream_writer_with_size(64 * 1024).map_err(error)?;
+    for chunk in rgba.as_raw().chunks(64 * 1024) {
+        check_cancelled(cancellation)?;
+        stream.write_all(chunk)?;
+    }
+    stream.finish().map_err(error)?;
+    writer.finish().map_err(error)?;
+    check_cancelled(cancellation)?;
+    Ok(bytes)
+}
+
 pub(super) fn decode(
     path: &Path,
     source: &SourceRevision,
@@ -179,15 +219,37 @@ pub(super) fn full(
     )
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode_control::LAST_CONVERSION_PRIORITY;
-    use crate::types::{AssetKind, ImageOrigin, PreviewPriority, RenderLevel};
 
+    #[test]
+    fn streamed_hsp_preview_preserves_pixels_and_the_embedded_profile() {
+        use image::{ImageDecoder, codecs::png::PngDecoder};
+        use std::io::Cursor;
+        let token = CancellationToken::default();
+        let profile = lcms2::Profile::new_srgb().icc().unwrap();
+        // Write through several chunks with a row crossing each boundary.
+        let frame = image::RgbImage::from_fn(257, 151, |x, y| {
+            image::Rgb([x as u8, y as u8, (x * y) as u8])
+        });
+        let bytes = encode_preview(frame.clone().into(), Some(profile.clone()), &token).unwrap();
+        let mut decoder = PngDecoder::new(Cursor::new(&bytes)).unwrap();
+        assert_eq!(decoder.icc_profile().unwrap(), Some(profile));
+        assert_eq!(image::load_from_memory(&bytes).unwrap().into_rgb8(), frame);
+        token.cancel();
+        assert!(matches!(
+            encode_preview(frame.into(), None, &token),
+            Err(MediaError::Cancelled)
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires the Panasonic S5 HSP fixture"]
     fn hsp_cached_full_does_not_replace_camera_sdr() {
+        use crate::decode_control::{CONVERSION_BYTES, LAST_CONVERSION_PRIORITY};
+        use crate::types::{AssetKind, ImageOrigin, PreviewPriority, RenderLevel};
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/_PAN0301.HSP");
         let cache = tempfile::tempdir().unwrap();
@@ -204,6 +266,20 @@ mod tests {
             )
             .unwrap();
             assert_eq!(LAST_CONVERSION_PRIORITY.take(), admission, "{level:?}");
+            if level == RenderLevel::Preview && admission.is_some() {
+                let revision = SourceRevision::observe(&path).unwrap();
+                let decoded = decode(&path, &revision, EDGE, &token).unwrap();
+                let stored = image::open(&result.path).unwrap().into_rgba8();
+                assert_eq!(stored, decoded.image.into_rgba8());
+
+                // The original S5 primary and its bounded camera preview
+                // can now run together without expanding the shared limit.
+                let input = MediaInput::open_for_revision(&path, &revision).unwrap();
+                let frame = hsp::probe(input.bytes()).unwrap();
+                let full = pixels::estimate(frame.encoded.0, 8, frame.hevc.len() as u64).unwrap();
+                assert!(full + cost(revision.size_bytes).unwrap() > CONVERSION_BYTES);
+                assert!(full + preview_cost(revision.size_bytes).unwrap() <= CONVERSION_BYTES);
+            }
             let facts = result.image_facts.unwrap();
             assert!(facts.is_consistent());
             assert_eq!(facts.detail.reference_dimensions.0, (5984, 4000).into());

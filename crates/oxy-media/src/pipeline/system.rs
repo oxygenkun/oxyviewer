@@ -65,7 +65,8 @@ pub(crate) fn preview_with_size(
     let target = format!("{SYSTEM_PREVIEW}:{max_size}");
     // The HLG primary and camera SDR JPEG are distinct renditions. A
     // cached full transcode must not change the next thumbnail or preview.
-    let representation = if crate::formats::is_hsp(path) {
+    let hsp = crate::formats::is_hsp(path);
+    let representation = if hsp {
         ArtifactRequirement::ExactVariant {
             origin: crate::types::ImageOrigin::EmbeddedPreview,
             target: target.clone(),
@@ -95,8 +96,13 @@ pub(crate) fn preview_with_size(
         || cancellation.is_cancelled(),
         |generation| {
             let source = &request.source_revision;
-            let cost = conversion_cost(path, source.size_bytes)?;
-            let large = cost > decode_control::CONVERSION_BYTES && !crate::formats::is_hsp(path);
+            let stream = hsp && level == RenderLevel::Preview && max_size == hsp::EDGE;
+            let cost = if stream {
+                hsp::preview_cost(source.size_bytes)?
+            } else {
+                conversion_cost(path, source.size_bytes)?
+            };
+            let large = cost > decode_control::CONVERSION_BYTES && !hsp;
             let reservation = if large {
                 tiff::reservation(source, level)?
             } else {
@@ -132,7 +138,11 @@ pub(crate) fn preview_with_size(
             } else {
                 decode_with_limit(path, source, max_size, cost, cancellation)?
             };
-            let bytes = pixels::encode_rgba_png(frame.image, frame.icc_profile)?;
+            let bytes = if stream {
+                hsp::encode_preview(frame.image, frame.icc_profile, cancellation)?
+            } else {
+                pixels::encode_rgba_png(frame.image, frame.icc_profile)?
+            };
             let mut facts = frame.facts;
             facts.processing.push(crate::types::ImageOperation::Encode {
                 format: "png".into(),

@@ -658,3 +658,84 @@ leases. No selection had HSP Full ready on input. The display was
 locked. These results cover one S5 source, without a screen timing
 claim. The [existing RGB discrepancy](2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority)
 remains open.
+
+## Streaming the camera SDR preview during HSP Full
+
+With [the handoff](#selecting-an-hsp-during-neighbor-conversion) in place
+the preview for the S5 file still waited behind the native call.
+The HSP parser verifies the 1620 × 1080 embedded JPEG. Exactly at that
+size, no resampling is needed. Write its PNG directly to the publication
+buffer in 64 KiB chunks, checking cancellation between writes. Keep the
+input and 16 MiB scratch charge. Allow 18 bytes per pixel for the larger
+of JPEG decode and PNG assembly, down from 24 for the whole-buffer
+encoder. The conversion pool still has two slots and 256 MiB in total.
+Thumbnail, pixel input and other output sizes retain their estimates.
+
+### Allocation check
+
+On the same M1, an optimized Rust driver using the pinned codecs counted
+live Rust allocations with a wrapper around System. Include growth,
+RGB to RGBA conversion and the final Arc. Exclude loading the TIFF and
+native allocations. Test the Z 6 pixels resized to 1620 × 1080, the
+transposed size, deterministic noise and a color ramp. No ICC payload
+in these measurements. The separate regression decodes a PNG with an
+sRGB profile and checks every pixel and the profile itself.
+
+| Encoder input | Old peak bytes | Streaming peak bytes |
+| --- | ---: | ---: |
+| Z 6 horizontal | 16,199,978 | 12,247,200 |
+| Z 6 vertical | 16,130,045 | 12,247,200 |
+| Noise horizontal | 41,292,490 | 19,674,160 |
+| Noise vertical | 36,868,270 | 19,667,680 |
+| Ramp horizontal | 24,519,730 | 13,378,768 |
+| Ramp vertical | 24,514,192 | 13,372,288 |
+
+The previous encoder could retain compressed and fallback buffers at
+once. A stream can write more bytes for noise, here 7,611,471 instead
+of 7,000,078. The Z 6 horizontal sample was 1,903,327 vs 1,907,246.
+These are allocation samples, with no claim about arbitrary input peaks.
+
+### Paired GPUI replay
+
+Use the same Z50 to S5 replay against `ac4bf4bc`, with the handoff
+in both builds. Alternate AB, BA, AB and reverse for three more pairs.
+One S1R check ran in BA order after the first S5 pair. Use trace
+timestamps. Base is relative to selection. Response, focus and viewport
+are relative to zoom input. Focus and viewport coincided within 0.01 ms.
+All times below are ms.
+
+| Pair | Base A / B | Response A / B | Viewport A / B |
+| --- | ---: | ---: | ---: |
+| S5 1 | 1519.96 / 61.14 | 23.23 / 16.26 | 1555.82 / 1591.40 |
+| S5 2 | 1508.44 / 61.38 | 23.05 / 17.07 | 1548.19 / 1534.58 |
+| S5 3 | 1500.87 / 61.41 | 22.86 / 17.39 | 1535.98 / 1590.55 |
+| S5 4 | 1522.52 / 57.41 | 23.31 / 16.73 | 1547.27 / 1542.30 |
+| S5 5 | 1498.72 / 61.39 | 22.81 / 17.08 | 1552.91 / 1543.81 |
+| S5 6 | 1506.71 / 64.64 | 22.94 / 17.24 | 1534.18 / 1535.48 |
+| S1R | 1620.97 / 1607.26 | 22.82 / 23.18 | 1678.43 / 1665.19 |
+
+Median S5 Base improved from 1508 to 61 ms. Response improved from 23
+to 17 ms. Median viewport changed from 1547.73 to 1543.05 ms. The two
+slowest new samples were 35.58 and 54.57 ms slower than their controls.
+The reversed pairs did not repeat that delay. Peak RSS ranged from
+675.91–677.75 / 675.72–676.30 MiB and footprint 707.13–715.89 /
+714.03–714.55 MiB. S1R retained the wait because the primary frame was
+larger. No HSP was ready at input. All 14 runs ended with zero leases,
+reads and dropped events. Keep the bounded encoder for the S5 preview
+gain. Preserve the slow samples for window testing.
+
+The S5 camera test matched the decoded SDR pixels exactly. The Release
+camera checks for `_PAN0301.HSP` and `P1034889.HSP` had first previews
+of 60.18 and 64.41 ms and repeated previews under 1 ms. Maximum preview
+channel MAE was 0.262 and 0.248. Both checks failed the existing
+[primary color gate](2026-12-24-camera-integration.md#原生-heif-与-hsp-复验).
+S5 measured 4.36 on the native region and 5.07 on Full. S1R measured
+6.78 on the native region. The threshold remains 3.
+
+In the final five-photo replay, response proxies were 34.69, 23.18,
+19.74, 23.89 and 25.06 ms. Viewport proxies were 190.62, 1090.54,
+667.51, 364.83 and 1536.37 ms. No Full was ready at input.
+One Z50 / S5 / Z50 / S5 replay had both Fulls ready on the return,
+with 2.87 and 17.79 ms viewport proxies. The second visit used a later
+zoom delay. These two checks exercised pan and return and left no leases,
+reads or dropped events. They cannot certify hot or mixed latency.
