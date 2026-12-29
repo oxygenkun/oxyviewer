@@ -75,6 +75,8 @@
   标签代次过期时仍应用有效元数据，重新请求受影响的标签。
   [仅标签待读的行积压](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，
   在每批 64 项内优先核对可见的选中照片，保留已安排的摘要和重试。
+  新版摘要的星级、旗标和颜色均未变化时，只推进该行拒绝旧回复的版本，
+  [保留多选统计](research/2026-12-29-gpui-stages.md#unchanged-marks-in-newer-summaries)。标签仍单独核对。
 
 ## 2. 快路径中不得遍历整个缓存
 

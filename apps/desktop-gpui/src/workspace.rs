@@ -374,17 +374,16 @@ impl Session {
         if value.status != ResourceLoadStatus::Ready || marks.revision > value.state_revision {
             return None;
         }
-        // A cached summary can arrive through both the event and the batch reply.
-        // Keep the selection summary valid when the second copy changes nothing.
+        // Advance the stale-result guard even if the marks match the folder
+        // snapshot. Only a visible value change invalidates multi-selection.
+        marks.revision = value.state_revision;
         let rating = value.rating.unwrap_or_default();
-        if marks.revision == value.state_revision
-            && marks.rating == rating
+        if marks.rating == rating
             && marks.pick == value.pick_label
             && marks.color == value.color_label
         {
             return None;
         }
-        marks.revision = value.state_revision;
         marks.rating = rating;
         marks.pick = value.pick_label;
         marks.color.clone_from(&value.color_label);
@@ -815,9 +814,18 @@ mod tests {
         let revision = s.revision;
         let duplicate = s.apply_projection(&ready);
         s.refresh_matches(duplicate);
+        ready.state_revision += 1;
+        s.project(&ready);
+        assert_eq!(s.marks[0].revision, 4);
         assert_eq!(s.revision, revision);
         assert_eq!(s.visible, [0]);
 
+        ready.state_revision -= 1;
+        ready.rating = None;
+        s.project(&ready);
+        assert_eq!(s.visible, [0]);
+        ready.state_revision += 1;
+        ready.rating = Some(5);
         ready.pick_label = None;
         s.project(&ready);
         assert!(s.marks[0].pick.is_none());
@@ -828,13 +836,6 @@ mod tests {
         s.project(&ready);
         assert!(s.visible.is_empty());
         assert_eq!(s.selected, Some(0));
-        ready.state_revision += 1;
-        s.project(&ready);
-        assert_eq!(s.marks[0].revision, 4);
-        ready.state_revision -= 1;
-        ready.rating = Some(5);
-        s.project(&ready);
-        assert!(s.visible.is_empty());
     }
 
     #[test]

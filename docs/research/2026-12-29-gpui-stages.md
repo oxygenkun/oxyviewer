@@ -246,3 +246,24 @@ retry requests retain their places. A full retry batch defers the tag
 work, including the selected row. A new edit during the read still
 queues another check. This measures scheduling order on synthetic
 indices, without timing storage or a visible frame.
+
+## Unchanged marks in newer summaries
+
+A ready reply can advance a row's revision while leaving its rating,
+pick and color identical to the folder snapshot. Record the newer
+revision to reject earlier replies. Keep the cached selection counts
+until one of the displayed values changes. Tags still update independently.
+
+A temporary probe selected 4,096 JPEG names under a filename filter,
+then read the grid summary between 128 batches of 32 unchanged replies
+at revision 1. The summary key changed 128 times at `9523288b` and
+zero times after this change. A five-star reply at the same revision
+for row 4,000 still produced mixed ratings. The permanent regression
+also checks that an older reply cannot change filtered membership.
+
+Three paired Release scrolls over 100 real JPEGs retained every thumbnail
+with zero repeat requests, errors or hot intervals above 50 ms. Warm-up
+times in ms were 4235 / 4946, 4909 / 4167 and 4187 / 4273.
+Hot P95 intervals were 23.08 / 23.54, 23.67 / 23.38 and 23.93 / 24.03.
+These offscreen runs check behavior. The measured saving is the avoided
+recomputation under multi-selection.
