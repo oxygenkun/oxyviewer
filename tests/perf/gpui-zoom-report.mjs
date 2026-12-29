@@ -40,7 +40,7 @@ function logRows(lines) {
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
       if (!pair || Object.hasOwn(row, pair[1])) throw new Error("Malformed or duplicate GPUI field");
-      if ((atlasFields.includes(pair[1]) || pair[1] === "metal_bytes") &&
+      if ((atlasFields.includes(pair[1]) || pair[1] === "metal_bytes" || pair[1] === "peak_encoded") &&
           (!/^\d+$/.test(pair[2]) || !Number.isSafeInteger(Number(pair[2])))) {
         throw new Error(`Invalid ${pair[1]} measurement`);
       }
@@ -68,6 +68,7 @@ function retainedBytes(measurements) {
   const owners = ["recent", "neighbors", "grid", "photo", "tiles", "interim"];
   const maxima = Object.fromEntries(owners.map(key => [key, 0]));
   let peak = null;
+  let warmPeak = null;
   let atlasPeak = null;
   let completeAtlas = true;
   let metalPeak = null;
@@ -84,9 +85,16 @@ function retainedBytes(measurements) {
       maxima[key] = Math.max(maxima[key], bytes);
       total += bytes;
     }
+    if (!Number.isSafeInteger(total)) throw new Error("Invalid retained bytes");
     frames++;
     if (!peak || total > peak.total) {
       peak = { selection: row.offscreen, total, ...Object.fromEntries(owners.map(key => [key, row[key]])) };
+    }
+    // Warm samples both owners under one lock. Their combined usage can
+    // peak in a different frame from either owner or all retained pixels.
+    const { recent, neighbors } = row;
+    if (!warmPeak || recent + neighbors > warmPeak.total) {
+      warmPeak = { selection: row.offscreen, recent, neighbors, total: recent + neighbors };
     }
     // Textures can back several images. Keep the logical size at this frame
     // for comparison, without adding either value to the other.
@@ -101,7 +109,7 @@ function retainedBytes(measurements) {
         atlasBytes: atlasFields.every(key => key in row) ? row.atlas_bytes : null };
     }
   }
-  return peak ? { frames, maxima, peak, atlasPeak: completeAtlas ? atlasPeak : null,
+  return peak ? { frames, maxima, peak, warmPeak, atlasPeak: completeAtlas ? atlasPeak : null,
     metalPeak: completeMetal ? metalPeak : null } : null;
 }
 
@@ -457,7 +465,9 @@ function navigationSteps(events, count, intervalMs, labelled) {
   return { intervalMs, steps, cancelled: steps.filter(step => step.cancelled).length, dwellMs: distribution(dwell) };
 }
 
-function selections(measurements, run, scenario, { files, windowCount = files?.length, trace = [], legacy = false }) {
+function selections(measurements, run, scenario, {
+  resources, files, windowCount = files?.length, trace = [], legacy = false,
+}) {
   const interval = navigationIntervals.get(scenario);
   if (interval && files) {
     const ids = replaySelections(files, measurements);
@@ -475,6 +485,14 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
   if (end?.leases !== 0 || end.reads !== 0 || "selection" in end || "reselect" in end ||
       ("offscreen_finished" in end) !== (windowCount === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
+  }
+  // The registry counts encoded payload lengths until the lease report.
+  // File-backed entries contribute zero. This peak has no frame or selection.
+  if ("peak_encoded" in end) {
+    if (!Number.isSafeInteger(end.peak_encoded) || end.peak_encoded < 0) {
+      throw new Error("Invalid peak_encoded measurement");
+    }
+    resources = { ...resources, peakEncodedBytes: end.peak_encoded };
   }
   // Offscreen completion counts input paths. The window footer already
   // counts media selections, so only subtract repeated clicks offscreen.
@@ -559,7 +577,7 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
   });
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
   if (navigation) navigation.neighborWork = neighborWork(all.slice(0, -1));
-  return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace) };
+  return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace), resources };
 }
 
 function summarize(rows) {
@@ -585,7 +603,6 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
   let source;
   const sessions = [];
-  const resources = [];
   let sequence;
   let offscreenZoomStart;
   for (const text of inputs) {
@@ -610,8 +627,8 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
         options.legacy = start === "legacy";
       }
       const measurements = logRows(lines);
+      options.resources = logResources(text, measurements);
       sessions.push(selections(measurements, run, scenario, options));
-      resources.push(logResources(text, measurements));
       continue;
     }
     const { mode, scenario: recorded, files, samples } = JSON.parse(text);
@@ -624,9 +641,9 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
+      const resources = { peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null };
       sessions.push(selections(sample.measurements, sessions.length + 1, scenario,
-        { files, trace: sample.trace, legacy: recorded === undefined }));
-      resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
+        { resources, files, trace: sample.trace, legacy: recorded === undefined }));
     }
   }
   const runs = sessions.map(session => session.results);
@@ -652,7 +669,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     byReadiness: group(zoomReadiness),
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
-    sessions: runs.map((run, i) => ({ resources: resources[i], timeline: sessions[i].timeline,
+    sessions: runs.map((run, i) => ({ resources: sessions[i].resources, timeline: sessions[i].timeline,
       ...(rapid && { navigation: sessions[i].navigation }),
       first: run[0], last: run.at(-1),
       slowestResponse: slowest(run, "response"),

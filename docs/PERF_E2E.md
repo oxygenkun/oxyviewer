@@ -807,7 +807,14 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `/usr/bin/time -l` 包住离屏命令。分别捕获标准输出与错误输出，进程退出后再拼接。
 直接重定向到同一文件可能把诊断行插进选择事件。
 `retainedBytes.peak` 对应同一帧的去重像素总量和各项构成，
-`maxima` 是各项独立峰值，不能相加。缺失的测量显示为 `null`。
+`maxima` 是各项独立峰值，不能相加。核对 GPUI 共享缓存的 256 MiB 上限时，
+看 [`retainedBytes.warmPeak`](research/2026-12-29-gpui-pressure.md#measuring-the-shared-cache)。
+它按同一帧、同一次加锁读取的 `recent` 和 `neighbors` 之和选取峰值，保留两项构成与选择编号。
+缺少离屏像素采样时 `retainedBytes` 为 `null`。
+
+窗口结束记录含 `peak_encoded` 时，`resources.peakEncodedBytes` 表示该会话媒体注册表中
+同时保留的编码数据长度峰值。文件型条目贡献为零。未记录时省略此字段，实测零保留。
+它不包含读取文件时的临时缓冲，也没有对应的帧号。不能与像素峰值或 RSS 相加。
 
 单独测量 GPUI 图像纹理分配时，使用 `quality-check` 构建并设置 `OXY_GPUI_ATLAS=1`。
 离屏放大按帧采样，离屏滚动仅在结束时输出一次，避免每帧遍历整个目录。

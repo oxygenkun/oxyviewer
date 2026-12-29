@@ -230,12 +230,28 @@ test("replays raw window pan logs with trace and process costs, without guessing
   assert.equal(report.byFirstLayer.interim.selectedToFirstLayerMs.max, 3.5);
   assert.equal(report.total.rezoom.count, 2);
   assert.deepEqual(report.sessions[0].resources, {
-    peakRssBytes: 350012, peakFootprintBytes: 297123, retainedBytes: null,
+    peakRssBytes: 350012, peakFootprintBytes: 297123, peakEncodedBytes: 0, retainedBytes: null,
     seconds: { wall: 1.23, user: 0.56, kernel: 0.07 },
   });
   assert.ok(!JSON.stringify(report).includes("private"));
   assert.throws(() => gpuiZoomReport([text], "pan"));
   assert.throws(() => gpuiZoomReport([text.replace(moves.at(-1), "")], "pan-step"));
+});
+
+test("keeps each window registry peak separate and distinguishes an absent measurement from zero", () => {
+  const raw = [...lines.slice(0, -1), "leases=0 reads=0 peak_encoded=2541959",
+    "smoke complete: 4 previews", "core stopped"].join("\n");
+  assert.equal(gpuiZoomReport([raw]).sessions[0].resources.peakEncodedBytes, 2541959);
+  const win = JSON.parse(windowReport);
+  const footer = win.samples[0].measurements.at(-1);
+  footer.peak_encoded = 98321;
+  const read = () => gpuiZoomReport([JSON.stringify(win)]).sessions;
+  assert.deepEqual(read().map(s => s.resources.peakEncodedBytes), [98321, undefined]);
+  for (const invalid of [-1, 0.5, 9007199254740992, "NaN"]) {
+    footer.peak_encoded = invalid;
+    assert.throws(read, /peak_encoded/);
+    assert.throws(() => gpuiZoomReport([raw.replace("2541959", String(invalid))]), /peak_encoded/);
+  }
 });
 
 test("requires one complete, drained window per log and keeps manifests and offscreen runs separate", () => {
@@ -311,6 +327,19 @@ test("reports one simultaneous pixel peak separately from per-owner maxima and p
   const runs = gpuiZoomReport([JSON.stringify(window)]).sessions;
   assert.deepEqual(runs[0].resources, { peakRssBytes: 2345, seconds: resources.seconds, retainedBytes: null });
   assert.equal(runs[1].resources.peakRssBytes, null);
+});
+
+test("pairs recent and neighbor bytes in the same frame even when both maxima occur elsewhere", () => {
+  const text = [
+    "offscreen=1 recent=0 neighbors=90 grid=0 photo=0 tiles=0 interim=0",
+    "offscreen=1 recent=55 neighbors=60 grid=0 photo=0 tiles=0 interim=0",
+    "offscreen=2 recent=100 neighbors=0 grid=0 photo=0 tiles=40 interim=0",
+    log,
+  ].join("\n");
+  const { retainedBytes } = gpuiZoomReport([text]).sessions[0].resources;
+  assert.deepEqual(retainedBytes.warmPeak, { selection: 1, recent: 55, neighbors: 60, total: 115 });
+  assert.equal(retainedBytes.peak.total, 140);
+  assert.throws(() => gpuiZoomReport([text.replace("recent=55", "recent=9007199254740991")]), /bytes/);
 });
 
 test("reports the texture allocation peak with logical pixels from that same frame only", () => {
