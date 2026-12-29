@@ -183,8 +183,8 @@ impl Warm {
         (state.generation == generation).then(|| state.remaining())
     }
 
-    // Fit can enter the shared cache while the original is being read.
-    // Recheck even the nearest JPEG at its normal retained-pixel cost.
+    // Fit can enter the shared cache while an artifact is being read.
+    // Recheck the actual dimensions even for the nearest neighbor.
     pub(crate) fn can_decode_neighbor(
         &self,
         generation: u64,
@@ -193,9 +193,6 @@ impl Warm {
         size: oxy_media::ImageDimensions,
         encoded_capacity: usize,
     ) -> bool {
-        if rank == 0 && kind != AssetKind::Jpeg {
-            return true;
-        }
         self.available(generation).is_some_and(|free| {
             admission(kind, rank, Some(size), free, encoded_capacity) != Admission::Skip
         })

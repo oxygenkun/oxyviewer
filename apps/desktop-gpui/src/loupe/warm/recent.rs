@@ -584,7 +584,7 @@ mod tests {
     }
 
     #[test]
-    fn nearest_jpeg_rechecks_shared_space_after_reading_the_original() {
+    fn nearest_neighbor_rechecks_shared_space_after_reading_the_artifact() {
         // Forecast the full image without allocating it. The two fitted
         // previews use exactly the remaining 32 KiB and one byte more.
         let size = (8192, 8191).into();
@@ -592,15 +592,24 @@ mod tests {
             (Frame::new(RgbaImage::new(64, 128)), 0),
             (opaque(3, 3641), 1),
         ] {
-            let cache = Warm::default();
-            let generation = cache.begin(&["next.jpg".into()]);
-            let allowed = || cache.can_decode_neighbor(generation, AssetKind::Jpeg, 0, size, 4096);
-            assert!(allowed());
-            cache.select().remember(key(0), &fit, 100);
-            assert_eq!(cache.available(generation), Some(8192 * 8191 * 4 - extra));
-            assert_eq!(allowed(), extra == 0);
-            cache.clear();
-            assert!(!allowed());
+            for kind in [
+                AssetKind::Jpeg,
+                AssetKind::Raw,
+                AssetKind::Tiff,
+                AssetKind::Heif,
+                AssetKind::Png,
+                AssetKind::Webp,
+            ] {
+                let cache = Warm::default();
+                let generation = cache.begin(&[]);
+                let allowed = || cache.can_decode_neighbor(generation, kind, 0, size, 4096);
+                assert!(allowed(), "{kind:?}");
+                cache.select().remember(key(0), &fit, 100);
+                assert_eq!(cache.available(generation), Some(8192 * 8191 * 4 - extra));
+                assert_eq!(allowed(), extra == 0, "{kind:?}");
+                cache.clear();
+                assert!(!allowed(), "{kind:?}");
+            }
         }
     }
 

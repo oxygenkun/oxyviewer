@@ -327,8 +327,11 @@ The foreground preview and directional predecode share a 256 MiB CPU pixel
 budget. When a prefetched Full awaits validation for the selected path, GPUI
 may skip caching its fitted copy to keep that Full and previous visits within
 the budget. The fitted frame still displays. GPUI checks known neighbor dimensions
-against the remaining bytes before requesting Full, then checks the delivered
-dimensions again before decoding. Unknown-cost RAW and TIFF neighbors, and
+against the remaining bytes before requesting Full. After each neighbor read,
+GPUI [checks the generation and delivered dimensions](research/2026-12-29-grid-work.md#checking-every-neighbor-after-the-read)
+against the current balance before decoding. The nearest neighbor costs
+four bytes per pixel for admission. More distant JPEGs require seven bytes
+per pixel plus the compressed buffer capacity. Unknown-cost RAW and TIFF neighbors, and
 all HEIF neighbors, require an existing matching artifact. A selection or
 cache generation change fences late work. HEIF reuse requires a satisfied
 Preview of the primary image covering the entire frame. Temporary embedded
