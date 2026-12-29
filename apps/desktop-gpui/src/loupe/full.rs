@@ -75,10 +75,11 @@ pub struct Job {
 
 // Only source pixels support random access. Prepared frames have already
 // been converted in row order and must keep their original coordinates.
-fn delivery_rects(
+fn delivery_rects<F: FnMut(LoupeStage)>(
     pixels: &Pixels,
     initial: Option<CenteredActual>,
-) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<> {
+    mut completed: F,
+) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<F> {
     let size = pixels.dimensions();
     let target = match (pixels, initial) {
         (Pixels::Source(_), Some(view)) => Some(view.regions(size)),
@@ -100,7 +101,16 @@ fn delivery_rects(
         }
     };
     let first = if target.is_some() { 0 } else { 2 };
-    (first..=2).flat_map(move |pass| tile_rects(size).filter(move |tile| rank(tile) == pass))
+    (first..=2).flat_map(move |pass| {
+        // The producer asks for the next rectangle only after a successful
+        // send. The viewport can already be covered by the focus tiles.
+        match pass {
+            1 => completed(LoupeStage::CenteredFocusSent),
+            2 if target.is_some() => completed(LoupeStage::CenteredViewportSent),
+            _ => {}
+        }
+        tile_rects(size).filter(move |tile| rank(tile) == pass)
+    })
 }
 
 fn checked(w: u32, h: u32) -> Result<(), String> {
@@ -379,7 +389,8 @@ impl Job {
             self.initial
         };
         self.send(app, selected, Update::Begin(width, height))?;
-        for (index, (x, y, w, h)) in delivery_rects(&pixels, target).enumerate() {
+        let rects = delivery_rects(&pixels, target, |stage| stage.record(id));
+        for (index, (x, y, w, h)) in rects.enumerate() {
             if !selected.current(self.request.id)
                 || app.runtime.is_stopping()
                 || self.output.is_closed()
@@ -419,8 +430,21 @@ mod tests {
             rgb.put_pixel(x, y, image::Rgb([(x / 1024) as u8, (y / 1024) as u8, 49]));
         }
         let mut pixels = Pixels::Source(NativePixels::Rgb(rgb));
-        assert!(delivery_rects(&pixels, None).eq(original.iter().copied()));
-        let mut order: Vec<_> = delivery_rects(&pixels, view).collect();
+        let unexpected = |_| panic!("row-order delivery has no centered target");
+        assert!(delivery_rects(&pixels, None, unexpected).eq(original.iter().copied()));
+        let sent = std::cell::Cell::new(0usize);
+        let mut stages = Vec::new();
+        let mut order: Vec<_> =
+            delivery_rects(&pixels, view, |stage| stages.push((stage, sent.get())))
+                .inspect(|_| sent.set(sent.get() + 1))
+                .collect();
+        assert!(matches!(
+            stages.as_slice(),
+            [
+                (LoupeStage::CenteredFocusSent, 2),
+                (LoupeStage::CenteredViewportSent, 6)
+            ]
+        ));
         // The focus straddles two rows. Four more tiles cover the viewport.
         assert_eq!(
             &order[..6],
@@ -438,7 +462,7 @@ mod tests {
         assert_eq!(order.last(), Some(&(3072, 2048, 1, 3)));
 
         let check = |pixels: &mut Pixels| {
-            for (x, y, w, h) in delivery_rects(pixels, view) {
+            for (x, y, w, h) in delivery_rects(pixels, view, |_| {}) {
                 let tile = pixels.next_frame(x, y, w, h).unwrap();
                 assert_eq!(tile.buffer().dimensions(), (w, h));
                 assert_eq!(
@@ -456,8 +480,36 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert!(matches!(prepared, Pixels::Tiles { .. }));
-        assert!(delivery_rects(&prepared, view).eq(original));
+        assert!(delivery_rects(&prepared, view, unexpected).eq(original));
         check(&mut prepared);
+    }
+
+    #[test]
+    fn centered_delivery_reports_only_complete_groups() {
+        let pixels = Pixels::Source(oxy_media::NativePixels::Rgba(image::RgbaImage::new(
+            2048, 32,
+        )));
+        let target = CenteredActual::new((80., 32.), 1.);
+        // Both tiles touch the focus. Dropping the iterator after one
+        // rectangle leaves both groups incomplete.
+        assert_eq!(
+            delivery_rects(&pixels, target, |_| panic!())
+                .take(1)
+                .count(),
+            1
+        );
+        let mut stages = Vec::new();
+        assert_eq!(
+            delivery_rects(&pixels, target, |stage| stages.push(stage)).count(),
+            2
+        );
+        assert!(matches!(
+            stages.as_slice(),
+            [
+                LoupeStage::CenteredFocusSent,
+                LoupeStage::CenteredViewportSent
+            ]
+        ));
     }
 
     #[test]

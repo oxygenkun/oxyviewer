@@ -431,17 +431,29 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机两次用时 2.53 和 1.86 秒，GPUI 187 项、Core 38 项和媒体层 20 项通过，
-16 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机两次用时 2.57 和 1.82 秒，GPUI 191 项、Core 38 项和媒体层 20 项通过，
+17 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 134 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 137 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+同时改动 [JPEG 解码接手](research/2026-12-29-native-browse.md#when-a-selected-zoom-joins-the-jpeg-decoder)、
+[RAW 升级](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)
+或[瓦片发送记录](research/2026-12-29-gpui-fit-input.md#timing-the-centered-tiles)时，可先合用下面的 14 项。
+本机复用构建用时 0.50 秒。这些用例已包含在上面的日常检查中。只改报告可单跑第二条。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  jpeg_decode_handoff only_matching_jpeg_full centered_jpeg_delivers centered_delivery_reports \
+  centered_jpeg_requires raw_upgrade_uses_only_the_last full_tile_source_converts_large_dcf
+node --test tests/perf/gpui-zoom-report.test.mjs
+```
 
 只查 macOS [网格覆盖照片时的适屏纹理](research/2026-12-29-gpui-pressure.md#the-fit-texture-behind-the-grid)时，
 可用以下 Metal 离屏检查。编译后用时 0.22 秒，使用临时配置和合成 JPEG，注入内存压力信号。
@@ -827,6 +839,10 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   `inputBytes` 和 `pixelBytes` 是释放输入前观测到的两份缓冲容量。共享输入和预制瓦片不要重复计入。
   `tileDeliveryMs` 从像素可用到最后一块发送成功，包含转换与队列等待。`firstTileHandoffMs`、
   `finalHandoffMs` 分别从首块和末块发送返回到首块合入和 Full 完成合入，端点逆序时为空。
+- [居中优先交付](research/2026-12-29-gpui-fit-input.md#timing-the-centered-tiles)时，
+  `artifact.centered.focusSentAtMs` 和 `viewportSentAtMs` 从选中起算，记录该次交付目标的
+  焦点和视口瓦片全部发送成功的时间。两者可以相同。取消时可能只完成焦点，时序冲突时
+  `centered` 为空，行序交付和旧记录省略该字段。后续平移仍按实际视口单独检查覆盖。
 - `stagesMs.selectionEnded` 标记宿主撤下旧选择，`fullWorkerEnded` 是 Full 工作线程完成本次交付尝试。
   `fullWorkerAfterLeaveMs` 只统计选择结束后仍未返回的这段时间。提前返回计零，缺端点留空。
   它不代表 CPU 时间或底层原生调用的取消时间。

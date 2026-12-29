@@ -236,7 +236,7 @@ function viewTimeline(pair) {
 }
 
 const artifactStages = ["FullReadStarted", "FullValidationStarted", "FullBytesReady", "FullDecodeStarted",
-  "FullPixelsReady", "FirstTileSent", "FullTilesSent"];
+  "FullPixelsReady", "FirstTileSent", "CenteredFocusSent", "CenteredViewportSent", "FullTilesSent"];
 
 // Capacity is sampled once, while the input and returned pixels coexist.
 // A prepared tile is moved into the viewer, so never add its bytes twice.
@@ -309,6 +309,18 @@ function loupeRequests(trace) {
   return requests;
 }
 
+// The producer can stop after the focus group. These timestamps describe
+// the original target only, independently of any subsequent pan or zoom.
+function centeredDelivery(pair, at) {
+  if (!("CenteredFocusSent" in pair || "CenteredViewportSent" in pair)) return undefined;
+  const order = ["FullPixelsReady", "FirstTileSent", "CenteredFocusSent"];
+  if ("CenteredViewportSent" in pair || "FullTilesSent" in pair) order.push("CenteredViewportSent");
+  if ("FullTilesSent" in pair) order.push("FullTilesSent");
+  const times = order.map(at);
+  if (times.some((ms, i) => ms === null || (i > 0 && ms < times[i - 1]))) return null;
+  return { focusSentAtMs: at("CenteredFocusSent"), viewportSentAtMs: at("CenteredViewportSent") };
+}
+
 function artifactDelivery(pair, at) {
   if (!artifactStages.some(key => key in pair)) return undefined;
   // Validation of an existing buffer and reading another one are exclusive.
@@ -316,6 +328,7 @@ function artifactDelivery(pair, at) {
   const start = inputs.length === 1 ? inputs[0] : null;
   const between = (from, to) => at(from) === null ? null : elapsedMs(pair[from], pair[to]);
   const storage = at("FullPixelsReady") === null ? null : pair.storage;
+  const centered = centeredDelivery(pair, at);
   return {
     input: at(start) === null ? null : start === "FullReadStarted" ? "read" : "shared",
     inputAtMs: at(start), inputMs: between(start, "FullBytesReady"),
@@ -324,6 +337,7 @@ function artifactDelivery(pair, at) {
     bytesToPixelsMs: between("FullBytesReady", "FullPixelsReady"), pixelsAtMs: at("FullPixelsReady"),
     ...(storage ?? { storage: null, inputBytes: null, pixelBytes: null }),
     firstTileSentAtMs: at("FirstTileSent"), firstTileHandoffMs: between("FirstTileSent", "FirstTileMerged"),
+    ...(centered !== undefined && { centered }),
     allTilesSentAtMs: at("FullTilesSent"), tileDeliveryMs: between("FullPixelsReady", "FullTilesSent"),
     finalHandoffMs: between("FullTilesSent", "FullMerged"),
   };

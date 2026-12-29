@@ -587,3 +587,34 @@ Image run took 1.53 s and the sandbox's LibRaw fallback took 2.53 s.
 This compares each backend to its own output. The existing [camera
 reference discrepancy](2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)
 remains separate.
+
+## Timing the centered tiles
+
+When the Full worker has a centered target and random-access pixels,
+record the two completed groups in the existing trace. The producer
+advances only after a successful send. A failed send therefore cannot
+complete its group. If every viewport tile was in the focus group,
+the two marks may share a timestamp. The marks are relative to the
+same selection as the request and describe that delivery order only.
+The viewer checks actual coverage separately. The report leaves old
+and row-order records unchanged.
+
+On the M1 replay five photos in Release offscreen with atlas, preview
+and lease traces, HIF sharpening off. Run the
+[staged control and scan](../PERF_E2E.md#放大时并行索引和标签扫描)
+once each. Times below are elapsed ms **from selection** in each
+run, control then scan.
+
+| Photo | Pixels | First sent | Focus sent | Viewport sent | Focus callback | Full merged |
+| --- | --- | --- | --- | --- | --- | --- |
+| canon_eos_800d.JPG | 401.748 / 393.261 | 402.716 / 394.302 | 405.001 / 396.725 | 405.001 / 396.725 | 418.805 / 423.253 | 479.815 / 476.450 |
+| sony_a7r_iiia.JPG | 316.431 / 314.367 | 317.074 / 315.326 | 317.654 / 316.048 | 317.655 / 316.048 | 343.804 / 322.193 | 468.977 / 441.407 |
+| 2043.ARW | 1139.806 / 1125.129 | 1140.565 / 1126.055 | 1141.214 / 1126.647 | 1141.214 / 1126.647 | 1164.207 / 1147.094 | 1319.947 / 1297.650 |
+
+The Sony JPEG joined the neighbor in both runs. The final two files,
+1531.NEF and DSC00449.HIF, used an embedded image and native HEIF
+respectively. Neither emitted a centered group. All ten inputs drained
+with no drops or outstanding leases. The Metal quality run passed in
+9.92 s. The native loupe, native HIF, zoom slider and grid snapshots
+matched the earlier baseline byte for byte. These timings validate
+the trace only. They do not measure presentation by a display.

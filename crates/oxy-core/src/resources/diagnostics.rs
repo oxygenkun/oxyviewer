@@ -33,6 +33,8 @@ pub enum LoupeStage {
     FullBytesReady,
     FullDecodeStarted,
     FirstTileSent,
+    CenteredFocusSent,
+    CenteredViewportSent,
     FullTilesSent,
     FullWorkerEnded,
     FirstTileMerged,

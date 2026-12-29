@@ -741,6 +741,25 @@ test("separates Full file reads, selected host decoding, tile delivery and work 
   assert.equal(other.fullWorkerAfterLeaveMs, null);
 });
 
+test("records centered tile groups independently of the first visible tile and display callbacks", () => {
+  const focus = stage(1, 150, "CenteredFocusSent");
+  const viewport = stage(1, 180, "CenteredViewportSent");
+  const all = stage(1, 210, "FullTilesSent");
+  const report = (...events) => gpuiZoomReport([[log, stage(1, 10, "Selected"),
+    stage(1, 80, "FullPixelsReady"), stage(1, 100, "FirstTileSent"),
+    stage(1, 120, "FirstZoomTileLayer"), ...events,
+    "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0].artifact;
+  assert.equal(report(all).centered, undefined);
+  assert.deepEqual(report(focus, viewport, all).centered, { focusSentAtMs: 0.14, viewportSentAtMs: 0.17 });
+  assert.deepEqual(report(focus).centered, { focusSentAtMs: 0.14, viewportSentAtMs: null });
+  assert.equal(report(focus, stage(1, 150, "CenteredViewportSent"), all).centered.viewportSentAtMs, 0.14);
+  for (const invalid of [[focus, focus, viewport], [viewport, all], [focus, all],
+    [stage(1, 90, "CenteredFocusSent"), viewport], [focus, stage(1, 140, "CenteredViewportSent")],
+    [focus, viewport, stage(1, 170, "FullTilesSent")]]) {
+    assert.equal(report(...invalid).centered, null);
+  }
+});
+
 test("never infers artifact memory or durations from duplicate, incomplete or conflicting stages", () => {
   const ready = "FullPixelsReady storage=Transposed input_bytes=123 pixel_bytes=456";
   const report = (extra, pixels = ready) => gpuiZoomReport([[log, stage(1, 10, "Selected"),
