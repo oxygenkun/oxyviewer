@@ -31,7 +31,7 @@ const BASELINE_PATH = path.join(PERF_DIR, "baseline.json");
 // Arguments
 // ---------------------------------------------------------------------------
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {
     scenarios: [],
     runs: undefined,
@@ -61,6 +61,7 @@ function parseArgs(argv) {
     else if (arg === "--scroll-end") args.scrollEnd = true;
     else if (arg === "--pan") args.pan = true;
     else if (arg === "--grid-scroll") args.gridScroll = true;
+    else if (arg === "--retain-thumbnails") args.retain = Number(argv[++index]);
     else if (arg === "--cold-cache") args.coldCache = true;
     else if (arg === "--await-mark") args.awaitMarks.push(argv[++index]);
     else if (arg === "--help" || arg === "-h") {
@@ -68,6 +69,7 @@ function parseArgs(argv) {
       console.log("       node tests/perf/perf-e2e.mjs --folder path --select-name file [--scroll-end] [--cold-cache] [--await-mark token]");
       console.log("       pnpm perf:zoom [--pan] [--app path]");
       console.log("       node tests/perf/perf-e2e.mjs --folder path --grid-scroll [--cold-cache] [--runs N]");
+      console.log("       node tests/perf/perf-e2e.mjs --folder path --retain-thumbnails count [--cold-cache] [--runs N]");
       process.exit(0);
     } else {
       console.error(`Unknown argument: ${arg}`);
@@ -77,7 +79,27 @@ function parseArgs(argv) {
   if (!["core-v2", "legacy"].includes(args.stateLayout)) {
     throw new Error("--state-layout must be core-v2 or legacy (baseline-only)");
   }
+  if (args.retain !== undefined && (!Number.isSafeInteger(args.retain) || args.retain < 1 ||
+      !args.folder || args.gridScroll || args.scrollEnd || args.selectName || args.awaitMarks.length ||
+      args.scenarios.length || args.pan || args.updateBaseline ||
+      (args.runs !== undefined && (!Number.isSafeInteger(args.runs) || args.runs < 1)))) {
+    throw new Error("Use --folder path --retain-thumbnails positive-count without other scenarios or baseline updates");
+  }
   return args;
+}
+
+// A successful final viewport alone cannot establish whole-folder retention.
+export function checkRetention(marks, count) {
+  const warmed = marks.find(mark => mark.name === "folder-thumbnails:warmed")?.detail;
+  const done = marks.find(mark => mark.name === "resource:stress-complete")?.detail;
+  const waits = done?.viewportWaitsMs;
+  if (warmed?.count !== count || done?.count !== count || done.mode !== "folder-thumbnails" ||
+      warmed.unavailable !== 0 || done.unavailable !== 0 || done.nativeRequestsOnWarmScroll !== 0 ||
+      !Array.isArray(waits) || waits.length !== 4 || marks.some(mark => mark.name === "image:error") ||
+      ![warmed.elapsedMs, ...waits].every(ms => Number.isFinite(ms) && ms >= 0)) {
+    throw new Error(`Expected ${count} decoded thumbnails and four warm jumps without reloads or image errors`);
+  }
+  return { folderWarmMs: warmed.elapsedMs, warmJumpMaxMs: Math.max(...waits) };
 }
 
 // ---------------------------------------------------------------------------
@@ -545,19 +567,22 @@ async function main() {
     if (!zoom?.expectedZoomFiles || args.folder || args.scenarios.length) throw new Error("Use pnpm perf:zoom --pan");
     config.scenarios = { "zoom-pan": { ...zoom, resourceStress: "loupe-pan" } };
   }
+  const manualName = args.retain ? "manual-retention" : "manual-folder";
   if (args.folder) {
     if (args.scrollEnd && !args.selectName) {
       throw new Error("--scroll-end requires --select-name so the painted target can be verified");
     }
-    config.scenarios["manual-folder"] = {
+    const stress = args.retain ? "folder-thumbnails" : args.gridScroll ? "grid-scroll" : undefined;
+    config.scenarios[manualName] = {
       fixture: { type: "directory", path: args.folder },
       selectName: args.selectName,
-      enterLoupe: !args.scrollEnd && !args.gridScroll,
+      enterLoupe: !args.scrollEnd && !stress,
       scrollToEnd: args.scrollEnd,
-      resourceStress: args.gridScroll ? "grid-scroll" : undefined,
+      resourceStress: stress,
+      expectedAssets: args.retain,
       awaitMarks: args.awaitMarks.length > 0
         ? args.awaitMarks
-        : args.gridScroll
+        : stress
           ? ["resource:stress-complete"]
           : args.selectName
             ? ["image:loaded"]
@@ -585,7 +610,7 @@ async function main() {
   fs.mkdirSync(REPORTS_DIR, { recursive: true });
 
   const names = args.folder
-    ? ["manual-folder"]
+    ? [manualName]
     : args.scenarios.length > 0
       ? args.scenarios
       : Object.keys(config.scenarios);
@@ -608,7 +633,7 @@ async function main() {
         }
       }
     } catch (error) {
-      if (scenario.fixture.type === "video" || scenario.expectedZoomFiles) throw error;
+      if (scenario.fixture.type === "video" || scenario.expectedZoomFiles || args.retain) throw error;
       console.error(`\n== ${name} == SKIPPED: ${error.message}`);
       continue;
     }
@@ -742,6 +767,14 @@ async function main() {
         }
       }
       const metrics = computeMetrics(result.report, selectName);
+      if (args.retain && metrics.completed) {
+        try {
+          Object.assign(metrics, checkRetention(result.report.marks, args.retain));
+        } catch (error) {
+          failures.push(`${name} run ${run + 1}: ${error.message}`);
+          continue;
+        }
+      }
       samples.push(metrics);
       if (args.verbose) {
         console.log(`  run ${run + 1}: ${JSON.stringify(metrics)}`);

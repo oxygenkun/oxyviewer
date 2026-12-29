@@ -249,6 +249,20 @@ peak entries/encoded bytes 不越过配置，等待发布宽限和一次 10 秒�
 
 ### UI cache return and small-thumbnail pressure
 
+For a quick Release check, point at a small folder with a known number
+of direct photo entries. For example, with exactly 30 photos run
+
+```sh
+node tests/perf/perf-e2e.mjs --folder "$photos" --retain-thumbnails 30 --cold-cache
+```
+
+This runs once by default and writes `manual-retention.run1.json`. The
+count must match before and after four warm jumps. Unavailable images,
+image errors and new native preview requests during the jumps fail the
+run. `folderWarmMs` includes polling. `warmJumpMaxMs` includes the 40 ms
+mount wait. Use `--grid-scroll` separately for continuous motion. Keep
+the larger scenarios for stress and milestone checks.
+
 `folder-thumbnail-retention-small` exercises the explicit 96-item threshold.
 For a private directory use `"resourceStress": "folder-thumbnails"` and set
 `expectedAssets` to its number of direct photo entries. The default is 1,100.

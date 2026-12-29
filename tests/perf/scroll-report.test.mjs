@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { scrollReport } from "./scroll-report.mjs";
+import { checkRetention, parseArgs } from "./perf-e2e.mjs";
+
+test("a short retention run requires an explicit folder and exact count", () => {
+  const args = ["--folder", "photos", "--retain-thumbnails"];
+  assert.equal(parseArgs([...args, "30", "--cold-cache"]).retain, 30);
+  assert.throws(() => parseArgs(["--retain-thumbnails", "30"]), /retain-thumbnails/);
+  for (const suffix of [[], ["0"], ["2.5"], ["30", "--grid-scroll"], ["30", "--select-name", "x"],
+    ["30", "--runs", "0"], ["30", "--await-mark", "start"], ["30", "--update-baseline"]]) {
+    assert.throws(() => parseArgs([...args, ...suffix]), /retain-thumbnails/);
+  }
+});
+
+test("all four jumps must preserve the decoded set without errors or native requests", () => {
+  const warmed = { name: "folder-thumbnails:warmed", detail: { count: 30, unavailable: 0, elapsedMs: 871 } };
+  const done = { name: "resource:stress-complete", detail: { mode: "folder-thumbnails", count: 30,
+    unavailable: 0, nativeRequestsOnWarmScroll: 0, viewportWaitsMs: [44, 41, 50, 45] } };
+  const marks = [warmed, done];
+  assert.deepEqual(checkRetention(marks, 30), { folderWarmMs: 871, warmJumpMaxMs: 50 });
+  assert.throws(() => checkRetention(marks, 29));
+  assert.throws(() => checkRetention([done], 30));
+  assert.throws(() => checkRetention([...marks, { name: "image:error" }], 30));
+  for (const change of [{ count: 29 }, { unavailable: 1 }, { nativeRequestsOnWarmScroll: 1 },
+    { viewportWaitsMs: [40, 40] }, { viewportWaitsMs: [10, 20, 30, null] }]) {
+    assert.throws(() => checkRetention([warmed, { ...done, detail: { ...done.detail, ...change } }], 30));
+  }
+});
 
 function sample(phase, step, t, scrollOffset, viewportSize = 100) {
   return { name: step ? "grid-scroll:step" : "grid-scroll:start", t,
