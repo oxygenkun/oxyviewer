@@ -585,3 +585,35 @@ photo, without an ICC chunk. They do not measure GPUI frame time or RSS.
 The permanent check covers RGB, non-opaque pixels including hidden color
 at alpha zero and a real sRGB profile. The two Nikon camera TIFFs passed
 the [four-file check](2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority).
+
+## Rejected borrowed input for cached JPEG
+
+The Apple cached JPEG decoder copies its compressed input into CFData.
+Try the existing synchronous no-copy image source on the same M1 at
+`83b881dc`. Use a read-only mapping of the 19,898,689 byte JPEG from
+2043.ARW at 7952 × 5304. All 14 alternating comparisons matched every
+one of the 168,709,632 output bytes. Median decode after two warmups was
+230.66 / 237.42 ms. Across three fresh-process pairs, isolated peak RSS
+fell from 535.27–535.30 to 516.30–516.33 MiB and footprint from
+364.89–364.92 to 345.92–345.94 MiB.
+
+A temporary selector in one Release build compared the two paths in
+GPUI. Alternate AB, BA, AB, BA, AB, BA with independent profiles and a
+warm OS cache. Open 2043.ARW then 2044.ARW. Zoom at 0 and 50 ms with
+atlas and preview traces. Each run decoded exactly two cached JPEGs,
+19,898,689 and 19,330,846 bytes. Use `/usr/bin/time -l` for each process.
+
+| Pair | Peak RSS MiB A / B | Peak footprint MiB A / B | Second viewport proxy ms A / B |
+| --- | ---: | ---: | ---: |
+| 1 | 1270.19 / 1251.17 | 2786.17 / 2927.69 | 988.92 / 799.35 |
+| 2 | 1280.53 / 1252.75 | 2788.47 / 2929.27 | 813.66 / 786.86 |
+| 3 | 1269.48 / 1251.08 | 2807.44 / 2927.63 | 817.12 / 784.87 |
+| 4 | 1278.89 / 1251.75 | 2808.75 / 2767.33 | 806.25 / 786.27 |
+| 5 | 1270.22 / 1251.16 | 2808.16 / 2968.13 | 812.08 / 800.68 |
+| 6 | 1269.97 / 1250.98 | 2807.94 / 2766.63 | 811.68 / 815.99 |
+
+All runs ended without dropped events or remaining leases. Process RSS
+fell in every pair, but peak footprint rose in four, by 120–160 MiB.
+The GPU and retained-pixel counters did not explain the difference.
+Remove the selector and the proposed change. Do not add the two memory
+measures or infer a benefit for a longer session.
