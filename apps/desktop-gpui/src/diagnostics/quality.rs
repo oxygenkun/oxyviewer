@@ -1422,11 +1422,42 @@ b = ["marking.rating5", "marking.colorGreen"]
                 (v.loupe.origin, v.loupe.ratio)
             });
             press(&mut cx, "right")?;
-            press(&mut cx, "left")?;
+            // Return to the HIF, reselect it and switch to the grid before
+            // the asynchronous Full receiver can merge even its first tile.
+            let active = cx
+                .update_window(win.into(), |_, window, cx| {
+                    let keystroke = gpui::Keystroke::parse("left").unwrap();
+                    window.dispatch_keystroke(keystroke.clone(), cx);
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                        cx,
+                    );
+                    model.update(cx, |v, cx| {
+                        assert_eq!(v.session.selected, Some(0));
+                        assert!(v.loupe.started.is_some() && !v.loupe.done);
+                        let active = v.count;
+                        v.run(&Command::Select(0), window, cx);
+                        assert_eq!(v.count, active);
+                        v.run(&Command::Grid, window, cx);
+                        active
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            wait(&mut cx, "Full behind grid", |v| {
+                v.grid.shown && v.loupe.done
+            })?;
+            cx.update(|cx| assert!(model.read(cx).loupe.deferred_neighbors));
+            // This profile binds E to the panels action.
+            press(&mut cx, "enter")?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(!v.grid.shown, "Loupe did not reopen after Full");
+                assert_eq!(v.count, active);
+                assert_eq!(v.session.selected, Some(0));
+                assert!(!v.loupe.deferred_neighbors);
+            });
             wait(&mut cx, "HIF preview", |v| {
-                v.session.selected == Some(0)
-                    && v.photo.is_some()
-                    && matches!(v.details, Some(Ok(_)))
+                v.photo.is_some() && matches!(v.details, Some(Ok(_)))
             })?;
             cx.update(|cx| {
                 let v = model.read(cx);
@@ -1440,6 +1471,33 @@ b = ["marking.rating5", "marking.colorGreen"]
                 assert_eq!((v.loupe.origin, v.loupe.ratio), hif_layout);
             });
             capture(&mut cx, "native-hif")?;
+            let first = cx.update(|cx| {
+                let v = model.read(cx);
+                Arc::downgrade(&v.loupe.tiles[0].image)
+            });
+            press(
+                &mut cx,
+                if cfg!(target_os = "macos") {
+                    "cmd-1"
+                } else {
+                    "ctrl-1"
+                },
+            )?;
+            click(&mut cx, 310., 790.)?;
+            cx.update(|cx| {
+                let v = model.read(cx);
+                assert!(v.zoom && v.loupe.done);
+                assert_eq!(v.count, active);
+                assert!(first.ptr_eq(&Arc::downgrade(&v.loupe.tiles[0].image)));
+            });
+            press(
+                &mut cx,
+                if cfg!(target_os = "macos") {
+                    "cmd-0"
+                } else {
+                    "ctrl-0"
+                },
+            )?;
             press(&mut cx, "g")?;
             cx.update(|cx| assert!(model.read(cx).grid.shown));
             // Only the imported copies may receive writes.

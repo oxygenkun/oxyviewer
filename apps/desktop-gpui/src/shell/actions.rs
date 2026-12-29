@@ -559,7 +559,21 @@ impl Viewer {
             }
             Select(index) if self.can_load() => {
                 self.grid.select(&self.session.visible, index, false, false);
-                self.load(index, cx);
+                // Repeating a filmstrip selection can collapse a multi-selection
+                // without discarding the active preview, zoom or Full receiver.
+                if self.session.selected != Some(index)
+                    || self.grid.shown
+                    || self.grid.deferred_preview.is_some()
+                    || self.library.restore.is_some()
+                    || self.error.is_some()
+                    || self.loupe.error.is_some()
+                    || self.loupe.base_error.is_some()
+                    || matches!(self.details, Some(Err(_)))
+                {
+                    self.load(index, cx);
+                } else if let Some(row) = self.session.position() {
+                    self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+                }
                 if let Some(pos) = self.grid_position() {
                     self.grid.reveal(pos);
                 }

@@ -241,24 +241,30 @@ impl Viewer {
             self.run(&Command::Actual, window, cx);
         }
         if advance {
-            println!(
-                "selection={id} leave_ms={:.2} cancelled={}",
-                elapsed.as_secs_f64() * 1000.,
-                !self.loupe.done
-            );
+            let ms = elapsed.as_secs_f64() * 1000.;
+            let cancelled = !self.loupe.done;
             if !skipping {
                 self.run(&Command::Fit, window, cx);
             }
             let Some(next) = self.paths.pop_front() else {
+                println!("selection={id} leave_ms={ms:.2} cancelled={cancelled}");
                 self.services.cancel();
                 return Ok(true);
             };
-            probe = ZoomProbe::new(probe.rapid);
+            let mut next_probe = ZoomProbe::new(probe.rapid);
             self.run(
                 &Command::Select(self.session.index(&next).unwrap()),
                 window,
                 cx,
             );
+            if self.count == id {
+                // A second click restarts input timing, not the media request.
+                println!("reselect={id} after_ms={ms:.2}");
+                next_probe.first_layer = probe.first_layer;
+            } else {
+                println!("selection={id} leave_ms={ms:.2} cancelled={cancelled}");
+            }
+            probe = next_probe;
         }
         self.zoom_probe = Some(probe);
         if advance {

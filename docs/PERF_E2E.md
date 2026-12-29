@@ -880,6 +880,13 @@ cargo run --locked --release -p oxyviewer-gpui --features quality-check \
   -- --perf-rapid --offscreen path/to/a.JPG path/to/b.JPG
 ```
 
+在 `--perf-rapid` 后连续传入同一路径两次，可复查重复点选当前胶片。
+用 `OXY_GPUI_SLOW_TOUR=1` 等待约 500 ms 再重复，或在该路径前加一张不同照片，
+减少窗口启动对 80 ms 间隔的影响。保留原选片时输出 `reselect` 和实际 `after_ms`，
+下一次输入以本次点击重新计时，不重复记录首个图层，也不把保留的 Full 标为取消。
+`offscreen_finished` 统计输入路径数，原生 `Selected` 统计实际新选择。
+[这类重复点选](research/2026-12-29-loupe-pan.md#reselecting-the-current-photo)单列，不能混入逐张放大报告。
+
 指定 `OXY_GPUI_PAN=step` 可离屏复查大图横移、折返和适屏回收。
 指定 `OXY_GPUI_SLOW_TOUR=1` 将快速切图间隔改为 500 ms。每条 `offscreen`
 记录一次采样。近期像素和邻图分别记入 `recent` 和 `neighbors`。

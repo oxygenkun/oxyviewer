@@ -68,6 +68,7 @@ pub struct Loupe {
     pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
     pub(crate) prefetched: bool,
+    pub(crate) deferred_neighbors: bool,
     pub(crate) original: bool,
     pub started: Option<Instant>,
     pub done: bool,
@@ -502,6 +503,11 @@ impl Viewer {
     }
 
     fn begin_full(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        // Full can finish behind the grid. Only the first draw of this
+        // selection on return should start its deferred neighbor batch.
+        if std::mem::take(&mut self.loupe.deferred_neighbors) {
+            self.predecode();
+        }
         if self.loupe.started.is_some() || (self.smoke && !self.full_smoke) {
             return;
         }
@@ -604,7 +610,11 @@ impl Viewer {
                                 repaint = true;
                                 if result.is_ok() && view.loupe.paged.is_none() {
                                     LoupeStage::FullMerged.record(id);
-                                    view.predecode();
+                                    if view.grid.shown {
+                                        view.loupe.deferred_neighbors = true;
+                                    } else {
+                                        view.predecode();
+                                    }
                                 }
                                 if let Err(e) = result {
                                     eprintln!("Full image unavailable: {e}");

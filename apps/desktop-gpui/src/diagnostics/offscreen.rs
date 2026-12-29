@@ -369,6 +369,7 @@ fn replay(mode: Replay) -> Result<(), String> {
         let began = Instant::now();
         let mut checked = false;
         let mut count = 0;
+        let mut selections = 0;
         loop {
             let start = Instant::now();
             if !first {
@@ -426,11 +427,19 @@ fn replay(mode: Replay) -> Result<(), String> {
                                 v.zoom_probe = Some(ZoomProbe::new(*rapid));
                                 v.add(paths.clone(), cx);
                             }
-                            count = paths.len();
+                            // Consecutive clicks on one photo advance the replay
+                            // without opening a new media selection.
+                            if count + v.paths.len() < paths.len() {
+                                if count == 0 || paths[count] != paths[count - 1] {
+                                    selections += 1;
+                                }
+                                count += 1;
+                            }
                             let index = v.session.selected.ok_or("Lost selection")?;
                             if v.count == 0
-                                || v.count + v.paths.len() != count
-                                || v.session.path(index) != paths[v.count - 1]
+                                || v.count != selections
+                                || count + v.paths.len() != paths.len()
+                                || v.session.path(index) != paths[count - 1]
                             {
                                 return Err("Unexpected photo in replay".to_string());
                             }
