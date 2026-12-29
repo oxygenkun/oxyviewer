@@ -137,3 +137,47 @@ start to Full request was 24 and 11 ms, request to first accepted tile was
 remained after React unmounted the view. This shows removal of the serial
 dependency with a controlled delay. The real Tauri registration latency
 and effect on window zoom remain unmeasured while the console is locked.
+
+## Holding distant thumbnails during zoom
+
+Compare 05fce65b with a zero-length speculative prefix only while a
+zoomed HIF was waiting for Full. Keep active work, selection, visible
+and nearby slots, and the warm cursor. Same offscreen Release setup
+and twelve files as above, AB/BA/AB. Counts below use Core worker
+starts after ZoomInput and before FirstTileMerged for selection one.
+
+| Metric | Control | Hold |
+| --- | --- | --- |
+| New Preload starts during first zoom | 5/5/5 | 0/0/0 |
+| Total Preload starts | 5/5/5 | 5/5/5 |
+| First response without base, ms | 155.9/166.2/154.3 | 150.9/148.1/147.3 |
+| First focus and viewport, ms | 714.9/704.8/771.4 | 686.9/703.6/676.8 |
+| Final response, ms | 18.0/26.4/19.6 | 25.9/20.1/20.1 |
+| Final focus and viewport, ms | 342.8/343.6/403.1 | 369.3/373.6/331.6 |
+| Full ready at input | 6/36 | 6/36 |
+
+The 150 ms group's focus median rose from 335 to 378 ms. On extending
+to the 30 different local HIFs, BA, the first 23 speculative starts
+moved from the first zoom to gaps after Full. Both arms still had 29
+bases at input and five Full hits at input. The first selection had no
+base at input. Control showed a thumbnail at 145 ms on the Core clock.
+The candidate never showed a base for the first selection. Its common
+thumbnail job finished with two consumers at 117 ms, no cancellation
+and no decode timing. First response was 165.1 → 771.8 ms despite
+focus and viewport of 907.6 → 771.8 ms. Second focus was 347.6 → 356.3 ms.
+Last response 21.9 → 22.6 ms and focus 309.4 → 347.1 ms. Neither a causal
+link to scheduling nor the reason for the missing thumbnail can be
+established from these traces. Remove the trial.
+
+With the original scheduler and anonymous media outcomes, one new run
+of all 30 showed the first thumbnail at 138 ms on the Core clock.
+First response 155.4 ms, focus 826.6 ms. All 30 thumbnail calls returned
+ok and were accepted, including the job shared by both readers of the
+first thumbnail. All nine processes finished with zero outstanding
+leases, zero reads and no dropped events. The console remained locked.
+
+A separate two-file grid check deliberately failed on an invalid JPEG.
+It reported one cache error and rejection and one successful call and
+acceptance. Neither had a decode duration. No cancellation or dropped
+events. Older logs leave both outcome counts null. This negative check
+ends on the expected grid failure before normal exit lease validation.

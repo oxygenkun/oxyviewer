@@ -43,6 +43,29 @@ pub(crate) fn record(line: impl FnOnce() -> String) {
     }
 }
 
+// Several errors contain private paths or backend-provided text. Keep only
+// the final failure category, even when multiple adapters were attempted.
+pub(super) fn media_failure(error: &oxy_media::MediaError) -> &'static str {
+    use oxy_media::MediaError;
+    match error {
+        MediaError::BackendAttempts { source, .. } => media_failure(source),
+        MediaError::Cancelled => "cancelled",
+        MediaError::StaleCacheGeneration => "stale_cache",
+        MediaError::StaleSourceRevision => "stale_source",
+        MediaError::ResourceBudgetExhausted { .. } => "budget",
+        MediaError::Io(_) => "io",
+        MediaError::CacheManifest(_) | MediaError::CacheArtifact(_) => "cache",
+        MediaError::NativeDecoderUnavailable => "unavailable",
+        MediaError::NativeDecode { .. }
+        | MediaError::Heif { .. }
+        | MediaError::LibRaw { .. }
+        | MediaError::Image(_)
+        | MediaError::PreviewGenerationFailed { .. } => "decode",
+        MediaError::Color(_) => "color",
+        _ => "other",
+    }
+}
+
 // Capture admission before unlocking. The worker can start before the host
 // formats the enqueue row, so row order alone cannot measure queue time.
 pub(super) fn queued_us() -> Option<u128> {
@@ -128,6 +151,24 @@ pub(crate) fn report() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_failures_omit_backend_details_and_distinguish_cancellation() {
+        use oxy_media::MediaError;
+        let error = MediaError::BackendAttempts {
+            attempts: "private attempts".into(),
+            source: Box::new(MediaError::Heif {
+                path: "private.hif".into(),
+                message: "private message".into(),
+            }),
+        };
+        assert_eq!(media_failure(&error), "decode");
+        assert_eq!(media_failure(&MediaError::Cancelled), "cancelled");
+        assert_eq!(
+            media_failure(&MediaError::StaleSourceRevision),
+            "stale_source"
+        );
+    }
 
     #[test]
     fn redacts_arbitrary_ids_and_bounds_recording() {

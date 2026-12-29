@@ -180,7 +180,7 @@ impl RenderQueue {
                 self.worker_count(),
             )
         });
-        let (result, completions) = match oxy_media::preview_for_app_with_completion(
+        let preview = oxy_media::preview_for_app_with_completion(
             &source_revision.path,
             &source_revision.preview_dir,
             source_revision.level,
@@ -188,20 +188,23 @@ impl RenderQueue {
             source_revision.kind,
             &cancellation,
         )
-        .and_then(|preview| source_revision.validate_preview(preview))
-        {
-            Ok(preview) => (Ok(preview.result), preview.completions),
-            Err(error) => (Err(error.to_string()), Vec::new()),
-        };
+        .and_then(|preview| source_revision.validate_preview(preview));
         trace::record(|| {
-            let diag = result.as_ref().ok().and_then(|r| r.diagnostics.as_ref());
+            let (outcome, diag) = match &preview {
+                Ok(p) => ("ok", p.result.diagnostics.as_ref()),
+                Err(error) => (trace::media_failure(error), None),
+            };
             format!(
-                "event=media_return job={valid_at} read_bytes={:?} decode_ms={:?} wait_ms={:?}",
+                "event=media_return job={valid_at} outcome={outcome} read_bytes={:?} decode_ms={:?} wait_ms={:?}",
                 diag.and_then(|d| d.source_read_bytes),
                 diag.and_then(|d| d.decode_ms),
                 diag.and_then(|d| d.queue_wait_ms)
             )
         });
+        let (result, completions) = match preview {
+            Ok(preview) => (Ok(preview.result), preview.completions),
+            Err(error) => (Err(error.to_string()), Vec::new()),
+        };
         let original = result.as_ref().ok().filter(|r| {
             r.render_level == RenderLevel::Full && r.kind == oxy_media::types::PreviewKind::Original
         });
@@ -314,8 +317,9 @@ impl RenderQueue {
             .finish_preview(&key, &request);
         trace::record(|| {
             format!(
-                "event=end job={valid_at} consumers={} {}",
+                "event=end job={valid_at} consumers={} accepted={} {}",
                 waiters.len(),
+                final_accepted.is_ok(),
                 trace::cancellation(&cancellation),
             )
         });

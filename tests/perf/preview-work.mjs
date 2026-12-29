@@ -49,6 +49,8 @@ function origin(row) {
 }
 
 const producerKey = row => row.event?.startsWith("session_") ? "session-" + row.id : row.job;
+const mediaOutcomes = new Set(["ok", "cancelled", "stale_cache", "stale_source", "budget",
+  "io", "cache", "unavailable", "decode", "color", "other"]);
 
 function recordInterval(samples, start, end) {
   if (Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end >= start) {
@@ -202,7 +204,8 @@ export function summarizeTrace(lines) {
     const key = origin(request);
     return groups[key] ??= { requests: 0, hits: 0, joins: 0, activeJoins: 0, pendingJoins: 0,
       starts: 0, sessions: 0, ends: 0, cancelled: 0, readSamples: 0, readBytes: 0,
-      startPriorities: null, queueWaitUs: [], mediaCallUs: [], tailsUs: [], workerUs: [],
+      startPriorities: null, mediaOutcomes: null, workerResults: null,
+      queueWaitUs: [], mediaCallUs: [], tailsUs: [], workerUs: [],
       consumersAtEnd: [], decodeMs: [], decodeGateWaitMs: [] };
   }
   // Enqueue logging happens after unlocking. A worker can log its start first.
@@ -269,6 +272,10 @@ export function summarizeTrace(lines) {
       case "media_return": {
         // The initial media call does not include any later Interim upgrade.
         const stats = group(request);
+        if (mediaOutcomes.has(row.outcome)) {
+          const counts = stats.mediaOutcomes ??= {};
+          counts[row.outcome] = (counts[row.outcome] ?? 0) + 1;
+        }
         const producer = active.get(key);
         const mediaCallUs = recordInterval(stats.mediaCallUs, producer?.started, Number(row.us));
         const bytes = optional(row.read_bytes);
@@ -293,6 +300,11 @@ export function summarizeTrace(lines) {
         active.delete(key);
         const { stats, started, thumbnail } = producer;
         stats.ends++;
+        if (!session && (row.accepted === "true" || row.accepted === "false")) {
+          const counts = stats.workerResults ??= { accepted: 0, rejected: 0 };
+          if (row.accepted === "true") counts.accepted++;
+          else counts.rejected++;
+        }
         const workerUs = recordInterval(stats.workerUs, started, Number(row.us));
         // Waiters remaining after cancellation or restart, not delivered images.
         if (!session && /^\d+$/.test(row.consumers)) stats.consumersAtEnd.push(Number(row.consumers));

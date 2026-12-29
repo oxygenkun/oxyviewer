@@ -4,6 +4,30 @@ import { summarizeReport, summarizeTrace } from "./preview-work.mjs";
 
 const trace = (...events) => events.map((event, i) => `preview_trace us=${i} event=${event}`);
 
+test("separates shared media outcomes, worker acceptance and cancellation without guessing from timing", () => {
+  const replay = (outcome, accepted) => summarizeTrace(trace(
+    "request id=base-full-1 level=Thumbnail priority=Loupe",
+    "enqueue id=base-full-1 job=1",
+    "start job=1 level=Thumbnail priority=Loupe",
+    "request id=grid-0-1 level=Thumbnail priority=Visible",
+    "join_active id=grid-0-1 job=1",
+    "media_return job=1 decode_ms=None wait_ms=None " + outcome,
+    "end job=1 cancelled=false consumers=2 " + accepted,
+  )).groups;
+  const failed = replay("outcome=decode", "accepted=false");
+  assert.deepEqual(failed.selected.mediaOutcomes, { decode: 1 });
+  assert.deepEqual(failed.selected.workerResults, { accepted: 0, rejected: 1 });
+  assert.equal(failed.selected.cancelled, 0);
+  assert.equal(failed.visible.mediaOutcomes, null);
+  const stale = replay("outcome=ok", "accepted=false");
+  assert.deepEqual(stale.selected.mediaOutcomes, { ok: 1 });
+  assert.equal(stale.selected.workerResults.rejected, 1);
+  assert.equal(replay("outcome=cancelled", "").selected.mediaOutcomes.cancelled, 1);
+  assert.equal(replay("outcome=unknown-text", "accepted=true").selected.mediaOutcomes, null);
+  assert.equal(replay("", "").selected.mediaOutcomes, null);
+  assert.equal(replay("", "").selected.workerResults, null);
+});
+
 test("reports people pipeline stages separately, including empty claims and receive waits", () => {
   const lines = [
     ...trace("request id=grid-1 level=Thumbnail priority=Preload"),
