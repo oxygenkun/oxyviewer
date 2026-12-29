@@ -6,7 +6,7 @@ use super::{
 };
 use oxy_media::NativePixels;
 use std::{
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex, Weak, mpsc},
     time::Duration,
 };
 
@@ -22,7 +22,37 @@ enum Claim {
     Finished,
 }
 
+#[derive(Clone)]
+pub(super) struct Waiter {
+    producer: Weak<Decoding>,
+    owner: usize,
+    generation: u64,
+}
+
+impl Waiter {
+    // Both selection change and the retiring Full worker can get here.
+    // Do not reopen a finished decode or withdraw a later claim on return.
+    pub(super) fn cancel(self) {
+        let Some(producer) = self.producer.upgrade() else {
+            return;
+        };
+        let mut claim = producer.claim.lock().unwrap();
+        if matches!(&*claim, Claim::Waiting(id, selection, _)
+            if *id == self.owner && selection.generation == self.generation)
+        {
+            let old = std::mem::replace(&mut *claim, Claim::Open);
+            drop(claim);
+            drop(old);
+        }
+    }
+}
+
 impl Decoding {
+    #[cfg(test)]
+    pub(super) fn has_waiter(&self) -> bool {
+        matches!(*self.claim.lock().unwrap(), Claim::Waiting(..))
+    }
+
     pub(crate) fn owner(&self) -> Option<usize> {
         // join() takes the cache lock first. Release the claim before
         // consulting the selection on both producer paths.
@@ -72,15 +102,19 @@ impl Warm {
         bytes: &[u8],
         cancelled: impl Fn() -> bool,
     ) -> Option<NativePixels> {
-        let decoding = self.0.lock().unwrap().decoding.upgrade()?;
+        let (decoding, selection) = {
+            let state = self.0.lock().unwrap();
+            (state.decoding.upgrade()?, state.recent.selection(self))
+        };
         if &decoding.key != key || decoding.input.as_slice() != bytes || cancelled() {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let producer = Arc::downgrade(&decoding);
-        let selection = {
-            let state = self.0.lock().unwrap();
-            if !state.decoding.ptr_eq(&producer) {
+        let waiter = {
+            let mut state = self.0.lock().unwrap();
+            if !state.decoding.ptr_eq(&producer) || state.recent.generation != selection.generation
+            {
                 return None;
             }
             let mut claim = decoding.claim.lock().unwrap();
@@ -89,9 +123,14 @@ impl Warm {
             }
             // A validated claim belongs to selected Full. Disabling prefetch
             // closes admission, while a new selection or a clear cancels it.
-            let selection = state.recent.selection(self);
+            let waiter = Waiter {
+                producer,
+                owner: id,
+                generation: selection.generation,
+            };
             *claim = Claim::Waiting(id, selection.clone(), tx);
-            selection
+            state.waiter = Some(waiter.clone());
+            waiter
         };
         // A failed or just-finished producer must disconnect the receiver.
         // Do not retain its sender on the waiting Full worker.
@@ -105,14 +144,7 @@ impl Warm {
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
         }
-        // Rapid reversals can outlive the waiter while native decode runs.
-        // Give up only this pending claim, without retaining the producer.
-        if let Some(decoding) = producer.upgrade() {
-            let mut claim = decoding.claim.lock().unwrap();
-            if matches!(*claim, Claim::Waiting(owner, ..) if owner == id) {
-                *claim = Claim::Open;
-            }
-        }
+        waiter.cancel();
         None
     }
 }

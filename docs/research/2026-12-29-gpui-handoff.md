@@ -365,3 +365,34 @@ The reader rejects a copied count above the requested length, duplicate
 fields and unsafe integers. Replaying six window traces, six offscreen
 zoom traces and six older pressure traces gave byte-identical summaries
 with both the previous and current readers.
+
+## Waking a superseded JPEG consumer
+
+Selected Full may already be waiting for a validated neighbor when
+another photo wins. Retain a weak reference to the producer, the
+request ID and the selection generation. On a new selection or a clear,
+withdraw the matching claim outside the cache lock. Dropping the sender
+wakes the waiting Full worker. Turning off prefetch still preserves the
+current consumer. A claim cannot survive a change during byte validation
+or reopen a finished producer. Keep the 10 ms fallback for shutdown.
+
+On 30 December, hold a synthetic JPEG producer alive after the real
+GPUI handoff registers a waiter. Wait 1 ms and select another photo,
+clear the cache or disable prefetch and then select. Time from the
+selection or clear to the waiting thread returning. Use two saved debug
+test binaries on the M1. Run AB, BA, AB with nine operations per action
+and process. Each row is 27 observations per arm, in microseconds.
+
+| Action | Before P50 / P95 / max | After P50 / P95 / max |
+| --- | --- | --- |
+| Select | 13509 / 13825 / 14143 | 8 / 51 / 103 |
+| Clear | 13496 / 13529 / 13551 | 7 / 33 / 41 |
+| Select after prefetch off | 13439 / 13542 / 13805 | 5 / 22 / 22 |
+
+Scheduling can extend a timed wait. These results measure release of
+the single selected worker while the producer remains blocked. They
+do not time native decode or display. The permanent tests use channel
+ownership and selection checks without timing thresholds. On the old
+build the producer retained the waiter after a selection change. The
+new tests also exercise a late cancellation with the same request ID
+and a later selection generation.

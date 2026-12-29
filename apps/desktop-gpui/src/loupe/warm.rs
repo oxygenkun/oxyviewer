@@ -29,6 +29,8 @@ struct State {
     // The single neighbor worker is converting pixels or hashing the source.
     publishing: Option<Publication>,
     decoding: std::sync::Weak<decoding::Decoding>,
+    // Selected Full can still be waiting after prefetch admission closes.
+    waiter: Option<decoding::Waiter>,
     recent: recent::Recent,
 }
 
@@ -276,9 +278,13 @@ impl Warm {
         state.generation += 1;
         state.decoding = Default::default();
         state.publishing = None;
+        let waiter = state.waiter.take();
         let entries = std::mem::take(&mut state.entries);
         let recent = state.recent.clear();
         drop(state);
+        if let Some(waiter) = waiter {
+            waiter.cancel();
+        }
         drop((entries, recent));
     }
 

@@ -92,7 +92,7 @@ pub(crate) struct Preview {
 
 #[derive(Default)]
 pub(super) struct Recent {
-    generation: u64,
+    pub(super) generation: u64,
     selected: PathBuf,
     replacements: usize,
     entries: VecDeque<(Identity, Arc<Preview>)>,
@@ -161,7 +161,7 @@ impl Recent {
 #[derive(Clone)]
 pub(crate) struct Selection {
     cache: Warm,
-    generation: u64,
+    pub(super) generation: u64,
 }
 
 impl Warm {
@@ -200,7 +200,13 @@ impl Warm {
             && !(state.recent.entries.is_empty() && state.entries.is_empty());
         path.clone_into(&mut state.recent.selected);
         state.recent.generation += 1;
-        (state.recent.selection(self), wake)
+        let selection = state.recent.selection(self);
+        let waiter = state.waiter.take();
+        drop(state);
+        if let Some(waiter) = waiter {
+            waiter.cancel();
+        }
+        (selection, wake)
     }
 
     // The pressure wake can be superseded by a real batch. Either way,
@@ -657,7 +663,7 @@ mod tests {
 
     #[test]
     fn jpeg_decode_handoff_rejects_a_claim_after_selection_change_or_clear() {
-        for clear in [false, true] {
+        for (clear, disable) in [(false, false), (true, false), (false, true), (true, true)] {
             let cache = Warm::default();
             let key = || Identity::from_projection(&jpeg_projection()).unwrap();
             let bytes = Arc::new(vec![1, 2, 3]);
@@ -667,11 +673,18 @@ mod tests {
             let received = cache.join(2, &key(), &bytes, || {
                 if producer.owner() == Some(2) {
                     claimed.set(true);
+                    if disable {
+                        cache.begin(&[]);
+                        assert_eq!(producer.owner(), Some(2));
+                    }
                     if clear {
                         cache.clear();
                     } else {
                         cache.select();
                     }
+                    // The only sender must disconnect even while native decode
+                    // is blocked and the Full worker cannot poll cancellation.
+                    assert!(!producer.has_waiter());
                     assert!(producer.owner().is_none());
                     assert!(producer.finish().is_none());
                 }
@@ -680,6 +693,43 @@ mod tests {
             assert!(claimed.get());
             assert!(received.is_none());
         }
+    }
+
+    #[test]
+    fn jpeg_decode_handoff_old_waiter_cannot_withdraw_a_later_claim() {
+        let cache = Warm::default();
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let generation = cache.begin(&["test.jpg".into()]);
+        let producer = cache.decoding(generation, key(), &bytes).unwrap();
+        // A selection change during validation must prevent late registration.
+        let late = cache.join(2, &key(), &bytes, || {
+            assert!(!producer.has_waiter());
+            cache.select();
+            false
+        });
+        assert!(late.is_none());
+        let retired = std::cell::Cell::new(None);
+        let first = cache.join(2, &key(), &bytes, || {
+            if producer.owner() == Some(2) {
+                retired.set(cache.0.lock().unwrap().waiter.clone());
+                cache.select();
+            }
+            false
+        });
+        assert!(first.is_none());
+        // Even a reused request ID must not let a late cancellation affect
+        // the new selection while the same native decode is still running.
+        let second = cache.join(2, &key(), &bytes, || {
+            if producer.owner() == Some(2) {
+                retired.take().unwrap().cancel();
+                let (_, tx) = producer.finish().unwrap();
+                tx.try_send(NativePixels::Rgba(RgbaImage::new(8, 6)))
+                    .unwrap();
+            }
+            false
+        });
+        assert!(second.is_some());
     }
 
     #[test]
