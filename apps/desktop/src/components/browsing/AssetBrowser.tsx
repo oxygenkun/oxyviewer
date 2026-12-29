@@ -117,10 +117,6 @@ const AssetCard = memo(function AssetCard({
   collapseBurstText,
   onToggleBurst,
 }: AssetCardProps) {
-  // Keep a mounted subscriber once admitted. Crossing the overscan margin
-  // again must not cancel and restart its native request.
-  const [admitted, setAdmitted] = useState(canStartThumbnail);
-  if (!admitted && canStartThumbnail) setAdmitted(true);
   // Reserve the first visible dispatch for the active card. Only the
   // viewport schedule may promote it to Loupe, without restarting a decode.
   const dispatchRank = priority === "nearby" ? rank : focused ? 0 : rank + 1;
@@ -163,7 +159,7 @@ const AssetCard = memo(function AssetCard({
     >
       <Thumbnail
         asset={asset}
-        enabled={admitted}
+        enabled={canStartThumbnail}
         priority={priority}
         rank={dispatchRank}
       />
@@ -448,14 +444,30 @@ function VirtualGrid({
     return Math.abs((start + end) / 2 - viewportCenter) + (behind ? lead : 0);
   }, [direction, lead, viewportCenter, viewportTop, viewportHeight]);
   const [viewportSchedule] = useState(() => new PreviewScheduleScope("grid-viewport"));
-  const scheduleCandidates = useMemo(() => rows.flatMap((row) => {
-    const visible = isVisible(row.start, row.end, parentRef.current);
-    const distance = rowDistance(row.start, row.end);
-    return Array.from({ length: columns }, (_, columnIndex) => {
-      const asset = getAsset(row.index * columns + columnIndex - folders.length);
-      return asset ? { asset, visible, distance: distance + columnIndex } : undefined;
-    }).filter((candidate) => candidate !== undefined);
-  }), [getAsset, columns, folders.length, rows, rowDistance]);
+  // A card stays subscribed until unmount. Use the same row and card
+  // identity for native priority updates so a cold overscan row cannot
+  // promote an unrelated folder warmup on a jump.
+  const previousAdmissions = useRef(new Map<string, number>());
+  const { admitted, scheduleCandidates } = useMemo(() => {
+    const admitted = new Map<string, number>();
+    const scheduleCandidates = rows.flatMap((row) => {
+      const visible = isVisible(row.start, row.end, parentRef.current);
+      const distance = rowDistance(row.start, row.end);
+      const inRange = row.end > startAfter && row.start < startBefore;
+      return Array.from({ length: columns }, (_, columnIndex) => {
+        const asset = getAsset(row.index * columns + columnIndex - folders.length);
+        if (!asset || (!inRange && activeId !== asset.id && previousAdmissions.current.get(asset.id) !== row.index)) {
+          return undefined;
+        }
+        admitted.set(asset.id, row.index);
+        return { asset, visible, distance: distance + columnIndex };
+      }).filter((candidate) => candidate !== undefined);
+    });
+    return { admitted, scheduleCandidates };
+  }, [getAsset, columns, folders.length, rows, rowDistance, startAfter, startBefore, activeId]);
+  useLayoutEffect(() => {
+    previousAdmissions.current = admitted;
+  }, [admitted]);
   useVisibleMetadata(scheduleCandidates.flatMap(({ asset, visible }) => visible ? [asset] : []));
   useEffect(() => viewportSchedule.reconcileViewport(scheduleCandidates, items => {
     const selected = items.find(({ asset, visible }) => visible && asset.id === activeId);
@@ -679,7 +691,7 @@ function VirtualGrid({
                     onOpen={openAsset}
                     onFocusAsset={onOpenFolder ? focusPhoto : undefined}
                     showMetadata={gridMetadataVisible}
-                    canStartThumbnail={activeId === asset.id || (row.end > startAfter && row.start < startBefore)}
+                    canStartThumbnail={admitted.has(asset.id)}
                     burst={burst}
                     burstExpanded={burstExpanded}
                     burstMemberIndex={burst?.members.indexOf(asset.path)}

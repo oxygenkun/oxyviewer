@@ -264,12 +264,18 @@ it("defers new distant mounts during scroll without cancelling admitted rows on 
   expect(enabled(40)).toBe("false"); // distant trailing mount
   expect(enabled(52)).toBe("true"); // reversal margin
   expect(enabled(64)).toBe("true"); // visible
-  expect(enabled(92)).toBe("true"); // entire leading margin
+  expect(enabled(92)).toBe("true");
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2].map(item => item.path))
+    .toContain(photos[92].path); // entire leading margin
   virtual.direction = "backward";
   scroller.scrollTop = 194 * 15;
   await render("grid", photos);
   expect(enabled(40)).toBe("true");
-  expect(enabled(92)).toBe("true"); // already started
+  expect(enabled(92)).toBe("true");
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2].map(item => item.path))
+    .toContain(photos[92].path); // already started
   virtual.firstRow = 0;
   scroller.scrollTop = 194 * 3;
   await render("grid", photos);
@@ -304,7 +310,12 @@ it("limits only new mounts after a jump and reprioritizes the leading side on re
   };
   virtual.firstRow = 10;
   virtual.maxRows = 14;
-  expect((await move(194 * 16, 200))?.[0]).toBe(photos[72].path);
+  const jump = await move(194 * 16, 200);
+  // Four columns over two visible rows and three permitted rows on each side.
+  const scheduled = vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2] ?? [];
+  expect(scheduled).toHaveLength(32);
+  expect(scheduled.map(({ path }) => path).sort()).toEqual(photos.slice(52, 84).map(item => item.path));
+  expect(jump?.[0]).toBe(photos[72].path);
   const active = host.querySelector<HTMLElement>('[data-grid-key="a71"] .thumbnail')!;
   expect(active.dataset).toMatchObject({ priority: "visible", rank: "0" });
   expect(host.querySelectorAll('[data-priority="visible"][data-rank="0"]')).toHaveLength(1);
@@ -313,7 +324,11 @@ it("limits only new mounts after a jump and reprioritizes the leading side on re
   expect(enabled(64)).toBe("true");
   expect(enabled(80)).toBe("true");
   expect(enabled(92)).toBe("false");
-  expect((await move(194 * 15, 20))?.slice(0, 8)).toEqual([
+  const reversed = await move(194 * 15, 20);
+  expect(reversed).toContain(photos[40].path);
+  expect(reversed).toContain(photos[80].path);
+  expect(reversed).not.toContain(photos[92].path);
+  expect(reversed?.slice(0, 8)).toEqual([
     ...photos.slice(56, 60), ...photos.slice(52, 56),
   ].map(item => item.path));
   expect(active.dataset.priority).toBe("nearby");
@@ -324,6 +339,9 @@ it("limits only new mounts after a jump and reprioritizes the leading side on re
   virtual.direction = null;
   await render("grid", photos);
   expect(enabled(92)).toBe("true");
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(vi.mocked(reconcilePreviewSchedule).mock.calls.at(-1)?.[2].map(item => item.path))
+    .toContain(photos[92].path);
 });
 
 it("does not rescan distant photos or a large selection when scrolling out and back", async () => {

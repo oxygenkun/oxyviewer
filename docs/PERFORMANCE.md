@@ -143,7 +143,9 @@ immediately ahead of the viewport and up to one viewport plus one row behind.
 A single step of four or more viewports applies the same limit on both
 sides until the next ordinary move or stop. Only offscreen ranks favor
 the leading side, by one viewport at low speed and one row otherwise.
-The active card and existing subscribers stay eligible. Reversal opens the
+[Native priorities](research/2026-12-29-grid-work.md#admitted-grid-cards-and-native-priorities)
+follow these same admission limits. The active card and existing
+subscribers stay eligible. Reversal opens the
 new leading side immediately and stopping enables every mounted row.
 Deferred cards can show retained images without taking ownership of the
 folder warmer's transfer.
