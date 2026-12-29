@@ -174,10 +174,11 @@ impl RenderQueue {
         };
         trace::record(|| {
             format!(
-                "event=start job={valid_at} level={:?} priority={:?} slots={}",
+                "event=start job={valid_at} level={:?} priority={:?} slots={} volume={:?}",
                 source_revision.level,
                 priority_from_position(position),
                 self.worker_count(),
+                source_revision.diagnostic_volume(),
             )
         });
         let preview = oxy_media::preview_for_app_with_completion(

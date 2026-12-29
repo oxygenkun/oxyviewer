@@ -16,13 +16,31 @@ static TRACE: LazyLock<Option<Trace>> = LazyLock::new(|| {
     // Keep the normal trace budget available to long folder replays.
     if std::env::var_os("OXY_PREVIEW_LEASE_TRACE").as_deref() == Some("1".as_ref())
         && oxy_media::shared_resource_registry().observe_leases(|serial, action| {
-            record(|| format!("event=lease serial={serial} action={action:?}"));
+            record(|| resource_event(serial, action));
         })
     {
         trace.record("event=lease_begin".into());
     }
     Some(trace)
 });
+
+fn resource_event(serial: u64, action: oxy_media::ResourceLeaseEvent) -> String {
+    // The bytes may come from a cached file on a different volume. Keep
+    // actual reads separate from both producer starts and lease lifetimes.
+    match action {
+        oxy_media::ResourceLeaseEvent::FileRead {
+            volume,
+            token,
+            mapped,
+            bytes,
+            elapsed_us,
+            outcome,
+        } => format!(
+            "event=file_read serial={serial} token={token} volume={volume:?} mapped={mapped} bytes={bytes} elapsed_us={elapsed_us} outcome={outcome:?}"
+        ),
+        _ => format!("event=lease serial={serial} action={action:?}"),
+    }
+}
 
 pub(super) fn serial(result: Option<&oxy_media::types::PreviewResult>) -> Option<u64> {
     oxy_media::ResourceRegistry::diagnostic_serial(&result?.resource.as_ref()?.resource_id)
@@ -171,6 +189,27 @@ pub(crate) fn report() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_reads_keep_the_pin_and_volume_separate_from_lease_events() {
+        use oxy_media::{FileReadOutcome, ResourceLeaseEvent};
+        assert_eq!(
+            resource_event(8, ResourceLeaseEvent::Read(2)),
+            "event=lease serial=8 action=Read(2)"
+        );
+        let read = ResourceLeaseEvent::FileRead {
+            volume: Some(u64::MAX),
+            token: 2,
+            mapped: true,
+            bytes: 123,
+            elapsed_us: 54,
+            outcome: FileReadOutcome::Cancelled,
+        };
+        assert_eq!(
+            resource_event(8, read),
+            "event=file_read serial=8 token=2 volume=Some(18446744073709551615) mapped=true bytes=123 elapsed_us=54 outcome=Cancelled"
+        );
+    }
 
     #[test]
     fn media_failures_omit_backend_details_and_distinguish_cancellation() {

@@ -4,6 +4,87 @@ import { summarizeReport, summarizeTrace } from "./preview-work.mjs";
 
 const trace = (...events) => events.map((event, i) => `preview_trace us=${i} event=${event}`);
 
+test("volume backlog includes only started producers and uses half-open waits on the Core clock", () => {
+  const rows = [
+    "us=13 event=start job=9007199254740992 level=Full priority=Loupe slots=2 volume=Some(7)",
+    "us=14 event=enqueue id=other job=9007199254740992 queued_us=3",
+    "us=5 event=enqueue id=other job=9007199254740993 queued_us=5",
+    "us=8 event=start job=9007199254740993 level=Thumbnail priority=Visible slots=4 volume=Some(7)",
+    "us=6 event=enqueue id=grid-3 job=3 queued_us=6",
+    "us=6 event=start job=3 level=Thumbnail priority=Nearby slots=4 volume=Some(7)",
+    "us=8 event=enqueue id=grid-4 job=4 queued_us=8",
+    "us=13 event=start job=4 level=Preview priority=Loupe slots=4 volume=Some(7)",
+    "us=5 event=enqueue id=grid-5 job=5 queued_us=5",
+    "us=5 event=start job=5 level=Thumbnail priority=Preload slots=4 volume=None",
+    "us=6 event=enqueue id=never-started job=6 queued_us=5",
+    "us=7 event=join_pending id=grid-7 job=9007199254740993",
+    "us=9 event=join_active id=grid-8 job=9007199254740993",
+    "us=10 event=hit id=grid-9 job=9007199254740993",
+    "us=11 event=session_start id=full-2 slots=2",
+    "dropped=0",
+  ].map(row => "preview_trace " + row);
+  assert.deepEqual(summarizeTrace(rows).storage, { volumes: [
+    { volume: "7", queueWaitUs: { count: 4, p50: 3, p95: 10, max: 10 }, peakQueued: 2, mapped: null, stream: null },
+    { volume: null, queueWaitUs: { count: 1, p50: 0, p95: 0, max: 0 }, peakQueued: 0, mapped: null, stream: null },
+  ] });
+});
+
+test("keeps read volumes and modes independent of sources, counts repeated reads and excludes partial bytes", () => {
+  const rows = trace(
+    "enqueue id=private-name job=3 queued_us=0",
+    "start job=3 level=Full priority=Loupe slots=2 volume=Some(9007199254740992)",
+    "file_read serial=5 token=8 volume=Some(9007199254740993) mapped=true bytes=512 elapsed_us=55 outcome=Complete",
+    "file_read serial=5 token=8 volume=Some(9007199254740993) mapped=true bytes=0 elapsed_us=0 outcome=Complete",
+    "file_read serial=5 token=8 volume=Some(9007199254740993) mapped=true bytes=300 elapsed_us=2048 outcome=Failed",
+    "file_read serial=6 token=9 volume=Some(9007199254740993) mapped=false bytes=900 elapsed_us=90 outcome=Cancelled",
+    "file_read serial=7 token=10 volume=None mapped=false bytes=0 elapsed_us=100 outcome=Complete",
+    "file_read serial=8 token=11 volume=Some(18446744073709551615) mapped=true bytes=1 elapsed_us=3 outcome=Failed",
+  );
+  rows.push(rows[2], "preview_trace dropped=0");
+  const { storage } = summarizeTrace(rows);
+  assert.deepEqual(storage.volumes, [
+    { volume: "9007199254740992", queueWaitUs: { count: 1, p50: 1, p95: 1, max: 1 }, peakQueued: 1,
+      mapped: null, stream: null },
+    { volume: "9007199254740993", queueWaitUs: null, peakQueued: null,
+      mapped: { completed: 3, bytes: 1024, elapsedUs: { count: 3, p50: 55, p95: 55, max: 55 }, failed: 1, cancelled: 0 },
+      stream: { completed: 0, bytes: null, elapsedUs: null, failed: 0, cancelled: 1 } },
+    { volume: null, queueWaitUs: null, peakQueued: null, mapped: null,
+      stream: { completed: 1, bytes: 0, elapsedUs: { count: 1, p50: 100, p95: 100, max: 100 }, failed: 0, cancelled: 0 } },
+    { volume: "18446744073709551615", queueWaitUs: null, peakQueued: null, stream: null,
+      mapped: { completed: 0, bytes: null, elapsedUs: null, failed: 1, cancelled: 0 } },
+  ]);
+});
+
+test("withholds storage on old, incomplete, ambiguous or malformed traces and never emits unchecked labels", () => {
+  const [enqueue, start, read] = trace(
+    "enqueue id=grid-1 job=1 queued_us=0",
+    "start job=1 level=Thumbnail priority=Visible slots=2 volume=Some(14)",
+    "file_read serial=5 token=8 volume=Some(14) mapped=true bytes=1 elapsed_us=55 outcome=Complete",
+  );
+  const footer = "preview_trace dropped=0";
+  for (const lines of [
+    [enqueue, start, read], [read, "preview_trace dropped=1"], [read, footer + " dropped=0"],
+    [enqueue, start.split(" volume=")[0], footer], [start, footer], [enqueue, enqueue, start, footer],
+    [enqueue, start, ...trace("end job=1"), start, footer], [enqueue, start + " volume=None", footer],
+    [enqueue + " queued_us=0", start, footer], [enqueue.replace("queued_us=0", "queued_us=2"), start, footer],
+    [read, read + " event=hit", footer], [read, read.replace("bytes=1", "bytes=9007199254740991"), footer],
+  ]) assert.equal(summarizeTrace(lines).storage, null);
+  for (const invalid of ["Some(/private/name)", "Some(18446744073709551616)", "Some(14)=private", "Some(-1)"]) {
+    const result = summarizeTrace([read.replace("Some(14)", invalid), footer]);
+    assert.equal(result.storage, null);
+    assert.ok(!JSON.stringify(result).includes("private"));
+  }
+  for (const field of ["serial=5", "token=8", "volume=Some(14)", "mapped=true", "bytes=1", "elapsed_us=55", "outcome=Complete"]) {
+    assert.equal(summarizeTrace([read.replace(" " + field, ""), footer]).storage, null);
+    assert.equal(summarizeTrace([read + " " + field, footer]).storage, null);
+    assert.equal(summarizeTrace([read.replace(field, field + "x"), footer]).storage, null);
+  }
+  const samples = [{ trace: [read, footer] }, { trace: [enqueue, start, footer] }];
+  const [first, second] = summarizeReport(JSON.stringify({ samples }));
+  assert.equal(first.storage.volumes[0].queueWaitUs, null);
+  assert.equal(second.storage.volumes[0].mapped, null);
+});
+
 test("counts distinct pins and measures only reads spanning the last observed UI release", () => {
   const rows = trace("lease_begin", "lease serial=11 action=Published(1)",
     "media_return job=5 serial=Some(11)", "end job=5 serial=Some(11)", "hit id=grid-1 serial=Some(11)",

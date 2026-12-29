@@ -1059,6 +1059,16 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   另存的 HEIF 会话和失败前的部分写入不在此数内。写入失败和队列反压跳过分别计入
   `failed` 和 `skipped`。写入完成后注册表仍可能切换失败。未看到任何结果时
   `cacheWrites` 为 null，仅见失败或跳过时 `bytes` 为 null。快照不会等待后台写入。
+- [分卷观察](research/2026-12-29-gpui-handoff.md#where-reads-and-queueing-occur)用同一份日志的
+  `storage.volumes`。卷号只在本进程内可比，缺失为 null，不能按编号推断介质。
+  普通任务的 `queueWaitUs` 从入队到启动，按照片来源卷归组。
+  `peakQueued` 是已启动任务这些时间段的最大重叠数，只反映积压下界。
+  命中、加入、未启动的取消和原生 HEIF 会话不计入。
+  同时开启租约跟踪时，`file_read` 按实际提供文件的卷归组，本地缓存可能另占一行。
+  `mapped` 和 `stream` 分列映射与流式路径，`elapsedUs` 计容量预留后打开并复制完整文件的时间，
+  不含最后的来源复核。每次读取单独计数，`bytes` 只累加完整复制的逻辑长度。
+  取消和错误各列次数。内存编码、内部直接缓存读取及解码器自己的文件访问不在此列。
+  旧日志、丢事件或配对异常时不要推断卷级积压。可单跑 `node --test tests/perf/preview-work.test.mjs`。
 - `heifSessions` 按请求标识关联已启动的 HEIF 瓦片会话。可用
   `node --test tests/perf/preview-work.test.mjs` 单独验证复算。原生端记录每次
   `heif_attempt`、首块发布和全部发布。多次尝试时不推断是哪次产生首块。

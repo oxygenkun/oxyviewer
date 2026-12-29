@@ -94,7 +94,8 @@ pub struct ResourceReadLease {
     pub origin: ImageOrigin,
     pub payload: ResourcePayload,
     file_revision: Option<SourceRevision>,
-    _lease: ResourceLease,
+    lease: ResourceLease,
+    observed: Option<ObservedResource>,
 }
 
 impl ResourceReadLease {
@@ -130,12 +131,30 @@ pub struct ResourceRegistry {
     inner: Arc<RegistryInner>,
 }
 
+/// Outcome of copying file-backed bytes, before final revision validation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileReadOutcome {
+    Complete,
+    Cancelled,
+    Failed,
+}
+
 /// Diagnostic notifications after unlocking the registry. A publisher's
 /// initial pin and a protocol reader's pin have separate registry tokens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResourceLeaseEvent {
     Published(u64),
     Read(u64),
+    /// Registered files only. `bytes` is the reserved length even on failed
+    /// or cancelled attempts. `mapped` includes opening the shared input.
+    FileRead {
+        volume: Option<u64>,
+        token: u64,
+        mapped: bool,
+        bytes: u64,
+        elapsed_us: u64,
+        outcome: FileReadOutcome,
+    },
     Unpinned(u64),
     Renewed,
     Released,
@@ -143,6 +162,11 @@ pub enum ResourceLeaseEvent {
     CacheWritten(u64),
     CacheWriteFailed,
     CacheWriteSkipped,
+}
+
+struct ObservedResource {
+    serial: u64,
+    observer: fn(u64, ResourceLeaseEvent),
 }
 
 struct RegistryInner {
@@ -409,7 +433,8 @@ impl ResourceRegistry {
                 SourceRevision::observe(&expected.canonical_path)
                     .is_ok_and(|actual| actual == *expected)
             })?;
-        self.inner
+        let observed = self
+            .inner
             .observe(resource_id, ResourceLeaseEvent::Read(lease.token));
         Some(ResourceReadLease {
             media_type,
@@ -417,7 +442,8 @@ impl ResourceRegistry {
             origin,
             payload,
             file_revision,
-            _lease: lease,
+            lease,
+            observed,
         })
     }
 
@@ -459,6 +485,10 @@ impl ResourceRegistry {
             resource.file_revision.as_ref(),
             wait,
             cancelled,
+            resource
+                .observed
+                .as_ref()
+                .map(|o| (o, resource.lease.token)),
         )
     }
 
@@ -467,7 +497,8 @@ impl ResourceRegistry {
     pub(crate) fn read_cached_file(&self, path: &Path) -> Result<Vec<u8>, MediaError> {
         let revision = SourceRevision::observe(path)?;
         let payload = ResourcePayload::File(revision.canonical_path.clone());
-        self.materialize_payload(&payload, Some(&revision), Duration::ZERO, None)
+        // A disk cache lease has no matching registry serial or read token.
+        self.materialize_payload(&payload, Some(&revision), Duration::ZERO, None, None)
     }
 
     fn materialize_payload(
@@ -476,6 +507,7 @@ impl ResourceRegistry {
         revision: Option<&SourceRevision>,
         wait: Duration,
         cancelled: Option<&dyn Fn() -> bool>,
+        observed: Option<(&ObservedResource, u64)>,
     ) -> Result<Vec<u8>, MediaError> {
         let byte_size = match payload {
             ResourcePayload::Encoded(bytes) => bytes.len(),
@@ -524,32 +556,40 @@ impl ResourceRegistry {
         let bytes = match payload {
             ResourcePayload::Encoded(bytes) => copy(bytes)?,
             ResourcePayload::File(path) => {
-                // Never grow a response beyond its reservation if the original
-                // changes. Staged files and unselected resources stay streamed.
-                if let Some(input) = crate::media_input::MediaInput::open_if_active(path) {
-                    let input = input?;
-                    if input.bytes().len() != byte_size {
-                        return Err(MediaError::StaleSourceRevision);
-                    }
-                    copy(input.bytes())?
-                } else {
-                    let mut file = fs::File::open(path)?;
-                    let mut bytes = vec![0; byte_size];
-                    for part in bytes.chunks_mut(block) {
-                        if let Err(error) = file.read_exact(part) {
-                            return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
-                                MediaError::StaleSourceRevision
-                            } else {
-                                error.into()
-                            });
+                let trace = observed.map(|(resource, token)| (resource, token, Instant::now()));
+                let input = crate::media_input::MediaInput::open_if_active(path);
+                let mapped = input.is_some();
+                let result = if let Some(input) = input {
+                    input.map_err(MediaError::from).and_then(|input| {
+                        if input.bytes().len() != byte_size {
+                            return Err(MediaError::StaleSourceRevision);
                         }
-                        check()?;
-                    }
-                    if file.read(&mut [0])? != 0 {
-                        return Err(MediaError::StaleSourceRevision);
-                    }
-                    bytes
+                        copy(input.bytes())
+                    })
+                } else {
+                    read_file_exact(path, byte_size, block, check)
+                };
+                if let Some((resource, token, started)) = trace {
+                    let elapsed_us =
+                        u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+                    let outcome = match &result {
+                        Ok(_) => FileReadOutcome::Complete,
+                        Err(MediaError::Cancelled) => FileReadOutcome::Cancelled,
+                        Err(_) => FileReadOutcome::Failed,
+                    };
+                    (resource.observer)(
+                        resource.serial,
+                        ResourceLeaseEvent::FileRead {
+                            volume: revision.and_then(SourceRevision::diagnostic_volume),
+                            token,
+                            mapped,
+                            bytes: byte_size as u64,
+                            elapsed_us,
+                            outcome,
+                        },
+                    );
                 }
+                result?
             }
         };
         validate_revision(revision)?;
@@ -858,13 +898,38 @@ impl Drop for MaterializedReservation {
     }
 }
 
-impl RegistryInner {
-    fn observe(&self, id: &str, event: ResourceLeaseEvent) {
-        if let Some(observer) = self.lease_observer.get()
-            && let Some(serial) = ResourceRegistry::diagnostic_serial(id)
-        {
-            observer(serial, event);
+// Never grow a response beyond its reservation if the original changes.
+// Staged files and unselected resources stay streamed.
+fn read_file_exact(
+    path: &Path,
+    byte_size: usize,
+    block: usize,
+    check: impl Fn() -> Result<(), MediaError>,
+) -> Result<Vec<u8>, MediaError> {
+    let mut file = fs::File::open(path)?;
+    let mut bytes = vec![0; byte_size];
+    for part in bytes.chunks_mut(block) {
+        if let Err(error) = file.read_exact(part) {
+            return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                MediaError::StaleSourceRevision
+            } else {
+                error.into()
+            });
         }
+        check()?;
+    }
+    if file.read(&mut [0])? != 0 {
+        return Err(MediaError::StaleSourceRevision);
+    }
+    Ok(bytes)
+}
+
+impl RegistryInner {
+    fn observe(&self, id: &str, event: ResourceLeaseEvent) -> Option<ObservedResource> {
+        let observer = *self.lease_observer.get()?;
+        let serial = ResourceRegistry::diagnostic_serial(id)?;
+        observer(serial, event);
+        Some(ObservedResource { serial, observer })
     }
 
     fn acquire_locked(self: &Arc<Self>, state: &mut RegistryState, id: &str) -> ResourceLease {
@@ -1767,6 +1832,7 @@ mod tests {
         let id = handle.descriptor.resource_id.clone();
         let serial = ResourceRegistry::diagnostic_serial(&id).unwrap();
         let reader = registry.resolve(&id).unwrap();
+        assert_eq!(registry.materialize(&reader).unwrap(), [1]);
         assert!(registry.renew(&id));
         registry.release(&id);
         drop(handle);
@@ -1784,6 +1850,89 @@ mod tests {
                 (serial, Unpinned(2)),
             ]
         );
+    }
+
+    #[test]
+    fn file_read_trace_covers_copy_attempts_on_the_same_pin() {
+        use FileReadOutcome::{Cancelled, Complete, Failed};
+        static EVENTS: Mutex<Vec<(u64, ResourceLeaseEvent)>> = Mutex::new(Vec::new());
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(2, 1024));
+        assert!(registry.observe_leases(|serial, event| {
+            if matches!(event, ResourceLeaseEvent::FileRead { .. }) {
+                EVENTS.lock().unwrap().push((serial, event));
+            }
+        }));
+        let directory = tempfile::tempdir().unwrap();
+        let source = source(directory.path());
+        let path = &source.canonical_path;
+        let handle = registry
+            .register_file(
+                path,
+                "image/jpeg",
+                (16, 8).into(),
+                ImageOrigin::PrimaryImage,
+            )
+            .unwrap();
+        let id = &handle.descriptor.resource_id;
+        let serial = ResourceRegistry::diagnostic_serial(id).unwrap();
+        let mut read = registry.resolve(id).unwrap();
+        let data = registry.read_cached_file(path).unwrap();
+        assert!(matches!(
+            registry.materialize_cancellable(&read, || true),
+            Err(MediaError::Cancelled)
+        ));
+        assert!(EVENTS.lock().unwrap().is_empty());
+
+        assert_eq!(registry.materialize_protocol(&read).unwrap(), data);
+        let checked = std::cell::Cell::new(false);
+        assert!(matches!(
+            registry.materialize_cancellable(&read, || checked.replace(true)),
+            Err(MediaError::Cancelled)
+        ));
+        let scope = crate::MediaReadScope::for_path(path).unwrap();
+        assert_eq!(registry.materialize(&read).unwrap(), data);
+        assert_eq!(scope.content_opens(), 1);
+        drop(scope);
+
+        // A completed copy can still be rejected by the final validation.
+        read.file_revision.as_mut().unwrap().modified.clear();
+        assert!(matches!(
+            registry.materialize(&read),
+            Err(MediaError::StaleSourceRevision)
+        ));
+        fs::write(path, b"short").unwrap();
+        assert!(matches!(
+            registry.materialize(&read),
+            Err(MediaError::StaleSourceRevision)
+        ));
+        let volume = source.diagnostic_volume().unwrap();
+        let events = EVENTS.lock().unwrap();
+        let expected = [
+            (false, Complete),
+            (false, Cancelled),
+            (true, Complete),
+            (false, Complete),
+            (false, Failed),
+        ];
+        assert_eq!(events.len(), expected.len());
+        for (&(actual, event), (mapped, outcome)) in events.iter().zip(expected) {
+            assert_eq!(actual, serial);
+            let ResourceLeaseEvent::FileRead { elapsed_us, .. } = event else {
+                unreachable!();
+            };
+            assert_eq!(
+                event,
+                ResourceLeaseEvent::FileRead {
+                    volume: Some(volume),
+                    token: read.lease.token,
+                    mapped,
+                    bytes: source.size_bytes,
+                    elapsed_us,
+                    outcome,
+                }
+            );
+        }
+        assert_eq!(registry.stats().materialized_bytes, 0);
     }
 
     #[test]

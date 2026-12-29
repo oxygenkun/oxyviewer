@@ -22,6 +22,10 @@ pub(super) struct ProjectionSourceRevision {
 }
 
 impl ProjectionSourceRevision {
+    pub(super) fn diagnostic_volume(&self) -> Option<u64> {
+        self.media_revision.diagnostic_volume()
+    }
+
     pub(super) fn observe(
         path: &std::path::Path,
         preview_dir: &std::path::Path,

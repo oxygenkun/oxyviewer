@@ -16,6 +16,12 @@ pub struct SourceRevision {
 }
 
 impl SourceRevision {
+    /// Opaque, process-local volume group for diagnostics. Uses only this
+    /// observation and is never part of the revision or cache identity.
+    pub fn diagnostic_volume(&self) -> Option<u64> {
+        crate::source::diagnostic_volume(&self.file_identity)
+    }
+
     pub fn observe(path: &std::path::Path) -> Result<Self, MediaError> {
         let observed = observe_media_file(path)?;
         let revision_id = observed.revision_id();

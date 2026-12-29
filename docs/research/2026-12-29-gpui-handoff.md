@@ -149,3 +149,56 @@ pairs, nine rezooms per window. First rezoom callbacks in µs were
 The next eight per window spanned 16,654–16,712 → 16,628–16,714 µs.
 Every window drained both lease counts. This measures callbacks on
 one photo. Real low-memory latency and scanout remain unmeasured.
+
+## Where reads and queueing occur
+
+With both preview trace flags set, distinguish ordinary producer starts
+by their source volume from actual registered file copies by their
+backing volume. Use only the device or volume component of the
+observation already available to the worker, grouped with a randomized
+per-process key. Never carry the identifier across processes or infer
+storage technology from it. Read intervals start after reservation and
+end before final validation. A completed copy may still fail validation.
+The offline report counts repeated uses of one read lease separately.
+
+On the M1 SSD, the first six JPEGs from the notification check produced
+12 ordinary starts with a 38 µs median and 64 µs maximum wait. Seven
+mapped copies delivered 79,116,314 bytes at median 1,201 µs. Five stream
+copies delivered 53,294,633 bytes at median 1,265 µs. There were no
+failed or interrupted copies.
+
+For a paired volume check, use the same three camera HIF files on SMB
+and as temporary local copies. Alternate SSD/SMB, SMB/SSD with fresh
+profiles, default window and `--perf-zoom`. Keep network and OS caches.
+Each launch saw three ordinary queue starts and two file-backed reads
+totaling 130,900 bytes. The two SMB runs correctly placed the copies on
+a different volume from the original file. The HEIF decoder handles
+its own input. These observed file copies cannot measure its I/O.
+
+| Source | Maximum ordinary wait µs | Maximum registered copy µs | Response without base ms | Max with base ms | Slowest focus and viewport ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| SSD first | 270 | 61 | 134.62 | 16.61 | 501.30 |
+| SMB first | 36 | 116 | 143.76 | 16.64 | 493.71 |
+| SMB second | 39 | 40 | 178.42 | 16.67 | 545.09 |
+| SSD second | 736 | 118 | 135.76 | 16.62 | 485.76 |
+
+None of the 12 HIF zooms had Full ready at input. Across all five
+windows, zero dropped rows, unmatched ends, pending producers at the
+final snapshot or outstanding UI/read leases. Maximum overlap of
+queue intervals for producers that started was one. These short
+replays do not support lowering background concurrency.
+
+A separate Release driver registered the same three files directly
+on both volumes. For each file and path, make four complete copies
+and four cancellations at the first MiB. Alternate the first volume
+between files. All complete buffers for the same file matched.
+Each table cell covers 12 complete copies totaling 151,748,608 bytes
+and excludes 12 cancellations. No read pin or reservation remained.
+
+| Source | Stream median / max µs | Mapped median / max µs |
+| --- | ---: | ---: |
+| SSD | 2,180 / 5,312 | 797 / 2,692 |
+| SMB | 6,783 / 13,017 | 506 / 9,786 |
+
+These are elapsed copy times under uncontrolled OS caching. They do
+not establish physical drive throughput. Removable storage is untested.

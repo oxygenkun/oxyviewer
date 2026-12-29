@@ -180,8 +180,76 @@ function heifSessions(rows) {
 }
 
 function previewRows(lines) {
-  return lines.filter(line => line.startsWith("preview_trace ")).map(line =>
-    Object.fromEntries(line.split(" ").slice(1).map(field => field.split("="))));
+  return lines.filter(line => line.startsWith("preview_trace ")).map(line => {
+    const fields = line.split(" ").slice(1).map(field => field.split("="));
+    const row = Object.fromEntries(fields);
+    // Object.fromEntries otherwise silently picks the last repeated field.
+    if (Object.keys(row).length !== fields.length || fields.some(parts => parts.length !== 2)) row.malformed = true;
+    return row;
+  });
+}
+
+// Volume, producer and resource identifiers are opaque process-local u64s.
+function isU64(value) {
+  return /^(0|[1-9]\d{0,19})$/.test(value) && (value.length < 20 || value <= "18446744073709551615");
+}
+
+function quantity(value) {
+  return isU64(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
+}
+
+// A producer's source and the file supplying its pixels can live on
+// different volumes. Never infer a file read from a queue event or pin.
+function storageSummary(rows, admissions) {
+  const volumes = new Map();
+  const started = new Set();
+  for (const row of rows) {
+    if (row.malformed && row.volume !== undefined) return null;
+    if (row.event !== "start" && row.event !== "file_read") continue;
+    const volume = row.volume === "None" ? null : /^Some\((\d+)\)$/.exec(row.volume)?.[1];
+    if (volume !== null && !isU64(volume)) return null;
+    if (!volumes.has(volume)) volumes.set(volume, { waits: [], edges: [], mapped: null, stream: null });
+    const stats = volumes.get(volume);
+    if (row.event === "start") {
+      const admission = admissions.get(row.job);
+      if (!isU64(row.job) || started.has(row.job) || !admission || admission.malformed) return null;
+      started.add(row.job);
+      const from = quantity(admission.queued_us), to = quantity(row.us);
+      const wait = recordInterval(stats.waits, from, to);
+      if (wait === null) return null;
+      if (wait) stats.edges.push({ us: from, delta: 1 }, { us: to, delta: -1 });
+      continue;
+    }
+
+    // One pin may be read repeatedly, even within the same microsecond.
+    const bytes = quantity(row.bytes), elapsed = quantity(row.elapsed_us);
+    if (!isU64(row.serial) || !isU64(row.token) || bytes === undefined || elapsed === undefined ||
+        !["true", "false"].includes(row.mapped)) return null;
+    const reads = stats[row.mapped === "true" ? "mapped" : "stream"] ??=
+      { completed: 0, bytes: null, elapsedUs: [], failed: 0, cancelled: 0 };
+    if (row.outcome === "Failed") reads.failed++;
+    else if (row.outcome === "Cancelled") reads.cancelled++;
+    else if (row.outcome === "Complete") {
+      reads.completed++;
+      reads.bytes = (reads.bytes ?? 0) + bytes;
+      if (!Number.isSafeInteger(reads.bytes)) return null;
+      reads.elapsedUs.push(elapsed);
+    } else return null;
+  }
+  if (!volumes.size) return null;
+  return { volumes: Array.from(volumes, ([volume, { waits, edges, mapped, stream }]) => {
+    // Count only observed [queued, start) intervals. Jobs without a start
+    // could be pending or cancelled. Equal-time departures precede arrivals.
+    let queued = 0, peak = 0;
+    for (const edge of edges.sort((a, b) => a.us - b.us || a.delta - b.delta)) {
+      queued += edge.delta;
+      peak = Math.max(peak, queued);
+    }
+    for (const reads of [mapped, stream]) {
+      if (reads) reads.elapsedUs = distribution(reads.elapsedUs);
+    }
+    return { volume, queueWaitUs: distribution(waits), peakQueued: waits.length ? peak : null, mapped, stream };
+  }) };
 }
 
 // One immutable resource can be returned to several consumers. Match by
@@ -516,6 +584,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
   return { dropped, peak, fullWaits, peopleAnalysisMs, slowestThumbnailWorker,
+    storage: footer[0]?.dropped === "0" && !footer[0].malformed ? storageSummary(rows, admissions) : null,
     leases: dropped === 0 ? leaseSummary(rows) : null,
     heifSessions: dropped === 0 ? Array.from(heifSessions(rows).values(), session => session.timings) : null,
     openAtSnapshot: active.size, unmatchedEnds, ambiguous, groups };

@@ -81,6 +81,30 @@ pub fn open_observed(path: &Path) -> io::Result<(fs::File, FileObservation)> {
     Ok((file, observation(canonical_path, &metadata, file_identity)))
 }
 
+// Both platform_file_identity implementations below emit two decimal
+// fields. Only the device or volume serial belongs in a read grouping.
+pub(crate) fn diagnostic_volume(identity: &str) -> Option<u64> {
+    use std::{
+        hash::{BuildHasher, RandomState},
+        sync::OnceLock,
+    };
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+
+    let (volume, index) = identity.split_once(':')?;
+    if !volume
+        .bytes()
+        .chain(index.bytes())
+        .all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let volume = volume.parse::<u64>().ok()?;
+    #[cfg(windows)]
+    u32::try_from(volume).ok()?;
+    index.parse::<u64>().ok()?;
+    Some(KEY.get_or_init(RandomState::new).hash_one(volume))
+}
+
 fn observation(
     canonical_path: PathBuf,
     metadata: &fs::Metadata,
@@ -146,6 +170,28 @@ fn platform_modified(metadata: &fs::Metadata) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diagnostic_volume_groups_numeric_file_identities_by_device_only() {
+        let volume = diagnostic_volume("12:34").unwrap();
+        assert_eq!(diagnostic_volume("12:987"), Some(volume));
+        assert_ne!(diagnostic_volume("13:34").unwrap(), volume);
+        for invalid in [
+            "",
+            "missing",
+            ":123",
+            "12:",
+            "+12:34",
+            "12:-34",
+            "12:34:56",
+            "18446744073709551616:34",
+            "12:18446744073709551616",
+        ] {
+            assert_eq!(diagnostic_volume(invalid), None);
+        }
+        #[cfg(windows)]
+        assert_eq!(diagnostic_volume("4294967296:34"), None);
+    }
 
     #[test]
     fn revision_id_preserves_v2_cache_keys() {

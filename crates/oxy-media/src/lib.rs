@@ -63,9 +63,9 @@ pub use pipeline::heif::artifact::{cached_heif_full_for_display, full_uses_artif
 pub use pipeline::jpeg::jpeg_interim_base;
 pub use policy::preview_policy_revision;
 pub use publication::{
-    ArtifactPublisher, PersistenceCompletion, PersistenceFailure, PersistenceStatus,
-    ProducedArtifact, ProducedPayload, PublishedArtifact, ResourceDescriptor, ResourceHandle,
-    ResourceLeaseEvent, ResourcePayload, ResourceReadLease, ResourceRegistry,
+    ArtifactPublisher, FileReadOutcome, PersistenceCompletion, PersistenceFailure,
+    PersistenceStatus, ProducedArtifact, ProducedPayload, PublishedArtifact, ResourceDescriptor,
+    ResourceHandle, ResourceLeaseEvent, ResourcePayload, ResourceReadLease, ResourceRegistry,
     ResourceRegistryLimits, ResourceRegistryStats, resource_memory_budget,
     shared_resource_registry,
 };
