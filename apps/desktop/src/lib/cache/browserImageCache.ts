@@ -198,10 +198,12 @@ export function discardBrowserImageResource(url: string | undefined): void {
 
 // Only speculative Full uses this gate. A mounted consumer always has priority.
 // The filmstrip bounds the protected set, so this never scans the entire cache.
-export function canPreloadBrowserImage(size: BrowserImageSize): boolean {
+// Even an unknown rendition needs at least one pixel. Recheck its actual
+// dimensions before retaining it.
+export function canPreloadBrowserImage(size?: BrowserImageSize): boolean {
   let available = BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes;
   for (const url of protectedUrls) available -= readyImages.get(url)?.decodedBytes ?? 0;
-  return estimateDecodedBytes(size) <= available;
+  return (size ? estimateDecodedBytes(size) : 4) <= available;
 }
 
 /** The speculative slot can outlive a selection only during browser delivery
@@ -222,7 +224,7 @@ export function preloadBrowserImage(
     return Promise.resolve();
   }
 
-  if (size && !canPreloadBrowserImage(size)) return Promise.resolve();
+  if (!canPreloadBrowserImage(size)) return Promise.resolve();
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(signal.reason ?? new DOMException("Aborted", "AbortError"));

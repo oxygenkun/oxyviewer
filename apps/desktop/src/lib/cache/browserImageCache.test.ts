@@ -299,6 +299,8 @@ it("declines speculative Full before loading and rechecks protected pixels after
     finish();
     await pending;
     expect(isBrowserImageReady("neighbor")).toBe(false);
+    await preloadBrowserImage("unknown-dimensions");
+    expect(created).toHaveBeenCalledTimes(1);
     expect(isBrowserImageReady("selected")).toBe(true);
     expect(isBrowserImageReady("return")).toBe(true);
   } finally {

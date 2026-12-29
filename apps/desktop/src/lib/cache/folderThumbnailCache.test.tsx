@@ -318,9 +318,14 @@ it.each(["jpeg", "raw"] as const)("uses only trusted Full dimensions before requ
   };
   native.request.mockImplementation(publish);
   native.renew.mockResolvedValue(true);
-  markBrowserImageReady("selected", { width: 12288, height: 8192 });
+  markBrowserImageReady("selected", { width: 16384, height: 8192 });
   protectBrowserImages(["selected"]);
   try {
+    await predecodeFullImage(file, new AbortController().signal);
+    expect(native.request).not.toHaveBeenCalled();
+    expect(native.renew).not.toHaveBeenCalled();
+    expect(isBrowserImageReady("selected")).toBe(true);
+    markBrowserImageReady("selected", { width: 12288, height: 8192 });
     await predecodeFullImage(file, new AbortController().signal);
     const skipped = kind === "jpeg";
     expect(native.request).toHaveBeenCalledTimes(skipped ? 0 : 1);
@@ -409,7 +414,9 @@ it.each(["retained", "size", "revision", "validity", "interim", "loading", "evic
         });
       }
       if (state === "skipped") {
-        markBrowserImageReady("selected", { width: 16384, height: 8192 });
+        // Leave 64 KiB so the unknown RAW rendition reaches the post-request
+        // size check, where its 512 × 384 pixels must be rejected.
+        markBrowserImageReady("selected", { width: 16384, height: 8191 });
         protectBrowserImages(["selected"]);
       }
       await predecodeFullImage(file, new AbortController().signal);
@@ -442,6 +449,12 @@ it.each(["retained", "size", "revision", "validity", "interim", "loading", "evic
       const next = state === "size" ? { ...file, sizeBytes: file.sizeBytes + 1 } : { ...file };
       await predecodeFullImage(next, new AbortController().signal);
       const calls = state === "retained" ? 1 : 2;
+      if (state === "skipped") {
+        // A resident interim URL still needs another allocation for its upgrade.
+        acceptImageProjection({ ...projection, stateRevision: 3, status: "loading",
+          result: { ...result, satisfaction: "interim" } });
+        await predecodeFullImage(next, new AbortController().signal);
+      }
       expect(native.request).toHaveBeenCalledTimes(calls);
       expect(native.renew).toHaveBeenCalledTimes(state === "skipped" ? 1 : calls);
     } finally {

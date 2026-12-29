@@ -37,7 +37,7 @@ function fitsPreload(asset: AssetSummary, size?: DisplaySize, generation?: numbe
   // A retained thumbnail may already describe the upright Full extent.
   // Never estimate it from the thumbnail raster or wait for metadata.
   size ??= getFolderThumbnail(asset)?.geometry?.displaySize;
-  if (canPreloadBrowserImage(size ?? { width: 1, height: 1 })) return true;
+  if (canPreloadBrowserImage(size)) return true;
   perfMark("heif:preload-budget", { assetName: asset.name, generation, width: size?.width, height: size?.height });
   return false;
 }

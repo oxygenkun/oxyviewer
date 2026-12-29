@@ -48,7 +48,13 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   // JPEG thumbnails describe the upright original. A RAW camera rendition
   // can be smaller than its display geometry, so use the delivered size.
   const original = asset.kind === "jpeg" ? getFolderThumbnail(asset)?.geometry?.displaySize : undefined;
-  if (original && !canPreloadBrowserImage(original)) return;
+  if (!canPreloadBrowserImage(original)) {
+    // Already-resident pixels still need their usual source and lease checks.
+    const current = getImageProjection(asset.path, "full");
+    const cached = current?.result;
+    if (current?.status !== "ready" || cached?.renderLevel !== "full" || cached.satisfaction === "interim"
+      || !cached.url || !isBrowserImageReady(cached.url)) return;
+  }
   let result = await generatedPreview(asset, "full", signal, "preload");
   if (result?.satisfaction === "interim") result = await waitForFull(asset, signal);
   signal.throwIfAborted();
