@@ -128,8 +128,19 @@ impl ThumbnailSchedule {
         visible: Range<usize>,
         margin: usize,
     ) {
+        self.reprioritize_at(service, order, visible, margin, Instant::now());
+    }
+
+    fn reprioritize_at(
+        &mut self,
+        service: &ResourceService,
+        order: &[usize],
+        visible: Range<usize>,
+        margin: usize,
+        now: Instant,
+    ) {
         let visible = visible.start.min(order.len())..visible.end.min(order.len());
-        let nearby = neighborhood(&visible, margin, self.grid_motion.current(Instant::now()));
+        let nearby = neighborhood(&visible, margin, self.grid_motion.current(now));
         let mut changed = false;
         for (&index, request) in &mut self.pending {
             if self.retiring == Some(index) {
@@ -153,6 +164,31 @@ impl ThumbnailSchedule {
                 .queue
                 .replace_thumbnail_priorities(VIEWPORT, overrides);
         }
+    }
+
+    /// Only slow motion extends the leading margin. If all those requests
+    /// finish before the deadline, no idle wakeup is needed.
+    pub fn prediction_deadline(
+        &self,
+        order: &[usize],
+        visible: Range<usize>,
+        margin: usize,
+    ) -> Option<Instant> {
+        let (movement, deadline) = self.grid_motion.prediction()?;
+        if movement.speed != Speed::Slow || visible.len() <= margin {
+            return None;
+        }
+        let idle = neighborhood(&visible, margin, None);
+        self.pending
+            .iter()
+            .any(|(&index, request)| {
+                self.retiring != Some(index)
+                    && request.priority == PreviewPriority::Nearby
+                    && order
+                        .binary_search(&index)
+                        .is_ok_and(|pos| !idle.contains(&pos))
+            })
+            .then_some(deadline)
     }
 
     /// A cancellation that lost the race with a successful read can still
@@ -411,6 +447,45 @@ mod tests {
                 slots.map(|i| schedule.pending[&i].priority),
                 [Visible, Preload, Visible, Visible]
             );
+            schedule.clear(service);
+        });
+    }
+
+    #[test]
+    fn slow_prediction_expires_without_another_scroll_or_completion() {
+        use PreviewPriority::{Nearby, Preload, Visible};
+        with_service(|service| {
+            let mut schedule = ThumbnailSchedule::default();
+            let order: Vec<_> = (0..40).collect();
+            for i in [7, 10, 14, 17] {
+                schedule.started(i, target(i).1, i.to_string(), Preload);
+            }
+            let deadline = |s: &ThumbnailSchedule| s.prediction_deadline(&order, 10..14, 2);
+            let positions = |s: &ThumbnailSchedule| [7, 10, 14, 17].map(|i| s.pending[&i].priority);
+            let start = Instant::now();
+            let step = Duration::from_millis(50);
+            let idle = Duration::from_millis(crate::resources::motion::IDLE_MS);
+            schedule.grid_motion.observe(0., 400., start);
+            schedule.grid_motion.observe(40., 400., start + step);
+            let first = start + step + idle;
+            schedule.reprioritize_at(service, &order, 10..14, 2, start + step);
+            assert_eq!(positions(&schedule), [Preload, Visible, Nearby, Nearby]);
+            assert_eq!(deadline(&schedule), Some(first));
+            // Reverse before the first wakeup. The old deadline must not
+            // expire the new direction or be extended by a stationary draw.
+            schedule.grid_motion.observe(20., 400., start + step * 2);
+            schedule.grid_motion.observe(20., 400., first);
+            schedule.reprioritize_at(service, &order, 10..14, 2, first);
+            assert_eq!(positions(&schedule), [Nearby, Visible, Nearby, Preload]);
+            assert_eq!(deadline(&schedule), Some(first + step));
+            schedule.reprioritize_at(service, &order, 10..14, 2, first + step);
+            assert_eq!(positions(&schedule), [Preload, Visible, Nearby, Preload]);
+            assert_eq!(deadline(&schedule), None);
+            schedule.grid_motion.observe(40., 400., first + step * 2);
+            schedule.reprioritize_at(service, &order, 10..14, 2, first + step * 2);
+            assert!(deadline(&schedule).is_some());
+            assert!(schedule.finish(service, 17, true));
+            assert_eq!(deadline(&schedule), None);
             schedule.clear(service);
         });
     }

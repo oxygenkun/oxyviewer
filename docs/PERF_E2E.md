@@ -508,7 +508,7 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 中的零重取无法单独验证等待队列。
 
 ```sh
-cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- a_schedule_change_keeps_fifo newest_viewport_demotes full_thumbnail_slots_follow queued_thumbnails_follow only_standalone_playback
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- a_schedule_change_keeps_fifo newest_viewport_demotes full_thumbnail_slots_follow queued_thumbnails_follow slow_prediction_expires only_standalone_playback
 ```
 
 ### 复算滚动速度与折返

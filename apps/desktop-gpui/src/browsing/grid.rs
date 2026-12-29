@@ -61,6 +61,7 @@ pub struct Grid {
     pub epoch: usize,
     pub images: HashMap<usize, Option<Thumbnail>>,
     pub thumbnails: ThumbnailSchedule,
+    pub(crate) prediction_task: Option<gpui::Task<()>>,
     pub(crate) tracking_filmstrip: bool,
     // Snapshot slots can include gaps. Scheduler ranges index the dense
     // list of loaded, visible photos, never placeholder cards.
@@ -232,13 +233,17 @@ impl Grid {
         &mut self.thumbnails.grid_motion
     }
 
+    fn thumbnail_margin(&self) -> usize {
+        if self.shown { self.columns.max(1) } else { 2 }
+    }
+
     fn thumbnail_window<'a>(
         &self,
         order: &'a [usize],
         len: usize,
         snapshot: bool,
     ) -> (&'a [usize], Range<usize>, usize) {
-        let margin = if self.shown { self.columns.max(1) } else { 2 };
+        let margin = self.thumbnail_margin();
         let visible = self.thumbnail_range();
         let (order, visible) = if snapshot && order.len() > len {
             snapshot_window(order, visible, margin)
@@ -438,21 +443,7 @@ impl Viewer {
             && self.grid.awaiting_viewport(self.session.visible.len());
         // Reorder outstanding work even when all four slots are occupied or
         // the loupe is holding back further background requests.
-        let (order, visible, margin) = self.grid.thumbnail_window(
-            self.grid.order_for_thumbnails(&self.session),
-            self.session.prefix(),
-            snapshot,
-        );
-        self.grid.thumbnails.reprioritize(
-            &self.services.core.resource_service,
-            order,
-            if self.video.is_some() && !self.gallery_video {
-                0..0
-            } else {
-                visible
-            },
-            margin,
-        );
+        self.reorder_thumbnails(snapshot);
         while !self
             .grid
             .thumbnails
@@ -468,6 +459,52 @@ impl Viewer {
             if !self.start_thumbnail(index, priority, cx) {
                 break;
             }
+        }
+        self.check_thumbnail_prediction(cx);
+    }
+
+    fn reorder_thumbnails(&mut self, snapshot: bool) {
+        let (order, visible, margin) = self.grid.thumbnail_window(
+            self.grid.order_for_thumbnails(&self.session),
+            self.session.prefix(),
+            snapshot,
+        );
+        self.grid.thumbnails.reprioritize(
+            &self.services.core.resource_service,
+            order,
+            if self.video.is_some() && !self.gallery_video {
+                0..0
+            } else {
+                visible
+            },
+            margin,
+        );
+    }
+
+    fn check_thumbnail_prediction(&mut self, cx: &mut Context<Self>) {
+        // A cold queue may outlive the last draw. Keep one wakeup and use
+        // the latest viewport when it fires, even after a reversal.
+        let Some(deadline) = self.grid.thumbnails.prediction_deadline(
+            self.grid.order_for_thumbnails(&self.session),
+            self.grid.thumbnail_range(),
+            self.grid.thumbnail_margin(),
+        ) else {
+            self.grid.prediction_task = None;
+            return;
+        };
+        if self.grid.prediction_task.is_none() {
+            self.grid.prediction_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(deadline.saturating_duration_since(Instant::now()))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    view.grid.prediction_task = None;
+                    if view.closing.is_none() && !view.services.core.runtime.is_stopping() {
+                        view.reorder_thumbnails(view.snapshot_grid());
+                        view.check_thumbnail_prediction(cx);
+                    }
+                });
+            }));
         }
     }
 

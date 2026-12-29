@@ -181,6 +181,7 @@ impl Viewer {
                 if !gallery {
                     // The hidden grid won't measure another viewport until
                     // playback ends. Its queued work can yield immediately.
+                    self.grid.prediction_task = None;
                     self.grid
                         .thumbnails
                         .reprioritize(&core.resource_service, &[], 0..0, 0);

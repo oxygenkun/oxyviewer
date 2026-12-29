@@ -122,7 +122,11 @@ thumbnails remain eligible for retry without rewinding the folder cursor.
 Other requests cover the visible range, then one grid row or two filmstrip
 neighbors on each side. During [grid motion](research/2026-12-29-grid-work.md#distinguishing-grid-jumps-from-sustained-motion)
 GPUI checks the leading side first and extends it to one visible range
-at low speed. Background work prefers matching photos within the
+at low speed. [Pending thumbnails](research/2026-12-29-grid-work.md#ending-a-slow-scroll)
+follow the new range even with all four slots occupied. A slow scroll
+can leave one wakeup for the end of its 150 ms prediction if requests
+outside the resting margin still have nearby priority. Background work
+prefers matching photos within the
 contiguous loaded prefix, including collapsed burst members. Even a filter
 with no results keeps warming the folder as pages arrive.
 Once [all loaded photo slots have completed](research/2026-12-29-grid-work.md#warm-grid-prepaint),

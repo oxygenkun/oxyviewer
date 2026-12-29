@@ -91,9 +91,13 @@ impl ScrollMotion {
     }
 
     pub fn current(&self, now: Instant) -> Option<Movement> {
+        let (movement, deadline) = self.prediction()?;
+        (now < deadline).then_some(movement)
+    }
+
+    pub(super) fn prediction(&self) -> Option<(Movement, Instant)> {
         let (_, _, then) = self.sample?;
-        self.movement
-            .filter(|_| now.saturating_duration_since(then) < Duration::from_millis(IDLE_MS))
+        Some((self.movement?, then + Duration::from_millis(IDLE_MS)))
     }
 }
 
