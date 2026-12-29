@@ -274,6 +274,20 @@ pub fn thumbnail(
     })
 }
 
+// The standalone player covers the entire window. Keep warming in the
+// saved viewport order without giving hidden cards foreground priority.
+fn thumbnail_priority(
+    priority: PreviewPriority,
+    player_open: bool,
+    gallery_video: bool,
+) -> PreviewPriority {
+    if player_open && !gallery_video {
+        PreviewPriority::Preload
+    } else {
+        priority
+    }
+}
+
 impl Viewer {
     pub fn clear_folder(&mut self, cx: &mut Context<Self>) {
         self.services.core.tag_scan.stop_warming();
@@ -375,6 +389,7 @@ impl Viewer {
                 self.session.filtered().then_some(&self.session.visible),
             )
         {
+            let priority = thumbnail_priority(priority, self.video.is_some(), self.gallery_video);
             if !self.start_thumbnail(index, priority, cx) {
                 break;
             }
@@ -1008,6 +1023,16 @@ fn geometry(width: f32, size: usize, portrait: bool) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_standalone_playback_hides_the_thumbnail_viewport() {
+        use PreviewPriority::{Nearby, Preload, Visible};
+        for priority in [Visible, Nearby, Preload] {
+            assert_eq!(thumbnail_priority(priority, true, false), Preload);
+            assert_eq!(thumbnail_priority(priority, true, true), priority);
+            assert_eq!(thumbnail_priority(priority, false, false), priority);
+        }
+    }
 
     #[test]
     fn finishing_delete_retains_the_selected_texture_and_viewport_in_both_modes() {
