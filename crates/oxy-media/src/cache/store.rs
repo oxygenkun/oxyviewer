@@ -122,6 +122,9 @@ pub enum CacheLookup {
 pub struct CachePublication {
     pub artifact: MediaArtifact,
     pub lease: Option<ArtifactLease>,
+    /// Payload bytes written or copied by this successful publication.
+    /// Excludes manifests, leases and any earlier native staging writes.
+    pub payload_write_bytes: u64,
 }
 
 pub struct ArtifactLease {
@@ -545,7 +548,7 @@ impl DiskMediaCache {
         &self,
         mut pending: PendingStagedArtifact,
     ) -> Result<CachePublication, MediaError> {
-        let (copy_path, _copy_lease) = {
+        let (copy_path, _copy_lease, copied) = {
             // Coordinate creation through lease publication with maintenance
             // in other cache instances and processes as well as this instance.
             let _operation = self
@@ -561,7 +564,7 @@ impl DiskMediaCache {
                 .suffix(".jpg")
                 .tempfile_in(&staging)?
                 .into_temp_path();
-            fs::copy(&pending.staged_path, &copy)?;
+            let copied = fs::copy(&pending.staged_path, &copy)?;
             let copy_path = copy.keep().map_err(|error| MediaError::Io(error.error))?;
             let lease = self.inner.leases.acquire(
                 copy_path.clone(),
@@ -569,11 +572,13 @@ impl DiskMediaCache {
                 Some(&self.inner.root.join(LEASE_FOLDER)),
             )?;
             FileExt::unlock(&cache_lock)?;
-            (copy_path, lease)
+            (copy_path, lease, copied)
         };
         let _copy_cleanup = StagedPathCleanup(copy_path.clone());
         pending.staged_path = copy_path;
-        self.commit_staged(pending)
+        let mut publication = self.commit_staged(pending)?;
+        publication.payload_write_bytes = copied;
+        Ok(publication)
     }
 
     fn commit_staged(
@@ -673,6 +678,7 @@ impl DiskMediaCache {
         FileExt::unlock(&source_lock)?;
         FileExt::unlock(&cache_lock)?;
         Ok(CachePublication {
+            payload_write_bytes: 0,
             artifact: MediaArtifact {
                 artifact_id,
                 source_revision: pending.source_revision,
@@ -1180,6 +1186,11 @@ impl MediaCache for DiskMediaCache {
         FileExt::unlock(&source_lock)?;
         FileExt::unlock(&cache_lock)?;
         Ok(CachePublication {
+            payload_write_bytes: if created {
+                pending.bytes.len() as u64
+            } else {
+                0
+            },
             artifact: MediaArtifact {
                 artifact_id,
                 source_revision: pending.source_revision,
@@ -1323,6 +1334,7 @@ impl MediaCache for MemoryMediaCache {
             )
             .expect("memory leases do not perform I/O");
         Ok(CachePublication {
+            payload_write_bytes: 0,
             artifact,
             lease: Some(lease),
         })
@@ -2214,6 +2226,19 @@ mod tests {
         assert_eq!(hit.artifact.facts.display_dimensions.0.width, 512);
         let hit = cache.lookup(&request(&source, 2048)).unwrap().unwrap();
         assert_eq!(hit.artifact.facts.display_dimensions.0.width, 4096);
+    }
+
+    #[test]
+    fn payload_writes_exclude_an_already_present_file() {
+        let (directory, source) = fixture();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let first = pending(&source, 64, generation);
+        let bytes = first.bytes.len() as u64;
+        assert_eq!(cache.publish(first).unwrap().payload_write_bytes, bytes);
+        let second = cache.publish(pending(&source, 64, generation)).unwrap();
+        assert_eq!(second.artifact.byte_size, bytes);
+        assert_eq!(second.payload_write_bytes, 0);
     }
 
     #[test]

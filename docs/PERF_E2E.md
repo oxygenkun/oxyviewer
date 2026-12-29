@@ -823,6 +823,12 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   记录点在注册表解锁后，同微秒按记录顺序复算，不能推断系统实际回收时刻。
   未开启、日志截断或丢行时 `leases` 为 null。[混合回放](research/2026-12-29-grid-work.md#following-native-pins-after-ui-release)
   可用 `node --test tests/perf/preview-work.test.mjs` 检查复算逻辑。
+  `leases.cacheWrites` 按资源编号统计异步缓存发布。成功的 `completed` 只累计写入或复制
+  图像数据的逻辑 `bytes`，已有编码文件直接复用记 0。分阶段交付的原生文件按
+  缓存副本的复制长度计，文件系统可能共享数据块。清单、租约、原生临时输出、
+  另存的 HEIF 会话和失败前的部分写入不在此数内。写入失败和队列反压跳过分别计入
+  `failed` 和 `skipped`。写入完成后注册表仍可能切换失败。未看到任何结果时
+  `cacheWrites` 为 null，仅见失败或跳过时 `bytes` 为 null。快照不会等待后台写入。
 - `heifSessions` 按请求标识关联已启动的 HEIF 瓦片会话。可用
   `node --test tests/perf/preview-work.test.mjs` 单独验证复算。原生端记录每次
   `heif_attempt`、首块发布和全部发布。多次尝试时不推断是哪次产生首块。

@@ -139,6 +139,10 @@ pub enum ResourceLeaseEvent {
     Unpinned(u64),
     Renewed,
     Released,
+    /// Successful cache operation, before the registry changes its backing.
+    CacheWritten(u64),
+    CacheWriteFailed,
+    CacheWriteSkipped,
 }
 
 struct RegistryInner {
@@ -1129,6 +1133,13 @@ impl ArtifactPublisher {
                                 published
                             }
                         };
+                        let event = match &published {
+                            Ok(result) => {
+                                ResourceLeaseEvent::CacheWritten(result.payload_write_bytes)
+                            }
+                            Err(_) => ResourceLeaseEvent::CacheWriteFailed,
+                        };
+                        registry.inner.observe(&job.resource_id, event);
                         match published {
                             Ok(publication) => {
                                 let crate::cache::ArtifactLocation::Managed(path) =
@@ -1392,6 +1403,12 @@ impl ArtifactPublisher {
                 }
             }
         };
+        if matches!(persistence, PersistenceStatus::SkippedBackpressure) {
+            self.registry.inner.observe(
+                &resource.descriptor.resource_id,
+                ResourceLeaseEvent::CacheWriteSkipped,
+            );
+        }
         Ok(PublishedArtifact {
             resource,
             managed_path,
@@ -2043,6 +2060,7 @@ mod tests {
             pending: PendingArtifact,
         ) -> Result<crate::cache::CachePublication, MediaError> {
             Ok(crate::cache::CachePublication {
+                payload_write_bytes: 0,
                 artifact: crate::cache::MediaArtifact {
                     artifact_id: "missing".into(),
                     source_revision: pending.source_revision,
@@ -2209,6 +2227,12 @@ mod tests {
         let staged = staging.join("native-output.jpg");
         fs::write(&staged, jpeg().as_ref()).unwrap();
         let registry = ResourceRegistry::new(ResourceRegistryLimits::new(4, 1024 * 1024));
+        static WRITES: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
+        assert!(registry.observe_leases(|serial, event| {
+            if let ResourceLeaseEvent::CacheWritten(bytes) = event {
+                WRITES.lock().unwrap().push((serial, bytes));
+            }
+        }));
         let publisher = ArtifactPublisher::new(registry.clone(), cache, 1, 1024 * 1024, 1);
         let published = publisher
             .publish(
@@ -2243,6 +2267,8 @@ mod tests {
         };
         assert!(path.is_file());
         assert!(!staged.exists());
+        let serial = ResourceRegistry::diagnostic_serial(&resource_id).unwrap();
+        assert_eq!(*WRITES.lock().unwrap(), [(serial, jpeg().len() as u64)]);
         let read = registry.resolve(&resource_id).unwrap();
         assert!(matches!(
             read.payload,

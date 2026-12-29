@@ -192,6 +192,7 @@ function leaseSummary(rows) {
   const resources = new Map();
   const pins = new Map();
   const ended = new Set();
+  const cacheWrites = { completed: 0, bytes: null, failed: 0, skipped: 0 };
   let reads = 0, publications = 0, unmatchedEnds = 0;
   for (const row of rows) {
     if (["hit", "media_return", "end"].includes(row.event)) {
@@ -207,7 +208,21 @@ function leaseSummary(rows) {
     if (!/^\d+$/.test(row.serial) || !Number.isSafeInteger(t) || t < 0) return null;
     const state = resources.get(row.serial) ?? { release: -1, tail: 0 };
     resources.set(row.serial, state);
-    if (row.action === "Released" || row.action === "Renewed") {
+    // A write can finish after the last reader or after the trace ends.
+    // Never infer a write from registration, a consumer hit or a release.
+    if (row.action?.startsWith("Cache")) {
+      if (state.cacheOutcome) return null;
+      state.cacheOutcome = true;
+      if (row.action === "CacheWriteFailed") cacheWrites.failed++;
+      else if (row.action === "CacheWriteSkipped") cacheWrites.skipped++;
+      else {
+        const match = /^CacheWritten\((\d+)\)$/.exec(row.action);
+        if (!match) return null;
+        cacheWrites.completed++;
+        cacheWrites.bytes = (cacheWrites.bytes ?? 0) + Number(match[1]);
+        if (!Number.isSafeInteger(cacheWrites.bytes)) return null;
+      }
+    } else if (row.action === "Released" || row.action === "Renewed") {
       state.release = row.action === "Released" ? index : -1;
       state.tail = 0;
     } else {
@@ -242,6 +257,7 @@ function leaseSummary(rows) {
     if (state.tail > 0) tails.push(state.tail);
   }
   return { resources: resources.size, linkedResources, publications, reads, released,
+    cacheWrites: cacheWrites.completed || cacheWrites.failed || cacheWrites.skipped ? cacheWrites : null,
     unmatchedEnds, openPins: pins.size, readTailAfterReleaseUs: distribution(tails) };
 }
 

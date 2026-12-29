@@ -16,7 +16,7 @@ test("counts distinct pins and measures only reads spanning the last observed UI
   const report = lines => summarizeTrace([...lines, "preview_trace dropped=0"]).leases;
   assert.deepEqual(report(rows), {
     resources: 3, linkedResources: 1, publications: 1, reads: 4, released: 1, unmatchedEnds: 1, openPins: 1,
-    readTailAfterReleaseUs: { count: 1, p50: 2, p95: 2, max: 2 },
+    readTailAfterReleaseUs: { count: 1, p50: 2, p95: 2, max: 2 }, cacheWrites: null,
   });
   assert.equal(report(rows.slice(1)), null);
   assert.equal(report([...rows, ...trace("lease serial=14 action=Unpinned(6)")]), null);
@@ -27,6 +27,25 @@ test("counts distinct pins and measures only reads spanning the last observed UI
   assert.equal(report(tied).readTailAfterReleaseUs.max, 1);
   [tied[1], tied[2]] = [tied[2], tied[1]];
   assert.equal(report(tied).readTailAfterReleaseUs, null);
+});
+
+test("counts observed cache payload writes once per resource without inferring missing completions", () => {
+  const rows = trace("lease_begin", "lease serial=1 action=Published(11)",
+    "media_return job=5 serial=Some(1)", "hit id=grid-2 serial=Some(1)",
+    "lease serial=1 action=Unpinned(11)", "lease serial=1 action=Released",
+    "lease serial=1 action=CacheWritten(3400)", "lease serial=2 action=CacheWritten(0)",
+    "lease serial=3 action=CacheWriteFailed", "lease serial=4 action=CacheWriteSkipped",
+    "lease serial=5 action=Published(12)");
+  const report = lines => summarizeTrace([...lines, "preview_trace dropped=0"]).leases;
+  const summary = report(rows);
+  assert.deepEqual(summary.cacheWrites, { completed: 2, bytes: 3400, failed: 1, skipped: 1 });
+  assert.equal(summary.publications, 2);
+  assert.equal(summary.released, 1);
+  assert.equal(summary.openPins, 1);
+  assert.equal(report([...rows, rows[6]]), null);
+  assert.equal(report(trace("lease_begin", "lease serial=1 action=CacheWritten(9007199254740992)")), null);
+  assert.deepEqual(report(trace("lease_begin", "lease serial=1 action=CacheWriteFailed")).cacheWrites,
+    { completed: 0, bytes: null, failed: 1, skipped: 0 });
 });
 
 test("separates shared media outcomes, worker acceptance and cancellation without guessing from timing", () => {
