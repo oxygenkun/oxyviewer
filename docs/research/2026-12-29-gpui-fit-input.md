@@ -355,3 +355,34 @@ passed 91 and six archived window logs covering 180 zooms reproduced
 the same reports. The WebView check covered six related suites, 155
 tests. The [short GPUI check](../PERF_E2E.md#网格与胶片栏快速检查)
 passed 240 with 16 ignored in 1.83 s with a warm build.
+
+## Keeping the existing first batch limit
+
+The Full queue counts the opening dimensions against its first six
+updates. To see if this contributed to slower completion, try allowing
+the sixth tile behind the dimensions while retaining six queued pixel
+buffers, 24 MiB and the six-update UI batch limit. Use a temporary
+instrumented build of `6dada682`. Compare the same binary in AB, BA, AB
+order with the offscreen settings above. Record the elapsed time inside
+the sixth send and the sum across all tile sends for each selection.
+
+The first group uses positions 1 and 6–10 from the previous comparison
+with the delays restarted at zero. The second uses `ricoh_theta_v.JPG`,
+`canon_powershot_g9_x_mark_ii_other.JPG` and `ricoh_theta_sc2.JPG`.
+Four smaller JPEGs with six potential tiles each were already covered
+by the Fit image. None entered this queue. All 18 sessions drained.
+
+| Median per image, ms | 70 or 24 tiles, 18 per side, original → trial | 18 tiles, 9 per side, original → trial |
+| --- | --- | --- |
+| Sixth send | 6.018 → <0.001 | 3.018 → <0.001 |
+| All sends combined | 39.42 → 36.29 | 6.32 → 12.31 |
+| Conversion and delivery | 52.32 → 48.43 | 30.41 → 32.24 |
+| Selection to Full merge | 387.80 → 381.21 | 190.81 → 192.41 |
+| Input to viewport | 100.28 → 95.91 | 76.41 → 77.62 |
+
+The sixth send initially waited at least 3 ms on 15/18 and 6/9 images.
+The trial let every sixth send through immediately, but later sends
+could still stall. The first viewport in the larger group took
+871.05/853.96/866.20 and 874.60/877.92/871.71 ms. There was no
+consistent improvement across groups. Keep the existing queue limit
+and discard the trial and its per-tile timers.
