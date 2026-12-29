@@ -331,6 +331,39 @@ describe("generated preview cancellation", () => {
     expect(mocks.invoke).not.toHaveBeenCalled();
   });
 
+  it("dispatches a viewport burst by strongest live subscriber and rank before overscan", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    const paths: string[] = [];
+    mocks.invoke.mockImplementation(async (command, { path }) => {
+      if (command !== "get_preview") return true;
+      paths.push(path);
+      return { ...thumbnailProjection(String(paths.length)), path };
+    });
+    const request = (id: string, priority: "nearby" | "visible" | "loupe" | "preload", rank = 0) =>
+      generatedPreview({ ...asset, id, path: id }, "thumbnail", undefined, priority, rank);
+    const burst = [
+      request("left", "nearby"), request("warm", "preload"), request("last", "visible", 8),
+      request("first", "nearby"), request("selected", "loupe", 20), request("first", "visible", 1),
+      request("right", "nearby"),
+    ];
+    await Promise.resolve();
+    expect(paths).toEqual(["selected", "first", "last", "left", "right", "warm"]);
+    await Promise.all(burst);
+  });
+
+  it("allows a replacement after dispatch skipped a thumbnail with no subscribers", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    mocks.invoke.mockResolvedValue(thumbnailProjection("rejoined"));
+    const controller = new AbortController();
+    const old = generatedPreview(asset, "thumbnail", controller.signal);
+    // Dispatch observes no subscribers. Rejoin before the abort cleanup microtask.
+    const next = Promise.resolve().then(() => generatedPreview(asset, "thumbnail"));
+    controller.abort();
+    await expect(old).rejects.toMatchObject({ name: "AbortError" });
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "get_preview")).toHaveLength(1);
+    await expect(next).resolves.toMatchObject({ resource: { resourceId: "rejoined" } });
+  });
+
   it("shares component and preloader requests while cancelling only the departing consumer", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
     let resolve!: (projection: ImageProjection) => void;

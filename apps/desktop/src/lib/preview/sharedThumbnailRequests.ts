@@ -23,12 +23,15 @@ interface Request {
 }
 
 const tiers: Record<PreviewPriority, number> = { loupe: 0, visible: 1, nearby: 2, preload: 3 };
+const byPriority = (left: Consumer, right: Consumer) =>
+  tiers[left.priority] - tiers[right.priority] || left.rank - right.rank;
 const parentDirectory = (path: string) => path.replace(/[\\/][^\\/]+$/, "").toLocaleLowerCase();
 
 /** Share only in-flight thumbnail work; projections remain the result cache. */
 class SharedThumbnailRequests {
   private readonly requests = new Map<string, Request>();
 
+  private readonly pending: { request: Request; start: Start; updatePriority: () => void }[] = [];
   private readonly demoted = new Set<Request>();
   private epoch = 0;
   private scopeId?: string;
@@ -81,21 +84,37 @@ class SharedThumbnailRequests {
       signal?.addEventListener("abort", abort, { once: true });
     });
     if (fresh) {
-      // Coalesce component and preloader effects before opening an IPC request.
-      queueMicrotask(() => {
-        if (shared.settled || !shared.consumers.size) return;
-        const [first] = [...shared.consumers].sort((left, right) =>
-          tiers[left.priority] - tiers[right.priority] || left.rank - right.rank);
-        if (first.priority !== "preload") {
-          shared.updatePriority = updatePriority;
-        }
-        void start(shared.controller.signal, first.priority, first.rank).then(
-          (value) => this.finish(shared, { value }),
-          (error: unknown) => this.finish(shared, { error }),
-        );
-      });
+      // Cards above the viewport can mount first. Order the current
+      // burst before an offscreen lookup can occupy a native worker.
+      this.pending.push({ request: shared, start, updatePriority });
+      if (this.pending.length === 1) queueMicrotask(() => this.flush());
     }
     return result;
+  }
+
+  private flush(): void {
+    const pending = this.pending.splice(0).flatMap(item => {
+      if (item.request.settled) return [];
+      const [first] = [...item.request.consumers].sort(byPriority);
+      if (first) return [{ ...item, first }];
+      // A subscriber can rejoin before deferred abort cleanup. Remove
+      // skipped work now so a replacement gets its own dispatch.
+      this.cancel(item.request);
+      return [];
+    });
+    pending.sort((a, b) => byPriority(a.first, b.first));
+    for (const { request, start, updatePriority, first } of pending) {
+      if (request.settled) continue;
+      if (!request.consumers.size) {
+        this.cancel(request);
+        continue;
+      }
+      if (first.priority !== "preload") request.updatePriority = updatePriority;
+      void start(request.controller.signal, first.priority, first.rank).then(
+        value => this.finish(request, { value }),
+        (error: unknown) => this.finish(request, { error }),
+      );
+    }
   }
 
   invalidate(directory?: string): void {
