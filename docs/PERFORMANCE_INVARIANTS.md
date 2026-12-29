@@ -459,7 +459,9 @@ GPUI 仅在[文件来自原始路径](research/2026-12-29-loupe-pan.md#source-si
 再次查找仍未命中后才准备解码输入。打开视频和发布封面时保留源版本检查。
 GPUI 独立播放器覆盖整个窗口时，保留网格或胶片栏的顺序和在途任务，
 [新补入的普通缩略图按后台预热处理](research/2026-12-29-grid-work.md#hidden-grid-during-standalone-video)。
-图库内播放仍按实际可见的胶片栏调度。
+[独立播放期间返回的缩略图](research/2026-12-30-gpui-cancel.md#thumbnails-behind-a-standalone-player)照常合并、释放槽位和补位，
+仅省去被播放器遮挡的缩略图重绘通知。退出播放时按保留的视口重绘。
+图库内播放仍按实际可见的胶片栏调度和刷新。
 
 HIF 小 JPEG 的准备成本可能大于真正提取字节的成本。当前把多个候选合并为一次清单读取，
 取得生产锁后仍要复查缓存。若未命中，在[读取 Sony 清单](research/2026-12-30-gpui-cancel.md#leaving-a-queued-hif-thumbnail)前后复查取消，读取失败时同样检查。

@@ -605,6 +605,12 @@ impl Viewer {
                 return false;
             }
         };
+        self.receive_thumbnail(index, rx, cx);
+        true
+    }
+
+    fn receive_thumbnail(&mut self, index: usize, rx: ThumbnailReply, cx: &mut Context<Self>) {
+        let epoch = self.grid.epoch;
         self.grid.thumbnail_replies.insert(index, rx.clone());
         cx.spawn(async move |this, cx| {
             let result = rx.recv().await;
@@ -624,7 +630,11 @@ impl Viewer {
                         .binary_search(&index)
                         .is_ok_and(|i| view.grid.thumbnail_range().contains(&i))
                 {
-                    view.notify_delivery(cx);
+                    // Escape redraws the saved viewport. Only gallery playback
+                    // still shows the filmstrip while a player is open.
+                    if view.video.is_none() || view.gallery_video {
+                        view.notify_delivery(cx);
+                    }
                 } else if view
                     .management
                     .summaries_due(view.grid.images.len(), view.session.prefix())
@@ -637,7 +647,6 @@ impl Viewer {
             });
         })
         .detach();
-        true
     }
 
     fn finish_thumbnail(&mut self, index: usize, image: Option<Thumbnail>, cx: &mut Context<Self>) {
@@ -1385,6 +1394,102 @@ mod tests {
             assert_eq!(thumbnail_priority(priority, true, true), priority);
             assert_eq!(thumbnail_priority(priority, false, false), priority);
         }
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn standalone_video_retains_thumbnails_without_redrawing_the_hidden_grid() {
+        use crate::app::{
+            preview::drawable,
+            profile::Profile,
+            services::{Services, isolate_preview_registry},
+        };
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let mut cx = gpui::TestAppContext::single();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let clip = profile.paths().data_dir.join("clip.mp4");
+        let mut replies = Vec::new();
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.grid.shown = true;
+                view.grid.visible = 1..4;
+                view.session.selected = view
+                    .session
+                    .add((0..4).map(|i| format!("{i}.jpg").into()).collect());
+                for i in 0..4 {
+                    view.grid.thumbnails.started(
+                        i,
+                        view.session.path(i).to_owned(),
+                        format!("grid-0-{i}"),
+                        PreviewPriority::Visible,
+                    );
+                    let (tx, rx) = async_channel::bounded(1);
+                    view.receive_thumbnail(i, rx, cx);
+                    replies.push(tx);
+                }
+                view.open_video(clip.clone(), cx);
+                assert!(view.video.is_some() && !view.gallery_video);
+                view
+            })
+        });
+        let (wake, notifications) = async_channel::unbounded();
+        let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
+        let deliver = |cx: &gpui::TestAppContext, i: usize| {
+            cx.update(|cx| model.update(cx, |v, _| v.delivery_refresh.begin_frame()));
+            let image = drawable(image::RgbaImage::new(4, 4));
+            replies[i]
+                .try_send(Ok(Thumbnail {
+                    image: Arc::clone(&image),
+                    display_size: None,
+                }))
+                .unwrap();
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let view = model.read(cx);
+                assert!(Arc::ptr_eq(
+                    &view.grid.images[&i].as_ref().unwrap().image,
+                    &image
+                ));
+                assert!(!view.grid.thumbnail_replies.contains_key(&i));
+            });
+        };
+        deliver(&cx, 0); // Selection outside the last visible range.
+        deliver(&cx, 1);
+        let hidden = notifications.len();
+        cx.update_window(window.into(), |_, window, cx| {
+            model.update(cx, |v, cx| {
+                v.run(&Command::Escape, window, cx);
+                assert!(v.video.is_none() && v.grid.shown);
+                assert!(v.loupe_base().is_some());
+            });
+        })
+        .unwrap();
+        assert_eq!(notifications.len(), hidden + 1);
+        deliver(&cx, 2);
+        assert_eq!(notifications.len(), hidden + 2);
+        cx.update(|cx| {
+            model.update(cx, |v, cx| {
+                v.grid.shown = false;
+                v.grid.thumbnail_motion();
+                v.start_video(clip, true, cx);
+                assert!(v.video.is_some() && v.gallery_video);
+            })
+        });
+        let gallery = notifications.len();
+        deliver(&cx, 3);
+        assert_eq!(notifications.len(), gallery + 1);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert_eq!(hidden, 0);
     }
 
     #[test]

@@ -118,3 +118,21 @@ in two of three pairs on each volume and viewport order reversed in
 one pair on each volume. Three zooms per group cannot establish a
 latency or memory improvement. The Mac was locked. No external physical
 drive was attached.
+
+## Thumbnails behind a standalone player
+
+The GPUI test `standalone_video_retains_thumbnails_without_redrawing_the_hidden_grid`
+delivers four asynchronous replies on separate frames. The first two
+belong to the selection outside the saved range and an item inside it.
+They caused two extra viewer notifications under standalone playback.
+With the visibility check both replies still release their slots and
+retain the photos, with zero extra redraw requests. Escape refreshes
+once with the saved base. The next visible reply and the gallery
+filmstrip reply each refresh once. Continue pumping work and handling
+summaries on the existing paths.
+
+The Metal quality run included the playback fixture, the native loupe
+and all 40 edge comparisons. The frame comparisons reported no mismatched
+pixels. The first invocation stopped before rendering because the
+snapshot output directory did not exist. Creating the empty output
+directory allowed the same check to finish in 9.75 s.
