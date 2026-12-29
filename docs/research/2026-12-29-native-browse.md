@@ -192,3 +192,92 @@ separate initial media and worker durations.
 ```sh
 node --test tests/perf/{preview-work,gpui-zoom-report,zoom-smoke}.test.mjs
 ```
+
+## Mixed window milestone
+
+Compare GPUI from `6bfd8e5b` with the combined production changes
+through `9097c09b`, before adding the donor trace. Use the same release
+profile with quality probes, new temporary app state, a warm local SSD
+and preview and lease tracing. Run `--perf-zoom` in the default 60 Hz
+window, AB, BA, AB. Each run contains 30 different files. Cycle Actual
+at 0, 50, 150 and 500 ms after selection. Actual input P95 was
+516.64 ms in both arms. Recompute with `tests/perf/gpui-zoom-report.mjs`
+using the combined output and trace per process. The counts below
+exclude the separate rapid and diagnostic runs.
+
+The registered camera list in order, with `.JPG` omitted, was
+
+```text
+canon_eos_800d sony_a7r_iiia fujifilm_x_a7 canon_eos_4000d_native
+panasonic_lumix_dc_gx800 fujifilm_x_t4 canon_eos_90d nikon_z6_ii
+nikon_d7500 panasonic_lumix_g100 canon_eos_r7 panasonic_lumix_lx100_ii
+sony_cybershot_rx10_iv nikon_z7 canon_eos_r1 sony_rx0_ii canon_eos_6d_mark_ii
+nikon_z7_ii sigma_fp2 nikon_z50 canon_eos_r6 nikon_d3500 nikon_z6_iii
+canon_eos_250d canon_eos_200d sony_fx3 2043.ARW
+../DSC00449.HIF DSC01419.HIF 7M405992.HIF
+```
+
+| Window observation | Baseline | Combined |
+| --- | --- | --- |
+| Response with a base, 87 per arm, P50 / P95 | 16.61 / 16.64 | 16.62 / 16.64 |
+| First response without a base, all three runs | 162.85, 155.33, 134.24 | 151.68, 142.21, 172.61 |
+| Focus P50 / P95 / max | 383.12 / 1016.66 / 1199.99 | 366.64 / 900.00 / 999.99 |
+| Viewport P50 / P95 / max | 383.12 / 1016.66 / 1199.99 | 366.64 / 900.00 / 999.99 |
+| Full ready at input | 9/90 | 12/90 |
+| CPU seconds through exit | 23.48, 23.14, 23.04 | 22.00, 21.96, 22.03 |
+| Peak footprint, MiB | 4011, 4038, 3963 | 3977, 4119, 4069 |
+| Peak RSS, MiB | 2812, 3433, 3429 | 3316, 3352, 3350 |
+
+| Scheduled delay | Count per arm | Baseline viewport P50 / P95 | Combined viewport P50 / P95 |
+| --- | --- | --- | --- |
+| 0 | 24 | 383.12 / 733.21 | 399.56 / 666.57 |
+| 50 | 24 | 549.98 / 1016.68 | 499.98 / 900.00 |
+| 150 | 21 | 466.64 / 1099.99 | 433.25 / 983.31 |
+| 500 | 21 | 33.26 / 216.58 | 16.62 / 183.28 |
+
+Only the 500 ms group had Full ready before input. The first 19
+JPEGs use DCF R03. Their 57 viewport observations gave 566.54 / 1016.66
+versus 499.98 / 899.99 at P50 / P95. The remaining 21 JPEG timings
+gave 299.74 / 366.64 versus 299.62 / 366.64. RAW gave 1200, 1100,
+1017 versus 967, 1000, 983. The three HIF files gave 17, 383, 150
+then 17, 350, 167 and 17, 350, 167 versus 17, 400, 183 then
+17, 350, 167 and 17, 350, 133. Two RX10 IV observations on the
+baseline needed one more callback after focus. The other 178 focus
+and viewport times matched. All six windows completed and stopped
+with zero leases and reads. No events were dropped.
+
+The immediate group had a one-frame higher median. The longest
+first response increased by 9.76 ms. There is no consistent reduction
+in mixed-process peak footprint. Keep these gaps separate from the
+reduction for the five DCF JPEGs alone. The larger sample does not
+establish 120 Hz, removable-drive or network-volume performance.
+
+### Checking the two slower JPEGs
+
+At positions 23 and 25 the Z6 III and 200D medians increased by one
+frame. Repeat positions 21–26 in new sessions, keeping the delays.
+The Z6 III had 267, 100, 83 versus 267, 100, 83 and the 200D about
+50 in all six windows. The shorter sequence could join or hit the
+predecode, unlike the long sequence.
+
+Repeat positions 17–26 to fill more of the shared budget. The first
+two complete pairs had no predecoded delivery for these two photos.
+Z6 III gave 333, 317 versus 317, 333 and 200D gave 316, 316 versus
+333, 316. The third baseline gave 317 and 316. The screen locked
+during the third new run. The probe timed out at 35 s during image
+two. The remaining isolated process was stopped and its exit checked.
+That incomplete run has no shutdown lease observation. These repeats
+do not resolve a one-frame difference in every cache condition.
+
+### Image and service checks
+
+The GPUI quality run compared 15 fixed states with the previous
+baseline. All passed. The camera suite ran the 19 DCF files and
+`2043.ARW`, `1531.NEF` with `--full --system-raw --pinned`.
+First preview P95 was 395.85 ms and repeat P95 was 5.35 ms, within
+the 800 and 150 ms budgets. All 19 JPEGs and the Nikon passed.
+Sony full camera-reference MAE was 3.06, 3.11, 4.95, above the
+3/255 per-channel limit. The three values matched the previous
+report exactly. System-reference MAE stayed at or below 0.86 and
+Metal system-reference MAE at or below 0.63. Keep the camera
+comparison open. The system comparison has a different reference.

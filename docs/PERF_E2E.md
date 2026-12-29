@@ -431,15 +431,28 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机两次用时 2.47 和 1.73 秒，GPUI 165 项、Core 36 项和媒体层 9 项通过，
-11 项外部样片或长测默认跳过。包含[回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.47 秒，GPUI 165 项、Core 38 项和媒体层 12 项通过，
+11 项外部样片或长测默认跳过。包含[多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
+[回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
 按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 114 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
-仅在改动网格通知时追加实际事件双通道检查，选用包含 `quality-check` 的构建。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+改动原生 HEIF 缩略图或 macOS RAW 显影交接时，可将两张实拍的回归合在一次调用中。
+需要 `tests/fixtures/DSC00449.HIF` 和 `tests/fixtures/cameras/2043.ARW`。
+本次两项分别运行 0.05 和 1.18 秒，编译另计。若只改报告，直接复算
+[显影复用](research/2026-12-29-native-browse.md#tracing-reused-development)，无需启动窗口。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  grid_can_read_the_shared_thumbnail_after_the_native_base_leaves \
+  selecting_a_raw_during_neighbor_development --ignored --test-threads=1
+```
+
+仅在改动网格通知时追加实际事件双通道检查，选用包含 `quality-check` 的构建。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
