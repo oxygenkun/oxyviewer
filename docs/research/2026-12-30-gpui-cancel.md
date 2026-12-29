@@ -394,3 +394,46 @@ one each. A scan mixed with a changed directory marked the photo
 dirty and notified once. A configuration change alone and one mixed
 with progress each notified once. This measures redraw requests.
 Physical frame rate was unavailable on the locked console.
+
+## When the tile store is empty
+
+Request withdrawal, producer cancellation and the last tile leaving
+the native store use separate events in the same Core clock. The
+withdrawal result reflects the queue update after unlocking. A false
+result may still retain an early cancellation. A true result may
+remove just one subscriber of a continuing job.
+
+Tracing binds a generated session number and generation to the Core
+request. With single-reader access the store reports once after both
+publication completion and final removal, or after discarding unread
+entries on cancellation. If cancellation happens from a publication
+callback, defer the report until that callback releases its lock.
+Shared access keeps entries after cancellation. Replacement and
+service destruction release them. A snapshot can precede destruction
+and must then leave the endpoint unknown. The consumer, cache writer
+and GPU may hold their own references.
+
+Replay DSC01419.HIF, DSC_0090.HIF, 7M405992.HIF and nikon_z50.JPG with
+sharpening, atlas, preview and lease traces enabled. Run Release GPUI
+offscreen once in rapid mode and once zooming every image. Both fresh
+processes drained with zero leases, reads, open jobs and dropped rows.
+All six HEIF sessions matched once. Times below are milliseconds from
+the native request except the last column, measured from cancellation.
+All six withdrawal operations changed the queue state. All reported
+zero unread entries discarded.
+
+| Mode | Photo | Store outcome | Store release | Token cancelled | Withdrawal processed | Remaining worker time |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Rapid | Sony 7CR | cancelled | 85.990 | 85.958 | 85.972 | 123.093 |
+| Rapid | Nikon Z8 | cancelled | 87.290 | 87.257 | 87.261 | 115.813 |
+| Rapid | 7M405992 | cancelled | 89.529 | 89.491 | 89.495 | 52.085 |
+| Zoom | Sony 7CR | taken | 590.202 | 614.337 | 614.346 | 0.024 |
+| Zoom | Nikon Z8 | taken | 965.750 | 990.275 | 990.286 | 0.032 |
+| Zoom | 7M405992 | taken | 320.476 | 347.356 | 347.366 | 0.029 |
+
+The WebView smoke check ran 45 tests and reprocessed 40 archived visits.
+In the five-photo zoom replay the last HEIF producer was cancelled
+469.906 ms from request and returned 8.178 ms later. Older logs have
+no store events. They cannot establish a release. All 114 report tests
+passed, including negative cases for duplicated identifiers, missing
+stages and conflicting generations. No new WebView window was timed.

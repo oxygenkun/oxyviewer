@@ -149,6 +149,12 @@ impl ResourceService {
                         return;
                     }
                 };
+                if let Some(id) = &trace_id {
+                    trace::record(|| format!(
+                        "event=heif_store id={id} session={} generation={generation} access={access:?}",
+                        session.id
+                    ));
+                }
                 if sender.send(Ok(session.clone())).is_err() {
                     service.cancel(&session.id);
                     return;

@@ -140,6 +140,10 @@ function tileTimings(marks, native) {
         attempts: timing.attempts, gateWaitMs: timing.gateWaitMs, decodeMs: timing.decodeMs,
         publishMs: timing.publishMs, startToAttemptMs: timing.startToAttemptMs,
         attemptToFirstTileMs: timing.attemptToFirstTileMs, cancelled: timing.cancelled,
+        ...(core.requestToCancelMs !== undefined && { requestToCancelMs: core.requestToCancelMs,
+          cancelToEndMs: core.cancelToEndMs }),
+        ...(timing.withdrawal && { withdrawal: timing.withdrawal }),
+        ...(timing.tileStore && { tileStore: timing.tileStore }),
       },
     });
   }

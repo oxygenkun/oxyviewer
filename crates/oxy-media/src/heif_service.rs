@@ -1,4 +1,5 @@
 mod dct_cache;
+mod store_observer;
 mod tile_cache;
 
 use crate::types::{
@@ -113,6 +114,7 @@ pub struct HeifTilePublication {
 struct ServiceState {
     active: Option<ActiveSession>,
     tiles: HashMap<(String, u64, u32, u32), StoredTile>,
+    observer: Option<Box<store_observer::Observer>>,
 }
 
 struct ActiveSession {
@@ -224,22 +226,7 @@ impl HeifDecodeService {
             "heif-{}",
             self.next_session.fetch_add(1, Ordering::Relaxed) + 1
         );
-        let publication = self
-            .publication
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if cancellation.is_cancelled() {
-            return Err(MediaError::Cancelled);
-        }
-        if let Some(active) = state.active.take() {
-            active.cancellation.cancel();
-        }
-        let retired = std::mem::take(&mut state.tiles);
-        state.active = Some(ActiveSession {
+        self.install(ActiveSession {
             id: id.clone(),
             generation,
             access: HeifTileAccess::Shared,
@@ -249,11 +236,7 @@ impl HeifDecodeService {
             display_sharpening: apply_sharpening,
             cancellation,
             backend_plan,
-        });
-        // A single pending region may be the last owner of a native frame.
-        drop(state);
-        drop(publication);
-        drop(retired);
+        })?;
         Ok(HeifDecodeSession {
             id,
             generation,
@@ -265,6 +248,32 @@ impl HeifDecodeService {
             acceleration: selected_backend.acceleration(),
             status: HeifDecodeStatus::Decoding,
         })
+    }
+
+    fn install(&self, next: ActiveSession) -> Result<(), MediaError> {
+        let publication = self
+            .publication
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if next.cancellation.is_cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+        if let Some(active) = state.active.take() {
+            active.cancellation.cancel();
+        }
+        let notice = state.observe_replacement(&next);
+        let retired = std::mem::take(&mut state.tiles);
+        state.active = Some(next);
+        // A single pending region may be the last owner of a native frame.
+        drop(state);
+        drop(publication);
+        drop(retired);
+        drop(notice);
+        Ok(())
     }
 
     pub fn decode<F, G>(
@@ -613,6 +622,9 @@ impl HeifDecodeService {
     where
         F: FnMut(HeifTilePublication),
     {
+        // A consumer may cancel from publish(). Declare the notice first
+        // so even an unwinding callback releases publication before reporting.
+        let _notice;
         let _publication = self
             .publication
             .lock()
@@ -625,6 +637,7 @@ impl HeifDecodeService {
             if cancelled.load(Ordering::Acquire) || !active_matches(&state, session) {
                 return false;
             }
+            _notice = state.observe_publication();
             state.tiles.insert(
                 (session.id.clone(), session.generation, event.x, event.y),
                 tile,
@@ -646,18 +659,20 @@ impl HeifDecodeService {
     where
         G: FnMut(&HeifDiagnostics),
     {
+        let _notice;
         let _publication = self
             .publication
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         {
-            let state = self
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if cancelled.load(Ordering::Acquire) || !active_matches(&state, session) {
                 return false;
             }
+            _notice = state.observe_completion();
         }
         complete(&diagnostics);
         true
@@ -678,9 +693,11 @@ impl HeifDecodeService {
         // Native consumers abandon every unread region, including standalone
         // RGBA and JPEG buffers. Protocol readers can revisit published tiles.
         if active.access == HeifTileAccess::Take {
+            let notice = state.observe_cancel();
             let retired = std::mem::take(&mut state.tiles);
             drop(state);
             drop(retired);
+            drop(notice);
         }
         true
     }
@@ -705,11 +722,17 @@ impl HeifDecodeService {
     }
 
     fn remove_tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<StoredTile> {
-        self.state
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tile = state
             .tiles
-            .remove(&(session.to_owned(), generation, x, y))
+            .remove(&(session.to_owned(), generation, x, y))?;
+        let notice = state.observe_taken();
+        drop(state);
+        drop(notice);
+        Some(tile)
     }
 
     pub fn tile(&self, session: &str, generation: u64, x: u32, y: u32) -> Option<HeifTile> {

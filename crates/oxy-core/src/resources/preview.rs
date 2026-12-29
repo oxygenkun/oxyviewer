@@ -738,6 +738,16 @@ impl RenderQueue {
         }
         drop(work);
         self.work.1.notify_all();
+        // Removing one subscriber need not cancel a shared producer. A
+        // no-op can also leave an early cancellation for a racing admission.
+        if identity.level != RenderLevel::Thumbnail {
+            trace::record(|| {
+                format!(
+                    "event=cancel_request id={} changed={changed}",
+                    trace::id(request_id)
+                )
+            });
+        }
         changed
     }
 

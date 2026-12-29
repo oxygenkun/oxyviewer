@@ -985,6 +985,14 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   两者的归还时间均从本次请求起算。共享地址按最后观察到的释放计时。
 - `heif` 单列原生会话。会话可能在完成显示后随切图取消。
   同一编号既有原生会话又有普通回退请求时，不把其中一种归给最终画面。
+- 启用 `OXY_PREVIEW_TRACE=1` 后，按[同一会话的取消和归还](research/2026-12-30-gpui-cancel.md#when-the-tile-store-is-empty)
+  查 `heif` 或 WebView 的 `tiles.native`。从原生请求到取消看 `requestToCancelMs`，
+  从取消到工作线程完成看 `cancelToEndMs`。普通单图、邻图生产者和 HEIF 的
+  `withdrawal.requestToWithdrawalUs` 是 Core 处理撤回时距请求的微秒数。
+  `changed` 仅说明当时是否改变队列中的订阅或会话，共享生产仍可继续。
+- `tileStore.requestToReleaseMs` 截止到原生仓库确认归还。单次取用的 `taken` 要求已完成发布且全部取走，
+  `cancelled` 表示取消时清空，`discarded` 为丢弃的未取块数。`Shared` 取消后仍可读取，
+  直到 `replaced` 或 `shutdown`。采样结束前无归还证据则留空。不能用它推断显示纹理或 GPU 已释放。
 - [`neighborProducers`](research/2026-12-29-browse-admission.md#matching-neighbor-work-to-the-selection)
   按唯一发起入队的选择记录已启动的邻图 Full。命中或加入同一作业不会重复归属。
   `rank` 和 `generation` 来自原请求。各 `AtMs` 字段从选中起算，`cancelToEndUs` 表示

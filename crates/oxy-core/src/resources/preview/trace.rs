@@ -83,6 +83,21 @@ pub(in crate::resources) fn enabled() -> bool {
     TRACE.is_some()
 }
 
+// A session worker can outlive its last tile, or leave shared protocol
+// tiles behind. Only the store knows when its own entries are gone.
+pub(crate) fn heif_service() -> oxy_media::HeifDecodeService {
+    if !enabled() {
+        return oxy_media::HeifDecodeService::default();
+    }
+    oxy_media::HeifDecodeService::with_store_observer(|session, generation, reason, discarded| {
+        record(|| {
+            format!(
+                "event=heif_store_released session={session} generation={generation} reason={reason} discarded={discarded}"
+            )
+        });
+    })
+}
+
 pub(crate) fn record(line: impl FnOnce() -> String) {
     if let Some(trace) = &*TRACE {
         trace.record(line());

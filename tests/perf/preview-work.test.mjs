@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { summarizeReport, summarizeTrace } from "./preview-work.mjs";
+import { nativeZoomSessions, summarizeReport, summarizeTrace } from "./preview-work.mjs";
 
 const trace = (...events) => events.map((event, i) => `preview_trace us=${i} event=${event}`);
 
@@ -553,4 +553,94 @@ test("HEIF fallback, incomplete sessions and WebView traces never invent host ti
     "firstTileToMergeMs", "decodeMs", "cancelled"]) assert.equal(web[key], null);
   assert.equal(native.attemptToFirstTileMs, null);
   assert.equal(native.startToAttemptMs, 0.002);
+});
+
+const nativeTrace = (...events) => [...events.map(row => "preview_trace us=" + row), "preview_trace dropped=0"];
+const storeEvents = [
+  "100 event=heif_request id=full-7 generation=8 purpose=Selected",
+  "130 event=session_start id=full-7",
+  "150 event=heif_store id=full-7 session=heif-1 generation=8 access=Take",
+];
+const taken = "500 event=heif_store_released session=heif-1 generation=8 reason=taken discarded=0";
+
+test("matches HEIF tile stores across reordered rows without treating worker exit as release", () => {
+  const events = [...storeEvents, taken, "540 event=session_end id=full-7 cancelled=false",
+    "200 event=heif_request id=private generation=8 purpose=Selected",
+    "210 event=session_start id=private",
+    "220 event=heif_store id=private session=heif-2 generation=8 access=Shared",
+    "230 event=cancel_request id=private changed=true",
+    "300 event=session_end id=private cancelled=true cancelled_us=Some(235)",
+    "1800 event=heif_store_released session=heif-2 generation=8 reason=replaced discarded=9"];
+  const lines = nativeTrace(...events.toReversed());
+  const { heif } = nativeZoomSessions(lines);
+  assert.deepEqual(heif.get("full-7").timings.tileStore, {
+    access: "Take", requestToReleaseMs: 0.4, reason: "taken", discarded: 0,
+  });
+  const shared = heif.get("private").timings;
+  assert.deepEqual(shared.tileStore, { access: "Shared", requestToReleaseMs: 1.6, reason: "replaced", discarded: 9 });
+  assert.deepEqual(shared.withdrawal, { requestToWithdrawalUs: 30, changed: true });
+  assert.equal(heif.get("private").cancelledUs, 235);
+  const summary = summarizeTrace(lines);
+  assert.deepEqual(summary.heifSessions.find(s => s.selection === null), shared);
+  assert.doesNotMatch(JSON.stringify(summary), /private|full-7|heif-1|heif-2/);
+  const stopped = nativeZoomSessions(nativeTrace(...storeEvents, taken.replace("taken", "shutdown")));
+  assert.equal(stopped.heif.get("full-7").timings.tileStore.reason, "shutdown");
+  assert.equal(nativeZoomSessions(lines.with(-1, "preview_trace dropped=1")).heif.size, 0);
+});
+
+test("omits ambiguous store bindings and leaves an unverified HEIF release unknown", () => {
+  const read = (...events) => nativeZoomSessions(nativeTrace(...events)).heif.get("full-7").timings;
+  const [request, start, store] = storeEvents;
+  for (const bindings of [[], [store, store], [store, store.replace("full-7", "full-8")],
+    [store.replace("heif-1", "other")], [store.replace("generation=8", "generation=9")],
+    [store.replace("Take", "unknown")], [store.replace("150", "129")],
+    [store, "90 event=request id=full-7 level=Full priority=Loupe"]]) {
+    assert.ok(!("tileStore" in read(request, start, ...bindings, taken)));
+  }
+  for (const ends of [[], [taken, taken], [taken.replace("heif-1", "heif-2")],
+    [taken.replace("generation=8", "generation=9")], [taken.replace("500", "149")],
+    [taken.replace("taken", "other")], [taken + " id=full-8"], [taken.replace("discarded=0", "discarded=2")],
+    [taken.replace("discarded=0", "discarded=9007199254740992")]]) {
+    const row = read(...storeEvents, "290 event=session_end id=full-7 cancelled=true cancelled_us=Some(207)", ...ends);
+    assert.deepEqual(row.tileStore, { access: "Take", requestToReleaseMs: null, reason: null, discarded: null });
+    assert.ok(!("withdrawal" in row));
+  }
+  for (const reason of ["taken", "cancelled"]) {
+    const row = read(request, start, store.replace("Take", "Shared"), taken.replace("taken", reason));
+    assert.equal(row.tileStore.reason, null);
+  }
+  assert.equal(read(...storeEvents, taken.replace("taken", "cancelled")).tileStore.reason, "cancelled");
+  const nativeIds = storeEvents.map(row => row.replace("generation=8", "generation=9007199254740992"));
+  const matching = taken.replace("generation=8", "generation=9007199254740992");
+  const mismatch = taken.replace("generation=8", "generation=9007199254740993");
+  assert.equal(read(...nativeIds, mismatch).tileStore.requestToReleaseMs, null);
+  assert.equal(read(...nativeIds, matching).tileStore.requestToReleaseMs, 0.4);
+});
+
+test("keeps withdrawals with unique consumers independently of producer cancellation", () => {
+  const events = [
+    "10 event=request id=neighbor-3-1-8 level=Full priority=Preload",
+    "20 event=enqueue id=neighbor-3-1-8 job=5 queued_us=20",
+    "30 event=start job=5 level=Full",
+    "35 event=request id=full-4 level=Full priority=Loupe",
+    "38 event=join_active id=full-4 job=5",
+    "40 event=cancel_request id=neighbor-3-1-8 changed=true",
+    "60 event=end job=5 cancelled=false",
+    "70 event=request id=loupe-5 level=Preview priority=Loupe",
+    "80 event=enqueue id=loupe-5 job=6 queued_us=80",
+    "90 event=start job=6 level=Preview",
+    "115 event=end job=6 cancelled=true cancelled_us=Some(110)",
+  ];
+  const withdraw = "51 event=cancel_request id=full-4 changed=false";
+  const read = (...extra) => nativeZoomSessions(nativeTrace(...[...events, ...extra].toReversed()));
+  const { full, preview, neighborProducers } = read(withdraw, "91 event=cancel_request id=loupe-5 changed=true");
+  assert.deepEqual(full.get("full-4").withdrawal, { requestToWithdrawalUs: 16, changed: false });
+  assert.deepEqual(preview.get("loupe-5").withdrawal, { requestToWithdrawalUs: 21, changed: true });
+  assert.deepEqual(neighborProducers.get(3)[0].withdrawal, { requestToWithdrawalUs: 30, changed: true });
+  assert.equal(full.get("full-4").producer.cancelled, false);
+  assert.ok(!("withdrawal" in read().preview.get("loupe-5")));
+  for (const extra of [[], [withdraw, withdraw], [withdraw.replace("51", "34")],
+    [withdraw.replace("false", "0")], [withdraw, "31 event=heif_request id=full-4 generation=8"]]) {
+    assert.ok(!("withdrawal" in read(...extra).full.get("full-4")));
+  }
 });

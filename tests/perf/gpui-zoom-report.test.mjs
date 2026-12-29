@@ -1090,6 +1090,10 @@ test("separates a neighbor producer's cancellation from selection exit and both 
     resource: { serial: "5", openPins: 0, lastReleaseAtMs: 0.07, lastUnpinAtMs: 0.075 },
   }]);
   const variant = (from, to) => report(rows.map(row => row.replace(from, to)))[0].neighborProducers;
+  const withdrawn = report([...rows, event(230, "cancel_request id=neighbor-1-0-4 changed=true")]);
+  assert.deepEqual(withdrawn[0].neighborProducers[0].withdrawal,
+    { requestToWithdrawalUs: 115, changed: true });
+  assert.equal(withdrawn[0].neighborProducers[0].cancelledAtMs, 0.12);
   assert.equal(variant("cancelled_us=Some(220)", "cancelled_us=Some(500)")[0].cancelledAtMs, null);
   assert.equal(variant(" cancelled_us=Some(220)", "")[0].cancelToEndUs, null);
   assert.equal(variant("lease_begin", "untracked")[0].resource, null);

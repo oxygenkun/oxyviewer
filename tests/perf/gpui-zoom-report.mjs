@@ -475,6 +475,7 @@ function neighborTimeline(entries, selected) {
       lastReleaseAtMs: at(lease.released), lastUnpinAtMs: at(lease.unpinned),
     } : null;
     producers.push({ job, rank, generation, requestAtMs: at(requested), queuedAtMs: at(entry.queued), startAtMs: at(started),
+      ...(entry.withdrawal && { withdrawal: entry.withdrawal }),
       endAtMs: at(finished), cancelled, cancelledAtMs: at(cancelledUs),
       cancelToEndUs: cancelledUs === null ? null : finished - cancelledUs,
       resource: resource(entry.resource),
@@ -534,7 +535,8 @@ function timeline(results, requests, trace, senders) {
       ...(pair.views && { views: pair.views }),
       loupe: request("loupe"), full: request("full"),
       heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,
-        requestToCancelMs: elapsedMs(pair.heif, heif.cancelledUs), ...heif.timings } : null,
+        requestToCancelMs: heif.requestToCancelMs ?? null,
+        ...(heif.cancelToEndMs !== undefined && { cancelToEndMs: heif.cancelToEndMs }), ...heif.timings } : null,
     };
   });
 }

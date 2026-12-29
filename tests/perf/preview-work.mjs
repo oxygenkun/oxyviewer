@@ -151,10 +151,50 @@ function selectedFullWaits(rows, requests, admissions) {
     saturatedUs: distribution(waits.map(wait => wait.saturatedUs)) };
 }
 
+// A consumer can withdraw from a shared producer that keeps running. A
+// negative reply still establishes when Core processed the withdrawal.
+function consumerWithdrawal(events) {
+  const cancels = events.filter(row => row.event === "cancel_request");
+  if (cancels.length !== 1) return;
+  const requests = events.filter(row => row.event === "request" || row.event === "heif_request");
+  const [cancel] = cancels;
+  if (requests.length !== 1 || requests[0].malformed || cancel.malformed ||
+      !["true", "false"].includes(cancel.changed)) return;
+  const requested = quantity(requests[0].us), withdrawn = quantity(cancel.us);
+  if (!(requested <= withdrawn)) return;
+  return { withdrawal: { requestToWithdrawalUs: withdrawn - requested, changed: cancel.changed === "true" } };
+}
+
+const storeKey = row => row.session + "/" + row.generation;
+
+// Store release can precede worker exit (Take) or follow it by a later
+// session (Shared). A store binding alone cannot establish a release.
+function tileStoreTiming(request, start, store, stores) {
+  if (!store || store.malformed || request.malformed || start.malformed ||
+      !["Take", "Shared"].includes(store.access) || !isU64(/^heif-([1-9]\d*)$/.exec(store.session)?.[1]) ||
+      !isU64(store.generation) || store.generation !== request.generation) return;
+  const events = stores.get(storeKey(store));
+  if (events?.filter(row => row.event === "heif_store").length !== 1) return;
+  const requested = quantity(request.us), started = quantity(start.us), bound = quantity(store.us);
+  if (!(requested <= started && started <= bound)) return;
+  const { access } = store;
+  const unknown = { access, requestToReleaseMs: null, reason: null, discarded: null };
+  const ends = events.filter(row => row.event === "heif_store_released");
+  if (ends.length !== 1 || ends[0].malformed || ("id" in ends[0] && ends[0].id !== request.id)) return unknown;
+  const [{ reason, discarded, us }] = ends;
+  const count = quantity(discarded), released = quantity(us);
+  if (!(bound <= released) || count === undefined ||
+      !["taken", "cancelled", "replaced", "shutdown"].includes(reason) ||
+      (access === "Shared" && (reason === "taken" || reason === "cancelled")) ||
+      (reason === "taken" && count !== 0)) return unknown;
+  return { access, requestToReleaseMs: (released - requested) / 1000, reason, discarded: count };
+}
+
 // A native HEIF session can stream before decode finishes. Keep producer and
 // host intervals separate and never use the order of lines as a clock.
 function heifSessions(rows) {
   const sessions = new Map();
+  const stores = Map.groupBy(rows.filter(row => row.event === "heif_store" || row.event === "heif_store_released"), storeKey);
   for (const [id, events] of Map.groupBy(rows, row => row.id)) {
     if (!id || id === "other" || !events.some(row => row.event === "session_start")) continue;
     const byStage = Map.groupBy(events, row => row.event === "loupe_stage" ? row.stage : row.event);
@@ -168,6 +208,8 @@ function heifSessions(rows) {
     const complete = one("heif_complete");
     const duration = key => /^\d+$/.test(complete?.[key]) ? Number(complete[key]) : null;
     const selection = /^full-(\d+)$/.exec(id)?.[1];
+    const tileStore = !byStage.has("request") &&
+      tileStoreTiming(one("heif_request"), one("session_start"), one("heif_store"), stores);
     const timings = {
       selection: selection ? Number(selection) : null,
       attempts: byStage.get("heif_attempt")?.length ?? null,
@@ -181,10 +223,17 @@ function heifSessions(rows) {
       mergeToFocusMs: ms("FirstTileMerged", "FocusProxy"),
       focusToViewportMs: ms("FocusProxy", "ViewportProxy"),
       completeToFullMergeMs: ms("heif_complete", "FullMerged"),
+      ...(tileStore && { tileStore }),
+      ...consumerWithdrawal(events),
       cancelled: one("session_end")?.cancelled === "true" ? true : one("session_end")?.cancelled === "false" ? false : null,
     };
-    sessions.set(id, { generation: one("heif_request").generation, timings,
-      cancelledUs: timings.cancelled ? optional(one("session_end")?.cancelled_us) : undefined,
+    const requested = quantity(one("heif_request").us), ended = quantity(one("session_end")?.us);
+    const cancelled = timings.cancelled ? optional(one("session_end")?.cancelled_us) : undefined;
+    const cancelledUs = requested <= cancelled && cancelled <= ended &&
+      quantity(one("session_start").us) <= ended ? cancelled : undefined;
+    sessions.set(id, { generation: one("heif_request").generation, timings, cancelledUs,
+      ...(cancelledUs !== undefined && { requestToCancelMs: (cancelledUs - requested) / 1000,
+        cancelToEndMs: (ended - cancelledUs) / 1000 }),
       queueMs: ms("session_enqueue", "session_start", "queued_us"),
       workerMs: ms("session_start", "session_end") });
   }
@@ -445,6 +494,7 @@ function imageRequests(rows) {
       const firstResource = media?.serial !== end?.serial && neighborLease(media);
       const entries = neighborProducers.get(selection) ?? [];
       entries.push({ job: Number(job), rank, generation, requested, queued, started, finished,
+        ...consumerWithdrawal(byId.get(enqueue.id)),
         cancelled: producer.cancelled, cancelledUs: requested <= cancelled && cancelled <= finished ? cancelled : null,
         resource: neighborLease(end), ...(firstResource && { firstResource }) });
       neighborProducers.set(selection, entries);
@@ -477,6 +527,7 @@ function imageRequests(rows) {
     const requests = consumer.level === "Full" ? full : preview;
     requests.set(id, {
       job: Number(admission.job), admission: admission.event,
+      ...consumerWithdrawal(events),
       ...(reused ? { reusedRawJob: donor } : {}),
       admissionUs: elapsed(consumer.us, admission.queued_us ?? admission.us),
       resource: lifetime(resourceFor(descriptor)),

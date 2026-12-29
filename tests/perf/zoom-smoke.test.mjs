@@ -279,6 +279,27 @@ function tileSession() {
 
 const tileDetails = report => zoomReport([report]).sessions[0].samples[0].tiles;
 
+test("WebView keeps native cancellation, withdrawal and shared tile release separate from cleanup", () => {
+  const report = tileSession();
+  report.nativeLines.splice(-1, 0,
+    "preview_trace us=100300 event=heif_store id=private-id session=heif-32 generation=9 access=Shared",
+    "preview_trace us=124000 event=cancel_request id=private-id changed=true",
+    "preview_trace us=129000 event=session_end id=private-id cancelled=true cancelled_us=Some(123000)");
+  const tiles = tileDetails(report);
+  assert.equal(tiles.fullFrameToCleanupMs, 6);
+  assert.equal(tiles.native.requestToCancelMs, 23);
+  assert.equal(tiles.native.cancelToEndMs, 6);
+  assert.deepEqual(tiles.native.withdrawal, { requestToWithdrawalUs: 24000, changed: true });
+  assert.equal(tiles.native.tileStore.requestToReleaseMs, null);
+  report.nativeLines.splice(-1, 0,
+    "preview_trace us=188000 event=heif_store_released session=heif-32 generation=9 reason=replaced discarded=8");
+  assert.deepEqual(tileDetails(report).native.tileStore,
+    { access: "Shared", requestToReleaseMs: 88, reason: "replaced", discarded: 8 });
+  assert.ok(!/private-id|heif-32/.test(JSON.stringify(zoomReport([report]))));
+  report.nativeLines[report.nativeLines.length - 3] = report.nativeLines.at(-3).replace("123000", "130000");
+  assert.ok(!("cancelToEndMs" in tileDetails(report).native));
+});
+
 test("WebView uses the drawn generation and keeps native durations in the producer clock", () => {
   const report = tileSession();
   assert.deepEqual(tileDetails(report), {

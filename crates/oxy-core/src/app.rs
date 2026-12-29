@@ -19,7 +19,7 @@ use crate::{
         cache::CacheManager,
         diagnostics::{DebugSnapshotCache, QueueDiagnostics},
         metadata::MetadataQueue,
-        preview::PreviewQueue,
+        preview::{PreviewQueue, trace},
         service::ResourceService,
     },
     runtime::CoreRuntime,
@@ -148,7 +148,7 @@ impl OxyApp {
             cache.clone(),
         );
         let jobs = Arc::new(JobRegistry::default());
-        let heif = Arc::new(oxy_media::HeifDecodeService::default());
+        let heif = Arc::new(trace::heif_service());
         let resource_service = Arc::new(ResourceService {
             heif_bases: Default::default(),
             runtime: runtime.clone(),
