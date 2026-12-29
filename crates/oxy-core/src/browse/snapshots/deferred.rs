@@ -11,6 +11,27 @@ pub(super) fn prefer_names(directory: &Path) -> bool {
             .is_ok_and(|metadata| metadata.is_dir() && metadata.len() >= 128 * 1024)
 }
 
+/// A scheduling hint only. Neither keep the listing alive nor wait for its
+/// mutex under the index queue lock. The reader rechecks the current slot.
+#[derive(Clone)]
+pub(crate) struct PendingListing(std::sync::Weak<Slot>);
+
+impl PendingListing {
+    pub(crate) fn still_pending(&self) -> bool {
+        self.0.upgrade().is_some_and(|slot| {
+            slot.state
+                .try_lock()
+                .is_none_or(|state| state.listing_pending())
+        })
+    }
+}
+
+impl SnapshotState {
+    fn listing_pending(&self) -> bool {
+        self.validating && self.current.as_ref().is_some_and(|s| s.names().is_some())
+    }
+}
+
 impl BrowseSnapshots {
     pub(super) fn try_name_listing(
         &self,
@@ -72,24 +93,34 @@ impl BrowseSnapshots {
         })
     }
 
+    fn existing_slot(&self, root: &Path, directory: &Path) -> Option<Arc<Slot>> {
+        self.directory_snapshots
+            .slots
+            .lock()
+            .get(&(root.to_owned(), directory.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn pending_listing(&self, root: &Path, directory: &Path) -> Option<PendingListing> {
+        let slot = self.existing_slot(root, directory)?;
+        slot.state
+            .lock()
+            .listing_pending()
+            .then(|| PendingListing(Arc::downgrade(&slot)))
+    }
+
     pub(crate) fn wait_for_listing(
         &self,
         root: &Path,
         directory: &Path,
         cancelled: impl Fn() -> bool,
     ) {
-        let Some(slot) = self
-            .directory_snapshots
-            .slots
-            .lock()
-            .get(&(root.to_owned(), directory.to_owned()))
-            .cloned()
-        else {
+        let Some(slot) = self.existing_slot(root, directory) else {
             return;
         };
         while !cancelled() && !self.foreground.is_stopped() {
             let mut state = slot.state.lock();
-            if !state.validating || state.current.as_ref().is_none_or(|s| s.names().is_none()) {
+            if !state.listing_pending() {
                 break;
             }
             slot.completed
@@ -203,18 +234,23 @@ mod tests {
         fs::write(root.join("b.jpg"), b"defg").unwrap();
         let library = Library::in_memory().unwrap();
         let snapshots = &library.snapshots;
-        let slot = snapshots.directory_slot(&root, &root).unwrap();
-        let read = snapshots
-            .try_name_listing(
-                &root,
-                &root,
+        let read = snapshots.test_name_listing(&root);
+        test(snapshots, &root, read);
+    }
+
+    impl BrowseSnapshots {
+        pub(crate) fn test_name_listing(&self, root: &Path) -> DirectoryRead {
+            let slot = self.directory_slot(root, root).unwrap();
+            self.try_name_listing(
+                root,
+                root,
                 &slot,
                 0,
                 &mut ScanContext::Background,
                 &mut |_| {},
             )
-            .unwrap();
-        test(snapshots, &root, read);
+            .unwrap()
+        }
     }
 
     fn one() -> AssetQuery {

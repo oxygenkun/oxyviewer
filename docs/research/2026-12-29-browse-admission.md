@@ -70,3 +70,78 @@ Missing or duplicate admissions cannot establish ownership. A job with
 no end event may still have an observed first resource. The report keeps
 the missing endpoints empty. No additional events are needed for this
 analysis.
+
+## Waiting for a first page to finish
+
+The first name page can answer quickly while full validation waits for
+quiet. An index worker used to wait for that list inside the migration
+gate. A later root could wait until browsing stopped even when it had
+only one photo. The worker now keeps the scan reservation and directory
+position, yields the gate and waits only when no other plan can run.
+Weak references let it check readiness without blocking or retaining
+snapshots. The normal read rechecks the current slot and freshness.
+
+The isolated scheduler test is
+`provisional_page_leaves_the_worker_and_migration_gate_available_to_another_root`.
+With continuous foreground activity the original worker needed the
+two-second test cancellation to leave its first turn. A first fix allowed
+a new root through but still slept if two roots were waiting and a
+foreground query completed the second one first. Checking other pending
+listings at the existing cancellation checkpoints fixed that case too.
+The test verifies that B can write before A and that a file arriving
+after validation does not get into A through a redundant scan.
+
+### Release comparison
+
+Compare the Release Core libraries built for GPUI, using the same native
+dependencies. The baseline precedes this series. Each process opened
+root A with 4,096 hard links to a temporary copy of a real JPEG on APFS
+and requested two names. Only directory scale uses repeated content.
+After the page returned, issue 18 distinct local JPEG Full requests 80 ms
+apart at Loupe priority. Resolve, release the UI lease and materialize
+through the read lease each time. Just before request 8 register root B,
+with one JPEG and one subdirectory. Observe `LibraryDirectoriesIndexed`
+and `LibraryIndexed` from the Core event receiver. No UI rendering,
+texture upload or zoom input is part of these timings.
+
+Each arm used fresh application state and shared OS caches. Use F for
+the final worker, B for baseline and S for the same reads in isolation
+without either root. Order was F B B F F B, then S B F F B S B F S.
+Times below are ms from the first request except the initial page and
+the interval from B registration to its tree event.
+
+| Arm | Page | A tree | B request | B tree | B wait | B complete | A complete |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| B1 | 7 | 327 | 560 | 1722 | 1162 | 1736 | 1888 |
+| F1 | 5 | 328 | 570 | 893 | 323 | 1714 | 1885 |
+| B2 | 4 | 328 | 570 | 1714 | 1144 | 1729 | 1887 |
+| F2 | 4 | 324 | 569 | 883 | 314 | 1706 | 1879 |
+| B3 | 5 | 326 | 570 | 1717 | 1147 | 1731 | 1892 |
+| F3 | 4 | 325 | 568 | 896 | 328 | 1720 | 1904 |
+| B4 | 4 | 327 | 568 | 1719 | 1151 | 1736 | 1893 |
+| F4 | 4 | 327 | 570 | 877 | 307 | 1725 | 1907 |
+| B5 | 5 | 324 | 561 | 1716 | 1155 | 1730 | 1876 |
+| F5 | 4 | 320 | 564 | 885 | 321 | 1717 | 1883 |
+| B6 | 4 | 323 | 562 | 1693 | 1131 | 1702 | 1842 |
+| F6 | 4 | 325 | 570 | 887 | 317 | 1715 | 1881 |
+
+Median time from registration to the second tree fell from 1,149 to
+319 ms. All six trees arrived during browsing, compared with zero on
+the baseline. The initial trial with only one pending listing also gave
+1,144–1,152 vs 318–325 ms in three pairs. The final comparison above
+includes the second-listing fix. Publication of the complete asset index
+still waits for quiet. Both counts were correct in all runs. All 15
+final processes ended with zero UI and read leases and completed shutdown.
+
+| Full read arm | Reads | Median | P95 | Maximum | Median for reads 8–18 | P95 for reads 8–18 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Isolated | 54 | 6.146 | 11.907 | 13.496 | 6.463 | 8.935 |
+| Baseline | 108 | 6.256 | 10.462 | 12.809 | 6.364 | 8.708 |
+| Final | 108 | 6.709 | 11.962 | 16.946 | 6.867 | 8.953 |
+
+The slowest final read preceded B registration. After registration the
+per-run maxima changed by +2.942, +0.057, −1.089, −0.432, −0.015 and
+−0.098 ms. Retain the scheduling fix for earlier directory availability.
+The larger aggregate read times warrant tracking. These samples cannot
+establish an improvement in foreground latency or meet the separate
+100,000-file first-paint and visible-zoom criteria.

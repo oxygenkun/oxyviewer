@@ -812,6 +812,7 @@ impl BrowseSnapshots {
 }
 
 mod deferred;
+pub(crate) use deferred::PendingListing;
 
 impl BrowseSnapshots {
     pub(crate) fn tag_warm_assets(

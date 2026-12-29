@@ -310,6 +310,108 @@ fn fill_directory(root: &Path, count: usize) {
     }
 }
 
+// Turn a regression that waits forever on validation into a bounded failure.
+fn run_before_validation(worker: &mut Worker<'_>, turn: Turn) {
+    let token = Arc::clone(&turn.token);
+    let observed = Arc::clone(&token);
+    std::thread::scope(|scope| {
+        let (done, wait) = std::sync::mpsc::channel();
+        scope.spawn(move || {
+            if wait.recv_timeout(Duration::from_secs(2)).is_err() {
+                token.store(true, Ordering::Release);
+            }
+        });
+        worker.run_turn(turn);
+        let _ = done.send(());
+    });
+    assert!(
+        !observed.load(Ordering::Acquire),
+        "blocked on a provisional listing"
+    );
+}
+
+#[test]
+fn provisional_page_leaves_the_worker_and_migration_gate_available_to_another_root() {
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let first = base.join("first");
+    let second = base.join("second");
+    fill_directory(&first, 2);
+    fill_directory(&second, 1);
+    let queue = manual_queue(&[&first, &second]);
+    let (app, events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    let snapshots = &queue.library.snapshots;
+    let names = snapshots.test_name_listing(&first);
+    snapshots.test_name_listing(&second);
+    queue.schedule(app.clone(), first.clone());
+    worker.run_turn(queue.next().unwrap());
+    let scan = queue.asset_search_state(&first).0.unwrap();
+    assert!(matches!(
+        events.try_recv(),
+        Ok(CoreEvent::LibraryDirectoriesIndexed(_))
+    ));
+
+    // A stalled validation cannot occupy the worker inside the cutover lock.
+    let foreground = queue.library.foreground.enter_continuation();
+    let turn = queue.next().unwrap();
+    run_before_validation(&mut worker, turn);
+    assert_eq!(queue.asset_search_state(&first), (Some(scan), true));
+    let waiting = queue.next().unwrap();
+    assert!(waiting.deferred);
+    let gate = queue.library.index_gate.try_lock().unwrap();
+    queue.schedule(app.clone(), second.clone());
+    drop(gate);
+    worker.run_turn(waiting);
+    let discover = queue.next().unwrap();
+    assert_eq!(discover.root, second);
+    worker.run_turn(discover);
+    assert!(
+        matches!(events.try_recv(), Ok(CoreEvent::LibraryDirectoriesIndexed(update)) if update.root_path == second)
+    );
+    let second_scan = queue.asset_search_state(&second).0.unwrap();
+    run_before_validation(&mut worker, queue.next().unwrap());
+
+    // Both roots are parked. Completing the other listing after selection
+    // must also release the waiter, even without another enqueue.
+    let waiting = queue.next().unwrap();
+    assert!(waiting.deferred && waiting.root == first);
+    snapshots
+        .browse_directory(&second, &second, |_| {})
+        .unwrap();
+    run_before_validation(&mut worker, waiting);
+    assert_eq!(queue.asset_search_state(&first), (Some(scan), true));
+    let resumed = queue.next().unwrap();
+    assert!(resumed.root == second && !resumed.deferred);
+    worker.run_turn(resumed);
+    assert_eq!(committed_assets(&queue, second_scan), 1);
+    assert_eq!(committed_assets(&queue, scan), 0);
+
+    let full = snapshots.browse_directory(&first, &first, |_| {}).unwrap();
+    assert_eq!(full.revision, names.revision);
+    fs::write(first.join("late.jpg"), b"late").unwrap();
+    let resumed = queue.next().unwrap();
+    assert!(resumed.root == first && !resumed.deferred);
+    worker.run_turn(resumed);
+    assert_eq!(committed_assets(&queue, scan), 2);
+    drop(foreground);
+    while let Some(turn) = queue.next() {
+        worker.run_turn(turn);
+    }
+    assert_eq!(committed_assets(&queue, scan), 2);
+    assert_eq!(
+        events
+            .try_iter()
+            .filter(|e| matches!(e, CoreEvent::LibraryIndexed(_)))
+            .count(),
+        2
+    );
+}
+
 #[test]
 fn new_root_yields_then_indexes_during_continuous_browsing() {
     let temp = tempdir().unwrap();
@@ -451,7 +553,7 @@ fn migration_restarts_a_deferred_ancestor_while_another_root_waits_for_idle() {
     let foreground = defer_final_commit(&mut worker, child);
     let old_scan = queue.asset_search_state(&b).0.unwrap();
     let waiting = queue.next().unwrap();
-    assert!(waiting.wait_for_idle && waiting.root == a);
+    assert!(waiting.deferred && waiting.root == a);
 
     // Repeat the index portion of folder_migration::commit.
     {
@@ -474,7 +576,7 @@ fn migration_restarts_a_deferred_ancestor_while_another_root_waits_for_idle() {
     assert!(cancelled.root == b && cancelled.token.load(Ordering::Acquire));
     worker.run_turn(cancelled);
     let restart = queue.next().unwrap();
-    assert!(restart.root == b && !restart.wait_for_idle);
+    assert!(restart.root == b && !restart.deferred);
     worker.run_turn(restart);
     assert_ne!(queue.asset_search_state(&b).0.unwrap(), old_scan);
     assert!(queue.search(&b, "moved").unwrap().matches.is_empty());
@@ -511,7 +613,7 @@ fn deferred_completion_rechecks_migration_and_refresh_before_cleanup() {
         worker.run_turn(queue.next().unwrap());
         let foreground = defer_final_commit(&mut worker, queue.next().unwrap());
         let waiting = queue.next().unwrap();
-        assert!(waiting.wait_for_idle);
+        assert!(waiting.deferred);
         fs::File::create(root.join("new.jpg")).unwrap();
         if refresh {
             queue.refresh(app.clone(), &root).unwrap();

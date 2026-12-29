@@ -2,6 +2,7 @@
 //! asset plans rotate after each commit, with at most two partially written
 //! directory listings retained across all roots.
 use super::*;
+use crate::browse::snapshots::PendingListing;
 use crate::library::index::{AssetPlan, AssetStep, ScanAdmission};
 use parking_lot::MutexGuard;
 
@@ -11,12 +12,22 @@ pub(super) struct Turn {
     root: PathBuf,
     pub(super) token: Arc<AtomicBool>,
     assets: bool,
-    wait_for_idle: bool,
+    deferred: bool,
 }
 
 impl Active {
-    fn runnable_while_busy(&self) -> bool {
-        self.cancelled.load(Ordering::Acquire)
+    fn runnable(&self, busy: bool) -> bool {
+        if self.cancelled.load(Ordering::Acquire) {
+            return true;
+        }
+        if self
+            .pending_listing
+            .as_ref()
+            .is_some_and(PendingListing::still_pending)
+        {
+            return false;
+        }
+        !busy
             || self
                 .progress
                 .as_ref()
@@ -31,7 +42,7 @@ impl LibraryIndexWork {
         self.active
             .iter()
             .chain(&self.ready)
-            .filter(|plan| plan.runnable_while_busy())
+            .filter(|plan| plan.runnable(true))
             .nth(MAX_BUFFERED_DIRECTORIES)
             .is_none()
     }
@@ -54,13 +65,9 @@ impl LibraryIndexWork {
             let next = self.ready.iter().position(|item| item.buffered)?;
             return self.ready.remove(next);
         }
-        if busy {
-            // A completed listing has no directories left to visit. Keep
-            // its scan ID but let runnable roots use the worker first.
-            let next = self.ready.iter().position(Active::runnable_while_busy)?;
-            return self.ready.remove(next);
-        }
-        self.ready.pop_front()
+        // Skip provisional listings and, while busy, deferred cleanup.
+        let next = self.ready.iter().position(|item| item.runnable(busy))?;
+        self.ready.remove(next)
     }
 
     fn activate(&mut self, active: Active) -> Turn {
@@ -68,7 +75,7 @@ impl LibraryIndexWork {
             root: active.root.clone(),
             token: Arc::clone(&active.cancelled),
             assets: active.progress.is_some(),
-            wait_for_idle: false,
+            deferred: false,
         };
         self.active = Some(active);
         turn
@@ -82,6 +89,7 @@ impl LibraryIndexWork {
             cancelled: Arc::new(AtomicBool::new(false)),
             progress: None,
             buffered: false,
+            pending_listing: None,
         })
     }
 }
@@ -96,12 +104,18 @@ impl LibraryIndexQueue {
         if let Some(root) = work.pending.pop_front() {
             return Some(work.start_discovery(root));
         }
-        if let Some(ready) = work.ready.pop_front() {
-            // Only deferred completions remain. Arm under the same lock as
+        // A foreground query can finish validation before the next quiet period.
+        let deferred = work
+            .ready
+            .iter()
+            .position(|a| a.pending_listing.is_some())
+            .unwrap_or(0);
+        if let Some(ready) = work.ready.remove(deferred) {
+            // Only deferred plans remain. Arm under the same lock as
             // enqueue so a new root cannot miss the wakeup.
-            self.interrupt_idle_wait.store(false, Ordering::Release);
+            self.interrupt_wait.store(false, Ordering::Release);
             let mut turn = work.activate(ready);
-            turn.wait_for_idle = true;
+            turn.deferred = true;
             return Some(turn);
         }
         work.running = false;
@@ -140,10 +154,31 @@ impl<'a> Worker<'a> {
     fn run_turn(&mut self, turn: Turn) {
         let queue = self.queue;
         let cancelled = || turn.token.load(Ordering::Acquire) || self.app.is_stopping();
-        if turn.wait_for_idle
+        if turn.deferred
             && let Some(plan) = self.plans.get(&turn.root)
         {
-            plan.wait_for_idle(|| cancelled() || queue.interrupt_idle_wait.load(Ordering::Acquire));
+            // A foreground filter may complete a different parked root.
+            // Check its weak hint at the existing cancellation checkpoints.
+            let interrupted = || {
+                queue.interrupt_wait.load(Ordering::Acquire)
+                    || (plan.pending_listing.is_some()
+                        && self.plans.iter().any(|(root, other)| {
+                            root != &turn.root
+                                && other
+                                    .pending_listing
+                                    .as_ref()
+                                    .is_some_and(|wait| !wait.still_pending())
+                        }))
+            };
+            plan.wait_for_resume(|| cancelled() || interrupted());
+            // Let runnable roots proceed without readmitting the stalled scan.
+            if plan.pending_listing.is_some()
+                && interrupted()
+                && let Some(plan) = self.plans.remove(&turn.root)
+            {
+                self.finish(turn, Ok(Outcome::Ready(plan)));
+                return;
+            }
         }
         let Some(gate) = queue.library.lock_index(&cancelled) else {
             self.plans.remove(&turn.root);
@@ -276,6 +311,7 @@ impl<'a> Worker<'a> {
             match &result {
                 Ok(Outcome::Ready(plan)) => {
                     active.buffered = plan.has_buffered_directory();
+                    active.pending_listing = plan.pending_listing.clone();
                     work.after_buffered_write = active.buffered;
                     work.ready.push_back(active);
                     None

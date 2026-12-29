@@ -24,7 +24,7 @@ pub(crate) struct LibraryIndexQueue {
     files: Arc<FsCatalog>,
     work: Arc<Mutex<LibraryIndexWork>>,
     // The foreground gate polls cancellation without taking the queue lock.
-    interrupt_idle_wait: Arc<AtomicBool>,
+    interrupt_wait: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -55,6 +55,7 @@ struct Active {
     cancelled: Arc<AtomicBool>,
     progress: Option<IndexProgress>,
     buffered: bool,
+    pending_listing: Option<crate::browse::snapshots::PendingListing>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,7 +70,7 @@ impl LibraryIndexQueue {
             library,
             files,
             work: Arc::default(),
-            interrupt_idle_wait: Arc::default(),
+            interrupt_wait: Arc::default(),
         }
     }
 
@@ -90,7 +91,7 @@ impl LibraryIndexQueue {
         work.failures.remove(root);
         if let Some(active) = work.activity(root) {
             active.cancelled.store(true, Ordering::Release);
-            self.interrupt_idle_wait.store(true, Ordering::Release);
+            self.interrupt_wait.store(true, Ordering::Release);
         }
     }
 
@@ -129,7 +130,7 @@ impl LibraryIndexQueue {
             }
             work.failures.remove(&root);
             work.pending.push_back(root);
-            self.interrupt_idle_wait.store(true, Ordering::Release);
+            self.interrupt_wait.store(true, Ordering::Release);
             if work.running {
                 return;
             }

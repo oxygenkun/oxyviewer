@@ -48,8 +48,9 @@ pub(in crate::library) struct AssetPlan<'a> {
     index_started: Instant,
     directories: VecDeque<PathBuf>,
     stats: IndexStats,
-    first_error: Option<LibraryError>,
+    first_error: Option<Box<LibraryError>>,
     buffered: Option<BufferedDirectory>,
+    pub(in crate::library) pending_listing: Option<crate::browse::snapshots::PendingListing>,
 }
 
 /// Exactly the summaries from the first read, even if the directory changes
@@ -64,11 +65,16 @@ impl AssetPlan<'_> {
         self.buffered.is_some()
     }
 
-    pub(in crate::library) fn wait_for_idle(&self, interrupted: impl Fn() -> bool) {
-        self.reservation
-            .library
-            .foreground
-            .wait_for_background_or_cancel(&|| self.reservation.invalidated() || interrupted());
+    pub(in crate::library) fn wait_for_resume(&self, interrupted: impl Fn() -> bool) {
+        let stop = || self.reservation.invalidated() || interrupted();
+        let library = self.reservation.library;
+        if let Some(directory) = self.directories.front() {
+            library
+                .snapshots
+                .wait_for_listing(&self.reservation.root, directory, stop);
+        } else {
+            library.foreground.wait_for_background_or_cancel(&stop);
+        }
     }
 
     pub(in crate::library) fn progress(&self) -> IndexProgress {
@@ -239,6 +245,7 @@ impl Library {
             },
             first_error: None,
             buffered: None,
+            pending_listing: None,
         }))
     }
 
@@ -283,7 +290,17 @@ impl Library {
             report_progress(progress.clone());
             checkpoint();
             plan.admission.checkpoint(&self.foreground, &cancelled);
-            self.snapshots.wait_for_listing(root, &directory, cancelled);
+            if matches!(plan.admission, ScanAdmission::Background(_)) {
+                // A first name page can wait for quiet indefinitely. Keep the
+                // same visit at the front and wait outside the migration gate.
+                plan.pending_listing = self.snapshots.pending_listing(root, &directory);
+                if plan.pending_listing.is_some() {
+                    plan.directories.push_front(directory);
+                    return Ok(AssetStep::More);
+                }
+            } else {
+                self.snapshots.wait_for_listing(root, &directory, cancelled);
+            }
             if stopped() {
                 return Ok(AssetStep::Cancelled);
             }
@@ -349,7 +366,7 @@ impl Library {
                 if is_root {
                     return Err(error);
                 }
-                plan.first_error.get_or_insert(error);
+                plan.first_error.get_or_insert_with(|| Box::new(error));
             }
         }
         if stopped() {
@@ -359,7 +376,7 @@ impl Library {
             return Ok(AssetStep::More);
         }
         if let Some(error) = plan.first_error.take() {
-            return Err(error);
+            return Err(*error);
         }
         // A deferred plan keeps its scan reservation and counts only.
         plan.directories = VecDeque::new();
