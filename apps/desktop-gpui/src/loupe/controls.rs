@@ -630,7 +630,20 @@ impl Viewer {
             Filmstrip::default()
         });
         let (scroll, range) = state.update(cx, |strip, _| {
+            let anchored = strip.anchor == Some((position, geometry));
+            let before = strip.scroll.offset().x;
             let range = strip.layout(geometry, position, len);
+            let offset = strip.scroll.offset().x;
+            let motion = self.grid.thumbnail_motion();
+            // Recentring and clamping after deletion are not user motion.
+            if !anchored || offset != before {
+                *motion = Default::default();
+            }
+            motion.observe(
+                -f32::from(offset),
+                geometry.viewport,
+                std::time::Instant::now(),
+            );
             (strip.scroll.clone(), range)
         });
         self.photo_viewport(range.clone());

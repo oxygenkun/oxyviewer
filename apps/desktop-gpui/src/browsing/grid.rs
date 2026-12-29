@@ -51,6 +51,7 @@ pub struct Grid {
     pub epoch: usize,
     pub images: HashMap<usize, Option<Thumbnail>>,
     pub thumbnails: ThumbnailSchedule,
+    pub(crate) tracking_filmstrip: bool,
     // Snapshot slots can include gaps. Scheduler ranges index the dense
     // list of loaded, visible photos, never placeholder cards.
     pub(crate) viewport: Range<usize>,
@@ -197,16 +198,24 @@ impl Grid {
         }
     }
 
+    // Completion can refill a slot before the new view's first measurement.
+    // Never compare a filmstrip offset with a row in the grid.
+    pub(crate) fn thumbnail_motion(&mut self) -> &mut oxy_core::resources::motion::ScrollMotion {
+        let filmstrip = !self.shown;
+        if self.tracking_filmstrip != filmstrip {
+            self.tracking_filmstrip = filmstrip;
+            self.thumbnails.grid_motion = Default::default();
+        }
+        &mut self.thumbnails.grid_motion
+    }
+
     fn next(
         &mut self,
         order: &[usize],
         len: usize,
         matches: Option<&[usize]>,
     ) -> Option<(usize, PreviewPriority)> {
-        if !self.shown {
-            // The horizontal filmstrip shares the slots, not the grid's motion.
-            self.thumbnails.grid_motion = Default::default();
-        }
+        self.thumbnail_motion();
         self.thumbnails.next(
             order,
             self.visible.clone(),
@@ -523,13 +532,16 @@ impl Viewer {
                         view.photo_viewport(view.grid.visible_photos(visible.clone(), count));
                         view.grid.max_rows = view.grid.max_rows.max(visible.len());
                         if !view.grid.thumbnails_complete(&view.session) {
-                            let scroll = view.grid.scroll.0.borrow();
-                            view.grid.thumbnails.grid_motion.observe(
-                                -f32::from(scroll.base_handle.offset().y),
-                                scroll.base_handle.bounds().size.height.into(),
-                                Instant::now(),
-                            );
-                            drop(scroll);
+                            let (offset, extent) = {
+                                let scroll = view.grid.scroll.0.borrow();
+                                (
+                                    -f32::from(scroll.base_handle.offset().y),
+                                    scroll.base_handle.bounds().size.height.into(),
+                                )
+                            };
+                            view.grid
+                                .thumbnail_motion()
+                                .observe(offset, extent, Instant::now());
                             view.pump(cx);
                         }
                         view.summaries(cx);
@@ -1100,6 +1112,43 @@ mod tests {
         }
         assert!(grid.thumbnails.grid_motion.current(now).is_none());
         assert_eq!(grid.next(&order, 12, None), None);
+    }
+
+    #[test]
+    fn filmstrip_uses_its_own_speed_and_releases_direction_on_grid_return() {
+        use std::time::Duration;
+        let order: Vec<_> = (0..30).collect();
+        for (ms, expected) in [(100, [9, 8, 7, 6]), (10, [9, 8, 16, 17])] {
+            let mut grid = Grid {
+                shown: false,
+                columns: 2,
+                visible: 10..16,
+                ..Default::default()
+            };
+            let now = Instant::now();
+            let motion = grid.thumbnail_motion();
+            motion.observe(1483., 600., now - Duration::from_millis(ms));
+            motion.observe(1349., 600., now);
+            for index in grid.visible.clone() {
+                grid.images.insert(index, None);
+            }
+            for index in expected {
+                assert_eq!(
+                    grid.next(&order, order.len(), None),
+                    Some((index, PreviewPriority::Nearby))
+                );
+                grid.images.insert(index, None);
+            }
+            grid.shown = true;
+            grid.visible = 18..20;
+            grid.images.insert(18, None);
+            grid.images.insert(19, None);
+            assert_eq!(
+                grid.next(&order, order.len(), None),
+                Some((20, PreviewPriority::Nearby))
+            );
+            assert!(grid.thumbnail_motion().current(now).is_none());
+        }
     }
 
     #[test]
