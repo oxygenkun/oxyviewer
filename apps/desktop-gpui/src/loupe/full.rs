@@ -289,39 +289,37 @@ impl Job {
                 .map_err(|e| format!("Large JPEG ({:?}): {e}", result.geometry))?;
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }
-        let pixels = if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry)
-        {
-            if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
-                println!("selection={} predecoded=hit", self.request.id);
-            }
-            oxy_media::NativePixels::Rgba(warm)
-        } else {
-            oxy_media::full_artifact_source(&bytes, &result, || {
-                !selected.current(self.request.id) || app.runtime.is_stopping()
-            })
-            .map_err(|e| e.to_string())?
-        };
+        let mut pixels =
+            if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry) {
+                if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
+                    println!("selection={} predecoded=hit", self.request.id);
+                }
+                warm
+            } else {
+                super::warm::Pixels::Source(
+                    oxy_media::full_artifact_source(&bytes, &result, || {
+                        !selected.current(self.request.id) || app.runtime.is_stopping()
+                    })
+                    .map_err(|e| e.to_string())?,
+                )
+            };
         drop(bytes);
         let (width, height) = pixels.dimensions();
         checked(width, height)?;
         self.send(app, selected, Update::Begin(width, height))?;
-        for y in (0..height).step_by(1024) {
-            for x in (0..width).step_by(1024) {
-                if !selected.current(self.request.id)
-                    || app.runtime.is_stopping()
-                    || self.output.is_closed()
-                {
-                    return Err("Cancelled".into());
-                }
-                let w = 1024.min(width - x);
-                let h = 1024.min(height - y);
-                let tile = pixels.bgra_frame(x, y, w, h).map_err(|e| e.to_string())?;
-                if !selected.current(self.request.id) {
-                    return Err("Cancelled".into());
-                }
-                let image = Arc::new(RenderImage::new([tile]));
-                self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
+        for (x, y, w, h) in super::warm::tile_rects((width, height)) {
+            if !selected.current(self.request.id)
+                || app.runtime.is_stopping()
+                || self.output.is_closed()
+            {
+                return Err("Cancelled".into());
             }
+            let tile = pixels.next_frame(x, y, w, h).map_err(|e| e.to_string())?;
+            if !selected.current(self.request.id) {
+                return Err("Cancelled".into());
+            }
+            let image = Arc::new(RenderImage::new([tile]));
+            self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
         }
         Ok(())
     }

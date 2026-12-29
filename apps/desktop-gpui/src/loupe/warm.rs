@@ -1,8 +1,9 @@
 //! Selected previews and prefetched full images share one CPU pixel budget.
 //! Neither retains resource leases, GPUI drawables or textures.
 pub(crate) mod recent;
-use image::RgbaImage;
+use image::Frame;
 use oxy_core::contracts::PreviewGeometry;
+use oxy_media::NativePixels;
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
@@ -26,7 +27,88 @@ struct Entry {
     path: PathBuf,
     geometry: Option<PreviewGeometry>,
     digest: [u8; 32],
-    pixels: RgbaImage,
+    pixels: Pixels,
+}
+
+// Production and consumption must visit even the partial edges in the same order.
+pub(super) fn tile_rects(
+    (width, height): (u32, u32),
+) -> impl Iterator<Item = (u32, u32, u32, u32)> {
+    (0..height).step_by(1024).flat_map(move |y| {
+        (0..width)
+            .step_by(1024)
+            .map(move |x| (x, y, 1024.min(width - x), 1024.min(height - y)))
+    })
+}
+
+pub(crate) enum Pixels {
+    Source(NativePixels),
+    Tiles {
+        size: (u32, u32),
+        frames: std::vec::IntoIter<Frame>,
+        bytes: usize,
+    },
+}
+
+impl Pixels {
+    // RGB already needs a destination to expand into. Write the final CPU
+    // frames once, without retaining any GPUI IDs or duplicating RGBA inputs.
+    pub(crate) fn prepare(
+        source: NativePixels,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self, oxy_media::MediaError> {
+        if matches!(source, NativePixels::Rgba(_)) {
+            return Ok(Self::Source(source));
+        }
+        let size = source.dimensions();
+        let mut frames = Vec::new();
+        let mut bytes = 0;
+        for (x, y, w, h) in tile_rects(size) {
+            if cancelled() {
+                return Err(oxy_media::MediaError::Cancelled);
+            }
+            let frame = source.bgra_frame(x, y, w, h)?;
+            bytes += frame.buffer().as_raw().capacity();
+            frames.push(frame);
+        }
+        Ok(Self::Tiles {
+            size,
+            bytes,
+            frames: frames.into_iter(),
+        })
+    }
+
+    pub(crate) fn storage_bytes(&self) -> usize {
+        match self {
+            Self::Tiles { bytes, .. } => *bytes,
+            Self::Source(NativePixels::Rgba(p)) => p.as_raw().capacity(),
+            Self::Source(NativePixels::Rgb(p) | NativePixels::Transposed(p, _)) => {
+                p.as_raw().capacity()
+            }
+        }
+    }
+
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Source(p) => p.dimensions(),
+            Self::Tiles { size, .. } => *size,
+        }
+    }
+
+    pub(super) fn next_frame(
+        &mut self,
+        x: u32,
+        y: u32,
+        w: u32,
+        h: u32,
+    ) -> Result<Frame, oxy_media::MediaError> {
+        match self {
+            Self::Source(p) => p.bgra_frame(x, y, w, h),
+            Self::Tiles { frames, .. } => frames
+                .next()
+                .ok_or(oxy_media::MediaError::InvalidMediaRequest),
+        }
+    }
 }
 
 impl State {
@@ -35,7 +117,7 @@ impl State {
             + self
                 .entries
                 .iter()
-                .map(|e| e.pixels.as_raw().len())
+                .map(|e| e.pixels.storage_bytes())
                 .sum::<usize>()
     }
 
@@ -102,9 +184,10 @@ impl Warm {
         path: PathBuf,
         bytes: &[u8],
         geometry: Option<PreviewGeometry>,
-        pixels: RgbaImage,
+        pixels: Pixels,
     ) {
-        if !self.fits(generation, pixels.width(), pixels.height()) {
+        let (width, height) = pixels.dimensions();
+        if !self.fits(generation, width, height) {
             return;
         }
         let digest = Sha256::digest(bytes).into();
@@ -114,7 +197,7 @@ impl Warm {
         {
             return;
         }
-        if pixels.as_raw().len() <= state.remaining() {
+        if pixels.storage_bytes() <= state.remaining() {
             state.entries.push(Entry {
                 path,
                 digest,
@@ -129,7 +212,7 @@ impl Warm {
         path: &Path,
         bytes: &[u8],
         geometry: Option<PreviewGeometry>,
-    ) -> Option<RgbaImage> {
+    ) -> Option<Pixels> {
         let entry = {
             let mut state = self.0.lock().unwrap();
             let index = state.entries.iter().position(|e| e.path == path)?;
@@ -149,6 +232,62 @@ impl Warm {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prepared_frames_move_in_display_order_including_partial_edges() {
+        let rgb = image::RgbImage::from_fn(1031, 1027, |x, y| {
+            image::Rgb([(x % 251) as u8, (y % 241) as u8, (x ^ y) as u8])
+        });
+        let cache = Warm::default();
+        let path = PathBuf::from("next.jpg");
+        for (source, expected) in [
+            (NativePixels::Rgb(rgb.clone()), rgb.clone()),
+            (
+                NativePixels::Transposed(rgb.clone(), image::metadata::Orientation::Rotate90),
+                image::imageops::rotate90(&rgb),
+            ),
+        ] {
+            let expected = image::DynamicImage::ImageRgb8(expected).into_rgba8();
+            let size = expected.dimensions();
+            let generation = cache.begin(std::slice::from_ref(&path));
+            let prepared = Pixels::prepare(source, || false).unwrap();
+            assert_eq!(prepared.dimensions(), size);
+            let Pixels::Tiles { ref frames, .. } = prepared else {
+                panic!("expected tiles")
+            };
+            assert_eq!(frames.len(), 4);
+            let first = frames.as_slice()[0].buffer().as_ptr();
+            cache.put(generation, path.clone(), b"same", None, prepared);
+            assert_eq!(
+                cache.available(generation),
+                Some(LIMIT - expected.as_raw().len())
+            );
+            let mut hit = cache.take(&path, b"same", None).unwrap();
+            assert_eq!(cache.available(generation), Some(LIMIT));
+            for (x, y, w, h) in tile_rects(size) {
+                let tile = hit.next_frame(x, y, w, h).unwrap();
+                if (x, y) == (0, 0) {
+                    assert_eq!(tile.buffer().as_ptr(), first);
+                }
+                let reference = oxy_media::copy_bgra_frame(&expected, x, y, w, h).unwrap();
+                assert_eq!(tile.buffer(), reference.buffer());
+            }
+        }
+    }
+
+    #[test]
+    fn preparing_neighbors_stops_between_tiles_and_keeps_rgba_in_place() {
+        let started = std::cell::Cell::new(false);
+        let rgb = NativePixels::Rgb(image::RgbImage::new(1025, 1));
+        assert!(matches!(
+            Pixels::prepare(rgb, || started.replace(true)),
+            Err(oxy_media::MediaError::Cancelled)
+        ));
+        let rgba = image::RgbaImage::new(8, 9);
+        let original = rgba.as_ptr();
+        let warm = Pixels::prepare(NativePixels::Rgba(rgba), || false).unwrap();
+        assert!(matches!(warm, Pixels::Source(NativePixels::Rgba(p)) if p.as_ptr() == original));
+    }
 
     #[test]
     fn prefetched_jpeg_can_supply_full_before_fit_only_with_a_base() {
@@ -183,7 +322,7 @@ mod tests {
                 path.clone(),
                 if valid { &bytes } else { b"old" },
                 None,
-                pixels,
+                Pixels::Source(NativePixels::Rgba(pixels)),
             );
             let display = services.open(
                 Request::new(id, path),
@@ -301,8 +440,15 @@ mod tests {
         let current = cache.begin(std::slice::from_ref(&path));
         assert_eq!(cache.available(old), None);
         assert_eq!(cache.available(current), Some(LIMIT));
-        let put =
-            |generation| cache.put(generation, path.clone(), b"one", None, RgbaImage::new(5, 7));
+        let put = |generation| {
+            cache.put(
+                generation,
+                path.clone(),
+                b"one",
+                None,
+                Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7))),
+            );
+        };
         put(old);
         assert!(!cache.contains(&path));
         put(current);

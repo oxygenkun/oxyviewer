@@ -197,7 +197,7 @@ impl Selection {
             .entries
             .iter()
             .filter(|entry| entry.path == key.path)
-            .map(|entry| entry.pixels.as_raw().len())
+            .map(|entry| entry.pixels.storage_bytes())
             .sum();
         if selected == 0 {
             return true;
@@ -258,8 +258,10 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Pixels;
     use super::*;
     use image::RgbaImage;
+    use oxy_media::NativePixels;
     use oxy_media::types::{
         ByteIntegrity, DetailCoverage, DisplayDimensions, EncodedDimensions, ImageOperation,
         PreviewContentRect, PreviewResult, Sampling, SourceImage,
@@ -437,7 +439,7 @@ mod tests {
             path.clone(),
             b"full",
             None,
-            RgbaImage::new(128, 96),
+            Pixels::Source(NativePixels::Rgba(RgbaImage::new(128, 96))),
         );
         // 12 KiB of previous pixels + 48 KiB of Full fit in 64 KiB.
         // The new 12 KiB fitted copy would displace the imminent Full.
@@ -472,14 +474,14 @@ mod tests {
             other.clone(),
             b"other",
             None,
-            RgbaImage::new(32, 32),
+            Pixels::Source(NativePixels::Rgba(RgbaImage::new(32, 32))),
         );
         cache.put(
             generation,
             current.clone(),
             b"full",
             None,
-            RgbaImage::new(128, 104),
+            Pixels::Source(NativePixels::Rgba(RgbaImage::new(128, 104))),
         );
         let selection = cache.select();
         selection.remember_with_budget(key(1), &opaque(64, 64), 100, BUDGET);
@@ -502,7 +504,7 @@ mod tests {
             path.clone(),
             b"next",
             None,
-            RgbaImage::new(64, 64),
+            Pixels::Source(NativePixels::Rgba(RgbaImage::new(64, 64))),
         );
         for id in 0..8 {
             let frame = if id == 3 { &small } else { &large };

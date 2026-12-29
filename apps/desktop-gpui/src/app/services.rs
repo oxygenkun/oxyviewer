@@ -460,17 +460,21 @@ impl Services {
                         break;
                     }
                     let start = trace.then(std::time::Instant::now);
-                    let pixels = oxy_media::full_artifact_pixels(&bytes, &result, || {
+                    let cancelled = || {
                         !neighbor_selection.current(id)
                             || app.runtime.is_stopping()
                             || cache.available(generation).is_none()
-                    });
+                    };
+                    let pixels = oxy_media::full_artifact_source(&bytes, &result, cancelled)
+                        .and_then(|pixels| crate::loupe::warm::Pixels::prepare(pixels, cancelled));
                     if let Some(start) = start {
                         println!(
                             "selection={id} neighbor={rank} decode_us={} source_bytes={} pixel_bytes={} current={}",
                             start.elapsed().as_micros(),
                             bytes.len(),
-                            pixels.as_ref().map_or(0, |p| p.as_raw().len()),
+                            pixels
+                                .as_ref()
+                                .map_or(0, crate::loupe::warm::Pixels::storage_bytes),
                             neighbor_selection.current(id)
                         );
                     }

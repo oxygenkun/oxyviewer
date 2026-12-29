@@ -331,8 +331,13 @@ EXIF 5–8 above 4096² pixels. Each tile reads the corresponding source
 rows, applies the orientation and writes directly into its own BGRA frame.
 Smaller rotations retain the whole-frame conversion to preserve the
 timing of the next thumbnail. A prefetched RGBA hit keeps its existing
-allocation. The worker checks selection and shutdown before each tile
-and preserves the upload order and bounds. See the
+allocation. When predecode produces RGB, GPUI expands directly into the
+final CPU BGRA tiles. A hit transfers these buffers after validation.
+The [prefetch comparison](research/2026-12-29-grid-work.md#moving-prepared-frames-into-the-selected-photo)
+shows the reduction in peak memory. Cache admission still estimates
+four bytes per pixel and charges the retained buffer capacities.
+The worker checks selection and shutdown before each tile and preserves
+the upload order and bounds. See the
 [rotated tile comparison](research/2026-12-29-grid-work.md#rotating-rgb-directly-into-native-tiles).
 
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.

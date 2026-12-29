@@ -271,15 +271,14 @@ mod tests {
         });
         assert_eq!(previous, next);
         assert_eq!(cache.available(old), None);
-        cache.put(old, previous, b"jpeg", None, image::RgbaImage::new(1, 1));
+        let pixels = || {
+            crate::loupe::warm::Pixels::Source(oxy_media::NativePixels::Rgba(
+                image::RgbaImage::new(1, 1),
+            ))
+        };
+        cache.put(old, previous, b"jpeg", None, pixels());
         assert!(!cache.contains(&next));
-        cache.put(
-            new,
-            next.clone(),
-            b"jpeg",
-            None,
-            image::RgbaImage::new(1, 1),
-        );
+        cache.put(new, next.clone(), b"jpeg", None, pixels());
         assert!(cache.take(&next, b"jpeg", None).is_some());
     }
 
