@@ -928,11 +928,14 @@ impl BrowseSnapshots {
         cancelled: &impl Fn() -> bool,
     ) -> Result<(), BrowseError> {
         use std::collections::HashSet;
+        if cancelled() {
+            return Ok(());
+        }
         let child_of = |path: &Path| {
             let name = path.strip_prefix(directory).ok()?.components().next()?;
             Some(directory.join(name))
         };
-        let candidates = {
+        let mut candidates = {
             let connection = self.store.read();
             let mut candidates =
                 crate::library::repo::index::indexed_children(&connection, root, directory)?
@@ -945,14 +948,21 @@ impl BrowseSnapshots {
             );
             candidates
         };
+        // Remove listed children once. Searching the entire listing for each
+        // cached branch makes a wide, unchanged directory quadratic.
+        for child in children {
+            if candidates.is_empty() || cancelled() {
+                return Ok(());
+            }
+            candidates.remove(child);
+        }
         for branch in candidates {
             if cancelled() {
                 return Ok(());
             }
-            if children.contains(&branch)
-                || roots
-                    .iter()
-                    .any(|registered| registered != root && registered.starts_with(&branch))
+            if roots
+                .iter()
+                .any(|registered| registered != root && registered.starts_with(&branch))
                 || !std::fs::symlink_metadata(&branch)
                     .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
             {
@@ -1018,6 +1028,84 @@ mod tests {
         thread,
     };
     use tempfile::tempdir;
+
+    #[test]
+    fn tag_scan_retires_only_unlisted_missing_branches_outside_independent_roots() {
+        let volume = tempdir().unwrap();
+        let root = volume.path().canonicalize().unwrap();
+        let listed = root.join("photos");
+        let missing = root.join("photos-old").join("nested");
+        let reappeared = root.join("back");
+        let independent = root.join("offline").join("registered");
+        fs::create_dir_all(&independent).unwrap();
+        fs::create_dir(&reappeared).unwrap();
+        let library = Library::in_memory().unwrap();
+        library.add_root(&root).unwrap();
+        library.add_root(&independent).unwrap();
+        let (roots, revision) = library.snapshots.tag_scan_roots().unwrap();
+        fs::remove_dir(&independent).unwrap();
+        fs::remove_dir(independent.parent().unwrap()).unwrap();
+        for path in [&listed, &missing, &reappeared, &independent] {
+            repo::store_snapshot(&library.write(), &root, path, "[]").unwrap();
+        }
+
+        // A listed child can disappear after enumeration. A child absent
+        // from the listing can reappear before the filesystem check.
+        library
+            .snapshots
+            .retire_missing_tag_branches(
+                &root,
+                &root,
+                std::slice::from_ref(&listed),
+                &roots,
+                revision,
+                &|| false,
+            )
+            .unwrap();
+        let db = library.write();
+        for path in [&listed, &reappeared, &independent] {
+            assert!(repo::has_snapshot(&db, &root, path).unwrap());
+        }
+        for path in [missing.parent().unwrap(), &missing] {
+            assert_eq!(
+                repo::load_snapshot(&db, &root, path).unwrap().as_deref(),
+                Some("")
+            );
+        }
+    }
+
+    #[test]
+    fn tag_scan_stops_matching_after_the_last_candidate_or_cancellation() {
+        use std::cell::Cell;
+
+        let volume = tempdir().unwrap();
+        let root = volume.path().canonicalize().unwrap();
+        let library = Library::in_memory().unwrap();
+        library.add_root(&root).unwrap();
+        let (roots, revision) = library.snapshots.tag_scan_roots().unwrap();
+        let children: Vec<_> = (0..32).map(|i| root.join(i.to_string())).collect();
+        let checks = Cell::new(0);
+        let retire = |cancel_after| {
+            checks.set(0);
+            library
+                .snapshots
+                .retire_missing_tag_branches(&root, &root, &children, &roots, revision, &|| {
+                    checks.set(checks.get() + 1);
+                    checks.get() >= cancel_after
+                })
+                .unwrap();
+        };
+        retire(usize::MAX);
+        assert!(checks.get() < children.len());
+        repo::store_snapshot(&library.write(), &root, &children[0], "[]").unwrap();
+        retire(usize::MAX);
+        assert!(checks.get() < children.len());
+        let missing = root.join("missing");
+        repo::store_snapshot(&library.write(), &root, &missing, "[]").unwrap();
+        retire(5);
+        assert_eq!(checks.get(), 5);
+        assert!(repo::has_snapshot(&library.write(), &root, &missing).unwrap());
+    }
 
     #[test]
     fn cold_listing_supplies_tree_and_index_without_a_second_enumeration() {
