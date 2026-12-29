@@ -92,6 +92,41 @@ it("coalesces scrolls behind one request and rejects an obsolete response", asyn
   expect(view!.busy).toBe(false);
 });
 
+it("loads the latest center after an in-flight page fails at the edge of the viewport", async () => {
+  await show();
+  let reject!: (error: Error) => void;
+  vi.mocked(listAssets).mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  await jump(90000);
+  await act(async () => view!.request(90236, 90272, 90255));
+  expect(listAssets).toHaveBeenCalledTimes(1);
+  await act(async () => reject(new Error("edge unavailable")));
+  expect(vi.mocked(listAssets).mock.calls.map(call => call[3])).toEqual([90000, 90250]);
+  expect(view!.at(90255)?.id).toBe("90255");
+  expect(view!.at(90236)).toBeUndefined();
+  expect(view!.error).toContain("edge unavailable");
+  expect(view!.busy).toBe(false);
+  await act(async () => view!.retry());
+  expect(view!.at(90236)?.id).toBe("90236");
+  expect(view!.error).toBeUndefined();
+});
+
+it("does not retry failed pages when reversing across their shared boundary", async () => {
+  await show();
+  vi.mocked(listAssets).mockRejectedValueOnce(new Error("first")).mockRejectedValueOnce(new Error("second"));
+  await jump(90000);
+  for (const center of [90255, 90245, 90255]) {
+    await act(async () => view!.request(90236, 90272, center));
+  }
+  expect(vi.mocked(listAssets).mock.calls.map(call => call[3])).toEqual([90000, 90250]);
+  expect(view!.busy).toBe(false);
+  await act(async () => view!.request(90490, 90520, 90510));
+  expect(view!.at(90510)?.id).toBe("90510");
+  expect(view!.error).toContain("second");
+  await jump(90000);
+  expect(view!.at(90000)?.id).toBe("90000");
+  expect(view!.error).toBeUndefined();
+});
+
 it("reuses an in-flight sequential append while allowing a distant jump", async () => {
   await show(42, true, prefix, hidden, true);
   await jump(250);
@@ -134,6 +169,23 @@ it("preserves a remote anchor, fills shift-selection gaps, and steps across unlo
   expect(useWorkspaceStore.getState().activeId).toBe("91000");
   expect(view!.indexOf("91000")).toBe(91000);
   expect(view!.at(90510)).toBeUndefined();
+});
+
+it.each(["step", "range"])("keeps a failed %s pending through a viewport change until retry", async action => {
+  await show();
+  await jump(90000);
+  await act(async () => useWorkspaceStore.getState().select("90249"));
+  await jump(90500);
+  vi.mocked(listAssets).mockRejectedValueOnce(new Error("missing page"));
+  await act(async () => action === "step" ? view!.step(90250) : view!.range("90500", false));
+  await jump(91000);
+  expect(view!.at(91000)?.id).toBe("91000");
+  expect(view!.at(90250)).toBeUndefined();
+  expect(useWorkspaceStore.getState().selectedIds).toEqual(["90249"]);
+  expect(view!.error).toContain("missing page");
+  await act(async () => view!.retry());
+  const expected = action === "step" ? ["90250"] : Array.from({ length: 252 }, (_, i) => String(90249 + i));
+  expect(useWorkspaceStore.getState().selectedIds).toEqual(expected);
 });
 
 it("drops an in-flight range when the user selects another item", async () => {

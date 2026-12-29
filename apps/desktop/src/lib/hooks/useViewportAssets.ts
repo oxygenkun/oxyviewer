@@ -38,7 +38,7 @@ interface Cache {
   viewport: number[];
   intent?: Intent;
   running?: number;
-  failure?: { offset: number; reason: string };
+  failures?: Map<number, string>;
 }
 
 export interface ViewportAssets {
@@ -76,7 +76,7 @@ export function useViewportAssets({
   const [stored, setCache] = useState<Cache>(() => empty(source));
   const cache = stored.source === source ? stored : empty(source);
   if (stored !== cache) setCache(cache);
-  const { pages, viewport, running, failure } = cache;
+  const { pages, viewport, running, failures } = cache;
   const intent = cache.intent?.selection === selectedIds ? cache.intent : undefined;
   const size = query.pageSize;
   const pageOf = useCallback((index: number) => Math.floor(index / size) * size, [size]);
@@ -132,8 +132,7 @@ export function useViewportAssets({
     setCache(previous => {
       if (source !== previous.source || (offsets.length === previous.viewport.length &&
           offsets.every((offset, i) => offset === previous.viewport[i]))) return previous;
-      return { ...previous, viewport: offsets, failure: offsets.includes(previous.failure?.offset ?? -1)
-        ? previous.failure : undefined };
+      return { ...previous, viewport: offsets };
     });
   }, [projection, pageOf, source, size, total, prefix.length]);
 
@@ -142,15 +141,15 @@ export function useViewportAssets({
     const pinned = new Set(selectedIds);
     const obsolete = [...pages].filter(([offset, items]) => offset < prefix.length ||
       (!wants(cache, offset) && !items.some(item => pinned.has(item.id) || hidden.has(item.path))));
-    const failed = failure && failure.offset >= prefix.length ? failure : undefined;
-    if (!obsolete.length && cache.intent === intent && failed === failure) return;
+    const failed = failures && [...failures].filter(([offset]) => offset >= prefix.length && wants(cache, offset));
+    if (!obsolete.length && cache.intent === intent && failed?.length === failures?.size) return;
     setCache(previous => {
       if (previous !== cache) return previous;
-      const keep = new Map(pages);
+      const keep = obsolete.length ? new Map(pages) : pages;
       for (const [offset] of obsolete) keep.delete(offset);
-      return { ...previous, pages: keep, intent, failure: failed };
+      return { ...previous, pages: keep, intent, failures: failed?.length ? new Map(failed) : undefined };
     });
-  }, [cache, failure, hidden, intent, pages, prefix.length, selectedIds, source]);
+  }, [cache, failures, hidden, intent, pages, prefix.length, selectedIds, source]);
 
   const missing = (offset: number) => offset >= prefix.length && !pages.has(offset);
   let selectionPage: number | undefined;
@@ -160,8 +159,11 @@ export function useViewportAssets({
     }
   }
   const needed = viewport.find(missing) ?? selectionPage;
+  // A failed edge page cannot block a newer center. Remember both failures
+  // across reversals so scrolling across their boundary never retries them.
+  const failure = needed === undefined ? undefined : failures?.get(needed);
   // A background append may already be reading this exact page.
-  const next = running ?? (failure || (fetchingNext && needed === prefix.length) ? undefined : needed);
+  const next = running ?? (failure !== undefined || (fetchingNext && needed === prefix.length) ? undefined : needed);
   useEffect(() => {
     if (!source || next === undefined) return;
     let cancelled = false;
@@ -186,7 +188,7 @@ export function useViewportAssets({
         setCache(previous => {
           if (previous.source !== source) return previous;
           if (!wants(previous, next)) return { ...previous, running: undefined };
-          return { ...previous, running: undefined, failure: { offset: next, reason: String(error) } };
+          return { ...previous, running: undefined, failures: new Map(previous.failures).set(next, String(error)) };
         });
       });
     return () => { cancelled = true; };
@@ -219,7 +221,7 @@ export function useViewportAssets({
     step(index) {
       const target = projection.raw(index);
       if (target < 0 || target >= total) return;
-      setCache(previous => ({ ...previous, failure: undefined,
+      setCache(previous => ({ ...previous, failures: undefined,
         intent: { target, first: target, last: target, selection: selectedIds } }));
     },
     range(id, additive) {
@@ -227,12 +229,12 @@ export function useViewportAssets({
       const from = projection.find(store.activeId);
       const target = projection.find(id);
       if (from < 0 || target < 0) return store.select(id, additive);
-      setCache(previous => ({ ...previous, failure: undefined, intent: {
+      setCache(previous => ({ ...previous, failures: undefined, intent: {
         first: Math.min(from, target), last: Math.max(from, target), target, additive, selection: selectedIds,
       } }));
     },
-    error: failure?.reason,
-    retry: () => setCache(previous => ({ ...previous, failure: undefined })),
+    error: failure,
+    retry: () => setCache(previous => ({ ...previous, failures: undefined })),
     busy: next !== undefined,
   } : undefined, [projection, request, selectedIds, total, failure, next]);
 }
