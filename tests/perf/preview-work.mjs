@@ -218,6 +218,7 @@ function leaseSummary(rows, details) {
       else {
         const match = /^CacheWritten\((\d+)\)$/.exec(row.action);
         if (!match) return null;
+        state.written = true;
         cacheWrites.completed++;
         cacheWrites.bytes = (cacheWrites.bytes ?? 0) + Number(match[1]);
         if (!Number.isSafeInteger(cacheWrites.bytes)) return null;
@@ -257,7 +258,7 @@ function leaseSummary(rows, details) {
     if (linked.has(serial)) linkedResources++;
     details?.set(serial, {
       openPins: state.openPins, unpinned: state.openPins === 0 ? state.unpinned : undefined,
-      released: events[state.release]?.us,
+      released: events[state.release]?.us, written: state.written,
     });
     if (state.release < 0) continue;
     released++;
@@ -273,7 +274,7 @@ export function nativeZoomSessions(lines) {
   const rows = previewRows(lines);
   const footer = rows.filter(row => row.dropped !== undefined);
   if (footer.length !== 1 || footer[0].dropped !== "0") return { heif: new Map(), full: new Map() };
-  return { heif: heifSessions(rows), full: fullRequests(rows) };
+  return { heif: heifSessions(rows), ...fullRequests(rows) };
 }
 
 // Correlate an ordinary Full consumer with its producer, which may have
@@ -282,7 +283,7 @@ export function nativeZoomSessions(lines) {
 function fullRequests(rows) {
   const requests = new Map();
   const leases = new Map();
-  leaseSummary(rows, leases);
+  const writesTracked = leaseSummary(rows, leases) !== null;
   const byJob = Map.groupBy(rows.filter(row => row.job), row => row.job);
   const byId = Map.groupBy(rows.filter(row => row.id && row.id !== "other"), row => row.id);
   const one = entries => entries?.length === 1 ? entries[0] : undefined;
@@ -291,27 +292,50 @@ function fullRequests(rows) {
     const a = Number(start), b = Number(end);
     return Number.isSafeInteger(a) && a >= 0 && Number.isSafeInteger(b) && b >= a ? b - a : null;
   };
-  for (const [id, events] of byId) {
-    const consumer = request(id);
-    if (consumer?.level !== "Full" || consumer.priority !== "Loupe") continue;
-    const admission = one(events.filter(row => ["enqueue", "hit", "join_active", "join_pending"].includes(row.event)));
-    if (!admission || !/^\d+$/.test(admission.job) || !Number.isSafeInteger(Number(admission.job))) continue;
-    const stages = Map.groupBy(byJob.get(admission.job), row => row.event);
+  const jobs = new Map();
+  const neighbors = new Map();
+  const resourceFor = row => leases.get(/^Some\((\d+)\)$/.exec(row?.serial)?.[1]);
+  for (const [job, events] of byJob) {
+    if (!/^\d+$/.test(job) || !Number.isSafeInteger(Number(job))) continue;
+    const stages = Map.groupBy(events, row => row.event);
     const enqueue = one(stages.get("enqueue"));
     const start = one(stages.get("start"));
     const media = one(stages.get("media_return"));
     const end = one(stages.get("end"));
     if (["enqueue", "start", "media_return", "end"].some(stage => stages.get(stage)?.length > 1)
       || (start && start.level !== "Full")) continue;
-    // A later hit can have a different resource from the original producer.
-    // Only follow the observed descriptor. An Interim may be replaced again.
-    const descriptor = admission.event === "hit" ? admission : end;
-    const serial = /^Some\((\d+)\)$/.exec(descriptor?.serial)?.[1];
-    const resource = leases.get(serial);
     const fromStart = value => {
       const timestamp = optional(value);
       return elapsed(timestamp, media?.us) === null ? null : elapsed(start?.us, timestamp);
     };
+    const producer = enqueue && start ? {
+      origin: origin(request(enqueue.id)),
+      queueUs: elapsed(enqueue.queued_us, start.us),
+      startToSourceUs: fromStart(media?.source_us),
+      startToDecodeUs: fromStart(media?.decode_us),
+      mediaUs: elapsed(start.us, media?.us),
+      workerUs: elapsed(start.us, end?.us),
+      cancelled: end?.cancelled === "true" ? true : end?.cancelled === "false" ? false : null,
+    } : null;
+    jobs.set(job, { producer, end });
+    if (producer?.origin === "neighbor") {
+      neighbors.set(Number(job), {
+        workerUs: producer.workerUs, cancelled: producer.cancelled,
+        readBytes: optional(media?.read_bytes),
+        written: resourceFor(media)?.written || resourceFor(end)?.written,
+      });
+    }
+  }
+  for (const [id, events] of byId) {
+    const consumer = request(id);
+    if (consumer?.level !== "Full" || consumer.priority !== "Loupe") continue;
+    const admission = one(events.filter(row => ["enqueue", "hit", "join_active", "join_pending"].includes(row.event)));
+    if (!admission || !jobs.has(admission.job)) continue;
+    const { producer, end } = jobs.get(admission.job);
+    // A later hit can have a different resource from the original producer.
+    // Only follow the observed descriptor. An Interim may be replaced again.
+    const descriptor = admission.event === "hit" ? admission : end;
+    const resource = resourceFor(descriptor);
     requests.set(id, {
       job: Number(admission.job), admission: admission.event,
       admissionUs: elapsed(consumer.us, admission.queued_us ?? admission.us),
@@ -320,18 +344,10 @@ function fullRequests(rows) {
         requestToLastUnpinUs: elapsed(consumer.us, resource.unpinned),
         requestToLastReleaseUs: elapsed(consumer.us, resource.released),
       } : null,
-      producer: enqueue && start ? {
-        origin: origin(request(enqueue.id)),
-        queueUs: elapsed(enqueue.queued_us, start.us),
-        startToSourceUs: fromStart(media?.source_us),
-        startToDecodeUs: fromStart(media?.decode_us),
-        mediaUs: elapsed(start.us, media?.us),
-        workerUs: elapsed(start.us, end?.us),
-        cancelled: end?.cancelled === "true" ? true : end?.cancelled === "false" ? false : null,
-      } : null,
+      producer,
     });
   }
-  return requests;
+  return { full: requests, neighbors, writesTracked };
 }
 
 // Optional per-request index stays out of the printable summary. Null

@@ -71,6 +71,29 @@ function fullTimings(marks, native) {
   return selections;
 }
 
+// Count producers once per process, including work cancelled after publication.
+// A missing matching frame is not proof the work was wasted.
+function neighborCoverage(native, samples) {
+  const requests = samples.flatMap(sample => sample.fullRequests ?? []);
+  if (!requests.some(row => row?.native && row.queuedToResultMs !== null)) return null;
+  const shown = new Set(requests.filter(row => row?.native && row.resultToFullFrameMs !== null)
+    .map(row => row.native.job));
+  const groups = Map.groupBy(native.neighbors, ([job]) => shown.has(job));
+  const summarizeJobs = confirmed => {
+    const jobs = (groups.get(confirmed) ?? []).map(([, job]) => job);
+    const bytes = jobs.map(job => job.readBytes).filter(Number.isSafeInteger);
+    return {
+      starts: jobs.length,
+      cancelled: jobs.filter(job => job.cancelled).length,
+      written: native.writesTracked ? jobs.filter(job => job.written).length : null,
+      workerUs: distribution(jobs.map(job => job.workerUs).filter(Number.isFinite)),
+      readSamples: bytes.length,
+      readBytes: bytes.length ? bytes.reduce((total, size) => total + size, 0) : null,
+    };
+  };
+  return { confirmed: summarizeJobs(true), unconfirmed: summarizeJobs(false) };
+}
+
 // A retained canvas can predate selection, and a preload can use the same
 // path as a new request. Match the actual drawn pixels, never the file name.
 function tileTimings(marks, native) {
@@ -208,7 +231,7 @@ export function zoomReport(reports) {
     const samples = zoomSamples(marks, files, mode === "loupe-pan").map(({ file, ...sample }, i) =>
       ({ selection: i + 1, format: extname(file).slice(1).toUpperCase(), ...sample,
         tiles: tiles.get(i + 1) ?? null, fullRequests: full.get(i + 1) ?? null }));
-    return { generatedAt, errors, summary: summarize(samples), samples,
+    return { generatedAt, errors, summary: summarize(samples), samples, neighborFull: neighborCoverage(native, samples),
       ...(mixed && { mixed: mixedTimings(marks, mode, samples.length) }) };
   });
   if (sessions.some(s => s.mixed?.otherReleases !== sessions[0].mixed?.otherReleases)) {

@@ -442,3 +442,34 @@ test("reports each Full retry and distinguishes an early result from a late view
   assert.equal(retry.queuedToResultMs, null);
   assert.equal(retry.native, null);
 });
+
+test("a cancelled neighbor can still supply a verified frame and a different job can populate disk only", () => {
+  const report = ordinaryReport();
+  const lines = report.nativeLines;
+  lines[4] = lines[4].replace("cancelled=false", "cancelled=true");
+  lines.splice(-1, 0, "preview_trace us=1 event=lease_begin",
+    "preview_trace us=3000 event=request id=far level=Full priority=Preload",
+    "preview_trace us=3100 event=enqueue id=far job=44 queued_us=3100",
+    "preview_trace us=3400 event=start job=44 level=Full priority=Preload",
+    "preview_trace us=3800 event=media_return job=44 serial=Some(9) read_bytes=Some(1234)",
+    "preview_trace us=4000 event=end job=44 cancelled=false",
+    "preview_trace us=4200 event=lease serial=9 action=CacheWritten(10)");
+  const detail = () => zoomReport([report]).sessions[0].neighborFull;
+  assert.deepEqual(detail(), {
+    confirmed: { starts: 1, cancelled: 1, written: 0, readSamples: 0, readBytes: null,
+      workerUs: { count: 1, p50: 650, p95: 650, max: 650 } },
+    unconfirmed: { starts: 1, cancelled: 0, written: 1, readSamples: 1, readBytes: 1234,
+      workerUs: { count: 1, p50: 600, p95: 600, max: 600 } },
+  });
+  const [queued] = report.marks;
+  const result = report.marks.at(-1);
+  for (const event of [queued, result]) report.marks.push({ ...event, detail: { ...event.detail, requestId: "retry" } });
+  lines.splice(-1, 0, "preview_trace us=9000 event=request id=retry level=Full priority=Loupe",
+    "preview_trace us=9100 event=hit id=retry job=43");
+  assert.equal(detail().confirmed.starts, 1);
+  delete report.marks.find(m => m.name === "zoom:viewport" && m.detail.selection === 2).detail.fullValidAt;
+  assert.equal(detail().confirmed.starts, 0);
+  assert.equal(detail().unconfirmed.starts, 2);
+  report.nativeLines = [];
+  assert.equal(detail(), null);
+});
