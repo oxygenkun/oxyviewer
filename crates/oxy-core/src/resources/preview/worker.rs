@@ -208,8 +208,11 @@ impl RenderQueue {
             Ok(preview) => (Ok(preview.result), preview.completions),
             Err(error) => (Err(error.to_string()), Vec::new()),
         };
-        let original = result.as_ref().ok().filter(|r| {
-            r.render_level == RenderLevel::Full && r.kind == oxy_media::types::PreviewKind::Original
+        let guarded = result.as_ref().ok().filter(|r| {
+            use oxy_media::types::{AssetKind, PreviewKind};
+            r.render_level == RenderLevel::Full
+                && (r.kind == PreviewKind::Original
+                    || (source_revision.kind == AssetKind::Raw && r.kind == PreviewKind::Embedded))
         });
         let projection = if cancellation.is_cancelled() {
             Err("preview request cancelled".to_owned())
@@ -223,7 +226,7 @@ impl RenderQueue {
                         result: Some(result.clone()),
                         error: None,
                     },
-                    original.map(|_| &cancellation),
+                    guarded.map(|_| &cancellation),
                 ),
                 Err(error) => self.transition(ProjectionUpdate {
                     source_revision: source_revision.clone(),
@@ -236,7 +239,7 @@ impl RenderQueue {
         };
         // A newer projection may also have won during the write. Only the
         // returned descriptor could have become visible through this call.
-        if let Some(result) = original
+        if let Some(result) = guarded
             && let Some(resource) = &result.resource
             && projection
                 .as_ref()
@@ -245,7 +248,8 @@ impl RenderQueue {
                 .and_then(|r| r.resource.as_ref())
                 .is_none_or(|live| live.resource_id != resource.resource_id)
         {
-            oxy_media::shared_resource_registry().release_unpublished_original(result);
+            oxy_media::shared_resource_registry()
+                .release_unpublished_full(source_revision.kind, result);
         }
         let (projection, accepted) = match projection {
             Ok(projection)

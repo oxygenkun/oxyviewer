@@ -588,6 +588,8 @@ WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接�
 只改一端可选 `pnpm test:zoom:web` 或 `pnpm test:zoom:rust`。
 总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、RAW 中间图折返、资源恢复、目录缩略图和 HEIF 瓦片，
 后者检查 GPUI 单图、JPEG 适屏回退、区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
+包括[被拒绝的 RAW 内嵌 Full 交接](research/2026-12-29-gpui-window.md#rejected-raw-full-handoffs)、
+共享地址保护和持续浏览期间的新根索引。复用构建时本机用时 2.32 秒，120 项通过，12 项默认跳过。
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 

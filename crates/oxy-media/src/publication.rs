@@ -253,6 +253,9 @@ struct RegistryEntry {
     payload: ResourcePayload,
     memory_bytes: usize,
     ui_lease_until: Instant,
+    // A rejected producer can only end its own initial handoff. A subsequent
+    // handoff or renewal owns its deadline, even for the same resource ID.
+    initial_grace: bool,
     file_revision: Option<SourceRevision>,
     artifact_lease: Option<ArtifactLease>,
     staged_owner: Option<Arc<OwnedStagedFile>>,
@@ -604,6 +607,7 @@ impl ResourceRegistry {
         let Some(entry) = state.entries.get_mut(resource_id) else {
             return false;
         };
+        entry.initial_grace = false;
         entry.ui_lease_until = entry
             .ui_lease_until
             .max(Instant::now() + self.inner.limits.publish_grace);
@@ -619,6 +623,7 @@ impl ResourceRegistry {
         let Some(entry) = state.entries.get_mut(resource_id) else {
             return false;
         };
+        entry.initial_grace = false;
         entry.ui_lease_until = Instant::now() + self.inner.limits.ui_lease;
         if let Some(lease) = &entry.artifact_lease
             && lease.renew().is_err()
@@ -637,12 +642,23 @@ impl ResourceRegistry {
     /// Releases the UI lease and makes this immutable resource the first
     /// eviction candidate. An active protocol read remains protected.
     pub fn release(&self, resource_id: &str) {
+        self.release_ui(resource_id, false);
+    }
+
+    pub(crate) fn release_initial_grace(&self, resource_id: &str) {
+        self.release_ui(resource_id, true);
+    }
+
+    fn release_ui(&self, resource_id: &str, initial_only: bool) {
         let mut state = self
             .inner
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = state.entries.get_mut(resource_id) {
+        if let Some(entry) = state.entries.get_mut(resource_id)
+            && (!initial_only || entry.initial_grace)
+        {
+            entry.initial_grace = false;
             entry.ui_lease_until = Instant::now();
             state.lru.retain(|candidate| candidate != resource_id);
             state.lru.push_front(resource_id.to_owned());
@@ -713,6 +729,7 @@ impl ResourceRegistry {
             payload,
             memory_bytes,
             ui_lease_until: Instant::now() + self.inner.limits.publish_grace,
+            initial_grace: true,
             file_revision,
             artifact_lease,
             staged_owner,
@@ -2526,9 +2543,12 @@ mod tests {
             allow_interim: false,
         };
         assert!(publisher.lookup_active(&request).unwrap().is_some());
+        // The original producer losing its last waiter cannot revoke this hit.
+        let resource_id = &published.resource.descriptor.resource_id;
+        publisher.registry().release_initial_grace(resource_id);
+        assert_eq!(publisher.registry().stats().ui_leased, 1);
         cache.clear().unwrap();
         assert!(publisher.lookup_active(&request).unwrap().is_none());
-        let resource_id = &published.resource.descriptor.resource_id;
         assert!(publisher.registry().resolve(resource_id).is_some());
         let (gate_lock, notify) = &*gate;
         *gate_lock.lock().unwrap() = true;

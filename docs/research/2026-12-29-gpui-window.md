@@ -226,3 +226,75 @@ headless viewer and skips the rest of the workspace, GPU calibration
 and HIF comparison. Compare equivalent setups for latency. For daily
 changes start with `pnpm test:gpui:browse`, which took 2.22 s with
 compiled tests, 176 passes and 9 ignored cases.
+
+## A single reader during explicit RAW zoom
+
+At `c46013a2` try the one-reader JPEG refill rule only during explicit
+RAW zoom before detail is ready. Leave active reads and the selected
+thumbnail alone. A window run did not receive a first frame on the locked
+console. Stop that process and record the run as incomplete. The results
+below are all from separate `--perf-zoom --offscreen` processes with
+fresh state and the OS cache left in place.
+
+For the first five local RAWs (two CR2, three NEF) with the usual
+0/50/150/500/0 ms input schedule, all five thumbnail jobs still started
+before the first merged tile. In three pairs the first response was
+93/94/89 → 85/100/55 ms and focus was 298/294/291 → 308/291/333 ms.
+The second focus was 330/330/336 → 320/331/329 ms. Both leases drained
+in all six runs.
+
+Extend to the first 12 RAWs, adding a NEF, five CR2s and a NEF. In
+two pairs first-tile thumbnail starts fell from 12/12 to 6/7. First
+focus was 366/305 → 256/338 ms and second focus was 316/317 → 312/300
+ms. The final image was ready at the delayed input in all four sessions.
+One control exited with a UI lease still active. Stop the comparison
+there. The first focus improvement did not repeat and the five-photo
+case did not reduce work. Remove the refill change and investigate the
+unexpected lease with the original scheduler.
+
+## Rejected RAW Full handoffs
+
+The original 12-photo control at `c46013a2` returned a successful
+second neighbor of selection seven 270 µs after cancellation. No
+consumer accepted the resource. At exit the registry counted one UI
+lease and zero reads. With `OXY_PREVIEW_TRACE=1` and
+`OXY_PREVIEW_LEASE_TRACE=1`, the second of two additional controls
+reproduced the failure. Serial 26 was registered 72 µs after
+cancellation, unpinned, then persisted (4,547,963 bytes). No read,
+renewal or release followed. The count includes five seconds of
+publication grace. This demonstrates an unnecessary reservation at
+shutdown without establishing a permanent leak.
+
+For an embedded RAW Full that is pending persistence or already
+persisted, check cancellation again after writing projection facts
+and before publishing the in-memory ID. If Core rejects the ID,
+end its initial grace under the registry lock only while the
+original handoff still owns it. An active publisher hit or projection
+restoration refreshes the deadline. A UI renewal also replaces it.
+Never shorten those deadlines on behalf of the rejected producer.
+Output skipped under backpressure may pass directly to another
+waiter, so it is excluded. Read pins and background persistence
+remain independent.
+
+Same original refill rule, same 12 RAWs and isolated GPUI Release
+offscreen setup. The six sessions completed all 72 selections with
+zero UI leases, read leases and dropped events. Three hit the race.
+Times in µs below use the same monotonic trace within each process.
+
+| Run | Cancellation | Registered | Media returned | Initial grace ended |
+| --- | ---: | ---: | ---: | ---: |
+| Control with lease trace, 2 | 2243145 | 2243217 | 2243365 | missing |
+| Fixed 2 | 2235076 | 2235135 | 2235277 | 2235278 |
+| Fixed 3 | 2169083 | 2168905 | 2169052 | 2169265 |
+| Fixed 4 | 2192659 | 2192756 | 2192900 | 2192901 |
+
+Run 3 cancelled after media returned. The other two cancelled before
+registration. All three still finished the same cache write. The first
+focus proxy across the six sessions was 350/310/295/327/285/307 ms.
+This is a lifecycle check. The console remained locked.
+
+The isolated registry regression also covers an active reader, renewed
+and republished deadlines, unrelated formats, lower levels and skipped
+output. The actual active-hit test checks that the second consumer
+keeps its handoff. Reuse `pnpm test:zoom:rust` for the non-window
+checks, 120 passes and 12 ignored in 2.32 s with compiled tests.
