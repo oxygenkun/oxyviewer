@@ -452,7 +452,11 @@ impl Services {
                         continue;
                     }
                     let Some(lease) = lease else { break };
-                    let Ok(bytes) = registry.materialize(&lease) else {
+                    let stale =
+                        || app.runtime.is_stopping() || cache.available(generation).is_none();
+                    let Ok(bytes) = registry.materialize_cancellable(&lease, || {
+                        stale() || !neighbor_selection.current(id)
+                    }) else {
                         break;
                     };
                     drop(lease);
@@ -463,8 +467,6 @@ impl Services {
                         continue;
                     }
                     let start = trace.then(std::time::Instant::now);
-                    let stale =
-                        || app.runtime.is_stopping() || cache.available(generation).is_none();
                     let bytes = Arc::new(bytes);
                     let decoding = key.and_then(|key| cache.decoding(generation, key, &bytes));
                     let source = oxy_media::full_artifact_source(&bytes, &result, || {

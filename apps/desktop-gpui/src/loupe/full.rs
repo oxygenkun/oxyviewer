@@ -271,7 +271,8 @@ impl Job {
         let registry = &app.media_resources;
         let lease = registry.resolve(&key);
         registry.release(&key);
-        if !selected.current(self.request.id) {
+        let cancelled = || !selected.current(self.request.id) || app.runtime.is_stopping();
+        if cancelled() {
             return Err("Cancelled".into());
         }
         let lease = lease.ok_or("Expired full resource")?;
@@ -283,10 +284,14 @@ impl Job {
             println!("selection={} original=shared", self.request.id);
             bytes
         } else {
-            Arc::new(registry.materialize(&lease).map_err(|e| e.to_string())?)
+            Arc::new(
+                registry
+                    .materialize_cancellable(&lease, cancelled)
+                    .map_err(|e| e.to_string())?,
+            )
         };
         drop(lease);
-        if !selected.current(self.request.id) || app.runtime.is_stopping() {
+        if cancelled() {
             return Err("Cancelled".into());
         }
         // Materialize once under the same source lease as ordinary Full.
@@ -296,7 +301,6 @@ impl Job {
                 .map_err(|e| format!("Large JPEG ({:?}): {e}", result.geometry))?;
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }
-        let cancelled = || !selected.current(self.request.id) || app.runtime.is_stopping();
         let mut pixels =
             if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry) {
                 if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {

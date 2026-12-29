@@ -15,6 +15,91 @@ fn encoded(registry: &ResourceRegistry, len: usize) -> Result<ResourceHandle, Me
 }
 
 #[test]
+fn superseded_reads_stop_after_one_block_and_keep_the_lease_reusable() {
+    let registry = ResourceRegistry::new(ResourceRegistryLimits::new(8, 4 * MIB));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("large.jpg");
+    let mut data = vec![1; 2 * MIB + 1];
+    data[MIB] = 2;
+    data[2 * MIB] = 3;
+    fs::write(&path, &data).unwrap();
+    // Drop both publication handles so the copy only has its own read lease.
+    let memory = encoded(&registry, data.len())
+        .unwrap()
+        .descriptor
+        .resource_id;
+    let file = registry
+        .register_file(
+            &path,
+            "image/jpeg",
+            (1, 1).into(),
+            ImageOrigin::PrimaryImage,
+        )
+        .unwrap()
+        .descriptor
+        .resource_id;
+    for (id, mapped) in [(&memory, false), (&file, false), (&file, true)] {
+        let scope = mapped.then(|| crate::MediaReadScope::for_path(&path).unwrap());
+        let lease = registry.resolve(id).unwrap();
+        // The callback can inspect the registry without holding its locks.
+        let calls = std::cell::Cell::new(0);
+        let result = registry.materialize_cancellable(&lease, || {
+            assert_eq!(registry.stats().materialized_bytes, data.len());
+            calls.set(calls.get() + 1);
+            calls.get() >= 2
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(calls.get(), 2);
+        assert_eq!(registry.stats().materialized_bytes, 0);
+        assert_eq!(registry.stats().materialized_responses, 0);
+        assert_eq!(registry.stats().read_leased, 1);
+
+        calls.set(0);
+        let full = registry
+            .materialize_cancellable(&lease, || {
+                calls.set(calls.get() + 1);
+                false
+            })
+            .unwrap();
+        assert_eq!(calls.get(), 4);
+        assert_eq!(full, registry.materialize_protocol(&lease).unwrap());
+        if let Some(scope) = scope {
+            assert_eq!(scope.content_opens(), 1);
+            assert_eq!(full, data);
+        }
+        drop(lease);
+        assert_eq!(registry.stats().read_leased, 0);
+    }
+}
+
+#[test]
+fn cancellable_reads_reject_a_source_changed_after_the_final_block() {
+    let registry = ResourceRegistry::new(ResourceRegistryLimits::new(4, MIB));
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("changed.jpg");
+    fs::write(&path, b"first").unwrap();
+    let file = registry
+        .register_file(
+            &path,
+            "image/jpeg",
+            (1, 1).into(),
+            ImageOrigin::PrimaryImage,
+        )
+        .unwrap();
+    let lease = registry.resolve(&file.descriptor.resource_id).unwrap();
+    let started = std::cell::Cell::new(false);
+    let result = registry.materialize_cancellable(&lease, || {
+        if started.replace(true) {
+            fs::write(&path, b"second").unwrap();
+        }
+        false
+    });
+    assert!(matches!(result, Err(MediaError::StaleSourceRevision)));
+    assert_eq!(registry.stats().materialized_bytes, 0);
+    assert_eq!(registry.stats().materialized_responses, 0);
+}
+
+#[test]
 fn dynamic_budget_and_protocol_limits_are_independent() {
     for (ram, expected) in [(4_u64, 1_u64), (8, 1), (16, 2), (32, 4), (64, 8)] {
         assert_eq!(

@@ -104,8 +104,11 @@ pub fn load(
         .get_asset(&request.path)
         .map_err(|e| e.to_string())?;
     check()?;
+    let cancelled = || check().is_err();
     LoupeStage::BaseReadStarted.record(request.id);
-    let bytes = registry.materialize(&lease).map_err(|e| e.to_string())?;
+    let bytes = registry
+        .materialize_cancellable(&lease, cancelled)
+        .map_err(|e| e.to_string())?;
     LoupeStage::BaseBytesReady.record(request.id);
     drop(lease);
     check()?;
@@ -113,7 +116,6 @@ pub fn load(
     let bytes = Arc::new(bytes);
     // The base request already owns the original. Let native detail use it
     // while the fitted frame is converting, without a second materialization.
-    let cancelled = || check().is_err();
     let reduced = if let Some(page) = &page
         && result.kind == oxy_media::types::PreviewKind::Original
         && oxy_media::LargeJpeg::needed(&bytes)

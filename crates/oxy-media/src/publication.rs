@@ -422,7 +422,17 @@ impl ResourceRegistry {
     /// reservations. Tauri currently requires a `Vec<u8>` protocol body, so
     /// file responses cannot be streamed on every platform.
     pub fn materialize(&self, resource: &ResourceReadLease) -> Result<Vec<u8>, MediaError> {
-        self.materialize_response(resource, Duration::ZERO)
+        self.materialize_response(resource, Duration::ZERO, None)
+    }
+
+    /// Stop copying a superseded native request between blocks. The caller
+    /// retains the read lease and must still check ownership before delivery.
+    pub fn materialize_cancellable(
+        &self,
+        resource: &ResourceReadLease,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, MediaError> {
+        self.materialize_response(resource, Duration::ZERO, Some(&cancelled))
     }
 
     /// A WebView may request several cached assets at once. Briefly wait for
@@ -432,15 +442,21 @@ impl ResourceRegistry {
         &self,
         resource: &ResourceReadLease,
     ) -> Result<Vec<u8>, MediaError> {
-        self.materialize_response(resource, Duration::from_millis(500))
+        self.materialize_response(resource, Duration::from_millis(500), None)
     }
 
     fn materialize_response(
         &self,
         resource: &ResourceReadLease,
         wait: Duration,
+        cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Vec<u8>, MediaError> {
-        self.materialize_payload(&resource.payload, resource.file_revision.as_ref(), wait)
+        self.materialize_payload(
+            &resource.payload,
+            resource.file_revision.as_ref(),
+            wait,
+            cancelled,
+        )
     }
 
     /// The caller holds the disk cache lease for this read. No descriptor
@@ -448,7 +464,7 @@ impl ResourceRegistry {
     pub(crate) fn read_cached_file(&self, path: &Path) -> Result<Vec<u8>, MediaError> {
         let revision = SourceRevision::observe(path)?;
         let payload = ResourcePayload::File(revision.canonical_path.clone());
-        self.materialize_payload(&payload, Some(&revision), Duration::ZERO)
+        self.materialize_payload(&payload, Some(&revision), Duration::ZERO, None)
     }
 
     fn materialize_payload(
@@ -456,6 +472,7 @@ impl ResourceRegistry {
         payload: &ResourcePayload,
         revision: Option<&SourceRevision>,
         wait: Duration,
+        cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Vec<u8>, MediaError> {
         let byte_size = match payload {
             ResourcePayload::Encoded(bytes) => bytes.len(),
@@ -476,8 +493,33 @@ impl ResourceRegistry {
         };
         let _reservation =
             MaterializedReservation::wait_for_capacity(&self.inner, byte_size, wait)?;
+        // Keep protocol and cache reads in a single operation. Only native
+        // consumers with an ownership check need interruptible copies.
+        let block = if cancelled.is_some() {
+            1024 * 1024
+        } else {
+            usize::MAX
+        };
+        let check = || {
+            if cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+                return Err(MediaError::Cancelled);
+            }
+            Ok(())
+        };
+        check()?;
+        let copy = |input: &[u8]| -> Result<Vec<u8>, MediaError> {
+            if cancelled.is_none() {
+                return Ok(input.to_vec());
+            }
+            let mut bytes = Vec::with_capacity(input.len());
+            for part in input.chunks(block) {
+                bytes.extend_from_slice(part);
+                check()?;
+            }
+            Ok(bytes)
+        };
         let bytes = match payload {
-            ResourcePayload::Encoded(bytes) => bytes.to_vec(),
+            ResourcePayload::Encoded(bytes) => copy(bytes)?,
             ResourcePayload::File(path) => {
                 // Never grow a response beyond its reservation if the original
                 // changes. Staged files and unselected resources stay streamed.
@@ -486,16 +528,19 @@ impl ResourceRegistry {
                     if input.bytes().len() != byte_size {
                         return Err(MediaError::StaleSourceRevision);
                     }
-                    input.bytes().to_vec()
+                    copy(input.bytes())?
                 } else {
                     let mut file = fs::File::open(path)?;
                     let mut bytes = vec![0; byte_size];
-                    if let Err(error) = file.read_exact(&mut bytes) {
-                        return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
-                            MediaError::StaleSourceRevision
-                        } else {
-                            error.into()
-                        });
+                    for part in bytes.chunks_mut(block) {
+                        if let Err(error) = file.read_exact(part) {
+                            return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                                MediaError::StaleSourceRevision
+                            } else {
+                                error.into()
+                            });
+                        }
+                        check()?;
                     }
                     if file.read(&mut [0])? != 0 {
                         return Err(MediaError::StaleSourceRevision);
