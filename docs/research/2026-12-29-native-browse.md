@@ -557,3 +557,31 @@ matched the paired HIF. Times are in ms and include one run per file.
 | --- | --- | --- | --- | --- |
 | AJKC0638.CR3 | 5472 × 3648 | 90.20 | 0.42 | 607.85 |
 | 7881.CR3 | 8192 × 5464 | 91.93 | 0.39 | 1709.25 |
+
+## Ownership at PNG encoding
+
+Both the raster thumbnail writer and the system image writer own a
+finished frame. Pass it to one encoder by value. An RGBA8 input can now
+keep its allocation through PNG encoding. An RGB input still needs an
+RGBA8 conversion and its source can be released before compression.
+The streaming TIFF Full path stays separate.
+
+On December 30, a local optimized Rust driver on the M1 used the
+release image library and the Z 6 TIFF resized with Triangle. Compare
+the old `to_rgba8` call against `into_rgba8`, with identical encoder
+settings. Make the two inputs before timing, alternate AB and BA for
+ten pairs at each size and discard two pairs from timing. Check the
+buffer address and all output bytes in every pair.
+
+| Input | Source bytes | Same buffer before / after | Median ms before / after | PNG bytes |
+| --- | ---: | --- | ---: | ---: |
+| 512 × 341 RGBA | 698,368 | no / yes | 1.405 / 1.396 | 182,345 |
+| 1620 × 1078 RGB | 5,239,080 | no / no | 14.903 / 14.832 | 1,902,183 |
+| 1620 × 1078 RGBA | 6,985,440 | no / yes | 14.785 / 14.577 | 1,902,183 |
+
+All 30 pairs matched byte for byte. The measured saving is one allocation
+and copy for an RGBA input. These are encoder inputs derived from the same
+photo, without an ICC chunk. They do not measure GPUI frame time or RSS.
+The permanent check covers RGB, non-opaque pixels including hidden color
+at alpha zero and a real sRGB profile. The two Nikon camera TIFFs passed
+the [four-file check](2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority).

@@ -16,7 +16,6 @@ use crate::{
     delivery::{Delivery, THUMBNAIL_EDGE, THUMBNAIL_LIMITS},
     policy::RASTER_THUMBNAIL,
 };
-use image::{ImageEncoder, codecs::png::PngEncoder};
 use std::path::Path;
 
 pub(crate) fn thumbnail(
@@ -84,22 +83,8 @@ pub(crate) fn thumbnail(
                 cancellation,
             )?;
             let output = frame.facts.display_dimensions.0;
-            let image = frame.image.to_rgba8();
-            let profile = frame.icc_profile;
+            let bytes = super::pixels::encode_rgba_png(frame.image, frame.icc_profile)?;
             let mut facts = frame.facts;
-            let mut bytes = Vec::new();
-            let mut encoder = PngEncoder::new(&mut bytes);
-            if let Some(profile) = profile {
-                encoder
-                    .set_icc_profile(profile)
-                    .map_err(|error| MediaError::Color(error.to_string()))?;
-            }
-            encoder.write_image(
-                &image,
-                output.width,
-                output.height,
-                image::ExtendedColorType::Rgba8,
-            )?;
             facts.processing.push(crate::types::ImageOperation::Encode {
                 format: "png".into(),
             });
@@ -108,7 +93,7 @@ pub(crate) fn thumbnail(
             facts.byte_integrity = crate::types::ByteIntegrity::Reencoded;
             artifacts.publish_encoded(
                 bytes.into(),
-                facts.clone(),
+                facts,
                 ArtifactPresentation {
                     geometry: None,
                     orientation: OrientationState::Applied,

@@ -110,6 +110,8 @@
 - [TIFF 和 HSP](research/2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority)沿用分派时的转换优先级。
   预读 Full 不得以当前图优先级排队。macOS 的 HSP 和 HEIF 在等待转码锁时、取锁后都要复查取消。
   已进入的原生调用仍持有额度，直到返回。
+- [缩略图与系统预览写入 PNG](research/2026-12-29-native-browse.md#ownership-at-png-encoding)时移交像素所有权。
+  已有 RGBA8 不再复制整帧。保留颜色配置和透明像素，超大 TIFF 的 Full 继续逐行写出。
 - 新目录或搜索范围不再包含选中图时，立即撤销当前 Full 选择。重新返回同一路径时
   必须使用新代次，阻止旧请求迟到入队。仍在范围内的选中图保留原代次。
 - 重排 pending 和提升 active 是两件事。正在执行的低优先级工作若需要取消/重启，必须保留

@@ -17,7 +17,6 @@ use crate::{
     },
     policy::SYSTEM_PREVIEW,
 };
-use image::{ImageEncoder, codecs::png::PngEncoder};
 use std::path::Path;
 
 pub(crate) fn preview(
@@ -133,20 +132,7 @@ pub(crate) fn preview_with_size(
             } else {
                 decode_with_limit(path, source, max_size, cost, cancellation)?
             };
-            let rgba = frame.image.to_rgba8();
-            let mut bytes = Vec::new();
-            let mut encoder = PngEncoder::new(&mut bytes);
-            if let Some(profile) = frame.icc_profile {
-                encoder
-                    .set_icc_profile(profile)
-                    .map_err(|error| MediaError::Color(error.to_string()))?;
-            }
-            encoder.write_image(
-                &rgba,
-                rgba.width(),
-                rgba.height(),
-                image::ExtendedColorType::Rgba8,
-            )?;
+            let bytes = pixels::encode_rgba_png(frame.image, frame.icc_profile)?;
             let mut facts = frame.facts;
             facts.processing.push(crate::types::ImageOperation::Encode {
                 format: "png".into(),

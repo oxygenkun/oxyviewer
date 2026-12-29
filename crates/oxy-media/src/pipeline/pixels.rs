@@ -52,6 +52,30 @@ pub(super) fn finish(
     })
 }
 
+pub(super) fn encode_rgba_png(
+    image: DynamicImage,
+    icc_profile: Option<Vec<u8>>,
+) -> Result<Vec<u8>, MediaError> {
+    use image::{ImageEncoder, codecs::png::PngEncoder};
+
+    // Reuse an RGBA frame, or release the original before encoding the conversion.
+    let rgba = image.into_rgba8();
+    let mut bytes = Vec::new();
+    let mut encoder = PngEncoder::new(&mut bytes);
+    if let Some(profile) = icc_profile {
+        encoder
+            .set_icc_profile(profile)
+            .map_err(|error| MediaError::Color(error.to_string()))?;
+    }
+    encoder.write_image(
+        &rgba,
+        rgba.width(),
+        rgba.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    Ok(bytes)
+}
+
 pub(super) fn pixel_bytes(
     dimensions: PixelDimensions,
     bytes_per_pixel: u64,
@@ -72,4 +96,33 @@ pub(super) fn estimate(
         .and_then(|n| n.checked_add(16 * 1024 * 1024))
         .and_then(|n| usize::try_from(n).ok())
         .ok_or(MediaError::InvalidMediaRequest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{ImageDecoder, codecs::png::PngDecoder};
+    use std::io::Cursor;
+
+    #[test]
+    fn png_encoding_preserves_rgba_values_and_profile_after_consuming_the_frame() {
+        let icc = lcms2::Profile::new_srgb().icc().unwrap();
+        let rgba = image::RgbaImage::from_fn(3, 2, |x, y| {
+            image::Rgba([12, x as u8, 255, (y * 127) as u8])
+        });
+        let rgb = DynamicImage::from(rgba.clone()).into_rgb8();
+        for (frame, profile) in [
+            (DynamicImage::from(rgba), Some(icc)),
+            (DynamicImage::from(rgb), None),
+        ] {
+            let expected = frame.to_rgba8();
+            let png = encode_rgba_png(frame, profile.clone()).unwrap();
+            let mut decoder = PngDecoder::new(Cursor::new(&png)).unwrap();
+            assert_eq!(decoder.icc_profile().unwrap(), profile);
+            assert_eq!(
+                image::load_from_memory(&png).unwrap().into_rgba8(),
+                expected
+            );
+        }
+    }
 }
