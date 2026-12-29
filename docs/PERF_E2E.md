@@ -437,6 +437,14 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 ### 复算滚动速度与折返
 
+仅调整胶片栏调度时先跑对应宿主的短测。前端检查跳转、折返和实际请求，
+GPUI 检查水平速度、自动定位及切回网格时的顺序。
+
+```sh
+pnpm --dir apps/desktop exec vitest run src/components/browsing/Filmstrip.test.tsx
+cargo test --locked -p oxyviewer-gpui --bin oxyviewer-gpui -- filmstrip_
+```
+
 WebView 的 `--grid-scroll` 和 `filmstrip-scroll-hif` 在每步等待后记录实际偏移、
 对应轴的可见尺寸和观测时间。GPUI 需显式打开 `OXY_GPUI_SCROLL_TRACE=1`，
 在采样完成后输出一条 `scroll_trace=`。每次运行单独存放。

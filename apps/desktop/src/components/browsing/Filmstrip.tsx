@@ -1,6 +1,8 @@
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { observeElementOffset, useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { SCROLL_MOTION } from "@/generated/contracts";
+import { ScrollMotion } from "@/lib/browse/scrollMotion";
 import { FILMSTRIP_GAP, filmstripItemWidth, filmstripWindow, orderVisibleFilmstripItems, shouldFetchFilmstripPage } from "@/lib/preview/loupe";
 import { getBatchedAssetTags } from "@/lib/assets/assetTagBatch";
 import { useVisibleMetadata } from "@/lib/hooks/useVisibleMetadata";
@@ -14,6 +16,9 @@ import { installFilmstripWheel } from "@/lib/ui/filmstripWheel";
 import { useOrientationRetention } from "@/lib/hooks/useOrientationRetention";
 import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import { useAssetDrag } from "@/lib/hooks/useAssetDrag";
+
+const OVERSCAN = 12;
+const JUMP_LEAD = OVERSCAN - 2;
 
 interface FilmstripProps {
   active: AssetSummary;
@@ -48,13 +53,20 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
   }, [assets, select, selectRange, viewport]);
   const [filmstripSchedule] = useState(() => new PreviewScheduleScope("loupe-filmstrip"));
   const filmstripItemSize = filmstripItemWidth(filmstripHeight, thumbnailOrientation);
+  const [motion] = useState(() => new ScrollMotion());
   const filmstripVirtualizer = useVirtualizer({
+    isScrollingResetDelay: SCROLL_MOTION.idleMs,
+    observeElementOffset: (instance, notify) => observeElementOffset(instance, (offset, scrolling) => {
+      const delta = scrolling ? offset - (instance.scrollOffset ?? 0) : undefined;
+      motion.observe(delta, instance.scrollRect?.width ?? 0, performance.now());
+      notify(offset, scrolling);
+    }),
     count: total,
     estimateSize: () => filmstripItemSize,
     gap: FILMSTRIP_GAP,
     getScrollElement: () => filmstripRef.current,
     horizontal: true,
-    overscan: 12,
+    overscan: OVERSCAN,
   });
   const virtualFilmstripItems = filmstripVirtualizer.getVirtualItems();
   const { slots, byId } = useMemo(
@@ -62,7 +74,23 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
     [virtualFilmstripItems, getAsset],
   );
   const filmstripViewportStart = filmstripRef.current?.scrollLeft ?? 0;
-  const filmstripViewportEnd = filmstripViewportStart + (filmstripRef.current?.clientWidth ?? 0);
+  const width = filmstripRef.current?.clientWidth ?? 0;
+  const filmstripViewportEnd = filmstripViewportStart + width;
+  const pitch = filmstripItemSize + FILMSTRIP_GAP;
+  const direction = filmstripVirtualizer.isScrolling && (motion.speed === "jump" || motion.speed === "fast")
+    ? filmstripVirtualizer.scrollDirection : null;
+  // Keep all trailing cards for a reversal. Only the far leading edge
+  // waits for a continuous step or idle notification after a jump.
+  const jumping = motion.speed === "jump" && width > 0;
+  const startAfter = jumping && direction === "backward" ? filmstripViewportStart - JUMP_LEAD * pitch : -Infinity;
+  const startBefore = jumping && direction === "forward" ? filmstripViewportEnd + JUMP_LEAD * pitch : Infinity;
+  const canStart = useCallback((id: string, start: number, end: number) =>
+    id === active.id || (end > startAfter && start < startBefore), [active.id, startAfter, startBefore]);
+  const distance = useCallback((start: number, end: number) => {
+    const behind = direction === "forward" ? end <= filmstripViewportStart
+      : direction === "backward" && start >= filmstripViewportEnd;
+    return Math.abs((start + end) / 2 - (filmstripViewportStart + filmstripViewportEnd) / 2) + (behind ? pitch : 0);
+  }, [direction, filmstripViewportStart, filmstripViewportEnd, pitch]);
   const nextVisibleFilmstripIds = orderVisibleFilmstripItems(
     slots.flatMap(({ item, asset }) => {
       return asset ? [{ id: asset.id, start: item.start, end: item.end }] : [];
@@ -111,14 +139,14 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
 
   useEffect(() => filmstripSchedule.reconcileViewport(
     slots.flatMap(({ item, asset }) => {
-      return asset ? [{
+      return asset && canStart(asset.id, item.start, item.end) ? [{
         asset,
         visible: visibleFilmstripIdSet.has(asset.id),
-        distance: Math.abs((item.start + item.end) / 2 - (filmstripViewportStart + filmstripViewportEnd) / 2),
+        distance: distance(item.start, item.end),
       }] : [];
     }),
     items => filmstripPreviewIntents(items, active),
-  ), [filmstripSchedule, active, slots, visibleFilmstripIdSet, filmstripViewportStart, filmstripViewportEnd]);
+  ), [filmstripSchedule, active, slots, visibleFilmstripIdSet, distance, canStart]);
 
   useEffect(() => () => {
     filmstripSchedule.release();
@@ -169,12 +197,14 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
                 key={asset.id}
                 active={active.id === asset.id}
                 asset={asset}
+                canStartThumbnail={canStart(asset.id, item.start, item.end)}
                 selected={selection.has(asset.id)}
                 onSelect={handleSelect}
                 onContextMenu={onAssetContextMenu}
                 onAssetDrag={onAssetDrag}
                 rank={viewportRankById.get(asset.id)
-                  ?? visibleFilmstripIds.length + Math.abs(item.index - activeIndex)}
+                  ?? visibleFilmstripIds.length + (direction
+                    ? Math.round(distance(item.start, item.end) / pitch) : Math.abs(item.index - activeIndex))}
                 showMetadata={loupeMetadataVisible}
                 start={item.start}
                 size={item.size}
@@ -191,6 +221,7 @@ export const Filmstrip = memo(function Filmstrip({ active, assets, viewport, nea
 interface FilmstripItemProps {
   active: boolean;
   asset: AssetSummary;
+  canStartThumbnail: boolean;
   selected: boolean;
   onSelect: (id: string, additive: boolean, range: boolean) => void;
   onContextMenu: (event: React.MouseEvent, asset: AssetSummary) => void;
@@ -205,6 +236,7 @@ interface FilmstripItemProps {
 const FilmstripItem = memo(function FilmstripItem({
   active,
   asset,
+  canStartThumbnail,
   selected,
   onSelect,
   onContextMenu,
@@ -215,6 +247,9 @@ const FilmstripItem = memo(function FilmstripItem({
   size,
   visible,
 }: FilmstripItemProps) {
+  // Crossing the margin must not cancel a mounted request during a reversal.
+  const [admitted, setAdmitted] = useState(canStartThumbnail);
+  if (!admitted && canStartThumbnail) setAdmitted(true);
   const drag = useAssetDrag(asset, onAssetDrag);
   const onClick = useCallback((event: React.MouseEvent) => {
     onSelect(asset.id, event.metaKey || event.ctrlKey, event.shiftKey);
@@ -240,7 +275,7 @@ const FilmstripItem = memo(function FilmstripItem({
     >
       <Thumbnail
         asset={asset}
-        enabled
+        enabled={admitted}
         priority={active ? "loupe" : visible ? "visible" : "nearby"}
         rank={rank}
       />
