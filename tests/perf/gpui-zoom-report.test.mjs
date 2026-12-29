@@ -469,6 +469,83 @@ function stage(selection, us, name) {
   return `preview_trace us=${us} event=loupe_stage id=full-${selection} stage=${name}`;
 }
 
+test("joins GPUI requests to the right producer and follows both addresses of a RAW upgrade", () => {
+  const event = (us, fields) => `preview_trace us=${us} event=${fields}`;
+  const trace = [
+    event(1, "lease_begin"), stage(1, 10, "Selected"),
+    event(20, "request id=loupe-1 level=Full priority=Loupe"),
+    event(35, "enqueue id=loupe-1 job=1 queued_us=30"),
+    event(45, "start job=1 level=Full"),
+    event(65, "media_return job=1 source_us=Some(49) decode_us=Some(50) serial=Some(5)"),
+    event(70, "end job=1 serial=Some(5) cancelled=false"),
+    event(80, "lease serial=5 action=Released"),
+    event(100, "request id=full-1 level=Full priority=Loupe"),
+    event(115, "hit id=full-1 job=1 serial=Some(6)"),
+    event(140, "lease serial=6 action=Released"),
+    stage(2, 200, "Selected"), stage(2, 201, "ZoomInput"),
+    event(205, "request id=loupe-2 level=Preview priority=Loupe"),
+    event(210, "enqueue id=loupe-2 job=7 queued_us=209"),
+    event(220, "start job=7 level=Preview"),
+    event(250, "end job=7 cancelled=false"),
+    event(300, "request id=full-2 level=Full priority=Loupe"),
+    event(306, "enqueue id=full-2 job=8 queued_us=305"),
+    event(310, "start job=8 level=Full"),
+    event(350, "media_return job=8 serial=Some(10)"),
+    event(355, "lease serial=10 action=Released"),
+    event(510, "end job=8 serial=Some(11) cancelled=false"),
+    event(515, "lease serial=11 action=Released"),
+    stage(2, 1400, "FirstTileMerged"), stage(2, 1600, "FocusProxy"), stage(2, 1800, "FullMerged"),
+    "preview_trace dropped=0",
+  ];
+  const run = rows => gpuiZoomReport([[log, ...rows].join("\n")]).sessions[0].timeline;
+  const [jpeg, raw, missing] = run(trace);
+  assert.equal(jpeg.loupe.job, jpeg.full.job);
+  assert.equal(jpeg.loupe.producer.queueUs, 15);
+  assert.equal(jpeg.loupe.producer.startToDecodeUs, 5);
+  assert.equal(jpeg.loupe.resource.requestToLastReleaseUs, 60);
+  assert.equal(jpeg.full.admission, "hit");
+  assert.equal(jpeg.full.resource.requestToLastReleaseUs, 40);
+  assert.equal(raw.loupe.level, "Preview");
+  assert.equal(raw.full.atMs, 0.1);
+  assert.equal(raw.full.firstResource.requestToLastReleaseUs, 55);
+  assert.equal(raw.full.resource.requestToLastReleaseUs, 215);
+  assert.equal(raw.stagesMs.firstTile, 1.2);
+  assert.equal(raw.stagesMs.focus, 1.4);
+  assert.equal(raw.stagesMs.fullMerged, 1.6);
+  assert.equal(missing.stagesMs, null);
+  assert.equal(run(trace.slice(0, -1)), null);
+  assert.equal(run([...trace, "preview_trace dropped=1"]), null);
+  assert.equal(run([...trace, event(530, "lease serial=11 action=Refreshed")])[1].full.resource.requestToLastReleaseUs, null);
+  assert.equal(run([...trace, stage(2, 1650, "FocusProxy")])[1].stagesMs.focus, null);
+  assert.equal(run([...trace, event(400, "join_active id=full-2 job=8")])[1].full, null);
+  assert.equal(run(trace.map(row => row.replace("job=8 level=Full", "job=8 level=Preview")))[1].full, null);
+  assert.equal(run(trace.map(row => row.replace("job=8 level=Full", "job=8 job=1 level=Full")))[1].full, null);
+  const cancelled = run(trace.map(row => row.replace("serial=Some(11) cancelled=false",
+    "serial=Some(11) cancelled=true cancelled_us=Some(490)")));
+  assert.equal(cancelled[1].full.producer.cancelToEndUs, 20);
+});
+
+test("keeps GPUI HEIF timing within one process and rejects fallback IDs", () => {
+  const win = JSON.parse(windowReport);
+  const trace = [stage(1, 100, "Selected"),
+    "preview_trace us=120 event=heif_request id=full-1 generation=private",
+    "preview_trace us=180 event=session_enqueue id=full-1 queued_us=170",
+    "preview_trace us=250 event=session_start id=full-1",
+    "preview_trace us=300 event=heif_attempt id=full-1",
+    "preview_trace us=600 event=session_end id=full-1 cancelled=true cancelled_us=Some(470)",
+    "preview_trace dropped=0"];
+  win.samples[0].trace = trace;
+  win.samples[1].trace = [...trace, "preview_trace us=320 event=request id=full-1 level=Full priority=Loupe"];
+  const [first, next] = gpuiZoomReport([JSON.stringify(win)]).sessions;
+  assert.equal(first.timeline[0].heif.queueMs, 0.08);
+  assert.equal(first.timeline[0].heif.workerMs, 0.35);
+  assert.equal(first.timeline[0].heif.requestToCancelMs, 0.35);
+  assert.equal(first.timeline[0].full, null);
+  assert.equal(next.timeline[0].heif, null);
+  assert.equal(next.timeline[0].full, null);
+  assert.ok(!JSON.stringify(first).includes("private"));
+});
+
 function regionStage(revision, us, name, selection = 1) {
   return `preview_trace us=${us} event=loupe_region id=full-${selection} revision=${revision} stage=${name}`;
 }

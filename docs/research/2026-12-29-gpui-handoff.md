@@ -131,6 +131,37 @@ strict camera reference on both builds. Full channel errors were
 stayed below 0.86 and 0.63. Dimensions and reference errors matched
 exactly. Keep this failure separate from the lease fix.
 
+## Following a selection through Core
+
+The [offline report](../PERF_E2E.md#选择后立即放大) now follows each
+selection through GPUI and Core. It uses one process clock. The output
+omits paths, resource addresses and request IDs. Producer numbers
+are local to the process. A hit can return a different descriptor.
+
+Compared every existing field with the parser at `a308ab51`. Read
+each file independently. The 26 complete window runs came from
+the loupe notification, JPEG reservation and volume trials. The five
+offscreen runs came from the final [lease checks](#leases-during-a-raw-upgrade).
+The locked window, failed exits and grid runs were excluded. This checks
+event attribution across several experiments. Do not pool their latency.
+
+| Observed event | Window | Offscreen |
+| --- | ---: | ---: |
+| Selection, input, first merged tile, focus and Full merge | 232 | 14 |
+| Ordinary Full with a final release | 220 | 10 |
+| Base and Full referencing the same job | 220 | 2 |
+| Full with two distinct observed resource addresses | 0 | 4 |
+| HEIF session | 12 | 4 |
+
+All pre-existing fields matched. For all 246 selections, subtracting
+input from focus in the trace matched the probe's focus duration within
+1 ms. Processing the 31 loaded logs took about 45 ms on the M1.
+No viewer launch was needed. In the four-photo offscreen run the
+second Full had releases 7,309 and 929,716 µs after its request.
+It occupied the worker for 923,704 µs. The first media call returned
+in 1,106 µs, before sensor development finished. Its decode timestamp
+was absent. Leave the later decoder start unknown.
+
 ## Grid notifications
 
 Use one instrumented Release executable on an M1 Mac at 60 Hz, local

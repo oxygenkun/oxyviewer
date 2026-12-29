@@ -699,6 +699,21 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 `byPreview` 另按适屏帧的 `sample` 和 `preview_reused` 区分已解码像素复用。
 无记录或多条记录时仍计入总数。Core 命中不保证已解码，也不能证明磁盘缓存温度。
 
+查看某次选片的[时间线](research/2026-12-29-gpui-handoff.md#following-a-selection-through-core)时，
+直接复算已有追踪日志。每轮 `sessions[].timeline` 按 `selection` 排列。
+没有可用选择起点、追踪丢行或没有追踪时，整轮时间线为空。缺少单个端点时仅该项为空。
+
+- `stagesMs` 和请求的 `atMs` 从本次选中起算。输入到焦点清晰用 `focus - input`。
+  `firstTile` 和 `fullMerged` 是 GPUI 合并时间，不能据此判定显示器何时呈现。
+- `loupe` 是底图请求，等级可能已是 Full。`full` 是独立的细节请求。
+  相同 `job` 的 `producer` 只统计一次。排队、首次访问来源、进入解码和工作线程占用沿用
+  Core 的微秒字段。首次返回临时图时，`mediaUs` 不含升级，`workerUs` 包含后续工作。
+- 同时启用 `OXY_PREVIEW_LEASE_TRACE=1` 后，可核对 `resource`。
+  原始入队请求首次返回和结束时地址不同且两者可追踪时，`firstResource` 单列首次返回。
+  两者的归还时间均从本次请求起算。共享地址按最后观察到的释放计时。
+- `heif` 单列原生会话。会话可能在完成显示后随切图取消。
+  同一编号既有原生会话又有普通回退请求时，不把其中一种归给最终画面。
+
 离屏放大现在先打开空窗口，再在同一次更新内选中首张并执行立即放大。
 新日志标记 `offscreen_zoom_start=after_open`，旧日志按 `legacy` 单独复算。
 [两种启动时序](research/2026-12-29-grid-work.md#first-drawable-layer-and-immediate-input)不能混算。

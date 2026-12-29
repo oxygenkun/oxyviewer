@@ -1,7 +1,7 @@
 // One comparable set of saved GPUI zoom runs. Never pool simulated and window frames.
 import { readFileSync } from "node:fs";
 import { win32 } from "node:path";
-import { distribution, zoomReadiness, zoomResponses } from "./preview-work.mjs";
+import { distribution, nativeZoomSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const clocks = [...stages, "pan_proxy_ms", "fit_proxy_ms", "fit_preview_proxy_ms", "rezoom_proxy_ms"];
@@ -151,7 +151,8 @@ function loupeRequests(trace) {
     if (kind === "full" && event === "loupe_stage") {
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
-      if (!layer && !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy",
+      if (!layer && !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
+        "FirstTileMerged", "FullMerged",
         "BaseReadStarted", "BaseBytesReady", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
       // These layers are mutually exclusive. Even two different types
       // invalidate the sample, regardless of the order of the trace lines.
@@ -170,6 +171,7 @@ function loupeRequests(trace) {
     } else if (event === "request" || event === "heif_request") {
       // A HEIF fallback can submit a second request with the same ID.
       const us = Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
+      if (kind === "full") pair.heif = !(kind in pair) && event === "heif_request" ? us : null;
       pair[kind] = kind in pair || event !== "request" ? null : us;
     } else if (kind === "loupe" && ["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
       pair.outcome = pair.outcome ? "unknown" : event;
@@ -177,6 +179,43 @@ function loupeRequests(trace) {
     requests.set(id, pair);
   }
   return requests;
+}
+
+// Use the trace clock throughout. Keep one entry per selection, including
+// the middle of a run, without repeating it in every slowest-sample group.
+function timeline(results, requests, trace) {
+  if (!results.some(row => Number.isSafeInteger(requests.get(String(row.selection))?.Selected))) return null;
+  const native = nativeZoomSessions(trace);
+  return results.map(({ selection, firstLayer }) => {
+    const pair = requests.get(String(selection));
+    if (!Number.isSafeInteger(pair?.Selected)) return { selection, stagesMs: null };
+    const at = key => elapsedMs(pair.Selected, pair[key]);
+    const request = kind => {
+      const atMs = at(kind);
+      if (atMs === null) return null;
+      const id = kind + "-" + selection;
+      const preview = native.preview.get(id);
+      const detail = native.full.get(id);
+      if (preview && kind === "loupe" && preview.admissionUs !== null) {
+        return { atMs, level: "Preview", ...preview };
+      }
+      if (detail && detail.admissionUs !== null) return { atMs, level: "Full", ...detail };
+      return null;
+    };
+    const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
+    return {
+      selection, firstLayer,
+      stagesMs: {
+        baseRead: at("BaseReadStarted"), baseBytes: at("BaseBytesReady"),
+        input: at("ZoomInput"), firstLayer: at("FirstLayer"), baseReady: at("BaseReady"),
+        response: at("ResponseProxy"), firstTile: at("FirstTileMerged"), focus: at("FocusProxy"),
+        viewport: at("ViewportProxy"), fullMerged: at("FullMerged"),
+      },
+      loupe: request("loupe"), full: request("full"),
+      heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,
+        requestToCancelMs: elapsedMs(pair.heif, heif.cancelledUs), ...heif.timings } : null,
+    };
+  });
 }
 
 // Attribute conversion to the selection that requested it, even when the
@@ -354,7 +393,7 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
       input, response, focus, viewport, ...motion, leave };
   });
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
-  return results;
+  return { results, timeline: timeline(results, requests, trace) };
 }
 
 function summarize(rows) {
@@ -378,7 +417,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
   if (!["zoom", "pan", "pan-step"].includes(scenario)) throw new Error("Invalid GPUI zoom scenario");
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
   let source;
-  const runs = [];
+  const sessions = [];
   const resources = [];
   let sequence;
   let offscreenZoomStart;
@@ -389,7 +428,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     if (kind !== source) throw new Error("Cannot mix GPUI window reports, window logs or offscreen runs");
     if (kind !== "window-report") {
       const lines = text.split(/\r?\n/);
-      const run = runs.length + 1;
+      const run = sessions.length + 1;
       const options = { trace: lines };
       if (kind === "window-log") {
         options.windowCount = windowLogCount(lines, run);
@@ -404,7 +443,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
         options.legacy = start === "legacy";
       }
       const measurements = logRows(lines);
-      runs.push(selections(measurements, run, scenario, options));
+      sessions.push(selections(measurements, run, scenario, options));
       resources.push(logResources(text, measurements));
       continue;
     }
@@ -417,11 +456,12 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
-      runs.push(selections(sample.measurements, runs.length + 1, scenario,
+      sessions.push(selections(sample.measurements, sessions.length + 1, scenario,
         { files, trace: sample.trace, legacy: recorded === undefined }));
       resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
     }
   }
+  const runs = sessions.map(session => session.results);
   if (runs.some(run => run.length !== runs[0].length)) throw new Error("Different zoom sequence lengths");
   if (runs.some(run => run.some((row, i) =>
       ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
@@ -438,7 +478,8 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     byReadiness: group(zoomReadiness),
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
-    sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], last: run.at(-1),
+    sessions: runs.map((run, i) => ({ resources: resources[i], timeline: sessions[i].timeline,
+      first: run[0], last: run.at(-1),
       slowestResponse: slowest(run, "response"),
       slowestFocus: slowest(run, "focus"), slowestViewport: slowest(run, "viewport") })) };
 }

@@ -151,8 +151,8 @@ function heifSessions(rows) {
     const byStage = Map.groupBy(events, row => row.event === "loupe_stage" ? row.stage : row.event);
     const one = key => byStage.get(key)?.length === 1 ? byStage.get(key)[0] : undefined;
     if (!one("heif_request") || !one("session_start")) continue;
-    const ms = (from, to) => {
-      const a = Number(one(from)?.us);
+    const ms = (from, to, field = "us") => {
+      const a = Number(one(from)?.[field]);
       const b = Number(one(to)?.us);
       return Number.isSafeInteger(a) && a >= 0 && Number.isSafeInteger(b) && b >= a ? (b - a) / 1000 : null;
     };
@@ -174,7 +174,10 @@ function heifSessions(rows) {
       completeToFullMergeMs: ms("heif_complete", "FullMerged"),
       cancelled: one("session_end")?.cancelled === "true" ? true : one("session_end")?.cancelled === "false" ? false : null,
     };
-    sessions.set(id, { generation: one("heif_request").generation, timings });
+    sessions.set(id, { generation: one("heif_request").generation, timings,
+      cancelledUs: timings.cancelled ? optional(one("session_end")?.cancelled_us) : undefined,
+      queueMs: ms("session_enqueue", "session_start", "queued_us"),
+      workerMs: ms("session_start", "session_end") });
   }
   return sessions;
 }
@@ -341,15 +344,17 @@ function leaseSummary(rows, details) {
 export function nativeZoomSessions(lines) {
   const rows = previewRows(lines);
   const footer = rows.filter(row => row.dropped !== undefined);
-  if (footer.length !== 1 || footer[0].dropped !== "0") return { heif: new Map(), full: new Map() };
-  return { heif: heifSessions(rows), ...fullRequests(rows) };
+  if (footer.length !== 1 || footer[0].dropped !== "0" || rows.some(row => row.malformed)) {
+    return { heif: new Map(), full: new Map(), preview: new Map() };
+  }
+  return { heif: heifSessions(rows), ...imageRequests(rows) };
 }
 
-// Correlate an ordinary Full consumer with its producer, which may have
+// Correlate an ordinary image consumer with its producer, which may have
 // started on behalf of an earlier selection. Never charge that producer's
 // queue or decode time to a cache hit or to the joining consumer.
-function fullRequests(rows) {
-  const requests = new Map();
+function imageRequests(rows) {
+  const full = new Map(), preview = new Map();
   const leases = new Map();
   const writesTracked = leaseSummary(rows, leases) !== null;
   const byJob = Map.groupBy(rows.filter(row => row.job), row => row.job);
@@ -364,14 +369,14 @@ function fullRequests(rows) {
   const neighbors = new Map();
   const resourceFor = row => leases.get(/^Some\((\d+)\)$/.exec(row?.serial)?.[1]);
   for (const [job, events] of byJob) {
-    if (!/^\d+$/.test(job) || !Number.isSafeInteger(Number(job))) continue;
+    if (quantity(job) === undefined) continue;
     const stages = Map.groupBy(events, row => row.event);
     const enqueue = one(stages.get("enqueue"));
     const start = one(stages.get("start"));
     const media = one(stages.get("media_return"));
     const end = one(stages.get("end"));
     if (["enqueue", "start", "media_return", "end"].some(stage => stages.get(stage)?.length > 1)
-      || (start && start.level !== "Full")) continue;
+      || (start && !["Preview", "Full"].includes(start.level))) continue;
     const fromStart = value => {
       const timestamp = optional(value);
       return elapsed(timestamp, media?.us) === null ? null : elapsed(start?.us, timestamp);
@@ -383,10 +388,12 @@ function fullRequests(rows) {
       startToDecodeUs: fromStart(media?.decode_us),
       mediaUs: elapsed(start.us, media?.us),
       workerUs: elapsed(start.us, end?.us),
+      ...(end?.cancelled === "true" && end.cancelled_us !== undefined ?
+        { cancelToEndUs: elapsed(optional(end.cancelled_us), end.us) } : {}),
       cancelled: end?.cancelled === "true" ? true : end?.cancelled === "false" ? false : null,
     } : null;
-    jobs.set(job, { producer, end });
-    if (producer?.origin === "neighbor") {
+    jobs.set(job, { producer, media, end, level: start?.level });
+    if (start?.level === "Full" && producer?.origin === "neighbor") {
       neighbors.set(Number(job), {
         workerUs: producer.workerUs, cancelled: producer.cancelled,
         readBytes: optional(media?.read_bytes),
@@ -396,26 +403,31 @@ function fullRequests(rows) {
   }
   for (const [id, events] of byId) {
     const consumer = request(id);
-    if (consumer?.level !== "Full" || consumer.priority !== "Loupe") continue;
+    if (consumer?.priority !== "Loupe" || !["Preview", "Full"].includes(consumer.level)) continue;
     const admission = one(events.filter(row => ["enqueue", "hit", "join_active", "join_pending"].includes(row.event)));
     if (!admission || !jobs.has(admission.job)) continue;
-    const { producer, end } = jobs.get(admission.job);
+    const { producer, media, end, level } = jobs.get(admission.job);
+    if (level && consumer.level !== level) continue;
     // A later hit can have a different resource from the original producer.
     // Only follow the observed descriptor. An Interim may be replaced again.
     const descriptor = admission.event === "hit" ? admission : end;
-    const resource = resourceFor(descriptor);
+    const lifetime = resource => resource ? {
+      openPins: resource.openPins,
+      requestToLastUnpinUs: elapsed(consumer.us, resource.unpinned),
+      requestToLastReleaseUs: elapsed(consumer.us, resource.released),
+    } : null;
+    const requests = consumer.level === "Full" ? full : preview;
     requests.set(id, {
       job: Number(admission.job), admission: admission.event,
       admissionUs: elapsed(consumer.us, admission.queued_us ?? admission.us),
-      resource: resource ? {
-        openPins: resource.openPins,
-        requestToLastUnpinUs: elapsed(consumer.us, resource.unpinned),
-        requestToLastReleaseUs: elapsed(consumer.us, resource.released),
-      } : null,
+      resource: lifetime(resourceFor(descriptor)),
+      // Only the original consumer is known to have requested both stages.
+      ...(admission.event === "enqueue" && resourceFor(media) && resourceFor(end) &&
+        media.serial !== end.serial ? { firstResource: lifetime(resourceFor(media)) } : {}),
       producer,
     });
   }
-  return { full: requests, neighbors, writesTracked };
+  return { full, preview, neighbors, writesTracked };
 }
 
 // Optional per-request index stays out of the printable summary. Null
