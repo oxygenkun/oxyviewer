@@ -1,8 +1,49 @@
 // Offline only. Keep each host and run separate from latency budgets.
 import { readFileSync } from "node:fs";
-import { distribution } from "./preview-work.mjs";
+import { distribution, summarizeTrace } from "./preview-work.mjs";
 
-export function scrollReport(text) {
+// Group by host submission order. Only native timestamps enter queue
+// waits. A cache hit or a join does not add another producer start.
+function dispatchByPhase(marks, surface, trace) {
+  const starts = new Map();
+  const summary = summarizeTrace(trace.split(/\r?\n/), starts);
+  if (summary.dropped !== 0 || summary.ambiguous || summary.unmatchedEnds) {
+    throw new Error("Incomplete or ambiguous native trace");
+  }
+  const phases = [];
+  const seen = new Set();
+  let requests;
+  for (const { name, detail } of marks) {
+    if (name === surface + ":start") {
+      if (requests) throw new Error("Missing previous ready mark");
+      requests = [];
+    } else if (requests && name === "preview:queued" && detail?.level === "thumbnail") {
+      if (!detail.requestId || seen.has(detail.requestId)) throw new Error("Missing or repeated thumbnail ID");
+      seen.add(detail.requestId);
+      requests.push(detail);
+    } else if (name === surface + ":ready") {
+      if (!requests || detail?.phase !== phases.length) throw new Error("Inconsistent ready mark");
+      const matched = requests.flatMap(({ requestId }) => starts.get(requestId) ?? [])
+        .sort((a, b) => a.started - b.started);
+      const visible = requests.filter(item => item.priority === "visible");
+      phases.push({
+        submitted: requests.length,
+        matchedRequests: requests.filter(item => starts.has(item.requestId)).length,
+        matchedStarts: matched.length,
+        visibleInFirstEight: requests.slice(0, 8).filter(item => item.priority === "visible").length,
+        visibleInFirstEightStarts: matched.slice(0, 8).filter(item => item.startPriority === "Visible").length,
+        visibleQueueWaitUs: distribution(visible.map(item => starts.get(item.requestId)?.queueWaitUs)
+          .filter(Number.isFinite)),
+      });
+      requests = undefined;
+    }
+  }
+  if (requests) throw new Error("Missing final ready mark");
+  if (seen.size && !phases.some(phase => phase.matchedRequests)) throw new Error("No matching thumbnail requests");
+  return phases;
+}
+
+export function scrollReport(text, nativeTrace) {
   const traces = [...text.matchAll(/^scroll_trace=(.*)$/gm)];
   if (traces.length > 1) throw new Error("Expected one GPUI scroll trace per log");
   let marks;
@@ -44,6 +85,11 @@ export function scrollReport(text) {
     }
     previous = { t, scrollOffset };
   }
+  if (nativeTrace !== undefined) {
+    if (traces.length) throw new Error("A separate native trace requires WebView JSON");
+    const dispatch = dispatchByPhase(marks, surface, nativeTrace);
+    for (const phase of phases) phase.dispatch = dispatch[phase.phase];
+  }
   return {
     host: traces.length ? "gpui" : "webview", surface,
     phases: phases.map(({ speeds, startTime, ...phase }) => {
@@ -55,5 +101,10 @@ export function scrollReport(text) {
 
 if (import.meta.main) {
   if (!process.argv[2]) throw new Error("Pass WebView scroll JSON or GPUI scroll logs");
-  for (const file of process.argv.slice(2)) console.log(JSON.stringify(scrollReport(readFileSync(file, "utf8"))));
+  if (process.argv[2] === "--native") {
+    if (process.argv.length !== 5) throw new Error("Pass --native report.json stderr.log");
+    console.log(JSON.stringify(scrollReport(readFileSync(process.argv[3], "utf8"), readFileSync(process.argv[4], "utf8"))));
+  } else {
+    for (const file of process.argv.slice(2)) console.log(JSON.stringify(scrollReport(readFileSync(file, "utf8"))));
+  }
 }

@@ -56,6 +56,7 @@ test("separates shared media outcomes, worker acceptance and cancellation withou
 test("reports people pipeline stages separately, including empty claims and receive waits", () => {
   const lines = [
     ...trace("request id=grid-1 level=Thumbnail priority=Preload"),
+    "analysis_timing stage=prepare_admission ms=301.123",
     "analysis_timing stage=prepare_claim ms=3.750",
     "analysis_timing stage=prepare_send_wait ms=0.000",
     "analysis_timing stage=infer_receive_wait ms=0.250",
@@ -72,6 +73,7 @@ test("reports people pipeline stages separately, including empty claims and rece
   assert.equal(report.groups.folder.starts, 0);
   assert.equal(report.groups.folder.decodeMs, null);
   const stages = report.peopleAnalysisMs;
+  assert.equal(stages.prepare_admission.max, 301.123);
   assert.deepEqual(stages.prepare_claim, { count: 2, p50: 0.125, p95: 3.75, max: 3.75 });
   assert.equal(stages.prepare_send_wait.p50, 0);
   assert.equal(stages.infer_receive_wait.count, 2);
@@ -87,6 +89,7 @@ test("analysis-only logs, missing stages and per-process GPUI traces do not inve
     "analysis_timing stage=unknown ms=9.000"].join("\n"));
   assert.deepEqual(Object.keys(analysis), ["peopleAnalysisMs"]);
   assert.equal(analysis.peopleAnalysisMs.infer.count, 1);
+  assert.equal(analysis.peopleAnalysisMs.prepare_admission, null);
   assert.equal(analysis.peopleAnalysisMs.save, null);
   assert.equal(analysis.peopleAnalysisMs.unknown, undefined);
   const preview = ["preview_trace dropped=0"];

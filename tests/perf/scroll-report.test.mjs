@@ -62,3 +62,34 @@ test("GPUI separates each jump from the hot sweep after the folder drains", () =
   assert.deepEqual(phases.map(p => p.jumps), [1, 1, 1, 0]);
   assert.deepEqual(phases.map(p => p.reversals), [[], [], [1], [1, 2]]);
 });
+
+test("matches native starts to the submitting phase without mixing clocks or exposing paths", () => {
+  const submit = (requestId, priority) => ({ name: "preview:queued", t: 7,
+    detail: { requestId, priority, level: "thumbnail", assetName: "private.jpg" } });
+  const marks = [sample(0, 0, 5, 0), submit("private-1", "nearby"), submit("private-2", "visible"),
+    submit("private-3", "visible"), sample(0, 1, 10, 200), { name: "grid-scroll:ready", detail: { phase: 0 } }];
+  const trace = [
+    "us=3000000 event=request id=private-1 level=Thumbnail priority=Nearby",
+    "us=3000001 event=request id=private-2 level=Thumbnail priority=Visible",
+    "us=3000002 event=request id=private-3 level=Thumbnail priority=Visible",
+    "us=3000003 event=join_pending id=private-3 job=7",
+    "us=3000123 event=start job=7 level=Thumbnail priority=Visible",
+    "us=3000130 event=enqueue id=private-2 job=7 queued_us=3000010",
+    "us=3000200 event=enqueue id=private-1 job=8 queued_us=3000190",
+    "us=3000300 event=start job=8 level=Thumbnail priority=Visible",
+    "dropped=0",
+  ].map(row => "preview_trace " + row).join("\r\n");
+  const read = (log, entries = marks) => scrollReport(JSON.stringify({ marks: entries }), log);
+  assert.deepEqual(read(trace).phases[0].dispatch, {
+    submitted: 3, matchedRequests: 3, matchedStarts: 2, visibleInFirstEight: 2, visibleInFirstEightStarts: 2,
+    visibleQueueWaitUs: { count: 1, p50: 113, p95: 113, max: 113 },
+  });
+  assert.ok(!JSON.stringify(read(trace)).includes("private"));
+  const hit = "preview_trace us=1 event=request id=private-2 level=Thumbnail priority=Visible\n"
+    + "preview_trace us=2 event=hit id=private-2\npreview_trace dropped=0";
+  assert.equal(read(hit).phases[0].dispatch.visibleQueueWaitUs, null);
+  assert.throws(() => read(trace.replace("dropped=0", "dropped=1")), /Incomplete/);
+  assert.throws(() => read(trace.replaceAll("private", "unrelated")), /No matching/);
+  assert.throws(() => read(trace, marks.slice(0, -1)), /Missing final/);
+  assert.throws(() => read(trace, [marks[0], marks[1], ...marks.slice(1)]), /repeated/);
+});

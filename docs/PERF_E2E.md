@@ -485,7 +485,16 @@ node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json te
 观察到目标位置，最后一段为 100 步热滚动。段间等待图片的时间不计入速度。
 这是[程序化滚动的观测值](research/2026-12-29-grid-work.md#scroll-position-samples)，
 不能推断用户手势或屏幕呈现时延。旧报告没有逐步记录时无法复算。
-只改统计时运行 `node --test tests/perf/scroll-report.test.mjs`。
+WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接复算派发顺序和排队。
+例如执行 `node tests/perf/scroll-report.mjs --native report.json report.json.stderr.log`。
+每段从 start 到 ready 按提交顺序统计 `submitted`，用请求编号匹配 `matchedRequests`，
+再按作业编号关联 `matchedStarts`。命中和加入已有生产不另计启动。
+`visibleInFirstEight` 和 `visibleInFirstEightStarts` 分别统计前八次提交和前八次匹配启动时
+处于可见优先级的数量。后者按原生启动时间排序。实际数量小于八时只计已有样本。
+`visibleQueueWaitUs` 只用提交时为 visible 且有独立启动记录的原生时间差。
+先检查请求匹配数。没有可用时间差时报告 null，不据此推断零等待。
+[胶片栏示例](research/2026-12-29-grid-work.md#visible-thumbnail-dispatch-order)。
+只改统计时运行 `node --test tests/perf/{scroll-report,preview-work}.test.mjs`。
 
 ### 选择后立即放大
 
@@ -801,7 +810,7 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   丢行时不关联，缺少端点时对应间隔为 null。不能用 WebView 的前端时钟补算。
 - 已启动人物分析时，另设 `OXY_ANALYSIS_TIMING=1`。GPUI 开启预览追踪时也会
   保存 `analysis_timing` 行，WebView 可直接复算 stderr。`peopleAnalysisMs`
-  单列领取、推理、保存和三个阶段间等待的毫秒分布。领取和接收含最后一次空结果，
+  单列前台让行等待 `prepare_admission`、领取、推理、保存和三个阶段间等待的毫秒分布。领取和接收含最后一次空结果，
   不能从样本数推算完成照片数。只有分析日志时仅输出该字段。
   分析没有共享的预览作业编号，不把 JPEG 解码耗时按时间相近归给分析。
 - 按初始请求分组。优先读 HEIF 目的及 GPUI 请求标识，其余用入口的

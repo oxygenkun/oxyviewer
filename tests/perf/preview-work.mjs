@@ -19,7 +19,7 @@ export function zoomResponses(rows) {
 // The people pipeline has no preview job IDs. Claim and receive also time
 // their terminal empty result, so only report samples for individual stages.
 function peopleTimings(lines) {
-  const stages = ["prepare_claim", "prepare_send_wait", "infer_receive_wait", "infer", "infer_send_wait", "save"];
+  const stages = ["prepare_admission", "prepare_claim", "prepare_send_wait", "infer_receive_wait", "infer", "infer_send_wait", "save"];
   const samples = new Map(stages.map(stage => [stage, []]));
   for (const line of lines) {
     const match = /^analysis_timing stage=(\w+) ms=(\d+(?:\.\d+)?)$/.exec(line);
@@ -246,7 +246,9 @@ export function nativeHeifSessions(lines) {
   return footer.length === 1 && footer[0].dropped === "0" ? heifSessions(rows) : new Map();
 }
 
-export function summarizeTrace(lines) {
+// Optional per-request index stays out of the printable summary. Null
+// distinguishes a known consumer without its own start from another run.
+export function summarizeTrace(lines, thumbnailStarts) {
   const peopleAnalysisMs = peopleTimings(lines);
   const rows = previewRows(lines);
   if (!rows.length && peopleAnalysisMs) return { peopleAnalysisMs };
@@ -272,6 +274,7 @@ export function summarizeTrace(lines) {
   // Enqueue logging happens after unlocking. A worker can log its start first.
   for (const row of rows) {
     if (row.event === "request" || row.event === "heif_request") {
+      if (row.level === "Thumbnail") thumbnailStarts?.set(row.id, null);
       const first = requests.get(row.id);
       // HEIF artifact fallback goes through preview admission with the same ID.
       if (row.id !== "other" && first?.event === "heif_request" && row.event === "request") {
@@ -326,6 +329,10 @@ export function summarizeTrace(lines) {
         const thumbnail = !session && !duplicate && row.level === "Thumbnail" && /^\d{1,20}$/.test(row.job)
           ? { job: row.job, origin: origin(request), startPriority, queueWaitUs,
               mediaCallUs: null, decodeGateWaitMs: null } : null;
+        if (thumbnailStarts && thumbnail && request && admission && Number.isSafeInteger(started)) {
+          if (thumbnailStarts.get(admission.id)) throw new Error("Ambiguous thumbnail producer");
+          thumbnailStarts.set(admission.id, { started, startPriority, queueWaitUs });
+        }
         active.set(key, { stats, started, thumbnail });
         peak = Math.max(peak, active.size);
         break;
