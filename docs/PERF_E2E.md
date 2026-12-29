@@ -431,17 +431,29 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 1.89 秒，GPUI 203 项、Core 38 项和媒体层 20 项通过，
-17 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.02 秒，GPUI 205 项、Core 38 项和媒体层 20 项通过，
+19 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 147 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 149 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+修改[预读 JPEG 放大](research/2026-12-30-gpui-tiles.md)、邻图撤销、压力或多选摘要时，
+可先只跑下列 10 项。复用编译产物用时 0.48 秒，无需相机样片，已包含在日常检查中。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \
+  centered_jpeg_delivers centered_delivery_reports prepared_frames_move neighbor_digest_stops_after_full \
+  duplicate_ready_summary jpeg_overlap_rejects pressure_stops_distant resetting_prefetch_withdraws pending_tiles_share
+```
+
+涉及实际显影订阅时，可将过滤词替换为 `after_raw_neighbor_interim --ignored --test-threads=1`，
+使用 `2043.ARW` 复查切图、警告与严重压力下另一个读者的交付及退出租约。
 
 只改[首图前平移与可见瓦片](research/2026-12-29-gpui-pressure.md#panning-before-any-image)
 或[当前照片的标签顺序](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，
@@ -509,7 +521,7 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 同时改动 [JPEG 解码接手](research/2026-12-29-native-browse.md#when-a-selected-zoom-joins-the-jpeg-decoder)、
 [RAW 升级](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)
-或[瓦片发送记录](research/2026-12-29-gpui-fit-input.md#timing-the-centered-tiles)时，可先合用下面的 14 项。
+或[瓦片发送记录](research/2026-12-29-gpui-fit-input.md#timing-the-centered-tiles)时，可先合用下面的 15 项。
 本机复用构建用时 0.50 秒。这些用例已包含在上面的日常检查中。只改报告可单跑第二条。
 
 ```sh
@@ -543,7 +555,7 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 只改 [Adobe RGB 大图转换](research/2026-12-29-native-browse.md#color-conversion-during-a-centered-zoom)
 或 [JPEG 交付顺序](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)时，
-先跑 4 项定向检查，复用构建用时 0.52 秒。覆盖分段像素、取消、居中条件和交付顺序。
+先跑 5 项定向检查，复用构建用时 0.48 秒。覆盖分段像素、取消、居中条件和交付顺序。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
@@ -559,6 +571,10 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
   centered_jpeg_matches_row_order_for_every_camera_tile --ignored --test-threads=1
 ```
+
+只测预读命中时，替换测试名为 `centered_prepared_tiles_match_every_pixel`。
+使用 `sony_fx3.JPG` 启动预读，以 Z50、R6、`DSC_0293.JPG` 和 `fujifilm_gfx_50s_ii.JPG`
+逐块对照冷解码。里程碑可同时给出两个测试名，实测两组合计 12.72 秒，编译另计。
 
 只改 [RAW 升级后的交付顺序](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)时，
 日常先过滤 `raw_upgrade_uses_only_the_last centered_jpeg_requires centered_jpeg_delivers`。

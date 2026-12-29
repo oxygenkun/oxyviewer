@@ -129,14 +129,21 @@ struct Entry {
     pixels: Pixels,
 }
 
-// Production and consumption must visit even the partial edges in the same order.
+const TILE_EDGE: u32 = 1024;
+
+pub(super) fn tile_index(width: u32, x: u32, y: u32) -> usize {
+    let cols = width.div_ceil(TILE_EDGE) as usize;
+    (y / TILE_EDGE) as usize * cols + (x / TILE_EDGE) as usize
+}
+
+// Prepared frames are stored in row order, including partial edges.
 pub(super) fn tile_rects(
     (width, height): (u32, u32),
 ) -> impl Iterator<Item = (u32, u32, u32, u32)> {
-    (0..height).step_by(1024).flat_map(move |y| {
+    (0..height).step_by(TILE_EDGE as usize).flat_map(move |y| {
         (0..width)
-            .step_by(1024)
-            .map(move |x| (x, y, 1024.min(width - x), 1024.min(height - y)))
+            .step_by(TILE_EDGE as usize)
+            .map(move |x| (x, y, TILE_EDGE.min(width - x), TILE_EDGE.min(height - y)))
     })
 }
 
@@ -144,7 +151,7 @@ pub(crate) enum Pixels {
     Source(NativePixels),
     Tiles {
         size: (u32, u32),
-        frames: std::vec::IntoIter<Frame>,
+        frames: Vec<Option<Frame>>,
         bytes: usize,
     },
 }
@@ -182,12 +189,12 @@ impl Pixels {
             }
             let frame = source.bgra_frame(x, y, w, h)?;
             bytes += frame.buffer().as_raw().capacity();
-            frames.push(frame);
+            frames.push(Some(frame));
         }
         Ok(Some(Self::Tiles {
             size,
             bytes,
-            frames: frames.into_iter(),
+            frames,
         }))
     }
 
@@ -229,9 +236,21 @@ impl Pixels {
     ) -> Result<Frame, oxy_media::MediaError> {
         match self {
             Self::Source(p) => p.bgra_frame(x, y, w, h),
-            Self::Tiles { frames, .. } => frames
-                .next()
-                .ok_or(oxy_media::MediaError::InvalidMediaRequest),
+            Self::Tiles { size, frames, .. } => {
+                // Full can request the center first. Move the matching
+                // allocation once, without changing its image coordinates.
+                if x >= size.0
+                    || y >= size.1
+                    || !x.is_multiple_of(TILE_EDGE)
+                    || !y.is_multiple_of(TILE_EDGE)
+                {
+                    return Err(oxy_media::MediaError::InvalidMediaRequest);
+                }
+                frames
+                    .get_mut(tile_index(size.0, x, y))
+                    .and_then(|slot| slot.take_if(|f| f.buffer().dimensions() == (w, h)))
+                    .ok_or(oxy_media::MediaError::InvalidMediaRequest)
+            }
         }
     }
 }
@@ -478,7 +497,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn prepared_frames_move_in_display_order_including_partial_edges() {
+    fn prepared_frames_move_by_position_including_partial_edges() {
         let rgb = image::RgbImage::from_fn(1031, 1027, |x, y| {
             image::Rgb([(x % 251) as u8, (y % 241) as u8, (x ^ y) as u8])
         });
@@ -504,7 +523,7 @@ mod tests {
                 panic!("expected tiles")
             };
             assert_eq!(frames.len(), 4);
-            let first = frames.as_slice()[0].buffer().as_ptr();
+            let first = frames[0].as_ref().unwrap().buffer().as_ptr();
             cache.put(generation, path.clone(), b"same", None, prepared);
             assert_eq!(
                 cache.available(generation),
@@ -512,13 +531,17 @@ mod tests {
             );
             let mut hit = cache.take(&path, b"same", None).unwrap();
             assert_eq!(cache.available(generation), Some(LIMIT));
-            for (x, y, w, h) in tile_rects(size) {
+            assert!(hit.next_frame(1, 0, 1024, 1024).is_err());
+            assert!(hit.next_frame(0, 0, 1, 1).is_err());
+            let order = tile_rects(size).collect::<Vec<_>>();
+            for (x, y, w, h) in order.into_iter().rev() {
                 let tile = hit.next_frame(x, y, w, h).unwrap();
                 if (x, y) == (0, 0) {
                     assert_eq!(tile.buffer().as_ptr(), first);
                 }
                 let reference = oxy_media::copy_bgra_frame(&expected, x, y, w, h).unwrap();
                 assert_eq!(tile.buffer(), reference.buffer());
+                assert!(hit.next_frame(x, y, w, h).is_err());
             }
         }
     }

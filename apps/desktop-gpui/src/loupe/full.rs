@@ -2,7 +2,7 @@
 //! One worker transforms tiles, never the event receiver or GPUI thread.
 use super::{
     region::{CenteredActual, Region},
-    warm::{Pixels, tile_rects},
+    warm::{Pixels, tile_index, tile_rects},
 };
 use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
@@ -74,18 +74,24 @@ pub struct Job {
     pub output: async_channel::Sender<Update>,
 }
 
-// Only source pixels support random access. Prepared frames have already
-// been converted in row order and must keep their original coordinates.
+// The selected view chooses the order once, after the pixel source is known.
 fn delivery_rects<F: FnMut(LoupeStage)>(
     pixels: &Pixels,
     initial: Option<CenteredActual>,
     mut completed: F,
 ) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<F> {
     let size = pixels.dimensions();
-    let target = match (pixels, initial) {
-        (Pixels::Source(_), Some(view)) => Some(view.regions(size)),
-        _ => None,
-    };
+    let target = initial.map(|view| view.regions(size)).filter(|(focus, _)| {
+        // Prepared hits that already deliver the focus within two batches
+        // finish sooner in row order. Begin occupies the first queue slot.
+        matches!(pixels, Pixels::Source(_))
+            || tile_index(
+                size.0,
+                (focus.x + focus.w).saturating_sub(1),
+                (focus.y + focus.h).saturating_sub(1),
+            ) + 1
+                >= 2 * LARGE_TILE_SLOTS
+    });
     // Partition coordinates only. Leave conversion and admission lazy,
     // with no tile copies, extra queue or tracking once the job starts.
     let rank = move |&(x, y, w, h): &(u32, u32, u32, u32)| {
@@ -422,7 +428,7 @@ mod tests {
     use oxy_core::contracts::PreviewPriority;
 
     #[test]
-    fn centered_jpeg_delivers_focus_then_viewport_without_reordering_prepared_pixels() {
+    fn centered_jpeg_delivers_focus_then_viewport_without_reordering_small_hits() {
         use oxy_core::contracts::AssetKind;
         use oxy_media::NativePixels;
 
@@ -486,6 +492,32 @@ mod tests {
         assert!(matches!(prepared, Pixels::Tiles { .. }));
         assert!(delivery_rects(&prepared, view, unexpected).eq(original));
         check(&mut prepared);
+    }
+
+    #[test]
+    fn centered_jpeg_delivers_late_prepared_focus_before_the_edges() {
+        let size = (24 * 1024 + 7, 16);
+        let rgb =
+            image::RgbImage::from_fn(size.0, size.1, |x, _| image::Rgb([0, 0, (x / 1024) as u8]));
+        let mut pixels = Pixels::prepare(
+            oxy_media::NativePixels::Rgb(rgb),
+            oxy_core::contracts::AssetKind::Jpeg,
+            0,
+            0,
+            || Some(2 * 1024 * 1024),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(delivery_rects(&pixels, None, |_| panic!()).eq(tile_rects(size)));
+        let view = CenteredActual::new((2600., 16.), 1.);
+        let mut columns = Vec::new();
+        for (x, y, w, h) in delivery_rects(&pixels, view, |_| {}) {
+            let frame = pixels.next_frame(x, y, w, h).unwrap();
+            columns.push(frame.buffer().get_pixel(0, 0)[0]);
+        }
+        assert_eq!(&columns[..4], &[11, 12, 10, 13]);
+        columns.sort_unstable();
+        assert!(columns.into_iter().eq(0..25));
     }
 
     #[test]
@@ -560,21 +592,38 @@ mod tests {
     #[test]
     #[ignore = "requires the local landscape, rotated and Adobe RGB camera JPEGs"]
     fn centered_jpeg_matches_row_order_for_every_camera_tile() {
-        compare_camera_tiles(&[
-            "nikon_z50.JPG",
-            "canon_eos_r6.JPG",
-            "nikon_z7.JPG",
-            "sony_a7r_iiia.JPG",
-        ]);
+        compare_camera_tiles(
+            &[
+                "nikon_z50.JPG",
+                "canon_eos_r6.JPG",
+                "nikon_z7.JPG",
+                "sony_a7r_iiia.JPG",
+            ],
+            false,
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the local camera JPEGs and sony_fx3.JPG"]
+    fn centered_prepared_tiles_match_every_pixel_of_a_cold_full() {
+        compare_camera_tiles(
+            &[
+                "nikon_z50.JPG",
+                "canon_eos_r6.JPG",
+                "DSC_0293.JPG",
+                "fujifilm_gfx_50s_ii.JPG",
+            ],
+            true,
+        );
     }
 
     #[test]
     #[ignore = "requires the local 2043.ARW and RAW development"]
     fn centered_raw_upgrade_matches_row_order_for_every_camera_tile() {
-        compare_camera_tiles(&["2043.ARW"]);
+        compare_camera_tiles(&["2043.ARW"], false);
     }
 
-    fn compare_camera_tiles(names: &[&str]) {
+    fn compare_camera_tiles(names: &[&str], prefetch: bool) {
         use oxy_core::contracts::AssetKind;
         let _registry = crate::app::services::isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
@@ -593,7 +642,28 @@ mod tests {
             let mut reference = std::collections::BTreeMap::new();
             let mut size = None;
             for pass in 0..2 {
-                let id = 2 * index + pass + 1;
+                let id = 3 * index + 2 * pass + 1;
+                let hits = services.warm.hits();
+                let prepare = prefetch && pass == 1;
+                if prepare {
+                    services.warm.clear();
+                    services.select_grid(Request::new(id - 1, folder.join("sony_fx3.JPG")));
+                    let generation = services.warm.begin(std::slice::from_ref(&path));
+                    services
+                        .neighbors
+                        .try_send(Some(crate::app::services::NeighborBatch {
+                            id: id - 1,
+                            candidates: vec![(path.clone(), None)],
+                            sharpen: false,
+                            generation,
+                        }))
+                        .unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while !services.warm.contains(&path) {
+                        assert!(Instant::now() < deadline, "waiting for {name}");
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                }
                 let request = Request::new(id, path.clone());
                 services.preview(request).recv_blocking().unwrap().unwrap();
                 // Only the first RAW pass upgrades an interim result. Supply
@@ -615,7 +685,13 @@ mod tests {
                         Update::Pixels(tile) => {
                             let key = (tile.x, tile.y, tile.w, tile.h);
                             if count == 0 {
-                                if let Some(target) = target {
+                                if let Some(target) = target.filter(|_| {
+                                    !prepare
+                                        || matches!(
+                                            *name,
+                                            "DSC_0293.JPG" | "fujifilm_gfx_50s_ii.JPG"
+                                        )
+                                }) {
                                     // The focus can straddle a tile boundary.
                                     let (focus, _) = target.regions(size.unwrap());
                                     assert!((tile.x..tile.x + tile.w).contains(&focus.x), "{name}");
@@ -643,6 +719,7 @@ mod tests {
                     }
                 }
                 assert_eq!(count, tile_rects(size.unwrap()).count());
+                assert_eq!(services.warm.hits() - hits, usize::from(prepare), "{name}");
             }
             assert!(reference.is_empty());
         }

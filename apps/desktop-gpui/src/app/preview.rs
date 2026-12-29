@@ -181,9 +181,6 @@ pub fn load(
         });
         source.reduced_base(cancelled)
     } else {
-        // A warm path only advances the usual Full request over a thumbnail.
-        // On a miss, allow explicit zoom to share this validated input.
-        // Both paths still require the normal Full admission and lease.
         if let Some(page) = page
             && result.kind == oxy_media::types::PreviewKind::Original
             && result.width.max(result.height) >= 4096
@@ -193,20 +190,20 @@ pub fn load(
             // The filmstrip can deliver the selected thumbnail after selection.
             // The viewer checks for pixels again before consuming the hint.
             let can_show_thumbnail = !page.needs_base || !page.standalone;
-            let share_original = |interim_bytes| {
-                if !request.can_overlap_jpeg(
+            let can_overlap = |interim_bytes| {
+                request.can_overlap_jpeg(
                     result.width,
                     result.height,
                     bytes.capacity(),
                     interim_bytes,
                     recent.available(),
-                ) {
-                    return false;
-                }
-                let Some(key) = recent::Identity::from_projection(&projection) else {
-                    return false;
-                };
-                selection.prepare_zoom(request.id, key, Some(&bytes))
+                )
+            };
+            // Bind every hint to the validated Fit source. Full still takes
+            // its own lease and checks the revision even after the bytes expire.
+            let share_original = || {
+                recent::Identity::from_projection(&projection)
+                    .is_some_and(|key| selection.prepare_zoom(request.id, key, Some(&bytes)))
             };
             if page.standalone
                 && page.needs_base
@@ -214,20 +211,27 @@ pub fn load(
             {
                 check()?;
                 let _ = page.tx.try_send(EarlyPage::Interim {
-                    original: share_original(pixels.as_raw().capacity()),
+                    original: can_overlap(pixels.as_raw().capacity()) && share_original(),
                     image: drawable(pixels),
                     size,
                 });
-            } else if recent.has_prefetched(&request.path) {
-                if can_show_thumbnail {
-                    let _ = page.tx.try_send(EarlyPage::Prefetched);
+            } else {
+                let ready = recent.has_prefetched(&request.path);
+                let hint = if !ready && can_overlap(0) {
+                    Some(EarlyPage::Original)
+                } else if can_show_thumbnail && (ready || recent.finishing_prefetch(&request.path))
+                {
+                    // A digest may finish during the thumbnail draw. Only
+                    // recheck the cache on the existing frame callback.
+                    Some(EarlyPage::Prefetched)
+                } else {
+                    None
+                };
+                if let Some(hint) = hint
+                    && share_original()
+                {
+                    let _ = page.tx.try_send(hint);
                 }
-            } else if share_original(0) {
-                let _ = page.tx.try_send(EarlyPage::Original);
-            } else if can_show_thumbnail && recent.finishing_prefetch(&request.path) {
-                // Hashing can finish during the thumbnail draw. Check again
-                // at its frame callback without delaying Fit or explicit zoom.
-                let _ = page.tx.try_send(EarlyPage::Prefetched);
             }
         }
         None
@@ -496,27 +500,46 @@ mod tests {
 
     #[test]
     fn jpeg_overlap_rejects_a_replacement_and_releases_the_new_lease() {
-        use crate::loupe::full::Update;
+        use crate::loupe::{full::Update, warm::Pixels};
         let _registry = crate::app::services::isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
-        let path = profile.paths().data_dir.join("selected.jpg");
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
         let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
-        let open = |id| services.open(Request::new(id, path.clone()), Some(Default::default()));
-        for id in 1..=2 {
+        for (id, prefetched, replace) in [
+            (1, false, true),
+            (2, false, false),
+            (3, true, true),
+            (4, true, false),
+        ] {
+            let path = profile.paths().data_dir.join("selected.jpg");
             image::RgbImage::from_pixel(4097, 16, image::Rgb([210, 110, id]))
                 .save(&path)
                 .unwrap();
-            let display = open(usize::from(id));
+            if prefetched {
+                let bytes = std::fs::read(&path).unwrap();
+                let pixels = oxy_media::full_pixels(&bytes, None).unwrap();
+                let generation = services.warm.begin(std::slice::from_ref(&path));
+                services.warm.put(
+                    generation,
+                    path.clone(),
+                    &bytes,
+                    None,
+                    Pixels::Source(oxy_media::NativePixels::Rgba(pixels)),
+                );
+            }
+            let hits = services.warm.hits();
+            let id = usize::from(id);
+            let display = services.open(Request::new(id, path.clone()), Some(Default::default()));
+            let hint = display.page.unwrap().recv_blocking().unwrap();
             assert!(matches!(
-                display.page.unwrap().recv_blocking(),
-                Ok(EarlyPage::Original)
+                (prefetched, hint),
+                (false, EarlyPage::Original) | (true, EarlyPage::Prefetched)
             ));
             assert_eq!(
                 display.base.recv_blocking().unwrap().unwrap().size,
                 (4096, 16)
             );
-            if id == 1 {
+            if replace {
                 // Replace the file without changing its aspect or selection.
                 image::RgbImage::new(4097, 16).save(&path).unwrap();
                 assert!(matches!(
@@ -540,6 +563,10 @@ mod tests {
                 }
                 assert_eq!(area, 4097 * 16);
             }
+            assert_eq!(
+                services.warm.hits() - hits,
+                usize::from(prefetched && !replace)
+            );
             let stats = services.core.media_resources.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         }

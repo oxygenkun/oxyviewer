@@ -427,13 +427,19 @@ the same tile bounds. See the
 [rotated tile comparison](research/2026-12-29-grid-work.md#rotating-rgb-directly-into-native-tiles).
 
 For a [centered JPEG at Full submission](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)
-at 100%, the worker converts tiles intersecting the center first, then
+at 100%, the worker delivers tiles intersecting the center first, then
 the rest of the visible area, then the remainder. Each group keeps row
-order. This requires random access to the full source. Prepared frames
-keep their original sequence. A later zoom or pan leaves an active job
-alone. The offscreen comparison reduced viewport P95 from 938 to 869 ms
-but increased selection-to-Full-merge P95 from 1045 to 1100 ms. Window
-timings remain open.
+order. A later zoom or pan leaves an active job alone. For source pixels
+the offscreen comparison reduced viewport P95 from 938 to 869 ms but
+increased selection-to-Full-merge P95 from 1045 to 1100 ms.
+
+[Prepared JPEG tiles](research/2026-12-30-gpui-tiles.md) use the same
+order when the last focus tile would fall beyond two batches of six
+updates, counting Begin. Earlier hits stay in row order. Transfer each
+frame once by its original coordinates. For two large prepared hits,
+median time to viewport coverage fell from 122 to 58 ms and from 147
+to 62 ms. Full merge took 20 ms longer on the first photo. These are
+offscreen callbacks on three pairs per photo. Window timings remain open.
 
 For an upright, uncropped Full JPEG larger than 4096 on the long edge,
 the exact [generated Adobe RGB profile](research/2026-12-29-native-browse.md#camera-jpegs-in-adobe-rgb)
@@ -454,7 +460,9 @@ JPEG](research/2026-12-29-gpui-window.md#switching-during-jpeg-tile-conversion),
 the [first frame can recheck
 the cache](research/2026-12-29-grid-work.md#checking-a-neighbor-at-the-first-frame)
 without forcing a redraw. Only a published entry advances the request.
-The worker checks the current bytes and geometry before using those pixels.
+Both ready and finishing hints bind the fitted source identity. Full can
+borrow the still-live JPEG input after validating its own lease. The
+worker checks the current bytes and geometry before using those pixels.
 If the [thumbnail arrives after selection](research/2026-12-29-grid-work.md#a-thumbnail-arriving-after-selection),
 the hint survives until a normal draw with that thumbnail. The fitted
 frame can still initiate Full first. See the
