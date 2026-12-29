@@ -385,19 +385,32 @@ function PhotoLoupe({
   const setZoomAroundPoint = useCallback((factor: number, pointFromStageCenter: Point) => {
     const maxZoom = scaleReady ? zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT) : undefined;
     setView((current) => {
-      if (!scaleReady && current.pixels && current.pixels.percent > 0) {
-        return pixelView(current, current.pixels.percent * factor, fittedImageSize, sourceSize);
+      const previous = current.pendingPixels;
+      const percent = previous?.percent ?? current.pixels?.percent;
+      let pendingPixels: LoupeView["pendingPixels"];
+      let ratio = factor;
+      if ((!scaleReady || !presentation.full) && percent !== undefined && percent > 0) {
+        // Zoom the available thumbnail now, but keep the gesture in stage
+        // pixels, independent of any clamping to the thumbnail's edges.
+        const from = previous?.factor ?? 1;
+        const to = Math.min(from * factor, MAX_PIXEL_ZOOM_PERCENT / percent);
+        if (from === to || to <= 0) return current;
+        ratio = to / from;
+        const start = previous && current.anchor ? previous.offset : current.offset;
+        pendingPixels = { percent, factor: to,
+          offset: zoomAtPoint(from, to, start, pointFromStageCenter, stageSize, undefined) };
       }
-      const nextZoom = clampZoom(current.zoom * factor, maxZoom);
-      if (nextZoom === current.zoom) return current;
+      const nextZoom = clampZoom(current.zoom * ratio, maxZoom);
+      if (nextZoom === current.zoom && !pendingPixels) return current;
       return {
         zoom: nextZoom,
+        pendingPixels,
         anchor: pointFromStageCenter,
         preview: nextZoom > 1 && frame && !frame.full ? frame.display : undefined,
         offset: zoomAtPoint(current.zoom, nextZoom, current.offset, pointFromStageCenter, stageSize, imageBounds),
       };
     });
-  }, [fittedImageSize, stageSize, sourceSize, scaleReady, imageBounds, frame]);
+  }, [fittedImageSize, stageSize, sourceSize, scaleReady, imageBounds, frame, presentation.full]);
 
   const setPixelZoom = (percent: number) => {
     setView(current => {

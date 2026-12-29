@@ -292,6 +292,23 @@ describe("explicit pixel zoom", () => {
     expect(pixelView(final, percent, fitted, source)).toBe(final);
   });
 
+  it("preserves an early Actual and wheel target from RAW sensor metadata to the visible crop", () => {
+    const sensor = { width: 7968, height: 5320 };
+    const crop = { width: 7952, height: 5304 };
+    const preview = { width: 1616, height: 1080 };
+    const offset = { x: -100, y: -50 };
+    const pending = { zoom: 2, offset, anchor: { x: 100, y: 50 },
+      pendingPixels: { percent: 100, factor: 2, offset } };
+    const interim = resolveLoupeView(pending, stage, fitSize(stage, preview), sensor,
+      { content: stage, display: preview, full: false });
+    const fitted = fitSize(stage, crop);
+    const final = resolveLoupeView(interim, stage, fitted, crop, { content: stage, display: crop, full: true });
+    expect(fitted.width * final.zoom).toBeCloseTo(15904);
+    expect(fitted.height * final.zoom).toBeCloseTo(10608);
+    expect(final.offset.x).toBeCloseTo(offset.x * crop.width / sensor.width);
+    expect(resolveLoupeView(final, stage, fitted, crop)).toBe(final);
+  });
+
   it("keeps a panned center at the same relative location after an orientation change", () => {
     const source = { width: 6000, height: 4000 };
     const old = pixelView(fit, 100, fitSize(stage, source), source);

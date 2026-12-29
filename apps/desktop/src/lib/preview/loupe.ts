@@ -258,6 +258,7 @@ export interface LoupeView {
   zoom: number;
   offset: Point;
   pixels?: { percent: number; width: number; height: number };
+  pendingPixels?: { percent: number; factor: number; offset: Point };
   pendingCycles?: number;
   anchor?: Point;
   preview?: Size;
@@ -294,7 +295,24 @@ export function resolveLoupeView(
 ): LoupeView {
   if (!fitted?.width || !fitted.height) return view;
   let next = view;
-  if (source && view.pixels) {
+  if (source && view.pendingPixels) {
+    const { percent, factor, offset } = view.pendingPixels;
+    const initial = zoomForPixelPercent(fitted, source, percent);
+    const requested = Math.max(MIN_ZOOM, initial) * factor;
+    const zoom = clampZoom(requested, zoomForPixelPercent(fitted, source, MAX_PIXEL_ZOOM_PERCENT));
+    // Panning replaces the gesture anchor with the center of the visible view.
+    next = {
+      zoom,
+      // Metadata can describe the uncropped sensor. Keep the pixel target
+      // through the final handoff unless the gesture started or ended at Fit.
+      pixels: initial > MIN_ZOOM && zoom > MIN_ZOOM && !frame?.full
+        ? { percent: percent * factor, width: fitted.width * zoom, height: fitted.height * zoom }
+        : undefined,
+      offset: view.anchor
+        ? zoomAtPoint(requested, zoom, offset, view.anchor, stage, undefined)
+        : zoomAtPoint(view.zoom, zoom, view.offset, { x: 0, y: 0 }, stage, undefined),
+    };
+  } else if (source && view.pixels) {
     next = pixelView(view, view.pixels.percent, fitted, source);
   } else if (!view.pixels && view.zoom > 1) {
     // A relative gesture can precede the source dimensions. Apply the real

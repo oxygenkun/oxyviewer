@@ -838,7 +838,10 @@ cameras such as the Sony ILCE-7M5.
 
 An explicit WebView pixel percentage survives the first layout and later
 changes in display dimensions. Pan offsets scale with the rendered frame.
-Fit, a relative zoom step or a different selection can replace the target.
+A [wheel gesture after an explicit percentage](research/2026-12-29-loupe-pan.md#wheel-input-after-an-early-pixel-target)
+updates the available base immediately. Before Full, keep the requested
+scale and gesture offset through metadata and crop changes. Fit or a
+different selection clears pending input.
 In GPUI an absolute percentage or zoom step preserves the panned center
 within the image bounds. Neither host waits for a new IPC response to
 apply the zoom to an available frame.
