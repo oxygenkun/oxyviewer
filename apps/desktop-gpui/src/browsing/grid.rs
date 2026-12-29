@@ -367,7 +367,7 @@ impl Viewer {
         }
         let waiting_for = if !self.grid.shown
             && self.error.is_none()
-            && (self.loupe_base().is_none() || (self.zoom && !self.loupe.done))
+            && (self.loupe_base().is_none() || self.loupe.waiting_for_detail(self.zoom))
         {
             self.session
                 .current()

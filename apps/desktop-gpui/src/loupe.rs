@@ -92,10 +92,20 @@ pub struct Loupe {
 }
 
 impl Loupe {
+    // The filmstrip can refill after the thumbnail arrives but before
+    // the next draw resolves Space into a zoom level.
+    fn zoom_requested(&self, zoom: bool) -> bool {
+        zoom || self.pending_cycles != 0
+    }
+
+    pub(crate) fn waiting_for_detail(&self, zoom: bool) -> bool {
+        !self.done && self.zoom_requested(zoom)
+    }
+
     // Space resolves later in this draw. Reserve the frame callback now,
     // then check the resolved zoom before requesting the original.
     fn check_original_after_draw(&self, zoom: bool) -> bool {
-        self.original && (zoom || self.pending_cycles != 0)
+        self.original && self.zoom_requested(zoom)
     }
 
     // Wait for a drawable thumbnail even when the hint arrived first.
@@ -934,6 +944,23 @@ mod tests {
             let style = frame.style();
             assert_eq!(style.border_color, Some(rgb(0x30d158).into()));
             assert_eq!(style.border_style.unwrap_or_default(), expected);
+        }
+    }
+
+    #[test]
+    fn space_keeps_filmstrip_protection_until_the_draw_resolves_zoom() {
+        for presses in [1, 3] {
+            let mut loupe = Loupe::default();
+            let mut zoom = false;
+            assert!(!loupe.waiting_for_detail(zoom));
+            loupe.pending_cycles = presses;
+            assert!(loupe.waiting_for_detail(zoom));
+            loupe.resolve_input(0.1, None, &mut zoom);
+            assert!(loupe.waiting_for_detail(zoom));
+            loupe.resolve_input(0.1, Some((6000, 4000)), &mut zoom);
+            assert_eq!(loupe.waiting_for_detail(zoom), presses == 1);
+            loupe.done = true;
+            assert!(!loupe.waiting_for_detail(zoom));
         }
     }
 
