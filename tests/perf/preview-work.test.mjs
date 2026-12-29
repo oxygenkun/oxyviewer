@@ -100,6 +100,8 @@ test("counts distinct pins and measures only reads spanning the last observed UI
     readTailAfterReleaseUs: { count: 1, p50: 2, p95: 2, max: 2 }, cacheWrites: null,
   });
   assert.equal(report(rows.slice(1)), null);
+  const refreshed = report(rows.map(row => row.replace("Renewed", "Refreshed")));
+  assert.deepEqual(refreshed, report(rows));
   assert.equal(report([...rows, ...trace("lease serial=14 action=Unpinned(6)")]), null);
   assert.equal(summarizeTrace([...rows, "preview_trace dropped=1"]).leases, null);
   const tied = trace("lease_begin", "lease serial=1 action=Read(1)",

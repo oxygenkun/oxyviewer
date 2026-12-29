@@ -291,7 +291,7 @@ function leaseSummary(rows, details) {
         cacheWrites.bytes = (cacheWrites.bytes ?? 0) + Number(match[1]);
         if (!Number.isSafeInteger(cacheWrites.bytes)) return null;
       }
-    } else if (row.action === "Released" || row.action === "Renewed") {
+    } else if (row.action === "Released" || row.action === "Renewed" || row.action === "Refreshed") {
       state.release = row.action === "Released" ? index : -1;
       state.tail = 0;
     } else {

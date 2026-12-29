@@ -156,6 +156,8 @@ pub enum ResourceLeaseEvent {
         outcome: FileReadOutcome,
     },
     Unpinned(u64),
+    /// A new handoff can extend a previously released address.
+    Refreshed,
     Renewed,
     Released,
     /// Successful cache operation, before the registry changes its backing.
@@ -651,6 +653,9 @@ impl ResourceRegistry {
         entry.ui_lease_until = entry
             .ui_lease_until
             .max(Instant::now() + self.inner.limits.publish_grace);
+        drop(state);
+        self.inner
+            .observe(resource_id, ResourceLeaseEvent::Refreshed);
         true
     }
 
@@ -1833,6 +1838,8 @@ mod tests {
         let serial = ResourceRegistry::diagnostic_serial(&id).unwrap();
         let reader = registry.resolve(&id).unwrap();
         assert_eq!(registry.materialize(&reader).unwrap(), [1]);
+        registry.release(&id);
+        assert!(registry.refresh_publication_grace(&id));
         assert!(registry.renew(&id));
         registry.release(&id);
         drop(handle);
@@ -1844,6 +1851,8 @@ mod tests {
             [
                 (serial, Published(1)),
                 (serial, Read(2)),
+                (serial, Released),
+                (serial, Refreshed),
                 (serial, Renewed),
                 (serial, Released),
                 (serial, Unpinned(1)),
