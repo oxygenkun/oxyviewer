@@ -401,7 +401,9 @@ complete JPEG. Full keeps the original pixel and orientation checks.
 For an explicit zoom on a JPEG predecode miss, GPUI can start the usual
 Full worker after the thumbnail frame, while the fitted preview is still
 converting. This requires a drawable thumbnail, the same selection and
-continued zoom at the callback. Core compares the encoded
+continued zoom at the callback. A pending [Space cycle](research/2026-12-29-grid-work.md#space-during-jpeg-fit-in-the-window)
+can schedule this check during the draw that resolves its scale. Returning
+to Fit before the callback suppresses the overlap. Core compares the encoded
 input size plus both drawable extents at four bytes per pixel with the
 unused portion of the 256 MiB recent and neighbor budget. The fitted
 short edge rounds up for this estimate. This is an admission estimate for

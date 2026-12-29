@@ -92,6 +92,12 @@ pub struct Loupe {
 }
 
 impl Loupe {
+    // Space resolves later in this draw. Reserve the frame callback now,
+    // then check the resolved zoom before requesting the original.
+    fn check_original_after_draw(&self, zoom: bool) -> bool {
+        self.original && (zoom || self.pending_cycles != 0)
+    }
+
     // Wait for a drawable thumbnail even when the hint arrived first.
     fn take_prefetch_hint(&mut self, has_thumbnail: bool) -> bool {
         has_thumbnail && std::mem::take(&mut self.prefetched)
@@ -474,7 +480,7 @@ impl Viewer {
             // Give the thumbnail its first frame before starting a second
             // decode or uploading prefetched tiles. Fit can still win.
             let has_thumbnail = self.selected_thumbnail().is_some();
-            let zoom_original = self.loupe.original && self.zoom && has_thumbnail;
+            let zoom_original = self.loupe.check_original_after_draw(self.zoom) && has_thumbnail;
             if zoom_original || self.loupe.take_prefetch_hint(has_thumbnail) {
                 let id = self.count;
                 cx.on_next_frame(window, move |view, _, cx| {
@@ -925,6 +931,29 @@ mod tests {
             let style = frame.style();
             assert_eq!(style.border_color, Some(rgb(0x30d158).into()));
             assert_eq!(style.border_style.unwrap_or_default(), expected);
+        }
+    }
+
+    #[test]
+    fn space_checks_the_validated_original_on_the_draw_that_resolves_the_cycle() {
+        let size = (6000, 4000);
+        let fit = fitted_scale((888., 656.), size, 1.);
+        for (presses, target) in [(1, Some(0.2)), (2, Some(1.)), (3, None)] {
+            let mut loupe = Loupe {
+                pending_cycles: presses,
+                ..Default::default()
+            };
+            let mut zoom = false;
+            assert!(!loupe.check_original_after_draw(zoom));
+            loupe.original = true;
+            assert!(loupe.check_original_after_draw(zoom));
+            loupe.resolve_input(fit, None, &mut zoom);
+            assert!(!zoom);
+            assert!(loupe.check_original_after_draw(zoom));
+            loupe.resolve_input(fit, Some(size), &mut zoom);
+            // The callback admits only a cycle that actually left Fit.
+            assert_eq!(zoom.then_some(loupe.factor), target);
+            assert_eq!(loupe.check_original_after_draw(zoom), target.is_some());
         }
     }
 
