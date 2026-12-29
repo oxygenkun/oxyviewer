@@ -325,6 +325,8 @@ macOS 的锐化帧和瓦片回退图在[等待共享编码器](research/2026-12-
 异步图像结果仍立即合并。首次可见变化立即通知 GPUI，下一次 Viewer 渲染开始前的
 后续图像变化共用该次通知。[网格中的摘要、详情和进度](research/2026-12-29-gpui-handoff.md#grid-notifications)
 也共用这次通知，各通道仍立即处理有效数据。单图的元数据、输入和选择变化独立通知。
+只有[手动标签扫描进度](research/2026-12-30-gpui-cancel.md#hidden-manual-scan-progress)变化时，
+设置和标签目录均关闭的视图无需重绘或重读配置。与进度合并的目录、元数据、输入配置变化仍须处理。
 放大时[可见瓦片通知](research/2026-12-29-gpui-pressure.md#visible-tile-updates)使用与绘制相同的设备像素边界。
 独立视频覆盖单图时继续合并瓦片，部分结果不要求重绘。完成时仍通知，以处理错误和隐藏纹理。
 单图尚无底图时，已有的绘制机会可[直接领取选中缩略图](research/2026-12-29-gpui-window.md#drawing-a-ready-selection)。

@@ -37,7 +37,7 @@ struct Changes {
 }
 #[derive(Clone)]
 pub struct Inbox {
-    pending: Arc<Mutex<Changes>>,
+    pending: Arc<Mutex<Option<Changes>>>,
     wake: async_channel::Sender<()>,
 }
 impl Inbox {
@@ -47,77 +47,78 @@ impl Inbox {
             wake,
         }
     }
-    pub fn tag_status(&self, value: oxy_core::contracts::TagSyncStatus) {
-        self.pending.lock().unwrap().tag_status = Some(value);
-        self.progress();
+    fn enqueue(&self, update: impl FnOnce(&mut Changes)) {
+        update(self.pending.lock().unwrap().get_or_insert_default());
+        let _ = self.wake.try_send(());
+    }
+    fn take(&self) -> Option<Changes> {
+        self.pending.lock().unwrap().take()
     }
     pub fn progress(&self) {
+        // Input configuration changes require a refresh even without a payload.
+        self.enqueue(|_| {});
+    }
+    pub fn scan_progress(&self) {
+        // Both scan panels read the latest counters from Core when drawn.
+        // A wake alone leaves any queued edits or configuration changes intact.
         let _ = self.wake.try_send(());
+    }
+    pub fn tag_status(&self, value: oxy_core::contracts::TagSyncStatus) {
+        self.enqueue(|changes| changes.tag_status = Some(value));
     }
     pub fn directory_updated(&self, session: String, directory: PathBuf, revision: u64) {
-        self.pending
-            .lock()
-            .unwrap()
-            .updated
-            .insert((session, directory, revision));
-        self.progress();
+        self.enqueue(|changes| {
+            changes.updated.insert((session, directory, revision));
+        });
     }
     pub fn tree_failed(&self, session: String, directory: PathBuf) {
-        self.pending
-            .lock()
-            .unwrap()
-            .tree_failures
-            .insert((session, directory));
-        self.progress();
+        self.enqueue(|changes| {
+            changes.tree_failures.insert((session, directory));
+        });
     }
     pub fn tree(&self, tree: oxy_core::contracts::DirectoryTreeSnapshot) {
-        let mut changes = self.pending.lock().unwrap();
-        if changes
-            .trees
-            .get(&tree.session_id)
-            .is_none_or(|old| old.revision < tree.revision)
-        {
-            changes.trees.insert(tree.session_id.clone(), tree);
-        }
-        drop(changes);
-        self.progress();
+        self.enqueue(|changes| {
+            if changes
+                .trees
+                .get(&tree.session_id)
+                .is_none_or(|old| old.revision < tree.revision)
+            {
+                changes.trees.insert(tree.session_id.clone(), tree);
+            }
+        });
     }
     pub fn indexed(&self, completed: Option<(PathBuf, IndexOutcome)>) {
-        let mut pending = self.pending.lock().unwrap();
-        pending.indexed = true;
-        if let Some((path, outcome)) = completed {
-            pending.completed.insert(path, outcome);
-        }
-        drop(pending);
-        self.progress();
+        self.enqueue(|changes| {
+            changes.indexed = true;
+            if let Some((path, outcome)) = completed {
+                changes.completed.insert(path, outcome);
+            }
+        });
     }
     pub fn scanned(&self, directory: PathBuf) {
-        let mut pending = self.pending.lock().unwrap();
-        if pending.scanned.len() < SCAN_DIRECTORY_LIMIT {
-            pending.scanned.insert(directory);
-        }
-        drop(pending);
-        self.progress();
+        self.enqueue(|changes| {
+            if changes.scanned.len() < SCAN_DIRECTORY_LIMIT {
+                changes.scanned.insert(directory);
+            }
+        });
     }
     pub fn sync(&self, value: oxy_core::contracts::EmbeddedSyncProgress) {
-        self.pending.lock().unwrap().sync = Some(value);
-        let _ = self.wake.try_send(());
+        self.enqueue(|changes| changes.sync = Some(value));
     }
     pub fn changed(&self, path: PathBuf, projection: Option<MetadataProjection>) {
-        let mut changes = self.pending.lock().unwrap();
-        if let Some(value) = projection {
-            if changes
-                .projections
-                .get(&path)
-                .is_none_or(|old| old.state_revision < value.state_revision)
-            {
-                changes.projections.insert(path, value);
+        self.enqueue(|changes| {
+            if let Some(value) = projection {
+                if changes
+                    .projections
+                    .get(&path)
+                    .is_none_or(|old| old.state_revision < value.state_revision)
+                {
+                    changes.projections.insert(path, value);
+                }
+            } else {
+                changes.tags.insert(path);
             }
-        } else {
-            changes.tags.insert(path);
-        }
-        drop(changes);
-        let _ = self.wake.try_send(());
+        });
     }
 }
 
@@ -553,7 +554,12 @@ impl Write {
 
 impl Viewer {
     pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
-        let changes = std::mem::take(&mut *self.services.inbox.pending.lock().unwrap());
+        let Some(changes) = self.services.inbox.take() else {
+            if self.catalog.active || self.settings.open {
+                self.notify_metadata(cx);
+            }
+            return;
+        };
         self.refresh_input_config(cx);
         self.library.updated.extend(changes.updated);
         if let Some(status) = changes.tag_status {

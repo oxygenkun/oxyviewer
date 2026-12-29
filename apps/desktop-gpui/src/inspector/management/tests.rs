@@ -2,6 +2,73 @@ use super::*;
 use crate::app::profile::Profile;
 use std::time::Duration;
 
+#[cfg(feature = "quality-check")]
+#[test]
+fn manual_scan_progress_only_wakes_visible_controls_or_other_changes() {
+    use crate::app::services::Services;
+    use gpui::AppContext;
+    use oxy_core::events::CoreEvent;
+    use std::time::Instant;
+
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let changes = services.changes.clone();
+    let cx = gpui::TestAppContext::single();
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            view.session.selected = view.session.add(vec!["photo.jpg".into()]);
+            view.grid.shown = false;
+            view.zoom = true;
+            view
+        })
+    });
+    let (wake, notifications) = async_channel::unbounded();
+    let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
+    let deliver = |event, configure: fn(&mut Viewer)| {
+        app.runtime.publish(event).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while changes.is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                configure(view);
+                changes.try_recv().unwrap();
+                view.apply_changes(cx);
+            });
+        });
+    };
+    let progress = || CoreEvent::TagScanProgress(app.tag_scan.status());
+    deliver(progress(), |_| {});
+    assert!(notifications.is_empty());
+    deliver(progress(), |v| {
+        v.settings.page = crate::settings::Section::Library;
+        v.settings.open = true;
+    });
+    assert_eq!(notifications.len(), 1);
+    deliver(progress(), |v| {
+        v.settings.open = false;
+        v.catalog.active = true;
+    });
+    assert_eq!(notifications.len(), 2);
+    deliver(progress(), |v| {
+        v.catalog.active = false;
+        v.services.inbox.scanned("folder".into());
+    });
+    cx.read(|cx| assert!(model.read(cx).management.dirty.contains(&0)));
+    assert_eq!(notifications.len(), 3);
+    deliver(CoreEvent::InputConfigChanged, |_| {});
+    assert_eq!(notifications.len(), 4);
+    deliver(progress(), |v| v.services.inbox.progress());
+    assert_eq!(notifications.len(), 5);
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
 #[test]
 fn scans_elsewhere_refresh_picker_without_restarting_photo_summaries() {
     let mut state = Management {
@@ -15,7 +82,7 @@ fn scans_elsewhere_refresh_picker_without_restarting_photo_summaries() {
     for name in ["b", "c", "b"] {
         inbox.scanned(name.into());
     }
-    let changes = std::mem::take(&mut *inbox.pending.lock().unwrap());
+    let changes = inbox.take().unwrap();
     assert_eq!(changes.scanned.len(), 2);
     let revision = state.tag_revision;
     state.apply_scans(&changes.scanned, Some(Path::new("a")), Some(3));
@@ -28,7 +95,7 @@ fn scans_elsewhere_refresh_picker_without_restarting_photo_summaries() {
 
     inbox.scanned("a".into());
     inbox.scanned("b".into());
-    let changes = std::mem::take(&mut *inbox.pending.lock().unwrap());
+    let changes = inbox.take().unwrap();
     state.apply_scans(&changes.scanned, Some(Path::new("a")), Some(3));
     assert_eq!(state.dirty, [3].into());
     assert_eq!(state.cursor, 0);
@@ -47,7 +114,7 @@ fn unknown_or_overflowing_scan_scope_keeps_full_refresh() {
     for i in 0..=SCAN_DIRECTORY_LIMIT {
         inbox.scanned(i.to_string().into());
     }
-    let changes = std::mem::take(&mut *inbox.pending.lock().unwrap());
+    let changes = inbox.take().unwrap();
     assert_eq!(changes.scanned.len(), SCAN_DIRECTORY_LIMIT);
     state.cursor = 64;
     state.apply_scans(&changes.scanned, Some(Path::new("other")), None);

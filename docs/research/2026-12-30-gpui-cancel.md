@@ -377,3 +377,20 @@ checks and the HSP join regression passed on the same Mac with Metal.
 Three real HIF files delivered sharpening-enabled detail through the
 GPUI Release replay. The synthetic cancellation check isolates the
 handoff, which the camera run cannot force.
+
+## Hidden manual scan progress
+
+The ordinary photo viewer used to refresh input settings and request
+another draw on every manual tag scan progress message. Core already
+owns those counters. Keep a single pending wake and read current
+status when settings or the tag catalog is open. A scan-only wake
+leaves the existing batch untouched. Input settings changes set a
+pending batch even when no values travel in that event.
+
+With isolated Core events and the GPUI observer on a single photo,
+one progress update generated one notification at `fec295d6` and
+zero after this change. Opening settings or the catalog still produced
+one each. A scan mixed with a changed directory marked the photo
+dirty and notified once. A configuration change alone and one mixed
+with progress each notified once. This measures redraw requests.
+Physical frame rate was unavailable on the locked console.

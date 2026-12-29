@@ -337,9 +337,7 @@ impl Selection {
                 CoreEvent::EmbeddedSyncProgress(p) => inbox.sync(p),
                 CoreEvent::TagAssignmentsScanned(directory) => inbox.scanned(directory),
                 CoreEvent::TagSyncStatusChanged(status) => inbox.tag_status(status),
-                CoreEvent::TagScanProgress(_) => {
-                    inbox.progress();
-                }
+                CoreEvent::TagScanProgress(_) => inbox.scan_progress(),
                 CoreEvent::AssetTagsUpdated(path) => inbox.changed(path, None),
                 CoreEvent::MetadataProjectionUpdated(value) => {
                     if value.status != oxy_core::contracts::ResourceLoadStatus::Loading {
