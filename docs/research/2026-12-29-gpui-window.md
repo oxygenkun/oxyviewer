@@ -67,3 +67,39 @@ All 120 operations reported a thumbnail first, response, focus,
 viewport and Full. All 60 processes stopped with zero read and UI
 leases. This test does not cover a cold OS cache, a 120 Hz display
 or a diverse camera population.
+
+## Updating a filtered selection
+
+Select all visible photos under **Untagged** and add one manual tag.
+The old GPUI completion handler removed index zero from the visible
+vector once for every edited row. At 100,000 rows that moves
+4,999,950,000 indices. Apply the edits to the frozen targets and
+refresh the affected matches once. Core still reconciles every target,
+including a removal where another source might supply the same tag.
+Metadata and tag rows in one summary now reach the filter together.
+An obsolete tag revision still permits newer metadata to apply.
+
+Measure only the synchronous completion handler in Release. A temporary
+driver compiled the original method from `881a730b` beside the new method.
+Build a fresh session with numbered JPEG paths, no embedded tags, an
+active Untagged filter and all indices in ascending order. Time
+`committed_tag` for tag 7 after preparing the targets. Check zero
+visible rows, all indices dirty and the remembered tag. Run AB, BA, AB.
+The experiment models directory size only. It excludes Core writes,
+sidecar handling, rendering and the next summary read.
+
+| Rows | Original µs | Batch µs |
+| ---: | ---: | ---: |
+| 1,000 | 249, 189, 202 | 148, 80, 85 |
+| 10,000 | 8,203, 9,437, 9,924 | 902, 917, 1,042 |
+| 100,000 | 789,879, 794,331, 788,560 | 8,011, 7,998, 8,195 |
+
+For the separate real-photo check, use `OXY_GPUI_JUMP=filtered` with
+`--perf-scroll --offscreen` on 36 different local JPEGs. Compare the
+same control with the combined thumbnail, filter and index changes.
+All six isolated sessions warmed and summarized 36 items under an empty
+filter, returned to the grid with no duplicate requests or errors and
+closed with zero leases. Warm times in ms were 1318/1178/1087 and
+1156/1097/1125. Offscreen frame P95 was 23.9/23.7/23.6 and
+23.6/23.1/23.9 ms. No frame exceeded 50 ms. This verifies continued
+progress and does not establish a frame rate gain.

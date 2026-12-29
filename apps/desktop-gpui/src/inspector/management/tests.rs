@@ -1,6 +1,5 @@
 use super::*;
-use crate::{app::profile::Profile, workspace::Session};
-use oxy_core::contracts::ResourceLoadStatus;
+use crate::app::profile::Profile;
 use std::time::Duration;
 
 #[test]
@@ -111,6 +110,100 @@ fn committed_tag_updates_frozen_targets_and_filmstrip_without_reloading_details(
     assert_eq!(state.tag(7).unwrap().name, "海边");
     state.set_tags(Vec::new());
     assert!(state.tag(7).is_none());
+}
+
+#[test]
+fn committed_tag_merges_unsorted_targets_and_rechecks_existing_assignments() {
+    let mut session = Session::default();
+    session.add((0..8).map(|i| format!("{i}.jpg").into()).collect());
+    for marks in session.marks.iter_mut() {
+        marks.embedded_tags = Some(false);
+    }
+    session.marks[2].tags = vec![7];
+    session.selected = Some(7);
+    session.filters.tag_presence = TagPresence::Untagged;
+    session.filter(String::new());
+    session.hide_pending(&["5.jpg".into()]);
+    assert_eq!(session.visible, [0, 1, 3, 4, 6, 7]);
+    session.matches_changed_from = None;
+
+    let mut state = Management::default();
+    state.committed_tag(&mut session, vec![6, 5, 3, 2, 1, 1], 7, true);
+    assert_eq!(session.visible, [0, 4, 7]);
+    assert_eq!(session.matches_changed_from, Some(1));
+    assert_eq!(session.selected, Some(7));
+    assert_eq!(state.last_tag, Some(7));
+    assert_eq!(state.dirty, [1, 2, 3, 5, 6].into());
+    for &i in &state.dirty {
+        assert_eq!(session.marks[i].tags, [7]);
+    }
+
+    // A removed manual tag might still have another source in Core.
+    state.dirty.clear();
+    state.committed_tag(&mut session, vec![1, 2], 7, false);
+    assert_eq!(state.dirty, [1, 2].into());
+    assert_eq!(session.marks[1].tags, [7]);
+    assert_eq!(session.visible, [0, 4, 7]);
+}
+
+#[test]
+fn summary_rows_filter_final_marks_and_keep_metadata_when_tags_are_stale() {
+    let mut session = Session::default();
+    session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
+    session.marks[0].embedded_tags = Some(false);
+    session.marks[2].embedded_tags = Some(false);
+    session.marks[2].rating = 4;
+    session.filters.tag_presence = TagPresence::Untagged;
+    session.filters.minimum = 3;
+    session.filter(String::new());
+    assert_eq!(session.visible, [2]);
+    session.matches_changed_from = None;
+
+    let mut state = Management::default();
+    let projection = |path: &str, rating, state_revision| MetadataProjection {
+        path: path.into(),
+        source_revision: "source".into(),
+        state_revision,
+        valid_at: 1,
+        status: ResourceLoadStatus::Ready,
+        rating: Some(rating),
+        color_label: None,
+        pick_label: None,
+        error: None,
+    };
+    let row = |path: &str, ids, embedded_version| AssetTagSummary {
+        path: path.into(),
+        ids,
+        embedded_version,
+    };
+    assert!(state.apply_summary_rows(
+        &mut session,
+        [0, 1, 2].into(),
+        0,
+        vec![projection("a.jpg", 5, 1), projection("b.jpg", 5, 1)],
+        vec![
+            row("a.jpg", vec![7], None),
+            row("b.jpg", vec![], None),
+            row("c.jpg", vec![], Some((10, 20))),
+        ],
+    ));
+    // The rating alone would have temporarily exposed a.jpg.
+    assert_eq!(session.matches_changed_from, Some(1));
+    assert_eq!(session.visible, [1]);
+
+    state.tag_revision += 1;
+    assert!(!state.apply_summary_rows(
+        &mut session,
+        [0, 1].into(),
+        0,
+        vec![projection("b.jpg", 1, 2)],
+        vec![row("a.jpg", vec![], None), row("b.jpg", vec![7], None)],
+    ));
+    assert_eq!(session.marks[0].tags, [7]);
+    assert!(session.marks[1].tags.is_empty());
+    assert_eq!(session.marks[1].rating, 1);
+    assert!(session.visible.is_empty());
+    assert_eq!(state.dirty, [0, 1].into());
 }
 
 #[test]

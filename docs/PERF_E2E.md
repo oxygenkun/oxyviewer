@@ -430,9 +430,10 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 ### 网格与胶片栏快速检查
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
-网格、胶片栏、翻页、选中图、邻图、服务交接和相关 Core 队列。沿用工作区的构建配置。
-在本机已有编译产物时用时 1.68 秒，160 项通过，9 项外部样片或长测默认跳过。
-其中 GPUI 135 项覆盖下面两个 Rust 入口在同一构建上运行的全部 102 项 GPUI 测试。
+网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
+沿用工作区的构建配置。复用编译产物时本机用时 2.35 秒，GPUI 149 项和 Core 25 项通过，
+9 项外部样片或长测默认跳过。包含[绘制时领取缩略图及批量刷新筛选](research/2026-12-29-gpui-window.md)。
+其中 GPUI 用例覆盖下面两个 Rust 入口在同一构建上运行的全部 102 项 GPUI 测试。
 测试名按宿主分别核对。该命令不运行 WebView、媒体后端专项和窗口验收。
 
 运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选

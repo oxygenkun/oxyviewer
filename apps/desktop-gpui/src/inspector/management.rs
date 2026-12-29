@@ -1,12 +1,17 @@
 //! Batch edits go through core. Keep the target fixed even if selection moves.
-use crate::{Viewer, shell::drag::IndexOutcome, workspace::Filters};
+use crate::{
+    Viewer,
+    shell::drag::IndexOutcome,
+    workspace::{Filters, Session},
+};
 use gpui::{Context, PromptLevel, Window};
 use oxy_core::{
     OxyApp,
     contracts::{
         CustomTag, EditableMetadata, MetadataPatch, MetadataProjection, MetadataRequestPriority,
-        PickLabel, TagPresence,
+        PickLabel, ResourceLoadStatus, TagPresence,
     },
+    tags::AssetTagSummary,
 };
 use std::{
     collections::{BTreeSet, HashMap},
@@ -185,20 +190,70 @@ impl Management {
 
     fn committed_tag(
         &mut self,
-        session: &mut crate::workspace::Session,
-        edited: Vec<usize>,
+        session: &mut Session,
+        mut edited: Vec<usize>,
         id: i64,
         adding: bool,
     ) {
         self.last_tag = Some(id);
-        for i in edited {
+        edited.retain(|&i| {
             // Removal can leave a person contribution. Reconcile it from Core.
-            if adding && !session.marks[i].tags.contains(&id) {
-                session.marks[i].tags.push(id);
-                session.refresh_match(i);
-            }
             self.dirty.insert(i);
+            if !adding || session.marks[i].tags.contains(&id) {
+                return false;
+            }
+            session.marks[i].tags.push(id);
+            true
+        });
+        session.refresh_matches(edited);
+    }
+
+    // Apply both parts before filtering so that a photo can change its rating
+    // and tags in the same reply without briefly entering the visible list.
+    fn apply_summary_rows(
+        &mut self,
+        session: &mut Session,
+        batch: BTreeSet<usize>,
+        tag_revision: usize,
+        projections: Vec<MetadataProjection>,
+        rows: Vec<AssetTagSummary>,
+    ) -> bool {
+        let mut updated = Vec::new();
+        for p in projections {
+            if p.status == ResourceLoadStatus::Error
+                && let Some(i) = session.index(&p.path)
+                && p.state_revision >= session.marks[i].revision
+            {
+                self.failed.insert(i);
+            } else {
+                updated.extend(session.apply_projection(&p));
+            }
         }
+        // Metadata has its own revisions. Only the tags and vocabulary are stale.
+        if tag_revision != self.tag_revision {
+            session.refresh_matches(updated);
+            self.dirty.extend(batch);
+            return false;
+        }
+        for row in rows {
+            let Some(i) = session.index(&row.path) else {
+                continue;
+            };
+            let marks = &mut session.marks[i];
+            let has_embedded = row
+                .embedded_version
+                .is_some_and(|version| marks.file.is_none_or(|f| (f.bytes, f.modified) == version));
+            let previous = marks.embedded_tags.replace(has_embedded);
+            if row.ids != marks.tags
+                || (session.filters.tag_presence != TagPresence::All
+                    && previous != Some(has_embedded))
+            {
+                marks.tags = row.ids;
+                updated.push(i);
+            }
+        }
+        session.refresh_matches(updated);
+        true
     }
 
     fn summary_batch(
@@ -539,7 +594,7 @@ impl Viewer {
             if let Some(i) = self.session.index(&projection.path)
                 && projection.state_revision >= self.session.marks[i].revision
             {
-                if projection.status == oxy_core::contracts::ResourceLoadStatus::Error {
+                if projection.status == ResourceLoadStatus::Error {
                     self.management.failed.insert(i);
                 } else {
                     self.management.failed.remove(&i);
@@ -666,21 +721,13 @@ impl Viewer {
                     Ok((Ok(summary), failure, failed, projections)) => {
                         let all = summary.vocabulary;
                         view.management.failed.extend(failed);
-                        let mut updated = Vec::new();
-                        for p in projections {
-                            if p.status == oxy_core::contracts::ResourceLoadStatus::Error
-                                && let Some(i) = view.session.index(&p.path)
-                                && p.state_revision >= view.session.marks[i].revision
-                            {
-                                view.management.failed.insert(i);
-                            } else {
-                                updated.extend(view.session.apply_projection(&p));
-                            }
-                        }
-                        view.session.refresh_matches(updated);
-                        // An older summary must not undo a committed edit or restore a deleted tag.
-                        if tag_revision != view.management.tag_revision {
-                            view.management.dirty.extend(batch);
+                        if !view.management.apply_summary_rows(
+                            &mut view.session,
+                            batch,
+                            tag_revision,
+                            projections,
+                            summary.assets,
+                        ) {
                             cx.notify();
                             return;
                         }
@@ -717,25 +764,6 @@ impl Viewer {
                         if failure.is_some() {
                             view.management.notice = failure;
                         }
-                        let mut changed_tags = Vec::new();
-                        for row in summary.assets {
-                            if let Some(i) = view.session.index(&row.path) {
-                                let tags = row.ids;
-                                let marks = &mut view.session.marks[i];
-                                let has_embedded = row.embedded_version.is_some_and(|version| {
-                                    marks.file.is_none_or(|f| (f.bytes, f.modified) == version)
-                                });
-                                let previous = marks.embedded_tags.replace(has_embedded);
-                                if tags != marks.tags
-                                    || (view.session.filters.tag_presence != TagPresence::All
-                                        && previous != Some(has_embedded))
-                                {
-                                    marks.tags = tags;
-                                    changed_tags.push(i);
-                                }
-                            }
-                        }
-                        view.session.refresh_matches(changed_tags);
                     }
                     Ok((Err(e), ..)) => {
                         view.management.failed.extend(batch);
