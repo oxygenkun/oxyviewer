@@ -825,6 +825,10 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 `loupe-<选择序号>` 的首次请求区分入队、命中、加入已启动或排队的生产。
 缺少追踪、丢行或同一标识有多个请求或去向时归入 `unknown`。
 `byPreview` 另按适屏帧的 `sample` 和 `preview_reused` 区分已解码像素复用。
+核对[相同输入延迟下的复用](research/2026-12-29-gpui-fit-input.md#preview-reuse-at-the-same-zoom-delay)，
+可直接查看 `byDelay["150"].byPreview`，有窗口 JSON 清单时还可看 `byFormatAndDelay["JPG/150"].byPreview`。
+`reused`、`notReused`、`unknown` 各自统计输入、响应、焦点、视口及就绪率，只显示有样本的组。
+同一选择稍后也可能收到复用的适屏帧，输入时是否有底图仍按 `responseWithBase` 和 `responseWithoutBase` 核对。
 连续两次帧回调都[核对选择编号](research/2026-12-29-gpui-fit-input.md#preview-callbacks-after-returning-to-a-photo)。
 期间切图就停止旧计时，同一选择更新像素仍沿用首次计时。
 无记录或多条记录时仍计入总数。Core 命中不保证已解码，也不能证明磁盘缓存温度。

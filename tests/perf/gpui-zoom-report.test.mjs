@@ -507,6 +507,41 @@ test("keeps artifact hits distinct from decoded preview reuse for each selection
   assert.equal(report.byLoupeRequest.hit.count, 1);
 });
 
+test("compares preview reuse within one format and planned zoom delay", () => {
+  const win = JSON.parse(windowReport);
+  win.files = ["a.jpg", "b.nef", "c.jpg", "d.jpg"];
+  for (const sample of win.samples) {
+    const reused = sample.run === 1;
+    const input = sample.measurements.find(row => row.delay_ms === 0);
+    Object.assign(input, { base: String(reused), focus_ready: String(reused), viewport_ready: "false" });
+    sample.measurements.find(row => row.focus_proxy_ms).focus_proxy_ms = reused ? 10 : 20;
+    sample.measurements.push({ sample: 1, preview_reused: String(reused) });
+  }
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  const first = report.byFormatAndDelay["JPG/0"];
+  assert.equal(first.count, 2);
+  assert.equal(first.byPreview.reused.responseWithBase.count, 1);
+  assert.equal(first.byPreview.reused.responseWithoutBase, null);
+  assert.equal(first.byPreview.reused.focus.p50, 10);
+  assert.equal(first.byPreview.reused.focusReadyRate, 1);
+  assert.equal(first.byPreview.reused.viewportReadyRate, 0);
+  assert.equal(first.byPreview.notReused.focus.p95, 20);
+  assert.equal(first.byPreview.notReused.responseWithoutBase.count, 1);
+  assert.equal(report.byFormatAndDelay["JPG/150"].byPreview.unknown.count, 2);
+  assert.equal(report.byFormatAndDelay["NEF/50"].byPreview.unknown.count, 2);
+});
+
+test("splits raw zoom delays without treating duplicate or missing samples as misses", () => {
+  const raw = [log, "sample=1 preview_reused=false", "sample=1 preview_reused=true",
+    "sample=2 preview_reused=true"].join("\n");
+  const report = gpuiZoomReport([raw, log]);
+  assert.equal(report.byFormatAndDelay, null);
+  assert.deepEqual(Object.keys(report.byDelay[0].byPreview), ["unknown"]);
+  assert.equal(report.byDelay[0].byPreview.unknown.count, 2);
+  assert.equal(report.byDelay[50].byPreview.reused.viewport.p95, 70);
+  assert.equal(report.byDelay[50].byPreview.unknown.count, 1);
+});
+
 test("attributes late neighbor conversions to the originating input without inferring a hit", () => {
   const decode = "selection=1 neighbor=0 decode_us=141225 source_bytes=123 pixel_bytes=0 current=false";
   const second = "selection=1 neighbor=1 decode_us=375 source_bytes=27 pixel_bytes=48 current=true";

@@ -683,22 +683,41 @@ function targetRates(rows) {
     viewportReadyRate: targetUnknown ? null : viewportReady / rows.length };
 }
 
-function summarize(rows) {
+function distributions(rows, keys) {
+  return Object.fromEntries(keys.map(key =>
+    [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))]));
+}
+
+function zoomSummary(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
+  return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
+    ...targetRates(rows), ...zoomResponses(rows),
+    ...distributions(rows, ["input", "response", "focus", "viewport"]) };
+}
+
+function summarize(rows) {
   const metrics = ["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
     "zoomInputToResponseProxyMs", "baseReadMs", "baseBytesToPageSourceMs", "pageSourceHandoffMs",
-    ...regionMetrics, "input", "response", "focus", "viewport", "leave"];
+    ...regionMetrics, "leave"];
   if ("panOut" in rows[0]) metrics.push("panOut", "panBack", "fit", "fitPreview", "rezoom");
-  return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
-    ...targetRates(rows),
-    ...zoomResponses(rows),
+  return { ...zoomSummary(rows),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
     predecodedHitCount: rows.filter(row => row.predecodedHit).length || null,
     predecodedJoinedCount: rows.filter(row => row.predecodedJoin === "confirmed").length || null,
     unconfirmedJoinCount: rows.filter(row => row.predecodedJoin === "unconfirmed").length || null,
     neighborWork: neighborWork(rows),
-    ...Object.fromEntries(metrics.map(key =>
-      [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))])) };
+    ...distributions(rows, metrics) };
+}
+
+function group(rows, key, summarizeGroup = summarize) {
+  return Object.fromEntries(Array.from(Map.groupBy(rows, key),
+    ([name, subset]) => [name, summarizeGroup(subset)]));
+}
+
+// Compare Fit reuse at the same planned delay. Keep missing observations
+// in their own group, even when Core reported an artifact hit.
+function summarizeDelay(rows) {
+  return { ...summarize(rows), byPreview: group(rows, row => row.preview, zoomSummary) };
 }
 
 export function gpuiZoomReport(inputs, scenario = "zoom") {
@@ -765,16 +784,16 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     throw new Error("Cannot mix different Fit and rezoom sequences");
   }
   const rows = runs.flat();
-  const group = key => Object.fromEntries(Array.from(Map.groupBy(rows, key),
-    ([name, subset]) => [name, summarize(subset)]));
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
   return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, offscreenZoomStart,
     timeUnit: "ms", total: summarize(rows),
-    byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
-    byFormatAndDelay: source === "window-report" ? group(row => row.format + "/" + row.delay) : null,
-    byReadiness: group(zoomReadiness),
-    byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
-    byFirstLayer: group(row => row.firstLayer),
+    byBase: group(rows, row => row.base ? "withBase" : "withoutBase"),
+    byDelay: group(rows, row => row.delay, summarizeDelay),
+    byFormatAndDelay: source === "window-report"
+      ? group(rows, row => row.format + "/" + row.delay, summarizeDelay) : null,
+    byReadiness: group(rows, zoomReadiness),
+    byLoupeRequest: group(rows, row => row.loupeRequest), byPreview: group(rows, row => row.preview),
+    byFirstLayer: group(rows, row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: sessions[i].resources, timeline: sessions[i].timeline,
       ...(sessions[i].scan && { scan: sessions[i].scan }),
       ...(rapid && { navigation: sessions[i].navigation }),

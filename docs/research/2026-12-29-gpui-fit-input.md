@@ -671,3 +671,48 @@ in 524 and 565 ms. Both sessions drained with no drops, leases or reads.
 This single pair checks progress only. The Metal quality suite passed
 in 10.05 s, including 40 edge checks. The regular Release window check
 stopped before launch because the macOS console was locked.
+
+## Preview reuse at the same zoom delay
+
+Use [the saved report commands](../PERF_E2E.md#选择后立即放大).
+For each planned delay and, when a photo list exists, each file
+extension and delay, split the zoom outcomes by decoded Fit reuse.
+The sample must belong to the same selection in the same session.
+Missing or duplicate samples remain unknown. A reused Fit can still
+arrive after input. The flag alone says nothing about disk residency
+or whether the app could draw a base at input.
+
+Compare the old parser at `2fe7b331` with the new one on 178 saved
+window JSON inputs. Process each file separately. Both rejected the
+same two incomplete mock display reports. For the 176 accepted files,
+all previous values matched after excluding the new nested groups.
+Of 3,193 recorded zooms, 187 reported reuse, 2,347 reported no reuse
+and 659 had no unique observation. The counts include archival copies.
+Of 708 per-report format and delay combinations, 52 contained both
+observed outcomes. Processing after reading the inputs took about
+162 ms per parser. These counts check compatibility only.
+
+Four saved `--pan` runs with 36 zooms each over 2, 4, 8 and 12 JPEGs
+took 59.55 s of recorded wall time. Recomputing all four after loading
+the files took 8–10 ms. They reused decoded Fit 34, 32, 28 and 11 times
+respectively. The twelve-photo loop had these nine JPEG observations
+at a planned delay of 150 ms. Every input had a drawable base. The
+photo number is its first position in the loop. Times are in ms.
+
+| Photo | Selection | Fit reused | Full ready | Response | Focus and viewport |
+| --- | --- | --- | --- | ---: | ---: |
+| 3 | 3 | No | No | 16.63 | 166.65 |
+| 7 | 7 | No | No | 16.66 | 200.00 |
+| 11 | 11 | No | No | 16.64 | 216.66 |
+| 3 | 15 | Yes | Yes | 16.66 | 16.66 |
+| 7 | 19 | No | No | 16.65 | 183.31 |
+| 11 | 23 | Yes | No | 16.62 | 33.31 |
+| 3 | 27 | No | No | 16.64 | 66.66 |
+| 7 | 31 | Yes | No | 16.66 | 16.66 |
+| 11 | 35 | No | No | 16.63 | 216.63 |
+
+Response P95 was 16.66 ms in both groups. Median viewport time was
+16.66 ms with reuse and 183.31 ms without. This older run lacks
+focus and viewport readiness markers. Full was ready once, and
+visits also differ in order and other cache state. The small groups
+do not establish how much time reuse alone saved.
