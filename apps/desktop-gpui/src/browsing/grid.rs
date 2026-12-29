@@ -76,6 +76,14 @@ pub struct Grid {
 }
 
 impl Grid {
+    pub(crate) fn close_thumbnail_replies(&mut self) {
+        // Each detached UI task holds another receiver. Signal the worker
+        // even when that task has not run yet, and retire its claim.
+        for (_, rx) in self.thumbnail_replies.drain() {
+            rx.close();
+        }
+    }
+
     fn claim_reply(&mut self, index: usize, rx: &ThumbnailReply) -> bool {
         // A retry can reuse the index before the first receiver sees Closed.
         if self
@@ -322,6 +330,7 @@ pub fn thumbnail(
     path: PathBuf,
     request_id: String,
     priority: PreviewPriority,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Thumbnail, String> {
     let input = app.resource_service.prepare_preview(PreviewInput {
         path,
@@ -331,6 +340,9 @@ pub fn thumbnail(
         rank: 0,
         cross_folder: false,
     })?;
+    if cancelled() {
+        return Err(oxy_media::MediaError::Cancelled.to_string());
+    }
     let result = app
         .resource_service
         .resolve_preview(input)?
@@ -345,9 +357,13 @@ pub fn thumbnail(
     let lease = registry.resolve(&key);
     registry.release(&key);
     let bytes = registry
-        .materialize(&lease.ok_or("Expired thumbnail")?)
+        .materialize_cancellable(&lease.ok_or("Expired thumbnail")?, &cancelled)
         .map_err(|e| e.to_string())?;
-    let pixels = oxy_media::preview_pixels(&bytes, result.geometry).map_err(|e| e.to_string())?;
+    let pixels = oxy_media::preview_pixels_cancellable(&bytes, result.geometry, &cancelled)
+        .map_err(|e| e.to_string())?;
+    if cancelled() {
+        return Err(oxy_media::MediaError::Cancelled.to_string());
+    }
     Ok(Thumbnail {
         image: crate::app::preview::drawable(pixels),
         display_size,
@@ -370,6 +386,7 @@ fn thumbnail_priority(
 
 impl Viewer {
     pub fn clear_folder(&mut self, cx: &mut Context<Self>) {
+        self.grid.close_thumbnail_replies();
         self.services.core.tag_scan.stop_warming();
         self.services.discard_pending_thumbnails();
         self.grid
@@ -1178,6 +1195,54 @@ fn geometry(width: f32, size: usize, portrait: bool) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retiring_a_thumbnail_during_the_copy_releases_both_leases() {
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, _events) = OxyApp::open(profile.paths()).unwrap();
+        let path = profile.paths().data_dir.join("retired.jpg");
+        image::RgbImage::new(80, 60).save(&path).unwrap();
+        let (reply, old) = async_channel::bounded(1);
+        let grid = std::cell::RefCell::new(Grid::default());
+        grid.borrow_mut().thumbnail_replies.insert(0, old.clone());
+
+        let result = thumbnail(
+            &app,
+            path.clone(),
+            "grid-0-1".into(),
+            PreviewPriority::Visible,
+            || {
+                // Switch after Core has published, with the read still active.
+                if app.media_resources.stats().read_leased != 0 {
+                    grid.borrow_mut().close_thumbnail_replies();
+                }
+                reply.is_closed()
+            },
+        );
+        assert!(matches!(result, Err(e) if e == oxy_media::MediaError::Cancelled.to_string()));
+        assert!(matches!(
+            old.try_recv(),
+            Err(async_channel::TryRecvError::Closed)
+        ));
+        assert!(!grid.borrow_mut().claim_reply(0, &old));
+        let stats = app.media_resources.stats();
+        assert_eq!(
+            (stats.ui_leased, stats.read_leased, stats.materialized_bytes),
+            (0, 0, 0)
+        );
+
+        // The next directory can request the same path without inheriting cancellation.
+        thumbnail(
+            &app,
+            path,
+            "grid-1-1".into(),
+            PreviewPriority::Visible,
+            || false,
+        )
+        .unwrap();
+        assert!(app.shutdown(std::time::Duration::from_secs(3)));
+    }
 
     #[test]
     fn selected_thumbnail_can_win_the_draw_without_finishing_a_retry() {

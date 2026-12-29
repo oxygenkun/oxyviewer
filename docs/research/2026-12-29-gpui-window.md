@@ -140,3 +140,28 @@ It does not speed up final publication. A single long read can exceed
 the slice. The final idle wait can still delay other roots. This check
 does not measure texture upload, a pending fast listing, external drives
 or simultaneous person inference.
+
+## Retiring a folder
+
+The async UI task holds a receiver even after the grid is replaced.
+Close each retiring channel on directory replacement and window close.
+The worker checks the receiver after preparing the request, during
+materialization and pixel conversion, and before creating the drawable.
+Keep Core cancellation and final epoch checks. A native call in progress
+can still run until its next checkpoint.
+
+The regression closes the channel while the read lease is active. The
+worker reports cancellation without copying any bytes. UI and read
+lease counts return to zero and the next request for the same file
+succeeds. Scrolling within the same folder does not close the channel.
+
+Compare the combined changes from the previous sections to the build
+with thumbnail cancellation and the neighbor conversion check. Run
+Release `--quality` with the generated `folder-switch` fixture, 96 PNGs
+per directory. Open the root and switch 20 times, alternating early
+departure with a complete drain. Check path and red channel for every
+delivered image. Both runs had zero live retired drawables at all 21
+checkpoints and no final leases. First thumbnail P50 / P95 / maximum
+across switches was 35.1 / 52.2 / 53.2 → 32.5 / 46.4 / 52.1 ms.
+One pair checks correctness under churn. The measured endpoint is
+arrival at the grid. No screen latency improvement is assumed.

@@ -551,6 +551,7 @@ b = ["marking.rating5", "marking.colorGreen"]
         file.clone(),
         "quality-thumbnail".into(),
         oxy_core::contracts::PreviewPriority::Visible,
+        || false,
     )?;
     let mut details = Some(app.metadata_service.details(file.clone())?.details);
     let mut loaded = Some(photo);

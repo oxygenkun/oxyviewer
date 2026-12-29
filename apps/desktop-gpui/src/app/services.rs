@@ -356,7 +356,10 @@ impl Services {
             &pending_thumbnails,
             move |(path, id, priority, reply): ThumbnailJob| {
                 if !reply.is_closed() {
-                    let _ = reply.try_send(thumbnail(&app, path, id, priority));
+                    let result = thumbnail(&app, path, id, priority, || {
+                        reply.is_closed() || app.runtime.is_stopping()
+                    });
+                    let _ = reply.try_send(result);
                 }
             },
         )?;

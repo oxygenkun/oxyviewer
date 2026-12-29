@@ -208,6 +208,7 @@ fn measure(services: &Services, path: &Path, output: &Path, full: bool) -> Value
                 path.to_owned(),
                 format!("camera-{id}"),
                 PreviewPriority::Visible,
+                || false,
             )?
             .image)
         },

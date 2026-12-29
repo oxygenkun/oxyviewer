@@ -435,6 +435,7 @@ mod tests {
                 path,
                 "grid-size".into(),
                 PreviewPriority::Visible,
+                || false,
             )
             .unwrap();
             assert_eq!(grid.display_size, logical);
@@ -574,6 +575,7 @@ mod tests {
                 path.clone(),
                 format!("test-{id}"),
                 PreviewPriority::Visible,
+                || false,
             )
             .unwrap();
             assert_eq!(
