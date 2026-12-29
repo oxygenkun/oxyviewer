@@ -19,14 +19,34 @@ pub(crate) struct Region {
 }
 
 impl Region {
+    // Clip the visible source pixels before adding any paging margin.
+    // A finite extent restricts the check to the center of the viewport.
+    pub(super) fn visible(loupe: &Loupe, size: (u32, u32), extent: f32) -> Self {
+        if loupe.ratio <= 0. {
+            return Self {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 0,
+            };
+        }
+        let axis = |origin: f32, span: f32, limit: u32| {
+            let inset = (span * 0.5 - extent * loupe.ratio).max(0.);
+            let start = (((inset - origin) / loupe.ratio).floor() as u32).min(limit);
+            let end = ((span - inset - origin) / loupe.ratio).ceil() as u32;
+            (start, end.min(limit).saturating_sub(start))
+        };
+        let (x, w) = axis(loupe.origin.0, loupe.viewport.0, size.0);
+        let (y, h) = axis(loupe.origin.1, loupe.viewport.1, size.1);
+        Self { x, y, w, h }
+    }
+
     fn viewport(loupe: &Loupe, size: (u32, u32)) -> Self {
         // Snap to the source grid and retain a small margin for panning.
         // At very wide zooms, the fitted preview fills the outer edges.
-        let axis = |length: u32, origin: f32, span: f32| {
-            let start = (-origin / loupe.ratio).floor().clamp(0., length as f32) as u32;
-            let end = ((span - origin) / loupe.ratio)
-                .ceil()
-                .clamp(0., length as f32) as u32;
+        let visible = Self::visible(loupe, size, f32::INFINITY);
+        let axis = |length: u32, start: u32, span: u32| {
+            let end = start + span;
             let first = start.saturating_sub(128) / TILE * TILE;
             let last = (end + 128).div_ceil(TILE) * TILE;
             if last - first <= EDGE {
@@ -42,8 +62,8 @@ impl Region {
                 (offset.min(length.saturating_sub(EDGE)), EDGE.min(length))
             }
         };
-        let (x, w) = axis(size.0, loupe.origin.0, loupe.viewport.0);
-        let (y, h) = axis(size.1, loupe.origin.1, loupe.viewport.1);
+        let (x, w) = axis(size.0, visible.x, visible.w);
+        let (y, h) = axis(size.1, visible.y, visible.h);
         Self { x, y, w, h }
     }
 

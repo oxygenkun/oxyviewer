@@ -103,12 +103,15 @@ impl Loupe {
         has_thumbnail && std::mem::take(&mut self.prefetched)
     }
 
-    // At 1:1 keep a base under partial pages only when both crops align.
     fn draws_base(&self, preview: &Arc<gpui::RenderImage>, size: (u32, u32), zoom: bool) -> bool {
-        !self.done
-            || self.tiles.is_empty()
-            || (self.paged.is_some()
-                && (!zoom || geometry::can_present_tiles(Some((preview, None)), Some(size))))
+        if self.paged.is_none() {
+            return !self.done || self.tiles.is_empty();
+        }
+        // The layer precedes retargeting. A completed (or failed) request
+        // says nothing about coverage after a pan or resize.
+        !zoom
+            || geometry::can_present_tiles(Some((preview, None)), Some(size))
+            || !region::Region::visible(self, size, f32::INFINITY).covered_by(&self.tiles)
     }
 
     pub(crate) fn set_page(&mut self, source: Arc<oxy_media::LargeJpeg>) {

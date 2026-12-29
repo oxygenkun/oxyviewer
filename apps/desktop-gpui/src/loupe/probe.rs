@@ -77,29 +77,18 @@ fn covered(view: &Viewer, extent: f32) -> bool {
     if l.tiles.is_empty() {
         return l.paged.is_none() && l.done && l.error.is_none() && view.photo.is_some();
     }
-    if !l.done
-        && ((l.needs_base() && view.loupe_base().is_none())
-            || !geometry::can_present_tiles(view.loupe_base(), l.size))
-    {
+    let base = view.loupe_base();
+    if l.needs_base() && base.is_none() {
         return false;
     }
-    let axis = |origin: f32, span: f32, limit: u32| {
-        let center = (span * 0.5 - origin) / l.ratio;
-        let half = (span * 0.5 / l.ratio).min(extent);
-        (
-            (center - half).floor().max(0.) as u32,
-            ((center + half).ceil() as u32).min(limit),
-        )
-    };
-    let (x, r) = axis(l.origin.0, l.viewport.0, w);
-    let (y, b) = axis(l.origin.1, l.viewport.1, h);
-    region::Region {
-        x,
-        y,
-        w: r.saturating_sub(x),
-        h: b.saturating_sub(y),
+    if let Some((image, _)) = base
+        && !geometry::can_present_tiles(base, l.size)
+        && l.draws_base(image, (w, h), view.zoom)
+    {
+        // Even a covered focus tile is hidden behind an incompatible crop.
+        return false;
     }
-    .covered_by(&l.tiles)
+    region::Region::visible(l, (w, h), extent).covered_by(&l.tiles)
 }
 
 impl Viewer {

@@ -124,15 +124,19 @@ mod tests {
     };
     use image::RgbaImage;
 
-    #[test]
-    fn a_native_page_needs_a_drawable_base_before_resolving_early_input() {
+    fn jpeg_page() -> Arc<oxy_media::LargeJpeg> {
         let mut bytes = Vec::new();
         image::codecs::jpeg::JpegEncoder::new(&mut bytes)
             .encode_image(&image::RgbImage::new(160, 90))
             .unwrap();
         let source = oxy_media::LargeJpeg::open(bytes, None).unwrap();
+        Arc::new(source)
+    }
+
+    #[test]
+    fn a_native_page_needs_a_drawable_base_before_resolving_early_input() {
         let mut loupe = Loupe::default();
-        loupe.set_page(Arc::new(source));
+        loupe.set_page(jpeg_page());
         let kind = Some(AssetKind::Jpeg);
         assert!(Frame::resolve(None, &loupe, None, kind).is_none());
         let thumb = drawable(RgbaImage::new(16, 9));
@@ -148,10 +152,56 @@ mod tests {
             h: 90,
             image: drawable(RgbaImage::new(160, 90)),
         });
+        loupe.viewport = (200., 120.);
+        loupe.origin = (20., 15.);
+        loupe.ratio = 1.;
         let padded = drawable(RgbaImage::new(16, 16));
         assert!(loupe.draws_base(&thumb, frame.size, true));
         assert!(loupe.draws_base(&padded, frame.size, false));
         assert!(!loupe.draws_base(&padded, frame.size, true));
+    }
+
+    #[test]
+    fn a_mismatched_page_never_hides_the_base_outside_retained_pixels() {
+        let size = (160, 90);
+        let mut loupe = Loupe {
+            viewport: (40., 60.),
+            ratio: 0.5,
+            origin: (0., 7.5),
+            done: true,
+            ..Default::default()
+        };
+        loupe.set_page(jpeg_page());
+        loupe.tiles.push(Tile {
+            x: 0,
+            y: 0,
+            w: 80,
+            h: 90,
+            image: drawable(RgbaImage::new(80, 90)),
+        });
+        let padded = drawable(RgbaImage::new(16, 16));
+        assert!(!loupe.draws_base(&padded, size, true));
+        // One source pixel exposed, before retarget and after a failed decode.
+        loupe.origin.0 = -0.5;
+        assert!(loupe.draws_base(&padded, size, true));
+        loupe.origin.0 = -40.;
+        loupe.error = Some("region failed".into());
+        assert!(loupe.draws_base(&padded, size, true));
+        // Reverse while the replacement is pending. No need to wait for its margin.
+        loupe.done = false;
+        loupe.error = None;
+        loupe.origin.0 = 0.;
+        assert!(!loupe.draws_base(&padded, size, true));
+        loupe.viewport.0 += 0.5;
+        assert!(loupe.draws_base(&padded, size, true));
+        loupe.tiles.push(Tile {
+            x: 80,
+            y: 0,
+            w: 80,
+            h: 90,
+            image: drawable(RgbaImage::new(80, 90)),
+        });
+        assert!(!loupe.draws_base(&padded, size, true));
     }
 
     #[test]
