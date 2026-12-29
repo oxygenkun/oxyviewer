@@ -644,6 +644,43 @@ describe("filmstrip thumbnail display retention", () => {
     expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("retry");
   });
 
+  it.each(["replaced", "same", "failed", "promoted"])(
+    "waits for a nearby thumbnail refresh before retrying a failed copy URL (%s)", async outcome => {
+      apiMocks.tauri = true;
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      project(2, "old");
+      await render("nearby", asset, false);
+      let finish!: () => void;
+      apiMocks.generatedPreview.mockImplementation(async () => {
+        await new Promise<void>(resolve => { finish = resolve; });
+        if (outcome === "failed") throw new Error("refresh failed");
+        project(3, outcome === "replaced" ? "fresh" : "old");
+      });
+      apiMocks.preloadFolderThumbnail.mockRejectedValueOnce(new Error("read failed"));
+      const pending = () => container.querySelector(".thumbnail__pending-image")?.getAttribute("src");
+      await render("nearby");
+      expect(pending()).toBeUndefined();
+      if (outcome === "promoted") {
+        await render("visible");
+        expect(pending()).toContain("/resource/old");
+      }
+      await act(async () => {
+        finish();
+        await vi.waitFor(() => expect(client.isFetching()).toBe(0), { interval: 5 });
+      });
+      expect(apiMocks.generatedPreview).toHaveBeenCalledOnce();
+      expect(apiMocks.renewMediaResource.mock.calls.filter(([id]) => id === "old")).toHaveLength(1);
+      if (outcome === "replaced") {
+        expect(pending()).toBeUndefined();
+        expect(apiMocks.preloadFolderThumbnail).toHaveBeenLastCalledWith(
+          asset, "http://oxy-media.localhost/resource/fresh", undefined,
+        );
+      } else {
+        expect(pending()).toContain("/resource/old");
+      }
+    },
+  );
+
   it("keeps the visible transfer alive after unmount and general image eviction", async () => {
     let finish!: () => void;
     apiMocks.preloadFolderThumbnail.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));

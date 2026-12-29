@@ -291,6 +291,10 @@ export function Thumbnail({
   const nearbyCopy = enabled && !large && !crossFolder && requestPriority === "nearby"
     && pendingSource && pendingSource !== failedCopy && generatedSource?.renderLevel === "thumbnail"
     && generatedSource.resource && isTauri() ? generatedSource : undefined;
+  // Remounting can race replacement of an expired projection. Keep its lease,
+  // but don't retry the failed URL in an offscreen image during that request.
+  const waitForRefresh = requestPriority === "nearby" && failedCopy && pendingSource === failedCopy
+    && previewQuery.isFetching;
   useLayoutEffect(() => {
     if (!nearbyCopy) return;
     let active = true;
@@ -643,7 +647,7 @@ export function Thumbnail({
     >
       {pixels}
       {mirror && createPortal(pixels, mirror)}
-      {pendingSource && !nearbyCopy ? (
+      {pendingSource && !nearbyCopy && !waitForRefresh ? (
         <img
           className="thumbnail__pending-image"
           key={`${asset.id}:${pendingSource}`}
