@@ -210,3 +210,35 @@ Replacing an accepted cross-folder reference during discovery failed
 final validation and preserved the previous workspace revision. These
 tests cover the actual grouping service and SQLite on macOS. They do not
 measure Windows DirectML inference or combined load during a GPUI tour.
+
+## Background eviction without a second inventory
+
+After a write, Core used to discard the usage report returned by
+eviction. Producing it required another shared file lock and a complete
+walk whenever the first walk found stale staging or a size overrun.
+Background maintenance now stops after the final cancellation check.
+Queries that return usage still refresh it after possible changes.
+All paths use the same candidate selection, admission, generation,
+lease and manifest checks.
+
+On the M1 SSD, create 2,048 empty source directories under 256 valid
+prefixes in an isolated cache. Recreate one six-byte staging file
+before each run and set the budget to zero. In one Release process
+alternate the previous reporting call and the background call in
+AB, BA, AB order. Split at the first deletion admission. Count calls to
+the cancellation check independently from the wall clock.
+
+| Stage | With usage report | Background only |
+| --- | --- | --- |
+| Initial checks per run | 2313 | 2313 |
+| Initial walk, ms | 50.492, 44.849, 44.537 | 44.994, 45.877, 44.382 |
+| Checks after admission | 2311 | 2 |
+| Deletion through return, ms | 45.869, 44.600, 44.706 | 0.133, 0.147, 0.136 |
+
+All six evicted only the staging file. With 16 extra empty directories
+in one prefix the old background tail grew from 7 checks to 24. The
+regression now requires an unchanged tail and observes cancellation
+after deletion. The maintenance and store checks cover active leases,
+concurrent clear, manifest repair, follow-up requests and progress.
+This experiment measures one avoided inventory on a warm filesystem.
+It does not measure physical reads or end-to-end zoom speed.

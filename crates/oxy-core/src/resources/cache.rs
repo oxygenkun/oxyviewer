@@ -289,19 +289,17 @@ impl CacheManager {
         // for all subsequent requests.
         let cache = oxy_media::DiskMediaCache::new(&cache_dir, 256)?;
         let protected_path = protected_path.filter(|path| path.starts_with(cache.root()));
-        cache
-            .prune_with_admission(
-                self.max_size_bytes(),
-                protected_path,
-                &|| self.runtime.is_stopping(),
-                |checked| {
-                    // The worker already admitted the first batch before opening.
-                    checked == 0
-                        || !checked.is_multiple_of(PRUNE_BATCH)
-                        || self.admit_prune(ForegroundGate::QUIET_PERIOD)
-                },
-            )
-            .map(|_| ())
+        cache.prune_background(
+            self.max_size_bytes(),
+            protected_path,
+            &|| self.runtime.is_stopping(),
+            |checked| {
+                // The worker already admitted the first batch before opening.
+                checked == 0
+                    || !checked.is_multiple_of(PRUNE_BATCH)
+                    || self.admit_prune(ForegroundGate::QUIET_PERIOD)
+            },
+        )
     }
 
     fn persist(&self, config: &PersistedCacheConfig) -> Result<(), String> {

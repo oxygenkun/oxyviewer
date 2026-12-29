@@ -797,6 +797,19 @@ impl DiskMediaCache {
         self.prune_with_admission(max_size_bytes, protected_path, cancelled, |_| true)
     }
 
+    /// Apply the same admission as [`Self::prune_with_admission`] without a
+    /// second cache scan to report usage after eviction.
+    pub fn prune_background(
+        &self,
+        max_size_bytes: u64,
+        protected_path: Option<&Path>,
+        cancelled: &impl Fn() -> bool,
+        admit: impl FnMut(usize) -> bool,
+    ) -> Result<(), MediaError> {
+        self.prune_candidates(max_size_bytes, protected_path, cancelled, admit)?;
+        check_cancelled(cancelled)
+    }
+
     /// The caller may wait before checking the next deletion candidate. It
     /// receives the number of candidates already checked, including leased
     /// files. Return false to stop. Only the nonblocking cancellation check
@@ -806,8 +819,23 @@ impl DiskMediaCache {
         max_size_bytes: u64,
         protected_path: Option<&Path>,
         cancelled: &impl Fn() -> bool,
-        mut admit: impl FnMut(usize) -> bool,
+        admit: impl FnMut(usize) -> bool,
     ) -> Result<CacheUsage, MediaError> {
+        match self.prune_candidates(max_size_bytes, protected_path, cancelled, admit)? {
+            Some(usage) => Ok(usage),
+            None => self.usage_cancellable(cancelled),
+        }
+    }
+
+    /// The initial scan supplies usage only if eviction was unnecessary.
+    /// Concurrent changes during eviction invalidate its totals.
+    fn prune_candidates(
+        &self,
+        max_size_bytes: u64,
+        protected_path: Option<&Path>,
+        cancelled: &impl Fn() -> bool,
+        mut admit: impl FnMut(usize) -> bool,
+    ) -> Result<Option<CacheUsage>, MediaError> {
         check_cancelled(cancelled)?;
         let cache_lock = self.open_cache_lock()?;
         FileExt::lock_shared(&cache_lock)?;
@@ -830,10 +858,10 @@ impl DiskMediaCache {
                     .is_ok_and(|age| age >= STAGING_MAX_AGE)
         };
         if total <= max_size_bytes && !artifacts.iter().any(stale_staging) {
-            return Ok(CacheUsage {
+            return Ok(Some(CacheUsage {
                 size_bytes: total,
                 artifact_count: artifacts.len(),
-            });
+            }));
         }
         check_cancelled(cancelled)?;
         artifacts.sort_by_key(|artifact| artifact.modified);
@@ -898,7 +926,7 @@ impl DiskMediaCache {
             }
             FileExt::unlock(&cache_lock)?;
         }
-        self.usage_cancellable(cancelled)
+        Ok(None)
     }
 
     fn source_dir(&self, source: &SourceRevision) -> PathBuf {
@@ -2530,6 +2558,44 @@ mod tests {
         FileExt::try_lock_exclusive(&lock).unwrap();
         FileExt::unlock(&lock).unwrap();
         assert!(cache.lookup(&request(&source, 64)).unwrap().is_some());
+    }
+
+    #[test]
+    fn background_prune_skips_unused_usage_rescan() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let staged = cache.staging_directory().unwrap().join("evict");
+        let checks_after_admission = || {
+            fs::write(&staged, b"staged").unwrap();
+            let checks = std::cell::Cell::new(0);
+            cache
+                .prune_background(
+                    0,
+                    None,
+                    &|| {
+                        checks.set(checks.get() + 1);
+                        false
+                    },
+                    |_| {
+                        checks.set(0);
+                        true
+                    },
+                )
+                .unwrap();
+            assert!(!staged.exists());
+            checks.get()
+        };
+        let baseline = checks_after_admission();
+        // Extra source directories should affect only the initial scan.
+        let prefix = cache.root().join("ab");
+        for i in 0..16 {
+            fs::create_dir_all(prefix.join(format!("ab{i:062x}"))).unwrap();
+        }
+        assert_eq!(checks_after_admission(), baseline);
+
+        fs::write(&staged, b"staged").unwrap();
+        let result = cache.prune_background(0, None, &|| !staged.exists(), |_| true);
+        assert!(matches!(result, Err(MediaError::Cancelled)));
     }
 
     #[test]

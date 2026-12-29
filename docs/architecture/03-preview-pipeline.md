@@ -480,6 +480,8 @@ WebView resource 的磁盘 lease 会跨 cache instance 保护文件；clear 使�
 artifact 记录的 manifest。前台 active resource lookup 读取 cache generation 时，只使用跨进程
 cache shared lock，不等待后台 publish 持有的进程内 operation mutex；clear 仍使用 exclusive
 lock，因此 generation 一致性不依赖异步持久化的文件写入速度。
+后台维护不返回用量，核验删除候选后可直接结束。对外返回用量的清理入口在尝试淘汰后
+仍须重新枚举，确保能观察到其他实例的并发发布、租约或清空。
 
 前端 projection 可被缩略图和大图共享。`mediaResourceLease.ts` 按 resource ID 记录本地使用者，
 仅最后一位退出时释放后端租约；释放延迟一个 microtask，以免 StrictMode/effect 替换在同一轮
