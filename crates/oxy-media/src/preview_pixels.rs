@@ -1,5 +1,10 @@
 //! Presentation of an already admitted, encoded preview for native windows.
 use crate::{MediaError, types::PreviewGeometry};
+use fast_image_resize::{
+    ImageViewMut, ResizeAlg, ResizeOptions, Resizer,
+    images::{TypedImage, TypedImageRef},
+    pixels::U8x3,
+};
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbaImage, imageops::FilterType};
 use lcms2::{Flags, Intent, PixelFormat, Profile, Transform};
 use std::io::Cursor;
@@ -436,12 +441,9 @@ fn fit_image(
     check_pixel_count(w, h)?;
     if (w, h) != (image.width(), image.height()) {
         image = match image {
-            DynamicImage::ImageRgb8(rgb) => DynamicImage::ImageRgb8(resize_rgb(
-                &rgb,
-                w,
-                h,
-                fast_image_resize::ResizeOptions::new(),
-            )?),
+            DynamicImage::ImageRgb8(rgb) => {
+                DynamicImage::ImageRgb8(resize_rgb(&rgb, w, h, ResizeOptions::new())?)
+            }
             other => other.resize_exact(w, h, FilterType::Triangle),
         };
     }
@@ -465,7 +467,7 @@ fn resize_rgb(
     rgb: &image::RgbImage,
     width: u32,
     height: u32,
-    options: fast_image_resize::ResizeOptions,
+    options: ResizeOptions,
 ) -> Result<image::RgbImage, MediaError> {
     resize_rgb_bytes(
         rgb.as_raw(),
@@ -479,18 +481,27 @@ pub(crate) fn resize_rgb_bytes(
     bytes: &[u8],
     size: crate::types::PixelDimensions,
     (width, height): (u32, u32),
-    options: fast_image_resize::ResizeOptions,
+    options: ResizeOptions,
 ) -> Result<image::RgbImage, MediaError> {
-    use fast_image_resize::{PixelType, ResizeAlg, Resizer, images};
-    let input = images::ImageRef::new(size.width, size.height, bytes, PixelType::U8x3)
+    let input = TypedImageRef::from_buffer(size.width, size.height, bytes)
         .map_err(|_| MediaError::InvalidMediaRequest)?;
-    let mut output = images::Image::new(width, height, PixelType::U8x3);
+    let mut output = image::RgbImage::new(width, height);
+    let mut view = TypedImage::from_buffer(width, height, &mut output)
+        .map_err(|_| MediaError::InvalidMediaRequest)?;
+    resize_rgb_into(&mut Resizer::new(), &input, &mut view, options)?;
+    Ok(output)
+}
+
+fn resize_rgb_into(
+    resizer: &mut Resizer,
+    input: &TypedImageRef<'_, U8x3>,
+    output: &mut impl ImageViewMut<Pixel = U8x3>,
+    options: ResizeOptions,
+) -> Result<(), MediaError> {
     let algorithm = ResizeAlg::Convolution(fast_image_resize::FilterType::Bilinear);
-    Resizer::new()
-        .resize(&input, &mut output, &options.resize_alg(algorithm))
-        .map_err(|e| MediaError::CacheArtifact(e.to_string()))?;
-    image::RgbImage::from_raw(width, height, output.into_vec())
-        .ok_or(MediaError::InvalidMediaRequest)
+    resizer
+        .resize_typed(input, output, &options.resize_alg(algorithm))
+        .map_err(|e| MediaError::CacheArtifact(e.to_string()))
 }
 
 /// Native window upload order. Keep channel conversion in the optimized

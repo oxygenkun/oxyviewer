@@ -1,9 +1,13 @@
 //! Presentation of uncropped JPEGs, including camera previews from RAW.
-use super::{MAX_DECODE_BYTES, PREVIEW_EDGE, fit_extent, fit_image, resize_rgb};
+use super::{MAX_DECODE_BYTES, PREVIEW_EDGE, fit_extent, fit_image, resize_rgb_into};
 use crate::{MediaError, backends::libjpeg, types::EncodedDimensions};
-use fast_image_resize::ResizeOptions;
+use fast_image_resize::{
+    ImageView, ImageViewMut, ResizeOptions, Resizer,
+    images::{TypedImage, TypedImageRef},
+    pixels::U8x3,
+};
 use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, math::Rect, metadata::Orientation};
-use std::{sync::Mutex, thread};
+use std::{num::NonZeroU32, sync::Mutex, thread};
 
 // One optional helper across both native decoding and preview resizing.
 static HELPER: Mutex<()> = Mutex::new(());
@@ -128,54 +132,117 @@ fn fit_preview(image: DynamicImage) -> Result<DynamicImage, MediaError> {
         && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
         && let Ok(_slot) = HELPER.try_lock()
     {
-        return resize_halves(rgb).map(DynamicImage::ImageRgb8);
+        return resize_strips(rgb).map(DynamicImage::ImageRgb8);
     }
     fit_image(image, None, PREVIEW_EDGE)
 }
 
-fn resize_halves(source: &RgbImage) -> Result<RgbImage, MediaError> {
+fn resize_strips(source: &RgbImage) -> Result<RgbImage, MediaError> {
     let (w, h) = fit_extent(source.width(), source.height(), PREVIEW_EDGE);
-    // Split only the 4096-pixel axis. Its sample spacing is exactly
-    // representable even for odd source dimensions. Both halves filter
-    // against the entire source, including taps across the join.
-    let (dx, dy) = if w == PREVIEW_EDGE { (2, 1) } else { (1, 2) };
-    let sw = f64::from(source.width()) / f64::from(dx);
-    let sh = f64::from(source.height()) / f64::from(dy);
-    let half = |x, y| {
-        resize_rgb(
-            source,
-            w / dx,
-            h / dy,
-            ResizeOptions::new().crop(x, y, sw, sh),
-        )
+    let input = TypedImageRef::from_buffer(source.width(), source.height(), source)
+        .map_err(|_| MediaError::InvalidMediaRequest)?;
+    let mut output = RgbImage::new(w, h);
+    let mut view =
+        TypedImage::from_buffer(w, h, &mut output).map_err(|_| MediaError::InvalidMediaRequest)?;
+    // Each worker reuses a filter buffer for one 1024-pixel strip. Both
+    // read across the joins, but write disjoint parts of a single output.
+    let edge = NonZeroU32::new(PREVIEW_EDGE).unwrap();
+    let strips = NonZeroU32::new(4).unwrap();
+    let parallel = if w == PREVIEW_EDGE {
+        filter_strips(&input, columns::<1024>(&mut view), true)?
+    } else {
+        filter_strips(&input, view.split_by_height_mut(0, edge, strips), false)?
+    };
+    if !parallel {
+        resize_rgb_into(&mut Resizer::new(), &input, &mut view, ResizeOptions::new())?;
+    }
+    Ok(output)
+}
+
+// Split each destination row before starting the helper. A worker never
+// needs a mutable view of the entire row to reach its own columns.
+struct Columns<'a, const W: usize>(Vec<&'a mut [U8x3; W]>);
+
+fn columns<'a, const W: usize>(view: &'a mut TypedImage<'_, U8x3>) -> Option<Vec<Columns<'a, W>>> {
+    if view.width() as usize != 4 * W {
+        return None;
+    }
+    let height = view.height() as usize;
+    let mut strips: Vec<_> = (0..4)
+        .map(|_| Columns(Vec::with_capacity(height)))
+        .collect();
+    for row in view.iter_rows_mut(0).take(height) {
+        for (strip, pixels) in strips.iter_mut().zip(row.as_chunks_mut::<W>().0) {
+            strip.0.push(pixels);
+        }
+    }
+    Some(strips)
+}
+
+// SAFETY: every row is an array of exactly W pixels. The view height
+// equals the number of borrowed rows from a u32-sized destination.
+unsafe impl<const W: usize> ImageView for Columns<'_, W> {
+    type Pixel = U8x3;
+
+    fn width(&self) -> u32 {
+        W as u32
+    }
+    fn height(&self) -> u32 {
+        self.0.len() as u32
+    }
+    fn iter_rows(&self, start: u32) -> impl Iterator<Item = &[U8x3]> {
+        self.0.iter().skip(start as usize).map(|row| row.as_slice())
+    }
+}
+
+// SAFETY: each array borrows a disjoint chunk of one row. Iterating
+// mutably yields each chunk once, always with exactly W pixels.
+unsafe impl<const W: usize> ImageViewMut for Columns<'_, W> {
+    fn iter_rows_mut(&mut self, start: u32) -> impl Iterator<Item = &mut [U8x3]> {
+        self.0
+            .iter_mut()
+            .skip(start as usize)
+            .map(|row| row.as_mut_slice())
+    }
+}
+
+fn filter_strips<V: ImageViewMut<Pixel = U8x3> + Send>(
+    source: &TypedImageRef<'_, U8x3>,
+    mut strips: Option<Vec<V>>,
+    horizontal: bool,
+) -> Result<bool, MediaError> {
+    let Some([first, second, third, fourth]) = strips.as_deref_mut() else {
+        return Ok(false);
+    };
+    // Quarters of the long axis preserve exact sample spacing even for
+    // odd source dimensions. Interior strips need taps on both sides.
+    // Filtering them first avoids growing scratch storage at the join.
+    let (w, h) = (f64::from(source.width()), f64::from(source.height()));
+    let filter = |parts: [(f64, &mut V); 2]| {
+        let mut resizer = Resizer::new();
+        for (i, strip) in parts {
+            let options = if horizontal {
+                ResizeOptions::new().crop(i * w / 4., 0., w / 4., h)
+            } else {
+                ResizeOptions::new().crop(0., i * h / 4., w, h / 4.)
+            };
+            resize_rgb_into(&mut resizer, source, strip, options)?;
+        }
+        Ok::<_, MediaError>(())
     };
     thread::scope(|scope| {
-        let Ok(first) = thread::Builder::new()
+        let Ok(worker) = thread::Builder::new()
             .name("preview-resize".into())
-            .spawn_scoped(scope, || half(0., 0.))
+            .spawn_scoped(scope, || filter([(1., second), (0., first)]))
         else {
-            return resize_rgb(source, w, h, ResizeOptions::new());
+            return Ok(false);
         };
-        let second = half(
-            f64::from(source.width()) - sw,
-            f64::from(source.height()) - sh,
-        );
-        let first = first
+        let result = filter([(2., third), (3., fourth)]);
+        worker
             .join()
             .map_err(|_| MediaError::CacheArtifact("JPEG resize worker failed".into()))??;
-        let second = second?;
-        // Interleave rows for a horizontal split, concatenate for a vertical split.
-        let chunk = if dx == 2 {
-            first.width() as usize * 3
-        } else {
-            first.len()
-        };
-        let mut raw = Vec::with_capacity(first.len() + second.len());
-        for (a, b) in first.chunks_exact(chunk).zip(second.chunks_exact(chunk)) {
-            raw.extend_from_slice(a);
-            raw.extend_from_slice(b);
-        }
-        RgbImage::from_raw(w, h, raw).ok_or(MediaError::InvalidMediaRequest)
+        result?;
+        Ok(true)
     })
 }
 
@@ -300,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_halves_match_full_filter_at_odd_edges_and_across_the_join() {
+    fn jpeg_fit_strips_match_full_filter_at_odd_edges_and_across_the_joins() {
         for (width, height) in [
             (4097, 35),
             (31, 4139),
@@ -310,11 +377,37 @@ mod tests {
             (9505, 81),
         ] {
             let source = pattern(width, height);
-            let actual = resize_halves(&source).unwrap();
+            let actual = resize_strips(&source).unwrap();
             let expected = fit_image(DynamicImage::ImageRgb8(source), None, PREVIEW_EDGE).unwrap();
             let expected = expected.as_rgb8().unwrap();
             assert_eq!(actual.dimensions(), expected.dimensions());
             assert!(actual == *expected, "source {width}x{height}");
+        }
+    }
+
+    #[test]
+    fn jpeg_fit_strips_write_only_their_shared_rgb_destination() {
+        let source = pattern(65, 49);
+        let input = TypedImageRef::from_buffer(65, 49, &source).unwrap();
+        let expected = super::super::resize_rgb(&source, 32, 24, ResizeOptions::new()).unwrap();
+        let mut bytes = vec![0x91; expected.len() + 6];
+        let strips = NonZeroU32::new(4).unwrap();
+        for horizontal in [true, false] {
+            bytes.fill(0x91);
+            let mut view = TypedImage::from_buffer(32, 24, &mut bytes[3..]).unwrap();
+            let written = if horizontal {
+                filter_strips(&input, columns::<8>(&mut view), true)
+            } else {
+                filter_strips(
+                    &input,
+                    view.split_by_height_mut(0, NonZeroU32::new(24).unwrap(), strips),
+                    false,
+                )
+            };
+            assert!(written.unwrap());
+            assert_eq!(&bytes[..3], &[0x91; 3]);
+            assert_eq!(&bytes[3..3 + expected.len()], expected.as_raw());
+            assert_eq!(&bytes[3 + expected.len()..], &[0x91; 3]);
         }
     }
 

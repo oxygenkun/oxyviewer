@@ -171,6 +171,10 @@ GPUI [显式放大已预读的 RAW](research/2026-12-29-loupe-pan.md#zooming-a-p
 若已有缩略图可画，下一帧复核当前选择、倍率、缩略图与预读缓存后可先申请 Full。
 路径命中只影响请求时机。仍须核对投影、租约、压缩内容和几何，适屏失败不能撤下独立交付的 Full。
 
+GPUI 未裁剪的 RGB JPEG 适屏并行缩放沿 4096 像素长边分成[四段](research/2026-12-29-gpui-window.md#jpeg-fit-scratch-buffers)，
+两个线程各复用一份滤镜缓冲区，直接写入同一张目标图的互不重叠区域。采样仍可跨越分界，
+奇数边长和接缝像素须与整幅串行缩放一致。辅助线程繁忙时仍直接走串行路径。
+
 GPUI 超大 JPEG 缺少可画底图时，只允许使用同一份已校验原图内、方向和裁幅匹配的
 临时预览。[单独打开 Nikon JPEG](research/2026-12-29-grid-work.md#one-jpeg-without-a-filmstrip)
 时，没有胶片栏和现成缩略图才尝试同一文件内的 1620 × 1080 预览。

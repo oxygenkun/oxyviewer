@@ -364,8 +364,10 @@ On a miss, uncropped RGB JPEG previews, including embedded RAW JPEGs, use
 the pinned libjpeg-turbo decoder at full sampling. Resize before applying
 EXIF orientation and retain the ICC conversion. On systems with at least
 four logical processors, a large RGB resize may use one additional thread.
-Both halves read the same source across the split at the midpoint of the
-4096 px axis. A busy helper slot uses the serial filter. Cropped previews keep
+The two workers filter four [1024 px strips](research/2026-12-29-gpui-window.md#jpeg-fit-scratch-buffers)
+along the 4096 px axis into disjoint parts of one RGB destination. Both
+read across joins and reuse their filter buffers from the center outward.
+A busy helper slot uses the serial filter. Cropped previews keep
 orientation before crop. A decoder rejection falls back to the portable
 decoder. Metadata and RAW rendering share a successful dimension probe only
 while the same selected file mapping is alive.

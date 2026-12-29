@@ -307,3 +307,94 @@ and republished deadlines, unrelated formats, lower levels and skipped
 output. The actual active-hit test checks that the second consumer
 keeps its handoff. Reuse `pnpm test:zoom:rust` for the non-window
 checks, 120 passes and 12 ignored in 2.32 s with compiled tests.
+
+## JPEG Fit scratch buffers
+
+The goal was to reduce temporary RGB storage during a cold fitted preview.
+Use the same M1 Mac, SSD and 60 Hz window as above. Compare `f99877dc` with
+the resize change alone. Both use the workspace Release binary with
+`quality-check`. Keep OS file caches. Keep the CPU limit, full sampling,
+triangle filter, camera orientation, color handling, first-frame path and
+native tiles unchanged.
+
+Previously each half required a destination of its own. Both outputs
+were still live when concatenating them into a third allocation.
+Writing disjoint halves directly into the final RGB image removed
+32 MiB of cumulative allocations per 4096 × 2731 preview, but the
+filter's own buffers were live earlier and still set the peak.
+
+Split the long axis into four 1024-pixel strips. The existing two
+workers each keep a resizer for two strips. The center strips need
+samples on both sides, so process them first to avoid enlarging the
+scratch buffer in the second pass. The samples still come from the
+whole source. A busy helper or a failed thread launch uses a serial
+resize. Test both axes, odd sizes, cross-strip pixels and bytes just
+outside a borrowed destination with `cargo test --locked -p oxy-media
+--lib -- jpeg_fit --include-ignored`. The ignored case needs local photos.
+
+For the isolated measurement, link a temporary Release caller of
+`oxy_media::preview_pixels` with the same dependency features. Start
+after reading the JPEG. Count successful Rust allocation sizes, track live
+bytes net of releases and count a resize at its new size. Measure through
+return of the fitted RGBA, including that result. Exclude the caller's
+original JPEG and any native allocations outside Rust's global allocator.
+Do not add these numbers to RSS. Use `/usr/bin/time -l` on each child for
+the separate process peak. Alternate AB and BA in three fresh pairs per
+file, reversing the starting order on alternate files. Compare the SHA-256
+of every returned RGBA byte and the dimensions on the first pair. All six
+matched. The small square image is a control.
+
+| JPEG | Peak live Rust MiB | Total requested MiB | Process peak MiB | Fit ms |
+| --- | ---: | ---: | ---: | ---: |
+| Nikon Z 50 | 135.2 → 113.5 | 210.8 → 157.6 | 183.1 → 129.5 | 163 → 156 |
+| Nikon Z 8 | 227.2 → 195.0 | 303.0 → 239.4 | 294.8 → 262.8 | 259 → 259 |
+| Sony α7R V | 279.3 → 242.2 | 355.3 → 286.8 | 365.6 → 328.7 | 465 → 465 |
+| Canon EOS R6 | 132.4 → 111.1 | 207.8 → 155.0 | 176.9 → 123.7 | 132 → 131 |
+| DSCF0075 | 24.6 → 24.6 | 24.8 → 24.8 | 31.8 → 31.9 | 11 → 11 |
+| Nikon Z 6III | 149.6 → 126.1 | 225.3 → 170.2 | 205.1 → 149.5 | 214 → 213 |
+
+These are medians. The Sony times were 462/465/467 → 465/463/468 ms.
+Only the isolated caller counted allocations. The following real windows
+used the earlier four-strip implementation with the library's column
+splitter and one temporary profile per launch. For the measurements above
+and the final implementation each row is split before starting the helper,
+so neither worker needs a mutable view of the other worker's columns.
+
+```sh
+d=tests/fixtures/cameras
+OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 target/release/oxyviewer-gpui --perf-zoom \
+  "$d/nikon_z50.JPG" "$d/nikon_z8.JPG" "$d/sony_a7r_v.JPG" \
+  "$d/canon_eos_r6.JPG" "$d/nikon_z6_iii.JPG" "$d/canon_eos_r6_mark_ii.JPG" \
+  "$d/nikon_z5.JPG" "$d/sony_a7r_iii.JPG" "$d/nikon_z9.JPG" "$d/canon_eos_90d.JPG"
+```
+
+In three AB/BA/AB pairs, process peak RSS was 1503/1430/1432 →
+1325/1330/1360 MiB. Process CPU seconds were 7.69/7.88/7.88 →
+7.71/7.95/8.15. The first zoom had no base. Response was 163/155/135 →
+138/134/161 ms and focus was 430/347/368 → 366/560/378 ms. The 560 ms
+run took 516 ms to merge Fit and 52 ms for the concurrent Full cache
+hit. The other 27 inputs on each build already had a base. Nearest-rank
+P95 response was 16.6 ms on both. Focus and viewport P95 were both
+917 ms, maxima 933 → 967 ms. Three inputs per build had Full ready.
+A fifth-photo predecode hit once on the control, delivering Full before
+Fit. All 60 zooms reached focus and viewport, with zero leases at shutdown.
+
+A separate three-pair run with just the first five files did not reproduce
+the 560 ms wait. First focus was 351/319/395 → 323/327/369 ms. Sony
+focus medians were 917 ms on both. Peak RSS went the other way, from
+1214/1157/1305 to 1363/1366/1366 MiB. Neighbor decodes returning after
+a selection change varied from two to four per control and four on every
+candidate. No fifth-photo hits. The measured saving is in Fit storage.
+Whole-window memory and the latency tail remain open.
+
+With the console locked, repeat the ten-file sequence with the final row
+splitter and `--offscreen` in two AB/BA pairs. Peak RSS was 1477/1478 →
+1387/1375 MiB. All 40 zooms completed. The 18 inputs with a base on
+each build had response maxima of 25.3 → 25.9 ms. Focus maxima were
+995 → 1031 ms. The simulated callback cannot verify window presentation.
+
+Two other layouts were discarded. With eight narrower strips Sony
+focus medians increased from 917 to 967 ms in the five-file run.
+Processing four strips from the outside of the first half required a
+larger live filter allocation on all five big photos. In three ten-file
+pairs the final Canon focus took 700/683/683 → 733/733/717 ms.
