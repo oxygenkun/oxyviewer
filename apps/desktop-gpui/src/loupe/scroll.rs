@@ -14,7 +14,11 @@ enum Motion {
 fn motion(event: &ScrollEvent, wheel_zoom: bool) -> Option<Motion> {
     let delta = event.delta.pixel_delta(px(20.));
     let (x, y) = (f32::from(delta.x), f32::from(delta.y));
-    if event.touch_phase == TouchPhase::Cancelled || (x == 0. && y == 0.) {
+    if event.touch_phase == TouchPhase::Cancelled
+        || !x.is_finite()
+        || !y.is_finite()
+        || (x == 0. && y == 0.)
+    {
         return None;
     }
     let m = event.modifiers;
@@ -59,11 +63,13 @@ impl Viewer {
                         view.zoom_at(ratio, event.position, window);
                         cx.notify();
                     }
-                    Some(Motion::Pan(x, y)) if view.loupe.drawn_image.is_some() => {
+                    Some(Motion::Pan(x, y)) => {
                         view.loupe.pan_input((x, y), view.zoom);
-                        cx.notify();
+                        if view.loupe.drawn_image.is_some() {
+                            cx.notify();
+                        }
                     }
-                    Some(Motion::Pan(..)) | None => {}
+                    None => {}
                 }
             }))
             // GPUI also delivers native macOS swipe events as navigation buttons.
@@ -89,6 +95,64 @@ mod tests {
             touch_phase,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn scroll_after_zoom_before_the_first_image_keeps_the_requested_pan() {
+        let viewport = (888., 656.);
+        let source = (8000, 6000);
+        let Some(Motion::Pan(x, y)) = motion(&pixels(42., -30., Moved), false) else {
+            panic!("expected a pan");
+        };
+        for target in [Some(1.), Some(0.75), None] {
+            let run = |thumbnail| {
+                let mut loupe = crate::loupe::Loupe::default();
+                let mut zoom = true;
+                match target {
+                    Some(1.) => loupe.set_actual(false),
+                    Some(percent) => loupe.set_percent(percent, &mut zoom),
+                    None => zoom = loupe.step(2., false, (80., -60.)),
+                }
+                if thumbnail {
+                    loupe.resolve_input(10., None, &mut zoom);
+                    loupe.layer(None, (80, 60), target.is_none(), viewport, 1., 10.);
+                }
+                loupe.pan_input((x, y), zoom);
+                loupe.resolve_input(0.1, Some(source), &mut zoom);
+                loupe.layer(None, source, zoom, viewport, 1., 0.1);
+                loupe.offset
+            };
+            let expected = if target.is_none() {
+                (-38., 30.)
+            } else {
+                (42., -30.)
+            };
+            assert_eq!(run(true), expected);
+            assert_eq!(run(false), expected, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn pending_pan_waits_for_bounds_and_respects_space_and_reset() {
+        let mut loupe = crate::loupe::Loupe::default();
+        loupe.pan_input((20., 30.), false);
+        assert_eq!(loupe.offset, (0., 0.));
+        loupe.set_actual(false);
+        loupe.pan_input((300., 40.), true);
+        loupe.pan_input((70., 10.), true);
+        assert_eq!(loupe.offset, (370., 50.));
+        loupe.pending_cycles = 1;
+        loupe.pan_input((1., 1.), true);
+        assert_eq!(loupe.offset, (370., 50.));
+        loupe.reset();
+        loupe.pan_input((1., 1.), false);
+        assert_eq!(loupe.offset, (0., 0.));
+
+        let mut zoom = loupe.step(2., false, (0., 0.));
+        loupe.pan_input((370., 50.), zoom);
+        loupe.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+        loupe.layer(None, (8000, 6000), zoom, (888., 656.), 1., 0.1);
+        assert_eq!(loupe.offset, (356., 50.));
     }
 
     #[test]
@@ -154,5 +218,7 @@ mod tests {
             );
         }
         assert_eq!(motion(&pixels(50., 0., Cancelled), true), None);
+        assert_eq!(motion(&pixels(f32::NAN, 0., Moved), true), None);
+        assert_eq!(motion(&pixels(1., f32::INFINITY, Moved), false), None);
     }
 }

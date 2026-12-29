@@ -258,14 +258,27 @@ impl Loupe {
     }
 
     fn intersects(&self, tile: &Tile, zoom: bool) -> bool {
-        if !zoom || self.ratio <= 0. {
-            return true;
-        }
+        !zoom
+            || self.ratio <= 0.
+            || self
+                .drawn_image
+                .is_none_or(|(_, _, scale)| self.visible_tile_bounds(tile, scale).is_some())
+    }
+
+    // Use identical shared edges for delivery notifications and drawing.
+    // Snapping the width separately could open gaps between adjacent tiles.
+    fn visible_tile_bounds(&self, tile: &Tile, scale: f32) -> Option<(f32, f32, f32, f32)> {
         let (x, y) = self.origin;
-        x + (tile.x as f32) * self.ratio < self.viewport.0
-            && y + (tile.y as f32) * self.ratio < self.viewport.1
-            && x + ((tile.x + tile.w) as f32) * self.ratio > 0.
-            && y + ((tile.y + tile.h) as f32) * self.ratio > 0.
+        let edge = |v: u32| (v as f32 * self.ratio * scale).round() / scale;
+        let (left, top) = (x + edge(tile.x), y + edge(tile.y));
+        let (right, bottom) = (x + edge(tile.x + tile.w), y + edge(tile.y + tile.h));
+        (right > left
+            && bottom > top
+            && right > 0.
+            && bottom > 0.
+            && left < self.viewport.0
+            && top < self.viewport.1)
+            .then_some((left, top, right, bottom))
     }
 
     fn scaled_size(&self, (w, h): (u32, u32), zoom: bool, scale: f32) -> (f32, (f32, f32)) {
@@ -277,32 +290,47 @@ impl Loupe {
         if let Some((w, h, scale)) = self.drawn_image {
             let (_, dims) = self.scaled_size((w, h), zoom, scale);
             self.pan(x, y, dims);
+        } else if zoom
+            && self.pending_cycles == 0
+            && (self.pending_scale.is_some() || self.pending_factor.is_some())
+        {
+            // The empty stage can receive scrolls after zoom. The first
+            // layer with known bounds will clamp the accumulated offset.
+            self.translate(x, y);
         }
     }
 
-    fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
-        if x != 0. || y != 0. {
-            self.pending_focus = false;
-            self.zoom_anchor = (0., 0.);
+    fn translate(&mut self, x: f32, y: f32) {
+        if x == 0. && y == 0. {
+            return;
         }
+        let offset = (self.offset.0 + x, self.offset.1 + y);
+        if !offset.0.is_finite() || !offset.1.is_finite() {
+            return;
+        }
+        self.pending_focus = false;
+        self.zoom_anchor = (0., 0.);
+        self.offset = offset;
+    }
+
+    fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
+        let previous = self.offset;
+        self.translate(x, y);
         if self.pending_factor.is_some() {
             // Drag and scroll are in logical pixels. Only the first source
             // layer can bound their displacement for a pending pixel zoom.
-            self.offset.0 += x;
-            self.offset.1 += y;
             return;
         }
-        let axis = |offset: f32, delta: f32, edge: f32, view: f32| {
+        let axis = |offset: f32, edge: f32, view: f32| {
             let max = ((edge - view) / 2.).max(0.);
-            (offset + delta).clamp(-max, max)
+            offset.clamp(-max, max)
         };
-        let offset = (
-            axis(self.offset.0, x, dimensions.0, self.viewport.0),
-            axis(self.offset.1, y, dimensions.1, self.viewport.1),
+        self.offset = (
+            axis(self.offset.0, dimensions.0, self.viewport.0),
+            axis(self.offset.1, dimensions.1, self.viewport.1),
         );
-        if self.offset != offset {
+        if self.offset != previous {
             self.zoom_tile = ZoomTile::AwaitingDraw;
-            self.offset = offset;
         }
     }
 
@@ -569,22 +597,9 @@ fn image_layer(
             return (layer, false);
         }
     }
-    // Snap shared source edges before layout. Rounding the position and
-    // width independently can leave gaps or double-blend a transparent seam.
-    let edge = |p: u32| snap(p as f32 * loupe.ratio);
     let mut visible_tile = false;
     let layer = layer.children(loupe.tiles.iter().filter_map(|tile| {
-        let (tx, ty) = (x + edge(tile.x), y + edge(tile.y));
-        let (r, b) = (x + edge(tile.x + tile.w), y + edge(tile.y + tile.h));
-        if r <= tx
-            || b <= ty
-            || r <= 0.
-            || b <= 0.
-            || tx >= loupe.viewport.0
-            || ty >= loupe.viewport.1
-        {
-            return None;
-        }
+        let (tx, ty, r, b) = loupe.visible_tile_bounds(tile, scale)?;
         visible_tile = true;
         Some(
             img(Arc::clone(&tile.image))
@@ -772,6 +787,9 @@ impl Viewer {
                     if id != view.count {
                         return false;
                     }
+                    // Standalone playback covers the photo. Still merge all updates
+                    // and wake on completion for errors and hidden texture retirement.
+                    let showing_photo = !view.grid.shown && view.video.is_none();
                     let mut finished = false;
                     let mut repaint = false;
                     let mut visible_tile = false;
@@ -783,14 +801,16 @@ impl Viewer {
                         match update {
                             Update::Paged(source) => {
                                 view.loupe.set_page(source);
-                                repaint = true;
+                                repaint = showing_photo;
                             }
                             Update::Begin(w, h) => {
                                 view.loupe.size = Some((w, h));
-                                repaint = true;
+                                repaint = showing_photo;
                             }
                             Update::Pixels(tile) => {
-                                visible_tile |= view.loupe.intersects(&tile, view.zoom);
+                                if showing_photo && !repaint && !visible_tile {
+                                    visible_tile = view.loupe.intersects(&tile, view.zoom);
+                                }
                                 view.loupe.tiles.push(tile);
                                 if view.loupe.tiles.len() == 1 {
                                     LoupeStage::FirstTileMerged.record(id);
@@ -801,7 +821,7 @@ impl Viewer {
                                 if view.loupe.paged.is_none() || result.is_err() {
                                     view.loupe.done = true;
                                 }
-                                repaint = true;
+                                repaint = !view.grid.shown;
                                 if result.is_ok() && view.loupe.paged.is_none() {
                                     LoupeStage::FullMerged.record(id);
                                     if view.grid.shown || view.video.is_some() {
@@ -825,10 +845,9 @@ impl Viewer {
                     }
                     // An unaligned preview hides partial tiles until Finished.
                     // Avoid scheduling identical frames for each hidden burst.
-                    if !view.grid.shown
-                        && (repaint
-                            || (visible_tile
-                                && geometry::can_present_tiles(view.loupe_base(), view.loupe.size)))
+                    if repaint
+                        || (visible_tile
+                            && geometry::can_present_tiles(view.loupe_base(), view.loupe.size))
                     {
                         view.notify_delivery(cx);
                     }
@@ -1247,6 +1266,66 @@ mod tests {
         assert!(app.shutdown(Duration::from_secs(3)));
     }
 
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn video_hides_partial_full_updates_without_losing_the_tiles() {
+        use crate::app::{
+            preview::drawable,
+            profile::Profile,
+            services::{Services, isolate_preview_registry},
+        };
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let cx = gpui::TestAppContext::single();
+        let (tx, rx) = async_channel::bounded(1);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut v = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                v.grid.shown = false;
+                v.open_video(profile.paths().data_dir.join("clip.mp4"), cx);
+                assert!(v.video.is_some() && !v.gallery_video);
+                v.receive_full(Instant::now(), rx, cx);
+                v
+            })
+        });
+        let (wake, notifications) = async_channel::unbounded();
+        let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
+        let send = |update| {
+            cx.update(|cx| model.update(cx, |v, _| v.delivery_refresh.begin_frame()));
+            assert!(tx.try_send(update).is_ok());
+            cx.run_until_parked();
+        };
+        send(Update::Begin(16, 8));
+        for x in [0, 8] {
+            send(Update::Pixels(Tile {
+                x,
+                y: 0,
+                w: 8,
+                h: 8,
+                image: drawable(image::RgbaImage::new(8, 8)),
+            }));
+        }
+        let partial = notifications.len();
+        send(Update::Finished(Ok(())));
+        cx.read(|cx| {
+            let v = model.read(cx);
+            assert_eq!(v.loupe.size, Some((16, 8)));
+            assert_eq!(v.loupe.tiles.len(), 2);
+            assert!(v.loupe.done && v.loupe.deferred_neighbors);
+        });
+        assert_eq!(notifications.len(), partial + 1);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert_eq!(partial, 0);
+    }
+
     #[test]
     fn critical_pressure_releases_only_the_hidden_fit_texture_once() {
         use crate::app::preview::drawable;
@@ -1350,6 +1429,34 @@ mod tests {
         zoom = loupe.step(2., false, (80., 0.));
         loupe.set_actual(zoom);
         assert!(!eligible(&loupe));
+    }
+
+    #[test]
+    fn zoom_tile_notifications_use_the_same_snapped_edges_as_the_layer() {
+        let size = (8192, 5120);
+        let viewport = (688., 456.);
+        let tile = Tile {
+            x: 7168,
+            y: 1024,
+            w: 1024,
+            h: 1024,
+            image: crate::app::preview::drawable(image::RgbaImage::new(1024, 1024)),
+        };
+        let mut loupe = Loupe {
+            size: Some(size),
+            factor: 0.2,
+            tiles: vec![tile],
+            ..Default::default()
+        };
+        // No draw yet. The first layer still needs a notification.
+        assert!(loupe.intersects(&loupe.tiles[0], true));
+        for (offset, visible) in [(36.6, false), (36.1, true)] {
+            loupe.offset = (offset, 0.);
+            loupe.layer(None, size, true, viewport, 2., 0.1);
+            assert_eq!(loupe.zoom_tile == ZoomTile::Visible, visible);
+            assert_eq!(loupe.intersects(&loupe.tiles[0], true), visible);
+            assert!(loupe.intersects(&loupe.tiles[0], false));
+        }
     }
 
     #[test]

@@ -502,3 +502,40 @@ successful retirement released that entire charge. This test took
 0.94 s after compilation. It never requests a filesystem removal.
 These figures describe cache capacity. Other holders can keep the
 pixels resident.
+
+## Panning before any image
+
+At `83b881dc`, scrolling 42 logical pixels right and 30 up after an
+early 100% command left the displacement at (0, 0) unless a thumbnail
+had already drawn. Use the same displacement while the stage is empty.
+Test 100%, 75% and a twofold zoom around an offset point, both with and
+without an intervening 80 × 60 thumbnail. All three pairs now agree
+when the 8000 × 6000 source arrives. The first two end at (42, −30)
+and the relative zoom at (−38, 30). Clamping, invalid scrolls, pending
+Space and reset have separate checks. No extra empty frame is requested.
+
+## Visible tile updates
+
+At 20% on a 2× display, the left edge of the tile at source x = 7168
+could be reported inside a 688 point viewport although it drew at
+exactly 688. Use the same snapped edges in both paths. A shift to
+687.5 still requests a frame. The old notification test failed only
+at the first position. A missing initial layout still allows a wakeup.
+
+Separately, cover the photo with the standalone player in a GPUI test
+context. Send Begin and two tiles in three independent frames. Observe
+three notifications before the change and zero afterwards. Both tiles
+are retained. Finished still sends one notification and defers neighbor
+work. The Release quality check with a six-second Y4M clip also loaded
+HIF Full and details behind the player. Escape restored the selection,
+first tile and deferred work. The 15 baseline scenes and 40 edge checks
+passed. The missing preview and detached directory probes logged their
+expected failures. The display was locked.
+
+With a new profile, replay Z50 JPEG, 2043.ARW, DSC_0090.HIF, Z 6 TIFF
+and `_PAN0301.HSP` with `--perf-zoom --offscreen`, panning out and back.
+Response proxies in ms were 100.74 without a base and 23.09, 22.30,
+23.32 and 28.18 with one. All five returned to zero offset, with zero
+lost trace events and no remaining read or UI leases. The HSP viewport
+took 3034.26 ms. The trace revealed repeated work on a selection change.
+This short run checks behavior only, without a window latency claim.

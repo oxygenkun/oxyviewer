@@ -196,6 +196,8 @@ HEIF 会话取消或失败后，停止排队与在途瓦片读取，隐藏部分
 GPUI 单图在首帧前按舞台中心记录滚轮和捏合的缩放点，按适屏倍率累计相对缩放。
 只知道缩略图像素时不能据此跳过空格键档位或限制用户输入的百分比。
 系统取消捏合或增量无效时，保留原先的空格键和焦点请求。
+[缩放后尚无首图](research/2026-12-29-gpui-pressure.md#panning-before-any-image)时保留后续平移，
+待有效画面到达后再限位。无缩放意图、空格键档位待定或已重置时不积累位移。
 [相对缩放后切到显式倍率](research/2026-12-29-gpui-fit-input.md#changing-the-zoom-mode-before-layout)时，
 保留相对缩放产生的偏移，等原图适屏倍率确定后换算，再叠加显式倍率下的平移和缩放。
 从原始尺寸或显式百分比继续缩放时，[临时缩略图居中绘制](research/2026-12-29-grid-work.md#an-intervening-fit-frame)，
@@ -293,6 +295,8 @@ macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-t
 异步图像结果仍立即合并。首次可见变化立即通知 GPUI，下一次 Viewer 渲染开始前的
 后续图像变化共用该次通知。[网格中的摘要、详情和进度](research/2026-12-29-gpui-handoff.md#grid-notifications)
 也共用这次通知，各通道仍立即处理有效数据。单图的元数据、输入和选择变化独立通知。
+放大时[可见瓦片通知](research/2026-12-29-gpui-pressure.md#visible-tile-updates)使用与绘制相同的设备像素边界。
+独立视频覆盖单图时继续合并瓦片，部分结果不要求重绘。完成时仍通知，以处理错误和隐藏纹理。
 单图尚无底图时，已有的绘制机会可[直接领取选中缩略图](research/2026-12-29-gpui-window.md#drawing-a-ready-selection)。
 只尝试一次非阻塞接收，保留原异步唤醒。每个请求只归还一次槽位，
 同一目录、同一下标的重试也必须按回复通道区分，不能被旧回调提前结束。
