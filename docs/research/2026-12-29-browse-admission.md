@@ -44,3 +44,29 @@ in the progress case is a test timeout.
 
 These are Core enrollment checks. They do not exercise model execution,
 concurrent use of a GPUI analysis command or a Windows DirectML device.
+
+## Matching neighbor work to the selection
+
+Reprocess the four [earlier GPUI traces](2026-12-29-gpui-stages.md#timing-the-selected-full)
+with `node tests/perf/gpui-zoom-report.mjs` using `--tour` for the two
+500 ms pairs, `--rapid` for the 80 ms sequence and no flag for the mixed
+zoom run. The original selection owned 1, 1, 0 and 3 started neighbor
+jobs respectively. The following times are ms from selection 1.
+
+| Tour | Job | Queued | Started | Left | Cancelled | Ended | Serial | Last release | Last unpin |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Z50 to RAW | 19 | 362.045 | 362.079 | 513.049 | 513.056 | 1233.200 | 5 | 363.870 | 363.870 |
+| FX3 to R6 | 19 | 210.453 | 210.489 | 500.276 | — | 211.094 | 5 | 525.358 | 525.607 |
+
+In the first trace the interim resource had already been returned when
+the producer was cancelled. The producer continued for 720.144 ms and
+supplied the later selected decode. A repeat on the current Release
+build measured 819.813 ms with `reused_raw_job=19` on job 27. The second
+trace shows a later selection acquiring the same resource. Last release
+and last unpin belong to that serial across the process. Do not use
+them as the hold time of the first selection.
+
+Missing or duplicate admissions cannot establish ownership. A job with
+no end event may still have an observed first resource. The report keeps
+the missing endpoints empty. No additional events are needed for this
+analysis.

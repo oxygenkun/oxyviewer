@@ -215,6 +215,28 @@ function artifactDelivery(pair, at) {
   };
 }
 
+// A later hit can renew a serial and acquire a new pin. These are the last
+// observed resource events, not the time the originating selection held it.
+function neighborTimeline(entries, selected) {
+  const producers = [];
+  for (const entry of entries ?? []) {
+    const { job, rank, generation, requested, started, finished, cancelled, cancelledUs } = entry;
+    if (requested < selected) continue;
+    const at = us => us >= requested ? elapsedMs(selected, us) : null;
+    const resource = lease => lease ? {
+      serial: lease.serial, openPins: lease.openPins,
+      lastReleaseAtMs: at(lease.released), lastUnpinAtMs: at(lease.unpinned),
+    } : null;
+    producers.push({ job, rank, generation, requestAtMs: at(requested), queuedAtMs: at(entry.queued), startAtMs: at(started),
+      endAtMs: at(finished), cancelled, cancelledAtMs: at(cancelledUs),
+      cancelToEndUs: cancelledUs === null ? null : finished - cancelledUs,
+      resource: resource(entry.resource),
+      ...(entry.firstResource && { firstResource: resource(entry.firstResource) }),
+    });
+  }
+  return producers;
+}
+
 // Use the trace clock throughout. Keep one entry per selection, including
 // the middle of a run, without repeating it in every slowest-sample group.
 function timeline(results, requests, trace) {
@@ -237,6 +259,7 @@ function timeline(results, requests, trace) {
       return null;
     };
     const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
+    const neighbors = neighborTimeline(native.neighborProducers?.get(selection), pair.Selected);
     const artifact = artifactDelivery(pair, at);
     const ended = at("SelectionEnded");
     const worker = at("FullWorkerEnded");
@@ -253,6 +276,7 @@ function timeline(results, requests, trace) {
       ...(tracked && { fullWorkerAfterLeaveMs: ended === null || worker === null ? null :
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
       ...(artifact && { artifact }),
+      ...(neighbors.length && { neighborProducers: neighbors }),
       loupe: request("loupe"), full: request("full"),
       heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,
         requestToCancelMs: elapsedMs(pair.heif, heif.cancelledUs), ...heif.timings } : null,

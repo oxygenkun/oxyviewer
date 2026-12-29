@@ -737,6 +737,10 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   两者的归还时间均从本次请求起算。共享地址按最后观察到的释放计时。
 - `heif` 单列原生会话。会话可能在完成显示后随切图取消。
   同一编号既有原生会话又有普通回退请求时，不把其中一种归给最终画面。
+- [`neighborProducers`](research/2026-12-29-browse-admission.md#matching-neighbor-work-to-the-selection)
+  按唯一发起入队的选择记录已启动的邻图 Full。命中或加入同一作业不会重复归属。
+  `rank` 和 `generation` 来自原请求。各 `AtMs` 字段从选中起算，`cancelToEndUs` 表示
+  取消至生产结束的微秒数。资源的最后释放和解除读取按 `serial` 统计，可能包含后续选择的复用。
 - `artifact` 拆分[普通 Full 在 GPUI 中的交付](research/2026-12-29-gpui-stages.md#timing-the-selected-full)。
   `inputMs` 区分读取资源（`read`）和复核共享原图（`shared`）。`bytesToPixelsMs` 包含缓存复核、
   等待邻图或自行解码，只有当前工作线程进入解码时才有 `decodeMs`。RAW 显影时间另见 Core 生产记录。

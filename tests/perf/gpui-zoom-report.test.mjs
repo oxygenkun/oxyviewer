@@ -663,6 +663,81 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
   assert.equal(cancelled[1].full.producer.cancelToEndUs, 20);
 });
 
+test("separates a neighbor producer's cancellation from selection exit and both lease endpoints", () => {
+  const event = (us, fields) => `preview_trace us=${us} event=${fields}`;
+  const rows = [
+    event(1, "lease_begin"), stage(1, 100, "Selected"),
+    event(115, "request id=neighbor-1-0-4 level=Full priority=Preload"),
+    event(140, "start job=19 level=Full"),
+    event(145, "enqueue id=neighbor-1-0-4 job=19 queued_us=130"),
+    event(150, "media_return job=19 serial=Some(5)"),
+    event(160, "lease serial=5 action=Read(10)"),
+    event(170, "lease serial=5 action=Released"),
+    event(175, "lease serial=5 action=Unpinned(10)"),
+    stage(2, 200, "Selected"), stage(1, 210, "SelectionEnded"),
+    event(480, "end job=19 serial=Some(5) cancelled=true cancelled_us=Some(220)"),
+  ];
+  const report = (events, dropped = 0) => gpuiZoomReport([[log, ...events,
+    `preview_trace dropped=${dropped}`].join("\n")]).sessions[0].timeline;
+  const [owner, next] = report(rows);
+  assert.equal(owner.stagesMs.selectionEnded, 0.11);
+  assert.equal(next.neighborProducers, undefined);
+  assert.deepEqual(owner.neighborProducers, [{
+    job: 19, rank: 0, generation: 4, requestAtMs: 0.015, queuedAtMs: 0.03, startAtMs: 0.04, endAtMs: 0.38,
+    cancelled: true, cancelledAtMs: 0.12, cancelToEndUs: 260,
+    resource: { serial: "5", openPins: 0, lastReleaseAtMs: 0.07, lastUnpinAtMs: 0.075 },
+  }]);
+  const variant = (from, to) => report(rows.map(row => row.replace(from, to)))[0].neighborProducers;
+  assert.equal(variant("cancelled_us=Some(220)", "cancelled_us=Some(500)")[0].cancelledAtMs, null);
+  assert.equal(variant(" cancelled_us=Some(220)", "")[0].cancelToEndUs, null);
+  assert.equal(variant("lease_begin", "untracked")[0].resource, null);
+  assert.equal(variant("neighbor-1-0-4", "neighbor-1-0"), undefined);
+  assert.equal(variant("neighbor-1-0-4", "neighbor-1-0-9007199254740993"), undefined);
+  assert.equal(variant("queued_us=130", "queued_us=141"), undefined);
+  assert.equal(variant("enqueue id=", "join_active id="), undefined);
+  assert.equal(report([...rows, rows[2]])[0].neighborProducers, undefined);
+  assert.equal(report([...rows, event(117, "hit id=neighbor-1-0-4 job=19")])[0].neighborProducers, undefined);
+  const partial = report(rows.slice(0, -1))[0].neighborProducers[0];
+  assert.equal(partial.endAtMs, null);
+  assert.equal(partial.cancelled, null);
+  assert.equal(partial.resource, null);
+  assert.equal(partial.firstResource.serial, "5");
+  assert.equal(report(rows, 1), null);
+});
+
+test("tracks a shared neighbor resource through a later hit without repeating the producer", () => {
+  const rows = [
+    "preview_trace us=1 event=lease_begin",
+    stage(1, 10, "Selected"),
+    "preview_trace us=20 event=request id=neighbor-1-1-3 level=Full priority=Preload",
+    "preview_trace us=35 event=enqueue id=neighbor-1-1-3 job=19 queued_us=30",
+    "preview_trace us=40 event=start job=19 level=Full",
+    "preview_trace us=50 event=media_return job=19 serial=Some(4)",
+    "preview_trace us=55 event=lease serial=4 action=Released",
+    "preview_trace us=60 event=end job=19 serial=Some(5) cancelled=false cancelled_us=None",
+    "preview_trace us=65 event=lease serial=5 action=Released",
+    stage(1, 70, "SelectionEnded"), stage(2, 80, "Selected"),
+    "preview_trace us=90 event=request id=full-2 level=Full priority=Loupe",
+    "preview_trace us=95 event=lease serial=5 action=Refreshed",
+    "preview_trace us=100 event=hit id=full-2 job=19 serial=Some(5)",
+    "preview_trace us=110 event=lease serial=5 action=Read(2)",
+  ];
+  const run = (...extra) => gpuiZoomReport([[log, ...rows, ...extra, "preview_trace dropped=0"].join("\n")])
+    .sessions[0].timeline;
+  const pending = run()[0].neighborProducers[0];
+  assert.equal(pending.cancelled, false);
+  assert.equal(pending.cancelledAtMs, null);
+  assert.equal(pending.firstResource.lastReleaseAtMs, 0.045);
+  assert.deepEqual(pending.resource, { serial: "5", openPins: 1, lastReleaseAtMs: null, lastUnpinAtMs: null });
+  const [owner, next] = run("preview_trace us=120 event=lease serial=5 action=Released",
+    "preview_trace us=140 event=lease serial=5 action=Unpinned(2)");
+  assert.deepEqual(owner.neighborProducers[0].resource,
+    { serial: "5", openPins: 0, lastReleaseAtMs: 0.11, lastUnpinAtMs: 0.13 });
+  assert.equal(next.neighborProducers, undefined);
+  assert.equal(next.full.job, 19);
+  assert.equal(next.full.resource.requestToLastUnpinUs, 50);
+});
+
 test("attributes reused RAW development to the cancelled decoder without inventing another decode", () => {
   const events = [
     stage(2, 200, "Selected"),

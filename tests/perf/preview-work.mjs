@@ -337,8 +337,8 @@ function leaseSummary(rows, details) {
   for (const [serial, state] of resources) {
     if (linked.has(serial)) linkedResources++;
     details?.set(serial, {
-      openPins: state.openPins, unpinned: state.openPins === 0 ? state.unpinned : undefined,
-      released: events[state.release]?.us, written: state.written,
+      serial, openPins: state.openPins, unpinned: state.openPins === 0 ? state.unpinned : undefined,
+      released: quantity(events[state.release]?.us), written: state.written,
     });
     if (state.release < 0) continue;
     released++;
@@ -365,18 +365,26 @@ export function nativeZoomSessions(lines) {
 function imageRequests(rows) {
   const full = new Map(), preview = new Map();
   const leases = new Map();
-  const writesTracked = leaseSummary(rows, leases) !== null;
+  const leaseStats = leaseSummary(rows, leases);
+  const writesTracked = leaseStats !== null;
   const byJob = Map.groupBy(rows.filter(row => row.job), row => row.job);
   const byId = Map.groupBy(rows.filter(row => row.id && row.id !== "other"), row => row.id);
   const one = entries => entries?.length === 1 ? entries[0] : undefined;
   const request = id => one(byId.get(id)?.filter(row => row.event === "request"));
+  const admissionFor = events => one(events.filter(row =>
+    ["enqueue", "hit", "join_active", "join_pending"].includes(row.event)));
   const elapsed = (start, end) => {
     const a = Number(start), b = Number(end);
     return Number.isSafeInteger(a) && a >= 0 && Number.isSafeInteger(b) && b >= a ? b - a : null;
   };
   const jobs = new Map();
   const neighbors = new Map();
+  const neighborProducers = new Map();
   const resourceFor = row => leases.get(/^Some\((\d+)\)$/.exec(row?.serial)?.[1]);
+  const neighborLease = row => {
+    const held = resourceFor(row);
+    return held && isU64(held.serial) && leaseStats?.unmatchedEnds === 0 ? held : null;
+  };
   for (const [job, events] of byJob) {
     if (quantity(job) === undefined) continue;
     const stages = Map.groupBy(events, row => row.event);
@@ -390,8 +398,9 @@ function imageRequests(rows) {
       const timestamp = optional(value);
       return elapsed(timestamp, media?.us) === null ? null : elapsed(start?.us, timestamp);
     };
+    const consumer = enqueue && request(enqueue.id);
     const producer = enqueue && start ? {
-      origin: origin(request(enqueue.id)),
+      origin: origin(consumer),
       queueUs: elapsed(enqueue.queued_us, start.us),
       startToSourceUs: fromStart(media?.source_us),
       startToDecodeUs: fromStart(media?.decode_us),
@@ -410,12 +419,29 @@ function imageRequests(rows) {
         readBytes: optional(media?.read_bytes),
         written: resourceFor(media)?.written || resourceFor(end)?.written,
       });
+      // Only the original GPUI enqueue owns a producer. A hit or join
+      // on the same job must not move that work to another selection.
+      const owner = /^neighbor-(\d+)-(\d+)-(\d+)$/.exec(enqueue.id);
+      if (!owner || consumer.level !== "Full" || consumer.priority !== "Preload" ||
+          admissionFor(byId.get(enqueue.id)) !== enqueue) continue;
+      const [selection, rank, generation] = owner.slice(1).map(quantity);
+      const requested = quantity(consumer.us), queued = quantity(enqueue.queued_us);
+      const started = quantity(start.us), finished = quantity(end?.us);
+      if (!selection || rank === undefined || generation === undefined ||
+          !(requested <= queued && queued <= started) || (end && !(started <= finished))) continue;
+      const cancelled = producer.cancelled ? optional(end.cancelled_us) : undefined;
+      const firstResource = media?.serial !== end?.serial && neighborLease(media);
+      const entries = neighborProducers.get(selection) ?? [];
+      entries.push({ job: Number(job), rank, generation, requested, queued, started, finished,
+        cancelled: producer.cancelled, cancelledUs: requested <= cancelled && cancelled <= finished ? cancelled : null,
+        resource: neighborLease(end), ...(firstResource && { firstResource }) });
+      neighborProducers.set(selection, entries);
     }
   }
   for (const [id, events] of byId) {
     const consumer = request(id);
     if (consumer?.priority !== "Loupe" || !["Preview", "Full"].includes(consumer.level)) continue;
-    const admission = one(events.filter(row => ["enqueue", "hit", "join_active", "join_pending"].includes(row.event)));
+    const admission = admissionFor(events);
     if (!admission || !jobs.has(admission.job)) continue;
     const { producer, media, end, level } = jobs.get(admission.job);
     if (level && consumer.level !== level) continue;
@@ -448,7 +474,7 @@ function imageRequests(rows) {
       producer,
     });
   }
-  return { full, preview, neighbors, writesTracked };
+  return { full, preview, neighbors, writesTracked, ...(neighborProducers.size && { neighborProducers }) };
 }
 
 // Optional per-request index stays out of the printable summary. Null
