@@ -429,6 +429,12 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 ### 网格与胶片栏快速检查
 
+仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
+网格、胶片栏、翻页、选中图、邻图、服务交接和相关 Core 队列。沿用工作区的构建配置。
+在本机已有编译产物时用时 1.68 秒，160 项通过，9 项外部样片或长测默认跳过。
+其中 GPUI 135 项覆盖下面两个 Rust 入口在同一构建上运行的全部 102 项 GPUI 测试。
+测试名按宿主分别核对。该命令不运行 WebView、媒体后端专项和窗口验收。
+
 运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选
 `pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
 视口和共享请求优先级、目录副本传输与失效、取消后补取、筛选与摘要唤醒、
@@ -473,7 +479,7 @@ cargo test --locked -p oxy-metadata-parser --lib -- jpeg_preview::nikon:: --incl
 cargo test --locked --release -p oxy-media --lib nikon_mpf -- --ignored
 ```
 
-检查单图缓存、放大和邻图时继续用下节的 `pnpm test:zoom`。
+跨宿主检查单图缓存、放大和邻图时用下节的 `pnpm test:zoom`。
 
 只需确认滚动和目录排空时，可用隔离配置执行一次离屏 Release 回放。
 选择可在 80 秒内预热完毕的非空照片目录。
@@ -576,7 +582,8 @@ WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接�
 
 ### 选择后立即放大
 
-修改单图输入、几何或资源交接时，先用 `pnpm test:zoom` 做无窗口回归。
+单图输入、几何或资源交接仅涉及 GPUI 时用 `pnpm test:gpui:browse`。
+跨宿主修改用 `pnpm test:zoom` 做无窗口回归。
 只改一端可选 `pnpm test:zoom:web` 或 `pnpm test:zoom:rust`。
 总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、RAW 中间图折返、资源恢复、目录缩略图和 HEIF 瓦片，
 后者检查 GPUI 单图、JPEG 适屏回退、区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
