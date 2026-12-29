@@ -105,3 +105,12 @@ it("disables setup actions during a fresh probe and allows another check after a
   await click("recheckExiftool");
   expect(api.syncMetadataToEmbedded).toHaveBeenCalledExactlyOnceWith([photo.path]);
 });
+
+it("shares details only until the photo changes, even with an unchanged timestamp", async () => {
+  await renderInspector({ ...photo, rating: 4 });
+  expect(api.getAssetDetails).toHaveBeenCalledOnce();
+  const replacement = { ...photo, sizeBytes: 11 };
+  await renderInspector(replacement);
+  expect(api.getAssetDetails).toHaveBeenCalledTimes(2);
+  expect(api.getAssetDetails).toHaveBeenLastCalledWith(replacement);
+});

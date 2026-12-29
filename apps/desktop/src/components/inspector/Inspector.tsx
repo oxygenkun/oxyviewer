@@ -15,6 +15,7 @@ import {
   useMetadataProjectionStore,
 } from "@/lib/projection/metadataProjection";
 import { requiresExiftoolSetup, type ExiftoolSetupAction } from "@/lib/projection/metadataProvider";
+import { assetDetailsQueryKey } from "@/lib/preview/preview";
 import type { AssetSummary, MetadataPatch, PickLabel } from "@/types";
 import { formatBytes } from "@/components/browsing/AssetBrowser";
 import { PickFlagIcon } from "@/components/common/PickFlagIcon";
@@ -53,7 +54,7 @@ function PhotoInspector({ asset, selectedPaths, t }: InspectorProps) {
   const [syncPending, setSyncPending] = useState(false);
   const projection = useMetadataProjectionStore((state) => asset ? state.records[asset.path] : undefined);
   const details = useQuery({
-    queryKey: ["asset-details", asset?.id],
+    queryKey: assetDetailsQueryKey(asset),
     queryFn: () => getAssetDetails(asset!),
     enabled: Boolean(asset),
   });

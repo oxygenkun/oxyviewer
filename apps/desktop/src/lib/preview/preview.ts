@@ -116,6 +116,12 @@ export function imageSourceKey(asset: AssetSummary) {
   return `${asset.path}\0${asset.id}\0${asset.kind}\0${asset.modifiedAtMs}\0${asset.sizeBytes}`;
 }
 
+// The inspector and loupe share the same camera geometry and focus data.
+// Keep the id prefix for metadata invalidations across source revisions.
+export function assetDetailsQueryKey(asset: AssetSummary | undefined) {
+  return ["asset-details", asset?.id, asset && imageSourceKey(asset)] as const;
+}
+
 export function heifDisplayKey(asset: AssetSummary, displaySharpening: boolean) {
   return `heif-display:${imageSourceKey(asset)}:${displaySharpening}`;
 }

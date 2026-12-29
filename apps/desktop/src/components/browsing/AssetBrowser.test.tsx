@@ -7,6 +7,7 @@ import { reconcilePreviewSchedule } from "@/lib/api";
 import { clearFolderThumbnails, discardFolderThumbnail, retainFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { AssetBrowser } from "./AssetBrowser";
 import { useWorkspaceStore } from "@/store";
+import { assetDetailsQueryKey } from "@/lib/preview/preview";
 import type { AssetSummary, ViewMode } from "@/types";
 
 interface VirtualOptions {
@@ -490,7 +491,7 @@ it("keeps zoomed loupe panning with or without Alt and exports only from the fil
       this.callback([{ contentRect: new DOMRect(0, 0, 900, 599) }]);
     }
   });
-  client.setQueryData(["asset-details", "a2"], { asset: assets[2], width: 6240, height: 4160 });
+  client.setQueryData(assetDetailsQueryKey(assets[2]), { asset: assets[2], width: 6240, height: 4160 });
   useWorkspaceStore.setState({ activeId: "a2", selectedIds: ["a2"], loupeWheelZoom: false });
   await render("loupe");
   const target = dragTarget(".loupe__render");

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { clearBrowserImageResources, discardBrowserImageResource, markBrowserImageReady } from "@/lib/cache/browserImageCache";
 import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
 import { useWorkspaceStore } from "@/store";
+import { assetDetailsQueryKey } from "@/lib/preview/preview";
 import type { AssetSummary } from "@/types";
 import { Loupe } from "./Loupe";
 
@@ -45,9 +46,9 @@ const press = (key = " ") => act(async () => {
   window.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(true);
 });
-const details = (id: string, width = 6000, focusX = 0.6) => act(async () => {
+const details = (asset: AssetSummary, width = 6000, focusX = 0.6) => act(async () => {
   const height = width * 2 / 3;
-  client.setQueryData(["asset-details", id], {
+  client.setQueryData(assetDetailsQueryKey(asset), {
     width, height, focusInfo: { coordinateWidth: width, coordinateHeight: height,
       regions: [{ centerX: width * focusX, centerY: height / 2 }] },
   });
@@ -117,7 +118,7 @@ it("mirrors the committed photo in the navigator without another decode or lease
     layout();
     useWorkspaceStore.setState({ navigatorVisible: true });
   });
-  await details("a");
+  await details(assets[0]);
   await press();
   const show = (revision: number) => act(async () => {
     const id = "full-" + revision;
@@ -191,7 +192,7 @@ it("applies Space at the shooting focus after layout and source dimensions arriv
   await press();
   await act(async () => layout());
   expect(label()).toBe("—");
-  await details("a");
+  await details(assets[0]);
   expect(label()).toBe("20%");
   const translation = host.querySelector<HTMLElement>(".loupe__image")!.style.transform;
   expect(parseFloat(translation.split("(")[1])).toBeCloseTo(-120);
@@ -238,10 +239,11 @@ it.each(["jpeg", "heif"])("applies Space immediately on %s and centers once when
   expect(label()).toBe("20%");
   expect(translateX()).toBe(0);
   await act(async () => layout(700));
-  await details("a");
+  const photo = kind === "heif" ? heifPhoto : assets[0];
+  await details(photo);
   expect(label()).toBe("20%");
   expect(translateX()).toBeCloseTo(-120);
-  await details("a", 6000, 0.4);
+  await details(photo, 6000, 0.4);
   expect(translateX()).toBeCloseTo(-120);
 });
 
@@ -257,7 +259,7 @@ it("centers late focus using the HEIF canvas that replaced a differently cropped
   await showHeifBeforeDetails();
   await act(async () => readers.heif.mock.calls.at(-1)![0].onPresentationReady());
   await press();
-  await details("a");
+  await details(heifPhoto);
   expect(translateX()).toBeCloseTo(-120);
 });
 
@@ -292,22 +294,37 @@ it.each(["drag", "navigator", "pan", "wheel", "actual", "fit", "switch", "replac
       await press(action === "fit" ? "0" : "1");
     }
     const before = translateX();
-    await details("a");
-    await details("b");
+    await details(action === "replace" ? { ...heifPhoto, sizeBytes: 2 } : heifPhoto);
+    await details(assets[1]);
     expect(translateX()).toBeCloseTo(before);
   },
 );
+
+it("ignores details from a previous size when a same-path replacement is waiting for Space", async () => {
+  await act(async () => layout());
+  await details(assets[0]);
+  expect(label()).toBe("13%");
+  const replacement = { ...assets[0], sizeBytes: 2 };
+  await render([replacement, assets[1]]);
+  await press();
+  await details(assets[0], 6000, 0.4);
+  expect(label()).toBe("—");
+  expect(translateX()).toBe(0);
+  await details(replacement, 3000, 0.6);
+  expect(label()).toBe("100%");
+  expect(translateX()).toBeCloseTo(-300);
+});
 
 it("resolves multiple early presses against the actual list of useful steps", async () => {
   await act(async () => layout());
   await press();
   await press();
-  await details("a");
+  await details(assets[0]);
   expect(label()).toBe("100%");
   await press("ArrowRight");
   await press();
   await press();
-  await details("b", 3000);
+  await details(assets[1], 3000);
   expect(label()).toBe("27%");
 });
 
@@ -315,8 +332,8 @@ it("does not apply a pending cycle to another selection", async () => {
   await act(async () => layout());
   await press();
   await press("ArrowRight");
-  await details("a");
-  await details("b");
+  await details(assets[0]);
+  await details(assets[1]);
   expect(label()).toBe("13%");
 });
 
@@ -327,7 +344,7 @@ it("lets Fit supersede a cycle before dimensions arrive", async () => {
   }] } });
   await press();
   await press("0");
-  await details("a");
+  await details(assets[0]);
   await act(async () => layout());
   expect(label()).toBe("13%");
 });
@@ -341,12 +358,12 @@ it("uses the last command when Actual and Space arrive before layout", async () 
   await press();
   await press("1");
   await act(async () => layout());
-  await details("a");
+  await details(assets[0]);
   expect(label()).toBe("100%");
   await press("ArrowRight");
   await press("1");
   await press();
-  await details("b");
+  await details(assets[1]);
   expect(label()).toBe("13%");
 });
 
@@ -362,7 +379,7 @@ it("never pre-fills the zoom editor from placeholder dimensions", async () => {
 it("applies a relative button step before the image size is known", async () => {
   await act(async () => layout());
   await act(async () => host.querySelector<HTMLButtonElement>('[title="zoomIn"]')!.click());
-  await details("a");
+  await details(assets[0]);
   expect(host.querySelector<HTMLElement>(".loupe__render")!.style.width).toBe("1000px");
   expect(label()).toBe("17%");
 });
@@ -381,7 +398,7 @@ it.each([true, false])("keeps the wheel anchor when layout precedes input = %s",
   if (measured) await act(async () => layout());
   await wheelZoom();
   if (!measured) await act(async () => layout());
-  await details("a");
+  await details(assets[0]);
   expect(label()).toBe("27%");
   expect(host.querySelector<HTMLElement>(".loupe__image")!.style.transform).toContain("translate3d(-100px, -50px,");
 });
@@ -413,7 +430,7 @@ it.each([100, 73])("anchors wheel input after %i percent identically before and 
   };
   const position = () => host.querySelector<HTMLElement>(".loupe__image")!.style.transform;
   await zoom();
-  await details("a");
+  await details(assets[0]);
   const early = { label: label(), transform: position() };
   await press("0");
   await zoom();
@@ -440,7 +457,7 @@ it("zooms a temporary thumbnail immediately and composes early gestures up to 40
   expect(label()).toBe("—");
   expect(position()).toContain("translate3d(-100px, -50px,");
   await wheelZoom(4, 394, 353);
-  await details("a");
+  await details(assets[0]);
   expect(label()).toBe("400%");
   expect(position()).toContain("translate3d(-150px, -125px,");
 });
@@ -452,8 +469,8 @@ it.each(["0", "ArrowRight", "zoom-out"])("clears pending Actual and wheel input 
   await wheelZoom();
   if (key === "zoom-out") await wheelZoom(1 / 32);
   else await press(key);
-  await details("a");
-  await details("b");
+  await details(assets[0]);
+  await details(assets[1]);
   expect(label()).toBe("13%");
   expect(host.querySelector<HTMLElement>(".loupe__image")!.style.transform).toContain("translate3d(0px, 0px,");
 });
@@ -464,7 +481,7 @@ it("bounds an early wheel gesture at 400% once the actual image size is known", 
   await act(async () => stage.dispatchEvent(new WheelEvent("wheel", {
     clientX: 444, clientY: 328, deltaY: -5000, ctrlKey: true, cancelable: true,
   })));
-  await details("a", 1200);
+  await details(assets[0], 1200);
   expect(label()).toBe("400%");
 });
 
@@ -472,7 +489,7 @@ it.each(["wheel", "pinch", "pan", "actual"])("keeps the RAW point selected by %s
   const raw = { ...assets[0], kind: "raw" as const, path: "/a.arw", extension: "arw" };
   await act(async () => {
     useWorkspaceStore.setState({ loupeZoomSensitivity: 100 });
-    client.setQueryData(["asset-details", raw.id], { width: 4688, height: 7028 });
+    client.setQueryData(assetDetailsQueryKey(raw), { width: 4688, height: 7028 });
   });
   const publish = (level: "thumbnail" | "full", width: number, height: number) => {
     acceptImageProjection({
@@ -531,7 +548,7 @@ it("does not clamp an early vertical anchor to the landscape placeholder", async
     clientX: 444, clientY: 488, deltaY: -Math.log(1.25) / 0.002, ctrlKey: true, cancelable: true,
   })));
   await act(async () => {
-    client.setQueryData(["asset-details", "a"], { width: 4000, height: 6000 });
+    client.setQueryData(assetDetailsQueryKey(assets[0]), { width: 4000, height: 6000 });
     await new Promise(resolve => setTimeout(resolve, 0));
   });
   const translation = host.querySelector<HTMLElement>(".loupe__image")!.style.transform;
@@ -546,6 +563,6 @@ it("applies a button step to an early Actual target instead of the fitted placeh
   await press("1");
   await act(async () => host.querySelector<HTMLButtonElement>('[title="zoomIn"]')!.click());
   await act(async () => layout());
-  await details("a");
+  await details(assets[0]);
   expect(label()).toBe("125%");
 });

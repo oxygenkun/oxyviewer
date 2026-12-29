@@ -251,6 +251,10 @@ When a WebView Space command can use the image dimensions before metadata
 arrives, it sets the scale immediately and [centers the shooting focus once](research/2026-12-29-loupe-pan.md#webview-space-with-late-metadata)
 when available. Panning, choosing another zoom or changing the source
 supersedes the pending focus adjustment.
+Loupe and Inspector share a details query keyed by photo ID and the same
+source fields used for render requests. A change to the path, kind, size
+or modification time separates [late details from a replaced file](research/2026-12-29-loupe-pan.md#camera-details-after-replacing-a-file).
+Metadata invalidation by photo ID still covers all revisions.
 
 On Windows, GPUI uses its preview worker to decode a matching HEIF
 medium item alongside Full. A missing or unusable item or failed Full triggers

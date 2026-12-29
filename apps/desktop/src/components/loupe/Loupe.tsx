@@ -50,7 +50,7 @@ import { getAssetDetails } from "@/lib/api";
 import { focusRegionAnchor, mapFocusRegions } from "@/lib/ui/focusArea";
 import type { MessageKey } from "@/lib/i18n";
 import type { RawPreviewStatus } from "@/lib/media/rawPreview";
-import { imageSourceKey, renderPlan } from "@/lib/preview/preview";
+import { assetDetailsQueryKey, imageSourceKey, renderPlan } from "@/lib/preview/preview";
 import { useWorkspaceStore } from "@/store";
 import type { AssetSummary, HeifDecodeStatus, NavigatorPosition } from "@/types";
 import { AssetMetadataBadges } from "@/components/common/AssetMetadataBadges";
@@ -300,7 +300,7 @@ function PhotoLoupe({
   const handleFullReady = useCallback(() => setPresentation(current =>
     current.visit !== visit || current.full ? current : { ...current, full: true }), [visit]);
   const details = useQuery({
-    queryKey: ["asset-details", active.id],
+    queryKey: assetDetailsQueryKey(active),
     queryFn: () => getAssetDetails(active),
   });
   const heifUsesFullPresentation = active.kind === "heif"
