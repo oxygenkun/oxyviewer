@@ -371,3 +371,96 @@ were dropped, and final reads and leases were zero. These offscreen
 checks cover handoff and shutdown. They establish neither a window
 latency improvement nor a general bound on active neighbor interference.
 Windows and Linux were not exercised.
+
+## Color conversion during a centered zoom
+
+The [previous window comparison](2026-12-29-gpui-fit-input.md#window-comparison-after-centered-jpeg-delivery)
+placed a Z7 JPEG near the slow end of the mixed run. Test whether
+shortening the selected Full decode, including color conversion,
+improves time to focus and viewport on large DCF files. Baseline
+`c78294f2` already converts packed RGB in place and delivers centered
+tiles first. Use the same M1, warm SSD and optimized builds with
+`quality-check`, fresh profiles, no injected pressure, preview and
+lease tracing, and HIF sharpening disabled.
+
+For a known centered 100% zoom on a matching upright JPEG with at
+least 32 × 1024² pixels, try the JPEG helper shared with reduced
+decode and preview resizing. Require four available logical CPUs.
+Each half of the RGB buffer gets its own transform. Wait for both
+before publishing anything. A busy helper, an unavailable thread or
+a normal Full request uses the existing serial conversion. Keep the
+existing predecode path when the selection joins a neighbor.
+
+Run the [five camera files](#camera-jpegs-in-adobe-rgb) in BA, AB,
+BA order in 60 Hz windows. Record focus and viewport from input in
+ms. Only the Z7 and A7R IIIA meet the size threshold in this group.
+
+| File and scheduled delay | Serial | Shared helper available |
+| --- | --- | --- |
+| 800D, 0 | 524.62, 496.07, 510.67 | 556.42, 493.86, 527.75 |
+| Z7, 50 | 916.69, 900.04, 933.36 | 783.34, 783.31, 783.38 |
+| A7R IIIA, 150 | 583.33, 583.35, 583.33 | 450.02, 433.31, 449.99 |
+| X-T4, 500 | 166.66, 149.99, 149.97 | 133.33, 166.66, 166.66 |
+| GX800, 0 | 183.17, 183.17, 183.21 | 183.17, 183.19, 183.19 |
+
+Z7 decode fell from 556.9–561.8 to 420.5–428.8 ms. A7R IIIA fell
+from 415.8–420.7 to 296.3–299.7 ms. Actual input varied by a frame.
+The first response without a base took 141.29, 129.39, 127.35 versus
+139.72, 127.16, 127.72 ms. The other twelve responses in each arm
+took at most 16.75 and 16.69 ms. Neither arm had detail ready at
+input. Peak RSS in MiB was 989, 1059, 1097 versus 1065, 1006, 1096.
+CPU seconds were 4.99, 5.22, 5.28 versus 5.53, 4.94, 5.34.
+
+The first [mixed window](#mixed-window-milestone) baseline stopped
+after 16 viewport observations when the display locked. The driver
+terminated it at 85 s. Keep that failure separate. Run the same
+thirty files with `--perf-zoom --offscreen` and `OXY_GPUI_ATLAS=1`,
+AB, BA, AB. Combine the complete logs per arm with
+`tests/perf/gpui-zoom-report.mjs`. The simulated frames below do not
+establish mixed window latency.
+
+| Offscreen observation, 90 per arm | Serial | Shared helper available |
+| --- | --- | --- |
+| Response with base, 87, P50 / P95 / max | 22.70 / 29.16 / 43.05 | 22.75 / 29.50 / 61.01 |
+| First response, each run | 103.46, 100.99, 104.50 | 103.39, 107.52, 106.08 |
+| First detail, each run | 432.01, 427.03, 422.40 | 429.14, 425.49, 427.19 |
+| Focus and viewport P50 / P95 / max | 360.58 / 907.62 / 1061.13 | 352.58 / 789.57 / 1052.33 |
+| Full merge from selection, P50 / P95 / max | 578.65 / 1142.25 / 1296.11 | 575.34 / 1023.08 / 1303.27 |
+| Full, focus and viewport ready at input | 12 | 11 |
+| Peak RSS, MiB | 2666, 3096, 3228 | 3084, 3128, 3057 |
+| CPU, s | 24.32, 24.10, 23.94 | 24.05, 23.94, 24.04 |
+| Wall time, s | 19.21, 18.96, 18.66 | 18.77, 18.56, 19.36 |
+
+| Scheduled delay, count | Serial viewport P50 / P95 / max | Candidate viewport P50 / P95 / max |
+| --- | --- | --- |
+| 0, 24 | 360.58 / 647.37 / 658.54 | 330.84 / 665.96 / 667.95 |
+| 50, 24 | 429.61 / 907.62 / 931.16 | 432.91 / 789.57 / 798.85 |
+| 150, 21 | 435.55 / 1029.73 / 1061.13 | 442.58 / 1050.62 / 1052.33 |
+| 500, 21 | 21.89 / 197.68 / 221.70 | 22.55 / 201.84 / 221.84 |
+
+Z7 detail took 931.16, 906.52, 907.03 versus 760.41, 760.84,
+786.63 ms. Z7 II took 907.62, 897.35, 904.38 versus 798.85, 789.57,
+734.56 ms. The A7R IIIA joined a neighbor in all six replays. Its
+three waits were 421.52, 429.61, 427.63 versus 431.37, 432.91, 417.83.
+The slowest viewport was always `2043.ARW`.
+
+Position 12 lost one ready sample. Input arrived at 505.69 ms,
+before the first tile at 526.13 ms. At position 16 the RX0 II took
+32.03, 29.10, 29.16 versus 53.31, 29.50, 70.43 ms. Both slow frames
+missed the first callback. The maximum response with a base on
+each build was position 29, `DSC01419.HIF`. Its base took 53.74 ms
+in the final run versus 28.15 and 28.34 in the other two candidate
+runs. None of those files used the new conversion. Mixed readiness
+and response still need a window check. The six complete windows
+and six offscreen replays ended with no trace drops, reads or leases.
+
+Keep the conversion limited to this case. The odd-sized RGB test
+matches serial bytes and rejects cancellation on either half. The
+[camera tile check](../PERF_E2E.md#网格与胶片栏快速检查) originally
+expected the first tile to contain the center pixel. The Z7 focus
+spans a column boundary. Check the top left of the focus, which
+must arrive first in row order. All four camera sources matched
+their serial output on every BGRA tile. The five cameras above
+and Z7 II passed native detail and service budgets. Slowest first
+and repeat previews were 408.25 and 5.00 ms. The GPUI quality
+baseline passed, including all 40 tile and edge checks.

@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.04 秒，GPUI 187 项、Core 38 项和媒体层 19 项通过，
+沿用工作区的构建配置。复用编译产物时本机两次用时 2.53 和 1.86 秒，GPUI 187 项、Core 38 项和媒体层 20 项通过，
 16 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
@@ -457,9 +457,18 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   consecutive_zoom_steps_keep idle_pressure_rechecks_a_grid
 ```
 
-涉及 [JPEG 交付顺序](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)时，
-可单独比对 `tests/fixtures/cameras` 下 `nikon_z50.JPG` 和 `canon_eos_r6.JPG` 的每块瓦片。
-按位置和尺寸匹配原顺序下的全部 BGRA 字节。本次用时 3.80 秒，编译另计。
+只改 [Adobe RGB 大图转换](research/2026-12-29-native-browse.md#color-conversion-during-a-centered-zoom)
+或 [JPEG 交付顺序](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)时，
+先跑 4 项定向检查，复用构建用时 0.52 秒。覆盖分段像素、取消、居中条件和交付顺序。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  full_tile_source_converts_large_dcf centered_jpeg
+```
+
+需要比对实拍时，使用 `tests/fixtures/cameras` 下的 `nikon_z50.JPG`、`canon_eos_r6.JPG`、
+`nikon_z7.JPG` 和 `sony_a7r_iiia.JPG`。按位置和尺寸匹配原顺序下的全部 BGRA 字节，
+检查首块包含中心焦点区左上角。四张用时 6.08 秒，编译另计。
 对照时另查时间线的 `firstZoomTileLayer - firstTile` 和 `fullMerged`。
 
 ```sh

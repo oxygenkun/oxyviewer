@@ -151,7 +151,13 @@ pub fn preview_pixels_cancellable(
     geometry: Option<PreviewGeometry>,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, PREVIEW_EDGE, &cancelled)?.into_rgba(cancelled)
+    pixels(
+        bytes,
+        geometry,
+        PREVIEW_EDGE,
+        DecodeCheck::Single(&cancelled),
+    )?
+    .into_rgba(cancelled)
 }
 
 /// Native loupe: retain source pixels within the decoder allocation budget.
@@ -169,7 +175,7 @@ pub fn full_pixels_cancellable(
     geometry: Option<PreviewGeometry>,
     cancelled: impl Fn() -> bool,
 ) -> Result<RgbaImage, MediaError> {
-    pixels(bytes, geometry, 16_384, &cancelled)?.into_rgba(cancelled)
+    pixels(bytes, geometry, 16_384, DecodeCheck::Single(&cancelled))?.into_rgba(cancelled)
 }
 
 /// Decode a leased Full result. Only an explicitly converted, reencoded
@@ -188,6 +194,40 @@ pub fn full_artifact_source(
     result: &crate::types::PreviewResult,
     cancelled: impl Fn() -> bool,
 ) -> Result<NativePixels, MediaError> {
+    artifact_source(bytes, result, DecodeCheck::Single(&cancelled))
+}
+
+/// A selected zoom may borrow the existing JPEG helper. Both halves
+/// must be able to check the selection and shutdown independently.
+pub fn zoom_artifact_source(
+    bytes: &[u8],
+    result: &crate::types::PreviewResult,
+    cancelled: impl Fn() -> bool + Sync,
+) -> Result<NativePixels, MediaError> {
+    artifact_source(bytes, result, DecodeCheck::Zoom(&cancelled))
+}
+
+#[derive(Clone, Copy)]
+enum DecodeCheck<'a> {
+    Single(&'a dyn Fn() -> bool),
+    Zoom(&'a (dyn Fn() -> bool + Sync)),
+}
+
+impl<'a> DecodeCheck<'a> {
+    fn cancellation(self) -> &'a dyn Fn() -> bool {
+        match self {
+            Self::Single(check) => check,
+            Self::Zoom(check) => check,
+        }
+    }
+}
+
+fn artifact_source(
+    bytes: &[u8],
+    result: &crate::types::PreviewResult,
+    read: DecodeCheck<'_>,
+) -> Result<NativePixels, MediaError> {
+    let cancelled = read.cancellation();
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -208,7 +248,7 @@ pub fn full_artifact_source(
         return fit(DynamicImage::ImageRgba8(image), result.geometry, 16_384)
             .map(NativePixels::Rgba);
     }
-    pixels(bytes, result.geometry, 16_384, cancelled)
+    pixels(bytes, result.geometry, 16_384, read)
 }
 
 #[cfg(target_os = "macos")]
@@ -237,8 +277,9 @@ fn pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
     edge: u32,
-    cancelled: impl Fn() -> bool,
+    read: DecodeCheck<'_>,
 ) -> Result<NativePixels, MediaError> {
+    let cancelled = read.cancellation();
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -249,7 +290,7 @@ fn pixels(
         && edge == PREVIEW_EDGE
         && bytes.len() > crate::formats::jpeg::HEADER_BUFFER
     {
-        match crate::formats::jpeg::probe(&mut Cursor::new(bytes), bytes.len() as u64, &cancelled) {
+        match crate::formats::jpeg::probe(&mut Cursor::new(bytes), bytes.len() as u64, cancelled) {
             Ok(header) => Some(header),
             Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
             Err(_) => None,
@@ -298,13 +339,7 @@ fn pixels(
         {
             check_pixel_count(rgb.width(), rgb.height())?;
             if let Some(bytes) = profile {
-                let transform = srgb_transform(&bytes, PixelFormat::RGB_8)?;
-                for band in rgb.as_mut().chunks_mut(3 * 256 * 1024) {
-                    transform.transform_in_place(band);
-                    if cancelled() {
-                        return Err(MediaError::Cancelled);
-                    }
-                }
+                jpeg::convert_dcf(rgb.as_mut(), &bytes, read)?;
             }
             return Ok(NativePixels::Rgb(rgb));
         }
@@ -698,7 +733,7 @@ mod tests {
         let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
         encoder.encode_image(&source).unwrap();
         let expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
-        let native = pixels(&bytes, None, 16_384, || false).unwrap();
+        let native = pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
         assert!(matches!(native, NativePixels::Rgb(_)));
         assert_eq!(native.dimensions(), expected.dimensions());
         for (x, y, w, h) in [
@@ -726,7 +761,7 @@ mod tests {
             .unwrap();
         encoder.encode_image(&source).unwrap();
         assert!(matches!(
-            pixels(&bytes, None, 16_384, || false),
+            pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)),
             Ok(NativePixels::Rgba(_))
         ));
     }
@@ -747,7 +782,7 @@ mod tests {
 
         let mut expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
         apply_profile(&mut expected, dcf).unwrap();
-        let native = pixels(&bytes, None, 16_384, || false).unwrap();
+        let native = pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
         assert!(matches!(native, NativePixels::Rgb(_)));
         let edge = native.bgra_frame(w - 1, 0, 1, 65).unwrap();
         assert_eq!(
@@ -800,7 +835,7 @@ mod tests {
                 .join("../../tests/fixtures/cameras/sigma_fp_l.JPG"),
         )
         .unwrap();
-        let native = pixels(&bytes, None, 16_384, || false).unwrap();
+        let native = pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
         assert!(matches!(native, NativePixels::Rgb(_)));
         let expected = into_bgra_frame(image::load_from_memory(&bytes).unwrap().into_rgba8());
         let (w, h) = expected.buffer().dimensions();
@@ -1046,7 +1081,7 @@ mod tests {
             )
             .unwrap();
             assert!(full_pixels(&bytes, None).unwrap() == reference, "{name}");
-            let native = pixels(&bytes, None, 16_384, || false).unwrap();
+            let native = pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
             assert_eq!(
                 matches!(native, NativePixels::Transposed(..)),
                 name != "canon_eos_rp.JPG",

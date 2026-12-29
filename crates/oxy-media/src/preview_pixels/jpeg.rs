@@ -16,8 +16,60 @@ use std::{
     thread,
 };
 
-// One optional helper across both native decoding and preview resizing.
+// One optional helper across native decoding, preview resizing and zoom color conversion.
 static HELPER: Mutex<()> = Mutex::new(());
+
+fn convert_bands(
+    pixels: &mut [u8],
+    profile: &[u8],
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), MediaError> {
+    let transform = super::srgb_transform(profile, lcms2::PixelFormat::RGB_8)?;
+    for band in pixels.chunks_mut(3 * 256 * 1024) {
+        transform.transform_in_place(band);
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn convert_dcf(
+    pixels: &mut [u8],
+    profile: &[u8],
+    read: super::DecodeCheck<'_>,
+) -> Result<(), MediaError> {
+    if let super::DecodeCheck::Zoom(cancelled) = read
+        && pixels.len() >= 3 * 32 * 1024 * 1024
+        && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+        && let Ok(_slot) = HELPER.try_lock()
+        && let Some(result) = convert_halves(pixels, profile, cancelled)
+    {
+        return result;
+    }
+    convert_bands(pixels, profile, read.cancellation())
+}
+
+// Split on a whole pixel. Each thread owns its LCMS transform and its
+// output slice. Only a failed spawn can safely retry the entire buffer.
+fn convert_halves(
+    pixels: &mut [u8],
+    profile: &[u8],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Result<(), MediaError>> {
+    let (left, right) = pixels.split_at_mut(pixels.len() / 6 * 3);
+    thread::scope(|scope| {
+        let worker = thread::Builder::new()
+            .name("zoom-color".into())
+            .spawn_scoped(scope, move || convert_bands(right, profile, cancelled))
+            .ok()?;
+        let result = convert_bands(left, profile, cancelled);
+        let other = worker
+            .join()
+            .unwrap_or_else(|_| Err(MediaError::CacheArtifact("JPEG color worker failed".into())));
+        Some(result.and(other))
+    })
+}
 
 pub(super) fn preview(
     bytes: &[u8],
@@ -367,6 +419,36 @@ mod tests {
     use crate::{full_pixels, preview_pixels, preview_pixels_cancellable};
     use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
     use std::cell::Cell;
+
+    #[test]
+    fn full_tile_source_converts_large_dcf_halves_exactly_and_stops_both() {
+        use std::sync::atomic::AtomicUsize;
+        let profile = crate::formats::jpeg::color::adobe_rgb().unwrap();
+        // Split inside a row. Both halves include a short final band.
+        let mut actual: Vec<_> = (0..(3 * 4097 * 129))
+            .map(|i| (i ^ (i >> 9)) as u8)
+            .collect();
+        let mut expected = actual.clone();
+        convert_bands(&mut expected, profile, &|| false).unwrap();
+        convert_halves(&mut actual, profile, &|| false)
+            .unwrap()
+            .unwrap();
+        assert!(actual == expected);
+
+        let checks = AtomicUsize::new(0);
+        let cancelled = || {
+            checks.fetch_add(1, Ordering::Relaxed);
+            true
+        };
+        let result = convert_halves(&mut actual, profile, &cancelled).unwrap();
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(checks.load(Ordering::Relaxed), 2);
+
+        // A cancellation noticed only by the helper still rejects the image.
+        let caller = thread::current().id();
+        let result = convert_halves(&mut actual, profile, &|| thread::current().id() != caller);
+        assert!(matches!(result, Some(Err(MediaError::Cancelled))));
+    }
 
     fn pattern(width: u32, height: u32) -> RgbImage {
         RgbImage::from_fn(width, height, |x, y| {

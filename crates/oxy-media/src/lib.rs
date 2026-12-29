@@ -31,7 +31,7 @@ pub use preview_pixels::embedded_heif_base;
 pub use preview_pixels::{
     LargeJpeg, NativePixels, PackedPreview, copy_bgra_frame, full_artifact_pixels,
     full_artifact_source, full_pixels, full_pixels_cancellable, into_bgra_frame, preview_pixels,
-    preview_pixels_cancellable, tile_pixels,
+    preview_pixels_cancellable, tile_pixels, zoom_artifact_source,
 };
 mod media_input;
 mod publication;

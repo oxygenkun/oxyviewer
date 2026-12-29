@@ -311,12 +311,12 @@ impl Job {
         let registry = &app.media_resources;
         let lease = registry.resolve(&key);
         registry.release(&key);
-        let cancelled = || !selected.current(self.request.id) || app.runtime.is_stopping();
+        let id = self.request.id;
+        let cancelled = || !selected.current(id) || app.runtime.is_stopping();
         if cancelled() {
             return Err("Cancelled".into());
         }
         let lease = lease.ok_or("Expired full resource")?;
-        let id = self.request.id;
         // Always transfer the new descriptor's lease before rejecting a
         // changed source or reusing a still-live compressed input.
         let bytes = if let Some(bytes) = shared? {
@@ -361,10 +361,12 @@ impl Job {
                 Pixels::Source(source)
             } else {
                 LoupeStage::FullDecodeStarted.record(id);
-                Pixels::Source(
+                let decoded = if self.initial.is_some() {
+                    oxy_media::zoom_artifact_source(&bytes, &result, cancelled)
+                } else {
                     oxy_media::full_artifact_source(&bytes, &result, cancelled)
-                        .map_err(|e| e.to_string())?,
-                )
+                };
+                Pixels::Source(decoded.map_err(|e| e.to_string())?)
             };
         pixels.record_storage(id, bytes.capacity());
         drop(bytes);
@@ -494,7 +496,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the local landscape and rotated camera JPEGs"]
+    #[ignore = "requires the local landscape, rotated and Adobe RGB camera JPEGs"]
     fn centered_jpeg_matches_row_order_for_every_camera_tile() {
         let _registry = crate::app::services::isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
@@ -507,9 +509,14 @@ mod tests {
         .unwrap();
         let folder =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
-        for (index, name) in ["nikon_z50.JPG", "canon_eos_r6.JPG"]
-            .into_iter()
-            .enumerate()
+        for (index, name) in [
+            "nikon_z50.JPG",
+            "canon_eos_r6.JPG",
+            "nikon_z7.JPG",
+            "sony_a7r_iiia.JPG",
+        ]
+        .into_iter()
+        .enumerate()
         {
             let path = folder.join(name).canonicalize().unwrap();
             let mut reference = std::collections::BTreeMap::new();
@@ -530,9 +537,11 @@ mod tests {
                                 assert!(reference.insert(key, tile.image).is_none());
                             } else {
                                 if count == 0 {
-                                    let (w, h) = size.unwrap();
-                                    assert!((tile.x..tile.x + tile.w).contains(&(w / 2)));
-                                    assert!((tile.y..tile.y + tile.h).contains(&(h / 2)));
+                                    // Row order starts at the focus's top left. On the Z7
+                                    // the center pixel lies across the next tile boundary.
+                                    let (focus, _) = target.unwrap().regions(size.unwrap());
+                                    assert!((tile.x..tile.x + tile.w).contains(&focus.x), "{name}");
+                                    assert!((tile.y..tile.y + tile.h).contains(&focus.y), "{name}");
                                 }
                                 let expected = reference.remove(&key).unwrap();
                                 assert!(
