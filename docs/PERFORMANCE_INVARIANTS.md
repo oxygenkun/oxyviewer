@@ -392,7 +392,9 @@ macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.m
 GPUI 普通邻图收到[临时 Full](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)后，
 释放临时资源并结束这一批预读，保留 Core 正在升级的订阅编号和方向槽位。
 切图、停止预读或离开目录时按编号撤销，不能撤销共享同一份显影的其他订阅。
-内存警告或严重压力下，邻图线程在批次之间[单独撤销远邻的升级订阅](research/2026-12-29-gpui-pressure.md#withdrawing-a-distant-upgrade-at-warning)。
+内存警告或严重压力下，若邻图线程[正在等 Core 返回 Full](research/2026-12-30-gpui-neighbors.md#pressure-while-waiting-for-core)，
+回调在选片锁外直接撤销这一条远邻订阅。缓存探测与最近邻不受影响。若已收到临时图，
+邻图线程在批次之间[单独撤销远邻的升级订阅](research/2026-12-29-gpui-pressure.md#withdrawing-a-distant-upgrade-at-warning)。
 执行前复核最新压力。警告保留已有像素，恢复正常后迟到的唤醒不能因新批次仍限流而误撤订阅。
 最近邻和当前 Full 不受此撤销影响。原生调用未返回前仍占用许可。
 Full 探测未命中时，不能为保留的临时图注册或续租。重放只可沿用仍有 UI 租约的地址，

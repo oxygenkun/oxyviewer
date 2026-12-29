@@ -32,11 +32,17 @@ pub struct NeighborBatch {
     pub generation: u64,
 }
 
+#[derive(PartialEq, Eq)]
+enum NeighborLookup {
+    Waiting,
+    Interim,
+}
+
 struct NeighborRequest {
     path: PathBuf,
     key: String,
     rank: usize,
-    producing: bool,
+    full: Option<NeighborLookup>,
 }
 
 impl NeighborRequest {
@@ -158,22 +164,23 @@ impl Selection {
                 path: path.clone(),
                 key: key.clone(),
                 rank,
-                producing: *admission == Admission::Full,
+                full: (*admission == Admission::Full).then_some(NeighborLookup::Waiting),
             });
         }
         let result = load(path, key);
         // Core keeps the same subscriber while upgrading an interim Full.
         // This ends the neighbor batch. Keep its cancellation handle in
         // place unless a new selection or a prefetch reset already took it.
-        if let Ok(Some(projection)) = &result
-            && projection.result.as_ref().and_then(|p| p.satisfaction)
-                == Some(MediaSatisfaction::Interim)
-        {
-            return result;
-        }
+        let interim = matches!(&result, Ok(Some(projection))
+            if projection.result.as_ref().and_then(|p| p.satisfaction)
+                == Some(MediaSatisfaction::Interim));
         let mut slot = self.0.lock().unwrap();
         if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
-            active.neighbor = None;
+            if !interim {
+                active.neighbor = None;
+            } else if let Some(request) = &mut active.neighbor {
+                request.full = Some(NeighborLookup::Interim);
+            }
         }
         result
     }
@@ -182,15 +189,17 @@ impl Selection {
     // Interim reply can leave a Core subscription here. Never cancel the
     // nearest slot or another consumer of the same RAW development.
     fn apply_neighbor_pressure(&self, app: &OxyApp, cache: &crate::loupe::warm::Warm) {
-        if cache.trim_idle() == MemoryPressure::Normal {
-            return;
+        if cache.trim_idle() != MemoryPressure::Normal {
+            self.withdraw_distant(app, NeighborLookup::Interim);
         }
-        let neighbor = self
-            .0
-            .lock()
-            .unwrap()
-            .as_mut()
-            .and_then(|active| active.neighbor.take_if(|n| n.rank > 0));
+    }
+
+    fn withdraw_distant(&self, app: &OxyApp, lookup: NeighborLookup) {
+        let neighbor = self.0.lock().unwrap().as_mut().and_then(|active| {
+            active
+                .neighbor
+                .take_if(|n| n.rank > 0 && n.full == Some(lookup))
+        });
         if let Some(neighbor) = neighbor {
             neighbor.cancel(app);
         }
@@ -259,7 +268,9 @@ impl Selection {
         let join_hsp = slot
             .as_ref()
             .and_then(|active| active.neighbor.as_ref())
-            .is_some_and(|n| n.producing && request.can_join_hsp(&n.path));
+            .is_some_and(|n| {
+                n.full == Some(NeighborLookup::Waiting) && request.can_join_hsp(&n.path)
+            });
         let old = slot.replace(Active {
             media,
             request,
@@ -449,9 +460,16 @@ impl Services {
     pub(super) fn pressure_handler(&self) -> impl Fn(MemoryPressure) + Send + Sync + 'static {
         let warm = self.warm.clone();
         let neighbors = self.neighbors.clone();
+        let selected = self.selected.clone();
+        let core = Arc::downgrade(&self.core);
         move |level| {
             warm.pressure_changed(level);
             if level != MemoryPressure::Normal {
+                // The worker cannot handle a wake while blocked in resolve_preview.
+                // Drop the selection lock before cancelling its exact Core ID.
+                if let Some(app) = core.upgrade() {
+                    selected.withdraw_distant(&app, NeighborLookup::Waiting);
+                }
                 // A queued or replacement batch also checks for the request.
                 // Never overwrite real work to wake the single consumer.
                 let _ = neighbors.try_send(None);
@@ -1359,6 +1377,77 @@ mod tests {
     }
 
     #[test]
+    fn pressure_withdraws_only_a_distant_full_before_the_worker_can_handle_its_wake() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
+        use oxy_core::resources::service::{FullPurpose, PreviewInput};
+
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let mut services =
+            Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        // Hold the wake until the lookup returns, as on the single neighbor lane.
+        let (tx, wake) = async_channel::bounded(1);
+        services.neighbors = tx;
+        let pressure = services.pressure_handler();
+        let selected = profile.paths().data_dir.join("selected.jpg");
+        let path = selected.with_file_name("neighbor.jpg");
+        for file in [&selected, &path] {
+            image::RgbImage::new(80, 60).save(file).unwrap();
+        }
+        services
+            .preview(Request::new(1, selected))
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        let service = &services.core.resource_service;
+        for (i, (rank, level)) in [(1, Warning), (1, Critical), (0, Critical)]
+            .into_iter()
+            .enumerate()
+        {
+            let reply = services.selected.load_neighbor(
+                1,
+                rank,
+                path.clone(),
+                format!("neighbor-1-{rank}-{i}"),
+                &Admission::Full,
+                |path, request_id| {
+                    let input = service.prepare_preview_for(
+                        PreviewInput {
+                            request_id,
+                            path,
+                            level: RenderLevel::Full,
+                            priority: PreviewPriority::Preload,
+                            rank: rank as u32,
+                            cross_folder: false,
+                        },
+                        FullPurpose::Neighbor,
+                    )?;
+                    // Last in-flight check passed. Core has yet to admit the ID.
+                    pressure(level);
+                    service.resolve_preview(input).map(Some)
+                },
+            );
+            assert!(wake.try_recv().unwrap().is_none());
+            assert!(services.selected.current(1));
+            if let Ok(Some(p)) = &reply {
+                let resource = p.result.as_ref().unwrap().resource.as_ref().unwrap();
+                services.core.media_resources.release(&resource.resource_id);
+            }
+            if rank == 0 {
+                assert!(reply.unwrap().is_some());
+            } else {
+                assert!(
+                    matches!(reply, Err(ref e) if e.contains("cancelled before admission")),
+                    "distant Full reached Core under {level:?}"
+                );
+            }
+            pressure(Normal);
+        }
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
     fn resetting_prefetch_withdraws_only_the_speculative_requests() {
         use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
         use oxy_core::resources::service::{FullPurpose, PreviewInput};
@@ -1485,7 +1574,7 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and RAW development"]
     fn switching_after_raw_neighbor_interim_preserves_another_full_subscriber() {
-        shared_raw_upgrade(|services, raw| {
+        shared_raw_upgrade(NeighborLookup::Interim, |services, raw| {
             // A Preview-only selection does not change Core's Full epoch.
             services.select_grid(Request::new(2, raw.with_file_name("next.ARW")));
         });
@@ -1494,7 +1583,7 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and RAW development"]
     fn pressure_after_raw_neighbor_interim_preserves_another_full_subscriber() {
-        shared_raw_upgrade(|services, _| {
+        shared_raw_upgrade(NeighborLookup::Interim, |services, _| {
             services.pressure_handler()(MemoryPressure::Critical);
             assert!(services.selected.current(1));
         });
@@ -1503,13 +1592,25 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and RAW development"]
     fn warning_after_raw_neighbor_interim_preserves_another_full_subscriber() {
-        shared_raw_upgrade(|services, _| {
+        shared_raw_upgrade(NeighborLookup::Interim, |services, _| {
             services.pressure_handler()(MemoryPressure::Warning);
             assert!(services.selected.current(1));
         });
     }
 
-    fn shared_raw_upgrade(withdraw: impl FnOnce(&Services, &std::path::Path)) {
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and RAW development"]
+    fn warning_while_neighbor_waits_for_shared_raw_preserves_other_readers() {
+        shared_raw_upgrade(NeighborLookup::Waiting, |services, _| {
+            services.pressure_handler()(MemoryPressure::Warning);
+            assert!(services.selected.current(1));
+        });
+    }
+
+    fn shared_raw_upgrade(
+        lookup: NeighborLookup,
+        withdraw: impl FnOnce(&Services, &std::path::Path),
+    ) {
         use oxy_core::resources::service::{FullPurpose, PreviewInput};
         use std::time::Instant;
 
@@ -1549,24 +1650,46 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        let initial = services
-            .selected
-            .load_neighbor(
-                1,
-                1,
-                raw.clone(),
-                "neighbor-1-1-1".into(),
-                &Admission::Full,
-                |path, key| load(path, key).map(Some),
-            )
-            .unwrap()
-            .unwrap();
+        let initial = match lookup {
+            NeighborLookup::Interim => services
+                .selected
+                .load_neighbor(
+                    1,
+                    1,
+                    raw.clone(),
+                    "neighbor-1-1-1".into(),
+                    &Admission::Full,
+                    |path, key| load(path, key).map(Some),
+                )
+                .unwrap()
+                .unwrap(),
+            NeighborLookup::Waiting => load(raw.clone(), "first".into()).unwrap(),
+        };
         let result = initial.result.unwrap();
         assert_eq!(result.satisfaction, Some(MediaSatisfaction::Interim));
         services
             .core
             .media_resources
             .release(&result.resource.unwrap().resource_id);
+        let expected = match lookup {
+            NeighborLookup::Interim => 2,
+            NeighborLookup::Waiting => {
+                // The first reader got Interim. The neighbor now joins its
+                // ongoing upgrade from the real, single worker with no replay.
+                let near = raw.with_file_name("skip.mp4");
+                let generation = services.warm.begin(&[near.clone(), raw.clone()]);
+                services
+                    .neighbors
+                    .try_send(Some(NeighborBatch {
+                        id: 1,
+                        generation,
+                        sharpen: false,
+                        candidates: vec![(near, None), (raw.clone(), Some((7952, 5304).into()))],
+                    }))
+                    .unwrap();
+                3
+            }
+        };
         let consumers = || {
             let snapshot = services
                 .core
@@ -1588,7 +1711,7 @@ mod tests {
         let terminal = std::thread::scope(|scope| {
             let other = scope.spawn(|| load(raw.clone(), "other".into()));
             let deadline = Instant::now() + Duration::from_secs(10);
-            while consumers() != Some(2) {
+            while consumers() != Some(expected) {
                 assert!(
                     !other.is_finished() && Instant::now() < deadline,
                     "missed the shared RAW upgrade"
@@ -1599,8 +1722,12 @@ mod tests {
             withdraw(&services, &raw);
             loop {
                 let remaining = consumers();
-                if remaining == Some(1) {
-                    eprintln!("RAW upgrade subscribers 2 -> 1 in {:?}", start.elapsed());
+                if remaining == Some(expected - 1) {
+                    eprintln!(
+                        "RAW upgrade subscribers {expected} -> {} in {:?}",
+                        expected - 1,
+                        start.elapsed()
+                    );
                     break;
                 }
                 assert!(

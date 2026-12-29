@@ -350,3 +350,32 @@ cover revision reuse, cancellation after preparation, contradictory
 histories and a dropped event. All 59 GPUI report checks passed. The
 real GFX step replay above waited for coverage and cannot exercise a
 queue replacement.
+
+## Pressure while waiting for Core
+
+At `fec295d6` the single GPUI neighbor worker received the pressure
+wake only after its own blocking Full lookup had returned. Inject
+Warning after the last eligibility check and the distant request
+still reached Core. On a fresh profile with `2043.ARW`, one reader
+had already received Interim and two more joined the upgrade. The
+worker ran with a skipped video in the nearest slot and the ARW in
+the second slot. The three subscriptions survived until development
+finished.
+
+Mark Full lookups as waiting until the reply. On Warning or Critical
+take the distant waiting ID and withdraw it outside the selection
+lock. The cache-only probe and first slot remain eligible. An Interim
+reply can only update an existing subscription. Between batches the
+worker still rechecks the latest pressure before withdrawing a
+remaining Interim subscription. Recovery still increases admission
+one slot at a time.
+
+With the wake held, both pressure levels prevented admission of the
+distant ID. The nearest ID completed under Critical. In the real
+shared upgrade the count fell from three to two in 42.292 and 42.417
+microseconds in two debug checks. The independent waiting reader
+received a satisfied Full with the original revision. UI and read
+leases were zero after shutdown. The separate Interim tests went
+from two subscribers to one on warning, critical pressure and a
+selection change. These are subscription timings. Native decoder
+occupancy ends only when that call returns.

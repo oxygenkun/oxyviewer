@@ -493,8 +493,15 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
   duplicate_ready_summary jpeg_overlap_rejects pressure_stops_distant resetting_prefetch_withdraws pending_tiles_share
 ```
 
-涉及实际显影订阅时，可将过滤词替换为 `after_raw_neighbor_interim --ignored --test-threads=1`，
-使用 `2043.ARW` 复查切图、警告与严重压力下另一个读者的交付及退出租约。
+涉及显影订阅时，用 `2043.ARW` 复查[邻图线程正在等待](research/2026-12-30-gpui-neighbors.md#pressure-while-waiting-for-core)
+或已收到临时图的情况。只测等待中的撤销可省略 `after_raw_neighbor_interim`。只改准入时，
+仅保留第一个过滤词，无需相机照片。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \
+  pressure_withdraws_only_a_distant_full warning_while_neighbor_waits_for_shared_raw \
+  after_raw_neighbor_interim --include-ignored --test-threads=1
+```
 
 只改[首图前平移与可见瓦片](research/2026-12-29-gpui-pressure.md#panning-before-any-image)
 或[当前照片的标签顺序](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，
