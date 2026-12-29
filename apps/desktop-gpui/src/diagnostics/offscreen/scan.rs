@@ -3,14 +3,20 @@
 use super::{Profile, Replay};
 use oxy_core::{OxyApp, events::CoreEvent};
 use std::{
+    cell::OnceCell,
     path::PathBuf,
-    sync::{Arc, OnceLock},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
 pub(super) struct Workload {
     root: Option<PathBuf>,
     files: usize,
+    repeats: usize,
+    embedded_at_exit: OnceCell<usize>,
     pub events: Arc<Progress>,
 }
 
@@ -19,6 +25,7 @@ pub(super) struct Progress {
     directories: OnceLock<Instant>,
     index: OnceLock<(Instant, usize)>,
     embedded: OnceLock<Instant>,
+    embedded_count: AtomicUsize,
     tags: OnceLock<(Instant, usize)>,
     error: OnceLock<String>,
 }
@@ -41,6 +48,8 @@ impl Progress {
                 }
                 if status.reading_embedded {
                     self.embedded.get_or_init(Instant::now);
+                    self.embedded_count
+                        .store(status.processed, Ordering::Relaxed);
                 }
                 if !status.running {
                     let _ = self.tags.set((Instant::now(), status.processed));
@@ -53,7 +62,11 @@ impl Progress {
 
 impl Workload {
     pub fn prepare(mode: &Replay, profile: &Profile) -> Result<Option<Self>, String> {
+        let repeats = std::env::var_os("OXY_GPUI_ZOOM_SCAN_REPEATS");
         let Some(value) = std::env::var_os("OXY_GPUI_ZOOM_SCAN") else {
+            if repeats.is_some() {
+                return Err("OXY_GPUI_ZOOM_SCAN_REPEATS requires OXY_GPUI_ZOOM_SCAN".into());
+            }
             return Ok(None);
         };
         let Replay::Zoom {
@@ -68,22 +81,48 @@ impl Workload {
             Some("scan") => true,
             _ => return Err("Expected OXY_GPUI_ZOOM_SCAN=control or scan".into()),
         };
-        Self::stage(paths, profile, scan).map(Some)
+        let repeats = match repeats {
+            None => 1,
+            Some(n) => n
+                .to_str()
+                .and_then(|s| s.parse::<usize>().ok())
+                .filter(|n| (1..=1024).contains(n))
+                .ok_or("Expected OXY_GPUI_ZOOM_SCAN_REPEATS between 1 and 1024")?,
+        };
+        Self::stage(paths, profile, scan, repeats).map(Some)
     }
 
-    fn stage(paths: &[PathBuf], profile: &Profile, scan: bool) -> Result<Self, String> {
+    fn stage(
+        paths: &[PathBuf],
+        profile: &Profile,
+        scan: bool,
+        repeats: usize,
+    ) -> Result<Self, String> {
         // Both arms stage identical files before opening the window. Never
         // register the caller's photo directory or write mirrors beside it.
         let root = profile.paths().data_dir.join("zoom-scan");
+        let files = paths
+            .len()
+            .checked_mul(repeats)
+            .ok_or("Too many background photos")?;
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         for (i, path) in paths.iter().enumerate() {
             let extension = path.extension().ok_or("Expected photos with extensions")?;
             let copy = root.join(i.to_string()).with_extension(extension);
-            std::fs::copy(path, copy).map_err(|e| e.to_string())?;
+            std::fs::copy(path, &copy).map_err(|e| e.to_string())?;
+            // Exercise more paths without duplicating a camera card's bytes.
+            // Only link the private copy, never the caller's file.
+            for pass in 1..repeats {
+                let name = (pass * paths.len() + i).to_string();
+                std::fs::hard_link(&copy, root.join(name).with_extension(extension))
+                    .map_err(|e| e.to_string())?;
+            }
         }
         Ok(Self {
             root: scan.then_some(root),
-            files: paths.len(),
+            files,
+            repeats,
+            embedded_at_exit: OnceCell::new(),
             events: Arc::default(),
         })
     }
@@ -119,10 +158,19 @@ impl Workload {
         };
         let elapsed = |at: Instant| at.duration_since(start).as_micros();
         let zoom = elapsed(left);
+        let repeats = self.repeats;
         if self.root.is_none() {
-            println!("zoom_scan=control files={} zoom_us={zoom}", self.files);
+            println!(
+                "zoom_scan=control files={} repeats={repeats} zoom_us={zoom}",
+                self.files
+            );
             return Ok(true);
         }
+        // The event stream reports periodically. Freeze its last count on
+        // leaving the photos, before dispatching any frames during the drain.
+        let observed = self
+            .embedded_at_exit
+            .get_or_init(|| progress.embedded_count.load(Ordering::Relaxed));
         let (Some(&(index, indexed)), Some(&(tags, scanned))) =
             (progress.index.get(), progress.tags.get())
         else {
@@ -140,7 +188,7 @@ impl Workload {
         let directories = *progress.directories.get().ok_or("Missing index stage")?;
         let embedded = *progress.embedded.get().ok_or("Missing tag stage")?;
         println!(
-            "zoom_scan=scan files={indexed} zoom_us={zoom} directories_us={} index_us={} embedded_us={} tags_us={}",
+            "zoom_scan=scan files={indexed} repeats={repeats} embedded_at_exit={observed} zoom_us={zoom} directories_us={} index_us={} embedded_us={} tags_us={}",
             elapsed(directories),
             elapsed(index),
             elapsed(embedded),
@@ -156,7 +204,15 @@ fn zoom_scan_registers_only_the_staged_photos_and_waits_for_both_events() {
     let path = input.path().join("test.jpg");
     image::RgbImage::new(20, 10).save(&path).unwrap();
     let profile = Profile::new(true).unwrap();
-    let scan = Workload::stage(&[path.clone(), path], &profile, true).unwrap();
+    let scan = Workload::stage(&[path.clone(), path.clone()], &profile, true, 3).unwrap();
+    assert_eq!(scan.files, 6);
+    // Updating a private file must never modify the supplied original.
+    let original = std::fs::read(&path).unwrap();
+    let root = scan.root.as_ref().unwrap();
+    std::fs::write(root.join("2.jpg"), b"private").unwrap();
+    assert_eq!(std::fs::read(root.join("0.jpg")).unwrap(), b"private");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    std::fs::write(root.join("0.jpg"), original).unwrap();
     let (app, events) = OxyApp::open(profile.paths()).unwrap();
     let app = Arc::new(app);
     let start = Instant::now();
@@ -177,6 +233,8 @@ fn zoom_scan_registers_only_the_staged_photos_and_waits_for_both_events() {
         }
     }
     assert!(!scan.finished(start, None).unwrap());
+    assert_eq!(scan.events.embedded_count.load(Ordering::Relaxed), 6);
+    assert_eq!(scan.embedded_at_exit.get(), Some(&0));
     let registered = app.library_service.roots().unwrap();
     assert_eq!(registered, [scan.root.unwrap().canonicalize().unwrap()]);
     assert_eq!(std::fs::read_dir(input.path()).unwrap().count(), 1);

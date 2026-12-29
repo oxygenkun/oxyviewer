@@ -64,11 +64,23 @@ test("compares offscreen scans only with the same workload and reports the drain
   assert.equal(scan.tagsMs, 1100);
   assert.equal(scan.drainMs, 310);
   assert.equal(scan.intervalsOver50Ms, 1);
+  assert.equal(scan.repeats, 1);
+  assert.equal(scan.embeddedAtExit, undefined);
   assert.equal(report.sessions[1].scan.frameIntervalsMs, null);
   assert.equal(gpuiZoomReport([start + control]).sessions[0].scan.mode, "control");
   assert.throws(() => gpuiZoomReport([start + control, start + loaded]), /mix.*scan/);
   assert.throws(() => gpuiZoomReport([start + log, start + control]), /mix.*scan/);
+  const repeated = loaded.replace("files=4", "files=12 repeats=3 embedded_at_exit=7").replace("tags_us=1100000", "tags_us=1600000");
+  const progress = gpuiZoomReport([start + repeated]).sessions[0].scan;
+  assert.equal(progress.repeats, 3);
+  assert.equal(progress.files, 12);
+  assert.equal(progress.embeddedAtExit, 7);
+  assert.equal(progress.drainMs, 400);
+  assert.equal(gpuiZoomReport([start + control.replace("files=4", "files=12 repeats=3")]).sessions[0].scan.files, 12);
+  assert.throws(() => gpuiZoomReport([start + loaded, start + repeated]), /mix.*scan/);
   for (const malformed of [loaded.replace("files=4", "files=3"), loaded.replace("tags_us=1100000", "tags_us=1"),
+    repeated.replace("repeats=3", "repeats=2"), repeated.replace("embedded_at_exit=7", "embedded_at_exit=13"),
+    repeated.replace(" embedded_at_exit=7", ""), repeated.replace("files=12 repeats=3", "files=0 repeats=0"),
     loaded.replace(" index_us=1510000", ""), loaded.replace("zoom_scan=scan", "zoom_scan=control"),
     loaded.replace("zoom_scan=", "zoom_scan=scan\nzoom_scan=")]) {
     assert.throws(() => gpuiZoomReport([start + malformed]), /scan/);

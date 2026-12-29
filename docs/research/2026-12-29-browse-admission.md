@@ -375,3 +375,59 @@ The HSP failed the RGB error gate of 3 at the same 4.36 native and 5.07
 Full as the [earlier check](2026-12-28-browse-zoom.md). No change to
 transfer functions, the oracle or the gate. Four files cannot certify a
 camera population or concurrent neighbor latency.
+
+## Scanning through the last zoom
+
+On December 30 use the [same 30 photos](#zoom-with-an-index-and-a-tag-scan),
+M1, local SSD, warm OS cache, Release quality build and BA, AB, BA order.
+The console was locked. Use the [isolated scan replay](../PERF_E2E.md#放大时并行索引和标签扫描)
+with `OXY_GPUI_ZOOM_SCAN_REPEATS=256`. In both arms copy the 30 originals
+once, then create 255 extra hard links per private copy before opening
+the viewer. A leaves them unregistered. B starts indexing and manual tag
+scanning at the first selection. This increases work per path without
+emulating 7,680 different camera files. The JPEG source check and RAW
+pressure changes were present in both arms. This run preceded the change
+to prepared tile order.
+
+| Across 90 zooms per arm, ms, P50 / P95 / max | A · No scan | B · Scan |
+| --- | --- | --- |
+| Response with a base, 87 | 22.65 / 27.60 / 35.68 | 22.37 / 26.02 / 39.84 |
+| Focus and viewport | 329.71 / 771.10 / 1000.15 | 346.32 / 774.52 / 1006.28 |
+| Immediate, 24 | 310.55 / 657.38 / 666.75 | 318.37 / 654.14 / 682.67 |
+| 50 ms, 24 | 427.33 / 771.10 / 772.75 | 413.64 / 774.52 / 775.00 |
+| 150 ms, 21 | 411.05 / 996.95 / 1000.15 | 422.12 / 989.90 / 1006.28 |
+| 500 ms, 21 | 21.87 / 182.31 / 211.31 | 22.18 / 195.64 / 213.36 |
+| Full ready at input | 13 | 15 |
+
+| Session order | A | B |
+| --- | --- | --- |
+| First response, ms | 104.30, 106.91, 103.65 | 106.18, 104.21, 104.99 |
+| First viewport, ms | 425.17, 426.03, 433.64 | 436.86, 432.50, 425.52 |
+| Foreground duration, ms | 18132, 17895, 18041 | 18070, 18274, 18182 |
+| Simulated intervals above 50 ms | 3, 3, 2 | 4, 3, 3 |
+| Peak RSS, MiB | 3202, 3212, 3164 | 3110, 3064, 3047 |
+| Peak footprint, MiB | 3835, 3857, 3867 | 3895, 3916, 3888 |
+| User and system CPU, s | 26.79, 26.72, 26.62 | 46.53, 45.60, 45.63 |
+| Completed registry reads, MB | 560.36, 569.89, 560.36 | 560.72, 560.76, 551.48 |
+| P95 registry read, ms | 3.848, 2.254, 4.502 | 3.997, 2.048, 3.401 |
+
+All three scans indexed every path by 1548, 1483 and 1514 ms. Embedded
+tag reads started at 3560, 3140 and 3185 ms. The last progress events
+observed before draining reported 2780, 2939 and 2900 embedded reads.
+All 7,680 completed at 28.56, 28.10 and 28.04 s. The remaining drain was
+10.49, 9.83 and 9.85 s. The counters include only published progress.
+The registry excludes direct decoder and scan I/O. Process totals include
+staging, drain and teardown. Selection 27, `2043.ARW`, was slowest in
+all six sessions. The extra 3.42 ms at viewport P95 and the slower
+500 ms group do not justify raising background concurrency.
+
+The combined output streams placed five complete frame records and
+one response inside other diagnostic lines. The strict reader rejected
+B3. Preserve the captures and separate those six intact records at
+their original field names in copies. B3 selection 3 reported 23.57 ms,
+with independent input and response trace times 1,218,863 and 1,242,432 µs.
+All 540 observed response, focus and viewport times matched the stage
+trace within 0.037 ms. The report reader was not relaxed. Capture streams
+separately on subsequent runs. All sessions ended with zero UI and read
+leases and zero trace drops. These offscreen results leave window timing,
+sustained indexing, model inference and other media open.

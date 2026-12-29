@@ -1257,21 +1257,30 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 前台仍从原路径读图。`control` 不注册目录，`scan` 在首次选片前派发临时目录索引和手动标签扫描。
 用同一组照片分别运行两组，按需扩展下方两张短测。原目录不会注册到资料库。
 
+扫描较早结束时，可在运行两组前设置 `export OXY_GPUI_ZOOM_SCAN_REPEATS=150`。
+默认 1，每张输入可设 1～1024 条后台路径。多出的路径只硬链接到临时副本，
+两组的前台照片、操作次数和计时起点保持不变。要求临时卷支持硬链接。
+这可以增加索引和标签任务数，不能模拟等量独立照片的物理读取。
+分别捕获两个输出流，避免后台解码信息插入放大记录。
+
 ```sh
 cargo build --release --locked -p oxyviewer-gpui --features quality-check
 for mode in control scan; do
   OXY_GPUI_ZOOM_SCAN="$mode" OXY_GPUI_ATLAS=1 OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
     OXY_GPUI_HIF_SHARPEN=0 target/release/oxyviewer-gpui --perf-zoom --offscreen \
     "$PWD/tests/fixtures/cameras/canon_eos_800d.JPG" "$PWD/tests/fixtures/cameras/sony_a7r_iiia.JPG" \
-    > "target/zoom-$mode.log" 2>&1 || exit 1
+    > "target/zoom-$mode.out" 2> "target/zoom-$mode.err" || exit 1
+  cat "target/zoom-$mode.out" "target/zoom-$mode.err" > "target/zoom-$mode.log" || exit 1
   node tests/perf/gpui-zoom-report.mjs "target/zoom-$mode.log" > "target/zoom-$mode.json" || exit 1
 done
 ```
 
-报告按组复算，禁止混入无扫描标识的日志。`sessions[].scan` 从同一起点记录目录树、索引、
+报告按组复算，拒绝混用不同重复次数、扫描模式和普通回放。`sessions[].scan` 从同一起点记录目录树、索引、
 内嵌标签读取、扫描完成事件和前台结束时间。前台结束后最多再等 60 秒，额外时间计入
 `drainMs`，排除在模拟帧间隔外。任务失败、撤销或计数不符均报错。
-参见[30 张混合实测](research/2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)。
+扫描组的 `embeddedAtExit` 是结束放大时收到的最近一次内嵌标签处理数，可能落后于工作线程。
+旧日志缺少此值时不补零。参见[30 张混合实测](research/2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)
+与[持续扫描 7,680 条路径](research/2026-12-29-browse-admission.md#scanning-through-the-last-zoom)。
 
 #### 实窗锁屏与离屏复测
 

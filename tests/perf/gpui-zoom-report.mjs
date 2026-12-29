@@ -56,12 +56,18 @@ function scanSummary(rows, count) {
   const reports = rows.filter(row => "zoom_scan" in row);
   if (!reports.length) return;
   const [summary] = reports;
-  const { zoom_scan: mode, files, zoom_us: zoom, directories_us: directories,
+  const { zoom_scan: mode, files, repeats = 1, embedded_at_exit: embeddedAtExit, zoom_us: zoom, directories_us: directories,
     index_us: index, embedded_us: embedded, tags_us: tags } = summary;
   const loaded = mode === "scan";
+  // Earlier captures always staged one file per input and only reported
+  // completion. An absent progress count cannot be interpreted as zero.
+  const extended = "repeats" in summary;
+  const extra = extended ? (loaded ? 2 : 1) : 0;
   const times = loaded ? [zoom, directories, index, embedded, tags] : [zoom];
-  if (reports.length !== 1 || summary !== rows.at(-2) || files !== count || !Number.isSafeInteger(files) ||
-      (!loaded && mode !== "control") || Object.keys(summary).length !== times.length + 2 ||
+  if (reports.length !== 1 || summary !== rows.at(-2) || !Number.isSafeInteger(files) || files !== count * repeats ||
+      !Number.isSafeInteger(repeats) || repeats < 1 || repeats > 1024 ||
+      (loaded && extended && (!Number.isSafeInteger(embeddedAtExit) || embeddedAtExit < 0 || embeddedAtExit > files)) ||
+      (!loaded && mode !== "control") || Object.keys(summary).length !== times.length + 2 + extra ||
       times.some(time => !Number.isSafeInteger(time) || time < 0) ||
       (loaded && (index < directories || tags < embedded))) {
     throw new Error("Invalid GPUI offscreen scan summary");
@@ -69,7 +75,8 @@ function scanSummary(rows, count) {
   const frames = rows.filter(row => "offscreen" in row);
   const gaps = frames.slice(1).map((row, i) => elapsedMs(frames[i].trace_us, row.trace_us));
   const timed = gaps.length > 0 && gaps.every(Number.isFinite);
-  return { mode, files, zoomMs: zoom / 1000,
+  return { mode, files, repeats, zoomMs: zoom / 1000,
+    ...(extended && loaded && { embeddedAtExit }),
     ...(loaded && { directoriesMs: directories / 1000, indexMs: index / 1000, embeddedMs: embedded / 1000,
       tagsMs: tags / 1000, drainMs: (Math.max(index, tags, zoom) - zoom) / 1000 }),
     frameIntervalsMs: timed ? distribution(gaps) : null,
@@ -799,8 +806,8 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     }
   }
   const runs = sessions.map(session => session.results);
-  if (sessions.some(session => session.scan?.mode !== sessions[0].scan?.mode)) {
-    throw new Error("Cannot mix GPUI scan, control and ordinary zoom runs");
+  if (sessions.some(({ scan }) => scan?.mode !== sessions[0].scan?.mode || scan?.repeats !== sessions[0].scan?.repeats)) {
+    throw new Error("Cannot mix GPUI scan workloads, control and ordinary zoom runs");
   }
   if (rapid) {
     // Leaves are sequential. Only the position of repeated clicks can vary.
