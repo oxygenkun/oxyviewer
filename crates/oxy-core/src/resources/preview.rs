@@ -366,7 +366,7 @@ impl PreviewQueue {
         work.sessions.push_back(SessionWork {
             id,
             path,
-            cancellation: trace::token(),
+            cancellation: trace::token().with_wait_signal(),
             run: Box::new(run),
         });
         let queued = trace::queued_us();

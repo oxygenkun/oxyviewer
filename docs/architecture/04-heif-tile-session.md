@@ -168,9 +168,11 @@ sequenceDiagram
 完整像素（Windows FFmpeg 网格路径则拼接已经生成的 JPEG tiles）写缓存，不会为了缓存再次解码
 HEIF。缓存键由稳定 SHA-256、canonical path、平台文件身份、大小、高精度 mtime 与统一 policy
 revision 及 presentation 组成；现有 sharpening 字段区分 Display 和 None，查询严格匹配。
-瓦片发布后会立即释放前台 decode gate 并报告显示完成；JPEG 落盘使用独立的串行锁，不属于
-loupe 完成条件。写入前还有一个可取消的短暂稳定期，快速掠过的照片不会排队编码大图；即使某个
-已经开始的缓存写入无法中途停止，也不会阻塞新选中照片的解码。
+瓦片发布后立即释放前台 decode gate 并报告显示完成。JPEG 落盘使用独立的串行锁，不属于
+loupe 完成条件。会话等待约一秒再尝试写入，避免为快速掠过的照片编码大图。
+此时仍占用一个 Core Full 工作线程。[切图取消会话](../research/2026-12-29-gpui-fit-input.md#cancelling-a-completed-heif-session)
+会唤醒稳定期或等待串行写入许可的线程。开始编码后仍按原生调用的取消能力退出，
+返回前继续占用工作线程。写入前复核源版本和取消状态。
 
 前端先安装 listener 再启动 command，避免非常快的后台事件在订阅前丢失。即使 event 早于
 `sessionId` 赋值到达，组件也会暂存 `pendingTiles`，拿到 session 后再筛选并绘制。

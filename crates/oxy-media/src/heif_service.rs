@@ -8,6 +8,7 @@ use crate::types::{
 use crate::{
     MediaError,
     backends::libheif,
+    control::CancellationToken,
     decode_control::{DecodePriority, acquire_decode, try_acquire_heif_session_cache_write},
     pipeline::heif::{
         BackendExecutionError, HeifBackend as PlannedHeifBackend, HeifBackendPlan, HeifOperation,
@@ -121,7 +122,7 @@ struct ActiveSession {
     decode_path: PathBuf,
     source_revision: crate::cache::SourceRevision,
     display_sharpening: bool,
-    cancelled: Arc<AtomicBool>,
+    cancellation: CancellationToken,
     backend_plan: HeifBackendPlan,
 }
 
@@ -159,7 +160,7 @@ impl HeifDecodeService {
             cache_dir,
             generation,
             display_sharpening,
-            crate::control::CancellationToken::default(),
+            CancellationToken::default().with_wait_signal(),
         )
     }
 
@@ -169,7 +170,7 @@ impl HeifDecodeService {
         cache_dir: &Path,
         generation: u64,
         display_sharpening: bool,
-        cancellation: crate::control::CancellationToken,
+        cancellation: CancellationToken,
     ) -> Result<HeifDecodeSession, MediaError> {
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
@@ -234,7 +235,7 @@ impl HeifDecodeService {
             return Err(MediaError::Cancelled);
         }
         if let Some(active) = state.active.take() {
-            active.cancelled.store(true, Ordering::Release);
+            active.cancellation.cancel();
         }
         let retired = std::mem::take(&mut state.tiles);
         state.active = Some(ActiveSession {
@@ -244,7 +245,7 @@ impl HeifDecodeService {
             decode_path,
             source_revision,
             display_sharpening: apply_sharpening,
-            cancelled: cancellation.shared_flag(),
+            cancellation,
             backend_plan,
         });
         // A single pending region may be the last owner of a native frame.
@@ -297,7 +298,7 @@ impl HeifDecodeService {
         mut complete: impl FnMut(&HeifDiagnostics),
     ) -> Result<HeifDiagnostics, MediaError> {
         let started = Instant::now();
-        let (path, decode_path, source_revision, cancelled, display_sharpening, backend_plan) = {
+        let (path, decode_path, source_revision, cancellation, display_sharpening, backend_plan) = {
             let state = self
                 .state
                 .lock()
@@ -312,11 +313,12 @@ impl HeifDecodeService {
                 active.path.clone(),
                 active.decode_path.clone(),
                 active.source_revision.clone(),
-                Arc::clone(&active.cancelled),
+                active.cancellation.clone(),
                 active.display_sharpening,
                 active.backend_plan.clone(),
             )
         };
+        let cancelled = cancellation.shared_flag();
         let decode_permit = acquire_decode(
             crate::types::RenderLevel::Full,
             DecodePriority::Foreground,
@@ -472,7 +474,7 @@ impl HeifDecodeService {
             return Err(MediaError::Cancelled);
         }
         if backend != HeifBackendKind::CachedArtifact {
-            cache_session_artifact_if_stable(&cancelled, &source_revision, || {
+            cache_session_artifact_if_stable(&cancellation, &source_revision, || {
                 if let Some((image, presentation)) = cache_image.as_ref() {
                     crate::pipeline::heif::artifact::cache_full_image(
                         &source_revision,
@@ -648,7 +650,7 @@ impl HeifDecodeService {
         if active.id != session_id {
             return false;
         }
-        active.cancelled.store(true, Ordering::Release);
+        active.cancellation.cancel();
         // Every tile in a session has the same storage. A single unread
         // native region would otherwise pin the entire display image.
         if matches!(
@@ -819,13 +821,13 @@ fn decode_session_backend(
 
 #[cfg(test)]
 fn cache_session_image_if_stable(
-    cancelled: &AtomicBool,
+    cancellation: &CancellationToken,
     source_revision: &crate::cache::SourceRevision,
     cache_dir: &Path,
     image: &DynamicImage,
     presentation: crate::cache::ArtifactPresentation,
 ) -> bool {
-    cache_session_artifact_if_stable(cancelled, source_revision, || {
+    cache_session_artifact_if_stable(cancellation, source_revision, || {
         crate::pipeline::heif::artifact::cache_full_image(
             source_revision,
             cache_dir,
@@ -838,28 +840,28 @@ fn cache_session_image_if_stable(
 }
 
 fn cache_session_artifact_if_stable(
-    cancelled: &AtomicBool,
+    cancellation: &CancellationToken,
     source_revision: &crate::cache::SourceRevision,
     persist: impl FnOnce() -> Result<PathBuf, MediaError>,
 ) -> bool {
     // A short dwell period prevents a fast arrow-key sweep from launching a
     // full-resolution JPEG encode for every transient selection.
     for _ in 0..25 {
-        if cancelled.load(Ordering::Acquire) {
+        if cancellation.is_cancelled() {
             return false;
         }
-        std::thread::sleep(std::time::Duration::from_millis(40));
+        cancellation.wait_for_cancel(Duration::from_millis(40));
     }
     let _cache_write_permit = loop {
-        if cancelled.load(Ordering::Acquire) {
+        if cancellation.is_cancelled() {
             return false;
         }
         if let Some(permit) = try_acquire_heif_session_cache_write() {
             break permit;
         }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        cancellation.wait_for_cancel(Duration::from_millis(20));
     };
-    if cancelled.load(Ordering::Acquire)
+    if cancellation.is_cancelled()
         || crate::cache::SourceRevision::observe(&source_revision.canonical_path)
             .map_or(true, |revision| revision != *source_revision)
     {
@@ -1118,7 +1120,7 @@ mod tests {
         let first = begin(&service, &fixture, 1, false).unwrap();
         let first_cancelled = {
             let state = service.state.lock().unwrap();
-            Arc::clone(&state.active.as_ref().unwrap().cancelled)
+            state.active.as_ref().unwrap().cancellation.shared_flag()
         };
         assert!(service.insert_tile_if_current(
             &first,
@@ -1180,7 +1182,7 @@ mod tests {
         let session = begin(&service, &fixture, 1, false).unwrap();
         let cancelled = {
             let state = service.state.lock().unwrap();
-            Arc::clone(&state.active.as_ref().unwrap().cancelled)
+            state.active.as_ref().unwrap().cancellation.shared_flag()
         };
         let image = Arc::new(DynamicImage::new_rgba8(1, 1));
         let retained = Arc::downgrade(&image);
@@ -1217,14 +1219,84 @@ mod tests {
         assert!(!completed);
     }
 
+    fn interrupt_session_cache_wait(interval: Duration, delay: Duration) -> Duration {
+        let token = CancellationToken::default().with_wait_signal();
+        let waiter = token.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // The session just checked its flag before waiting to cache.
+            assert!(!waiter.is_cancelled());
+            tx.send(()).unwrap();
+            waiter.wait_for_cancel(interval);
+            Instant::now()
+        });
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        std::thread::sleep(delay);
+        let cancelled = Instant::now();
+        token.cancel();
+        worker
+            .join()
+            .unwrap()
+            .checked_duration_since(cancelled)
+            .expect("cache wait ended before cancellation")
+    }
+
+    #[test]
+    fn session_cache_wait_releases_worker_on_cancel() {
+        // Stretch one interval to distinguish a wake from the next poll
+        // without making a single display frame a test deadline.
+        let tail = interrupt_session_cache_wait(Duration::from_secs(2), Duration::from_millis(5));
+        assert!(
+            tail < Duration::from_secs(1),
+            "cancelled worker waited {tail:?}"
+        );
+    }
+
+    #[test]
+    fn session_cache_wait_respects_early_cancellation_and_other_sessions() {
+        let token = CancellationToken::timed().with_wait_signal();
+        let worker = token.clone();
+        token.cancel();
+        let started = Instant::now();
+        worker.wait_for_cancel(Duration::from_secs(2));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(worker.cancelled_at(), token.cancelled_at());
+
+        let next = CancellationToken::default().with_wait_signal();
+        let interval = Duration::from_millis(20);
+        let started = Instant::now();
+        next.wait_for_cancel(interval);
+        assert!(started.elapsed() >= interval);
+        assert!(!next.is_cancelled());
+    }
+
+    #[test]
+    #[ignore = "isolated HEIF cache cancellation timing probe"]
+    fn session_cache_wait_latency() {
+        for interval in [40, 20] {
+            for delay in [1, 5, 10] {
+                let tail = interrupt_session_cache_wait(
+                    Duration::from_millis(interval),
+                    Duration::from_millis(delay),
+                );
+                eprintln!(
+                    "interval_ms={interval} delay_ms={delay} tail_us={}",
+                    tail.as_micros()
+                );
+            }
+        }
+    }
+
     #[test]
     fn cancelled_session_never_starts_artifact_preparation() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("cancelled.hif");
         std::fs::write(&source, b"source identity").unwrap();
         let revision = crate::cache::SourceRevision::observe(&source).unwrap();
+        let token = CancellationToken::default().with_wait_signal();
+        token.cancel();
         assert!(!cache_session_artifact_if_stable(
-            &AtomicBool::new(true),
+            &token,
             &revision,
             || panic!("cancelled screen session must not start canonical work"),
         ));
@@ -1275,11 +1347,12 @@ mod tests {
         let source = directory.path().join("transient.hif");
         let cache = directory.path().join("previews");
         std::fs::write(&source, b"cache identity fixture").unwrap();
-        let cancelled = AtomicBool::new(true);
+        let cancellation = CancellationToken::default().with_wait_signal();
+        cancellation.cancel();
         let source_revision = crate::cache::SourceRevision::observe(&source).unwrap();
 
         assert!(!cache_session_image_if_stable(
-            &cancelled,
+            &cancellation,
             &source_revision,
             &cache,
             &DynamicImage::new_rgb8(8, 4),
@@ -1305,7 +1378,7 @@ mod tests {
         let dimensions = libheif::dimensions(&source).unwrap();
         let image = DynamicImage::new_rgb8(dimensions.width, dimensions.height);
         let cache = directory.path().join("previews");
-        let cancelled = AtomicBool::new(false);
+        let cancellation = CancellationToken::default().with_wait_signal();
         let replacement = std::fs::read(&fixture).unwrap();
         let replacer = {
             let source = source.clone();
@@ -1316,7 +1389,7 @@ mod tests {
         };
 
         assert!(!cache_session_image_if_stable(
-            &cancelled,
+            &cancellation,
             &revision,
             &cache,
             &image,

@@ -4,7 +4,7 @@ use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Maximum concurrent image workers, based on the CPUs available to this process.
 pub fn image_worker_count() -> usize {
@@ -28,11 +28,18 @@ struct Timings {
     decode: OnceLock<Instant>,
 }
 
+#[derive(Debug, Default)]
+struct CancelSignal {
+    lock: parking_lot::Mutex<()>,
+    ready: parking_lot::Condvar,
+}
+
 /// Cloneable cooperative cancellation shared by queues and blocking workers.
 #[derive(Debug, Clone, Default)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
     timings: Option<Arc<Timings>>,
+    signal: Option<Arc<CancelSignal>>,
 }
 
 impl CancellationToken {
@@ -42,6 +49,24 @@ impl CancellationToken {
         Self {
             timings: Some(Arc::default()),
             ..Self::default()
+        }
+    }
+
+    /// Enable interruptible waits before cloning the session token.
+    /// Ordinary decode jobs only need the atomic flag.
+    pub fn with_wait_signal(mut self) -> Self {
+        self.signal.get_or_insert_default();
+        self
+    }
+
+    pub(crate) fn wait_for_cancel(&self, interval: Duration) {
+        if let Some(signal) = &self.signal {
+            let mut guard = signal.lock.lock();
+            signal
+                .ready
+                .wait_while_for(&mut guard, |_| !self.is_cancelled(), interval);
+        } else if !self.is_cancelled() {
+            std::thread::sleep(interval);
         }
     }
 
@@ -100,6 +125,12 @@ impl CancellationToken {
             timings.cancel.get_or_init(Instant::now);
         }
         self.cancelled.store(true, Ordering::Release);
+        if let Some(signal) = &self.signal {
+            // Pair with the flag check before sleeping. Nobody holds this
+            // lock during native work, cache I/O or a session callback.
+            let _guard = signal.lock.lock();
+            signal.ready.notify_all();
+        }
     }
 
     pub fn is_cancelled(&self) -> bool {

@@ -171,3 +171,54 @@ fires, reading the larger preview.
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
   --lib --bin oxyviewer-gpui -- preview_frames_reject_both_stale_callbacks
 ```
+
+## Cancelling a completed HEIF session
+
+The HEIF foreground decode permit and the two Core Full workers have
+different lifetimes. In two earlier four-photo pan runs a RAW development
+occupied one worker while a completed HIF waited to cache on the other.
+The selected RAW queued for 11,388 and 10,805 µs and started 13 and 10 µs
+after the HIF session ended. Its dwell still polled at 40 ms intervals.
+
+Give the session token a wake signal before the queue clones it.
+Cancellation by selection, replacement or the HEIF service wakes the
+same waiter. Keep the 25 intervals of 40 ms, the 20 ms retry interval
+for the serial cache permit, and source validation. Only the flag check
+and wait use the signal lock. Ordinary jobs allocate no signal. Already
+running native calls and writes still hold the worker until return.
+
+For the release test, cancel after 1, 5 and 10 ms in each interval.
+Three process pairs, AB, BA, AB, measured these ranges from cancellation
+to return. The separate regression uses a stretched 2 s interval and
+returned after 1.994 s in the old code. Early cancellation, isolation
+between sessions, source replacement during dwell and Metal display
+cache contents passed on the updated build.
+
+| Wait | Previous, µs | Wake on cancellation, µs |
+| --- | ---: | ---: |
+| 40 ms dwell, 9 samples | 27,418–48,513 | 5–20 |
+| 20 ms permit, 9 samples | 11,665–28,507 | 7–28 |
+
+Repeat the four-photo pan sequence above with the build at `8a3058b1`
+and the updated binary, AB, BA, AB. Both use the source lock fix.
+The updated build also rejects callbacks from a previous selection
+and checks JPEG tile visibility. The latter limits distant thumbnail
+starts. This four-file sequence had no distant thumbnail starts.
+
+| Per run, µs | Previous | Updated |
+| --- | --- | --- |
+| HIF cancellation to worker end | 32,358 / 3,374 / 4,966 | 744 / 826 / 805 |
+| Next RAW Full queue | 14,349 / 27 / 25 | 31 / 33 / 28 |
+
+All six runs drained. RAW viewport callbacks after input were
+456.61/347.82/327.56 and 330.33/392.05/303.92 ms. HIF viewport
+callbacks were 397.16/379.94/355.38 and 375.31/376.85/399.41 ms.
+The slowest response without a base was 40.41 and 41.38 ms. The
+improvement is in the cancelled worker's tail. Active RAW development
+and HIF decode remain much larger sources of variation.
+
+```sh
+cargo test --locked --release -p oxy-media --lib -- session_cache_wait_ \
+  cancelled_session_never_starts_artifact_preparation cancelled_transient_session_skips_full_jpeg_cache \
+  --include-ignored --nocapture --test-threads=1
+```
