@@ -751,3 +751,39 @@ The first photo had no base at input. The second had one. Both
 completed with zero trace drops, leases and reads. This checks
 retargeting and recovery. The exact callback ordering is forced only
 in the regressions.
+
+## Pixels held at the last tile send
+
+A fast Full can finish between two offscreen samples. For the regular
+[artifact path](../../apps/desktop-gpui/src/loupe/full.rs), the worker
+still owns the source at the final send. Each call to
+[`bgra_frame`](../../crates/oxy-media/src/preview_pixels.rs) has made a
+separate tile. Its pixels are in the channel or in the viewer, which
+retains them through the successful merge. A frame after that merge
+can establish the total size of the output at the last send.
+
+The [offline report](../PERF_E2E.md#选择后立即放大) requires one ordered
+sequence of selection, pixels ready, tiles sent, Full merged and
+selection ended. Require a stable positive tile byte count strictly
+between the merge and retirement. Skip prebuilt tiles, native HEIF,
+pages and ambiguous samples. For each eligible selection, add only
+its source capacity and its output tiles. Keep the largest simultaneous
+sum. This gives a lower bound on pixel storage during delivery.
+The [sampled overlap](#full-source-pixels-during-tile-delivery)
+includes four other image owners plus the recent and neighbor cache
+alongside the source. It measures a different quantity. Neither measure
+covers decoder scratch allocations.
+
+Replaying the [six JPEG sessions and two mixed sessions](2026-12-29-gpui-pressure.md#gpui-jpeg-replay)
+took 31–33 ms after reading the logs. No additional events, sampling
+or application runs were needed.
+
+| Session | Eligible selections | Peak selection | Source bytes | Copied tiles | Sum MiB |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Each JPEG run | 10 of 10 | 1, RGB | 180,652,032 | 240,869,376 | 402.00 |
+| Each mixed run | 4 of 5 | 3, 2043.ARW | 168,709,632 | 168,709,632 | 321.79 |
+
+Eight JPEG deliveries had no frame while the source was live.
+The two HIF deliveries used a different path and remain excluded.
+Do not add these sums to other frame totals, compressed input,
+device allocations or process memory.

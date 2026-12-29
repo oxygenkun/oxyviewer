@@ -742,6 +742,40 @@ test("requires the complete source lifetime and excludes ambiguous microsecond b
   assert.equal(peak(30, [ready, sent], 2), null);
 });
 
+test("counts the source and copied tiles together when delivery finishes between two frames", () => {
+  const frame = (id, us, tiles) =>
+    `offscreen=${id} recent=7 neighbors=6 grid=5 photo=4 tiles=${tiles} interim=0 trace_us=${us}`;
+  const source = (id, storage, bytes) => [stage(id, 10, "Selected"),
+    stage(id, 20, `FullPixelsReady storage=${storage} input_bytes=2000 pixel_bytes=${bytes}`),
+    stage(id, 30, "FullTilesSent"), stage(id, 40, "FullMerged"), stage(id, 60, "SelectionEnded")];
+  const read = (...entries) => gpuiZoomReport([[log, ...entries, "preview_trace dropped=0"].join("\n")])
+    .sessions[0].resources.retainedBytes;
+  const events = source(1, "Transposed", 90);
+  const result = read(...events, frame(1, 15, 0), frame(1, 45, 120), frame(1, 55, 120),
+    ...source(2, "Rgba", 100), frame(2, 45, 100),
+    ...source(3, "Tiles", 300), frame(3, 45, 300));
+  assert.equal(result.sourceOverlapPeak, null);
+  assert.deepEqual(result.delivery, {
+    count: 2, peak: { selection: 1, storage: "Transposed", sourceBytes: 90, tiles: 120, total: 210 },
+  });
+
+  const valid = frame(1, 45, 120);
+  const tied = events.map(e => e.replace("us=30 ", "us=40 "));
+  assert.equal(read(...tied, valid).delivery.peak.total, 210);
+  assert.throws(() => read(...source(1, "Rgb", Number.MAX_SAFE_INTEGER), valid), /delivery bytes/);
+  for (const event of events) {
+    assert.equal(read(...events.filter(e => e !== event), valid).delivery, null);
+    assert.equal(read(...events, event, valid).delivery, null);
+  }
+  for (const invalid of [[frame(1, 40, 120)], [frame(1, 60, 120)], [frame(2, 45, 120)],
+    [frame(1, 45, 0)], [valid, frame(1, 55, 124)], [valid, valid.replace(" trace_us=45", "")],
+    [valid, stage(1, 20, "PageSourceReady")],
+    [valid, "preview_trace us=15 event=heif_request id=full-1"], [valid, "preview_trace dropped=1"]]) {
+    assert.equal(read(...events, ...invalid).delivery, null);
+  }
+  assert.equal(read(...events.map(e => e.replace("us=30 ", "us=41 ")), valid).delivery, null);
+});
+
 test("separates Full file reads, selected host decoding, tile delivery and work after leaving", () => {
   const trace = [
     stage(1, 1000, "Selected"), stage(1, 1100, "FullReadStarted"), stage(1, 2100, "FullBytesReady"),

@@ -101,6 +101,28 @@ function liveSource(row, pair) {
     row.trace_us < FullTilesSent && row.trace_us < SelectionEnded ? buffer : null;
 }
 
+// At the last send, all copied tiles are in the channel or the viewer,
+// and the worker still owns the source. A successful merge lets a later
+// frame establish their size even if no frame observed the worker.
+function deliveryBytes(mergedTiles, requests) {
+  let count = 0;
+  let peak = null;
+  for (const [selection, tiles] of mergedTiles) {
+    const pair = requests.get(String(selection));
+    // A native HEIF or ambiguous Full request has a null request time.
+    if (!tiles || !pair.storage || pair.storage.storage === "Tiles" || pair.full === null ||
+        pair.regions || "PageSourceReady" in pair || "PageSourceMerged" in pair) continue;
+    const times = [pair.Selected, pair.FullPixelsReady, pair.FullTilesSent, pair.FullMerged, pair.SelectionEnded];
+    if (!times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us))) continue;
+    const { storage, pixelBytes: sourceBytes } = pair.storage;
+    const total = sourceBytes + tiles;
+    if (!Number.isSafeInteger(total)) throw new Error("Invalid delivery bytes");
+    if (!peak || total > peak.total) peak = { selection, storage, sourceBytes, tiles, total };
+    count++;
+  }
+  return peak ? { count, peak } : null;
+}
+
 // The headless probe deduplicates image IDs within each frame. Never add
 // independent maxima, and keep these logical sizes separate from process RSS.
 function retainedBytes(measurements, requests) {
@@ -115,6 +137,7 @@ function retainedBytes(measurements, requests) {
   let frames = 0;
   let timed = 0;
   let sourceOverlapPeak = null;
+  const mergedTiles = new Map();
   for (const row of measurements) {
     if (!("offscreen" in row)) continue;
     // Earlier captures omitted some owners. A partial sum would be misleading.
@@ -133,7 +156,13 @@ function retainedBytes(measurements, requests) {
     }
     if ("trace_us" in row) {
       timed++;
-      const source = liveSource(row, requests.get(String(row.offscreen)));
+      const pair = requests.get(String(row.offscreen));
+      if (pair && pair.FullMerged < row.trace_us && row.trace_us < pair.SelectionEnded) {
+        // A changing or empty total after merge invalidates this selection.
+        const prior = mergedTiles.get(row.offscreen) ?? row.tiles;
+        mergedTiles.set(row.offscreen, prior === row.tiles ? row.tiles : 0);
+      }
+      const source = liveSource(row, pair);
       if (source && (!sourceOverlapPeak || total + source.pixelBytes > sourceOverlapPeak.total)) {
         const combined = total + source.pixelBytes;
         if (!Number.isSafeInteger(combined)) throw new Error("Invalid source overlap bytes");
@@ -162,6 +191,7 @@ function retainedBytes(measurements, requests) {
   }
   return peak ? { frames, maxima, peak, warmPeak,
     ...(timed > 0 && { sourceOverlapPeak: timed === frames ? sourceOverlapPeak : null }),
+    delivery: timed === frames ? deliveryBytes(mergedTiles, requests) : null,
     atlasPeak: completeAtlas ? atlasPeak : null,
     metalPeak: completeMetal ? metalPeak : null } : null;
 }
