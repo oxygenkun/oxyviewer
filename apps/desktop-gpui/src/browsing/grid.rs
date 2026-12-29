@@ -41,6 +41,8 @@ pub struct Thumbnail {
     pub display_size: Option<oxy_media::ImageDimensions>,
 }
 
+type ThumbnailReply = async_channel::Receiver<Result<Thumbnail, String>>;
+
 #[derive(Default)]
 pub struct Grid {
     pub drag: crate::shell::drag::Prepared,
@@ -61,6 +63,7 @@ pub struct Grid {
     pub epoch: usize,
     pub images: HashMap<usize, Option<Thumbnail>>,
     pub thumbnails: ThumbnailSchedule,
+    pub(crate) thumbnail_replies: HashMap<usize, ThumbnailReply>,
     pub(crate) prediction_task: Option<gpui::Task<()>>,
     pub(crate) tracking_filmstrip: bool,
     // Snapshot slots can include gaps. Scheduler ranges index the dense
@@ -73,6 +76,26 @@ pub struct Grid {
 }
 
 impl Grid {
+    fn claim_reply(&mut self, index: usize, rx: &ThumbnailReply) -> bool {
+        // A retry can reuse the index before the first receiver sees Closed.
+        if self
+            .thumbnail_replies
+            .get(&index)
+            .is_some_and(|r| r.same_channel(rx))
+        {
+            self.thumbnail_replies.remove(&index);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn take_ready_thumbnail(&mut self, index: usize) -> Option<Result<Thumbnail, String>> {
+        let result = self.thumbnail_replies.get(&index)?.try_recv().ok()?;
+        self.thumbnail_replies.remove(&index);
+        Some(result)
+    }
+
     /// Keep a completed slot so background warming cannot request the deleted file again.
     pub(crate) fn retire_hidden(
         &mut self,
@@ -531,22 +554,14 @@ impl Viewer {
                 return false;
             }
         };
+        self.grid.thumbnail_replies.insert(index, rx.clone());
         cx.spawn(async move |this, cx| {
             let result = rx.recv().await;
             let _ = this.update(cx, |view, cx| {
-                if view.grid.epoch != epoch {
+                if view.grid.epoch != epoch || !view.grid.claim_reply(index, &rx) {
                     return;
                 }
-                let image = result.ok().and_then(Result::ok);
-                if view.grid.thumbnails.finish(
-                    &view.services.core.resource_service,
-                    index,
-                    image.is_some(),
-                ) && !view.session.retired(index)
-                {
-                    view.grid.images.insert(index, image);
-                }
-                view.pump(cx);
+                view.finish_thumbnail(index, result.ok().and_then(Result::ok), cx);
                 if view.session.selected == Some(index)
                     || view
                         .grid
@@ -565,6 +580,31 @@ impl Viewer {
         })
         .detach();
         true
+    }
+
+    fn finish_thumbnail(&mut self, index: usize, image: Option<Thumbnail>, cx: &mut Context<Self>) {
+        if self
+            .grid
+            .thumbnails
+            .finish(&self.services.core.resource_service, index, image.is_some())
+            && !self.session.retired(index)
+        {
+            self.grid.images.insert(index, image);
+        }
+        self.pump(cx);
+    }
+
+    // A draw (especially the first window draw) can precede a queued UI
+    // callback. Use the selected reply in this frame without another wakeup.
+    pub(crate) fn take_loupe_thumbnail(&mut self, cx: &mut Context<Self>) {
+        if !self.grid.shown
+            && self.error.is_none()
+            && self.loupe_base().is_none()
+            && let Some(index) = self.session.selected
+            && let Some(result) = self.grid.take_ready_thumbnail(index)
+        {
+            self.finish_thumbnail(index, result.ok(), cx);
+        }
     }
 
     pub(crate) fn grid_position(&self) -> Option<usize> {
@@ -1138,6 +1178,48 @@ fn geometry(width: f32, size: usize, portrait: bool) -> (usize, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_thumbnail_can_win_the_draw_without_finishing_a_retry() {
+        let mut grid = Grid::default();
+        let (tx, rx) = async_channel::bounded(1);
+        grid.thumbnail_replies.insert(3, rx.clone());
+        assert!(grid.take_ready_thumbnail(3).is_none());
+        let image = crate::app::preview::drawable(image::RgbaImage::new(4, 4));
+        tx.try_send(Ok(Thumbnail {
+            image: Arc::clone(&image),
+            display_size: None,
+        }))
+        .unwrap();
+        drop(tx);
+        assert!(grid.take_ready_thumbnail(4).is_none());
+        let drawn = grid.take_ready_thumbnail(3).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&drawn.image, &image));
+        assert!(grid.take_ready_thumbnail(3).is_none());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(async_channel::TryRecvError::Closed)
+        ));
+
+        let (next, retry) = async_channel::bounded(1);
+        grid.thumbnail_replies.insert(3, retry.clone());
+        assert!(!grid.claim_reply(3, &rx));
+        drop(next);
+        assert!(grid.take_ready_thumbnail(3).is_none());
+        assert!(grid.claim_reply(3, &retry));
+        assert!(!grid.claim_reply(3, &retry));
+    }
+
+    #[test]
+    fn selected_thumbnail_async_completion_preempts_the_draw() {
+        let mut grid = Grid::default();
+        let (tx, rx) = async_channel::bounded(1);
+        grid.thumbnail_replies.insert(2, rx.clone());
+        tx.try_send(Err("cancelled".into())).unwrap();
+        assert!(rx.try_recv().unwrap().is_err());
+        assert!(grid.claim_reply(2, &rx));
+        assert!(grid.take_ready_thumbnail(2).is_none());
+    }
 
     #[test]
     fn only_standalone_playback_hides_the_thumbnail_viewport() {

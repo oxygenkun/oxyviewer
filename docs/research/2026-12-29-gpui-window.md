@@ -1,0 +1,69 @@
+# GPUI first window and batch updates
+
+## Drawing a ready selection
+
+Release on Apple M1, macOS, 60 Hz, local SSD. The control was `881a730b`.
+The candidate changed only the thumbnail delivery in the GPUI grid and
+the call from the viewer's render path. Both used the same quality-check
+build, default window, local sources, fresh application state per launch
+and an uncontrolled OS cache.
+
+A separate instrumented launch located the missed draw. Times in ms
+from entry to the window builder were 3.5 for selection, 49.8 for
+thumbnail pixels, 53.6 for the end of the initial synchronous draw,
+90.9 for the next render, 135.5 for the UI receiver and 151.6 for the
+following render. These marks were removed before the comparison.
+
+When the loupe has no base, try one nonblocking receive for the selected
+index on an existing draw. The async task remains responsible for waking
+the window when needed. Both paths finish the same slot. The folder
+epoch and reply channel distinguish a late callback from a replacement
+read at the same index. The draw itself needs no additional notification.
+Single-file opens without a grid or strip do not request this thumbnail.
+
+Run with `OXY_PREVIEW_TRACE=1` and the arguments below. Keep stdout
+and stderr separate during collection. Use the selected-to-first-layer
+interval and the input-to-response, focus, viewport and Full intervals
+within each matching `full-N` trace. The response is a frame callback
+proxy. It does not measure display scanout.
+
+```sh
+target/release/oxyviewer-gpui --perf-zoom \
+  tests/fixtures/cameras/nikon_z50.JPG tests/fixtures/DSC00529.ARW
+```
+
+The first three control response samples were 168, 136 and 139 ms.
+Use the first drawable layer as the primary measure and check the
+response and detail distributions separately. Thirty independent pairs
+alternated AB and BA in three blocks of ten. Each pair repeated the
+same two photos to isolate the initial window. Times below are nearest
+rank P50 / P95 in ms. First and maximum columns give control → candidate.
+
+| Input and milestone | Control | Candidate | First | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| JPEG immediate, first layer | 125.1 / 144.1 | 76.8 / 152.7 | 122.3 → 190.5 | 160.5 → 190.5 |
+| JPEG response | 138.9 / 168.7 | 129.8 / 168.9 | 134.0 → 204.1 | 173.8 → 204.1 |
+| JPEG focus | 331.5 / 418.7 | 327.7 / 387.4 | 433.8 → 387.4 | 433.8 → 402.2 |
+| JPEG viewport | 331.6 / 418.7 | 333.3 / 387.5 | 433.9 → 387.5 | 433.9 → 402.2 |
+| JPEG Full | 343.8 / 436.1 | 339.3 / 403.0 | 440.0 → 403.0 | 440.0 → 417.9 |
+| RAW 50 ms, response | 16.6 / 16.6 | 16.6 / 16.6 | 16.6 → 16.6 | 16.7 → 16.7 |
+| RAW focus | 283.2 / 366.6 | 266.6 / 316.6 | 250.0 → 283.3 | 383.3 → 333.3 |
+| RAW viewport | 283.3 / 366.6 | 266.7 / 316.7 | 250.0 → 283.3 | 383.3 → 333.4 |
+| RAW Full | 299.9 / 406.4 | 291.3 / 333.0 | 274.9 → 298.4 | 409.2 → 361.2 |
+
+JPEG input arrived at a median 0.16 ms without a base on both builds.
+The first layer arrived earlier in 27/30 pairs. Its block medians were
+126/125/125 → 77/77/75 ms. Keep the earlier delivery. Both slow candidate
+launches are included. In pairs 1 and 7, Core finished the thumbnail at
+171 and 137 ms, followed by the first layer at 191 and 153 ms. In pair 1
+the request itself reached Core at 56 ms. The next two blocks had layer
+maxima of 100 and 83 ms. There is no demonstrated tail improvement.
+
+RAW always had a base at input. Its scheduled 50 ms input landed at
+50.2 → 66.7 ms median, with P95 66.8 → 66.7 ms. The paired median
+input difference was 0.01 ms. Do not infer faster RAW decoding from
+the shorter input-to-detail interval. Full was never ready at input.
+All 120 operations reported a thumbnail first, response, focus,
+viewport and Full. All 60 processes stopped with zero read and UI
+leases. This test does not cover a cold OS cache, a 120 Hz display
+or a diverse camera population.

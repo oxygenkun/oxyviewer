@@ -141,6 +141,7 @@ impl Render for Viewer {
         }
         self.show_file_result(window, cx);
         self.apply_directory_update(cx);
+        self.take_loupe_thumbnail(cx);
         self.prepare_catalog(window, cx);
         self.prepare_folders(window, cx);
         self.prepare_suggestions(window, cx);

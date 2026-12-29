@@ -4,6 +4,9 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-29 GPUI first window and batch updates](2026-12-29-gpui-window.md)
+  measures when a selected thumbnail reaches the first available draw
+  and when zoom detail reaches the viewport.
 - [2026-12-29 HEIF tile delivery](2026-12-29-heif-delivery.md)
   separates native decoding, first detail and Full merge in GPUI, and
   compares queue capacity under the same pixel byte limit.
