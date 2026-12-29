@@ -56,3 +56,35 @@ start and end deltas still apply at the configured sensitivity.
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
   switching_from_relative_to_pixel_zoom loupe::scroll::tests::
 ```
+
+## Cancelling JPEG Fit between strips
+
+The previous four-strip resize ran to completion even after a switch.
+A regression check changes selection after the caller finishes its inner
+strip. The outer strip used to contain the input color. It now stays
+untouched and the caller returns cancellation after joining the helper.
+The helper reads a shared stop flag. The caller alone invokes the
+cancellation callback, which can use thread-local state.
+
+In an isolated Release test, decode each camera JPEG once and call the
+strip resize in complete, cancel, cancel, complete, complete, cancel order.
+The stop check changes on its second call. Temporary test counters recorded
+each completed strip and the resizer's internal buffer capacity. The timer
+includes destination allocation and the helper join. Pixel comparisons,
+decoding, orientation and color expansion are outside the timer.
+
+| Camera JPEG | Complete, ms | Cancelled, ms | Internal bytes per resizer |
+| --- | --- | --- | ---: |
+| Nikon Z50, 5568 × 3712 | 53.872 / 52.293 / 52.629 | 26.940 / 26.713 / 26.797 | 11,421,045 |
+| Canon EOS R6, 5472 × 3648 | 52.497 / 52.075 / 55.145 | 27.338 / 26.579 / 30.797 | 11,224,413 |
+
+All six complete runs wrote four strips and matched the serial filter
+byte for byte. All six cancellations wrote two. A helper can start a
+third strip before the caller observes cancellation. Buffer capacity
+was unchanged within each camera. The readings exclude the shared input
+and output and do not establish a process memory reduction.
+Removed the counters before the ordinary Release camera checks.
+
+```sh
+cargo test --locked --release -p oxy-media --lib -- jpeg_fit --include-ignored --test-threads=1
+```

@@ -212,6 +212,8 @@ GPUI [显式放大已预读的 RAW](research/2026-12-29-loupe-pan.md#zooming-a-p
 GPUI 未裁剪的 RGB JPEG 适屏并行缩放沿 4096 像素长边分成[四段](research/2026-12-29-gpui-window.md#jpeg-fit-scratch-buffers)，
 两个线程各复用一份滤镜缓冲区，直接写入同一张目标图的互不重叠区域。采样仍可跨越分界，
 奇数边长和接缝像素须与整幅串行缩放一致。辅助线程繁忙时仍直接走串行路径。
+每段滤波前检查取消。调用线程[在两段间发现切图](research/2026-12-29-gpui-fit-input.md#cancelling-jpeg-fit-between-strips)时，
+通知辅助线程跳过未开始的外侧段。等待已开始的工作结束后再释放资源，不能发布部分图像。
 
 GPUI 超大 JPEG 缺少可画底图时，只允许使用同一份已校验原图内、方向和裁幅匹配的
 临时预览。[单独打开 Nikon JPEG](research/2026-12-29-grid-work.md#one-jpeg-without-a-filmstrip)

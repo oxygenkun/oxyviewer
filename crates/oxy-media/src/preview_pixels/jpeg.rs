@@ -7,7 +7,14 @@ use fast_image_resize::{
     pixels::U8x3,
 };
 use image::{DynamicImage, ImageDecoder, RgbImage, RgbaImage, math::Rect, metadata::Orientation};
-use std::{num::NonZeroU32, sync::Mutex, thread};
+use std::{
+    num::NonZeroU32,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+};
 
 // One optional helper across both native decoding and preview resizing.
 static HELPER: Mutex<()> = Mutex::new(());
@@ -71,7 +78,7 @@ fn present(
 
     // With no content rectangle the long-edge fit is invariant under EXIF.
     // Resize first so portrait previews never rotate the full camera raster.
-    let mut image = fit_preview(image)?;
+    let mut image = fit_preview(image, cancelled)?;
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -123,7 +130,10 @@ fn opaque_rgba(rgb: &RgbImage) -> RgbaImage {
     output
 }
 
-fn fit_preview(image: DynamicImage) -> Result<DynamicImage, MediaError> {
+fn fit_preview(
+    image: DynamicImage,
+    cancelled: &impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
     // One extra CPU at most across foreground and speculative work. Never
     // queue behind another image or start a helper for a small preview.
     if let Some(rgb) = image.as_rgb8()
@@ -132,12 +142,12 @@ fn fit_preview(image: DynamicImage) -> Result<DynamicImage, MediaError> {
         && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
         && let Ok(_slot) = HELPER.try_lock()
     {
-        return resize_strips(rgb).map(DynamicImage::ImageRgb8);
+        return resize_strips(rgb, cancelled).map(DynamicImage::ImageRgb8);
     }
     fit_image(image, None, PREVIEW_EDGE)
 }
 
-fn resize_strips(source: &RgbImage) -> Result<RgbImage, MediaError> {
+fn resize_strips(source: &RgbImage, cancelled: &impl Fn() -> bool) -> Result<RgbImage, MediaError> {
     let (w, h) = fit_extent(source.width(), source.height(), PREVIEW_EDGE);
     let input = TypedImageRef::from_buffer(source.width(), source.height(), source)
         .map_err(|_| MediaError::InvalidMediaRequest)?;
@@ -149,11 +159,19 @@ fn resize_strips(source: &RgbImage) -> Result<RgbImage, MediaError> {
     let edge = NonZeroU32::new(PREVIEW_EDGE).unwrap();
     let strips = NonZeroU32::new(4).unwrap();
     let parallel = if w == PREVIEW_EDGE {
-        filter_strips(&input, columns::<1024>(&mut view), true)?
+        filter_strips(&input, columns::<1024>(&mut view), true, cancelled)?
     } else {
-        filter_strips(&input, view.split_by_height_mut(0, edge, strips), false)?
+        filter_strips(
+            &input,
+            view.split_by_height_mut(0, edge, strips),
+            false,
+            cancelled,
+        )?
     };
     if !parallel {
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         resize_rgb_into(&mut Resizer::new(), &input, &mut view, ResizeOptions::new())?;
     }
     Ok(output)
@@ -210,6 +228,7 @@ fn filter_strips<V: ImageViewMut<Pixel = U8x3> + Send>(
     source: &TypedImageRef<'_, U8x3>,
     mut strips: Option<Vec<V>>,
     horizontal: bool,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<bool, MediaError> {
     let Some([first, second, third, fourth]) = strips.as_deref_mut() else {
         return Ok(false);
@@ -218,9 +237,12 @@ fn filter_strips<V: ImageViewMut<Pixel = U8x3> + Send>(
     // odd source dimensions. Interior strips need taps on both sides.
     // Filtering them first avoids growing scratch storage at the join.
     let (w, h) = (f64::from(source.width()), f64::from(source.height()));
-    let filter = |parts: [(f64, &mut V); 2]| {
+    let filter = |parts: [(f64, &mut V); 2], stop: &dyn Fn() -> bool| {
         let mut resizer = Resizer::new();
         for (i, strip) in parts {
+            if stop() {
+                return Err(MediaError::Cancelled);
+            }
             let options = if horizontal {
                 ResizeOptions::new().crop(i * w / 4., 0., w / 4., h)
             } else {
@@ -230,18 +252,29 @@ fn filter_strips<V: ImageViewMut<Pixel = U8x3> + Send>(
         }
         Ok::<_, MediaError>(())
     };
+    // The caller's check may be thread-local. Let a helper still in its
+    // center strip skip the outer strip once the caller sees cancellation.
+    let stop = AtomicBool::new(false);
     thread::scope(|scope| {
         let Ok(worker) = thread::Builder::new()
             .name("preview-resize".into())
-            .spawn_scoped(scope, || filter([(1., second), (0., first)]))
+            .spawn_scoped(scope, || {
+                filter([(1., second), (0., first)], &|| {
+                    stop.load(Ordering::Relaxed)
+                })
+            })
         else {
             return Ok(false);
         };
-        let result = filter([(2., third), (3., fourth)]);
-        worker
+        let result = filter([(2., third), (3., fourth)], cancelled);
+        if result.is_err() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        let helper = worker
             .join()
-            .map_err(|_| MediaError::CacheArtifact("JPEG resize worker failed".into()))??;
+            .map_err(|_| MediaError::CacheArtifact("JPEG resize worker failed".into()))?;
         result?;
+        helper?;
         Ok(true)
     })
 }
@@ -377,7 +410,7 @@ mod tests {
             (9505, 81),
         ] {
             let source = pattern(width, height);
-            let actual = resize_strips(&source).unwrap();
+            let actual = resize_strips(&source, &|| false).unwrap();
             let expected = fit_image(DynamicImage::ImageRgb8(source), None, PREVIEW_EDGE).unwrap();
             let expected = expected.as_rgb8().unwrap();
             assert_eq!(actual.dimensions(), expected.dimensions());
@@ -396,12 +429,13 @@ mod tests {
             bytes.fill(0x91);
             let mut view = TypedImage::from_buffer(32, 24, &mut bytes[3..]).unwrap();
             let written = if horizontal {
-                filter_strips(&input, columns::<8>(&mut view), true)
+                filter_strips(&input, columns::<8>(&mut view), true, &|| false)
             } else {
                 filter_strips(
                     &input,
                     view.split_by_height_mut(0, NonZeroU32::new(24).unwrap(), strips),
                     false,
+                    &|| false,
                 )
             };
             assert!(written.unwrap());
@@ -409,6 +443,23 @@ mod tests {
             assert_eq!(&bytes[3..3 + expected.len()], expected.as_raw());
             assert_eq!(&bytes[3 + expected.len()..], &[0x91; 3]);
         }
+    }
+
+    #[test]
+    fn jpeg_fit_strips_skip_the_outer_quarter_after_a_switch() {
+        let rgb = RgbImage::from_pixel(65, 49, image::Rgb([32, 64, 128]));
+        let input = TypedImageRef::from_buffer(65, 49, &rgb).unwrap();
+        let mut output = RgbImage::new(32, 24);
+        let mut view = TypedImage::from_buffer(32, 24, &mut output).unwrap();
+        // Switch after the caller has finished its center strip. The
+        // cancellation callback belongs to this thread, not the helper.
+        let started = Cell::new(false);
+        let result = filter_strips(&input, columns::<8>(&mut view), true, &|| {
+            started.replace(true)
+        });
+        assert_eq!(output.get_pixel(16, 0).0, [32, 64, 128]);
+        assert_eq!(output.get_pixel(24, 0).0, [0; 3]);
+        assert!(matches!(result, Err(MediaError::Cancelled)));
     }
 
     #[test]
