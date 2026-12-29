@@ -23,6 +23,39 @@ const records = new Map<string, Levels>();
 // The last owner can leave after a successful preload, e.g. on pixel eviction.
 // A later mount's retain must not turn that old lease back into a live one.
 const preloadOwners = new WeakMap<ImageProjectionMirror, { group: MediaResourceOwners; sourceKey?: string }>();
+// Only speculative requests participate in releasedFullPreload. Losing
+// selected pixels must not change when a subsequent selection can start.
+const selectedSources = new WeakMap<ImageProjectionMirror, { sourceKey: string; group?: MediaResourceOwners }>();
+const renewedGroups = new WeakSet<MediaResourceOwners>();
+
+// The event may precede the command response. A late response with the same
+// resource ID can pass acceptance even after the projection has changed.
+export function noteSelectedFullResponse(response: ImageProjection, sourceKey: string) {
+  const current = getImageProjection(response.path, "full");
+  if (current?.status === "ready" && response.status === "ready" && response.level === "full"
+    && current.stateRevision === response.stateRevision && current.validAt === response.validAt
+    && current.sourceRevision === response.sourceRevision && response.result?.resource
+    && current.result?.resource?.resourceId === response.result.resource.resourceId
+    && current.result.satisfaction !== "interim" && selectedSources.get(current)?.sourceKey !== sourceKey) {
+    selectedSources.set(current, { sourceKey });
+  }
+}
+
+export function noteSelectedFullDecode(record: ImageProjectionMirror, sourceKey: string) {
+  const selected = selectedSources.get(record);
+  const result = record.result;
+  if (selected?.sourceKey !== sourceKey || getImageProjection(record.path, "full") !== record
+    || !result?.resource || !hasLeasedBrowserImage(result.url, result.resource.resourceId)) return;
+  selected.group = mediaResourceOwners(result.resource.resourceId);
+}
+
+// A selected image can finish decoding before or after its lease renewal.
+export function noteFullRenewal(id: string, live: boolean) {
+  const group = mediaResourceOwners(id);
+  if (!group) return;
+  if (live) renewedGroups.add(group);
+  else renewedGroups.delete(group);
+}
 
 export function noteFullPreload(path: string, id: string, sourceKey?: string) {
   const current = getImageProjection(path, "full");
@@ -32,6 +65,8 @@ export function noteFullPreload(path: string, id: string, sourceKey?: string) {
   if (!group || (previous && previous.group !== group)) return;
   const url = current.result.url;
   const retained = sourceKey && url && hasLeasedBrowserImage(url, id);
+  // The speculative path awaits renewal before decoding.
+  if (retained) renewedGroups.add(group);
   preloadOwners.set(current, { group, sourceKey: retained ? sourceKey : undefined });
 }
 
@@ -46,7 +81,10 @@ export function reuseFullPreload(path: string, sourceKey: string): boolean {
   if (current?.status !== "ready") return false;
   const result = current.result;
   const preload = preloadOwners.get(current);
-  if (preload?.sourceKey !== sourceKey || !preload.group.count
+  const selected = selectedSources.get(current);
+  const group = preload?.sourceKey === sourceKey && preload.group.count ? preload.group
+    : selected?.sourceKey === sourceKey ? selected.group : undefined;
+  if (!group?.count || !renewedGroups.has(group)
     || result?.renderLevel !== "full" || result.satisfaction === "interim"
     || !result.url || !result.resource || !hasLeasedBrowserImage(result.url, result.resource.resourceId)) return false;
   touchBrowserImage(result.url);
@@ -129,11 +167,13 @@ export function acceptImageProjection(projection: ImageProjection) {
   const levels = records.get(path) ?? {};
   levels[level] = { ...projection, result };
   if (level === "full" && current && result?.resource && current.result?.resource?.resourceId === result.resource.resourceId) {
+    const sameSource = current.sourceRevision === projection.sourceRevision && current.validAt === projection.validAt;
     const preload = preloadOwners.get(current);
     if (preload) {
-      const sameSource = current.sourceRevision === projection.sourceRevision && current.validAt === projection.validAt;
       preloadOwners.set(levels[level], sameSource ? preload : { group: preload.group });
     }
+    const selected = selectedSources.get(current);
+    if (sameSource && selected?.group?.count) selectedSources.set(levels[level], selected);
   }
   records.set(path, levels);
   if (current) {

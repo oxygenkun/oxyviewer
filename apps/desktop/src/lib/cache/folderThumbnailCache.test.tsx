@@ -14,7 +14,7 @@ import {
   setBrowserImageResourceScope,
 } from "./browserImageCache";
 import { retainMediaResource } from "./mediaResourceLease";
-import { acceptImageProjection, clearImageProjections, getImageProjection } from "@/lib/projection/imageProjection";
+import { acceptImageProjection, clearImageProjections, getImageProjection, releasedFullPreload } from "@/lib/projection/imageProjection";
 import { predecodeFullImage } from "@/lib/preview/fullPredecode";
 
 const native = vi.hoisted(() => ({ request: vi.fn(), renew: vi.fn(), release: vi.fn() }));
@@ -60,7 +60,10 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("__OXY_DEBUG__", false);
   vi.stubGlobal("Image", DecodedImage);
-  vi.stubGlobal("URL", { createObjectURL: createUrl, revokeObjectURL: revokeUrl });
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = createUrl;
+    static revokeObjectURL = revokeUrl;
+  });
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["small-thumbnail"]) }));
   createUrl.mockImplementation(() => `blob:thumbnail-${serial++}`);
   revokeUrl.mockClear();
@@ -300,6 +303,58 @@ it("invalidates a folder copy when the browser replaces a mutable URL", async ()
   expect(revokeUrl).toHaveBeenCalledWith(retained?.url);
   clearImageProjections();
 });
+
+it.each(["retained", "persisted", "evicted", "pending-renewal", "stale-reply", "changed-during-decode", "new-summary"])(
+  "checks a previously selected Full before preloading it as a neighbor (%s)", async state => {
+    const file = { ...asset("selected"), kind: "raw" as const };
+    const url = "https://media/selected";
+    const result = { path: "/camera.jpg", width: 512, height: 384, renderLevel: "full", kind: "embedded",
+      satisfaction: "satisfied", resource: { resourceId: "selected", url, mediaType: "image/jpeg" } } as const;
+    const projection = { path: file.path, level: "full", status: "ready", sourceRevision: "one",
+      validAt: 1, stateRevision: 1, result } as const;
+    const newer = { ...projection, validAt: 2, stateRevision: 2 };
+    // An event can precede the selected command reply, even with the same immutable URL.
+    acceptImageProjection(state === "stale-reply" ? newer : projection);
+    vi.stubGlobal("__TAURI_INTERNALS__", { invoke: vi.fn().mockResolvedValue(projection) });
+    const { generatedPreview } = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
+    native.request.mockImplementation(generatedPreview);
+    native.renew.mockResolvedValue(true);
+    if (state === "pending-renewal") native.renew.mockReturnValueOnce(new Promise(() => {}));
+    const client = new QueryClient();
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<QueryClientProvider client={client}><Thumbnail asset={file} large /></QueryClientProvider>));
+      const image = container.querySelector<HTMLImageElement>(".thumbnail__pending-image")!;
+      Object.defineProperties(image, { naturalWidth: { value: 512 }, naturalHeight: { value: 384 } });
+      image.decode = async () => {
+        if (state === "changed-during-decode") acceptImageProjection(newer);
+      };
+      await act(async () => { image.dispatchEvent(new Event("load")); });
+      expect(isBrowserImageReady(url)).toBe(true);
+      await act(async () => root.render(null));
+      if (state === "persisted") acceptImageProjection({ ...projection, stateRevision: 2 });
+      if (state === "evicted") {
+        markBrowserImageReady("pressure", { width: 16384, height: 8192 });
+        expect(isBrowserImageReady(url)).toBe(false);
+        expect(releasedFullPreload(getImageProjection(file.path, "full"))).toBeUndefined();
+        // Another reader reclaiming the same URL cannot restore the original group.
+        markBrowserImageReady(url, result, input(), "selected");
+      }
+      const next = state === "new-summary" ? { ...file, modifiedAtMs: 2 } : file;
+      await predecodeFullImage(next, new AbortController().signal);
+      const calls = state === "retained" || state === "persisted" ? 1 : 2;
+      expect(native.request).toHaveBeenCalledTimes(calls);
+      expect(native.renew).toHaveBeenCalledTimes(calls);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      client.clear();
+      clearImageProjections();
+      native.request.mockReset();
+    }
+  },
+);
 
 it.each(["retained", "size", "revision", "validity", "interim", "loading", "evicted", "cleared", "new-resource", "unpinned", "other-reader", "skipped", "changed-during-decode"])(
   "reuses a decoded Full neighbor only with the same live source (%s)", async state => {

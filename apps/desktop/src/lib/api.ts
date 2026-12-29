@@ -148,7 +148,8 @@ import {
   getFolderThumbnail, getFolderThumbnailGeneration, joinFolderThumbnailLoad, startFolderThumbnailLoad,
 } from "@/lib/cache/folderThumbnailCache";
 import { browserPreloadQueue, orderedPriorityWeight } from "@/lib/preview/previewQueue";
-import { acceptImageProjection, getImageProjection } from "@/lib/projection/imageProjection";
+import { acceptImageProjection, getImageProjection, noteSelectedFullResponse } from "@/lib/projection/imageProjection";
+import { imageSourceKey } from "@/lib/preview/preview";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 import { acceptMetadataProjection } from "@/lib/projection/metadataProjection";
 import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
@@ -1257,6 +1258,9 @@ async function requestGeneratedPreview(
     });
     debug?.complete({ diagnostics: result.diagnostics });
     if (!result.resource) throw new Error("Ready image projection has no registered resource");
+    if (level === "full" && priority === "loupe" && !crossFolder) {
+      noteSelectedFullResponse(projection, imageSourceKey(asset));
+    }
     // Interim is a displayable query result, not a promise to hide behind.
     // Rust keeps the native request alive through its upgrade and publishes
     // either Satisfied or terminal Error into the projection store. Settling

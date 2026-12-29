@@ -19,9 +19,10 @@ import {
 import { previewRequestSignal, retainPreviewRequest } from "@/lib/preview/previewRequestLifetime";
 import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
 import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
-import { releasedFullPreload, useImageProjection } from "@/lib/projection/imageProjection";
+import { noteFullRenewal, noteSelectedFullDecode, releasedFullPreload, useImageProjection } from "@/lib/projection/imageProjection";
 import {
   assetRenderQueryKey,
+  imageSourceKey,
   renderMethodKey,
   renderPlan,
   type RenderMethod,
@@ -350,6 +351,7 @@ export function Thumbnail({
       if (recovering) return;
       const live = await Promise.all(ids.map((id) => renewMediaResource(id).catch(() => false)));
       if (disposed) return;
+      if (fullId) noteFullRenewal(fullId, live[ids.indexOf(fullId)]);
       if (releasedFull && live[ids.indexOf(releasedFull)]) setConfirmedFull(releasedFull);
       if (live.every(Boolean)) return;
       // A bounded registry may evict an unmounted/expired descriptor while its
@@ -548,6 +550,9 @@ export function Thumbnail({
     debug?.complete();
     if (source) {
       markBrowserImageReady(source, size, image, result?.resource?.resourceId);
+      if (large && !crossFolder && fullProjection && result === fullSource) {
+        noteSelectedFullDecode(fullProjection, imageSourceKey(asset));
+      }
       if (result?.renderLevel === "thumbnail" || (!large && directSource)) {
         keepFolderCopy(asset, source, result);
       }
