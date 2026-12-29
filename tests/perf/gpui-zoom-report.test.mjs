@@ -1206,6 +1206,47 @@ function viewStage(view, us, stage, region = "none", selection = 1) {
   return `preview_trace us=${us} event=loupe_view id=full-${selection} view=${view} stage=${stage} region=${region}`;
 }
 
+test("keeps queued and running region cancellations with their original selection and revision", () => {
+  const trace = [
+    stage(1, 100, "Selected"), viewStage(1, 200, "Input"),
+    regionStage(1, 300, "Requested"), regionStage(1, 1100, "Cancelled"), ...firstPage,
+    viewStage(1, 5100, "TargetLayer"), viewStage(1, 5200, "Covered", 2), stage(1, 5300, "SelectionEnded"),
+    stage(2, 5400, "Selected"), regionStage(1, 5500, "Requested", 2), regionStage(1, 5600, "Started", 2),
+    regionStage(1, 5700, "Decoded", 2), regionStage(1, 5750, "Prepared", 2), regionStage(2, 5800, "Requested", 2),
+    regionStage(2, 5900, "Cancelled", 2), stage(2, 6000, "SelectionEnded"), regionStage(1, 6100, "Cancelled", 2),
+  ];
+  const run = dropped => gpuiZoomReport([[log, ...trace.toReversed(), `preview_trace dropped=${dropped}`].join("\n")])
+    .sessions[0].timeline;
+  const [first, second, unobserved] = run(0);
+  assert.deepEqual(first.cancelledRegions, [
+    { revision: 1, requestedAtMs: 0.2, startedAtMs: null, cancelledAtMs: 1 },
+  ]);
+  assert.equal(first.views[0].region.revision, 2);
+  assert.equal(first.views[0].region.regionDecodeMs, 3);
+  assert.equal(first.views[0].targetLayerAtMs, 5);
+  assert.deepEqual(second.cancelledRegions, [
+    { revision: 1, requestedAtMs: 0.1, startedAtMs: 0.2, decodedAtMs: 0.3, preparedAtMs: 0.35, cancelledAtMs: 0.7 },
+    { revision: 2, requestedAtMs: 0.4, startedAtMs: null, cancelledAtMs: 0.5 },
+  ]);
+  assert.ok(!("cancelledRegions" in unobserved));
+  assert.equal(run(1), null);
+});
+
+test("never infers a cancelled page from a missing merge or a conflicting region history", () => {
+  const requested = regionStage(1, 200, "Requested"), cancelled = regionStage(1, 500, "Cancelled");
+  const started = regionStage(1, 250, "Started");
+  const read = (...events) => gpuiZoomReport([[log, stage(1, 100, "Selected"), ...events,
+    "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0];
+  for (const extra of [requested, cancelled, regionStage(1, 510, "Started"), regionStage(1, 300, "Decoded"),
+    regionStage(1, 450, "Merged"), regionStage(1, 490, "Failed"), stage(1, 150, "SelectionEnded")]) {
+    assert.ok(!("cancelledRegions" in read(requested, cancelled, extra)));
+  }
+  for (const events of [[requested], [cancelled], [requested, regionStage(1, 500, "Cancelled", 2)],
+    [requested, started, started, cancelled], [requested, regionStage(1, 2 ** 53, "Cancelled")]]) {
+    assert.ok(!("cancelledRegions" in read(...events)));
+  }
+});
+
 test("pairs viewport inputs with exact page revisions and keeps Fit separate from rezoom", () => {
   const win = JSON.parse(panWindow(stepRows, "pan-step"));
   win.samples[0].trace = [

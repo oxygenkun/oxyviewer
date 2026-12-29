@@ -332,3 +332,21 @@ in these tables. No trial had Full ready at input.
 | within-p-5 | 32.56/220.63/220.63 | 25.73/660.82/660.82 | 23.49/182.95/182.95 | 20.2/322.27/322.27 | 329.14 | 202.11 | 1414 |
 
 </details>
+
+## Replacing a queued page
+
+On top of `fec295d6`, send two revisions of one selection followed
+by the first revision of a second selection into a one-place queue
+before the worker receives a job. Previously two reply channels closed
+without any cancellation event. Record both displaced revisions at
+replacement. The worker still receives just the newest job. A closed
+queue returns the original error.
+
+The offline report keeps cancelled revisions with their own selections.
+For a page replaced before start, the start time is unknown. A worker
+can also report cancellation after selection exit. Neither event is
+evidence of a new target becoming visible. The two regression traces
+cover revision reuse, cancellation after preparation, contradictory
+histories and a dropped event. All 59 GPUI report checks passed. The
+real GFX step replay above waited for coverage and cannot exercise a
+queue replacement.

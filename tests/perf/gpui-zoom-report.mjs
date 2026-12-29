@@ -285,6 +285,27 @@ function regionPhases(row, from, to) {
     [metric, elapsedMs(times[i + 1], times[i + 2])]));
 }
 
+// An abandoned page has no covering view. Keep it on its selection even
+// when the worker observes cancellation after the next selection begins.
+function cancelledRegions(pair) {
+  const cancelled = [];
+  for (const [revision, row] of pair.regions ?? []) {
+    if (!("Cancelled" in row) || "Merged" in row || "Failed" in row) continue;
+    if ("SelectionEnded" in pair && elapsedMs(row.Requested, pair.SelectionEnded) === null) continue;
+    // A queued replacement has only Requested and Cancelled. Otherwise
+    // require an unambiguous prefix of the worker's normal stages.
+    const last = regionStages.findLastIndex(key => key in row);
+    const times = [pair.Selected, ...regionStages.slice(0, last + 1).map(key => row[key]), row.Cancelled];
+    if (last < 0 || !times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us))) continue;
+    const at = us => elapsedMs(pair.Selected, us);
+    cancelled.push({ revision, requestedAtMs: at(row.Requested), startedAtMs: at(row.Started),
+      ...("Decoded" in row && { decodedAtMs: at(row.Decoded) }),
+      ...("Prepared" in row && { preparedAtMs: at(row.Prepared) }),
+      cancelledAtMs: at(row.Cancelled) });
+  }
+  return cancelled.sort((a, b) => a.revision - b.revision);
+}
+
 // Older traces only identify a page if exactly one revision merged
 // between input and focus. Never use that fallback for explicit views.
 function firstRegion(pair) {
@@ -490,6 +511,7 @@ function timeline(results, requests, trace, senders) {
     };
     const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
     const neighbors = neighborTimeline(native.neighborProducers?.get(selection), pair.Selected);
+    const cancelled = cancelledRegions(pair);
     const artifact = artifactDelivery(pair, at);
     const ended = at("SelectionEnded");
     const worker = at("FullWorkerEnded");
@@ -508,6 +530,7 @@ function timeline(results, requests, trace, senders) {
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
       ...(artifact && { artifact }),
       ...(neighbors.length && { neighborProducers: neighbors }),
+      ...(cancelled.length && { cancelledRegions: cancelled }),
       ...(pair.views && { views: pair.views }),
       loupe: request("loupe"), full: request("full"),
       heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,

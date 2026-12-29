@@ -213,6 +213,22 @@ pub(crate) struct Job {
 }
 
 impl Job {
+    pub(crate) fn enqueue(
+        self,
+        queue: &Sender<Self>,
+        cancelled: impl FnOnce(usize, u64),
+    ) -> Result<(), String> {
+        // Replaced work never reaches run(). Its revision is local to the
+        // displaced selection, which may differ from the incoming one.
+        if let Some(old) = queue
+            .force_send(self)
+            .map_err(|_| "Region worker stopped")?
+        {
+            cancelled(old.id, old.revision);
+        }
+        Ok(())
+    }
+
     pub(crate) fn run(self, stale: impl Fn() -> bool) {
         let record = |stage: LoupeRegionStage| stage.record(self.id, self.revision);
         let cancelled = || self.reply.is_closed() || stale();
@@ -468,6 +484,43 @@ mod tests {
             .encode_image(&image::RgbImage::new(8, 8))
             .unwrap();
         Paged::new(Arc::new(LargeJpeg::open(bytes, None).unwrap()))
+    }
+
+    #[test]
+    fn region_queue_cancels_only_the_displaced_selection_and_revision() {
+        let page = page();
+        let (queue, worker) = async_channel::bounded(1);
+        let mut cancelled = Vec::new();
+        let mut enqueue = |id, revision| {
+            let (reply, response) = async_channel::bounded(1);
+            let job = Job {
+                id,
+                revision,
+                source: Arc::clone(&page.source),
+                missing: vec![Region {
+                    x: 0,
+                    y: 0,
+                    w: 8,
+                    h: 8,
+                }],
+                reply,
+            };
+            job.enqueue(&queue, |id, revision| cancelled.push((id, revision)))
+                .map(|()| response)
+        };
+        let first = enqueue(1, 1).unwrap();
+        let second = enqueue(1, 2).unwrap();
+        let next = enqueue(2, 1).unwrap();
+        assert!(first.is_closed() && second.is_closed());
+        let current = worker.try_recv().unwrap();
+        assert_eq!((current.id, current.revision), (2, 1));
+        assert!(!next.is_closed());
+        worker.close();
+        assert_eq!(
+            enqueue(2, 2).err().as_deref(),
+            Some("Region worker stopped")
+        );
+        assert_eq!(cancelled, [(1, 1), (1, 2)]);
     }
 
     #[test]

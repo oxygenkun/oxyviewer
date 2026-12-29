@@ -967,6 +967,9 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   放大、平移、折返、适屏、再放大列出回放操作。每步的 `inputAtMs` 和 `coveredAtMs` 从选中起算。
   `elapsedMs` 为两者之差。适屏计到预览升级，撤下原尺寸瓦片另见 `fit_proxy_ms`。
   只有明确关联的分页请求才有 `region`。输入前就已发起的请求不再计入这一步的解码耗时。
+- [被替换的分页请求](research/2026-12-30-gpui-neighbors.md#replacing-a-queued-page)单列在原选择的
+  `cancelledRegions` 中。按 `revision` 查请求与取消时刻。仍在排队时被替换的请求
+  `startedAtMs` 为空。上一张图退出后才返回的取消仍按上一张图的选择时间计算。
 - `loupe` 是底图请求，等级可能已是 Full。`full` 是独立的细节请求。
   相同 `job` 的 `producer` 只统计一次。排队、首次访问来源、进入解码和工作线程占用沿用
   Core 的微秒字段。首次返回临时图时，`mediaUs` 不含升级，`workerUs` 包含后续工作。

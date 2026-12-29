@@ -784,12 +784,9 @@ impl Services {
                 },
             )?);
         }
-        self.regions
-            .as_ref()
-            .unwrap()
-            .force_send(job)
-            .map(|_| ())
-            .map_err(|_| "Region worker stopped".into())
+        job.enqueue(self.regions.as_ref().unwrap(), |id, revision| {
+            oxy_core::resources::diagnostics::LoupeRegionStage::Cancelled.record(id, revision);
+        })
     }
 
     pub fn discard_pending_thumbnails(&self) {
