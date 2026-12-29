@@ -193,7 +193,7 @@ impl Loupe {
     }
 
     #[cfg(any(target_os = "macos", test))]
-    fn hidden_fit_for_release(
+    pub(super) fn hidden_fit_for_release(
         &mut self,
         image: &Arc<gpui::RenderImage>,
         zoom: bool,
@@ -994,15 +994,6 @@ impl Viewer {
         let mut dimensions = None;
         let frame = self.loupe_frame();
         let canvas = if let Some(frame) = &frame {
-            #[cfg(target_os = "macos")]
-            if let Some(photo) = &self.photo
-                && let Some(image) =
-                    self.loupe
-                        .hidden_fit_for_release(&photo.image, self.zoom, &self.services.warm)
-            {
-                // GPUI defers removal while either painted frame uses it.
-                let _ = window.drop_image(image);
-            }
             let (w, h) = frame.size;
             let fit = fitted_scale(self.loupe.viewport, frame.size, scale);
             let ready = self.photo.is_some() || frame.has_source_size;

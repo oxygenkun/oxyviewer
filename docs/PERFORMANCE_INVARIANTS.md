@@ -296,6 +296,8 @@ macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.m
 一个槽位，首批一张。保留用户设置，不主动补跑。
 严重压力下，[已被完整瓦片覆盖的适屏纹理](research/2026-12-29-gpui-handoff.md#releasing-a-hidden-fit-texture)
 可在下一次正常绘制时交还给 GPUI。只处理长边超过 512 的独立映射，保留 CPU 画面和所有瓦片。
+[网格或独立视频覆盖照片](research/2026-12-29-gpui-pressure.md#the-fit-texture-behind-the-grid)时，
+窗口在选择绘制内容前做同一次检查。
 正在放大、待处理缩放、拖动、分页、出错或缓存锁忙时跳过，同一选择的同一张图只尝试一次。
 不额外唤醒静止窗口。重新放大时导航图可重新上传，后续切回不再驱逐它。
 

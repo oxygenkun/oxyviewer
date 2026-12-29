@@ -443,6 +443,14 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
 
+只查 macOS [网格覆盖照片时的适屏纹理](research/2026-12-29-gpui-pressure.md#the-fit-texture-behind-the-grid)时，
+可用以下 Metal 离屏检查。编译后用时 0.22 秒，使用临时配置和合成 JPEG，注入内存压力信号。
+
+```sh
+cargo test --locked --release -p oxyviewer-gpui --features quality-check --bin oxyviewer-gpui -- \
+  grid_releases_the_hidden_fit_texture_under_pressure --ignored --nocapture
+```
+
 只改[邻图压力复核](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)、
 [网格切换后回收](research/2026-12-29-gpui-pressure.md#grid-selection-after-the-first-trim)、
 [缩放后立即平移](research/2026-12-29-gpui-pressure.md#zoom-and-pan-before-the-next-draw)、

@@ -125,6 +125,16 @@ impl Render for Viewer {
                 .bg(cx.theme().background)
                 .into_any_element();
         }
+        // The grid and standalone player keep the photo but skip photo_stage.
+        #[cfg(target_os = "macos")]
+        if let Some(photo) = &self.photo
+            && let Some(image) =
+                self.loupe
+                    .hidden_fit_for_release(&photo.image, self.zoom, &self.services.warm)
+        {
+            // GPUI defers removal while either painted frame uses it.
+            let _ = window.drop_image(image);
+        }
         if let Some(player) = &self.video
             && !self.gallery_video
         {

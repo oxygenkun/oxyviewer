@@ -338,3 +338,27 @@ leases or readers remaining. In that order, response times were 340.68,
 19.75, 18.13 and 18.87 ms. Focus and viewport took 923.70, 63.43, 160.52
 and 18.87 ms. The first three focus times were higher than in the prior
 single run. This is a geometry check, with no window latency conclusion.
+
+## The Fit texture behind the grid
+
+The grid and standalone video can keep a selected photo alive without
+drawing the loupe. On macOS, check whether its Fit texture can be released
+on the next ordinary viewer draw, before choosing which view to paint.
+The same checks still protect incomplete Full frames, zoom, pending input,
+dragging, paged images and busy caches. No additional redraw is scheduled.
+
+The Release Metal check opens a 4608 × 1024 gradient JPEG in an isolated
+profile, draws Fit, completes all five tiles and opens the grid. The test
+injects pressure and looks up the existing atlas entry without uploading it.
+It then returns to the same selection under normal pressure.
+
+| Mapped Fit bytes | Warning | Critical | Back in the loupe |
+| --- | ---: | ---: | ---: |
+| Before | 15,859,712 | 15,859,712 | 15,859,712 |
+| After | 15,859,712 | 0 | 0 |
+
+The CPU photo and five tile mappings survived. The check took 0.22 s
+after compilation. The separate quality run passed 15 scene comparisons
+and 40 edge checks in 10.85 s. This measures an atlas mapping under
+injected pressure. Process memory, OS pressure and the standalone video
+transition were outside this check.

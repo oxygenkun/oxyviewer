@@ -2,13 +2,15 @@
 pub(crate) mod camera;
 
 use crate::{
-    app::preview::drawable,
+    app::preview::{Photo, drawable},
     app::profile::Profile,
     app::services::{Request, Services},
+    browsing::grid::Thumbnail,
     loupe::Loupe,
     loupe::full::{Tile, Update},
 };
-use gpui::{HeadlessAppContext, RenderImage, div, prelude::*, px, size};
+use gpui::{HeadlessAppContext, RenderImage, WindowHandle, div, prelude::*, px, size};
+use gpui_kit::base::Root;
 use image::{Rgba, RgbaImage};
 use std::{sync::Arc, time::Duration};
 
@@ -294,10 +296,14 @@ fn collect_frame(
     Ok((frame, tiles))
 }
 
+fn start_services(profile: &Profile) -> Result<Services, String> {
+    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
+    Services::start(Arc::new(app), events, async_channel::bounded(1).0)
+}
+
 fn hif_pair() -> Result<(RgbaImage, RgbaImage), String> {
     let profile = Profile::new(true)?;
-    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
-    let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0)?;
+    let services = start_services(&profile)?;
     let result = (|| {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/fixtures/DSC00449.HIF")
@@ -641,6 +647,46 @@ pub(super) fn switch_folders(
     Ok(usize::from(SWITCHES))
 }
 
+fn workspace_images(
+    services: &Services,
+    file: &std::path::Path,
+) -> Result<(Photo, Thumbnail), String> {
+    let photo = services
+        .preview(Request::new(1, file.to_owned()))
+        .recv_blocking()
+        .map_err(|e| e.to_string())??;
+    let thumbnail = crate::browsing::grid::thumbnail(
+        &services.core,
+        file.to_owned(),
+        "quality-thumbnail".into(),
+        oxy_core::contracts::PreviewPriority::Visible,
+        || false,
+    )?;
+    Ok((photo, thumbnail))
+}
+
+fn open_viewer(
+    cx: &mut HeadlessAppContext,
+    services: Services,
+    setup: impl FnOnce(&mut crate::Viewer),
+) -> Result<(WindowHandle<Root>, gpui::Entity<crate::Viewer>), String> {
+    let mut model = None;
+    let win = cx
+        .open_window(size(px(1040.), px(640.)), |window, cx| {
+            let entity = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let mut viewer = crate::Viewer::new(services, Default::default(), focus, cx);
+                setup(&mut viewer);
+                viewer
+            });
+            model = Some(entity.clone());
+            cx.new(|cx| Root::new(entity, window, cx))
+        })
+        .map_err(|e| e.to_string())?;
+    Ok((win, model.unwrap()))
+}
+
 fn workspace() -> Result<(), String> {
     use crate::settings::Section;
     use crate::ui::tokens::Density;
@@ -660,9 +706,8 @@ b = ["marking.rating5", "marking.colorGreen"]
 "#,
     )
     .map_err(|e| e.to_string())?;
-    let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
-    let app = Arc::new(app);
-    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
+    let services = start_services(&profile)?;
+    let app = Arc::clone(&services.core);
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(gpui_kit::assets::AllAssets),
@@ -672,24 +717,13 @@ b = ["marking.rating5", "marking.colorGreen"]
     cx.update(crate::shell::actions::install);
     #[cfg(target_os = "macos")]
     video_overlay(&mut cx)?;
-    let mut model = None;
     let settings = crate::settings::Settings::snapshot_settings(&app)?;
     let mut queues = Some(app.queue_diagnostics.collect(std::time::Instant::now())?);
     let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/DSC00529.ARW")
         .canonicalize()
         .map_err(|e| e.to_string())?;
-    let photo = services
-        .preview(Request::new(1, file.clone()))
-        .recv_blocking()
-        .map_err(|e| e.to_string())??;
-    let thumbnail = crate::browsing::grid::thumbnail(
-        &app,
-        file.clone(),
-        "quality-thumbnail".into(),
-        oxy_core::contracts::PreviewPriority::Visible,
-        || false,
-    )?;
+    let (photo, thumbnail) = workspace_images(&services, &file)?;
     let mut details = Some(app.metadata_service.details(file.clone())?.details);
     let mut loaded = Some(photo);
     let mut loading_inspector = None;
@@ -702,20 +736,7 @@ b = ["marking.rating5", "marking.colorGreen"]
         .create_custom_tag(Some(group.id), "海岸")
         .map_err(|e| e.to_string())?;
     let tags = app.tags.custom_tags().map_err(|e| e.to_string())?;
-    let win = cx
-        .open_window(size(px(1040.), px(640.)), |window, cx| {
-            let entity = cx.new(|cx| {
-                let focus = cx.focus_handle();
-                window.focus(&focus, cx);
-                let mut viewer = crate::Viewer::new(services, Default::default(), focus, cx);
-                viewer.settings = settings;
-                viewer
-            });
-            model = Some(entity.clone());
-            cx.new(|cx| gpui_kit::base::Root::new(entity, window, cx))
-        })
-        .map_err(|e| e.to_string())?;
-    let model = model.unwrap();
+    let (win, model) = open_viewer(&mut cx, services, |view| view.settings = settings)?;
     let composed = win
         .update(&mut cx, |_, window, cx| {
             model.update(cx, |view, cx| {
@@ -3197,6 +3218,115 @@ b = ["marking.rating5", "marking.colorGreen"]
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires a Metal device"]
+    fn grid_releases_the_hidden_fit_texture_under_pressure() -> Result<(), String> {
+        use crate::shell::actions::Command;
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
+
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = Profile::new(true)?;
+        let services = start_services(&profile)?;
+        let app = Arc::clone(&services.core);
+        // Force a separate Fit and Full without filling the inactive texture budget.
+        let path = profile.paths().data_dir.join("fit.jpg");
+        image::RgbImage::from_fn(4608, 1024, |x, y| {
+            image::Rgb([(x / 19) as u8, (y / 5) as u8, 91])
+        })
+        .save(&path)
+        .map_err(|e| e.to_string())?;
+        let (photo, thumbnail) = workspace_images(&services, &path)?;
+        let fit = photo.image.id;
+        let renderer = gpui_platform::current_headless_renderer()
+            .map_err(|e| e.to_string())?
+            .ok_or("Missing Metal renderer")?;
+        let atlas = renderer.sprite_atlas();
+        let texture_bytes = |image_id| {
+            let key = gpui::RenderImageParams {
+                image_id,
+                frame_index: 0,
+            }
+            .into();
+            // Look up the actual mapping without creating one on a miss.
+            atlas
+                .get_or_insert_with(key, &mut || Ok(None))
+                .unwrap()
+                .map_or(0, |tile| atlas.texture_bytes(tile.texture_id))
+        };
+        let renderer = std::cell::RefCell::new(Some(renderer));
+        let mut cx = HeadlessAppContext::with_platform(
+            Arc::new(gpui::NoopTextSystem),
+            Arc::new(gpui_kit::assets::AllAssets),
+            move || Ok(renderer.take()),
+        );
+        cx.update(crate::ui::theme::init);
+        cx.update(crate::shell::actions::install);
+        let (win, model) = open_viewer(&mut cx, services, |view| {
+            view.layout.guide = crate::shell::guidance::Guide::Done;
+            view.count = 1;
+            view.session.selected = view.session.add(vec![path]);
+            view.grid.select(&view.session.visible, 0, false, false);
+            view.grid.images.insert(0, Some(thumbnail));
+            view.grid.shown = false;
+            view.management.cursor = 1;
+            view.photo = Some(photo);
+        })?;
+        wait_for_view(&mut cx, win.into(), &model, "Full", |v| v.loupe.done)?;
+        let tile_ids =
+            |v: &crate::Viewer| v.loupe.tiles.iter().map(|t| t.image.id).collect::<Vec<_>>();
+        let tiles = cx.update(|cx| tile_ids(model.read(cx)));
+        assert_eq!(tiles.len(), 5);
+        assert!(tiles.iter().all(|&id| texture_bytes(id) > 0));
+        let before = texture_bytes(fit);
+        assert!(before > 0);
+        let pixels = cx.capture_screenshot(win.into()).unwrap();
+        let step = |cx: &mut HeadlessAppContext, command, level| {
+            win.update(cx, |_, window, cx| {
+                model.update(cx, |view, cx| {
+                    view.services.warm.pressure_changed(level);
+                    view.run(&command, window, cx);
+                });
+            })
+            .unwrap();
+            cx.update_window(win.into(), |_, window, cx| window.draw(cx).clear(cx))
+                .unwrap();
+        };
+        step(&mut cx, Command::Grid, Warning);
+        assert_eq!(texture_bytes(fit), before);
+        step(&mut cx, Command::Grid, Critical);
+        let hidden = texture_bytes(fit);
+        assert!(tiles.iter().all(|&id| texture_bytes(id) > 0));
+        let retired = cx.update(|cx| {
+            let view = model.read(cx);
+            assert!(view.grid.shown);
+            view.loupe.retired_fit_texture
+        });
+        step(&mut cx, Command::Loupe, Normal);
+        let returned = texture_bytes(fit);
+        cx.update(|cx| {
+            let view = model.read(cx);
+            assert_eq!(view.session.selected, Some(0));
+            assert_eq!(view.count, 1);
+            assert_eq!(view.photo.as_ref().unwrap().image.id, fit);
+            assert!(!view.grid.shown && view.loupe.done && view.loupe.error.is_none());
+            assert_eq!(tile_ids(view), tiles);
+        });
+        assert!(tiles.iter().all(|&id| texture_bytes(id) > 0));
+        assert!(
+            pixels == cx.capture_screenshot(win.into()).unwrap(),
+            "Loupe pixels changed"
+        );
+        eprintln!("Grid Fit texture bytes warning={before} critical={hidden} returned={returned}");
+        drop(model);
+        drop(cx);
+        assert!(app.shutdown(Duration::from_secs(4)));
+        assert_eq!(hidden, 0);
+        assert_eq!(returned, 0);
+        assert_eq!(retired, Some(fit));
+        Ok(())
+    }
 
     fn pixel(x: u32) -> Update {
         Update::Pixels(Tile {
