@@ -431,11 +431,20 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.36 秒，GPUI 162 项、Core 27 项和媒体层 3 项通过，
-10 项外部样片或长测默认跳过。包含[邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
+沿用工作区的构建配置。复用编译产物时本机用时 2.47 秒，GPUI 165 项、Core 36 项和媒体层 9 项通过，
+11 项外部样片或长测默认跳过。包含[回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
+[邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
 按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 114 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
+仅在改动网格通知时追加实际事件双通道检查，选用包含 `quality-check` 的构建。
+真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
+只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --lib --bin oxyviewer-gpui -- selected_metadata_and_inbox
+```
 
 只改[内存压力处理](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)时，可用
 `cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- memory_pressure:: loupe::warm:: resources::neighbors::`。
@@ -1049,6 +1058,8 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   `publications` 与 `reads` 统计注册和读取的次数，`openPins` 是尚未观察到归还的持有数，
   `unmatchedEnds` 单列没有对应起点的归还。两者都不能替代退出时的注册表检查。
   `released` 统计最后一次显式归还后未再观察到续租的资源数。
+  新记录区分 UI 续租 `Renewed` 与再次交付的宽限期 `Refreshed`。
+  两者都会使旧归还时间失效。旧日志无法排除宽限期被延长的情形。
   `readTailAfterReleaseUs` 取每个资源跨越该次归还的读取中最晚结束的正尾时。
   记录点在注册表解锁后，同微秒按记录顺序复算，不能推断系统实际回收时刻。
   未开启、日志截断或丢行时 `leases` 为 null。[混合回放](research/2026-12-29-grid-work.md#following-native-pins-after-ui-release)

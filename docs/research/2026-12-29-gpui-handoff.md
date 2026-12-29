@@ -72,6 +72,65 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   switching_after_raw_neighbor_interim --ignored --test-threads=1
 ```
 
+## Leases during a RAW upgrade
+
+A final mixed-format window comparison stopped on the first frame of
+the baseline after the display locked. Terminated the test viewer. No
+window sample was obtained. Offscreen Release replay on the same M1
+and local SSD found two unclaimed UI leases at shutdown. These are
+five-second publication grace periods. The test checks immediately
+after Core shuts down, without waiting for expiration.
+
+Use a fresh isolated profile per case. Compare `559f8143` with
+`979ba15e` using the same quality-check build options. The first case
+uses 2043.ARW. The second prepends nikon_z50.JPG. The last appends
+DSC01419.HIF and 7M405992.HIF to the second. Counts are per process.
+
+| Input | Registrations before → after | Grace refreshes | UI leases at exit | Read leases at exit |
+| --- | ---: | ---: | ---: | ---: |
+| ARW | 4 → 3 | 0 → 0 | 1 → 0 | 0 → 0 |
+| JPEG, ARW | 8 → 7 | 3 → 1 | 2 → 0 | 0 → 0 |
+| JPEG, ARW, two HIFs | 10 → 9 | 3 → 1 | 2 → 0 | 0 → 0 |
+
+The short reproduction uses the Release binary built with
+`oxyviewer-gpui/quality-check`. Check for two completed selections,
+zero leases and reads, and a complete trace.
+
+```sh
+OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
+  target/release/oxyviewer-gpui --perf-zoom --offscreen \
+  tests/fixtures/cameras/nikon_z50.JPG tests/fixtures/cameras/2043.ARW
+```
+
+The second selection still reused the released neighbor address for a
+real Preview handoff. Previously, Full admission extended it twice more
+while probing an interim projection. The upgrade also registered a
+second copy of an insufficient embedded JPEG without returning it.
+Check Full eligibility before renewing the descriptor or registering a
+file. A read pin alone cannot justify replaying the address. The RAW
+planner still accepts a large enough camera JPEG and keeps the offline
+preview cache. The initial change also skipped managed Preview
+restoration. Its existing regression failed, so restrict the projection
+change to Full. The shared-subscriber test above now checks both lease
+counts and went from 2/0 to 0/0.
+
+Also replayed DSC00529.ARW, 1332.CR2, 1382.CR2, 1531.NEF and 2043.ARW
+in order. Four embedded Full deliveries and one developed Full completed.
+Both the HIF-only pair and a 36-JPEG grid drained. Across six final
+processes, 14 photo selections and 36 grid entries completed with zero
+leases, no dropped trace rows and the original three-second shutdown
+limit. Some replays overlapped compilation. Use them for delivery and
+ownership only.
+
+The GPUI quality run captured 136 images and passed its 15 fixed
+baseline comparisons. For separate camera checks use `check.py --full
+--system-raw --pinned 2043.ARW 1531.NEF`. Both previews met the 800/150 ms
+first/repeat budgets. The 5568 × 3712 NEF passed. The ARW failed the
+strict camera reference on both builds. Full channel errors were
+3.06/3.11/4.95 against a maximum of 3. System Full and Metal errors
+stayed below 0.86 and 0.63. Dimensions and reference errors matched
+exactly. Keep this failure separate from the lease fix.
+
 ## Grid notifications
 
 Use one instrumented Release executable on an M1 Mac at 60 Hz, local
@@ -202,3 +261,35 @@ and excludes 12 cancellations. No read pin or reservation remained.
 
 These are elapsed copy times under uncontrolled OS caching. They do
 not establish physical drive throughput. Removable storage is untested.
+
+## Rejected reservation before JPEG decode
+
+The [notification trial](#rejected-extension-to-the-loupe) exposed a
+missed handoff on the way to the fifth selection. Try preserving the
+nearest original JPEG earlier, while native decode is still running.
+Reserve the existing conversion slot before decode and let an immediate
+selection of that path keep it within the existing byte limit. Selection
+still requires a full byte and identity check to join a decode.
+
+Use a single temporary quality-check Release build after `6ad96c68`,
+including the volume trace. Alternate the two policies in six pairs
+of fresh windows with the same ten JPEGs, view and input delays.
+After the first three pairs, focus median improved but photo three
+missed the handoff twice. Repeat in reversed order.
+
+| Application proxy, ms | Control | Earlier reservation |
+| --- | ---: | ---: |
+| Full ready at zoom | 3/60 | 10/60 |
+| Response with a base, 54, P50 / P95 | 16.61 / 16.65 | 16.61 / 16.64 |
+| First response without a base, 6, median / max | 122 / 130.59 | 127.28 / 132.50 |
+| Focus and viewport, 60, P50 / P95 / max | 150 / 733.22 / 749.83 | 149.76 / 749.77 / 766.30 |
+| Third focus | 67/67/83/233/67/67 | 233/233/67/50/233/50 |
+| Seventh focus | 167/167/167/166/167/167 | 33/33/33/50/33/167 |
+| Ninth focus | 717/750/733/733/733/750 | 766/733/750/750/766/750 |
+
+The seventh selection often consumed completed tiles. The third
+selection sometimes arrived before neighbor decode had even started.
+The fifth selection joined or hit in all twelve runs, so these pairs
+do not establish a repair for that earlier miss. All 120 selections
+finished and the windows drained. Keep the original timing of the
+reservation. The trial switch and counters are absent from production.
