@@ -100,6 +100,9 @@ export function PerfHarness({
     if (openedRef.current) return;
     openedRef.current = true;
     perfMark("harness:start", { scenario: scenario.name });
+    // Otherwise a fast first page can submit a grid of thumbnails before
+    // the strip mounts, changing the cold workload between identical runs.
+    if (scenario.resourceStress === "filmstrip-scroll") useWorkspaceStore.getState().setView("loupe");
     void onOpenPath(scenario.folder);
   }, [onOpenPath, scenario]);
 

@@ -305,7 +305,10 @@ slots independently of the decoded-pixel budget, then runs the existing cache
 maintenance/read and resource-settlement checks.
 
 `filmstrip-scroll-hif` exercises the same continuous scroll probe horizontally
-with 80 HIF sources. Both scroll probes emit `*:moving` samples (displayed versus
+with 80 HIF sources. The filmstrip scenario enters Loupe before opening
+the folder so a grid mount cannot queue thumbnails ahead of the strip.
+For older runs check the initial requests before comparing results. A
+grid-first run has a different cold workload. Both scroll probes emit `*:moving` samples (displayed versus
 visible images) as well as stopped-viewport readiness. A locked or backgrounded
 WebView can clamp timers; such runs are not valid fast-scroll measurements.
 
