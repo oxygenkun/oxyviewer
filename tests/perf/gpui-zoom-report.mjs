@@ -39,8 +39,9 @@ function logRows(lines) {
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
       if (!pair || Object.hasOwn(row, pair[1])) throw new Error("Malformed or duplicate GPUI field");
-      if (atlasFields.includes(pair[1]) && (!/^\d+$/.test(pair[2]) || !Number.isSafeInteger(Number(pair[2])))) {
-        throw new Error("Invalid atlas measurement");
+      if ((atlasFields.includes(pair[1]) || pair[1] === "metal_bytes") &&
+          (!/^\d+$/.test(pair[2]) || !Number.isSafeInteger(Number(pair[2])))) {
+        throw new Error(`Invalid ${pair[1]} measurement`);
       }
       row[pair[1]] = /^\d+(\.\d+)?$/.test(pair[2]) ? Number(pair[2]) : pair[2];
     }
@@ -68,6 +69,8 @@ function retainedBytes(measurements) {
   let peak = null;
   let atlasPeak = null;
   let completeAtlas = true;
+  let metalPeak = null;
+  let completeMetal = true;
   let frames = 0;
   for (const row of measurements) {
     if (!("offscreen" in row)) continue;
@@ -91,8 +94,14 @@ function retainedBytes(measurements) {
       atlasPeak = { selection: row.offscreen, images: row.atlas_images, textures: row.atlas_textures,
         bytes: row.atlas_bytes, logicalBytes: total };
     }
+    completeMetal &&= "metal_bytes" in row;
+    if (completeMetal && (!metalPeak || row.metal_bytes > metalPeak.bytes)) {
+      metalPeak = { selection: row.offscreen, bytes: row.metal_bytes, logicalBytes: total,
+        atlasBytes: atlasFields.every(key => key in row) ? row.atlas_bytes : null };
+    }
   }
-  return peak ? { frames, maxima, peak, atlasPeak: completeAtlas ? atlasPeak : null } : null;
+  return peak ? { frames, maxima, peak, atlasPeak: completeAtlas ? atlasPeak : null,
+    metalPeak: completeMetal ? metalPeak : null } : null;
 }
 
 function logResources(text, measurements) {

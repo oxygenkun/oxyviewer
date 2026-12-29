@@ -550,3 +550,29 @@ reuse the compiled workspace. The GPUI command covered all 109 default
 GPUI tests selected by the two separate browse and zoom Rust filters.
 The five WebView files covered HEIF canvas and progress, media leases,
 RAW preview and Full predecode. All 54 tests passed in 1.62 seconds.
+
+## Metal allocation at frame boundaries
+
+With `OXY_GPUI_ATLAS=1`, sample the single Metal device after opening
+the headless renderer. A frame records `currentAllocatedSize` alongside
+the GPUI atlas lookup without creating textures. Multiple devices
+leave the device sample absent. Production builds have no sampler.
+
+M1, Release with quality checks, one fresh profile per row, simulated
+60 Hz, zoom without pan, macOS `/usr/bin/time -l`. Alternate
+nikon_z50.JPG and sony_a7r_v.JPG twice. For HIF use DSC00449.HIF then
+DSC04673.HIF with `OXY_GPUI_HIF_SHARPEN` set to 0 or 1. These are
+diagnostic observations. All three runs drained leases and reads.
+
+| Sequence | Samples | Logical peak | Atlas peak | Metal peak | Logical at Metal peak | Atlas at Metal peak | Peak RSS | Peak footprint |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| JPEG | 113 | 337.7 | 127.1 | 128.5 | 186.9 | 127.1 | 1046.7 | 990.2 |
+| HIF, sharpening off | 32 | 131.7 | 15.1 | 434.3 | 36.8 | 15.1 | 1234.2 | 1080.5 |
+| HIF, sharpening on | 43 | 131.7 | 15.1 | 680.1 | 6.8 | 11.1 | 1341.7 | 1072.8 |
+
+All sizes in MiB. Device allocation peaked on selection three for JPEG
+and two for each HIF run. The atlas alone misses most of the device
+allocation during HIF work. Samples cannot isolate the decoder from the
+two temporary sharpening buffers, reveal device residency or bound
+between-frame spikes. These views overlap on unified memory. Neither
+summing them nor subtracting them from RSS gives a scratch budget.

@@ -219,6 +219,7 @@ test("reports one simultaneous pixel peak separately from per-owner maxima and p
   assert.equal(resources.retainedBytes.peak.neighbors, 0);
   assert.equal(resources.retainedBytes.peak.total, 112);
   assert.equal(resources.retainedBytes.atlasPeak, null);
+  assert.equal(resources.retainedBytes.metalPeak, null);
   assert.equal(resources.peakRssBytes, 2048);
   assert.deepEqual(resources.seconds, { wall: 3.4, user: 4.1, kernel: 0.2 });
   assert.throws(() => gpuiZoomReport([timed.replace("photo=35", "photo=-1")]), /bytes/);
@@ -246,6 +247,20 @@ test("reports the texture allocation peak with logical pixels from that same fra
   });
   assert.equal(retainedBytes.peak.total, 112);
   assert.equal(peakRssBytes, 12345678);
+  const device = resources(first + atlas + " metal_bytes=9000000", second + next + " metal_bytes=12000000");
+  assert.deepEqual(device.retainedBytes.metalPeak, {
+    selection: 2, bytes: 12000000, logicalBytes: 112, atlasBytes: 4194304,
+  });
+  assert.deepEqual(device.retainedBytes.atlasPeak, retainedBytes.atlasPeak);
+  const missing = resources(first + atlas + " metal_bytes=1", second + next);
+  assert.equal(missing.retainedBytes.metalPeak, null);
+  assert.deepEqual(missing.retainedBytes.atlasPeak, retainedBytes.atlasPeak);
+  assert.deepEqual(resources(first + " metal_bytes=0").retainedBytes.metalPeak, {
+    selection: 1, bytes: 0, logicalBytes: 87, atlasBytes: null,
+  });
+  for (const value of ["-1", "0.5", "9007199254740992", "NaN"]) {
+    assert.throws(() => resources(first, second + " metal_bytes=" + value), /metal_bytes/);
+  }
   const none = resources(first + " atlas_images=0 atlas_textures=0 atlas_bytes=0");
   assert.equal(none.retainedBytes.atlasPeak.bytes, 0);
   for (const incomplete of [[first, second + next], [first + atlas, second + " atlas_bytes=0"]]) {

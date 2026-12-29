@@ -734,7 +734,12 @@ node tests/perf/gpui-zoom-report.mjs target/atlas.log
 纹理字节和同帧逻辑字节。只查询仍持有的图像第 0 帧，按纹理编号去重。
 缺失的映射不会触发上传。旧日志或采样不完整时为 `null`。
 一张纹理可能含多个图块和空白空间，结果不涵盖其他 GPU 资源。
-不要与逻辑像素或进程 RSS 相加。纹理采样和时延对照分轮执行。
+单一 Metal 设备的 macOS 还会采集 `currentAllocatedSize`。
+`retainedBytes.metalPeak` 记录采到的设备分配峰值、该帧的选择、逻辑像素和图集字节。
+多设备、其他平台或采样不完整时该项为 `null`。
+设备分配可能包含图集、原生解码和锐化的临时资源，也可能漏掉两帧之间的峰值。
+它不代表驻留量。各项与进程 RSS 分别报告，不能相加。
+纹理采样和时延对照分轮执行。参见[单设备实测](research/2026-12-29-gpui-window.md#metal-allocation-at-frame-boundaries)。
 
 只改超大 JPEG 区域解码时，以下命令使用五张本地 GFX 100 系列样片，
 在 Release 下核对 30 个视口与顺序解码的逐字节差异，并覆盖取消和奇数边界。

@@ -325,3 +325,31 @@ and no assembly. A separate synthetic check compares each BGRA byte
 including alpha and partial edges, rejects a stale generation and takes
 each region once. Cancellation releases the last unread region. The
 unsharpened camera suite uses a different path.
+
+## Rejected sharing without sharpening
+
+Repeat the first five paths from [the Metal comparison](#sharing-the-metal-display-frame)
+with `OXY_GPUI_HIF_SHARPEN=0`, a fresh profile per window and the same
+GPUI Release build options on the M1. A publishes RGBA tiles. B passes
+regions of the canonical cache frame to the native consumer. Six pairs,
+alternating AB and BA, 30 zooms per version. The first three pairs
+suggested slower focus so the same order was repeated. All windows
+closed with zero read and UI leases. Each version had 24 inputs with a
+base and none with Full ready.
+
+| Interval in ms | A P50 / P95 / max | B P50 / P95 / max |
+| --- | ---: | ---: |
+| Native publication | 28 / 51 / 55 | <1 / <1 / <1 |
+| Response, base ready | 16.6 / 16.6 / 16.8 | 16.6 / 16.6 / 16.7 |
+| Focus, base ready | 166.6 / 200.0 / 216.5 | 166.6 / 233.2 / 249.9 |
+| All focus | 166.6 / 358.8 / 389.9 | 183.1 / 404.1 / 405.7 |
+| All viewport | 166.7 / 364.3 / 389.9 | 183.2 / 404.1 / 405.8 |
+| All Full merged | 198.7 / 391.2 / 430.9 | 206.0 / 436.3 / 436.5 |
+
+First responses in ms were 140/116/114/175/122/114 and
+123/131/141/139/137/133. First focus was 390/350/347/359/355/348
+and 390/364/341/406/404/366. Peak RSS ranged over 2136–2237 and
+2185–2210 MiB. Native completion excludes the consumer's conversion
+and merge. Keep the original unsharpened path. Faster publication did
+not translate into faster focus. This leaves the separately measured
+whole-frame Metal sharpening path unchanged.

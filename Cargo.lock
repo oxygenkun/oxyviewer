@@ -6352,6 +6352,7 @@ dependencies = [
  "icu_locale_core",
  "image",
  "jiff 0.2.46",
+ "objc2-metal 0.3.2",
  "oxy-core",
  "oxy-media",
  "raw-window-handle",

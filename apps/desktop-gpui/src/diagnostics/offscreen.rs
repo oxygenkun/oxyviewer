@@ -59,7 +59,29 @@ fn atlas_usage(atlas: &dyn PlatformAtlas, ids: &HashSet<ImageId>) -> Result<Atla
     })
 }
 
-fn sample(view: &Viewer, atlas: Option<&dyn PlatformAtlas>) -> Result<(), String> {
+// GPUI doesn't expose the renderer's device. Only attribute allocations when
+// there is exactly one choice, without selecting a GPU or creating a renderer.
+#[cfg(target_os = "macos")]
+fn metal_probe(enabled: bool) -> impl Fn() -> Option<usize> {
+    use objc2_metal::{MTLCopyAllDevices, MTLDevice};
+
+    let device = enabled
+        .then(|| MTLCopyAllDevices())
+        .filter(|devices| devices.len() == 1)
+        .and_then(|devices| devices.firstObject());
+    move || device.as_ref().map(|device| device.currentAllocatedSize())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn metal_probe(_: bool) -> impl Fn() -> Option<usize> {
+    || None
+}
+
+fn sample(
+    view: &Viewer,
+    atlas: Option<&dyn PlatformAtlas>,
+    metal_bytes: Option<usize>,
+) -> Result<(), String> {
     let mut seen = HashSet::new();
     let mut bytes = |image: &RenderImage| unique_bytes(&mut seen, image);
     let photo = view.photo.as_ref().map_or(0, |p| bytes(&p.image));
@@ -73,7 +95,7 @@ fn sample(view: &Viewer, atlas: Option<&dyn PlatformAtlas>) -> Result<(), String
         .map(|t| bytes(&t.image))
         .sum();
     let (recent, neighbors) = view.services.warm.retained_bytes();
-    let extra = if let Some(atlas) = atlas {
+    let mut extra = if let Some(atlas) = atlas {
         let AtlasUsage {
             images,
             textures,
@@ -83,6 +105,10 @@ fn sample(view: &Viewer, atlas: Option<&dyn PlatformAtlas>) -> Result<(), String
     } else {
         String::new()
     };
+    if let Some(bytes) = metal_bytes {
+        use std::fmt::Write;
+        write!(extra, " metal_bytes={bytes}").unwrap();
+    }
     println!(
         "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles} interim={interim}{extra}",
         view.count
@@ -366,6 +392,7 @@ fn replay(mode: Replay) -> Result<(), String> {
         if track_atlas && atlas.is_none() {
             return Err("Atlas measurement requires a headless renderer".into());
         }
+        let metal_bytes = metal_probe(track_atlas);
         let model = model.unwrap();
         if switch && let Replay::Scroll(root) = &mode {
             return super::quality::switch_folders(&mut cx, win.into(), &model, root);
@@ -414,7 +441,7 @@ fn replay(mode: Replay) -> Result<(), String> {
                             let done = v.step_scroll(window, cx);
                             // Avoid walking the retained directory on every scroll frame.
                             if done && atlas.is_some() {
-                                sample(v, atlas)?;
+                                sample(v, atlas, metal_bytes())?;
                             }
                             if done && v.grid.requests != count {
                                 return Err(format!(
@@ -449,7 +476,7 @@ fn replay(mode: Replay) -> Result<(), String> {
                             {
                                 return Err("Unexpected photo in replay".to_string());
                             }
-                            sample(v, atlas)?;
+                            sample(v, atlas, metal_bytes())?;
                             v.step_zoom(window, cx)
                         }
                     })
