@@ -422,6 +422,15 @@ function imageRequests(rows) {
     // A later hit can have a different resource from the original producer.
     // Only follow the observed descriptor. An Interim may be replaced again.
     const descriptor = admission.event === "hit" ? admission : end;
+    // A cancelled Core Image call can supply a different job's terminal
+    // JPEG. Require an explicit link and the matching published descriptor.
+    const donor = quantity(end?.reused_raw_job);
+    const source = jobs.get(end?.reused_raw_job);
+    const reused = donor !== undefined && donor !== Number(admission.job)
+      && level === "Full" && source?.level === "Full" && source.producer?.cancelled === true
+      && Number.isSafeInteger(optional(source.end.first_decode_us))
+      && end.accepted === "true" && Number.isSafeInteger(optional(end.serial))
+      && descriptor.serial === end.serial;
     const lifetime = resource => resource ? {
       openPins: resource.openPins,
       requestToLastUnpinUs: elapsed(consumer.us, resource.unpinned),
@@ -430,6 +439,7 @@ function imageRequests(rows) {
     const requests = consumer.level === "Full" ? full : preview;
     requests.set(id, {
       job: Number(admission.job), admission: admission.event,
+      ...(reused ? { reusedRawJob: donor } : {}),
       admissionUs: elapsed(consumer.us, admission.queued_us ?? admission.us),
       resource: lifetime(resourceFor(descriptor)),
       // Only the original consumer is known to have requested both stages.

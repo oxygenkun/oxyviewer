@@ -55,7 +55,14 @@ enum WorkRole {
 // A failed record can outlive both calls. Only a waiting foreground
 // request owns this slot, never the running-work table.
 #[cfg(target_os = "macos")]
-type StagedWaiter = Mutex<Option<(u64, BackendOutput)>>;
+type StagedWaiter = Mutex<Option<StagedRaw>>;
+
+#[cfg(target_os = "macos")]
+pub(super) struct StagedRaw {
+    generation: u64,
+    pub(super) output: BackendOutput,
+    pub(super) trace_job: Option<u64>,
+}
 
 #[cfg(target_os = "macos")]
 pub(super) struct NativeStage {
@@ -95,7 +102,7 @@ impl NativeStage {
         }
     }
 
-    pub(super) fn offer(&self, generation: u64, output: BackendOutput) {
+    pub(super) fn offer(&self, generation: u64, output: BackendOutput, trace_job: Option<u64>) {
         let Some(work) = self
             .producer
             .get()
@@ -109,20 +116,25 @@ impl NativeStage {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .upgrade();
         if let Some(slot) = slot {
+            let staged = StagedRaw {
+                generation,
+                output,
+                trace_job,
+            };
             *slot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((generation, output));
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(staged);
         }
     }
 
-    pub(super) fn take(&self, generation: u64) -> Option<BackendOutput> {
-        let (expected, output) = self
+    pub(super) fn take(&self, generation: u64) -> Option<StagedRaw> {
+        let staged = self
             .receiver
             .get()?
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()?;
-        (expected == generation).then_some(output)
+        (staged.generation == generation).then_some(staged)
     }
 }
 
@@ -1378,7 +1390,7 @@ mod tests {
             let output = artifacts.temporary_jpeg().unwrap();
             std::fs::write(&*output, jpeg()).unwrap();
             let path = output.to_path_buf();
-            owner.offer(generation, output);
+            owner.offer(generation, output, None);
             path
         };
         let wait = |priority, request: &CacheRequest, root: &Path| {

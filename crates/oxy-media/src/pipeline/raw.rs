@@ -675,7 +675,7 @@ fn render_developed(
         #[cfg(not(target_os = "macos"))]
         let destination = artifacts.temporary_jpeg()?;
         #[cfg(target_os = "macos")]
-        let (started, destination, reused) = {
+        let (started, destination, reused, origin_job) = {
             let staged = stage
                 .filter(|_| backend == RawBackend::AppleCoreImage)
                 .and_then(|stage| stage.take(generation));
@@ -688,10 +688,13 @@ fn render_developed(
                 })?);
             }
             let started = started.get_or_insert_with(std::time::Instant::now);
-            let destination = staged.map_or_else(|| artifacts.temporary_jpeg(), Ok)?;
+            let (destination, origin_job) = match staged {
+                Some(file) => (file.output, file.trace_job),
+                None => (artifacts.temporary_jpeg()?, None),
+            };
             // Both the sensor queue and staging lock can outlast a selection.
             super::input::check_cancelled(cancellation)?;
-            (started, destination, reused)
+            (started, destination, reused, origin_job)
         };
         let mut completed_facts = None;
         let mut decode_ms = None;
@@ -735,7 +738,7 @@ fn render_developed(
                 && result.is_ok()
                 && let Some(stage) = stage
             {
-                stage.offer(generation, destination);
+                stage.offer(generation, destination, cancellation.trace_job());
             }
             return Err(MediaError::Cancelled);
         }
@@ -824,6 +827,10 @@ fn render_developed(
                     generation,
                     request,
                 )?;
+                #[cfg(target_os = "macos")]
+                if let Some(job) = origin_job {
+                    cancellation.record_raw_reuse(job);
+                }
                 result.diagnostics = Some(crate::types::PreviewDiagnostics {
                     backend: Some(format!("{backend:?}")),
                     decode_ms,
@@ -966,6 +973,7 @@ mod tests {
             )
         };
         let neighbor = CancellationToken::timed();
+        neighbor.set_trace_job(19);
         let selected = CancellationToken::timed();
         let (old, current) = thread::scope(|scope| {
             let worker = scope.spawn(|| upgrade(PreviewPriority::Preload, &neighbor));
@@ -983,6 +991,8 @@ mod tests {
         let old = old.map(settle);
         let full = settle(current.unwrap());
         assert!(matches!(old, Err(MediaError::Cancelled)));
+        assert_eq!(neighbor.reused_raw_job(), None);
+        assert_eq!(selected.reused_raw_job(), Some(19));
         assert_eq!(full.satisfaction, Some(MediaSatisfaction::Satisfied));
         assert_eq!((full.width, full.height), (7952, 5304));
         let source = full.image_facts.unwrap().source;

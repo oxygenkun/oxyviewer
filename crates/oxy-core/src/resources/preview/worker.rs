@@ -173,6 +173,7 @@ impl RenderQueue {
             )
         };
         trace::record(|| {
+            cancellation.set_trace_job(valid_at);
             format!(
                 "event=start job={valid_at} level={:?} priority={:?} slots={} volume={:?}",
                 source_revision.level,
@@ -324,6 +325,8 @@ impl RenderQueue {
             .expect("preview queue lock poisoned")
             .finish_preview(&key, &request);
         trace::record(|| {
+            use std::fmt::Write;
+
             let mut line = format!(
                 "event=end job={valid_at} consumers={} accepted={} serial={:?} {}",
                 waiters.len(),
@@ -335,13 +338,15 @@ impl RenderQueue {
             // upgrade shares the token, so this is still the job's first
             // decode, not necessarily the start of a second decoder.
             if is_interim {
-                use std::fmt::Write;
                 write!(
                     line,
                     " first_decode_us={:?}",
                     trace::timestamp_us(cancellation.decode_started_at())
                 )
                 .expect("write to trace string");
+            }
+            if let Some(job) = cancellation.reused_raw_job() {
+                write!(line, " reused_raw_job={job}").expect("write to trace string");
             }
             line
         });

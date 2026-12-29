@@ -171,3 +171,24 @@ requires a cancelled old result and a satisfied 7952 × 5304 sensor
 result from the same revision without a second decode. The test failed
 on the old path. A separate temporary-cache test covers clear,
 incompatible requests, a replaced source, departed readers and cleanup.
+
+### Tracing reused development
+
+With tracing on, record a process-local job number at worker start.
+The media layer copies only that number alongside a transferred file.
+Record reuse after the receiving request successfully publishes. A
+cancelled producer still occupies its worker for the measured interval.
+The consumer's wait for that file is not another decode. Confirming a
+WebView frame additionally requires a matching satisfied viewport.
+
+An offscreen Nikon Z50 to 2043.ARW run had job 19 enter the decoder
+at 390492 µs, cancel at 522242 and end at 1237239. Job 27 ended at
+1255138 with `first_decode_us=None reused_raw_job=19`. The report
+linked job 27 to 19, with zero open pins on either of the selected
+request's resources. Replaying earlier recordings without an explicit
+link left the original job unknown. All three reports retained the
+separate initial media and worker durations.
+
+```sh
+node --test tests/perf/{preview-work,gpui-zoom-report,zoom-smoke}.test.mjs
+```

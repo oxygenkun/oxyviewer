@@ -76,8 +76,12 @@ function fullTimings(marks, native) {
 function neighborCoverage(native, samples) {
   const requests = samples.flatMap(sample => sample.fullRequests ?? []);
   if (!requests.some(row => row?.native && row.queuedToResultMs !== null)) return null;
-  const shown = new Set(requests.filter(row => row?.native && row.resultToFullFrameMs !== null)
-    .map(row => row.native.job));
+  const shown = new Set();
+  for (const row of requests) {
+    if (!row?.native || row.resultToFullFrameMs === null) continue;
+    shown.add(row.native.job);
+    if (row.native.reusedRawJob !== undefined) shown.add(row.native.reusedRawJob);
+  }
   const groups = Map.groupBy(native.neighbors, ([job]) => shown.has(job));
   const summarizeJobs = confirmed => {
     const jobs = (groups.get(confirmed) ?? []).map(([, job]) => job);

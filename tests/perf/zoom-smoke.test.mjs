@@ -443,6 +443,25 @@ test("reports each Full retry and distinguishes an early result from a late view
   assert.equal(retry.native, null);
 });
 
+test("a RAW donor counts once only after the new job has a matching viewport", () => {
+  const report = ordinaryReport();
+  report.nativeLines.splice(0, 7,
+    "preview_trace us=100 event=request id=neighbor-id level=Full priority=Preload",
+    "preview_trace us=300 event=start job=42 level=Full priority=Preload",
+    "preview_trace us=330 event=enqueue id=neighbor-id job=42 queued_us=200",
+    "preview_trace us=800 event=request id=selected-id level=Full priority=Loupe",
+    "preview_trace us=810 event=enqueue id=selected-id job=43 queued_us=810",
+    "preview_trace us=850 event=start job=43 level=Full priority=Loupe",
+    "preview_trace us=950 event=end job=42 cancelled=true first_decode_us=Some(400)",
+    "preview_trace us=990 event=end job=43 accepted=true serial=Some(8) cancelled=false reused_raw_job=42");
+  const detail = () => zoomReport([report]).sessions[0].neighborFull;
+  assert.equal(detail().confirmed.starts, 1);
+  assert.equal(detail().confirmed.cancelled, 1);
+  delete report.marks.find(mark => mark.name === "zoom:viewport" && mark.detail.selection === 2).detail.fullValidAt;
+  assert.equal(detail().confirmed.starts, 0);
+  assert.equal(detail().unconfirmed.starts, 1);
+});
+
 test("a cancelled neighbor can still supply a verified frame and a different job can populate disk only", () => {
   const report = ordinaryReport();
   const lines = report.nativeLines;

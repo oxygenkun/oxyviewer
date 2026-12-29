@@ -527,6 +527,38 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
   assert.equal(cancelled[1].full.producer.cancelToEndUs, 20);
 });
 
+test("attributes reused RAW development to the cancelled decoder without inventing another decode", () => {
+  const events = [
+    stage(2, 200, "Selected"),
+    "preview_trace us=100 event=request id=neighbor-1-0-1 level=Full priority=Preload",
+    "preview_trace us=120 event=enqueue id=neighbor-1-0-1 job=19 queued_us=110",
+    "preview_trace us=130 event=start job=19 level=Full",
+    "preview_trace us=150 event=media_return job=19 serial=Some(5) decode_us=None",
+    "preview_trace us=210 event=request id=full-2 level=Full priority=Loupe",
+    "preview_trace us=220 event=enqueue id=full-2 job=27 queued_us=215",
+    "preview_trace us=230 event=start job=27 level=Full",
+    "preview_trace us=250 event=media_return job=27 serial=Some(7) decode_us=None",
+    "preview_trace us=480 event=end job=19 cancelled=true cancelled_us=Some(200) first_decode_us=Some(170)",
+    "preview_trace us=510 event=end job=27 accepted=true serial=Some(8) cancelled=false first_decode_us=None reused_raw_job=19",
+    "preview_trace dropped=0",
+  ];
+  const run = (from, to) => gpuiZoomReport([[log, ...events].join("\n").replace(from, to)])
+    .sessions[0].timeline[1].full;
+  const full = run("", "");
+  assert.equal(full.job, 27);
+  assert.equal(full.reusedRawJob, 19);
+  assert.equal(full.producer.startToDecodeUs, null);
+  assert.equal(full.producer.interimToDecodeUs, null);
+  assert.equal(run(" reused_raw_job=19", "").reusedRawJob, undefined);
+  for (const replacement of ["reused_raw_job=27", "reused_raw_job=-1", "reused_raw_job=123"]) {
+    assert.equal(run("reused_raw_job=19", replacement).reusedRawJob, undefined);
+  }
+  assert.equal(run("accepted=true", "accepted=false").reusedRawJob, undefined);
+  assert.equal(run("job=19 level=Full", "job=19 level=Preview").reusedRawJob, undefined);
+  assert.equal(run("cancelled=true", "cancelled=false").reusedRawJob, undefined);
+  assert.equal(run("enqueue id=full-2 job=27", "hit id=full-2 job=27 serial=Some(9)").reusedRawJob, undefined);
+});
+
 test("keeps GPUI HEIF timing within one process and rejects fallback IDs", () => {
   const win = JSON.parse(windowReport);
   const trace = [stage(1, 100, "Selected"),

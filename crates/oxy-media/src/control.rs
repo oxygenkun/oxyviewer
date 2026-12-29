@@ -21,6 +21,8 @@ pub const fn loupe_worker_count() -> usize {
 
 #[derive(Debug, Default)]
 struct Timings {
+    job: OnceLock<u64>,
+    reused_raw: OnceLock<u64>,
     cancel: OnceLock<Instant>,
     source: OnceLock<Instant>,
     decode: OnceLock<Instant>,
@@ -45,6 +47,30 @@ impl CancellationToken {
 
     pub fn cancelled_at(&self) -> Option<Instant> {
         self.timings.as_ref()?.cancel.get().copied()
+    }
+
+    /// Process-local trace identity. Never used for matching or admission.
+    pub fn set_trace_job(&self, job: u64) {
+        if let Some(timings) = &self.timings {
+            let _ = timings.job.set(job);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn trace_job(&self) -> Option<u64> {
+        self.timings.as_ref()?.job.get().copied()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_raw_reuse(&self, job: u64) {
+        if let Some(timings) = &self.timings {
+            let _ = timings.reused_raw.set(job);
+        }
+    }
+
+    /// Original decoder of a successfully published, reused RAW development.
+    pub fn reused_raw_job(&self) -> Option<u64> {
+        self.timings.as_ref()?.reused_raw.get().copied()
     }
 
     /// First instrumented source access, including a reused mapping.
@@ -89,6 +115,24 @@ impl CancellationToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn raw_reuse_only_links_traced_jobs() {
+        let plain = CancellationToken::default();
+        plain.set_trace_job(7);
+        plain.record_raw_reuse(4);
+        assert_eq!(plain.trace_job(), None);
+        assert_eq!(plain.reused_raw_job(), None);
+
+        let current = CancellationToken::timed();
+        let worker = current.clone();
+        worker.set_trace_job(7);
+        worker.record_raw_reuse(4);
+        assert_eq!(current.trace_job(), Some(7));
+        assert_eq!(current.reused_raw_job(), Some(4));
+        assert_eq!(current.decode_started_at(), None);
+    }
 
     #[test]
     fn first_media_attempt_is_shared_only_by_timed_tokens() {
