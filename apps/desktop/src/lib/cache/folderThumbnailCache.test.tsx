@@ -631,9 +631,9 @@ it.each(["pagehide", "clear", "pressure", "hidden"])("bounds queued Blob bytes a
   for (const next of ["limited-b", "limited-c"]) {
     await Promise.all(Array.from({ length: 150 }, (_, i) => retainFolderThumbnail(asset(String(i)), input())));
     setBrowserImageResourceScope(next);
-    expect(getFolderThumbnailStats()).toMatchObject({ retiringUrls: 128, retiringBytes: 32 * 1024 * 1024 });
+    expect(getFolderThumbnailStats()).toMatchObject({ retiringUrls: 64, retiringBytes: 16 * 1024 * 1024 });
   }
-  expect(revokeUrl).toHaveBeenCalledTimes(300 - 128);
+  expect(revokeUrl).toHaveBeenCalledTimes(300 - 64);
   if (reason === "pagehide") window.dispatchEvent(new Event("pagehide"));
   else if (reason === "hidden") {
     vi.spyOn(document, "hidden", "get").mockReturnValue(true);

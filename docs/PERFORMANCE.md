@@ -165,7 +165,8 @@ if already visited.
 
 On a folder change, the WebView detaches the old images immediately.
 Only encoded Blob URLs can wait for retirement, up to 4,096 URLs and
-32 MiB total. Excess URLs are revoked synchronously. Hidden pages and
+[16 MiB total](research/2026-12-29-grid-work.md#foreground-frame-after-retiring-urls).
+Excess URLs are revoked synchronously. Hidden pages and
 cache pressure drain the queue. For memory comparisons, keep [process
 RSS and decoded image counts](research/2026-12-29-grid-work.md#web-content-memory-over-twenty-switches)
 separate.

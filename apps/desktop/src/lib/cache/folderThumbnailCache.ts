@@ -102,7 +102,8 @@ export function useFolderThumbnailGeneration(): number {
 
 // Only encoded Blob URLs can outlive a directory switch. Never queue an
 // Image, native descriptor or path that could refer to a new generation.
-const MAX_RETIRING_BYTES = 32 * 1024 * 1024;
+// Larger backlogs delayed the first WebKit frame even with short revoke slices.
+const MAX_RETIRING_BYTES = 16 * 1024 * 1024;
 const MAX_RETIRING_URLS = 4096;
 const URLS_PER_SLICE = 128;
 const RETIRE_INTERVAL_MS = 1000 / 120;
