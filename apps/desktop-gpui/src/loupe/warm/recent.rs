@@ -93,7 +93,7 @@ pub(crate) struct Preview {
 #[derive(Default)]
 pub(super) struct Recent {
     pub(super) generation: u64,
-    selected: PathBuf,
+    selected: Option<PathBuf>,
     replacements: usize,
     entries: VecDeque<(Identity, Arc<Preview>)>,
 }
@@ -125,7 +125,7 @@ impl Recent {
         if let Some(index) = self
             .entries
             .iter()
-            .position(|(key, _)| key.path == self.selected)
+            .position(|(key, _)| Some(&key.path) == self.selected.as_ref())
         {
             self.entries.swap(0, index);
             // When comparing the latest pair, dropping the other Fit
@@ -165,6 +165,27 @@ pub(crate) struct Selection {
 }
 
 impl Warm {
+    // The undo window already moved the selection and excluded this path
+    // from new neighbor batches. A previously admitted digest can still
+    // be running. Leave other paths, active readers and Full claims alone.
+    pub(crate) fn retire_hidden(&self, path: &std::path::Path) {
+        let mut state = self.0.lock().unwrap();
+        state.publishing.take_if(|entry| entry.path == path);
+        let neighbors: Vec<_> = state.entries.extract_if(.., |e| e.path == path).collect();
+        let recent = &mut state.recent;
+        if recent.selected.as_deref() == Some(path) {
+            // An explicit reopen during undo may still have a Fit to pack.
+            recent.selected = None;
+        }
+        let preview = recent
+            .entries
+            .iter()
+            .position(|(k, _)| k.path == path)
+            .and_then(|i| recent.entries.remove(i));
+        drop(state);
+        drop((neighbors, preview));
+    }
+
     // Capture before dispatch. A delayed job must not repopulate a cleared
     // cache, even when it starts after the clear.
     #[cfg(test)]
@@ -196,9 +217,9 @@ impl Warm {
         // the previous selection protected during an earlier pressure wake.
         let wake = !loupe
             && state.pressure.is_critical()
-            && state.recent.selected != path
+            && state.recent.selected.as_deref() != Some(path)
             && !(state.recent.entries.is_empty() && state.entries.is_empty());
-        path.clone_into(&mut state.recent.selected);
+        path.clone_into(state.recent.selected.get_or_insert_default());
         state.recent.generation += 1;
         let selection = state.recent.selection(self);
         let waiter = state.waiter.take();
@@ -227,7 +248,7 @@ impl Warm {
         let neighbors: Vec<_> = state
             .entries
             .extract_if(.., |entry| {
-                entry.path != state.recent.selected
+                Some(&entry.path) != state.recent.selected.as_ref()
                     && !(load.is_none() && entry.nearest && entry.pixels.storage_bytes() <= cap)
             })
             .collect();
@@ -306,6 +327,7 @@ impl Selection {
         budget: usize,
     ) -> bool {
         if self.generation != state.recent.generation
+            || state.recent.selected.is_none()
             || state.pressure.is_critical()
             || size > budget
         {
@@ -977,6 +999,66 @@ mod tests {
         assert!(next.current());
         next.remember(key(2), &frame, 202);
         assert_eq!(next.get(&key(2)).unwrap().source_bytes, 202);
+    }
+
+    #[test]
+    fn confirmed_removal_releases_only_the_hidden_photos_pixels() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+
+        let cache = Warm::default();
+        let frame = opaque(8, 6);
+        let hidden = key(1).path;
+        let other = key(2).path;
+        let first = cache.select_for(&hidden, true);
+        first.remember(key(1), &frame, 101);
+        let reader = first.get(&key(1)).unwrap();
+        let batch = cache.begin(&[hidden.clone(), other.clone()]);
+        let source = || Pixels::Source(NativePixels::Rgba(RgbaImage::new(8, 6)));
+        cache.put(batch, hidden.clone(), b"hidden", None, source());
+        cache.put(batch, other.clone(), b"other", None, source());
+        let current = cache.select_for(&other, true);
+        current.remember(key(2), &frame, 102);
+        cache.pressure_changed(MemoryPressure::Critical);
+        cache.trim_idle();
+        // The last pair and nearest neighbor survive pressure during undo.
+        assert_eq!(Arc::strong_count(&reader), 2);
+        assert!(cache.contains(&hidden));
+        let free = current.available();
+
+        cache.retire_hidden(&hidden);
+        assert_eq!(current.available() - free, 8 * 6 * (3 + 4));
+        assert_eq!(Arc::strong_count(&reader), 1);
+        assert_eq!(reader.pixels.unpack(), *frame.buffer());
+        assert!(current.get(&key(1)).is_none());
+        assert!(!cache.contains(&hidden));
+        assert_eq!(current.get(&key(2)).unwrap().source_bytes, 102);
+        assert!(cache.take(&other, b"other", None).is_some());
+    }
+
+    #[test]
+    fn confirmed_removal_revokes_a_late_digest_and_fit_but_allows_a_new_visit() {
+        let cache = Warm::default();
+        let path = key(1).path;
+        let batch = cache.begin(std::slice::from_ref(&path));
+        let pending = cache
+            .publishing(batch, 0, path.clone(), (8, 6), false)
+            .unwrap();
+        // The path can be opened explicitly during the undo window.
+        let reopened = cache.select_for(&path, true);
+        cache.retire_hidden(&path);
+        pending.put(
+            b"old",
+            None,
+            Pixels::Source(NativePixels::Rgba(RgbaImage::new(8, 6))),
+        );
+        let frame = opaque(8, 6);
+        reopened.remember(key(1), &frame, 101);
+        assert!(reopened.current());
+        assert_eq!(reopened.available(), LIMIT);
+
+        let next = cache.select_for(&path, true);
+        next.remember(key(1), &frame, 201);
+        assert_eq!(next.get(&key(1)).unwrap().source_bytes, 201);
     }
 
     #[test]

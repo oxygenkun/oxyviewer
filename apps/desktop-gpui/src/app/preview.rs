@@ -351,6 +351,12 @@ mod tests {
             let stats = services.core.media_resources.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         }
+        // Model the grid moving on during undo, then a successful removal.
+        // Only retire CPU pixels. The camera fixture stays in place.
+        services.select_grid(Request::new(5, path.with_file_name("next.JPG")));
+        assert_eq!(services.warm.retained_sample().0, (2731 * 4096 * 3, 0));
+        services.warm.retire_hidden(&path);
+        assert_eq!(services.warm.retained_sample().0, (0, 0));
         assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 

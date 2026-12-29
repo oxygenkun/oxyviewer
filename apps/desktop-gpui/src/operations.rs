@@ -354,6 +354,7 @@ impl Viewer {
                             if let Some((i, image)) =
                                 view.grid.retire_hidden(&mut view.session, &path)
                             {
+                                view.services.warm.retire_hidden(&path);
                                 if let Some(image) = image {
                                     cx.drop_image(image.image, None);
                                 }

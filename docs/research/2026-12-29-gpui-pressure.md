@@ -473,3 +473,32 @@ previews took 280.19 / 4.80 and 267.20 / 4.76 ms. A single five-photo
 mixed run finished in 3.40 s with scanning and 3.24 s without. Index
 and tag work finished in 532 and 556 ms. Neither run lost trace events
 or left outstanding leases or reads.
+
+## Releasing hidden photos after successful removal
+
+The undo window hides the selected paths and moves to a new selection
+or clears it. Preserve the recent Fit and the prefetched image during
+this window. Only when the operation succeeds and the current session
+retires a hidden path, remove its cached pixels and withdraw any
+publication still hashing that path. Subsequent batches use the visible
+order. An earlier batch registers publication before checking its
+selection, so a late digest cannot write the retired path back.
+
+An explicit reopen can start a new Fit while undo is available. Remove
+its cache destination on success without cancelling the selection, a
+borrowed reader or a Full decode. A later selection can cache the path
+normally. The cache releases pixel buffers outside the lock. The file
+operation, recovery and undo decisions are unchanged.
+
+With simulated critical pressure the protected pair and nearest
+neighbor retained an 8 × 6 Fit and a full image after removal. The new
+tests recover those 336 bytes of shared capacity, preserve the other
+photo and keep the borrowed Fit readable. A late digest and Fit also
+left 336 bytes before this fix and now retain zero. The existing
+`standalone_jpeg_interim_yields_to_fit_and_is_not_cached` test uses the
+Nikon Z50 JPEG with an isolated profile. After moving to the next grid
+selection the recent cache still held 33,558,528 bytes. Simulating the
+successful retirement released that entire charge. This test took
+0.94 s after compilation. It never requests a filesystem removal.
+These figures describe cache capacity. Other holders can keep the
+pixels resident.
