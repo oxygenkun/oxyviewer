@@ -53,6 +53,7 @@ pub(super) const OPENGL_INIT_PARAMS: i32 = 2;
 pub(super) const OPENGL_FBO: i32 = 3;
 #[cfg(target_os = "linux")]
 pub(super) const FLIP_Y: i32 = 4;
+pub(super) const BLOCK_FOR_TARGET_TIME: i32 = 12;
 pub(super) const SKIP_RENDERING: i32 = 13;
 pub(super) const SW_SIZE: i32 = 17;
 pub(super) const SW_FORMAT: i32 = 18;

@@ -152,6 +152,74 @@ fn native_surface_matrix() {
 }
 
 #[test]
+#[ignore = "requires macOS GPU and local libmpv"]
+fn first_surface_after_playing_seek_contains_the_requested_frame() {
+    use crate::video::{Control, OutputTarget};
+    use std::io::Write;
+
+    // Encode the frame number as eight luma bars. A status timestamp can
+    // precede the IOSurface by a frame, so inspect the first surface itself.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("numbered.y4m");
+    let mut video = std::fs::File::create(&path).unwrap();
+    writeln!(video, "YUV4MPEG2 W320 H180 F24:1 Ip A1:1 C420jpeg").unwrap();
+    let mut frame = vec![128; 320 * 270];
+    for index in 0..96 {
+        for row in frame[..320 * 180].as_chunks_mut::<320>().0 {
+            for (bit, bar) in row.as_chunks_mut::<40>().0.iter_mut().enumerate() {
+                bar.fill(if index & (1 << bit) == 0 { 16 } else { 235 });
+            }
+        }
+        writeln!(video, "FRAME").unwrap();
+        video.write_all(&frame).unwrap();
+    }
+    drop(video);
+    let source = crate::source::observe_file(&path).unwrap();
+    let (commands, input) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let _decoder = Decoder::start(&source, input, OutputTarget::Surface, move |result| {
+        let _ = tx.send(result);
+    })
+    .unwrap();
+    let first = |generation| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let packet = rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+                .unwrap();
+            if packet.status.generation == generation {
+                return packet;
+            }
+        }
+    };
+    drop(first(0));
+    for (i, ms) in [471, 1258, 347, 1824, 250, 1037, 2045, 347]
+        .into_iter()
+        .enumerate()
+    {
+        let generation = i as u64 + 1;
+        commands.send(Control::Seek { generation, ms }).unwrap();
+        let packet = first(generation);
+        assert!(!packet.status.paused && !packet.status.ended);
+        let index = read_pixels(&packet, |pixels, stride| {
+            let mut index = 0_u64;
+            for bit in 0..8 {
+                let green = pixels[90 * stride + (40 * bit + 20) * 4 + 1];
+                assert!(!(48..208).contains(&green));
+                index |= u64::from(green >= 128) << bit;
+            }
+            index
+        });
+        let actual = (index * 1000 + 12) / 24;
+        assert!(
+            actual.abs_diff(ms) < 110,
+            "{ms} ms → frame {index} at {actual} ms"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires macOS GPU, local libmpv and video-fixtures.sh"]
 fn leased_surfaces_block_reuse_and_resume_after_release() {
     let root = PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURES").unwrap());

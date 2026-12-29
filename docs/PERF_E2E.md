@@ -353,6 +353,23 @@ The 800/150 ms first-preview budgets are unchanged.
 是否仍在运行。最后切换到树形视图，验证根目录和逐层导航后切回平铺。
 自动采样的 `tags:tree-*` 和 `tags:page-*` 包括 IPC 往返。
 
+### macOS 视频定位短测
+
+已按[播放探针](../CONTRIBUTING.md#experimental-video-playback)准备 Release 运行库时，
+第一条会生成临时 24 fps 视频，直接读取每次定位后的首个 IOSurface 中的帧号。
+第二条使用两个本地视频的绝对路径，检查切换、音量偏好、打开期间连续控制和关闭。
+建议用无声夹具。只改其中一条路径时可单独运行。
+
+```sh
+OXY_VIDEO_RUNTIME="$PWD/target/release/video" \
+  cargo test --locked --release -p oxy-media --lib first_surface_after_playing_seek -- --ignored
+OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VIDEO_ALTERNATE="$second" \
+  cargo test --locked --release -p oxy-core --features oxy-media/video-probes --lib -- volume_follows_new_clips rapid_controls_during_open shutdown_stops_playback --ignored --test-threads=1
+```
+
+统计定位延迟时单跑 `native_playing_seeks`，避免像素读回影响计时。
+分别记录单次定位与连续定位最后一次请求到对应代次首帧的延迟，另核对位置偏差和后续播放。
+
 ### 放大期间插入视频和后台扫描
 
 在独立的测试目录顶层准备 30 张不同照片，以及 `video-playback` 生成的

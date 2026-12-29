@@ -113,9 +113,14 @@ impl<'a> Renderer<'a> {
     }
 
     pub fn skip(&mut self) {
+        // libmpv also waits for presentation on skipped updates by default.
+        // No frame is published here. Keep the render thread available for
+        // the first accepted frame after a seek, which still uses mpv timing.
         let mut skip = 1_i32;
+        let mut block = 0_i32;
         let mut params = [
             param(sys::SKIP_RENDERING, ptr::from_mut(&mut skip).cast()),
+            param(sys::BLOCK_FOR_TARGET_TIME, ptr::from_mut(&mut block).cast()),
             param(0, ptr::null_mut()),
         ];
         // SAFETY: synchronous update without an output surface during seek.

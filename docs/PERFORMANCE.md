@@ -64,7 +64,10 @@ with a release host and the packaged libraries. The timeline reflects the accept
 The playback worker coalesces pending seeks and can replace an in-progress seek after
 libmpv signals its start. Only a restart for the new timeline can resume frame
 delivery. Measure from the last request to the first matching surface, then
-check that playback advances. The [video target](tasks/video-playback-plan.md)
+check that playback advances. Discarded render updates skip libmpv's
+presentation wait. Delivered frames still use normal timing. On macOS,
+[check the frame number](PERF_E2E.md#macos-视频定位短测) separately from
+timing the seek. The [video target](tasks/video-playback-plan.md)
 of 500 ms P95 is for a visible frame on 1080p30 footage with keyframes at most
 two seconds apart. Surface arrival alone cannot establish that result.
 

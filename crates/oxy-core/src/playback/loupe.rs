@@ -647,15 +647,47 @@ mod tests {
         assert!(state.pending.is_empty());
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
+    #[cfg_attr(
+        target_os = "macos",
+        ignore = "requires macOS GPU, libmpv, OXY_VIDEO_FIXTURE and OXY_VIDEO_ALTERNATE"
+    )]
     fn volume_follows_new_clips_and_flushes_on_immediate_shutdown() {
+        // macOS starts decoding without waiting for a host window. Exercise
+        // both sessions with live clips before checking the saved profile.
+        #[cfg(target_os = "macos")]
+        let (picked, gallery, root, bytes, modified) = {
+            let picked = PathBuf::from(std::env::var_os("OXY_VIDEO_FIXTURE").unwrap());
+            let other = PathBuf::from(std::env::var_os("OXY_VIDEO_ALTERNATE").unwrap());
+            let source = crate::files::observe_file(&other).unwrap();
+            let root = source.canonical_path.parent().unwrap().to_owned();
+            (
+                picked,
+                source.canonical_path,
+                root,
+                source.size_bytes,
+                source.modified_at_ms,
+            )
+        };
+        #[cfg(not(target_os = "macos"))]
+        let (picked, gallery, root, bytes, modified) =
+            ("one.mp4".into(), "two.mov".into(), "gallery".into(), 1, 2);
+        #[cfg(target_os = "macos")]
+        let wait_for_frame = |clip: &VideoSession| {
+            let started = std::time::Instant::now();
+            while clip.state().unwrap().width == 0 {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("audio.json");
         std::fs::write(&path, br#"{"level":101,"muted":false}"#).unwrap();
         let preferences = VideoPreferences::load(path.clone());
         let runtime = CoreRuntime::default();
-        let first = VideoSession::open(&runtime, &preferences, "one.mp4".into()).unwrap();
+        let first = VideoSession::open(&runtime, &preferences, picked).unwrap();
+        #[cfg(target_os = "macos")]
+        wait_for_frame(&first);
         assert_eq!(first.state().unwrap().audio, VideoAudio::default());
         for level in 1..=35 {
             first
@@ -663,15 +695,11 @@ mod tests {
                 .unwrap();
         }
         drop(first);
-        let second = VideoSession::open_gallery(
-            &runtime,
-            &preferences,
-            "two.mov".into(),
-            "gallery".into(),
-            1,
-            2,
-        )
-        .unwrap();
+        let second =
+            VideoSession::open_gallery(&runtime, &preferences, gallery, root, bytes, modified)
+                .unwrap();
+        #[cfg(target_os = "macos")]
+        wait_for_frame(&second);
         let audio = second.state().unwrap().audio;
         assert_eq!(audio.audible(), 35);
         second
