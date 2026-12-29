@@ -951,7 +951,7 @@ mod tests {
         use crate::{DiskMediaCache, pipeline::artifact::with_app_publication};
         use fs2::FileExt;
         use std::{
-            sync::{TryLockError, mpsc},
+            sync::mpsc,
             thread,
             time::{Duration, Instant},
         };
@@ -989,7 +989,7 @@ mod tests {
         let timeout = Duration::from_secs(2);
         let deadline = Instant::now() + timeout;
         let blocked = loop {
-            if matches!(extraction.try_lock(), Err(TryLockError::WouldBlock)) {
+            if extraction.try_lock().is_none() {
                 break true;
             }
             if worker.is_finished() || Instant::now() >= deadline {
@@ -1002,7 +1002,7 @@ mod tests {
         let result = rx.recv_timeout(timeout).unwrap();
         worker.join().unwrap();
         assert!(blocked, "neighbor never acquired the extraction lock");
-        assert!(extraction.try_lock().is_ok());
+        assert!(extraction.try_lock().is_some());
         assert!(
             token.source_started_at().is_none(),
             "started RAW extraction after cancellation"

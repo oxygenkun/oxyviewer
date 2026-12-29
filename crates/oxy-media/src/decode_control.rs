@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
-        Arc, Condvar, LazyLock, Mutex, MutexGuard, Weak,
+        Arc, Condvar, LazyLock, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -27,9 +27,9 @@ static PIXEL_INPUT_GATE: DecodeGate = DecodeGate::with_budget(1, 512 * 1024 * 10
 // the foreground decode gate needed by the newly selected HEIF.
 static HEIF_SESSION_CACHE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
-// Per-file locks coalesce duplicate cache work after the global decode gate has
-// selected the next source. Shared by every format.
-static DECODE_LOCKS: LazyLock<Mutex<HashMap<String, Weak<Mutex<()>>>>> =
+// Per-source locks coalesce duplicate cache work across render levels.
+type SourceLock = parking_lot::Mutex<()>;
+static DECODE_LOCKS: LazyLock<Mutex<HashMap<String, Weak<SourceLock>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static DECODE_LOCK_ACQUISITIONS: AtomicUsize = AtomicUsize::new(0);
 
@@ -272,7 +272,7 @@ pub(crate) fn try_acquire_heif_session_cache_write() -> Option<impl Drop> {
 /// Returns the shared lock for one source. The registry stores only weak
 /// references, so browsing new files cannot retain one mutex per source for
 /// the lifetime of the process. Callers own the `Arc` while locking it.
-pub(crate) fn file_lock(cache_key: &str) -> Arc<Mutex<()>> {
+pub(crate) fn file_lock(cache_key: &str) -> Arc<SourceLock> {
     let mut locks = DECODE_LOCKS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -285,33 +285,30 @@ pub(crate) fn file_lock(cache_key: &str) -> Arc<Mutex<()>> {
     if let Some(lock) = locks.get(cache_key).and_then(Weak::upgrade) {
         return lock;
     }
-    let lock = Arc::new(Mutex::new(()));
+    let lock = Arc::new(SourceLock::new(()));
     locks.insert(cache_key.to_owned(), Arc::downgrade(&lock));
     lock
 }
 
-fn reclaim_file_locks(locks: &mut HashMap<String, Weak<Mutex<()>>>) {
+fn reclaim_file_locks(locks: &mut HashMap<String, Weak<SourceLock>>) {
     locks.retain(|_, lock| lock.strong_count() > 0);
 }
 
 pub(crate) fn acquire_file_lock<'a>(
-    lock: &'a Mutex<()>,
+    lock: &'a SourceLock,
     cancelled: &impl Fn() -> bool,
-) -> Result<MutexGuard<'a, ()>, crate::MediaError> {
-    loop {
-        if cancelled() {
-            return Err(crate::MediaError::Cancelled);
-        }
-        match lock.try_lock() {
-            Ok(guard) => return Ok(guard),
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
-                return Ok(poisoned.into_inner());
+) -> Result<parking_lot::MutexGuard<'a, ()>, crate::MediaError> {
+    // Wake on release. The timeout bounds how long a waiter can go
+    // without checking cancellation while a decoder still owns the lock.
+    while !cancelled() {
+        if let Some(guard) = lock.try_lock_for(Duration::from_millis(25)) {
+            if cancelled() {
+                break;
             }
-            Err(std::sync::TryLockError::WouldBlock) => {
-                std::thread::sleep(Duration::from_millis(25));
-            }
+            return Ok(guard);
         }
     }
+    Err(crate::MediaError::Cancelled)
 }
 
 /// Keep the single large RAW working set separate from source decoding.
@@ -511,55 +508,43 @@ mod tests {
     #[test]
     fn file_lock_reuses_identity_and_does_not_block_different_sources() {
         let first = file_lock("test-file-lock-identity-a");
-        let first_guard = first.lock().unwrap();
-        assert!(matches!(
-            first.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ));
+        let first_guard = first.lock();
+        assert!(first.try_lock().is_none());
         // Acquiring another source while the first is held must not retain
         // the registry mutex or accidentally serialize all source work.
         let other = file_lock("test-file-lock-identity-b");
-        let other_guard = other.lock().unwrap();
+        let other_guard = other.lock();
         assert!(!Arc::ptr_eq(&first, &other));
         drop(other_guard);
         drop(first_guard);
 
         let again = file_lock("test-file-lock-identity-a");
-        let again_guard = again.lock().unwrap();
+        let again_guard = again.lock();
         assert!(Arc::ptr_eq(&first, &again));
-        assert!(matches!(
-            first.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ));
+        assert!(first.try_lock().is_none());
         drop(again_guard);
-        assert!(first.try_lock().is_ok());
+        assert!(first.try_lock().is_some());
     }
 
     #[test]
     fn file_lock_recovers_after_a_source_decode_panics() {
+        // Keep the same lock alive across unwinding.
+        let source = file_lock("test-file-lock-poison");
         let result = std::panic::catch_unwind(|| {
             let source = file_lock("test-file-lock-poison");
-            let _guard = source.lock().unwrap();
+            let _guard = source.lock();
             panic!("simulate a failed source decode");
         });
         assert!(result.is_err());
-        let source = file_lock("test-file-lock-poison");
-        let guard = source
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // The weak registry may reclaim the poisoned mutex when the panicking
-        // owner drops its final Arc; either way, subsequent work can proceed.
-        assert!(matches!(
-            source.try_lock(),
-            Err(std::sync::TryLockError::WouldBlock)
-        ));
+        let guard = source.try_lock().expect("decoder left source locked");
+        assert!(source.try_lock().is_none());
         drop(guard);
     }
 
     #[test]
     fn waiting_for_source_lock_observes_cancellation() {
         let source = file_lock("test-file-lock-cancellation");
-        let _guard = source.lock().unwrap();
+        let _guard = source.lock();
         let cancelled = std::sync::atomic::AtomicBool::new(false);
         let started = Instant::now();
         let result = acquire_file_lock(&source, &|| {
@@ -571,6 +556,53 @@ mod tests {
 
         assert!(matches!(result, Err(crate::MediaError::Cancelled)));
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn source_lock_handoff_rechecks_cancellation() {
+        let source = file_lock("test-source-lock-handoff-cancel");
+        let neighbor = std::cell::Cell::new(Some(source.lock()));
+        let token = crate::control::CancellationToken::default();
+        let result = acquire_file_lock(&source, &|| {
+            // Selection changes after the waiter samples its flag, just
+            // before the previous owner releases this source.
+            let cancelled = token.is_cancelled();
+            token.cancel();
+            drop(neighbor.take());
+            cancelled
+        });
+        assert!(matches!(result, Err(crate::MediaError::Cancelled)));
+        assert!(source.try_lock().is_some());
+    }
+
+    #[test]
+    #[ignore = "isolated release-to-acquisition timing probe"]
+    fn source_lock_handoff_latency() {
+        let timeout = Duration::from_secs(2);
+        for hold_ms in [1, 5, 10] {
+            let source = file_lock("test-source-lock-handoff-latency");
+            let neighbor = source.lock();
+            let selected = Arc::clone(&source);
+            let (tx, rx) = mpsc::channel();
+            let worker = thread::spawn(move || {
+                let ready = std::cell::Cell::new(Some(tx));
+                let start = Instant::now();
+                let _guard = acquire_file_lock(&selected, &|| {
+                    if let Some(ready) = ready.take() {
+                        ready.send(()).unwrap();
+                    }
+                    start.elapsed() >= timeout
+                })
+                .unwrap();
+                Instant::now()
+            });
+            rx.recv_timeout(timeout).unwrap();
+            thread::sleep(Duration::from_millis(hold_ms));
+            let released = Instant::now();
+            drop(neighbor);
+            let delay = worker.join().unwrap().duration_since(released);
+            eprintln!("hold_ms={hold_ms} handoff_us={}", delay.as_micros());
+        }
     }
 
     #[test]

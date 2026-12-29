@@ -51,6 +51,7 @@ libc.workspace = true
 libheif-rs.workspace = true
 memchr = "2"
 oxy-metadata-parser = { path = "../oxy-metadata-parser" }
+parking_lot.workspace = true
 png = "=0.18.1"
 roxmltree = "=0.21.3"
 serde.workspace = true

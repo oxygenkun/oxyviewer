@@ -6293,6 +6293,7 @@ dependencies = [
  "libloading 0.8.9",
  "memchr",
  "oxy-metadata-parser",
+ "parking_lot 0.13.0",
  "png",
  "raw-window-handle",
  "roxmltree",
