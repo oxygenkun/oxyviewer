@@ -987,3 +987,51 @@ zero errors and stopped with no leases. Callback spacing alone cannot
 attribute time spent waiting to GPU, other threads or the window system.
 These totals do not identify the duration of an individual framework
 task. No thread clock or persistent profile override remains in the app.
+
+## Holding distant thumbnails during RAW zoom
+
+The [single reader trial](#a-single-reader-during-explicit-raw-zoom)
+changed concurrency. These two separate trials withheld only the
+directory warm cursor, keeping all four slots, visible requests,
+nearby requests and running jobs. Keep the original RAW policy after
+both trials.
+
+Use M1 Release offscreen with local APFS, warm OS cache, a fresh
+profile per process, both preview traces, atlas sampling and the
+0/50/150/500 ms cycle. Each trial toggled one decision inside one
+temporary quality build based on `16f382b9` with the pending
+[cache retirement fix](2026-12-29-gpui-pressure.md#releasing-hidden-photos-after-successful-removal).
+No files were removed during these runs. The first set uses the
+[ten RAWs starting at 2043.ARW](2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade).
+The second starts at 1332.CR2 and continues with 1382.CR2, 1531.NEF
+through 1534.NEF, then 1575, 1599, 1623 and 1624.CR2.
+
+A is unchanged. B waits for a visible zoom tile after any drawable
+base in trial 1, or only after a fitted photo in trial 2. Use AB, BA,
+AB for the first set in trial 1 and BA, AB, BA for the second set.
+Reverse both orders in trial 2. Repeat the second set with reversed
+order after its slow ninth photo. All 30 processes drained their
+leases and reads with no trace drops. A disk space guard stopped the
+driver between pairs in trial 2. Resume from the next unused pair.
+
+| Trial and first file | A / B response P95 with base, ms | A viewport P50 / P95 / max, ms | B viewport P50 / P95 / max, ms | Ready per arm |
+| --- | ---: | ---: | ---: | ---: |
+| 1, ARW | 32.46 / 31.54 | 211.45 / 1203.68 / 1210.47 | 210.69 / 1162.85 / 1176.36 | 3/30 |
+| 1, CR2 | 26.47 / 25.71 | 139.75 / 318.70 / 338.27 | 165.71 / 339.38 / 352.83 | 6/30 |
+| 2, ARW | 33.64 / 24.56 | 290.06 / 1171.89 / 1214.95 | 220.05 / 1158.85 / 1194.09 | 3/30 |
+| 2, CR2 | 24.09 / 25.67 | 137.96 / 320.48 / 323.89 | 150.55 / 336.70 / 340.57 | 6/30 |
+| 2, CR2 repeat | 25.81 / 25.01 | 135.38 / 338.35 / 350.40 | 149.01 / 339.22 / 353.57 | 6/30 |
+
+Both trials moved all four distant starts past the first detail on
+2043.ARW. They still finished before leaving. In trial 1 the first
+viewport took 1204, 1210, 1185 ms in A and 1176, 1163, 1157 ms in B.
+With 1332.CR2 instead, some held calls continued into the second
+selection in all three B runs. The overall viewport median rose 26 ms.
+
+In trial 2 the first ARW viewport took 1215, 1172, 1162 ms in A and
+1159, 1194, 1157 ms in B. A had a 238.63 ms response on photo nine.
+In all twelve CR2 sessions all four distant requests were already
+submitted before Fit arrived. The viewport median was still higher in
+both B groups. These records cannot attribute that difference to the
+hold. The trial reduced overlap for the first ARW with no consistent
+latency benefit across the sets. Remove the trial code.
