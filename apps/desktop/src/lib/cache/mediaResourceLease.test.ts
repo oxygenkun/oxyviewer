@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { releaseMediaResource } from "@/lib/api";
-import { mediaResourceOwners, releaseUnretainedMediaResource, retainMediaResource } from "./mediaResourceLease";
+import { lastMediaRelease, mediaResourceOwners, releaseUnretainedMediaResource, retainMediaResource } from "./mediaResourceLease";
 
 vi.mock("@/lib/api", () => ({ releaseMediaResource: vi.fn(async () => {}) }));
 
@@ -27,9 +27,24 @@ describe("shared media resource ownership", () => {
     const next = retainMediaResource("strict");
     await Promise.resolve();
     expect(releaseMediaResource).not.toHaveBeenCalled();
+    expect(lastMediaRelease("strict")).toBeUndefined();
     next();
     await Promise.resolve();
     expect(releaseMediaResource).toHaveBeenCalledExactlyOnceWith("strict");
+  });
+
+  it("distinguishes repeat releases and forgets old handoffs", async () => {
+    retainMediaResource("repeat")();
+    await Promise.resolve();
+    const first = lastMediaRelease("repeat");
+    expect(first).toBeDefined();
+    retainMediaResource("repeat")();
+    await Promise.resolve();
+    expect(lastMediaRelease("repeat")).not.toBe(first);
+    for (let i = 0; i < 128; i++) releaseUnretainedMediaResource("older-" + i);
+    await Promise.resolve();
+    expect(lastMediaRelease("repeat")).toBeUndefined();
+    expect(lastMediaRelease("older-127")).toBeDefined();
   });
 
   it("keeps the original group at zero when a released descriptor is remounted", async () => {

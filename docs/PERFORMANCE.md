@@ -894,7 +894,10 @@ unmount. This avoids a second protocol read for a hidden image on the
 same card. A visible or selected card can still show the native image
 while that transfer is pending. After a failed copy, an offscreen card
 [waits for any pending refresh](research/2026-12-29-grid-work.md#retrying-an-offscreen-thumbnail-during-replacement)
-before retrying the same URL directly. See [the protocol read counts](research/2026-12-29-grid-work.md#offscreen-thumbnail-transfers).
+before retrying the same URL directly. A [recently released URL](research/2026-12-29-grid-work.md#confirming-a-thumbnail-after-release)
+without cached pixels waits for the existing lease renewal on a small
+same-folder card. The request for a fresh registration starts immediately.
+See [the protocol read counts](research/2026-12-29-grid-work.md#offscreen-thumbnail-transfers).
 
 Small encoded thumbnails are fetched into a browser-owned Blob and decoded once.
 At up to 512 pixels on the longest edge, that Blob URL and decoded image are

@@ -18,7 +18,7 @@ import {
 } from "@/lib/cache/browserImageCache";
 import { previewRequestSignal, retainPreviewRequest } from "@/lib/preview/previewRequestLifetime";
 import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
-import { retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
+import { lastMediaRelease, retainMediaResource, releaseUnretainedMediaResource } from "@/lib/cache/mediaResourceLease";
 import { noteFullRenewal, noteSelectedFullDecode, releasedFullPreload, useImageProjection } from "@/lib/projection/imageProjection";
 import {
   assetRenderQueryKey,
@@ -285,10 +285,23 @@ export function Thumbnail({
   const [confirmedFull, setConfirmedFull] = useState<string>();
   const waitForLease = releasedFull && releasedFull !== confirmedFull && source === fullSource?.url;
   const pendingSource = !waitForLease && source !== visibleImage?.source ? source : undefined;
+  // A rapid return can see an old URL before the native reply. Keep the
+  // request and its lease active. Gate only reads of a relinquished URL.
+  const thumbnailId = !large && !crossFolder && pendingSource && generatedSource?.renderLevel === "thumbnail"
+    ? generatedSource.resource?.resourceId : undefined;
+  const lastRelease = thumbnailId ? lastMediaRelease(thumbnailId) : undefined;
+  const [confirmedRelease, setConfirmedRelease] = useState<symbol>();
+  const waitForThumbnail = lastRelease && lastRelease !== confirmedRelease;
+  const confirmThumbnail = useEffectEvent((ids: string[], live: (boolean | undefined)[]) => {
+    if (!thumbnailId || !waitForThumbnail) return;
+    // An IPC error still allows the original direct-read fallback.
+    const index = ids.indexOf(thumbnailId);
+    if (index >= 0 && live[index] !== false) setConfirmedRelease(lastRelease);
+  });
   // The folder owns offscreen thumbnail pixels after this mount leaves.
-  // A visible or selected card can still read the native image immediately.
+  // A visible or selected card can read a fresh native image immediately.
   const [failedCopy, setFailedCopy] = useState<string>();
-  const nearbyCopy = enabled && !large && !crossFolder && requestPriority === "nearby"
+  const nearbyCopy = enabled && !waitForThumbnail && !large && !crossFolder && requestPriority === "nearby"
     && pendingSource && pendingSource !== failedCopy && generatedSource?.renderLevel === "thumbnail"
     && generatedSource.resource && isTauri() ? generatedSource : undefined;
   // Remounting can race replacement of an expired projection. Keep its lease,
@@ -372,9 +385,10 @@ export function Thumbnail({
     let recovering = false;
     const renew = async () => {
       if (recovering) return;
-      const live = await Promise.all(ids.map((id) => renewMediaResource(id).catch(() => false)));
+      const live = await Promise.all(ids.map((id) => renewMediaResource(id).catch(() => undefined)));
       if (disposed) return;
-      if (fullId) noteFullRenewal(fullId, live[ids.indexOf(fullId)]);
+      if (!large) confirmThumbnail(ids, live);
+      if (fullId) noteFullRenewal(fullId, Boolean(live[ids.indexOf(fullId)]));
       if (releasedFull && live[ids.indexOf(releasedFull)]) setConfirmedFull(releasedFull);
       if (live.every(Boolean)) return;
       // A bounded registry may evict an unmounted/expired descriptor while its
@@ -647,7 +661,7 @@ export function Thumbnail({
     >
       {pixels}
       {mirror && createPortal(pixels, mirror)}
-      {pendingSource && !nearbyCopy && !waitForRefresh ? (
+      {pendingSource && !nearbyCopy && !waitForRefresh && !waitForThumbnail ? (
         <img
           className="thumbnail__pending-image"
           key={`${asset.id}:${pendingSource}`}

@@ -719,6 +719,71 @@ describe("filmstrip thumbnail display retention", () => {
     expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("replacement");
   });
 
+  it.each(["live", "expired", "ipc", "replaced"])(
+    "checks a released thumbnail before a visible remount reads the old URL (%s)", async outcome => {
+      const id = "return-" + outcome;
+      project(2, id);
+      await render("visible");
+      expect(container.querySelector("img")?.getAttribute("src")).toContain(id);
+      await act(async () => root.render(null));
+      expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith(id);
+
+      let finish!: () => void;
+      const wait = new Promise<void>(resolve => { finish = resolve; });
+      apiMocks.renewMediaResource.mockImplementation(async resource => {
+        if (resource !== id) return true;
+        await wait;
+        if (outcome === "ipc") throw new Error("IPC unavailable");
+        return outcome === "live";
+      });
+      try {
+        apiMocks.generatedPreview.mockImplementation(async () => {
+          if (outcome === "expired") project(3, "refreshed");
+        });
+        await render("visible");
+        expect(container.querySelector("img")).toBeNull();
+        if (outcome === "replaced") {
+          await act(async () => project(3, "refreshed"));
+          expect(container.querySelector("img")?.getAttribute("src")).toContain("refreshed");
+        }
+        await act(async () => finish());
+        const replace = outcome === "expired" || outcome === "replaced";
+        expect(container.querySelector("img")?.getAttribute("src")).toContain(replace ? "refreshed" : id);
+        expect(apiMocks.generatedPreview).toHaveBeenCalledTimes(outcome === "expired" || outcome === "ipc" ? 1 : 0);
+      } finally {
+        apiMocks.renewMediaResource.mockResolvedValue(true);
+      }
+    },
+  );
+
+  it.each([true, false])("looks up a released nearby URL without copying it (deferred %s)", async deferred => {
+    const id = "abandoned-copy-" + deferred;
+    project(2, id);
+    await render("visible");
+    await act(async () => root.render(null));
+    apiMocks.tauri = true;
+    if (deferred) await render("nearby", asset, false);
+    apiMocks.renewMediaResource.mockImplementation(async resource => resource !== id);
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => { finish = resolve; });
+    apiMocks.generatedPreview.mockImplementation(async () => { await wait; project(3, "recovered-copy"); });
+    try {
+      await render("nearby");
+      // StrictMode remounts abort the first query. Only one lookup can still deliver.
+      const lookups = apiMocks.generatedPreview.mock.calls;
+      expect(lookups.filter(([, , signal]) => !signal.aborted)).toHaveLength(1);
+      if (deferred) expect(lookups).toHaveLength(1);
+      expect(apiMocks.preloadFolderThumbnail).not.toHaveBeenCalled();
+      expect(container.querySelector("img")).toBeNull();
+      await act(async () => finish());
+      expect(apiMocks.preloadFolderThumbnail).toHaveBeenCalledExactlyOnceWith(
+        asset, "http://oxy-media.localhost/resource/recovered-copy", undefined,
+      );
+    } finally {
+      apiMocks.renewMediaResource.mockResolvedValue(true);
+    }
+  });
+
   it("refetches an expired descriptor once and renews active images every ten seconds", async () => {
     vi.useFakeTimers();
     try {
