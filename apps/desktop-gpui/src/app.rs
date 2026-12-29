@@ -1,4 +1,6 @@
 //! Start and stop the native window and route selected-photo updates.
+#[cfg(target_os = "macos")]
+mod memory_pressure;
 pub(crate) mod preview;
 pub(crate) mod profile;
 pub(crate) mod services;
@@ -613,6 +615,11 @@ pub fn run() -> Result<(), String> {
     let services = Services::start(Arc::clone(&app), events, updates).inspect_err(|_| {
         app.shutdown(Duration::from_secs(2));
     })?;
+    #[cfg(target_os = "macos")]
+    let _pressure = {
+        let warm = services.warm.clone();
+        memory_pressure::Monitor::start(move |level| warm.pressure_changed(level))
+    };
     // libmpv can embed into an XID, including under XWayland. Preserve
     // Wayland-only desktop startup when an X server is unavailable.
     #[cfg(target_os = "linux")]

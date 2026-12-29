@@ -356,6 +356,16 @@ four channels. Seven 4096 × 2731 frames plus a 1920 × 1280 frame use about
 image, temporary buffers, Full tiles and GPU textures have separate lifetimes.
 Grid thumbnails are independent.
 
+On macOS, [memory pressure](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)
+restricts new predecodes to the nearest position. Critical pressure caps that
+candidate at 128 MiB of retained pixels and pauses new fitted copies. On
+the next foreground load the worker removes unused neighbors and trims
+recent previews. It keeps the selected preview and can retain the latest
+pair for comparisons if both fit in 128 MiB. An in-flight handoff to the
+selected Full keeps its original budget. Once pressure returns to normal,
+the first nonempty batch admits one position and subsequent batches add
+one each up to the configured count. There is no background refill.
+
 Hits move to the front. When the budget is exhausted, a new preview normally
 replaces the fourth most recently used item, keeping the latest four together
 while older entries survive a long forward scan. Every 32nd eviction instead

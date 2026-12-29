@@ -726,3 +726,72 @@ over 50 ms. The six-camera service check passed for the first three
 JPEGs, Canon R6, Nikon Z50 and DSC01419.HIF. First and repeat preview
 P95 were 408.46 and 5.30 ms, under the 800 and 150 ms service limits.
 They exclude presentation. The GPUI quality run also passed.
+
+## Memory pressure during a photo comparison
+
+Apple M1, macOS, 60 Hz, local SSD. Each window opened an isolated profile.
+A temporary quality Release replay sent warning on selection 2, critical
+on 3 and normal on 6, before starting each selection. Controls used the
+same executable without those signals. The OS cache was uncontrolled.
+No system memory was exhausted. A separate dispatch test delivered all
+three levels through an application-defined source. Another checked
+cancellation of the real system subscription.
+
+The first trial disabled even the nearest neighbor and restored normal on
+5. After Nikon Z50, Canon R6, Z50, R6, the Nikon D3500 lost a 96,000,000
+byte predecode. Its focus took 266.06 ms against 49.76 ms. Discarded.
+Capping the nearest candidate at 128 MiB restored three out of three
+hits. Keeping only the selected Fit could still discard the other
+member of a comparison. The final policy keeps an existing pair if the
+selected photo is one of the two most recent and the pair fits in half
+of the 256 MiB pool. New Fits remain disabled under critical pressure.
+
+Three pairs in alternating order used the same five photos followed by
+Nikon Z6 III, Canon 250D and Canon 200D. The figures below come from
+window callbacks. The response column excludes the first photo without
+a base. Each session had two Full images ready before zoom.
+
+| Session | First focus ms | Third focus ms | D3500 focus ms | Last focus ms | Response P95 ms |
+|---|---:|---:|---:|---:|---:|
+| Control 1 | 436.75 | 16.61 | 49.74 | 16.57 | 16.63 |
+| Pressure 1 | 314.36 | 149.98 | 49.67 | 16.66 | 16.66 |
+| Pressure 2 | 338.20 | 16.59 | 49.79 | 16.53 | 16.64 |
+| Control 2 | 345.21 | 16.57 | 49.68 | 16.58 | 16.66 |
+| Control 3 | 332.29 | 16.62 | 49.80 | 16.59 | 16.63 |
+| Pressure 3 | 347.51 | 16.61 | 49.77 | 16.61 | 16.63 |
+
+All six D3500 selections hit. Before selection 6, the recent cache held
+67,117,056 bytes in each control and zero in each pressure run. In these
+sessions only the first Fit was present at selection 3. All six reused
+that image. One reuse still took 149.98 ms to reach focus. Starting
+with the R6 in two additional pairs gave one D3500 miss per side
+(366.39 ms control, 266.38 ms pressure). Both misses followed unfinished
+neighbor work. The pressure run without any cached Fit on selection 3
+needed 116.64 ms to focus there. These tails preclude a general latency
+claim.
+
+For a separate test of two populated Fits, use Fujifilm Instax Mini
+LiPlay Plus, Canon PowerShot Zoom, the same two again, D3500 and Z6 III.
+The first two images are below 4096 px. Two pairs in opposite orders
+reused 4/4 returning Fits on each side. Both sides had the same
+50,745,600 bytes of fitted copies and 96,000,000 bytes of neighbor pixels
+when selecting D3500. All four hit. By selection 6 the pressure runs
+had released both fitted copies. Both controls retained them. The
+slowest response with a base was 16.64 ms in controls and 23.02 ms
+at selection 2 under warning. Neither run delayed a comparison beyond
+16.66 ms.
+
+In a separate Z50, R6, DSC01419.HIF, 7M405992.HIF run both HIFs
+delivered Apple ImageIO tiles. The first HIF removed 33,558,528 bytes
+of recent JPEG pixels before the next selection. The event handler
+itself never walked the cache. All runs drained UI and read leases.
+The trial switches were removed. These are retained CPU byte counts.
+The test cannot establish process memory savings or system recovery
+latency. It leaves visible images, GPU textures and folder thumbnails
+alone. A candidate above the critical cap can still miss.
+
+A final ordinary Release check against `e49fb3bf` with no replay signals
+used the eight JPEG order above. Both runs had 2/8 ready and hit on D3500
+(49.83 and 49.84 ms to focus). With a base the response P95 was 16.62
+and 16.67 ms. First focus was 440.42 and 359.23 ms. Last focus was 16.59
+and 16.56 ms. Both stopped with zero UI and read leases.

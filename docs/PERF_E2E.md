@@ -431,11 +431,15 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.24 秒，GPUI 156 项、Core 26 项和媒体层 3 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.36 秒，GPUI 162 项、Core 27 项和媒体层 3 项通过，
 10 项外部样片或长测默认跳过。包含[邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 111 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 114 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
+
+只改[内存压力处理](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)时，可用
+`cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- memory_pressure:: loupe::warm:: resources::neighbors::`。
+macOS 用独立的 Dispatch 数据源模拟事件，另校验系统订阅可取消，不实际施加内存压力。
 
 只改选中缩略图、放大期间预热或邻图转换预算时，可单独运行下列回归。
 涉及索引切换时再追加 `library::scheduling:: folder_migration files::migration::`。

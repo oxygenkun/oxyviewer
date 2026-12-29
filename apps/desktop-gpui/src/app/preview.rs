@@ -70,6 +70,7 @@ pub fn load(
         }
     };
     check()?;
+    recent.prepare_load(&request.path);
     let started = Instant::now();
     let projection = app
         .resource_service

@@ -428,7 +428,7 @@ impl Services {
                         break;
                     }
                     use oxy_core::contracts::MediaSatisfaction;
-                    let Some(free) = cache.available(generation) else {
+                    let Some(free) = cache.available_for(generation, rank) else {
                         break;
                     };
                     let Some(kind) = AssetKind::from_path(&path) else {
@@ -450,7 +450,7 @@ impl Services {
                         |path, request_id| {
                             // Register first. A reset before registration invalidates
                             // this generation, a later one cancels the registered ID.
-                            if cache.available(generation).is_none() {
+                            if cache.available_for(generation, rank).is_none() {
                                 return Ok(None);
                             }
                             if plan == Admission::CachedOnly {
@@ -493,7 +493,7 @@ impl Services {
                     {
                         break;
                     }
-                    let Some(free) = cache.available(generation) else {
+                    let Some(free) = cache.available_for(generation, rank) else {
                         break;
                     };
                     let size = (result.width, result.height).into();
@@ -501,8 +501,9 @@ impl Services {
                         continue;
                     }
                     let Some(lease) = lease else { break };
-                    let stale =
-                        || app.runtime.is_stopping() || cache.available(generation).is_none();
+                    let stale = || {
+                        app.runtime.is_stopping() || cache.available_for(generation, rank).is_none()
+                    };
                     let Ok(bytes) = registry.materialize_cancellable(&lease, || {
                         stale() || !neighbor_selection.current(id)
                     }) else {
@@ -521,7 +522,7 @@ impl Services {
                     let source = oxy_media::full_artifact_source(&bytes, &result, || {
                         app.runtime.is_stopping()
                             || !((neighbor_selection.current(id)
-                                && cache.available(generation).is_some())
+                                && cache.available_for(generation, rank).is_some())
                                 || decoding
                                     .as_ref()
                                     .and_then(|d| d.owner())
@@ -546,6 +547,7 @@ impl Services {
                         if nearest_jpeg && !matches!(pixels, oxy_media::NativePixels::Rgba(_)) {
                             pending = cache.publishing(
                                 generation,
+                                rank,
                                 projection.path.clone(),
                                 pixels.dimensions(),
                                 true,
@@ -566,7 +568,7 @@ impl Services {
                                 let current = neighbor_selection.current(id);
                                 match &pending {
                                     Some(entry) => entry.available(current),
-                                    None if current => cache.available(generation),
+                                    None if current => cache.available_for(generation, rank),
                                     None => None,
                                 }
                             },
@@ -600,8 +602,16 @@ impl Services {
                         if entry.available(current).is_some() {
                             entry.put(&bytes, result.geometry, pixels);
                         }
-                    } else if current {
-                        cache.put(generation, projection.path, &bytes, result.geometry, pixels);
+                    } else if current
+                        && let Some(entry) = cache.publishing(
+                            generation,
+                            rank,
+                            projection.path,
+                            pixels.dimensions(),
+                            false,
+                        )
+                    {
+                        entry.put(&bytes, result.geometry, pixels);
                     }
                 }
             },
@@ -765,6 +775,7 @@ impl Services {
 
     pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
         let recent = self.select(request.clone(), true);
+        let full_recent = recent.clone();
         let (result, base) = async_channel::bounded(3);
         let (page_tx, page) = if let Some(options) = options
             && match (AssetKind::from_path(&request.path), request.level) {
@@ -837,7 +848,13 @@ impl Services {
                         diagnostics: None,
                     }));
                 },
-                move |delivery| job.is_some_and(|job| job.present(&app, &selected, delivery)),
+                move |delivery| {
+                    job.is_some_and(|job| {
+                        // Native HEIF can deliver Full without ever loading Fit.
+                        full_recent.prepare_load(&job.request.path);
+                        job.present(&app, &selected, delivery)
+                    })
+                },
             );
             Display {
                 page,

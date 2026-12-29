@@ -118,6 +118,25 @@ impl Recent {
         old
     }
 
+    // There is at most one retained rendition per path. Keep its original
+    // identity and let workers already holding a preview finish using it.
+    fn trim_for_selection(&mut self, path: &std::path::Path) -> VecDeque<(Identity, Arc<Preview>)> {
+        if let Some(index) = self.entries.iter().position(|(key, _)| key.path == path) {
+            self.entries.swap(0, index);
+            // When comparing the latest pair, dropping the other Fit
+            // forces a new decode on every reversal. Keep an existing
+            // pair only if it leaves at least half the pool free.
+            let pair = index < 2
+                && self.entries.len() >= 2
+                && self.entries[0].1.pixels.storage_bytes()
+                    + self.entries[1].1.pixels.storage_bytes()
+                    <= LIMIT / 2;
+            self.entries.split_off(if pair { 2 } else { 1 })
+        } else {
+            std::mem::take(&mut self.entries)
+        }
+    }
+
     fn evict(&mut self) -> (Identity, Arc<Preview>) {
         // Keep the last three visits plus the incoming image, even if a
         // smaller victim alone cannot make room. Evicting from the end of
@@ -165,6 +184,22 @@ impl Warm {
 }
 
 impl Selection {
+    // Run only at the start of the next foreground load. Avoid touching
+    // paged-out pixels or dropping large buffers from the UI or callback.
+    pub(crate) fn prepare_load(&self, path: &std::path::Path) {
+        let mut state = self.cache.0.lock().unwrap();
+        if self.generation != state.recent.generation || !state.pressure.is_critical() {
+            return;
+        }
+        let neighbors: Vec<_> = state
+            .entries
+            .extract_if(.., |entry| entry.path != path)
+            .collect();
+        let previews = state.recent.trim_for_selection(path);
+        drop(state);
+        drop((neighbors, previews));
+    }
+
     pub fn available(&self) -> usize {
         let state = self.cache.0.lock().unwrap();
         if state.recent.generation == self.generation {
@@ -211,7 +246,10 @@ impl Selection {
         size: usize,
         budget: usize,
     ) -> bool {
-        if self.generation != state.recent.generation || size > budget {
+        if self.generation != state.recent.generation
+            || state.pressure.is_critical()
+            || size > budget
+        {
             return false;
         }
         // The selected Full may be waiting for the fitted frame before take()
@@ -258,6 +296,11 @@ impl Selection {
             pixels: PackedPreview::new(frame.buffer()),
             source_bytes,
         });
+        self.remember_packed(key, preview, budget);
+    }
+
+    fn remember_packed(&self, key: Identity, preview: Arc<Preview>, budget: usize) {
+        // Pressure and the selected photo can both change during packing.
         let size = preview.pixels.storage_bytes();
         let mut state = self.cache.0.lock().unwrap();
         if !self.can_remember(&state, &key, size, budget) {
@@ -535,6 +578,31 @@ mod tests {
     }
 
     #[test]
+    fn pressure_preserves_an_in_flight_decode_claimed_by_the_current_full() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+        let key = Identity::from_projection(&jpeg_projection()).unwrap();
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let cache = Warm::default();
+        let batch = cache.begin(std::slice::from_ref(&key.path));
+        let source = Identity::from_projection(&jpeg_projection()).unwrap();
+        let producer = cache.decoding(batch, source, &bytes).unwrap();
+        let selection = cache.select_for(Some(&key.path));
+        let received = cache.join(2, &key, &bytes, || {
+            if producer.owner() == Some(2) {
+                cache.pressure_changed(MemoryPressure::Critical);
+                selection.prepare_load(&key.path);
+                assert!(cache.available_for(batch, 1).is_none());
+                let (owner, tx) = producer.finish().unwrap();
+                assert_eq!(owner, 2);
+                tx.try_send(NativePixels::Rgba(RgbaImage::new(8, 6)))
+                    .unwrap();
+            }
+            false
+        });
+        assert_eq!(received.unwrap().dimensions(), (8, 6));
+    }
+
+    #[test]
     fn jpeg_decode_handoff_rejects_a_claim_after_selection_change_or_clear() {
         for clear in [false, true] {
             let cache = Warm::default();
@@ -721,6 +789,62 @@ mod tests {
     }
 
     #[test]
+    fn critical_pressure_preserves_the_selected_preview_and_borrowed_readers() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+
+        let cache = Warm::default();
+        let frame = opaque(8, 6);
+        let path = key(1).path;
+        let other = key(2).path;
+        let oldest = cache.select_for(Some(&key(3).path));
+        oldest.remember(key(3), &frame, 103);
+        let borrowed = oldest.get(&key(3)).unwrap();
+        cache.select_for(Some(&path)).remember(key(1), &frame, 101);
+        let previous = cache.select_for(Some(&other));
+        previous.remember(key(2), &frame, 102);
+        // Return to the older photo before its worker looks up the preview.
+        let selected = cache.select_for(Some(&path));
+        cache.pressure_changed(MemoryPressure::Warning);
+        assert!(selected.get(&key(2)).is_some());
+        let packed = Arc::new(Preview {
+            pixels: PackedPreview::new(frame.buffer()),
+            source_bytes: 999,
+        });
+        cache.pressure_changed(MemoryPressure::Critical);
+        assert!(selected.current());
+        assert_eq!(Arc::strong_count(&borrowed), 2);
+        previous.prepare_load(&key(4).path);
+        assert_eq!(Arc::strong_count(&borrowed), 2);
+        selected.prepare_load(&path);
+        assert!(selected.get(&key(2)).is_some());
+        assert!(selected.get(&key(3)).is_none());
+        assert_eq!(Arc::strong_count(&borrowed), 1);
+        assert_eq!(borrowed.source_bytes, 103);
+
+        // Packing started before the signal. Neither the late publication
+        // nor a new attempt may replace the protected copy.
+        assert!(!selected.can_remember(&cache.0.lock().unwrap(), &key(1), 8 * 6 * 3, LIMIT));
+        selected.remember_packed(key(1), packed, LIMIT);
+        let active = selected.get(&key(1)).unwrap();
+        assert_eq!(active.source_bytes, 101);
+        let compare = cache.select_for(Some(&other));
+        compare.prepare_load(&other);
+        assert_eq!(compare.get(&key(2)).unwrap().source_bytes, 102);
+        let next = cache.select_for(Some(&key(4).path));
+        assert!(!selected.current());
+        next.prepare_load(&key(4).path);
+        assert!(next.get(&key(1)).is_none());
+        assert_eq!(Arc::strong_count(&active), 1);
+        next.remember(key(2), &frame, 202);
+        assert!(next.get(&key(2)).is_none());
+
+        cache.pressure_changed(MemoryPressure::Normal);
+        assert!(next.current());
+        next.remember(key(2), &frame, 202);
+        assert_eq!(next.get(&key(2)).unwrap().source_bytes, 202);
+    }
+
+    #[test]
     fn nearest_neighbor_rechecks_shared_space_after_reading_the_artifact() {
         // Forecast the full image without allocating it. The two fitted
         // previews use exactly the remaining 32 KiB and one byte more.
@@ -836,7 +960,7 @@ mod tests {
         let path = target.path.clone();
         let generation = cache.begin(std::slice::from_ref(&path));
         let pending = cache
-            .publishing(generation, path.clone(), (128, 96), true)
+            .publishing(generation, 0, path.clone(), (128, 96), true)
             .unwrap();
         let selection = cache.select_for(Some(&path));
         let frame = opaque(64, 64);

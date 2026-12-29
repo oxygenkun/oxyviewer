@@ -5,7 +5,7 @@ pub(crate) mod recent;
 use image::Frame;
 use oxy_core::{
     contracts::{AssetKind, PreviewGeometry},
-    resources::neighbors::{Admission, admission},
+    resources::neighbors::{Admission, NeighborPressure, admission},
 };
 use oxy_media::NativePixels;
 use sha2::{Digest, Sha256};
@@ -24,6 +24,7 @@ struct State {
     #[cfg(test)]
     hits: usize,
     generation: u64,
+    pressure: NeighborPressure,
     entries: Vec<Entry>,
     // The single neighbor worker is converting pixels or hashing the source.
     publishing: Option<Publication>,
@@ -33,10 +34,23 @@ struct State {
 
 struct Publication {
     path: PathBuf,
+    rank: usize,
     // Only a nearest JPEG with the native decode already finished can
     // survive the next selection while converting to BGRA.
     conversion_bytes: Option<usize>,
     selected: bool,
+}
+
+impl Publication {
+    fn available(&self, state: &State) -> usize {
+        if self.selected {
+            state.remaining()
+        } else if state.pressure.allows(self.rank) {
+            state.speculative_bytes()
+        } else {
+            0
+        }
+    }
 }
 
 pub(crate) struct Pending<'a> {
@@ -49,7 +63,7 @@ impl Pending<'_> {
         let state = self.cache.0.lock().unwrap();
         let pending = state.publishing.as_ref()?;
         (self.generation == state.generation && (current || pending.selected))
-            .then(|| state.remaining())
+            .then(|| pending.available(&state))
     }
 
     pub(crate) fn put(self, bytes: &[u8], geometry: Option<PreviewGeometry>, pixels: Pixels) {
@@ -62,7 +76,7 @@ impl Pending<'_> {
             return;
         };
         if state.entries.len() < oxy_core::resources::neighbors::MAX_COUNT
-            && pixels.storage_bytes() <= state.remaining()
+            && pixels.storage_bytes() <= pending.available(&state)
         {
             state.entries.push(Entry {
                 path: pending.path,
@@ -162,7 +176,7 @@ impl Pixels {
         }
     }
 
-    pub(super) fn dimensions(&self) -> (u32, u32) {
+    pub(crate) fn dimensions(&self) -> (u32, u32) {
         match self {
             Self::Source(p) => p.dimensions(),
             Self::Tiles { size, .. } => *size,
@@ -192,7 +206,7 @@ impl State {
 
     fn fits(&self, generation: u64, width: u32, height: u32) -> bool {
         self.generation == generation
-            && u64::from(width) * u64::from(height) <= self.remaining() as u64 / 4
+            && u64::from(width) * u64::from(height) <= self.speculative_bytes() as u64 / 4
     }
 
     fn used(&self) -> usize {
@@ -204,12 +218,31 @@ impl State {
                 .sum::<usize>()
     }
 
+    fn speculative_bytes(&self) -> usize {
+        self.pressure.speculative_bytes(self.remaining(), LIMIT)
+    }
+
     fn remaining(&self) -> usize {
         LIMIT - self.used()
     }
 }
 
 impl Warm {
+    // Change admission without traversing the cache in the system callback.
+    // A claimed conversion still belongs to the foreground selection.
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) fn pressure_changed(&self, level: oxy_core::resources::neighbors::MemoryPressure) {
+        let mut state = self.0.lock().unwrap();
+        state.pressure.change(level);
+        if state
+            .publishing
+            .as_ref()
+            .is_some_and(|p| !p.selected && !state.pressure.allows(p.rank))
+        {
+            state.publishing = None;
+        }
+    }
+
     #[cfg(feature = "quality-check")]
     pub(crate) fn retained_bytes(&self) -> (usize, usize) {
         let state = self.0.lock().unwrap();
@@ -232,6 +265,9 @@ impl Warm {
     // the viewer advances. Generation protects against a clear during decode.
     pub fn begin(&self, paths: &[PathBuf]) -> u64 {
         let mut state = self.0.lock().unwrap();
+        if !paths.is_empty() {
+            state.pressure.begin_batch();
+        }
         state.generation += 1;
         state.decoding = Default::default();
         state.publishing = None;
@@ -245,9 +281,15 @@ impl Warm {
         generation
     }
 
+    #[cfg(test)]
     pub fn available(&self, generation: u64) -> Option<usize> {
+        self.available_for(generation, 0)
+    }
+
+    pub(crate) fn available_for(&self, generation: u64, rank: usize) -> Option<usize> {
         let state = self.0.lock().unwrap();
-        (state.generation == generation).then(|| state.remaining())
+        (state.generation == generation && state.pressure.allows(rank))
+            .then(|| state.speculative_bytes())
     }
 
     // Fit can enter the shared cache while an artifact is being read.
@@ -260,7 +302,7 @@ impl Warm {
         size: oxy_media::ImageDimensions,
         encoded_capacity: usize,
     ) -> bool {
-        self.available(generation).is_some_and(|free| {
+        self.available_for(generation, rank).is_some_and(|free| {
             admission(kind, rank, Some(size), free, encoded_capacity) != Admission::Skip
         })
     }
@@ -272,16 +314,21 @@ impl Warm {
     pub(crate) fn publishing(
         &self,
         generation: u64,
+        rank: usize,
         path: PathBuf,
         (width, height): (u32, u32),
         converting: bool,
     ) -> Option<Pending<'_>> {
         let mut state = self.0.lock().unwrap();
-        if !state.fits(generation, width, height) || state.publishing.is_some() {
+        if !state.pressure.allows(rank)
+            || !state.fits(generation, width, height)
+            || state.publishing.is_some()
+        {
             return None;
         }
         state.publishing = Some(Publication {
             path,
+            rank,
             conversion_bytes: converting.then(|| width as usize * height as usize * 4),
             selected: false,
         });
@@ -291,6 +338,7 @@ impl Warm {
         })
     }
 
+    #[cfg(test)]
     pub fn put(
         &self,
         generation: u64,
@@ -299,7 +347,7 @@ impl Warm {
         geometry: Option<PreviewGeometry>,
         pixels: Pixels,
     ) {
-        if let Some(pending) = self.publishing(generation, path, pixels.dimensions(), false) {
+        if let Some(pending) = self.publishing(generation, 0, path, pixels.dimensions(), false) {
             pending.put(bytes, geometry, pixels);
         }
     }
@@ -405,6 +453,53 @@ mod tests {
     }
 
     #[test]
+    fn pressure_stops_distant_publication_without_revoking_the_selected_full() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
+
+        let cache = Warm::default();
+        let paths = [PathBuf::from("near.jpg"), PathBuf::from("far.jpg")];
+        let pixels = || Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        let batch = cache.begin(&paths);
+        cache.put(batch, paths[0].clone(), b"near", None, pixels());
+        let pending = cache
+            .publishing(batch, 1, paths[1].clone(), (5, 7), false)
+            .unwrap();
+        cache.pressure_changed(Warning);
+        assert!(cache.available_for(batch, 0).is_some());
+        assert!(cache.available_for(batch, 1).is_none());
+        pending.put(b"far", None, pixels());
+        assert!(!cache.contains(&paths[1]));
+        cache.select_for(Some(&paths[0]));
+        cache.pressure_changed(Critical);
+        assert_eq!(cache.available_for(batch, 0), Some(LIMIT / 2));
+        assert!(cache.take(&paths[0], b"near", None).is_some());
+        assert!(
+            cache
+                .publishing(batch, 0, paths[0].clone(), (8192, 8192), false)
+                .is_none()
+        );
+
+        cache.pressure_changed(Normal);
+        let first = cache.begin(&paths);
+        assert!(cache.available_for(first, 0).is_some());
+        assert!(cache.available_for(first, 1).is_none());
+        let second = cache.begin(&paths);
+        assert!(cache.available_for(second, 1).is_some());
+        cache.put(second, paths[1].clone(), b"far", None, pixels());
+        let pending = cache
+            .publishing(second, 0, paths[0].clone(), (5, 7), true)
+            .unwrap();
+        let selected = cache.select_for(Some(&paths[0]));
+        cache.pressure_changed(Critical);
+        assert!(cache.contains(&paths[1]));
+        selected.prepare_load(&paths[0]);
+        assert!(!cache.contains(&paths[1]));
+        assert_eq!(pending.available(false), Some(LIMIT));
+        pending.put(b"near", None, pixels());
+        assert!(cache.take(&paths[0], b"near", None).is_some());
+    }
+
+    #[test]
     fn jpeg_conversion_follows_only_the_next_loupe_selection() {
         let cache = Warm::default();
         let path = PathBuf::from("next.jpg");
@@ -412,7 +507,7 @@ mod tests {
         let generation = cache.begin(std::slice::from_ref(&path));
         let start = || {
             cache
-                .publishing(generation, path.clone(), (1025, 4), true)
+                .publishing(generation, 0, path.clone(), (1025, 4), true)
                 .unwrap()
         };
         for bytes in [b"same", b"edit"] {
@@ -471,7 +566,7 @@ mod tests {
         let generation = cache.begin(paths);
         // Pause after conversion but before the digest reaches the cache.
         let _pending = cache
-            .publishing(generation, path.clone(), (5, 7), false)
+            .publishing(generation, 0, path.clone(), (5, 7), false)
             .unwrap();
         assert!(selection.finishing_prefetch(&path));
         assert!(!selection.finishing_prefetch(&other));

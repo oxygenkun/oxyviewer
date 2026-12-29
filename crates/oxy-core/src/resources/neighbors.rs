@@ -6,6 +6,61 @@ pub const DEFAULT_COUNT: usize = 2;
 pub const MAX_COUNT: usize = 20;
 pub const SKIP: AssetKind = AssetKind::Video;
 
+/// Host signals affect speculative pixels only. Never lower a user setting
+/// or change the budget used to deliver a selected Full.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemoryPressure {
+    #[default]
+    Normal,
+    Warning,
+    Critical,
+}
+
+#[derive(Default)]
+pub struct NeighborPressure {
+    level: MemoryPressure,
+    recovering: Option<usize>,
+}
+
+impl NeighborPressure {
+    pub fn change(&mut self, level: MemoryPressure) {
+        if self.level != level {
+            self.level = level;
+            self.recovering = (level == MemoryPressure::Normal).then_some(0);
+        }
+    }
+
+    /// Allow one additional slot per new foreground completion. Recovering
+    /// neither wakes a producer nor launches a catch-up batch.
+    pub fn begin_batch(&mut self) {
+        if let Some(count) = self.recovering {
+            self.recovering = (count + 1 < MAX_COUNT).then_some(count + 1);
+        }
+    }
+
+    pub fn allows(&self, rank: usize) -> bool {
+        let limit = match self.level {
+            MemoryPressure::Normal => self.recovering.unwrap_or(MAX_COUNT).max(1),
+            MemoryPressure::Warning | MemoryPressure::Critical => 1,
+        };
+        rank < limit
+    }
+
+    /// Under critical pressure retain at most half the pool for the next
+    /// candidate. The selected image still has access to the full budget.
+    pub fn speculative_bytes(&self, remaining: usize, budget: usize) -> usize {
+        if self.is_critical() {
+            remaining.min(budget / 2)
+        } else {
+            remaining
+        }
+    }
+
+    pub fn is_critical(&self) -> bool {
+        self.level == MemoryPressure::Critical
+    }
+}
+
 /// A video or unavailable position consumes its original slot. Hosts resolve
 /// offsets in display order, with no wrap, and keep their own page boundaries.
 pub fn offsets(ready: bool, backward: bool, count: usize) -> impl Iterator<Item = isize> {
@@ -58,6 +113,32 @@ pub fn admission(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pressure_recovers_one_slot_per_completed_selection() {
+        use MemoryPressure::{Critical, Normal, Warning};
+
+        let mut policy = NeighborPressure::default();
+        assert!(policy.allows(MAX_COUNT - 1));
+        policy.change(Warning);
+        assert!(policy.allows(0) && !policy.allows(1));
+        assert!(!policy.is_critical());
+        policy.change(Critical);
+        policy.begin_batch();
+        assert!(policy.allows(0) && !policy.allows(1) && policy.is_critical());
+        assert_eq!(policy.speculative_bytes(200, 256), 128);
+        assert_eq!(policy.speculative_bytes(40, 256), 40);
+        policy.change(Normal);
+        assert_eq!(policy.speculative_bytes(200, 256), 200);
+        for count in 1..=MAX_COUNT {
+            policy.begin_batch();
+            policy.change(Normal);
+            assert!(policy.allows(count - 1));
+            assert!(!policy.allows(count));
+        }
+        policy.change(Warning);
+        assert!(!policy.allows(1));
+    }
 
     #[test]
     fn reject_excess_cost_before_production_and_preserve_cache_only_paths() {

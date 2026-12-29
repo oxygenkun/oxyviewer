@@ -6343,7 +6343,9 @@ name = "oxyviewer-gpui"
 version = "0.2.3"
 dependencies = [
  "async-channel",
+ "block2 0.6.2",
  "dirs 6.0.0",
+ "dispatch2",
  "embed-resource",
  "gpui",
  "gpui-kit",
