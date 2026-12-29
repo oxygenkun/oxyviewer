@@ -80,6 +80,8 @@ runner 汇总 N 次运行 → median/p95 → 绝对预算 + 基线回归判定 �
 ## 探针与指标字典
 
 所有探针使用 `performance.now()`，报告中的 `t` 相对页面加载起点。
+`PerfHarness` 注册时回放已有事件一次，后续只对新事件检查未满足的 `awaitMarks`。
+已有失败优先于完成，报告仍保留全部事件。
 
 | Mark | 埋点位置 | 含义 |
 | --- | --- | --- |
@@ -98,7 +100,7 @@ runner 汇总 N 次运行 → median/p95 → 绝对预算 + 基线回归判定 �
 | `image:source-committed` | Thumbnail | 新资源 URL 已提交给待显示的 img |
 | `image:load-event` | Thumbnail | img load；包含 Resource Timing 和原生 dispatch/materialize Server-Timing |
 | `image:decode-complete` | Thumbnail | img.decode 完成；decodeAfterLoadMs 为 load 之后的解码等待 |
-| `harness:done` | PerfHarness | 场景结束（reason: complete / timeout） |
+| `harness:done` | PerfHarness | 场景结束（complete / failed / timeout） |
 
 Runner 由 mark 对计算出命名指标，`scenarios.json` 的 `budgets` 引用这些名字：
 

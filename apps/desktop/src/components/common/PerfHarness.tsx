@@ -14,7 +14,7 @@ import {
 } from "@/lib/diagnostics/perfProbe";
 import { useWorkspaceStore } from "@/store";
 import { getFolderThumbnailStats } from "@/lib/cache/folderThumbnailCache";
-import type { AssetSummary, FolderSession, PerfScenario } from "@/types";
+import type { AssetSummary, FolderSession, PerfMark, PerfScenario } from "@/types";
 
 interface PerfHarnessProps {
   scenario: PerfScenario;
@@ -32,8 +32,11 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  * Alternatives separated by `|` accept either delivery representation.
  * Image marks are restricted to the selected asset's large loupe image.
  */
-export function markSatisfied(token: string, scenario: Pick<PerfScenario, "selectName" | "scrollToEnd">): boolean {
-  if (token.includes("|")) return token.split("|").some((alternative) => markSatisfied(alternative, scenario));
+function matchToken(token: string, scenario: Pick<PerfScenario, "selectName" | "scrollToEnd">): (mark: PerfMark) => boolean {
+  if (token.includes("|")) {
+    const options = token.split("|").map(option => matchToken(option, scenario));
+    return (mark: PerfMark) => options.some(matches => matches(mark));
+  }
   const atIndex = token.indexOf("@");
   const name = atIndex === -1 ? token : token.slice(0, atIndex);
   const condition = atIndex === -1 ? undefined : token.slice(atIndex + 1);
@@ -48,7 +51,7 @@ export function markSatisfied(token: string, scenario: Pick<PerfScenario, "selec
     : equalsIndex === -1
       ? condition
       : condition.slice(equalsIndex + 1);
-  return perfSnapshot().some((mark) =>
+  return (mark: PerfMark) => (
     mark.name === name
     && (!scenario.selectName || mark.detail?.assetName === scenario.selectName)
     && (name !== "image:loaded" || mark.detail?.large === !scenario.scrollToEnd)
@@ -57,6 +60,35 @@ export function markSatisfied(token: string, scenario: Pick<PerfScenario, "selec
     ))
     && (key === undefined || String(mark.detail?.[key]) === String(value))
   );
+}
+
+// A cold folder can emit thousands of marks. Replay the existing prefix
+// once, then test only new events against the remaining conditions.
+export function watchCompletion(
+  scenario: Pick<PerfScenario, "awaitMarks" | "selectName" | "scrollToEnd">,
+  finish: (reason: "complete" | "failed") => void,
+) {
+  const pending = new Set(scenario.awaitMarks.map(token => matchToken(token, scenario)));
+  let failed = false;
+  const accept = (mark: PerfMark) => {
+    if (mark.name === "resource:stress-failed") failed = true;
+    for (const matches of pending) {
+      if (matches(mark)) pending.delete(matches);
+    }
+  };
+  const check = () => {
+    if (!failed && pending.size) return;
+    unsubscribe();
+    finish(failed ? "failed" : "complete");
+  };
+  const unsubscribe = onPerfMark(mark => {
+    accept(mark);
+    check();
+  });
+  // A failure anywhere in the prefix takes precedence over an earlier match.
+  for (const mark of perfSnapshot()) accept(mark);
+  check();
+  return unsubscribe;
 }
 
 /**
@@ -190,15 +222,7 @@ export function PerfHarness({
         marks: perfSnapshot(),
       });
     };
-    const check = () => {
-      if (perfSnapshot().some((mark) => mark.name === "resource:stress-failed")) {
-        finalize("failed");
-        return;
-      }
-      if (scenario.awaitMarks.every((token) => markSatisfied(token, scenario))) finalize("complete");
-    };
-    const unsubscribe = onPerfMark(check);
-    check();
+    const unsubscribe = watchCompletion(scenario, finalize);
     const timer = setTimeout(() => finalize("timeout"), scenario.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     return () => {
       unsubscribe();
