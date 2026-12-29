@@ -992,8 +992,12 @@ a distant jump. The first-page and scrolling budgets above still apply.
 
 Opening a disk cache never scans other sources for staging cleanup. Startup and
 publication completion schedule a single coalescing maintenance worker, with at
-least five seconds between passes. Cache hits do not schedule a pass. Usage and
-candidate enumeration hold a shared cross-process cache lock; eviction holds the
+least five seconds between passes. Cache hits do not schedule a pass. Foreground
+activity can defer opening the cache by up to five more seconds. Once eviction
+starts, the worker can wait up to 300 ms before each subsequent batch of 32
+candidates. [These waits](research/2026-12-29-grid-work.md#yielding-between-eviction-batches)
+hold no cache locks. Explicit cleanup bypasses both waits. Usage and
+candidate enumeration hold a shared cross-process cache lock. Eviction holds the
 exclusive lock only while rechecking one candidate's generation, file metadata
 and current leases, deleting it and repairing its source manifest. Old unleased
 staging files are collected by maintenance, including when below capacity.

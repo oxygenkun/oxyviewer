@@ -790,6 +790,20 @@ impl DiskMediaCache {
         protected_path: Option<&Path>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<CacheUsage, MediaError> {
+        self.prune_with_admission(max_size_bytes, protected_path, cancelled, |_| true)
+    }
+
+    /// The caller may wait before checking the next deletion candidate. It
+    /// receives the number of candidates already checked, including leased
+    /// files. Return false to stop. Only the nonblocking cancellation check
+    /// can run while holding a cache lock.
+    pub fn prune_with_admission(
+        &self,
+        max_size_bytes: u64,
+        protected_path: Option<&Path>,
+        cancelled: &impl Fn() -> bool,
+        mut admit: impl FnMut(usize) -> bool,
+    ) -> Result<CacheUsage, MediaError> {
         check_cancelled(cancelled)?;
         let cache_lock = self.open_cache_lock()?;
         FileExt::lock_shared(&cache_lock)?;
@@ -819,6 +833,7 @@ impl DiskMediaCache {
         }
         check_cancelled(cancelled)?;
         artifacts.sort_by_key(|artifact| artifact.modified);
+        let mut checked = 0;
         for artifact in &artifacts {
             check_cancelled(cancelled)?;
             if (total <= max_size_bytes && !stale_staging(artifact))
@@ -826,6 +841,10 @@ impl DiskMediaCache {
             {
                 continue;
             }
+            if !admit(checked) {
+                return Err(MediaError::Cancelled);
+            }
+            checked += 1;
             // Do not retain an exclusive cache lock across a whole library.
             // Revalidate each candidate and its current leases after acquiring
             // the deletion lock; publication and clear may have run meanwhile.
@@ -2522,6 +2541,77 @@ mod tests {
             serde_json::from_slice(&fs::read(dir.join(MANIFEST_FILE)).unwrap()).unwrap();
         assert_eq!(manifest.artifacts.len(), 1);
         assert!(dir.join(&manifest.artifacts[0].file_name).is_file());
+        assert_eq!(cache.prune(0).unwrap().artifact_count, 0);
+    }
+
+    #[test]
+    fn prune_admission_releases_locks_and_rechecks_concurrent_leases_and_clear() {
+        let (directory, source) = fixture();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let other = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let paths = [32, 64, 128].map(|size| {
+            let publication = cache.publish(pending(&source, size, generation)).unwrap();
+            let ArtifactLocation::Managed(path) = publication.artifact.location else {
+                panic!("expected a managed artifact");
+            };
+            path
+        });
+        let mut leases = Vec::new();
+        let mut attempts = Vec::new();
+        let usage = cache
+            .prune_with_admission(0, None, &|| false, |checked| {
+                attempts.push(checked);
+                assert!(cache.inner.operation.try_lock().is_ok());
+                let lock = cache.open_cache_lock().unwrap();
+                FileExt::try_lock_exclusive(&lock).unwrap();
+                FileExt::unlock(&lock).unwrap();
+                if checked == 1 {
+                    for path in paths.iter().filter(|p| p.is_file()) {
+                        leases.push(other.lease_path(path).unwrap());
+                    }
+                    assert_eq!(leases.len(), 2);
+                } else if checked == 2 {
+                    // Keep the files through clear, then release both leases.
+                    // Only the generation fence protects the final candidate.
+                    other.clear().unwrap();
+                    leases.clear();
+                }
+                true
+            })
+            .unwrap();
+        assert_eq!(attempts, [0, 1, 2]);
+        assert_eq!(usage.artifact_count, 2);
+        assert_ne!(cache.generation().unwrap(), generation);
+        assert_eq!(cache.prune(0).unwrap().artifact_count, 0);
+    }
+
+    #[test]
+    fn declined_prune_batch_preserves_repaired_manifest_and_protected_path() {
+        let (directory, source) = fixture();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let protected = cache.publish(pending(&source, 32, generation)).unwrap();
+        let ArtifactLocation::Managed(path) = protected.artifact.location else {
+            panic!("expected a managed artifact");
+        };
+        drop(protected.lease);
+        for size in [64, 128] {
+            cache.publish(pending(&source, size, generation)).unwrap();
+        }
+        let result = cache.prune_with_admission(0, Some(&path), &|| false, |checked| checked == 0);
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(path.is_file());
+        let dir = cache.source_dir(&source);
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(dir.join(MANIFEST_FILE)).unwrap()).unwrap();
+        assert_eq!(manifest.artifacts.len(), 2);
+        assert!(
+            manifest
+                .artifacts
+                .iter()
+                .all(|a| dir.join(&a.file_name).is_file())
+        );
         assert_eq!(cache.prune(0).unwrap().artifact_count, 0);
     }
 

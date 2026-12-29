@@ -21,6 +21,7 @@ const PRUNE_IDLE: u8 = 0;
 const PRUNE_RUNNING: u8 = 1;
 const PRUNE_PENDING: u8 = 2;
 const PRUNE_INTERVAL: Duration = Duration::from_secs(5);
+const PRUNE_BATCH: usize = 32;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -198,8 +199,8 @@ impl CacheManager {
         }
     }
 
-    // Yield for at most one more interval before opening the cache. Never
-    // wait under media locks or restart an enumeration on foreground activity.
+    // Wait only before opening the cache or between deletion batches. Never
+    // hold media locks or restart an enumeration on foreground activity.
     fn admit_prune(&self, budget: Duration) -> bool {
         self.foreground
             .admit_background(budget, &|| self.runtime.is_stopping())
@@ -289,9 +290,17 @@ impl CacheManager {
         let cache = oxy_media::DiskMediaCache::new(&cache_dir, 256)?;
         let protected_path = protected_path.filter(|path| path.starts_with(cache.root()));
         cache
-            .prune_cancellable(self.max_size_bytes(), protected_path, &|| {
-                self.runtime.is_stopping()
-            })
+            .prune_with_admission(
+                self.max_size_bytes(),
+                protected_path,
+                &|| self.runtime.is_stopping(),
+                |checked| {
+                    // The worker already admitted the first batch before opening.
+                    checked == 0
+                        || !checked.is_multiple_of(PRUNE_BATCH)
+                        || self.admit_prune(ForegroundGate::QUIET_PERIOD)
+                },
+            )
             .map(|_| ())
     }
 
@@ -400,6 +409,49 @@ mod tests {
             runtime.stop();
             assert!(!stopping.recv_timeout(timeout).unwrap());
         });
+    }
+
+    #[test]
+    fn background_prune_yields_between_batches_and_progresses_under_continuous_reads() {
+        let parent = tempfile::tempdir().unwrap();
+        let manager = CacheManager::load(
+            CoreRuntime::default(),
+            parent.path().join("previews"),
+            parent.path().join("settings.json"),
+        )
+        .unwrap();
+        // Exceed a test-only limit without allocating a production-sized cache.
+        manager.config.write().unwrap().max_size_bytes = 0;
+        let cache = oxy_media::DiskMediaCache::new(manager.preview_dir(), 8).unwrap();
+        let staging = cache.root().join(".backend-tmp");
+        fs::create_dir_all(&staging).unwrap();
+        let populate = || {
+            for i in 0..=PRUNE_BATCH {
+                fs::write(staging.join(i.to_string()), b"staged").unwrap();
+            }
+        };
+        populate();
+        thread::scope(|scope| {
+            let _reading = manager.foreground.enter_continuation();
+            let (tx, rx) = mpsc::channel();
+            let start = Instant::now();
+            let worker = &manager;
+            scope.spawn(move || {
+                let _ = tx.send(worker.prune_after_write(None));
+            });
+            rx.recv_timeout(Duration::from_secs(3)).unwrap().unwrap();
+            assert!(start.elapsed() >= ForegroundGate::QUIET_PERIOD);
+            assert_eq!(cache.usage().unwrap().artifact_count, 0);
+        });
+
+        // Simulate a stop after admission of the first batch.
+        populate();
+        manager.foreground.stop();
+        assert!(matches!(
+            manager.prune_after_write(None),
+            Err(MediaError::Cancelled)
+        ));
+        assert_eq!(cache.usage().unwrap().artifact_count, 1);
     }
 
     #[test]
