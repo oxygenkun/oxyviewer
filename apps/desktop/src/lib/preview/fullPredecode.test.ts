@@ -12,7 +12,8 @@ vi.mock("@/lib/cache/browserImageCache", () => ({
 vi.mock("@/lib/cache/mediaResourceLease", () => ({ retainMediaResource: () => mocks.release,
   mediaResourceOwners: () => ({ count: 1 }), releaseUnretainedMediaResource: vi.fn() }));
 const asset = { id: "raw", path: "/raw", kind: "raw" } as AssetSummary;
-function publish(ready: boolean, path = asset.path) {
+const preloadSource = { sourceRevision: "one", validAt: 1 };
+function publish(ready: boolean, path = asset.path, validAt = 1) {
   const url = ready ? "full" : "interim";
   const result = {
     path: "camera.jpg", width: 640, height: 480, kind: "embedded", renderLevel: "full",
@@ -21,7 +22,7 @@ function publish(ready: boolean, path = asset.path) {
   } as const;
   acceptImageProjection({
     path, level: "full", status: ready ? "ready" : "loading", sourceRevision: "one",
-    validAt: 1, stateRevision: ready ? 2 : 1, result,
+    validAt, stateRevision: ready ? 2 : 1, result,
   });
   return { ...result, url } as PreviewResult;
 }
@@ -29,7 +30,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   clearImageProjections();
   const interim = publish(false);
-  mocks.generated.mockResolvedValue(interim);
+  mocks.generated.mockResolvedValue({ ...interim, preloadSource });
   mocks.renew.mockResolvedValue(true);
   mocks.preload.mockResolvedValue(undefined);
 });
@@ -56,6 +57,16 @@ it("releases the slot when an interim request is invalidated", async () => {
   await rejected;
   expect(mocks.preload).not.toHaveBeenCalled();
 });
+it("rejects a different Full request's upgrade for the same RAW source", async () => {
+  const { predecodeFullImage } = await import("./fullPredecode");
+  const loading = predecodeFullImage(asset, new AbortController().signal);
+  const rejected = expect(loading).rejects.toThrow("invalidated");
+  await Promise.resolve();
+  publish(true, asset.path, 2);
+  await rejected;
+  expect(mocks.renew).not.toHaveBeenCalled();
+  expect(mocks.preload).not.toHaveBeenCalled();
+});
 it("cancels an interim waiter without accepting its eventual result", async () => {
   const { predecodeFullImage } = await import("./fullPredecode");
   const controller = new AbortController();
@@ -71,7 +82,7 @@ it("cancels an interim waiter without accepting its eventual result", async () =
 it("does not start speculative decode after a Full disappears during renewal", async () => {
   const { predecodeFullImage } = await import("./fullPredecode");
   const full = publish(true);
-  mocks.generated.mockResolvedValue(full);
+  mocks.generated.mockResolvedValue({ ...full, preloadSource });
   mocks.renew.mockImplementationOnce(async () => {
     invalidateImageAsset(asset.path);
     return true;

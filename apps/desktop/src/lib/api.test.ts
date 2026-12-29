@@ -36,6 +36,8 @@ import {
   getImageProjection,
 } from "@/lib/projection/imageProjection";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
+import { markBrowserImageReady } from "@/lib/cache/browserImageCache";
+import { predecodeFullImage } from "@/lib/preview/fullPredecode";
 import { browserImageWorkerCount, browserPreloadQueue } from "@/lib/preview/previewQueue";
 
 const asset: AssetSummary = {
@@ -202,6 +204,31 @@ describe("generated preview cancellation", () => {
     mocks.beginPreviewDebug.mockClear();
     vi.unstubAllGlobals();
   });
+
+  it.each(["source", "validity", "persistence"])(
+    "checks a late Full preload command against the published source with the same ID (%s)", async state => {
+      vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+      const response = thumbnailProjection("late-" + state);
+      response.level = "full";
+      response.result!.renderLevel = "full";
+      const resource = response.result!.resource!;
+      mocks.invoke.mockImplementation(async command => command === "get_preview" ? response : true);
+      const pending = predecodeFullImage(asset, new AbortController().signal);
+      acceptImageProjection({ ...response, stateRevision: 2,
+        sourceRevision: state === "source" ? "new" : response.sourceRevision,
+        validAt: state === "validity" ? 2 : response.validAt });
+      const shared = state !== "validity";
+      markBrowserImageReady(mediaProtocolUrl(resource.url), response.result!, {} as HTMLImageElement,
+        shared ? resource.resourceId : undefined);
+      await pending;
+      if (state === "persistence") await predecodeFullImage(asset, new AbortController().signal);
+      const expected = ["get_preview"];
+      if (state === "persistence") expected.push("renew_media_resource");
+      if (!shared) expected.push("release_media_resource");
+      expect(mocks.invoke.mock.calls.map(([command]) => command)).toEqual(expected);
+      await expect(generatedPreview(asset, "full", undefined, "loupe")).resolves.toMatchObject({ resource });
+    },
+  );
 
   it("keeps the submitting zoom selection on a late Interim and its cancelled upgrade", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });

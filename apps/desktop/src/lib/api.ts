@@ -148,7 +148,7 @@ import {
   getFolderThumbnail, getFolderThumbnailGeneration, joinFolderThumbnailLoad, startFolderThumbnailLoad,
 } from "@/lib/cache/folderThumbnailCache";
 import { browserPreloadQueue, orderedPriorityWeight } from "@/lib/preview/previewQueue";
-import { acceptImageProjection, getImageProjection, noteSelectedFullResponse } from "@/lib/projection/imageProjection";
+import { acceptImageProjection, getImageProjection, noteSelectedFullResponse, type FullSource } from "@/lib/projection/imageProjection";
 import { imageSourceKey } from "@/lib/preview/preview";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 import { acceptMetadataProjection } from "@/lib/projection/metadataProjection";
@@ -1161,6 +1161,8 @@ export function previewUrl(asset: AssetSummary): string | undefined {
   return isTauri() ? undefined : asset.path;
 }
 
+type GeneratedPreviewResult = PreviewResult & { preloadSource?: FullSource };
+
 export async function generatedPreview(
   asset: AssetSummary,
   level: RenderLevel,
@@ -1168,7 +1170,7 @@ export async function generatedPreview(
   priority: PreviewPriority = "visible",
   rank = 0,
   crossFolder = false,
-): Promise<PreviewResult | undefined> {
+): Promise<GeneratedPreviewResult | undefined> {
   if (!isTauri()) return undefined;
   if (crossFolder) return requestGeneratedPreview(asset, level, signal, priority, rank, true);
   if (level === "thumbnail") {
@@ -1191,7 +1193,7 @@ async function requestGeneratedPreview(
   priority: PreviewPriority,
   rank: number,
   crossFolder = false,
-): Promise<PreviewResult | undefined> {
+): Promise<GeneratedPreviewResult | undefined> {
   // Do not register a debug WAIT entry for work React Query has already
   // cancelled. There is no lifecycle handle to clean up if we throw first.
   if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -1274,7 +1276,13 @@ async function requestGeneratedPreview(
     // either Satisfied or terminal Error into the projection store. Settling
     // here also lets independent full-detail renderers (HEIF tiles) start.
     interim = level !== "thumbnail" && result.satisfaction === "interim";
-    return { ...result, url: mediaProtocolUrl(result.resource.url), geometry: result.geometry ?? undefined };
+    const preview: GeneratedPreviewResult = { ...result, url: mediaProtocolUrl(result.resource.url), geometry: result.geometry ?? undefined };
+    // A newer event with the same resource ID can precede this response.
+    // Carry the command's source through the asynchronous preload handoff.
+    if (level === "full" && priority === "preload" && !crossFolder) {
+      preview.preloadSource = { sourceRevision: projection.sourceRevision, validAt: projection.validAt };
+    }
+    return preview;
   } catch (error) {
     if (signal?.aborted) debug?.cancel();
     else debug?.fail(error);

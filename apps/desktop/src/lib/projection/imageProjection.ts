@@ -16,6 +16,13 @@ export interface ImageProjectionMirror extends Omit<ImageProjection, "result"> {
   result?: PreviewResult;
 }
 
+export type FullSource = Pick<ImageProjection, "sourceRevision" | "validAt">;
+
+// Persistence can advance stateRevision without changing the accepted image.
+export function sameFullSource(left: FullSource, right: FullSource) {
+  return left.sourceRevision === right.sourceRevision && left.validAt === right.validAt;
+}
+
 // A directory can retain many thousands of projections. Only publish the
 // changed path. React snapshots are the immutable individual level records.
 type Levels = Partial<Record<RenderLevel, ImageProjectionMirror>>;
@@ -33,8 +40,7 @@ const renewedGroups = new WeakSet<MediaResourceOwners>();
 export function noteSelectedFullResponse(response: ImageProjection, sourceKey: string) {
   const current = getImageProjection(response.path, "full");
   if (current?.status === "ready" && response.status === "ready" && response.level === "full"
-    && current.stateRevision === response.stateRevision && current.validAt === response.validAt
-    && current.sourceRevision === response.sourceRevision && response.result?.resource
+    && current.stateRevision === response.stateRevision && sameFullSource(current, response) && response.result?.resource
     && current.result?.resource?.resourceId === response.result.resource.resourceId
     && current.result.satisfaction !== "interim" && selectedSources.get(current)?.sourceKey !== sourceKey) {
     selectedSources.set(current, { sourceKey });
@@ -61,11 +67,13 @@ export function noteFullPreload(path: string, id: string, sourceKey?: string) {
   const current = getImageProjection(path, "full");
   if (current?.result?.resource?.resourceId !== id) return;
   const group = mediaResourceOwners(id);
-  const previous = preloadOwners.get(current);
-  if (!group || (previous && previous.group !== group)) return;
+  if (!group) return;
   const url = current.result.url;
   const retained = sourceKey && url && hasLeasedBrowserImage(url, id);
-  // The speculative path awaits renewal before decoding.
+  // A new owner can replace the released group only after this preload
+  // renewed the resource and retained the current pixels.
+  const previous = preloadOwners.get(current);
+  if (previous && previous.group !== group && !retained) return;
   if (retained) renewedGroups.add(group);
   preloadOwners.set(current, { group, sourceKey: retained ? sourceKey : undefined });
 }
@@ -167,7 +175,7 @@ export function acceptImageProjection(projection: ImageProjection) {
   const levels = records.get(path) ?? {};
   levels[level] = { ...projection, result };
   if (level === "full" && current && result?.resource && current.result?.resource?.resourceId === result.resource.resourceId) {
-    const sameSource = current.sourceRevision === projection.sourceRevision && current.validAt === projection.validAt;
+    const sameSource = sameFullSource(current, projection);
     const preload = preloadOwners.get(current);
     if (preload) {
       preloadOwners.set(levels[level], sameSource ? preload : { group: preload.group });

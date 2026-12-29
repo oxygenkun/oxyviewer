@@ -314,7 +314,8 @@ it.each(["jpeg", "raw"] as const)("uses only trusted Full dimensions before requ
   const publish = () => {
     acceptImageProjection({ path: file.path, level: "full", status: "ready", sourceRevision: "one",
       validAt: 1, stateRevision: 1, result });
-    return getImageProjection(file.path, "full")!.result;
+    const current = getImageProjection(file.path, "full")!;
+    return { ...current.result, preloadSource: current };
   };
   native.request.mockImplementation(publish);
   native.renew.mockResolvedValue(true);
@@ -384,7 +385,9 @@ it.each(["retained", "persisted", "evicted", "pending-renewal", "stale-reply", "
       await predecodeFullImage(next, new AbortController().signal);
       const calls = state === "retained" || state === "persisted" ? 1 : 2;
       expect(native.request).toHaveBeenCalledTimes(calls);
-      expect(native.renew).toHaveBeenCalledTimes(calls);
+      // The preload command still returns validAt 1 after the mirror reached 2.
+      const stale = state === "stale-reply" || state === "changed-during-decode";
+      expect(native.renew).toHaveBeenCalledTimes(stale ? 1 : calls);
     } finally {
       await act(async () => root.unmount());
       container.remove();
@@ -395,19 +398,76 @@ it.each(["retained", "persisted", "evicted", "pending-renewal", "stale-reply", "
   },
 );
 
+function repeatedFull() {
+  const file = { ...asset("repeat"), kind: "raw" as const };
+  const url = "https://media/repeated";
+  const result = { path: "/camera.jpg", width: 512, height: 384, renderLevel: "full", kind: "embedded",
+    satisfaction: "satisfied", resource: { resourceId: "repeat", url, mediaType: "image/jpeg" } } as const;
+  const projection = { path: file.path, level: "full", status: "ready", sourceRevision: "one",
+    validAt: 1, stateRevision: 1, result } as const;
+  acceptImageProjection(projection);
+  native.request.mockImplementation(async () => ({
+    ...result, url, preloadSource: getImageProjection(file.path, "full") ?? projection,
+  }));
+  native.renew.mockResolvedValue(true);
+  return { file, url, result, projection };
+}
+
+it.each(["evicted", "failed", "cancelled", "skipped", "revision", "validity", "persisted-during-renewal", "persisted-during-decode"])(
+  "only replaces a released Full lease after a successful, current preload (%s)", async state => {
+    const { file, url, result, projection } = repeatedFull();
+    const released = () => releasedFullPreload(getImageProjection(file.path, "full"));
+    const preload = (controller = new AbortController()) => predecodeFullImage(file, controller.signal);
+    await preload();
+    markBrowserImageReady("pressure", { width: 16384, height: state === "skipped" ? 8191 : 8192 });
+    expect(isBrowserImageReady(url)).toBe(false);
+    expect(released()).toBe("repeat");
+
+    // An unrelated reader can retain the new group even if this attempt fails.
+    const release = state === "evicted" ? undefined : retainMediaResource("repeat");
+    try {
+      const controller = new AbortController();
+      if (state === "skipped") protectBrowserImages(["pressure"]);
+      if (state === "persisted-during-decode") {
+        vi.spyOn(DecodedImage.prototype, "decode").mockImplementationOnce(async () => {
+          acceptImageProjection({ ...projection, stateRevision: 2 });
+        });
+      }
+      native.renew.mockImplementationOnce(async () => {
+        if (state === "cancelled") controller.abort();
+        if (state === "validity" || state === "revision" || state === "persisted-during-renewal") {
+          acceptImageProjection({ ...projection, stateRevision: 2,
+            validAt: state === "validity" ? 2 : 1, sourceRevision: state === "revision" ? "two" : "one" });
+        }
+        return state !== "failed";
+      });
+      if (state === "failed") await expect(preload(controller)).rejects.toThrow("expired");
+      else if (state === "cancelled") await expect(preload(controller)).rejects.toMatchObject({ name: "AbortError" });
+      else await preload(controller);
+      const success = state === "evicted" || state.startsWith("persisted-");
+      expect(isBrowserImageReady(url)).toBe(success);
+      const afterAttempt = released();
+      protectBrowserImages([]);
+      if (!success) markBrowserImageReady(url, result, input(), "repeat");
+      await preload();
+      expect(native.request).toHaveBeenCalledTimes(success ? 2 : 3);
+      expect(native.renew).toHaveBeenCalledTimes(success || state === "skipped" ? 2 : 3);
+      expect(afterAttempt).toBe(success ? undefined : "repeat");
+      expect(released()).toBeUndefined();
+    } finally {
+      protectBrowserImages([]);
+      release?.();
+      clearImageProjections();
+      native.request.mockReset();
+    }
+  },
+);
+
 it.each(["retained", "size", "revision", "validity", "interim", "loading", "evicted", "cleared", "new-resource", "unpinned", "other-reader", "skipped", "changed-during-decode"])(
   "reuses a decoded Full neighbor only with the same live source (%s)", async state => {
-    const file = { ...asset("repeat"), kind: "raw" as const };
-    const url = "https://media/repeated";
-    const result = { path: "/camera.jpg", width: 512, height: 384, renderLevel: "full", kind: "embedded",
-      satisfaction: "satisfied", resource: { resourceId: "repeat", url, mediaType: "image/jpeg" } } as const;
-    const projection = { path: file.path, level: "full", status: "ready", sourceRevision: "one",
-      validAt: 1, stateRevision: 1, result } as const;
+    const { file, url, result, projection } = repeatedFull();
     const release = state === "other-reader" || state === "skipped" ? retainMediaResource("repeat") : undefined;
     try {
-      acceptImageProjection(projection);
-      native.request.mockResolvedValue({ ...result, url });
-      native.renew.mockResolvedValue(true);
       if (state === "changed-during-decode") {
         vi.spyOn(DecodedImage.prototype, "decode").mockImplementationOnce(async () => {
           acceptImageProjection({ ...projection, validAt: 2, stateRevision: 2 });
@@ -456,7 +516,8 @@ it.each(["retained", "size", "revision", "validity", "interim", "loading", "evic
         await predecodeFullImage(next, new AbortController().signal);
       }
       expect(native.request).toHaveBeenCalledTimes(calls);
-      expect(native.renew).toHaveBeenCalledTimes(state === "skipped" ? 1 : calls);
+      const invalid = state === "interim" || state === "loading" || state === "cleared";
+      expect(native.renew).toHaveBeenCalledTimes(invalid || state === "skipped" ? 1 : calls);
     } finally {
       protectBrowserImages([]);
       release?.();
@@ -482,7 +543,8 @@ it.each(["live", "expired", "replaced", "evicted", "shared", "retained"])("valid
       result: { ...size, path: "/camera.jpg", kind: "embedded", renderLevel: "full",
         resource: { resourceId: id, url: "https://media/" + id, mediaType: "image/jpeg" } },
     });
-    return getImageProjection(file.path, "full")!.result;
+    const current = getImageProjection(file.path, "full")!;
+    return { ...current.result, preloadSource: current };
   };
   native.request.mockResolvedValueOnce(publish("neighbor", 1));
   native.renew.mockResolvedValue(true);

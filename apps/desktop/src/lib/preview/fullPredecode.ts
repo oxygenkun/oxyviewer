@@ -2,19 +2,20 @@ import { generatedPreview, previewUrl, renewMediaResource } from "@/lib/api";
 import { canPreloadBrowserImage, isBrowserImagePreloading, isBrowserImageReady, preloadBrowserImage } from "@/lib/cache/browserImageCache";
 import { getFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
-import { getImageProjection, noteFullPreload, reuseFullPreload, subscribeImagePath } from "@/lib/projection/imageProjection";
+import {
+  getImageProjection, noteFullPreload, reuseFullPreload, sameFullSource, subscribeImagePath, type FullSource,
+} from "@/lib/projection/imageProjection";
 import { imageSourceKey } from "./preview";
 import type { AssetSummary, PreviewResult } from "@/types";
 
 /** Wait through RAW's interim camera JPEG before advancing to the next photo. */
-function waitForFull(asset: AssetSummary, signal: AbortSignal): Promise<PreviewResult> {
-  const sourceRevision = getImageProjection(asset.path, "full")?.sourceRevision;
+function waitForFull(asset: AssetSummary, signal: AbortSignal, source?: FullSource): Promise<PreviewResult> {
   return new Promise((resolve, reject) => {
     const cleanup = () => { unsubscribe(); signal.removeEventListener("abort", abort); };
     const abort = () => { cleanup(); reject(signal.reason); };
     const check = () => {
       const record = getImageProjection(asset.path, "full");
-      if (!record || record.sourceRevision !== sourceRevision) {
+      if (!record || !source || !sameFullSource(record, source)) {
         cleanup();
         reject(new Error("Full decode was invalidated"));
       } else if (record.status === "error") {
@@ -55,23 +56,29 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
     if (current?.status !== "ready" || cached?.renderLevel !== "full" || cached.satisfaction === "interim"
       || !cached.url || !isBrowserImageReady(cached.url)) return;
   }
-  let result = await generatedPreview(asset, "full", signal, "preload");
-  if (result?.satisfaction === "interim") result = await waitForFull(asset, signal);
+  const response = await generatedPreview(asset, "full", signal, "preload");
+  const source = response?.preloadSource;
+  const result = response?.satisfaction === "interim" ? await waitForFull(asset, signal, source) : response;
   signal.throwIfAborted();
   if (!result?.url) throw new Error("Full decode returned no image");
   const id = result.resource?.resourceId;
+  const isCurrent = () => {
+    const current = getImageProjection(asset.path, "full");
+    return !!source && current?.status === "ready" && sameFullSource(current, source)
+      && current.result?.url === result.url && current.result.resource?.resourceId === id
+      && current.result.renderLevel === "full" && current.result.satisfaction !== "interim";
+  };
   const release = id ? retainMediaResource(id) : undefined;
   let completed = false;
   try {
     // Keep the normal release history even when we can skip renewal. A
     // resident image takes no additional space and may itself be protected.
-    if (!isBrowserImageReady(result.url) && !canPreloadBrowserImage(result)) return;
+    if (!isCurrent() || (!isBrowserImageReady(result.url) && !canPreloadBrowserImage(result))) return;
     if (id && !await renewMediaResource(id)) throw new Error("Full image resource expired");
     signal.throwIfAborted();
-    const current = getImageProjection(asset.path, "full");
-    if (current?.result?.url !== result.url) return;
+    if (!isCurrent()) return;
     await preloadBrowserImage(result.url, signal, id, result);
-    completed = !signal.aborted && current === getImageProjection(asset.path, "full");
+    completed = !signal.aborted && isCurrent();
   } finally {
     if (id) noteFullPreload(asset.path, id, completed ? sourceKey : undefined);
     release?.();
