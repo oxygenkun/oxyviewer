@@ -418,7 +418,7 @@ mod tests {
         assert!(cache.join(2, &other, &bytes, || false).is_none());
         assert!(cache.join(2, &key(), &[1, 2, 4], || false).is_none());
         assert!(cache.join(2, &key(), &bytes, || true).is_none());
-        assert!(producer.consumer.get().is_none());
+        assert!(producer.owner().is_none());
         cache.clear();
         assert!(cache.decoding(generation, key(), &bytes).is_none());
         assert!(cache.join(2, &key(), &bytes, || false).is_none());
@@ -432,29 +432,81 @@ mod tests {
             let bytes = Arc::new(vec![1, 2, 3]);
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
-            let delivered = std::cell::Cell::new(false);
+            let sent = std::cell::RefCell::new(None);
             let pixels = || NativePixels::Rgba(RgbaImage::new(8, 6));
             let result = cache.join(2, &key(), &bytes, || {
-                let Some((_, tx)) = producer.consumer.get() else {
+                if sent.borrow().is_some() {
+                    return true;
+                }
+                if producer.owner() != Some(2) {
                     return false;
-                };
+                }
                 // Change selection either at claim or between sending and
-                // consuming the native result. Keep the sender alive in both.
-                if deliver_before_cancel && !delivered.replace(true) {
+                // consuming the native result.
+                if deliver_before_cancel {
+                    let (_, tx) = producer.finish().unwrap();
                     tx.try_send(pixels()).unwrap();
+                    sent.replace(Some(tx));
                     return false;
                 }
                 true
             });
             assert!(result.is_none());
-            assert_eq!(delivered.get(), deliver_before_cancel);
-            let (owner, tx) = producer.consumer.get().unwrap();
-            assert_eq!(*owner, 2);
-            assert!(matches!(
-                tx.try_send(pixels()),
-                Err(std::sync::mpsc::TrySendError::Disconnected(_))
-            ));
+            assert!(producer.owner().is_none());
+            assert_eq!(sent.borrow().is_some(), deliver_before_cancel);
+            if let Some(tx) = sent.take() {
+                assert!(matches!(
+                    tx.try_send(pixels()),
+                    Err(std::sync::mpsc::TrySendError::Disconnected(_))
+                ));
+            }
         }
+    }
+
+    #[test]
+    fn jpeg_decode_handoff_allows_a_return_only_before_delivery() {
+        let cache = Warm::default();
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let generation = cache.begin(&["test.jpg".into()]);
+        let producer = cache.decoding(generation, key(), &bytes).unwrap();
+        // Select B, switch back to A while waiting, then return to B
+        // before the same native decode finishes.
+        let claimed = std::cell::Cell::new(false);
+        assert!(
+            cache
+                .join(2, &key(), &bytes, || {
+                    claimed.set(producer.owner() == Some(2));
+                    claimed.get()
+                })
+                .is_none()
+        );
+        assert!(claimed.get());
+        assert!(producer.owner().is_none());
+        let image = RgbaImage::new(8, 6);
+        let address = image.as_ptr();
+        let pixels = std::cell::Cell::new(Some(image));
+        let received = cache.join(4, &key(), &bytes, || {
+            if producer.owner() == Some(4) {
+                let (id, tx) = producer.finish().unwrap();
+                assert_eq!(id, 4);
+                tx.try_send(NativePixels::Rgba(pixels.take().unwrap()))
+                    .unwrap();
+            }
+            false
+        });
+        let Some(NativePixels::Rgba(received)) = received else {
+            panic!("expected the second selection to receive the original allocation");
+        };
+        assert_eq!(received.as_ptr(), address);
+        assert!(
+            cache
+                .join(5, &key(), &bytes, || {
+                    assert!(producer.owner().is_none());
+                    false
+                })
+                .is_none()
+        );
     }
 
     #[test]
@@ -469,15 +521,15 @@ mod tests {
             std::thread::scope(|scope| {
                 let delivery = scope.spawn(|| cache.join(2, &key(), &bytes, || false));
                 let start = Instant::now();
-                while producer.consumer.get().is_none() {
+                while producer.owner().is_none() {
                     assert!(start.elapsed() < Duration::from_secs(2));
                     std::thread::yield_now();
                 }
-                let (id, tx) = producer.consumer.get().unwrap();
-                assert_eq!(*id, 2);
+                assert_eq!(producer.owner(), Some(2));
                 assert!(cache.join(3, &key(), &bytes, || false).is_none());
                 match outcome {
                     "success" => {
+                        let (_, tx) = producer.finish().unwrap();
                         let image = RgbaImage::new(8, 6);
                         let address = image.as_ptr();
                         tx.send(NativePixels::Rgba(image)).unwrap();
@@ -491,6 +543,7 @@ mod tests {
                         assert!(delivery.join().unwrap().is_none());
                     }
                     _ => {
+                        let (_, tx) = producer.finish().unwrap();
                         cache.clear();
                         assert!(delivery.join().unwrap().is_none());
                         assert!(tx.send(NativePixels::Rgba(RgbaImage::new(8, 6))).is_err());

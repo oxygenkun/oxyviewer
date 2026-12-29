@@ -479,11 +479,11 @@ impl Services {
                             || !(neighbor_selection.current(id)
                                 || decoding
                                     .as_ref()
-                                    .and_then(|d| d.consumer.get())
-                                    .is_some_and(|(owner, _)| neighbor_selection.current(*owner)))
+                                    .and_then(|d| d.owner())
+                                    .is_some_and(|owner| neighbor_selection.current(owner)))
                     });
                     // Stop accepting claims before preparing speculative frames.
-                    let consumer = decoding.and_then(|d| d.consumer.get().cloned());
+                    let consumer = decoding.and_then(|d| d.finish());
                     let mut handed_to = None;
                     let pixels = source.ok().and_then(|pixels| {
                         if let Some((owner, tx)) = consumer {

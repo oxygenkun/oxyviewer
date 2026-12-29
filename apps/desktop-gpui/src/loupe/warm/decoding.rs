@@ -3,14 +3,37 @@
 use super::{Warm, recent::Identity};
 use oxy_media::NativePixels;
 use std::{
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::Duration,
 };
 
 pub(crate) struct Decoding {
     key: Identity,
     input: Arc<Vec<u8>>,
-    pub(crate) consumer: OnceLock<(usize, mpsc::SyncSender<NativePixels>)>,
+    claim: Mutex<Claim>,
+}
+
+enum Claim {
+    Open,
+    Waiting(usize, mpsc::SyncSender<NativePixels>),
+    Finished,
+}
+
+impl Decoding {
+    pub(crate) fn owner(&self) -> Option<usize> {
+        match *self.claim.lock().unwrap() {
+            Claim::Waiting(id, _) => Some(id),
+            _ => None,
+        }
+    }
+
+    // Seal the handoff even if the producer finished during a byte comparison.
+    pub(crate) fn finish(&self) -> Option<(usize, mpsc::SyncSender<NativePixels>)> {
+        match std::mem::replace(&mut *self.claim.lock().unwrap(), Claim::Finished) {
+            Claim::Waiting(id, tx) => Some((id, tx)),
+            _ => None,
+        }
+    }
 }
 
 impl Warm {
@@ -27,7 +50,7 @@ impl Warm {
         let decoding = Arc::new(Decoding {
             key,
             input: Arc::clone(input),
-            consumer: OnceLock::new(),
+            claim: Mutex::new(Claim::Open),
         });
         state.decoding = Arc::downgrade(&decoding);
         Some(decoding)
@@ -47,12 +70,17 @@ impl Warm {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
+        let producer = Arc::downgrade(&decoding);
         let generation = {
             let state = self.0.lock().unwrap();
-            if !state.decoding.ptr_eq(&Arc::downgrade(&decoding)) {
+            if !state.decoding.ptr_eq(&producer) {
                 return None;
             }
-            decoding.consumer.set((id, tx)).ok()?;
+            let mut claim = decoding.claim.lock().unwrap();
+            if !matches!(*claim, Claim::Open) {
+                return None;
+            }
+            *claim = Claim::Waiting(id, tx);
             state.generation
         };
         // A failed or just-finished producer must disconnect the receiver.
@@ -66,6 +94,14 @@ impl Warm {
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+        }
+        // Rapid reversals can outlive the waiter while native decode runs.
+        // Give up only this pending claim, without retaining the producer.
+        if let Some(decoding) = producer.upgrade() {
+            let mut claim = decoding.claim.lock().unwrap();
+            if matches!(*claim, Claim::Waiting(owner, _) if owner == id) {
+                *claim = Claim::Open;
             }
         }
         None
