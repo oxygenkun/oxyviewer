@@ -26,14 +26,22 @@ function dispatchByPhase(marks, surface, trace) {
       const matched = requests.flatMap(({ requestId }) => starts.get(requestId) ?? [])
         .sort((a, b) => a.started - b.started);
       const visible = requests.filter(item => item.priority === "visible");
+      const visibleStarts = matched.filter(item => item.thumbnail.startPriority === "Visible");
+      const timing = field => distribution(visibleStarts.map(item => item.thumbnail[field]).filter(Number.isFinite));
       phases.push({
         submitted: requests.length,
         matchedRequests: requests.filter(item => starts.has(item.requestId)).length,
         matchedStarts: matched.length,
         visibleInFirstEight: requests.slice(0, 8).filter(item => item.priority === "visible").length,
-        visibleInFirstEightStarts: matched.slice(0, 8).filter(item => item.startPriority === "Visible").length,
-        visibleQueueWaitUs: distribution(visible.map(item => starts.get(item.requestId)?.queueWaitUs)
+        visibleInFirstEightStarts: matched.slice(0, 8).filter(item => item.thumbnail.startPriority === "Visible").length,
+        visibleQueueWaitUs: distribution(visible.map(item => starts.get(item.requestId)?.thumbnail.queueWaitUs)
           .filter(Number.isFinite)),
+        visibleAtStart: {
+          count: visibleStarts.length,
+          queueWaitUs: timing("queueWaitUs"),
+          mediaCallUs: timing("mediaCallUs"),
+          decodeGateWaitMs: timing("decodeGateWaitMs"),
+        },
       });
       requests = undefined;
     }

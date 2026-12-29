@@ -537,8 +537,12 @@ WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接�
 `visibleInFirstEight` 和 `visibleInFirstEightStarts` 分别统计前八次提交和前八次匹配启动时
 处于可见优先级的数量。后者按原生启动时间排序。实际数量小于八时只计已有样本。
 `visibleQueueWaitUs` 只用提交时为 visible 且有独立启动记录的原生时间差。
-先检查请求匹配数。没有可用时间差时报告 null，不据此推断零等待。
-[胶片栏示例](research/2026-12-29-grid-work.md#visible-thumbnail-dispatch-order)。
+`visibleAtStart` 按原生工作线程开始时的 Visible 优先级另算，包含从 nearby 提级的任务。
+`queueWaitUs` 是 Core 入队至启动的微秒数，`mediaCallUs` 是首次媒体调用的微秒数。
+后者已包含解码准入等待 `decodeGateWaitMs`，单位为毫秒，不能相加。
+每项单列有效样本数，未返回的任务可能只有排队耗时。先检查请求匹配数。
+没有可用时间差时报告 null，不据此推断零等待。
+参见[末页缩略图排队实测](research/2026-12-29-grid-work.md#where-the-last-grid-page-waits)和[胶片栏示例](research/2026-12-29-grid-work.md#visible-thumbnail-dispatch-order)。
 只改统计时运行 `node --test tests/perf/{scroll-report,preview-work}.test.mjs`。
 
 ### 选择后立即放大

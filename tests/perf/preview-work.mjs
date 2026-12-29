@@ -354,7 +354,8 @@ export function summarizeTrace(lines, thumbnailStarts) {
               mediaCallUs: null, decodeGateWaitMs: null } : null;
         if (thumbnailStarts && thumbnail && request && admission && Number.isSafeInteger(started)) {
           if (thumbnailStarts.get(admission.id)) throw new Error("Ambiguous thumbnail producer");
-          thumbnailStarts.set(admission.id, { started, startPriority, queueWaitUs });
+          // The media return below fills in the gate and call times in place.
+          thumbnailStarts.set(admission.id, { started, thumbnail });
         }
         active.set(key, { stats, started, thumbnail });
         peak = Math.max(peak, active.size);

@@ -132,17 +132,26 @@ test("matches native starts to the submitting phase without mixing clocks or exp
     "us=3000130 event=enqueue id=private-2 job=7 queued_us=3000010",
     "us=3000200 event=enqueue id=private-1 job=8 queued_us=3000190",
     "us=3000300 event=start job=8 level=Thumbnail priority=Visible",
+    "us=3012300 event=media_return job=8 outcome=ok wait_ms=Some(8)",
     "dropped=0",
   ].map(row => "preview_trace " + row).join("\r\n");
   const read = (log, entries = marks) => scrollReport(JSON.stringify({ marks: entries }), log);
   assert.deepEqual(read(trace).phases[0].dispatch, {
     submitted: 3, matchedRequests: 3, matchedStarts: 2, visibleInFirstEight: 2, visibleInFirstEightStarts: 2,
     visibleQueueWaitUs: { count: 1, p50: 113, p95: 113, max: 113 },
+    visibleAtStart: {
+      count: 2,
+      queueWaitUs: { count: 2, p50: 110, p95: 113, max: 113 },
+      mediaCallUs: { count: 1, p50: 12000, p95: 12000, max: 12000 },
+      decodeGateWaitMs: { count: 1, p50: 8, p95: 8, max: 8 },
+    },
   });
   assert.ok(!JSON.stringify(read(trace)).includes("private"));
   const hit = "preview_trace us=1 event=request id=private-2 level=Thumbnail priority=Visible\n"
     + "preview_trace us=2 event=hit id=private-2\npreview_trace dropped=0";
   assert.equal(read(hit).phases[0].dispatch.visibleQueueWaitUs, null);
+  assert.deepEqual(read(hit).phases[0].dispatch.visibleAtStart,
+    { count: 0, queueWaitUs: null, mediaCallUs: null, decodeGateWaitMs: null });
   assert.throws(() => read(trace.replace("dropped=0", "dropped=1")), /Incomplete/);
   assert.throws(() => read(trace.replaceAll("private", "unrelated")), /No matching/);
   assert.throws(() => read(trace, marks.slice(0, -1)), /Missing final/);
