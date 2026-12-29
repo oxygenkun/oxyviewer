@@ -617,3 +617,44 @@ fell in every pair, but peak footprint rose in four, by 120–160 MiB.
 The GPU and retained-pixel counters did not explain the difference.
 Remove the selector and the proposed change. Do not add the two memory
 measures or infer a benefit for a longer session.
+
+## Selecting an HSP during neighbor conversion
+
+On the M1, a GPUI neighbor in ImageIO could keep the conversion budget
+after the user selected the same HSP. In the [five-photo replay](2026-12-29-gpui-pressure.md#visible-tile-updates),
+the canceled worker ran for another 1414 ms. The stable preview
+started decoding after it returned. Full requested another 1424 ms
+transcode. The thumbnail still responded in 28 ms.
+
+With a drawable thumbnail and the same HSP registered for production,
+submit the ordinary selected Full alongside Fit. Keep independent
+subscriptions. On macOS a canceled background writer can offer its
+finished private JPEG to a waiting foreground request with an identical
+source, rendering requirements, cache root and generation. The new
+consumer still probes the file, checks dimensions, rebuilds facts and
+validates source and cache before publishing. Fit and Full compare
+source revisions in either return order. A cache lookup alone, a reset,
+another path, no thumbnail or an ordinary TIFF leaves admission alone.
+
+Compare `7ff93e94` against just this change on December 30. Use
+`--perf-zoom --offscreen`, `OXY_GPUI_PAN=1`, atlas, preview and lease
+tracing, HIF sharpening off, an independent profile and warm OS cache.
+Switch from `nikon_z50.JPG` to `_PAN0301.HSP` and zoom at 0 / 50 ms.
+Alternate AB, BA, AB. The first two columns measure from input, the
+last two from selection. Times in ms.
+
+| Pair | Response A / B | Viewport A / B | Base ready A / B | Full read A / B |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 20.37 / 23.40 | 3014.38 / 1580.90 | 1508.34 / 1512.22 | 2931.12 / 1473.44 |
+| 2 | 22.71 / 22.88 | 3036.95 / 1556.37 | 1512.73 / 1501.31 | 2944.72 / 1459.13 |
+| 3 | 23.01 / 14.73 | 3062.18 / 1565.88 | 1527.92 / 1524.99 | 2958.80 / 1470.08 |
+
+Each canceled call still occupied its slot for 1453–1468 ms. The
+selected Full read now started 5–7 ms after that call ended.
+The median viewport proxy fell from 3036.95 to 1565.88 ms. Fit was
+still delayed. One five-photo replay gave 1604.14 ms for the last
+viewport. All seven runs completed with no dropped events or remaining
+leases. No selection had HSP Full ready on input. The display was
+locked. These results cover one S5 source, without a screen timing
+claim. The [existing RGB discrepancy](2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority)
+remains open.

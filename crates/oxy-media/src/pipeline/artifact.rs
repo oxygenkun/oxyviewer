@@ -55,10 +55,10 @@ enum WorkRole {
 // A failed record can outlive both calls. Only a waiting foreground
 // request owns this slot, never the running-work table.
 #[cfg(target_os = "macos")]
-type StagedWaiter = Mutex<Option<StagedRaw>>;
+type StagedWaiter = Mutex<Option<StagedJpeg>>;
 
 #[cfg(target_os = "macos")]
-pub(super) struct StagedRaw {
+pub(super) struct StagedJpeg {
     generation: u64,
     pub(super) output: BackendOutput,
     pub(super) trace_job: Option<u64>,
@@ -116,7 +116,7 @@ impl NativeStage {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .upgrade();
         if let Some(slot) = slot {
-            let staged = StagedRaw {
+            let staged = StagedJpeg {
                 generation,
                 output,
                 trace_job,
@@ -127,7 +127,7 @@ impl NativeStage {
         }
     }
 
-    pub(super) fn take(&self, generation: u64) -> Option<StagedRaw> {
+    pub(super) fn take(&self, generation: u64) -> Option<StagedJpeg> {
         let staged = self
             .receiver
             .get()?
@@ -1399,6 +1399,15 @@ mod tests {
         for rejected in [stale, elsewhere, background, preview] {
             assert!(rejected.take(generation).is_none());
         }
+
+        let receiver = wait(Foreground, &request, root);
+        let staged = offer(generation);
+        let file = receiver.take(generation).unwrap();
+        assert_eq!(file.output.as_ref(), staged.as_path());
+        assert!(receiver.take(generation).is_none());
+        drop(file);
+        assert!(!staged.exists());
+        drop(receiver);
 
         let first = wait(Foreground, &request, root);
         let duplicate = wait(Foreground, &request, root);

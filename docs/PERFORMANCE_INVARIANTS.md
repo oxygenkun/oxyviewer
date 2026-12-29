@@ -112,6 +112,9 @@
 - [TIFF 和 HSP](research/2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority)沿用分派时的转换优先级。
   预读 Full 不得以当前图优先级排队。macOS 的 HSP 和 HEIF 在等待转码锁时、取锁后都要复查取消。
   已进入的原生调用仍持有额度，直到返回。
+  macOS GPUI 选中[正在预读的 HSP](research/2026-12-29-native-browse.md#selecting-an-hsp-during-neighbor-conversion)时，
+  有可画缩略图才提前申请普通 Full。已取消的后台转码不能发布，只可交给精确匹配的在等前台。
+  接收者重验尺寸、来源和缓存代次，预览与 Full 必须属于同一文件版本。
 - [缩略图与系统预览写入 PNG](research/2026-12-29-native-browse.md#ownership-at-png-encoding)时移交像素所有权。
   已有 RGBA8 不再复制整帧。保留颜色配置和透明像素，超大 TIFF 的 Full 继续逐行写出。
 - 新目录或搜索范围不再包含选中图时，立即撤销当前 Full 选择。重新返回同一路径时

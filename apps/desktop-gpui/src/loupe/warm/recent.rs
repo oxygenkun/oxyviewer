@@ -418,7 +418,7 @@ impl Selection {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::Pixels;
     use super::*;
     use image::RgbaImage;
@@ -428,7 +428,7 @@ mod tests {
         PreviewContentRect, PreviewResult, Sampling, SourceImage,
     };
 
-    fn projection() -> ImageProjection {
+    pub(crate) fn projection() -> ImageProjection {
         let size = DisplayDimensions((8, 6).into());
         let encoded = EncodedDimensions(size.0);
         let facts = ArtifactFacts {

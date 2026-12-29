@@ -36,6 +36,7 @@ struct NeighborRequest {
     path: PathBuf,
     key: String,
     rank: usize,
+    producing: bool,
 }
 
 impl NeighborRequest {
@@ -52,6 +53,7 @@ struct Active {
     images: Option<mpsc::Sender<Box<ImageProjection>>>,
     revision: Option<u64>,
     overlap: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
+    hsp_revision: Option<std::cell::OnceCell<String>>,
     full: Option<mpsc::Sender<CoreEvent>>,
     raw_view: Option<CenteredActual>,
     neighbor: Option<NeighborRequest>,
@@ -59,6 +61,27 @@ struct Active {
 }
 
 impl Active {
+    // A joined HSP Full can arrive before its Preview. Pin the file revision
+    // of whichever arrives first, independently of each projection's variant.
+    fn check_hsp_source(&self, projection: &ImageProjection) -> Result<(), String> {
+        let Some(expected) = &self.hsp_revision else {
+            return Ok(());
+        };
+        let revision = projection
+            .result
+            .as_ref()
+            .and_then(|result| result.image_facts.as_ref())
+            .map(|facts| &facts.source.revision_id)
+            .filter(|id| !id.is_empty())
+            .ok_or("Missing HSP source revision")?;
+        if self.request.path != projection.path
+            || expected.get_or_init(|| revision.clone()) != revision
+        {
+            return Err("Image source changed during zoom".into());
+        }
+        Ok(())
+    }
+
     // Remove the selection under the lock before retiring its subscriptions.
     // Dropping the senders also wakes a pending interim-upgrade wait.
     fn retire(self, app: &OxyApp) {
@@ -123,6 +146,7 @@ impl Selection {
         rank: usize,
         path: PathBuf,
         key: String,
+        admission: &Admission,
         load: impl FnOnce(PathBuf, String) -> Result<Option<ImageProjection>, String>,
     ) -> Result<Option<ImageProjection>, String> {
         {
@@ -134,6 +158,7 @@ impl Selection {
                 path: path.clone(),
                 key: key.clone(),
                 rank,
+                producing: *admission == Admission::Full,
             });
         }
         let result = load(path, key);
@@ -184,18 +209,29 @@ impl Selection {
         true
     }
 
+    pub(super) fn check_base(&self, id: usize, projection: &ImageProjection) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|active| active.request.id == id)
+            .ok_or("Selection superseded")?
+            .check_hsp_source(projection)
+    }
+
     pub fn take_original(
         &self,
         id: usize,
         projection: &ImageProjection,
     ) -> Result<Option<Arc<Vec<u8>>>, String> {
-        let pending = self
-            .0
-            .lock()
-            .unwrap()
-            .as_mut()
-            .filter(|a| a.request.id == id)
-            .and_then(|a| a.overlap.take());
+        let pending = {
+            let mut slot = self.0.lock().unwrap();
+            let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
+                return Ok(None);
+            };
+            active.check_hsp_source(projection)?;
+            active.overlap.take()
+        };
         let Some((key, bytes)) = pending else {
             return Ok(None);
         };
@@ -214,22 +250,30 @@ impl Selection {
         app: &OxyApp,
         request: Request,
         images: Option<mpsc::Sender<Box<ImageProjection>>>,
-    ) {
+    ) -> bool {
         let media = oxy_media::MediaReadScope::for_path(&request.path);
-        let old = self.0.lock().unwrap().replace(Active {
+        let mut slot = self.0.lock().unwrap();
+        let join_hsp = slot
+            .as_ref()
+            .and_then(|active| active.neighbor.as_ref())
+            .is_some_and(|n| n.producing && request.can_join_hsp(&n.path));
+        let old = slot.replace(Active {
             media,
             request,
             images,
             revision: None,
             overlap: None,
+            hsp_revision: join_hsp.then(Default::default),
             full: None,
             raw_view: None,
             neighbor: None,
             detail_revision: 0,
         });
+        drop(slot);
         if let Some(old) = old {
             old.retire(app);
         }
+        join_hsp
     }
 
     fn forward(
@@ -532,6 +576,7 @@ impl Services {
                         rank,
                         path,
                         request_id,
+                        &plan,
                         |path, request_id| {
                             // Register first. A reset before registration invalidates
                             // this generation, a later one cancels the registered ID.
@@ -848,16 +893,16 @@ impl Services {
         }
     }
 
-    fn select(&self, request: Request, loupe: bool) -> recent::Selection {
+    fn select(&self, request: Request, loupe: bool) -> (recent::Selection, bool) {
         // Invalidate the old Fit worker before replacing its request. It can
         // still be packing pixels when a grid or video selection skips Fit.
         let (recent, wake) = self.warm.select_and_check_trim(&request.path, loupe);
-        self.selected.replace(&self.core, request, None);
+        let join_hsp = self.selected.replace(&self.core, request, None);
         if wake {
             // A pending batch rechecks the latest path before running.
             let _ = self.neighbors.try_send(None);
         }
-        recent
+        (recent, join_hsp)
     }
 
     pub fn select_grid(&self, request: Request) {
@@ -870,7 +915,7 @@ impl Services {
     }
 
     pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
-        let recent = self.select(request.clone(), true);
+        let (recent, join_hsp) = self.select(request.clone(), true);
         let full_recent = recent.clone();
         let (result, base) = async_channel::bounded(3);
         let (page_tx, page) = if let Some(options) = options
@@ -959,11 +1004,13 @@ impl Services {
             }
         } else {
             self.previews.submit(request, load);
-            Display {
-                page,
-                base,
-                full: None,
-            }
+            // A speculative HSP transcode can occupy the conversion budget
+            // until ImageIO returns. Register the selected waiter before Fit
+            // finishes, but only with a thumbnail already on screen.
+            let full = options
+                .filter(|options| join_hsp && options.has_thumbnail)
+                .map(|options| self.full_with(options, None));
+            Display { page, base, full }
         }
     }
 
@@ -1236,6 +1283,87 @@ mod tests {
         eprintln!("idle pressure, retained (recent, neighbors) in bytes {before:?} -> {after:?}");
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hsp_selection_joins_only_the_matching_producer_with_a_drawable_base() {
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let root = profile.paths().data_dir;
+        for (i, (next, selected, plan, has_thumbnail, reset, join)) in [
+            ("a.HSP", "a.HSP", Admission::Full, true, false, true),
+            ("a.hsp", "a.hsp", Admission::Full, true, false, true),
+            ("a.hsp", "a.hsp", Admission::Full, false, false, false),
+            ("a.hsp", "b.hsp", Admission::Full, true, false, false),
+            ("a.tif", "a.tif", Admission::Full, true, false, false),
+            ("a.HSP", "a.HSP", Admission::CachedOnly, true, false, false),
+            ("a.HSP", "a.HSP", Admission::Full, true, true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Replace a selection exactly while its neighbor is registered.
+            // This checks admission only. Neither path needs a real file.
+            let id = 2 * i + 1;
+            services.select_grid(Request::new(id, root.join("first.jpg")));
+            services
+                .selected
+                .load_neighbor(
+                    id,
+                    0,
+                    root.join(next),
+                    format!("neighbor-{id}-0-1"),
+                    &plan,
+                    |_, _| {
+                        if reset {
+                            services.reset_prefetch();
+                        }
+                        let options = LoupeOptions {
+                            has_thumbnail,
+                            ..Default::default()
+                        };
+                        let display =
+                            services.open(Request::new(id + 1, root.join(selected)), Some(options));
+                        assert_eq!(display.full.is_some(), join, "case {i}");
+                        assert!(services.selected.current(id + 1));
+                        if join {
+                            // Supply the same file facts in both orders, then
+                            // simulate a replacement at the identical path.
+                            let mut projection = recent::tests::projection();
+                            projection.path = root.join(selected);
+                            let base =
+                                |p: &ImageProjection| services.selected.check_base(id + 1, p);
+                            let full =
+                                |p: &ImageProjection| services.selected.take_original(id + 1, p);
+                            if i == 0 {
+                                base(&projection).unwrap();
+                            } else {
+                                full(&projection).unwrap();
+                            }
+                            projection.source_revision = "other-variant".into();
+                            base(&projection).unwrap();
+                            full(&projection).unwrap();
+                            let facts = projection
+                                .result
+                                .as_mut()
+                                .unwrap()
+                                .image_facts
+                                .as_mut()
+                                .unwrap();
+                            facts.source.revision_id = "replacement".into();
+                            assert!(full(&projection).is_err());
+                            assert!(base(&projection).is_err());
+                        }
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+        }
+        services.cancel();
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
+
     #[test]
     fn resetting_prefetch_withdraws_only_the_speculative_requests() {
         use oxy_core::resources::service::{FullPurpose, PreviewInput};
@@ -1275,12 +1403,18 @@ mod tests {
                 .unwrap()
         };
         let other = prepare("other".into(), neighbor.clone(), 0);
-        let result =
-            selection.load_neighbor(1, 0, neighbor, "neighbor-1-0-1".into(), |path, key| {
+        let result = selection.load_neighbor(
+            1,
+            0,
+            neighbor,
+            "neighbor-1-0-1".into(),
+            &Admission::Full,
+            |path, key| {
                 let input = prepare(key, path, 0);
                 services.reset_prefetch();
                 service.resolve_preview(input).map(Some)
-            });
+            },
+        );
         assert!(result.unwrap_err().contains("cancelled before admission"));
         assert!(services.warm.available(generation).is_none());
         assert_eq!(pending.next(), None);
@@ -1298,7 +1432,9 @@ mod tests {
             let key = format!("neighbor-1-{rank}-2");
             let upgrade = prepare(key.clone(), path.clone(), rank as u32);
             selection
-                .load_neighbor(1, rank, path, key, |_, _| Ok(Some(projection.clone())))
+                .load_neighbor(1, rank, path, key, &Admission::Full, |_, _| {
+                    Ok(Some(projection.clone()))
+                })
                 .unwrap()
                 .unwrap();
             upgrade
@@ -1395,9 +1531,14 @@ mod tests {
         );
         let initial = services
             .selected
-            .load_neighbor(1, 1, raw.clone(), "neighbor-1-1-1".into(), |path, key| {
-                load(path, key).map(Some)
-            })
+            .load_neighbor(
+                1,
+                1,
+                raw.clone(),
+                "neighbor-1-1-1".into(),
+                &Admission::Full,
+                |path, key| load(path, key).map(Some),
+            )
             .unwrap()
             .unwrap();
         let result = initial.result.unwrap();
@@ -1480,7 +1621,8 @@ mod tests {
         };
         assert!(!visit(1).reused);
         let neighbors = services.warm.begin(std::slice::from_ref(&path));
-        let pending = services.select(Request::new(2, path.with_file_name("packing.jpg")), true);
+        let (pending, _) =
+            services.select(Request::new(2, path.with_file_name("packing.jpg")), true);
         assert!(pending.current());
         services.select_grid(Request::new(3, path.with_file_name("other.jpg")));
         assert!(!pending.current());

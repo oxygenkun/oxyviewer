@@ -6,7 +6,7 @@ pub(crate) mod jpeg;
 pub(crate) mod raw;
 pub(crate) mod tiff;
 
-pub(crate) fn is_hsp(path: &std::path::Path) -> bool {
+pub fn is_hsp(path: &std::path::Path) -> bool {
     path.extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("hsp"))
 }

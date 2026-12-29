@@ -140,6 +140,15 @@ impl LoupeRequest {
         .checked_add(encoded.checked_mul(3)?)
     }
 
+    /// Only a live, matching HSP transcode can hand its private output to a
+    /// new HSP consumer. The selected request still validates its own source.
+    pub fn can_join_hsp(&self, neighbor: &std::path::Path) -> bool {
+        cfg!(target_os = "macos")
+            && self.level == RenderLevel::Preview
+            && self.path == neighbor
+            && oxy_media::is_hsp(neighbor)
+    }
+
     pub fn parallel_full(&self) -> bool {
         AssetKind::from_path(&self.path) == Some(AssetKind::Heif)
     }

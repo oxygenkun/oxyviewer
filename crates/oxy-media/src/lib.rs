@@ -52,6 +52,7 @@ pub use cache::{
     SourceRevision, VariantIdentity, satisfies,
 };
 pub use error::MediaError;
+pub use formats::is_hsp;
 pub use heif_service::{
     HeifDecodeService, HeifTile, HeifTileAccess, HeifTileData, HeifTilePublication,
 };

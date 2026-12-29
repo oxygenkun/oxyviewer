@@ -93,30 +93,51 @@ pub(super) fn full(
         applied_srgb_requirement(),
         false,
     );
-    artifacts.coordinate_work(
+    // Only an exact live app waiter can take the private JPEG after a
+    // background transcode loses its selection during the ImageIO call.
+    let stage = artifacts
+        .publishes_to_app()
+        .then(|| crate::pipeline::artifact::NativeStage::new(priority));
+    artifacts.coordinate_staged_work(
         &request,
         RenderLevel::Full,
         TARGET,
         || cancellation.is_cancelled(),
+        stage.as_ref(),
         |generation| {
+            check_cancelled(cancellation)?;
             let input = MediaInput::open_for_revision(path, &request.source_revision)?;
             let frame =
                 hsp::probe(input.bytes()).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
             let display = frame.encoded.to_display(frame.orientation);
-            // Reserve the encoded copy, decoded surface and sRGB raster. Full
-            // ImageIO transcodes also share the native HEIF serialization lock.
-            let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
-            let _permit = crate::decode_control::acquire_conversion(priority, cost, &|| {
-                cancellation.is_cancelled()
-            })?;
-            let destination = artifacts.temporary_jpeg()?;
-            let wrapped =
-                hsp::heif::wrap(&frame).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
-            check_cancelled(cancellation)?;
-            apple_image_io::transcode_jpeg_bytes(&wrapped, &destination, 95, &|| {
-                cancellation.is_cancelled()
-            })?;
-            drop(wrapped);
+            let destination = if let Some(staged) = stage.as_ref().and_then(|s| s.take(generation))
+            {
+                artifacts.check_generation(generation)?;
+                staged.output
+            } else {
+                // Reserve the encoded copy, decoded surface and sRGB raster
+                // only while producing the JPEG, after staging its output.
+                let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
+                let destination = artifacts.temporary_jpeg()?;
+                {
+                    let _permit =
+                        crate::decode_control::acquire_conversion(priority, cost, &|| {
+                            cancellation.is_cancelled()
+                        })?;
+                    let wrapped = hsp::heif::wrap(&frame)
+                        .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+                    apple_image_io::transcode_jpeg_bytes(&wrapped, &destination, 95, &|| {
+                        cancellation.is_cancelled()
+                    })?;
+                }
+                if cancellation.is_cancelled() {
+                    if let Some(stage) = &stage {
+                        stage.offer(generation, destination, None);
+                    }
+                    return Err(MediaError::Cancelled);
+                }
+                destination
+            };
             check_cancelled(cancellation)?;
             if image::image_dimensions(&destination)? != (display.0.width, display.0.height) {
                 return Err(MediaError::UnqualifiedFrameRepresentation);

@@ -87,7 +87,10 @@ pub fn load(
     let lease = registry.resolve(key);
     registry.release(key);
     let lease = lease.ok_or("Preview expired")?;
-    check()?;
+    selection.check_base(request.id, &projection)?;
+    if app.runtime.is_stopping() {
+        return Err("Selection superseded".into());
+    }
     let display_size = oxy_core::resources::service::HeifBase::preview_display_size(result);
     let identity = recent::Identity::from_projection(&projection);
     if let Some(preview) = identity.as_ref().and_then(|key| recent.get(key)) {
