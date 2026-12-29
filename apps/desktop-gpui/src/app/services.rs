@@ -32,6 +32,19 @@ pub struct NeighborBatch {
     pub generation: u64,
 }
 
+struct NeighborRequest {
+    path: PathBuf,
+    key: String,
+    rank: usize,
+}
+
+impl NeighborRequest {
+    fn cancel(self, app: &OxyApp) {
+        app.resource_service
+            .cancel_preview(self.path, RenderLevel::Full, &self.key);
+    }
+}
+
 struct Active {
     // Keep one lazy media mapping across thumbnail, preview and inspector work.
     media: Option<oxy_media::MediaReadScope>,
@@ -40,7 +53,7 @@ struct Active {
     revision: Option<u64>,
     overlap: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
     full: Option<mpsc::Sender<CoreEvent>>,
-    neighbor: Option<(PathBuf, String)>,
+    neighbor: Option<NeighborRequest>,
     detail_revision: u64,
 }
 
@@ -49,9 +62,8 @@ impl Active {
     // Dropping the senders also wakes a pending interim-upgrade wait.
     fn retire(self, app: &OxyApp) {
         LoupeStage::SelectionEnded.record(self.request.id);
-        if let Some((path, key)) = self.neighbor {
-            app.resource_service
-                .cancel_preview(path, RenderLevel::Full, &key);
+        if let Some(neighbor) = self.neighbor {
+            neighbor.cancel(app);
         }
         if self.full.is_some() {
             self.request.cancel_full(&app.resource_service);
@@ -98,6 +110,7 @@ impl Selection {
     fn load_neighbor(
         &self,
         id: usize,
+        rank: usize,
         path: PathBuf,
         key: String,
         load: impl FnOnce(PathBuf, String) -> Result<Option<ImageProjection>, String>,
@@ -107,7 +120,11 @@ impl Selection {
             let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
                 return Ok(None);
             };
-            active.neighbor = Some((path.clone(), key.clone()));
+            active.neighbor = Some(NeighborRequest {
+                path: path.clone(),
+                key: key.clone(),
+                rank,
+            });
         }
         let result = load(path, key);
         // Core keeps the same subscriber while upgrading an interim Full.
@@ -124,6 +141,21 @@ impl Selection {
             active.neighbor = None;
         }
         result
+    }
+
+    // Called between batches on the single neighbor worker. Only an
+    // Interim reply can leave a Core subscription here. Never cancel the
+    // nearest slot or another consumer of the same RAW development.
+    fn cancel_distant_upgrade(&self, app: &OxyApp) {
+        let neighbor = self
+            .0
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|active| active.neighbor.take_if(|n| n.rank > 0));
+        if let Some(neighbor) = neighbor {
+            neighbor.cancel(app);
+        }
     }
 
     // Both routes must agree on the selected file. Only an original JPEG
@@ -452,7 +484,9 @@ impl Services {
             "gpui-neighbors",
             move |batch: Option<NeighborBatch>| {
                 use oxy_core::resources::service::PreviewInput;
-                cache.trim_idle();
+                if cache.trim_idle() {
+                    neighbor_selection.cancel_distant_upgrade(&app);
+                }
                 let Some(NeighborBatch {
                     id,
                     candidates,
@@ -483,6 +517,7 @@ impl Services {
                     let service = &app.resource_service;
                     let result = neighbor_selection.load_neighbor(
                         id,
+                        rank,
                         path,
                         request_id,
                         |path, request_id| {
@@ -768,10 +803,8 @@ impl Services {
             active.detail_revision = active.detail_revision.wrapping_add(1);
             active.neighbor.take()
         };
-        if let Some((path, key)) = neighbor {
-            self.core
-                .resource_service
-                .cancel_preview(path, RenderLevel::Full, &key);
+        if let Some(neighbor) = neighbor {
+            neighbor.cancel(&self.core);
         }
     }
 
@@ -1123,7 +1156,7 @@ mod tests {
 
         // Pause after preparation, just before the Core admission check.
         let service = &services.core.resource_service;
-        let prepare = |request_id, path| {
+        let prepare = |request_id, path, rank| {
             service
                 .prepare_preview_for(
                     PreviewInput {
@@ -1131,19 +1164,20 @@ mod tests {
                         path,
                         level: RenderLevel::Full,
                         priority: PreviewPriority::Preload,
-                        rank: 0,
+                        rank,
                         cross_folder: false,
                     },
                     FullPurpose::Neighbor,
                 )
                 .unwrap()
         };
-        let other = prepare("other".into(), neighbor.clone());
-        let result = selection.load_neighbor(1, neighbor, "neighbor-1-0-1".into(), |path, key| {
-            let input = prepare(key, path);
-            services.reset_prefetch();
-            service.resolve_preview(input).map(Some)
-        });
+        let other = prepare("other".into(), neighbor.clone(), 0);
+        let result =
+            selection.load_neighbor(1, 0, neighbor, "neighbor-1-0-1".into(), |path, key| {
+                let input = prepare(key, path, 0);
+                services.reset_prefetch();
+                service.resolve_preview(input).map(Some)
+            });
         assert!(result.unwrap_err().contains("cancelled before admission"));
         assert!(services.warm.available(generation).is_none());
         assert_eq!(pending.next(), None);
@@ -1156,16 +1190,30 @@ mod tests {
         // Simulate the interim reply. Use a prepared request as a probe
         // for withdrawal of that ID, independently of the native decoder.
         result.satisfaction = Some(MediaSatisfaction::Interim);
-        let path = projection.path.clone();
-        let key = "neighbor-1-0-2".to_owned();
-        let upgrade = prepare(key.clone(), path.clone());
-        let other = prepare("still-wanted".into(), path.clone());
-        selection
-            .load_neighbor(1, path, key, |_, _| Ok(Some(projection)))
-            .unwrap()
-            .unwrap();
+        let simulate = |rank| {
+            let path = projection.path.clone();
+            let key = format!("neighbor-1-{rank}-2");
+            let upgrade = prepare(key.clone(), path.clone(), rank as u32);
+            selection
+                .load_neighbor(1, rank, path, key, |_, _| Ok(Some(projection.clone())))
+                .unwrap()
+                .unwrap();
+            upgrade
+        };
+        let other = prepare("still-wanted".into(), projection.path.clone(), 1);
+        let far = simulate(1);
+        selection.cancel_distant_upgrade(&services.core);
+        let error = service.resolve_preview(far).unwrap_err();
+        assert!(error.contains("cancelled before admission"));
+
+        let near = simulate(0);
+        selection.cancel_distant_upgrade(&services.core);
+        {
+            let slot = selection.0.lock().unwrap();
+            assert!(slot.as_ref().unwrap().neighbor.is_some());
+        }
         services.reset_prefetch();
-        let error = service.resolve_preview(upgrade).unwrap_err();
+        let error = service.resolve_preview(near).unwrap_err();
         assert!(error.contains("cancelled before admission"));
         let projection = service.resolve_preview(other).unwrap();
         let resource = projection.result.unwrap().resource.unwrap();
@@ -1187,6 +1235,22 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and RAW development"]
     fn switching_after_raw_neighbor_interim_preserves_another_full_subscriber() {
+        shared_raw_upgrade(|services, raw| {
+            // A Preview-only selection does not change Core's Full epoch.
+            services.select_grid(Request::new(2, raw.with_file_name("next.ARW")));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and RAW development"]
+    fn pressure_after_raw_neighbor_interim_preserves_another_full_subscriber() {
+        shared_raw_upgrade(|services, _| {
+            services.pressure_handler()(oxy_core::resources::neighbors::MemoryPressure::Critical);
+            assert!(services.selected.current(1));
+        });
+    }
+
+    fn shared_raw_upgrade(withdraw: impl FnOnce(&Services, &std::path::Path)) {
         use oxy_core::resources::service::{FullPurpose, PreviewInput};
         use std::time::Instant;
 
@@ -1228,7 +1292,7 @@ mod tests {
         );
         let initial = services
             .selected
-            .load_neighbor(1, raw.clone(), "neighbor-1-1-1".into(), |path, key| {
+            .load_neighbor(1, 1, raw.clone(), "neighbor-1-1-1".into(), |path, key| {
                 load(path, key).map(Some)
             })
             .unwrap()
@@ -1267,15 +1331,19 @@ mod tests {
                 );
                 std::thread::sleep(Duration::from_millis(1));
             }
-            // A Preview-only selection does not change Core's Full epoch.
-            services.select_grid(Request::new(2, raw.with_file_name("next.ARW")));
+            let start = Instant::now();
+            withdraw(&services, &raw);
             loop {
-                if let Some(remaining) = consumers() {
-                    assert_eq!(remaining, 1);
+                let remaining = consumers();
+                if remaining == Some(1) {
+                    eprintln!("RAW upgrade subscribers 2 -> 1 in {:?}", start.elapsed());
                     break;
                 }
-                assert!(Instant::now() < deadline);
-                std::thread::yield_now();
+                assert!(
+                    !other.is_finished() && Instant::now() < deadline,
+                    "distant subscription survived until completion, last count {remaining:?}"
+                );
+                std::thread::sleep(Duration::from_millis(1));
             }
             other.join().unwrap().unwrap()
         });

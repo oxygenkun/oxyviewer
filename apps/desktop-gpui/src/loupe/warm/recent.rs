@@ -192,15 +192,17 @@ impl Warm {
 
     // The pressure wake can be superseded by a real batch. Either way,
     // inspect the current selection when the neighbor worker is ready.
-    pub(crate) fn trim_idle(&self) {
-        self.trim(None);
+    // Return true under critical pressure even with no retained pixels.
+    // An interim Full may still have an outstanding upgrade in Core.
+    pub(crate) fn trim_idle(&self) -> bool {
+        self.trim(None)
     }
 
-    fn trim(&self, load: Option<u64>) {
+    fn trim(&self, load: Option<u64>) -> bool {
         let mut guard = self.0.lock().unwrap();
         let state = &mut *guard;
         if !state.pressure.is_critical() || load.is_some_and(|id| id != state.recent.generation) {
-            return;
+            return false;
         }
         let cap = state.pressure.speculative_bytes(LIMIT, LIMIT);
         let neighbors: Vec<_> = state
@@ -213,6 +215,7 @@ impl Warm {
         let previews = state.recent.trim_for_selection();
         drop(guard);
         drop((neighbors, previews));
+        true
     }
 }
 

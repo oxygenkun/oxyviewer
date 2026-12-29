@@ -431,8 +431,8 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.42 秒，GPUI 173 项、Core 38 项和媒体层 15 项通过，
-13 项外部样片或长测默认跳过。包含[标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.53 秒，GPUI 173 项、Core 38 项和媒体层 15 项通过，
+14 项外部样片或长测默认跳过。包含[标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
@@ -448,6 +448,8 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 第二条使用 `canon_eos_r6.JPG`、`nikon_z50.JPG`、`sony_fx3.JPG`，
 检查[严重压力下的邻图释放与最近邻命中](research/2026-12-29-gpui-pressure.md#idle-memory-pressure)。
 两项都要检查时，把两个测试名放在同一条命令的 `--ignored` 前。此次用时分别为 0.06 和 0.95 秒，编译另计。
+只在涉及[机内图之后的 RAW 升级订阅](research/2026-12-29-gpui-pressure.md#an-outstanding-raw-upgrade)时，
+另选 `pressure_after_raw_neighbor_interim`。同时检查切图可缩短为 `after_raw_neighbor_interim`。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \

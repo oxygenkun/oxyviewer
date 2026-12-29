@@ -133,3 +133,32 @@ cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- \
   next_camera_full_consumes_predecoded_pixels pan_over_a_fitted_thumbnail \
   --include-ignored --nocapture
 ```
+
+## An outstanding RAW upgrade
+
+An interim Full ends the GPUI neighbor batch while Core may still be
+developing a larger image. In `dfead8a1`, critical pressure trimmed CPU
+pixels but left this distant subscription in place until completion.
+The worker now retains the slot number with the request ID. On observing
+critical pressure between batches, it withdraws the distant subscription
+outside the selection and cache locks. It leaves the first slot alone.
+
+An isolated Release test obtained the 1616 × 1080 interim image from
+`2043.ARW` in the second slot and joined another request to the same
+upgrade. The control never observed one remaining subscriber before the
+job finished. With the change, the final run observed two subscribers
+fall to one 1.16 ms after invoking the critical pressure handler. The
+test polls queue diagnostics at 1 ms intervals. This is one observation,
+with concurrent build activity. The remaining reader received a satisfied
+Full at the original revision. Both read and UI lease counts returned
+to zero. This does not measure interruption of native work.
+
+```sh
+cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- \
+  pressure_after_raw_neighbor_interim --ignored --nocapture
+```
+
+The default short suite also checks a simulated interim reply with a
+prepared request. Critical cleanup withdraws the second slot, preserves
+the first for a subsequent explicit reset and leaves another ID for the
+same file usable.
