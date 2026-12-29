@@ -40,6 +40,7 @@ struct Active {
     original: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
     full: Option<mpsc::Sender<CoreEvent>>,
     neighbor: Option<(PathBuf, String)>,
+    detail_revision: u64,
 }
 
 #[derive(Clone, Default)]
@@ -52,6 +53,49 @@ impl Selection {
             .unwrap()
             .as_ref()
             .is_some_and(|a| a.request.id == id)
+    }
+
+    fn detail_revision(&self, id: usize) -> Option<u64> {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|a| a.request.id == id)
+            .map(|a| a.detail_revision)
+    }
+
+    fn pending_details(
+        &self,
+        (id, revision, paths): DetailPreloads,
+    ) -> impl Iterator<Item = PathBuf> {
+        paths
+            .into_iter()
+            .take_while(move |_| self.detail_revision(id) == Some(revision))
+            .filter(|path| !oxy_media::video::is_video_candidate(path))
+    }
+
+    // The single neighbor worker registers only its Core lookup. A selected
+    // Full can take over the subsequent pixel decode independently.
+    fn load_neighbor(
+        &self,
+        id: usize,
+        path: PathBuf,
+        key: String,
+        load: impl FnOnce(PathBuf, String) -> Result<Option<ImageProjection>, String>,
+    ) -> Result<Option<ImageProjection>, String> {
+        {
+            let mut slot = self.0.lock().unwrap();
+            let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
+                return Ok(None);
+            };
+            active.neighbor = Some((path.clone(), key.clone()));
+        }
+        let result = load(path, key);
+        let mut slot = self.0.lock().unwrap();
+        if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
+            active.neighbor = None;
+        }
+        result
     }
 
     // The fitted worker owns this input. A zoom can borrow it until
@@ -103,6 +147,7 @@ impl Selection {
             original: None,
             full: None,
             neighbor: None,
+            detail_revision: 0,
         });
         if let Some(old) = old {
             if let Some((path, key)) = old.neighbor {
@@ -256,6 +301,7 @@ fn start_workers<T: Send + 'static>(
 }
 
 type DetailsJob = (Request, Sender<Result<AssetDetailsResult, String>>);
+type DetailPreloads = (usize, u64, Vec<PathBuf>);
 type ThumbnailJob = (
     PathBuf,
     String,
@@ -279,7 +325,7 @@ pub struct Services {
     selected: Selection,
     previews: Arc<LoupePreviews>,
     details: Sender<DetailsJob>,
-    pub detail_preloads: Sender<(usize, Vec<PathBuf>)>,
+    detail_preloads: Sender<DetailPreloads>,
     pub warm: crate::loupe::warm::Warm,
     regions: Option<Sender<crate::loupe::region::Job>>,
     pub neighbors: Sender<NeighborBatch>,
@@ -343,20 +389,14 @@ impl Services {
         let metadata = Arc::clone(&core.metadata_service);
         let selection = selected.clone();
         let runtime = core.runtime.clone();
-        let detail_preloads = lane(
-            &core,
-            "gpui-detail-preloads",
-            move |(id, paths): (usize, Vec<PathBuf>)| {
-                for path in paths {
-                    if !selection.current(id) || runtime.is_stopping() {
-                        break;
-                    }
-                    if !oxy_media::video::is_video_candidate(&path) {
-                        let _ = metadata.preload_details(path);
-                    }
+        let detail_preloads = lane(&core, "gpui-detail-preloads", move |batch| {
+            for path in selection.pending_details(batch) {
+                if runtime.is_stopping() {
+                    break;
                 }
-            },
-        )?;
+                let _ = metadata.preload_details(path);
+            }
+        })?;
         // One background request at a time. Never change foreground full selection.
         let neighbor_selection = selected.clone();
         let app = Arc::clone(&core);
@@ -391,43 +431,42 @@ impl Services {
                     if plan == Admission::Skip || cache.contains(&path) {
                         continue;
                     }
-                    let request_id = format!("neighbor-{id}-{rank}");
-                    {
-                        let mut slot = neighbor_selection.0.lock().unwrap();
-                        let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
-                            break;
-                        };
-                        active.neighbor = Some((path.clone(), request_id.clone()));
-                    }
-                    let priority = PreviewPriority::Preload;
+                    let request_id = format!("neighbor-{id}-{rank}-{generation}");
                     let service = &app.resource_service;
-                    let projection = if plan == Admission::CachedOnly {
-                        match service.cached_full_neighbor(&path, &request_id, sharpen) {
-                            Ok(Some(projection)) => projection,
-                            Ok(None) => continue,
-                            Err(_) => break,
-                        }
-                    } else {
-                        let Ok(input) = service.prepare_preview_for(
-                            PreviewInput {
-                                request_id,
-                                path,
-                                level: RenderLevel::Full,
-                                priority,
-                                rank: rank as u32,
-                                cross_folder: false,
-                            },
-                            oxy_core::resources::service::FullPurpose::Neighbor,
-                        ) else {
-                            break;
-                        };
-                        if !neighbor_selection.current(id) {
-                            break;
-                        }
-                        let Ok(projection) = service.resolve_preview(input) else {
-                            break;
-                        };
-                        projection
+                    let result = neighbor_selection.load_neighbor(
+                        id,
+                        path,
+                        request_id,
+                        |path, request_id| {
+                            // Register first. A reset before registration invalidates
+                            // this generation, a later one cancels the registered ID.
+                            if cache.available(generation).is_none() {
+                                return Ok(None);
+                            }
+                            if plan == Admission::CachedOnly {
+                                return service.cached_full_neighbor(&path, &request_id, sharpen);
+                            }
+                            let input = service.prepare_preview_for(
+                                PreviewInput {
+                                    request_id,
+                                    path,
+                                    level: RenderLevel::Full,
+                                    priority: PreviewPriority::Preload,
+                                    rank: rank as u32,
+                                    cross_folder: false,
+                                },
+                                oxy_core::resources::service::FullPurpose::Neighbor,
+                            )?;
+                            if !neighbor_selection.current(id) {
+                                return Ok(None);
+                            }
+                            service.resolve_preview(input).map(Some)
+                        },
+                    );
+                    let projection = match result {
+                        Ok(Some(projection)) => projection,
+                        Ok(None) => continue,
+                        Err(_) => break,
                     };
                     let key = recent::Identity::from_projection(&projection);
                     let Some(mut result) = projection.result else {
@@ -470,8 +509,9 @@ impl Services {
                     let bytes = Arc::new(bytes);
                     let decoding = key.and_then(|key| cache.decoding(generation, key, &bytes));
                     let source = oxy_media::full_artifact_source(&bytes, &result, || {
-                        stale()
-                            || !(neighbor_selection.current(id)
+                        app.runtime.is_stopping()
+                            || !((neighbor_selection.current(id)
+                                && cache.available(generation).is_some())
                                 || decoding
                                     .as_ref()
                                     .and_then(|d| d.owner())
@@ -482,7 +522,7 @@ impl Services {
                     let mut handed_to = None;
                     let pixels = source.ok().and_then(|pixels| {
                         if let Some((owner, tx)) = consumer {
-                            if !stale()
+                            if !app.runtime.is_stopping()
                                 && neighbor_selection.current(owner)
                                 && tx.send(pixels).is_ok()
                             {
@@ -614,6 +654,25 @@ impl Services {
             }
         });
         (job, rx)
+    }
+
+    /// Changing the prefetch count leaves the selected photo and its details
+    /// alone. Stop issuing work from both old neighbor batches.
+    pub fn reset_prefetch(&self) {
+        self.warm.begin(&[]);
+        let neighbor = {
+            let mut slot = self.selected.0.lock().unwrap();
+            let Some(active) = slot.as_mut() else {
+                return;
+            };
+            active.detail_revision = active.detail_revision.wrapping_add(1);
+            active.neighbor.take()
+        };
+        if let Some((path, key)) = neighbor {
+            self.core
+                .resource_service
+                .cancel_preview(path, RenderLevel::Full, &key);
+        }
     }
 
     pub fn cancel(&self) {
@@ -748,6 +807,14 @@ impl Services {
             .map(oxy_media::MediaReadScope::content_opens)
     }
 
+    pub fn preload_details(&self, id: usize, paths: Vec<PathBuf>) {
+        if !paths.is_empty()
+            && let Some(revision) = self.selected.detail_revision(id)
+        {
+            let _ = self.detail_preloads.force_send((id, revision, paths));
+        }
+    }
+
     pub fn details(&self, request: Request) -> Receiver<Result<AssetDetailsResult, String>> {
         let (tx, rx) = async_channel::bounded(1);
         let _ = self.details.force_send((request, tx));
@@ -822,6 +889,70 @@ mod tests {
         );
         drop(resume);
         assert!(app.shutdown(timeout));
+    }
+
+    #[test]
+    fn resetting_prefetch_withdraws_only_the_speculative_requests() {
+        use oxy_core::resources::service::{FullPurpose, PreviewInput};
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let selected = profile.paths().data_dir.join("selected.jpg");
+        let neighbor = selected.with_file_name("neighbor.jpg");
+        for path in [&selected, &neighbor] {
+            image::RgbImage::new(80, 60).save(path).unwrap();
+        }
+        let visit = |id| Request::new(id, selected.clone());
+        services.preview(visit(1)).recv_blocking().unwrap().unwrap();
+        let generation = services.warm.begin(std::slice::from_ref(&neighbor));
+        let selection = &services.selected;
+        let revision = selection.detail_revision(1).unwrap();
+        let mut pending =
+            selection.pending_details((1, revision, vec![neighbor.clone(), "later.jpg".into()]));
+        assert_eq!(pending.next(), Some(neighbor.clone()));
+
+        // Pause after preparation, just before the Core admission check.
+        let service = &services.core.resource_service;
+        let prepare = |request_id, path| {
+            service
+                .prepare_preview_for(
+                    PreviewInput {
+                        request_id,
+                        path,
+                        level: RenderLevel::Full,
+                        priority: PreviewPriority::Preload,
+                        rank: 0,
+                        cross_folder: false,
+                    },
+                    FullPurpose::Neighbor,
+                )
+                .unwrap()
+        };
+        let other = prepare("other".into(), neighbor.clone());
+        let result = selection.load_neighbor(1, neighbor, "neighbor-1-0-1".into(), |path, key| {
+            let input = prepare(key, path);
+            services.reset_prefetch();
+            service.resolve_preview(input).map(Some)
+        });
+        assert!(result.unwrap_err().contains("cancelled before admission"));
+        assert!(services.warm.available(generation).is_none());
+        assert_eq!(pending.next(), None);
+        assert!(selection.current(1));
+        let projection = service.resolve_preview(other).unwrap();
+        let resource = projection.result.unwrap().resource.unwrap();
+        services.core.media_resources.release(&resource.resource_id);
+        let details = services.details(visit(1)).recv_blocking().unwrap().unwrap();
+        assert_eq!(details.metadata_projection.path, selected);
+        assert!(
+            services
+                .preview(visit(2))
+                .recv_blocking()
+                .unwrap()
+                .unwrap()
+                .reused
+        );
+        assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

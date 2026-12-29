@@ -98,6 +98,13 @@ pub(super) struct Recent {
 }
 
 impl Recent {
+    pub(super) fn selection(&self, cache: &Warm) -> Selection {
+        Selection {
+            cache: cache.clone(),
+            generation: self.generation,
+        }
+    }
+
     pub(super) fn bytes(&self) -> usize {
         self.entries
             .iter()
@@ -127,6 +134,7 @@ impl Recent {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Selection {
     cache: Warm,
     generation: u64,
@@ -138,10 +146,7 @@ impl Warm {
     pub(crate) fn select(&self) -> Selection {
         let mut state = self.0.lock().unwrap();
         state.recent.generation += 1;
-        Selection {
-            cache: self.clone(),
-            generation: state.recent.generation,
-        }
+        state.recent.selection(self)
     }
 }
 
@@ -422,6 +427,75 @@ mod tests {
         cache.clear();
         assert!(cache.decoding(generation, key(), &bytes).is_none());
         assert!(cache.join(2, &key(), &bytes, || false).is_none());
+    }
+
+    #[test]
+    fn jpeg_decode_handoff_keeps_only_existing_claims_when_prefetch_stops() {
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let cache = Warm::default();
+        let generation = cache.begin(&["test.jpg".into()]);
+        let pending = cache.decoding(generation, key(), &bytes).unwrap();
+        // Stop after the byte comparison, before registration.
+        let late = cache.join(2, &key(), &bytes, || {
+            cache.begin(&[]);
+            false
+        });
+        assert!(late.is_none());
+        assert!(pending.owner().is_none());
+        assert!(cache.join(2, &key(), &bytes, || false).is_none());
+
+        for before_finish in [true, false] {
+            let generation = cache.begin(&["test.jpg".into()]);
+            let producer = cache.decoding(generation, key(), &bytes).unwrap();
+            cache.select();
+            let received = cache.join(3, &key(), &bytes, || {
+                if producer.owner() == Some(3) {
+                    if before_finish {
+                        cache.begin(&[]);
+                        assert_eq!(producer.owner(), Some(3));
+                    }
+                    let (owner, tx) = producer.finish().unwrap();
+                    assert_eq!(owner, 3);
+                    if !before_finish {
+                        cache.begin(&[]);
+                    }
+                    tx.try_send(NativePixels::Rgba(RgbaImage::new(8, 6)))
+                        .unwrap();
+                }
+                false
+            });
+            assert!(received.is_some());
+            assert!(cache.available(generation).is_none());
+            assert!(producer.finish().is_none());
+        }
+    }
+
+    #[test]
+    fn jpeg_decode_handoff_rejects_a_claim_after_selection_change_or_clear() {
+        for clear in [false, true] {
+            let cache = Warm::default();
+            let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+            let bytes = Arc::new(vec![1, 2, 3]);
+            let generation = cache.begin(&["test.jpg".into()]);
+            let producer = cache.decoding(generation, key(), &bytes).unwrap();
+            let claimed = std::cell::Cell::new(false);
+            let received = cache.join(2, &key(), &bytes, || {
+                if producer.owner() == Some(2) {
+                    claimed.set(true);
+                    if clear {
+                        cache.clear();
+                    } else {
+                        cache.select();
+                    }
+                    assert!(producer.owner().is_none());
+                    assert!(producer.finish().is_none());
+                }
+                false
+            });
+            assert!(claimed.get());
+            assert!(received.is_none());
+        }
     }
 
     #[test]

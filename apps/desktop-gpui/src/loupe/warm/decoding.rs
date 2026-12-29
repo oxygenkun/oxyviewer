@@ -1,6 +1,9 @@
 //! The single neighbor worker can hand an in-progress JPEG to selected Full.
 //! Only the producer owns the conversion. The cache retains no extra pixels.
-use super::{Warm, recent::Identity};
+use super::{
+    Warm,
+    recent::{Identity, Selection},
+};
 use oxy_media::NativePixels;
 use std::{
     sync::{Arc, Mutex, mpsc},
@@ -15,24 +18,28 @@ pub(crate) struct Decoding {
 
 enum Claim {
     Open,
-    Waiting(usize, mpsc::SyncSender<NativePixels>),
+    Waiting(usize, Selection, mpsc::SyncSender<NativePixels>),
     Finished,
 }
 
 impl Decoding {
     pub(crate) fn owner(&self) -> Option<usize> {
-        match *self.claim.lock().unwrap() {
-            Claim::Waiting(id, _) => Some(id),
-            _ => None,
-        }
+        // join() takes the cache lock first. Release the claim before
+        // consulting the selection on both producer paths.
+        let (id, selection) = match &*self.claim.lock().unwrap() {
+            Claim::Waiting(id, selection, _) => (*id, selection.clone()),
+            _ => return None,
+        };
+        selection.current().then_some(id)
     }
 
     // Seal the handoff even if the producer finished during a byte comparison.
     pub(crate) fn finish(&self) -> Option<(usize, mpsc::SyncSender<NativePixels>)> {
-        match std::mem::replace(&mut *self.claim.lock().unwrap(), Claim::Finished) {
-            Claim::Waiting(id, tx) => Some((id, tx)),
-            _ => None,
-        }
+        let claim = std::mem::replace(&mut *self.claim.lock().unwrap(), Claim::Finished);
+        let Claim::Waiting(id, selection, tx) = claim else {
+            return None;
+        };
+        selection.current().then_some((id, tx))
     }
 }
 
@@ -71,7 +78,7 @@ impl Warm {
         }
         let (tx, rx) = mpsc::sync_channel(1);
         let producer = Arc::downgrade(&decoding);
-        let generation = {
+        let selection = {
             let state = self.0.lock().unwrap();
             if !state.decoding.ptr_eq(&producer) {
                 return None;
@@ -80,17 +87,19 @@ impl Warm {
             if !matches!(*claim, Claim::Open) {
                 return None;
             }
-            *claim = Claim::Waiting(id, tx);
-            state.generation
+            // A validated claim belongs to selected Full. Disabling prefetch
+            // closes admission, while a new selection or a clear cancels it.
+            let selection = state.recent.selection(self);
+            *claim = Claim::Waiting(id, selection.clone(), tx);
+            selection
         };
         // A failed or just-finished producer must disconnect the receiver.
         // Do not retain its sender on the waiting Full worker.
         drop(decoding);
-        while !cancelled() && self.available(generation).is_some() {
+        while !cancelled() && selection.current() {
             match rx.recv_timeout(Duration::from_millis(10)) {
                 Ok(pixels) => {
-                    return (!cancelled() && self.available(generation).is_some())
-                        .then_some(pixels);
+                    return (!cancelled() && selection.current()).then_some(pixels);
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -100,7 +109,7 @@ impl Warm {
         // Give up only this pending claim, without retaining the producer.
         if let Some(decoding) = producer.upgrade() {
             let mut claim = decoding.claim.lock().unwrap();
-            if matches!(*claim, Claim::Waiting(owner, _) if owner == id) {
+            if matches!(*claim, Claim::Waiting(owner, ..) if owner == id) {
                 *claim = Claim::Open;
             }
         }

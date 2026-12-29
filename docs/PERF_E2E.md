@@ -1098,6 +1098,17 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- manual_ta
 
 ### GPUI 跨页选择与切目录
 
+仅改邻图取消和交接时，先跑[预读开关短测](research/2026-12-29-grid-work.md#stopping-prefetch-with-a-selected-consumer)。
+有实拍 `DSC00529.ARW` 时可追加 `next_camera_full_consumes_predecoded_pixels --include-ignored`。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- resetting_prefetch jpeg_decode_handoff only_matching_jpeg_full grid_selection_invalidates_pending_fit
+```
+
+若涉及独立视频，给下方质量检查增加 `OXY_GPUI_VIDEO_FIXTURE`，传入本地可播放的短片路径，
+并按视频短测指定 `OXY_VIDEO_RUNTIME`。检查在 HIF 回复前启动播放，等待选中详情和 Full，
+退出后核对选片代次、首块瓦片和两批延后的邻图工作。没有视频夹具时跳过这一段。
+
 默认质量检查在 20 项胶片栏里显式启动实拍 ARW 的 Full，先派发纵向滚轮、
 横向像素滚动和折返，再等待接收完成。核对选择、倍率、Full 起始时间和最终瓦片。
 这一项无需额外目录夹具。只改最后缺页定位时，可单独运行

@@ -69,6 +69,7 @@ pub struct Loupe {
     pub(crate) paged: Option<region::Paged>,
     pub(crate) prefetched: bool,
     pub(crate) deferred_neighbors: bool,
+    pub(crate) deferred_details: bool,
     pub(crate) original: bool,
     pub started: Option<Instant>,
     pub done: bool,
@@ -503,8 +504,8 @@ impl Viewer {
     }
 
     fn begin_full(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
-        // Full can finish behind the grid. Only the first draw of this
-        // selection on return should start its deferred neighbor batch.
+        // Full can finish behind the grid or a standalone player. Only
+        // the first draw on return starts the deferred neighbor batch.
         if std::mem::take(&mut self.loupe.deferred_neighbors) {
             self.predecode();
         }
@@ -612,7 +613,7 @@ impl Viewer {
                                 repaint = true;
                                 if result.is_ok() && view.loupe.paged.is_none() {
                                     LoupeStage::FullMerged.record(id);
-                                    if view.grid.shown {
+                                    if view.grid.shown || view.video.is_some() {
                                         view.loupe.deferred_neighbors = true;
                                     } else {
                                         view.predecode();

@@ -1498,6 +1498,35 @@ b = ["marking.rating5", "marking.colorGreen"]
                     "ctrl-0"
                 },
             )?;
+            if let Some(clip) = std::env::var_os("OXY_GPUI_VIDEO_FIXTURE") {
+                // Both selected replies must land behind the player. Neither
+                // reply should submit the next photo until playback closes.
+                let selection = cx.update(|cx| {
+                    model.update(cx, |v, cx| {
+                        v.load(0, cx);
+                        assert!(v.loupe.started.is_some() && !v.loupe.done);
+                        v.open_video(clip.into(), cx);
+                        assert!(v.video.is_some() && !v.gallery_video);
+                        v.count
+                    })
+                });
+                wait(&mut cx, "HIF behind video", |v| {
+                    v.loupe.done && matches!(v.details, Some(Ok(_)))
+                })?;
+                let tile = cx.update(|cx| {
+                    let v = model.read(cx);
+                    assert!(v.loupe.deferred_neighbors && v.loupe.deferred_details);
+                    Arc::downgrade(&v.loupe.tiles[0].image)
+                });
+                press(&mut cx, "escape")?;
+                wait(&mut cx, "return from video", |v| v.video.is_none())?;
+                cx.update(|cx| {
+                    let v = model.read(cx);
+                    assert_eq!(v.count, selection);
+                    assert!(!v.loupe.deferred_neighbors && !v.loupe.deferred_details);
+                    assert!(tile.ptr_eq(&Arc::downgrade(&v.loupe.tiles[0].image)));
+                });
+            }
             press(&mut cx, "g")?;
             cx.update(|cx| assert!(model.read(cx).grid.shown));
             // Only the imported copies may receive writes.

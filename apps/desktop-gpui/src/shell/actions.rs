@@ -256,6 +256,8 @@ impl Viewer {
             if let Some(index) = self.session.selected {
                 self.load(index, cx);
             }
+        } else if std::mem::take(&mut self.loupe.deferred_details) {
+            self.preload_neighbor_details();
         }
         window.focus(&self.focus, cx);
         cx.notify();

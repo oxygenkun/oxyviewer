@@ -1129,8 +1129,10 @@ impl Viewer {
                     1.,
                     self.layout.prefetch as f32,
                     |view, n| {
-                        view.layout.prefetch = n as usize;
-                        view.services.warm.begin(&[]);
+                        if view.layout.prefetch != n as usize {
+                            view.layout.prefetch = n as usize;
+                            view.services.reset_prefetch();
+                        }
                     },
                 ),
                 video_opacity: slider(

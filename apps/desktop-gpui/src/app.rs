@@ -408,21 +408,26 @@ impl Viewer {
                     if let Some(index) = viewer.session.selected {
                         viewer.session.marks[index].file = Some((&result.details.asset).into());
                     }
-                    if !viewer.smoke && viewer.layout.prefetch > 0 {
-                        let paths = viewer.session.detail_neighbors(
-                            viewer.grid.shown,
-                            viewer.backward,
-                            viewer.layout.prefetch,
-                        );
-                        if !paths.is_empty() {
-                            let _ = viewer.services.detail_preloads.force_send((id, paths));
-                        }
-                    }
+                    viewer.preload_neighbor_details();
                     result.details
                 }));
                 cx.notify();
             });
         }));
+    }
+
+    pub(crate) fn preload_neighbor_details(&mut self) {
+        if self.smoke || self.layout.prefetch == 0 {
+            return;
+        }
+        if self.video.is_some() {
+            self.loupe.deferred_details = true;
+            return;
+        }
+        let paths =
+            self.session
+                .detail_neighbors(self.grid.shown, self.backward, self.layout.prefetch);
+        self.services.preload_details(self.count, paths);
     }
 
     pub(crate) fn project(&mut self, id: usize, value: MetadataProjection) -> bool {
