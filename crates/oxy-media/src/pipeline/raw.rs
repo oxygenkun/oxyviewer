@@ -247,11 +247,9 @@ pub(crate) fn full_with_interim(
             return Ok(embedded);
         }
     }
+    super::input::check_cancelled(cancellation)?;
     if let Some(result) = artifacts.lookup(&plan.developed, RenderLevel::Full)? {
         return Ok(result);
-    }
-    if cancellation.is_cancelled() {
-        return Err(MediaError::Cancelled);
     }
     // An uninterruptible Core Image call may finish after the user
     // selects this RAW. Only matching terminal app requests participate.
@@ -355,6 +353,9 @@ fn produce_embedded_with_request(
             ArtifactPreparation::Cached(result) => return Ok(*result),
             ArtifactPreparation::Generate { cache_generation } => cache_generation,
         };
+    // If selection changed during lookup, let the new reader acquire the
+    // extraction lock without waiting for another LibRaw call.
+    super::input::check_cancelled(cancellation)?;
     #[cfg(target_os = "macos")]
     if (level == RenderLevel::Thumbnail || level == RenderLevel::Preview && max_size == 0)
         && let Some(candidate) = hdr::Candidate::open(path, request, level)?
@@ -399,6 +400,7 @@ fn produce_embedded_with_request(
     }
     cancellation.start_source();
     let extracted = extract_embedded(path, max_size);
+    super::input::check_cancelled(cancellation)?;
     let (extracted, reference) = match extracted {
         Ok(extracted) => extracted,
         Err(error) => {
@@ -914,6 +916,100 @@ pub(crate) fn covers_source(candidate: ImageDimensions, source: ImageDimensions)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_embedded_lookup_skips_raw_extraction() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("neighbor.arw");
+        std::fs::write(&path, []).unwrap();
+        cancel_during_embedded_lookup(&path, directory.path());
+    }
+
+    #[test]
+    #[ignore = "requires cameras/2043.ARW"]
+    fn cancelled_embedded_lookup_leaves_camera_preview_available() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("neighbor.arw");
+        let camera =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/2043.ARW");
+        std::fs::copy(camera, &path).unwrap();
+        cancel_during_embedded_lookup(&path, directory.path());
+        let preview = preview(
+            &path,
+            directory.path(),
+            RenderLevel::Preview,
+            DecodePriority::Foreground,
+            true,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        assert_eq!((preview.width, preview.height), (1616, 1080));
+        assert_eq!(preview.kind, crate::types::PreviewKind::Embedded);
+    }
+
+    fn cancel_during_embedded_lookup(path: &Path, directory: &Path) {
+        use crate::{DiskMediaCache, pipeline::artifact::with_app_publication};
+        use fs2::FileExt;
+        use std::{
+            sync::{TryLockError, mpsc},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let cache = DiskMediaCache::new(directory, 8).unwrap();
+        let (artifacts, _) = with_app_publication(|| ArtifactCache::new(path, directory).unwrap());
+        let plan = RawFullPlan::new(&artifacts, (7952, 5304).into());
+        let request = plan.embedded_production(&artifacts, true);
+        let extraction = file_lock(&artifacts.source_lock_key("raw-embedded-extract"));
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(cache.root().join(".cache.lock"))
+            .unwrap();
+        FileExt::try_lock_exclusive(&lock).unwrap();
+        let token = CancellationToken::timed();
+        let neighbor = token.clone();
+        let path = path.to_owned();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let result = produce_embedded_with_request(
+                &path,
+                &artifacts,
+                0,
+                RenderLevel::Full,
+                &request,
+                DecodePriority::Background,
+                &neighbor,
+            );
+            let _ = tx.send(result);
+        });
+
+        // A selected Preview uses this same lock. Hold the disk lookup
+        // open until the neighbor owns it, then cancel before the miss.
+        let timeout = Duration::from_secs(2);
+        let deadline = Instant::now() + timeout;
+        let blocked = loop {
+            if matches!(extraction.try_lock(), Err(TryLockError::WouldBlock)) {
+                break true;
+            }
+            if worker.is_finished() || Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        token.cancel();
+        drop(lock);
+        let result = rx.recv_timeout(timeout).unwrap();
+        worker.join().unwrap();
+        assert!(blocked, "neighbor never acquired the extraction lock");
+        assert!(extraction.try_lock().is_ok());
+        assert!(
+            token.source_started_at().is_none(),
+            "started RAW extraction after cancellation"
+        );
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(cache.usage().unwrap().artifact_count, 0);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]
