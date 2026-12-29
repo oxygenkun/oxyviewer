@@ -548,19 +548,7 @@ impl ArtifactCache {
         &self,
         encoding: ArtifactEncoding,
     ) -> Result<BackendOutput, MediaError> {
-        let directory = self.cache.root().join(".backend-tmp");
-        match std::fs::symlink_metadata(&directory) {
-            Ok(metadata) if metadata.file_type().is_dir() => {}
-            Ok(_) => {
-                return Err(MediaError::CacheArtifact(
-                    "backend staging path is not an owned directory".into(),
-                ));
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                std::fs::create_dir(&directory)?;
-            }
-            Err(error) => return Err(error.into()),
-        }
+        let directory = self.cache.staging_directory()?;
         let temporary = tempfile::Builder::new()
             .suffix(&format!(".{}", encoding.extension()))
             .tempfile_in(directory)?

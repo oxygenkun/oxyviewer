@@ -330,3 +330,44 @@ then one with the fix. The remaining reader could still access it.
 Warning pressure, a stale selection and a policy-only change all
 retained A. B stayed available. This verifies cache ownership with
 synthetic pressure. It does not measure process footprint or GPU memory.
+
+## Staging before the RAW sensor permit
+
+The existing priority test covers two jobs queued behind a running decode.
+A different blockage happens when the neighbor holds the only permit
+while its temporary JPEG is waiting for the shared cache file lock.
+Test an isolated cache under an exclusive lock. Wait for the placeholder
+in `.backend-tmp`, cancel the background request and try a single foreground
+admission while the lock remains held. No native decoder touches the
+empty fixture. Run the test alone because the permit is process-wide.
+
+At `95f16f65` the foreground could not enter. With staging before permit
+acquisition it entered on the first attempt. Both runs returned cancellation
+after unlock with no native entry, staging file or lease marker left.
+The directory creation test starts four workers together and the Unix
+test rejects a symlink at the staging path.
+
+The sole permit stays with each backend through encoding. Release it
+before file validation and publication. Failed attempts must queue
+again for the next backend. Backend total time includes staging and
+failed attempts and excludes sensor queue time. A cache operation can
+still block two jobs needing that same cache.
+
+On this Mac, the real `2043.ARW` test missed the reuse assertion in
+the sandbox. The native run passed both the lock and camera tests in
+1.15 s. With the screen locked, compare two separate Release builds
+with quality probes using the Nikon Z50 JPEG followed by that ARW in
+`--perf-rapid --offscreen` with `OXY_GPUI_SLOW_TOUR=1`. Use preview
+and lease tracing, fresh state and AB, BA order.
+
+| Metric | Before | After |
+| --- | --- | --- |
+| Response in ms | 31.49, 30.80 | 30.63, 30.59 |
+| Focus and viewport in ms | 1124.48, 1045.96 | 1060.84, 1045.64 |
+| Native starts per run | 1, 1 | 1, 1 |
+
+All four captures linked job 19 to the final selection. No events
+were dropped, and final reads and leases were zero. These offscreen
+checks cover handoff and shutdown. They establish neither a window
+latency improvement nor a general bound on active neighbor interference.
+Windows and Linux were not exercised.

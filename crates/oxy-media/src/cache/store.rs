@@ -416,6 +416,12 @@ impl DiskMediaCache {
         &self.inner.root
     }
 
+    pub(crate) fn staging_directory(&self) -> Result<PathBuf, MediaError> {
+        let path = self.root().join(".backend-tmp");
+        ensure_owned_directory(&path)?;
+        Ok(path)
+    }
+
     pub fn lease_path(&self, path: &Path) -> Result<ArtifactLease, MediaError> {
         let cache_lock = self.open_cache_lock()?;
         FileExt::lock_shared(&cache_lock)?;
@@ -558,8 +564,7 @@ impl DiskMediaCache {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let cache_lock = self.open_cache_lock()?;
             FileExt::lock_shared(&cache_lock)?;
-            let staging = self.inner.root.join(".backend-tmp");
-            ensure_owned_directory(&staging)?;
+            let staging = self.staging_directory()?;
             let copy = tempfile::Builder::new()
                 .suffix(".jpg")
                 .tempfile_in(&staging)?
@@ -589,8 +594,7 @@ impl DiskMediaCache {
         crate::media_source::bind_facts(&mut pending.facts, &pending.source_revision)?;
         validate_source_revision(&pending.source_revision)?;
         validate_extension(&pending.extension)?;
-        let staging = self.inner.root.join(".backend-tmp");
-        ensure_owned_directory(&staging)?;
+        let staging = self.staging_directory()?;
         if pending.staged_path.parent() != Some(staging.as_path())
             || !fs::symlink_metadata(&pending.staged_path)?
                 .file_type()
@@ -1405,7 +1409,13 @@ fn ensure_owned_directory(path: &Path) -> Result<(), MediaError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    fs::create_dir(path)?;
+    // Several workers can observe the same missing directory before
+    // decoder admission. Verify the winner's entry without following links.
+    if let Err(error) = fs::create_dir(path)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        return Err(error.into());
+    }
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.file_type().is_dir() {
         return Err(MediaError::CacheArtifact(format!(
@@ -2852,6 +2862,23 @@ mod tests {
         assert!(sentinel.is_file());
     }
 
+    #[test]
+    fn parallel_staging_uses_one_owned_directory() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let start = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    let staging = cache.staging_directory().unwrap();
+                    assert_eq!(staging, cache.root().join(".backend-tmp"));
+                    assert!(staging.is_dir());
+                });
+            }
+        });
+    }
+
     #[cfg(unix)]
     #[test]
     fn symlink_root_and_source_components_are_rejected_without_deletion() {
@@ -2867,6 +2894,8 @@ mod tests {
 
         let (directory, source) = fixture();
         let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        symlink(victim.path(), cache.root().join(".backend-tmp")).unwrap();
+        assert!(cache.staging_directory().is_err());
         let prefix = cache.root().join(&source.revision_id[..2]);
         fs::create_dir(&prefix).unwrap();
         symlink(victim.path(), prefix.join(&source.revision_id)).unwrap();

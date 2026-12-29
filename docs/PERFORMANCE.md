@@ -735,6 +735,11 @@ The [single RAW permit](research/2026-12-29-loupe-pan.md#two-raw-files-waiting-f
 wakes waiters on release. Queued Loupe requests go ahead of waiting
 prefetch and background pixel analysis. An active decode runs to its
 next cancellation point or completion.
+For [Full RAW development](research/2026-12-29-native-browse.md#staging-before-the-raw-sensor-permit),
+each backend reserves its temporary JPEG before joining that queue.
+The permit covers native development and encoding. Validation and
+publication use the file lease after releasing the permit. A fallback
+backend re-enters the queue with the same request priority.
 The [seven-brand window check](../tests/cameras/README.md) measures consecutive
 selections and records stalled frame state even without another display callback.
 When a usable camera JPEG exists, Full can publish it before required

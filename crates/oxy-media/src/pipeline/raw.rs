@@ -266,8 +266,6 @@ pub(crate) fn full_with_interim(
         #[cfg(target_os = "macos")]
         stage.as_ref(),
         |generation| {
-            #[cfg(not(target_os = "macos"))]
-            let _decode_guard = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
             render_developed(
                 path,
                 &artifacts,
@@ -663,39 +661,34 @@ fn render_developed(
     #[cfg(target_os = "macos")] stage: Option<&super::artifact::NativeStage>,
 ) -> Result<PreviewResult, MediaError> {
     let mut errors = initial_error.into_iter().collect::<Vec<_>>();
-    #[cfg(not(target_os = "macos"))]
     let started = std::time::Instant::now();
-    #[cfg(target_os = "macos")]
-    let (mut sensor, mut started) = (None, None);
+    let mut sensor_wait = std::time::Duration::ZERO;
     for backend in plan_backends(level) {
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
         let quality = developed_jpeg_quality(backend, level);
         #[cfg(not(target_os = "macos"))]
-        let destination = artifacts.temporary_jpeg()?;
+        let (destination, reused) = (artifacts.temporary_jpeg()?, false);
         #[cfg(target_os = "macos")]
-        let (started, destination, reused, origin_job) = {
-            let staged = stage
-                .filter(|_| backend == RawBackend::AppleCoreImage)
-                .and_then(|stage| stage.take(generation));
-            let reused = staged.is_some();
-            // Reuse needs no sensor slot. A fallback still has to acquire
-            // one, and permit wait is not part of the first backend's time.
-            if level == RenderLevel::Full && sensor.is_none() && !reused {
-                sensor = Some(acquire_raw_full_decode(priority, &|| {
-                    cancellation.is_cancelled()
-                })?);
-            }
-            let started = started.get_or_insert_with(std::time::Instant::now);
-            let (destination, origin_job) = match staged {
-                Some(file) => (file.output, file.trace_job),
-                None => (artifacts.temporary_jpeg()?, None),
-            };
-            // Both the sensor queue and staging lock can outlast a selection.
-            super::input::check_cancelled(cancellation)?;
-            (started, destination, reused, origin_job)
+        let (destination, reused, origin_job) = match stage
+            .filter(|_| backend == RawBackend::AppleCoreImage)
+            .and_then(|stage| stage.take(generation))
+        {
+            Some(file) => (file.output, true, file.trace_job),
+            None => (artifacts.temporary_jpeg()?, false, None),
         };
+        // The cache lease can block behind maintenance. Queue only after
+        // staging, and let a selected image pass between backend attempts.
+        let sensor = if level == RenderLevel::Full && !reused {
+            let queued = std::time::Instant::now();
+            let permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
+            sensor_wait += queued.elapsed();
+            Some(permit)
+        } else {
+            None
+        };
+        super::input::check_cancelled(cancellation)?;
         let mut completed_facts = None;
         let mut decode_ms = None;
         let mut encode_ms = None;
@@ -730,6 +723,9 @@ fn render_developed(
                 )
             }
         };
+        // All backend pixels have been consumed by the encoder. File
+        // validation and publication no longer need a sensor working set.
+        drop(sensor);
         if cancellation.is_cancelled() {
             // The producer publishes nothing. Its waiter validates the
             // private file under its own generation, revision and lease.
@@ -837,7 +833,7 @@ fn render_developed(
                     encode_ms,
                     // Include unsuccessful attempts in total, but keep the
                     // successful backend's decode and encode phases separate.
-                    total_ms: Some(started.elapsed().as_millis() as u64),
+                    total_ms: Some(started.elapsed().saturating_sub(sensor_wait).as_millis() as u64),
                     fallback_reason: (!errors.is_empty()).then(|| errors.join("; ")),
                     ..Default::default()
                 });
@@ -918,6 +914,97 @@ pub(crate) fn covers_source(candidate: ImageDimensions, source: ImageDimensions)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "run alone with --test-threads=1 for exclusive use of the RAW sensor slot"]
+    fn blocked_neighbor_staging_leaves_the_raw_sensor_slot_free() {
+        use crate::{DiskMediaCache, MediaCache, pipeline::artifact::with_app_publication};
+        use fs2::FileExt;
+        use std::{
+            fs,
+            sync::atomic::{AtomicUsize, Ordering},
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("neighbor.arw");
+        fs::write(&path, []).unwrap();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let (artifacts, _) =
+            with_app_publication(|| ArtifactCache::new(&path, directory.path()).unwrap());
+        let request = planner::full_developed_request(&artifacts);
+        let staging = cache.root().join(".backend-tmp");
+        let token = CancellationToken::timed();
+        let neighbor = token.clone();
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(cache.root().join(".cache.lock"))
+            .unwrap();
+        FileExt::try_lock_exclusive(&lock).unwrap();
+        let worker = thread::spawn(move || {
+            render_developed(
+                &path,
+                &artifacts,
+                None,
+                RenderLevel::Full,
+                DecodePriority::Background,
+                None,
+                generation,
+                &request,
+                &neighbor,
+                None,
+            )
+        });
+
+        // The empty file exists between creation and acquisition of its
+        // disk lease. The exclusive cache lock keeps this interval open.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let staged = loop {
+            if fs::read_dir(&staging).is_ok_and(|mut entries| entries.next().is_some()) {
+                break true;
+            }
+            if worker.is_finished() || Instant::now() >= deadline {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        token.cancel();
+        // Permit only the first admission attempt. Release both resources
+        // before checking results, even when the neighbor owns the slot.
+        let checks = AtomicUsize::new(0);
+        let admitted = acquire_raw_full_decode(DecodePriority::Foreground, &|| {
+            checks.fetch_add(1, Ordering::Relaxed) > 0
+        })
+        .is_ok();
+        drop(lock);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !worker.is_finished() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert!(
+            worker.is_finished(),
+            "neighbor did not stop after cache unlock"
+        );
+        let result = worker.join().unwrap();
+        assert!(staged, "neighbor never reached staging");
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(token.decode_started_at().is_none());
+        assert!(fs::read_dir(staging).unwrap().next().is_none());
+        assert!(
+            fs::read_dir(cache.root().join(".leases"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        assert!(
+            admitted,
+            "neighbor reserved the sensor while awaiting its disk lease"
+        );
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

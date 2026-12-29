@@ -113,6 +113,10 @@ WebView 连续向前或向后选片时，上一张的第二个邻图可能仍是
 原生 Full 请求及 Interim 升级仍属于旧选择代次，不能交给新选择。
 旧消费者退出后若没有新订阅者，在微任务中取消。HEIF 瓦片会话和已完成候选集仍按选择隔离。
 
+RAW Full 显影[先取得临时文件租约](research/2026-12-29-native-browse.md#staging-before-the-raw-sensor-permit)，
+再按优先级排队申请唯一显影许可。原生调用和编码返回后释放许可，回退到下一后端时重新排队。
+并发首次创建暂存目录后须复核目录类型，拒绝符号链接。等待许可的时间不计入后端总耗时。
+
 macOS 后台 RAW Full 升级在 Core Image 调用期间取消时，旧请求仍返回取消且不发布。
 仅当[同一显影任务已有匹配的前台等待者](research/2026-12-29-native-browse.md#selecting-a-raw-during-development)时，
 媒体层才可把刚完成的私有 JPEG 交由该等待者校验。缓存根、代次和完整显影请求必须一致。
