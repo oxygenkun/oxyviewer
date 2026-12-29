@@ -22,12 +22,15 @@ export async function runGridScrollProbe(signal: AbortSignal, horizontal = false
     if (!scroller) throw new Error(`${prefix} surface missing`);
     const visibleCards = () => {
       const viewport = scroller.getBoundingClientRect();
-      return Array.from(scroller.querySelectorAll<HTMLElement>(horizontal ? "[data-filmstrip-asset-id]" : ".asset-card"))
+      const visible = Array.from(scroller.querySelectorAll<HTMLElement>(horizontal ? "[data-filmstrip-asset-id]" : ".asset-card"))
         .filter((card) => {
           const bounds = card.getBoundingClientRect();
           return horizontal ? bounds.right > viewport.left && bounds.left < viewport.right
             : bounds.bottom > viewport.top && bounds.top < viewport.bottom;
         });
+      // A tag folder renders its own icon and never requests a thumbnail.
+      const cards = horizontal ? visible : visible.filter(card => !card.classList.contains("tag-folder-card"));
+      return { cards, folders: visible.length - cards.length };
     };
     const hasDisplayedImage = (card: HTMLElement) => {
       const image = card.querySelector<HTMLImageElement>(".thumbnail img:not(.thumbnail__pending-image)");
@@ -46,9 +49,9 @@ export async function runGridScrollProbe(signal: AbortSignal, horizontal = false
       viewportSize = scroller[size];
       perfMark(`${prefix}:step`, { phase, step, scrollOffset: scroller[axis], viewportSize });
       if (step % 8 === 0) {
-        const cards = visibleCards();
+        const { cards, folders } = visibleCards();
         perfMark(`${prefix}:moving`, { phase, step, count: cards.length,
-          displayed: cards.filter(hasDisplayedImage).length });
+          displayed: cards.filter(hasDisplayedImage).length, ...(folders && { folders }) });
       }
     }
     const stoppedAt = performance.now();
@@ -57,13 +60,14 @@ export async function runGridScrollProbe(signal: AbortSignal, horizontal = false
     let firstReadyMs: number | undefined;
     while (performance.now() - stoppedAt < 15_000) {
       await wait(25);
-      const cards = visibleCards();
+      const { cards, folders } = visibleCards();
       const painted = cards.filter(hasDisplayedImage);
       if (painted.length && firstReadyMs === undefined) firstReadyMs = performance.now() - stoppedAt;
-      if (cards.length && painted.length === cards.length
+      if ((cards.length || folders) && painted.length === cards.length
         && !scroller.querySelector(horizontal ? ".filmstrip__placeholder" : ".asset-card-placeholder")) {
         perfMark(`${prefix}:ready`, {
-          phase, count: cards.length, firstReadyMs, allReadyMs: performance.now() - stoppedAt,
+          phase, count: cards.length, ...(folders && { folders }),
+          firstReadyMs: firstReadyMs ?? null, allReadyMs: performance.now() - stoppedAt,
           assets: cards.map((card) => card.querySelector(horizontal ? ".filmstrip__name" : ".asset-card__name")?.textContent),
         });
         ready = true;

@@ -50,6 +50,47 @@ it("waits for the displayed image instead of counting a decoded but pending imag
   expect(ready[0][1]).toMatchObject({ count: 1, assets: ["a.hif"] });
 });
 
+function addFolder() {
+  const folder = document.createElement("button");
+  folder.className = "asset-card tag-folder-card";
+  folder.innerHTML = '<span class="tag-folder-card__icon"></span><span class="asset-card__name">folder</span>';
+  folder.getBoundingClientRect = () => ({ top: 0, bottom: 200 }) as DOMRect;
+  document.querySelector(".asset-scroll")!.prepend(folder);
+}
+
+it("waits only for the photo in a mixed viewport and excludes folders from image counts", async () => {
+  addFolder();
+  const run = runGridScrollProbe(new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(perfMark).toHaveBeenCalledWith("grid-scroll:moving", expect.objectContaining({
+    count: 1, displayed: 0, folders: 1,
+  }));
+  expect(perfMark).not.toHaveBeenCalledWith("grid-scroll:ready", expect.anything());
+  document.querySelector("img")!.className = "";
+  await Promise.all([run, vi.runAllTimersAsync()]);
+  const ready = vi.mocked(perfMark).mock.calls.filter(([name]) => name === "grid-scroll:ready");
+  expect(ready).toHaveLength(3);
+  expect(ready[0][1]).toMatchObject({ count: 1, folders: 1, assets: ["a.hif"], firstReadyMs: expect.any(Number) });
+});
+
+it("accepts a folder-only viewport after placeholders clear but never an empty grid", async () => {
+  document.querySelector(".asset-card")!.remove();
+  const run = runGridScrollProbe(new AbortController().signal);
+  await vi.advanceTimersByTimeAsync(1200);
+  expect(perfMark).not.toHaveBeenCalledWith("grid-scroll:ready", expect.anything());
+  addFolder();
+  const placeholder = document.createElement("div");
+  placeholder.className = "asset-card-placeholder";
+  document.querySelector(".asset-scroll")!.append(placeholder);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(perfMark).not.toHaveBeenCalledWith("grid-scroll:ready", expect.anything());
+  placeholder.remove();
+  await Promise.all([run, vi.runAllTimersAsync()]);
+  expect(perfMark).toHaveBeenCalledWith("grid-scroll:ready", expect.objectContaining({
+    phase: 0, count: 0, folders: 1, assets: [], firstReadyMs: null,
+  }));
+});
+
 it("cancels a pending scroll without leaving timers or reporting completion", async () => {
   const controller = new AbortController();
   const run = runGridScrollProbe(controller.signal);

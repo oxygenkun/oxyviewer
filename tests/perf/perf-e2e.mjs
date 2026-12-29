@@ -379,7 +379,7 @@ function markTime(report, name, detailKey, detailValue) {
   return marks.length > 0 ? Math.min(...marks.map((entry) => entry.t)) : undefined;
 }
 
-function computeMetrics(report, selectName) {
+export function computeMetrics(report, selectName) {
   const metrics = {};
   const openRequested = markTime(report, "folder:open-requested");
   const firstPainted = markTime(report, "harness:first-page-painted");
@@ -464,7 +464,8 @@ function computeMetrics(report, selectName) {
   }
   const scrollReady = report.marks.filter((mark) => mark.name === "grid-scroll:ready");
   if (scrollReady.length) {
-    metrics.gridScrollFirstMs = Math.max(...scrollReady.map((mark) => mark.detail.firstReadyMs));
+    const first = scrollReady.map((mark) => mark.detail.firstReadyMs).filter(Number.isFinite);
+    if (first.length) metrics.gridScrollFirstMs = Math.max(...first);
     metrics.gridScrollAllMs = Math.max(...scrollReady.map((mark) => mark.detail.allReadyMs));
   }
   // Backend-reported durations (recorded only, no absolute budgets).

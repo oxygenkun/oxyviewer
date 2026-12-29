@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { scrollReport } from "./scroll-report.mjs";
-import { checkRetention, parseArgs } from "./perf-e2e.mjs";
+import { checkRetention, computeMetrics, parseArgs } from "./perf-e2e.mjs";
 
 test("a short retention run requires an explicit folder and exact count", () => {
   const args = ["--folder", "photos", "--retain-thumbnails"];
@@ -26,6 +26,13 @@ test("all four jumps must preserve the decoded set without errors or native requ
     { viewportWaitsMs: [40, 40] }, { viewportWaitsMs: [10, 20, 30, null] }]) {
     assert.throws(() => checkRetention([warmed, { ...done, detail: { ...done.detail, ...change } }], 30));
   }
+});
+
+test("folder-only stops time the viewport without reporting a zero-latency photo", () => {
+  const marks = [{ name: "grid-scroll:ready", detail: { folders: 2, count: 0, firstReadyMs: null, allReadyMs: 75 } }];
+  assert.deepEqual(computeMetrics({ marks }), { completed: 0, gridScrollAllMs: 75 });
+  marks.push({ name: "grid-scroll:ready", detail: { folders: 1, count: 2, firstReadyMs: 25, allReadyMs: 50 } });
+  assert.deepEqual(computeMetrics({ marks }), { completed: 0, gridScrollFirstMs: 25, gridScrollAllMs: 75 });
 });
 
 function sample(phase, step, t, scrollOffset, viewportSize = 100) {

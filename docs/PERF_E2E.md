@@ -127,6 +127,8 @@ Tauri 在写报告时将当前选择的 `media_opens` 记录到对应的 `.stder
 `grid-scroll` 每段连续滚动 32 次、间隔 16 ms，依次停在 45%、100%、20%，再检查整个实际可见
 视口的 displayed images。每 25 ms 采样，15 秒内未补齐则失败；只记录耗时，不默认给任意 NAS
 套用本地 SSD 预算。`--grid-scroll` 不与 `--scroll-end` / `--select-name` 混用。
+混合网格的文件夹卡片以 `folders` 单列，`count`、`displayed` 和 `assets` 只统计图片或视频封面。
+仅含文件夹且没有待加载占位符时仍记录全屏就绪时间，`firstReadyMs` 为空，不计入首张耗时。
 这补充了原资源预算压力测试每次滚动等待 350 ms、主要检查内存上限的场景。
 案例与前后对照见 [NAS HIF grid 延迟](research/nas-hif-grid-latency-2026-09-09.md)。
 
