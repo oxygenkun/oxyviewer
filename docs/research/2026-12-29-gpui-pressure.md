@@ -304,3 +304,37 @@ zero within 2.566 / 2.565 / 2.570 ms of selection, sampling at 2 ms
 intervals. The held photo still exposed 44,744,704 bytes in all runs.
 UI and reader leases drained. The measurement covers the CPU cache,
 excluding system memory pressure, process RSS and GPU allocations.
+
+## Successive zoom inputs
+
+The pan correction alone left another case. A second wheel step or
+absolute zoom could scale the first step's offset before the layer
+clamped it. Store the last displayed image dimensions and backing
+scale in the loupe. Use the same geometry for zoom and pan, applying
+each zoom's bounds before the next input. A temporary thumbnail can
+bound a relative step, while absolute targets still wait for the true
+pixel dimensions. The geometry is cleared when the layer goes away.
+
+At 6400 × 4800 in an 888 × 656 viewport, zoom twice by 1.25 around
+(320, −240). Before the fix, skipping the intervening draw changed
+(−150, 118.75) to (−180, 135). Both sequences now give (−150, 118.75).
+Tests cover 1× and 2×, an initial thumbnail, and replacing the second
+step with Actual or 75%.
+
+A temporary Release build based on `7268490b` toggled the extra clamp.
+With the Nikon Z 50 already at Full, return to Fit before each run.
+Dispatch two vertical 5.5-line scroll events at (510, 140) through
+the GPUI window in the offscreen Metal check. Both variants reached
+0.12827681 from 0.08261494, preserving the selection and original tile.
+
+| Input spacing | Vertical offset, old → new | Drawn top, old → new |
+| --- | --- | --- |
+| Same update | 99.12265 → 88.29526 | 0 → −11 |
+| Draw between inputs | 88.29526 → 88.29526 | −11 → −11 |
+
+The final build passed the same 15 scene comparisons and 40 edge checks.
+The four-photo pan replay above returned to zero with no dropped events,
+leases or readers remaining. In that order, response times were 340.68,
+19.75, 18.13 and 18.87 ms. Focus and viewport took 923.70, 63.43, 160.52
+and 18.87 ms. The first three focus times were higher than in the prior
+single run. This is a geometry check, with no window latency conclusion.

@@ -101,6 +101,8 @@ pub struct Loupe {
     pub(crate) pending_cycles: usize,
     pub(super) pending_focus: bool,
     pub(super) scale_size: Option<(u32, u32)>,
+    // The last displayed image can be a thumbnail without a known source size.
+    pub(super) drawn_image: Option<(u32, u32, f32)>,
     pub(super) zoom_anchor: (f32, f32),
     pub(super) pending_factor: Option<PendingFactor>,
     pub offset: (f32, f32),
@@ -244,14 +246,11 @@ impl Loupe {
         (ratio, (w as f32 * ratio, h as f32 * ratio))
     }
 
-    fn pan_input(&mut self, (x, y): (f32, f32), size: (u32, u32), zoom: bool, scale: f32) {
-        // Several inputs can reach the same rendered layer. Apply a preceding
-        // zoom's bounds before moving, just as an intervening draw would.
-        let (ratio, dims) = self.scaled_size(size, zoom, scale);
-        if ratio != self.ratio {
-            self.pan(0., 0., dims);
+    fn pan_input(&mut self, (x, y): (f32, f32), zoom: bool) {
+        if let Some((w, h, scale)) = self.drawn_image {
+            let (_, dims) = self.scaled_size((w, h), zoom, scale);
+            self.pan(x, y, dims);
         }
-        self.pan(x, y, dims);
     }
 
     fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
@@ -303,6 +302,7 @@ impl Loupe {
             self.factor = self.fit * multiplier.max(1.);
         }
         let (ratio, dims) = self.scaled_size((w, h), zoom, scale);
+        self.drawn_image = Some((w, h, scale));
         self.viewport = (width, area_h);
         let offset = if !zoom && self.pending_factor.is_some() {
             // Center the fitted thumbnail without clamping a pending source-pixel zoom.
@@ -337,7 +337,7 @@ impl Loupe {
     }
 
     // Preserve the source point under the viewport center for the percentage
-    // field, Actual and keyboard steps. Layer clamps it to the new bounds.
+    // field, Actual and keyboard steps. An unresolved source waits for layout.
     fn set_factor(&mut self, factor: f32, zoom: bool) {
         let previous = self.factor;
         let offset = self.offset;
@@ -353,6 +353,9 @@ impl Loupe {
         } else if previous > 0. {
             self.pending_fit_center = center;
             self.offset = (offset.0 * factor / previous, offset.1 * factor / previous);
+            if self.scale_size.is_some() {
+                self.pan_input((0., 0.), true);
+            }
         }
     }
 
@@ -424,6 +427,9 @@ impl Loupe {
             self.pending_factor = self.scale_size.is_none().then_some(PendingFactor::Step);
             self.factor = next;
         }
+        // Further zooms or pans can arrive before layout. They must start
+        // from the same clamped center as after an intervening draw.
+        self.pan_input((0., 0.), true);
         true
     }
 
@@ -1061,29 +1067,26 @@ impl Viewer {
                         }
                     }),
                 )
-                .on_mouse_move(cx.listener(
-                    move |view, event: &gpui::MouseMoveEvent, window, cx| {
+                .on_mouse_move(
+                    cx.listener(move |view, event: &gpui::MouseMoveEvent, _, cx| {
                         if !event.dragging() {
                             view.loupe.drag = None;
                             return;
                         }
                         if let Some(last) = view.loupe.drag {
                             let delta = event.position - last;
-                            view.loupe.pan_input(
-                                (delta.x.into(), delta.y.into()),
-                                (w, h),
-                                view.zoom,
-                                window.scale_factor(),
-                            );
+                            view.loupe
+                                .pan_input((delta.x.into(), delta.y.into()), view.zoom);
                             view.loupe.drag = Some(event.position);
                             cx.notify();
                         }
-                    },
-                ))
+                    }),
+                )
         } else {
+            self.loupe.drawn_image = None;
             self.empty_canvas(cx.theme())
         };
-        let canvas = self.loupe_scroll_events(canvas, frame.as_ref().map(|f| f.size), cx);
+        let canvas = self.loupe_scroll_events(canvas, cx);
         let canvas = if let Some(i) = self.session.selected {
             canvas
                 .context_menu(self.photo_menu(i, cx))
@@ -1355,11 +1358,11 @@ mod tests {
         assert!(!loupe.waiting_for_zoom_tile(true));
         // A thumbnail can finish between input and the next draw. The
         // previous viewport no longer proves that a zoom tile is visible.
-        loupe.pan_input((3000., 0.), size, true, 1.);
+        loupe.pan_input((3000., 0.), true);
         assert!(loupe.waiting_for_zoom_tile(true));
         loupe.layer(Some(&base), size, true, viewport, 1., 0.1);
         assert!(loupe.waiting_for_zoom_tile(true));
-        loupe.pan_input((-3000., 0.), size, true, 1.);
+        loupe.pan_input((-3000., 0.), true);
         loupe.layer(Some(&base), size, true, viewport, 1., 0.1);
         assert!(!loupe.waiting_for_zoom_tile(true));
         loupe.scale_size = Some(size);
@@ -1622,6 +1625,48 @@ mod tests {
     }
 
     #[test]
+    fn consecutive_zoom_steps_keep_the_same_center_with_or_without_a_draw() {
+        let viewport = (888., 656.);
+        let anchor = (320., -240.);
+        for (size, scale, ready) in [
+            ((6400, 4800), 1., true),
+            ((6400, 4800), 2., true),
+            ((80, 60), 1., false),
+        ] {
+            let fit = fitted_scale(viewport, size, scale);
+            let run = |draw: bool, target: Option<f32>| {
+                let mut state = Loupe::default();
+                let mut zoom = false;
+                state.resolve_input(fit, ready.then_some(size), &mut zoom);
+                state.layer(None, size, zoom, viewport, scale, fit);
+                zoom = state.step(1.25, zoom, anchor);
+                if draw {
+                    state.layer(None, size, zoom, viewport, scale, fit);
+                    assert_eq!(state.offset, (-56., 47.));
+                }
+                match target {
+                    None => zoom = state.step(1.25, zoom, anchor),
+                    Some(1.) => state.set_actual(zoom),
+                    Some(value) => state.set_percent(value, &mut zoom),
+                }
+                let source = (6400, 4800);
+                let fit = fitted_scale(viewport, source, scale);
+                state.resolve_input(fit, Some(source), &mut zoom);
+                state.layer(None, source, zoom, viewport, scale, fit);
+                (state.factor, state.offset)
+            };
+            assert_eq!(run(true, None).1, (-150., 118.75));
+            for target in [None, Some(1.), Some(0.75)] {
+                assert_eq!(
+                    run(false, target),
+                    run(true, target),
+                    "{size:?} {scale} {target:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn panning_after_zoom_uses_the_new_bounds_before_the_next_draw() {
         let viewport = (888., 656.);
         for (size, scale, ready) in [
@@ -1639,7 +1684,7 @@ mod tests {
                 if draw {
                     state.layer(None, size, zoom, viewport, scale, fit);
                 }
-                state.pan_input(delta, size, zoom, scale);
+                state.pan_input(delta, zoom);
                 state.layer(None, size, zoom, viewport, scale, fit);
                 state.offset
             };

@@ -39,12 +39,7 @@ fn pinch_factor(event: &PinchEvent, sensitivity: u16) -> Option<f32> {
 }
 
 impl Viewer {
-    pub(super) fn loupe_scroll_events(
-        &self,
-        canvas: Div,
-        image_size: Option<(u32, u32)>,
-        cx: &Context<Self>,
-    ) -> Div {
+    pub(super) fn loupe_scroll_events(&self, canvas: Div, cx: &Context<Self>) -> Div {
         canvas
             .on_pinch(cx.listener(|view, e: &PinchEvent, window, cx| {
                 if let Some(factor) = pinch_factor(e, view.layout.sensitivity) {
@@ -64,14 +59,11 @@ impl Viewer {
                         view.zoom_at(ratio, event.position, window);
                         cx.notify();
                     }
-                    Some(Motion::Pan(x, y)) => {
-                        if let Some(size) = image_size {
-                            view.loupe
-                                .pan_input((x, y), size, view.zoom, window.scale_factor());
-                            cx.notify();
-                        }
+                    Some(Motion::Pan(x, y)) if view.loupe.drawn_image.is_some() => {
+                        view.loupe.pan_input((x, y), view.zoom);
+                        cx.notify();
                     }
-                    None => {}
+                    Some(Motion::Pan(..)) | None => {}
                 }
             }))
             // GPUI also delivers native macOS swipe events as navigation buttons.
