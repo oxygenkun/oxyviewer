@@ -489,11 +489,27 @@ fn retrieval_uses_only_confirmed_explicit_references_and_preserves_rejections() 
         people.folder_people_workspace(&two).unwrap().revision,
         repeated.revision
     );
-    std::fs::write(
-        first.groups[0].members[0].asset_path.clone(),
-        b"changed reference",
-    )
-    .unwrap();
+    // One valid reference is read before discovery. Change it at the first
+    // directory checkpoint, after it has been accepted for matching.
+    let reads = std::cell::Cell::new(0);
+    let changed = people.run_people_grouping_with_admission(
+        &run(&two, Some(vec![a.id.clone()])),
+        &CancellationToken::default(),
+        &|| {
+            if reads.replace(reads.get() + 1) == 1 {
+                std::fs::write(&first.groups[0].members[0].asset_path, b"changed reference")
+                    .unwrap();
+            }
+        },
+    );
+    assert!(matches!(
+        changed,
+        Err(PeopleError::Cluster(message)) if message.contains("参考源图发生变化")
+    ));
+    assert_eq!(
+        people.folder_people_workspace(&two).unwrap().revision,
+        repeated.revision
+    );
     assert!(
         people
             .run_people_grouping(&run(&two, Some(vec![a.id])), &CancellationToken::default())

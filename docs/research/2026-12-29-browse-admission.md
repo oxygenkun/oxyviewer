@@ -185,3 +185,28 @@ presentation or a zoom speedup.
 Reprocessing six earlier 30-photo window runs preserved every previous
 field. They contained 27 attributable neighbor producers and no explicit
 view markers. The report leaves the new view list absent on old logs.
+
+## Grouping existing person features
+
+Grouping persisted features can bypass model preparation entirely.
+The application service now uses the foreground gate for eligible
+reference observations, non-recursive discovery and initial asset
+observations. While idle it rechecks at every read checkpoint. During
+continuous browsing it shares an 8 ms slice after at most one 300 ms
+wait. Cancellation is checked again before reading. Final revision
+checks and database publication remain outside the wait.
+
+In `cached_feature_grouping_yields_then_finishes_during_continuous_browsing`,
+an isolated application opens a temporary folder with three placeholder
+files and synthetic face features. A foreground guard stays active from
+before the grouping request through completion. Previously the entire
+debug test finished in 0.07 s and failed the minimum wait assertion.
+The new worker yielded for at least one quiet period and published the
+expected single unknown group before the guard was released. The ten
+second bound in the test only detects a stuck worker.
+
+Cancellation at the first discovery checkpoint left no group snapshot.
+Replacing an accepted cross-folder reference during discovery failed
+final validation and preserved the previous workspace revision. These
+tests cover the actual grouping service and SQLite on macOS. They do not
+measure Windows DirectML inference or combined load during a GPUI tour.

@@ -377,12 +377,13 @@ impl PersonService {
                 .into();
             });
             let result = people
-                .run_people_grouping(
+                .run_people_grouping_with_admission(
                     &RunPeopleGrouping {
                         folder_path: folder,
                         ..input
                     },
                     work.cancellation(),
+                    &work.grouping_read_admission(),
                 )
                 .map_err(|e| e.to_string())?;
             work.update(|s| {
@@ -740,6 +741,44 @@ mod tests {
             app.person_service.operation().unwrap().unwrap().state,
             PersonOperationState::Cancelled
         );
+    }
+
+    #[test]
+    fn cached_feature_grouping_yields_then_finishes_during_continuous_browsing() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let app = host(&root);
+        crate::people::clusters::tests::analyzed_fixture(&app.person_service.people, &root);
+        let session = app.files.open_folder(&root).unwrap();
+        let reading = app.browse.library.foreground.enter_continuation();
+        let started = std::time::Instant::now();
+        app.person_service
+            .start_grouping(
+                session.id,
+                RunPeopleGrouping {
+                    folder_path: root.clone(),
+                    person_ids: None,
+                    similarity: 0.5,
+                    request_id: "cached-group".into(),
+                },
+                false,
+            )
+            .unwrap();
+        // Bound the test if a worker gets stuck waiting for idle.
+        let status = loop {
+            let status = app.person_service.operation().unwrap().unwrap();
+            if status.state != PersonOperationState::Clustering
+                || started.elapsed() >= Duration::from_secs(10)
+            {
+                break status;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        drop(reading);
+        assert_eq!(status.state, PersonOperationState::Completed, "{status:?}");
+        assert!(started.elapsed() >= crate::jobs::ForegroundGate::QUIET_PERIOD);
+        assert_eq!(app.person_service.workspace(root).unwrap().unknown_count, 1);
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

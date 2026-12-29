@@ -110,9 +110,6 @@ impl OxyApp {
             Arc::clone(&library.foreground),
         )?);
         let files = Arc::new(FsCatalog::default());
-        #[cfg(not(any(windows, target_os = "macos", test)))]
-        let person_operations = Arc::new(PersonOperations::default());
-        #[cfg(any(windows, target_os = "macos", test))]
         let person_operations = Arc::new(PersonOperations::with_foreground(Arc::clone(
             &library.foreground,
         )));

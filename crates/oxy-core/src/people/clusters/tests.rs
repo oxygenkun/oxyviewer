@@ -168,6 +168,21 @@ fn groups_survive_reopen_and_cache_clear_preserves_global_names() {
 }
 
 #[test]
+fn cancellation_during_grouping_read_admission_stops_discovery_before_publication() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().canonicalize().unwrap();
+    let people = crate::people::testing::in_memory();
+    analyzed_fixture(&people, &folder);
+    let token = CancellationToken::default();
+    let result = people.cluster_folder_evidence(&folder, &token, false, &|| token.cancel());
+    assert!(matches!(
+        result,
+        Err(PeopleError::Filesystem(crate::files::FsError::Cancelled))
+    ));
+    assert!(people.person_clusters(&folder).unwrap().is_none());
+}
+
+#[test]
 fn stale_source_cancellation_and_new_run_cannot_publish_old_groups() {
     let temp = tempfile::tempdir().unwrap();
     let folder = temp.path().canonicalize().unwrap();

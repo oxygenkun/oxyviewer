@@ -179,7 +179,7 @@ impl People {
         folder: &Path,
         token: &CancellationToken,
     ) -> Result<PersonClusterSnapshot, PeopleError> {
-        self.cluster_folder_evidence(folder, token, false)
+        self.cluster_folder_evidence(folder, token, false, &|| {})
     }
 
     pub(crate) fn cluster_folder_evidence(
@@ -187,6 +187,7 @@ impl People {
         folder: &Path,
         token: &CancellationToken,
         instances_only: bool,
+        before_read: &dyn Fn(),
     ) -> Result<PersonClusterSnapshot, PeopleError> {
         let folder = folder.canonicalize()?;
         let folder_text = folder.to_string_lossy();
@@ -225,13 +226,17 @@ impl People {
         let assets = crate::files::scan_assets_with_progress_and_cancel(
             &folder,
             |_| {},
-            || token.is_cancelled(),
+            || {
+                before_read();
+                token.is_cancelled()
+            },
         )?;
         let mut current = HashMap::new();
         for asset in &assets {
             if asset.kind == oxy_media::types::AssetKind::Video {
                 continue;
             }
+            before_read();
             cancelled(token)?;
             let observation = crate::files::observe_file(&asset.path)?;
             current.insert(

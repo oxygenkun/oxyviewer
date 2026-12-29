@@ -2055,8 +2055,13 @@ qualification remains pending; this is not a new performance-budget claim.
 ### Explicit person clustering (2026-09-29)
 
 Folder grouping runs only after explicit recognition or “聚类已有结果”, off the UI
-thread. It reuses persisted embeddings and performs no image decode. The current
-limit is 5000 faces: the dense f32 matrix and compact pair indices require at most
+thread. It reuses persisted embeddings and performs no image decode.
+[Grouping existing features](research/2026-12-29-browse-admission.md#grouping-existing-person-features)
+shares foreground admission across reference checks, folder enumeration
+and initial file observations. Sustained foreground reads allow an 8 ms
+slice after up to 300 ms of waiting. Final source checks and publication
+proceed without another wait. At the current limit of 5000 faces, the
+dense f32 matrix and compact pair indices require at most
 about 200 MB together, excluding vectors and the rest of the process. Cancellation
 is checked during source observations, pair scoring, merging and before publication.
 Normal folder opening never computes groups or validates every source. Group filters

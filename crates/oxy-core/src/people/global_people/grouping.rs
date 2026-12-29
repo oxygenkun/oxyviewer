@@ -15,6 +15,15 @@ impl People {
         input: &RunPeopleGrouping,
         token: &CancellationToken,
     ) -> Result<FolderPeopleWorkspace, PeopleError> {
+        self.run_people_grouping_with_admission(input, token, &|| {})
+    }
+
+    pub(in crate::people) fn run_people_grouping_with_admission(
+        &self,
+        input: &RunPeopleGrouping,
+        token: &CancellationToken,
+        before_read: &dyn Fn(),
+    ) -> Result<FolderPeopleWorkspace, PeopleError> {
         if !input.similarity.is_finite()
             || !(0.0..=1.0).contains(&input.similarity)
             || input.person_ids.as_ref().is_some_and(Vec::is_empty)
@@ -66,6 +75,8 @@ impl People {
             {
                 continue;
             }
+            before_read();
+            check(token)?;
             if crate::files::observe_file(&r.tuple.asset_path)
                 .is_ok_and(|s| s.revision_id() == r.tuple.source_identity_revision)
                 && let Some(v) = crate::people::clusters::vector(Some(&r.vector))
@@ -89,7 +100,8 @@ impl People {
         }
         // Reuses the bounded conservative core policy. Retrieval never expands its
         // gallery using unconfirmed candidates or clothing similarity.
-        let snapshot = self.cluster_folder_evidence(&folder, token, input.person_ids.is_some())?;
+        let snapshot =
+            self.cluster_folder_evidence(&folder, token, input.person_ids.is_some(), before_read)?;
         let mut suggestions = convert(&snapshot)?;
         let (detector, _, _) = crate::people::clusters::parameters()?;
         let evidence = crate::people::repo::clusters::evidence(

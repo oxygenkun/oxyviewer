@@ -1,23 +1,22 @@
 //! One bounded background person operation per application. Locks protect only
 //! small snapshots; downloads, decoding, inference and database work run outside.
 
-#[cfg(any(windows, target_os = "macos", test))]
 use crate::jobs::ForegroundGate;
 use crate::people::types::{PersonOperationState, PersonOperationStatus};
+use std::cell::Cell;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 #[derive(Default)]
 pub struct PersonOperations {
-    #[cfg(any(windows, target_os = "macos", test))]
     foreground: Arc<ForegroundGate>,
     current: Mutex<Option<Arc<PersonOperation>>>,
 }
 
 pub struct PersonOperation {
-    #[cfg(any(windows, target_os = "macos", test))]
     pub(super) foreground: Arc<ForegroundGate>,
     status: Mutex<PersonOperationStatus>,
     cancelled: crate::jobs::CancellationToken,
@@ -25,7 +24,6 @@ pub struct PersonOperation {
 }
 
 impl PersonOperations {
-    #[cfg(any(windows, target_os = "macos", test))]
     pub(crate) fn with_foreground(foreground: Arc<ForegroundGate>) -> Self {
         Self {
             foreground,
@@ -60,7 +58,6 @@ impl PersonOperations {
             return Err("已有下载或识别任务正在运行，请等待完成或取消。".into());
         }
         let operation = Arc::new(PersonOperation {
-            #[cfg(any(windows, target_os = "macos", test))]
             foreground: Arc::clone(&self.foreground),
             status: Mutex::new(status),
             cancelled: crate::jobs::CancellationToken::default(),
@@ -108,6 +105,17 @@ impl PersonOperations {
 }
 
 impl PersonOperation {
+    /// Share one bounded slice across adjacent reference, directory and asset
+    /// reads. Final source checks and publication must proceed without a wait.
+    pub(in crate::people) fn grouping_read_admission(&self) -> impl Fn() + '_ {
+        let admitted_until = Cell::new(None);
+        move || {
+            if admitted_until.get().is_none_or(|end| Instant::now() >= end) {
+                admitted_until.set(self.foreground.admit_scan_slice(&|| self.is_cancelled()));
+            }
+        }
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.is_cancelled()
     }
