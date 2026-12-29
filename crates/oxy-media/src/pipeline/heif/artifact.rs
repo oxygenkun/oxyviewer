@@ -579,10 +579,7 @@ pub(crate) fn cache_full_image_from<'a>(
         &cancelled,
         |destination| {
             let image = produce()?;
-            if cancelled() {
-                return Err(MediaError::Cancelled);
-            }
-            write_session_jpeg(&image, destination, presentation)?;
+            write_session_jpeg(&image, destination, presentation, &cancelled)?;
             Ok(vec![crate::types::ImageOperation::Encode {
                 format: "jpeg".into(),
             }])
@@ -594,16 +591,21 @@ pub(crate) fn write_session_jpeg(
     image: &DynamicImage,
     destination: &Path,
     presentation: ArtifactPresentation,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<(), MediaError> {
-    if presentation.color == CacheColorState::Srgb {
-        #[cfg(target_os = "macos")]
-        apple_image_io::write_jpeg(image, destination, FULL_JPEG_QUALITY)?;
-        #[cfg(any(target_os = "windows", target_os = "linux"))]
-        write_jpeg_atomically(image, destination, FULL_JPEG_QUALITY, HEIF_DECODED_JPEG)?;
-    } else {
-        write_jpeg_atomically(image, destination, FULL_JPEG_QUALITY, HEIF_UNCONVERTED_JPEG)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
     }
-    Ok(())
+    #[cfg(target_os = "macos")]
+    if presentation.color == CacheColorState::Srgb {
+        return apple_image_io::write_jpeg(image, destination, FULL_JPEG_QUALITY, cancelled);
+    }
+    write_jpeg_atomically(
+        image,
+        destination,
+        FULL_JPEG_QUALITY,
+        jpeg_contract(presentation),
+    )
 }
 
 /// Prepares the generation fence before invoking an encoder, then validates and
@@ -1005,6 +1007,55 @@ mod delivery_tests {
         .unwrap();
         assert_eq!(path, cached.path);
         crate::shared_resource_registry().release(&cached.resource.unwrap().resource_id);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cancelled_display_write_never_encodes_the_abandoned_frame() {
+        use std::cell::Cell;
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("display.heif");
+        std::fs::write(&source, b"source revision fixture").unwrap();
+        let revision = crate::cache::SourceRevision::observe(&source).unwrap();
+        let cache = crate::DiskMediaCache::new(directory.path(), 8).unwrap();
+        let staging = cache.staging_directory().unwrap();
+        let mut presentation = applied_srgb();
+        presentation.sharpening = SharpeningState::Display;
+        let token = CancellationToken::default();
+        let frame_ready = Cell::new(false);
+        let encoded = Cell::new(None);
+        let result = cache_full_image_from(
+            &revision,
+            directory.path(),
+            presentation,
+            "test decoder",
+            || {
+                let cancelled = token.is_cancelled();
+                if frame_ready.take() {
+                    // Lose the selection after assembly's last successful
+                    // check, before ImageIO can take the shared writer.
+                    token.cancel();
+                }
+                if cancelled {
+                    // Observe the staging file before cancellation drops it.
+                    // Checking the final cache alone misses wasted encodes.
+                    let bytes: u64 = std::fs::read_dir(&staging)
+                        .unwrap()
+                        .map(|file| file.unwrap().metadata().unwrap().len())
+                        .sum();
+                    encoded.set(Some(bytes));
+                }
+                cancelled
+            },
+            || {
+                frame_ready.set(true);
+                Ok(Cow::Owned(DynamicImage::new_rgba8(32, 16)))
+            },
+        );
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(encoded.get(), Some(0));
+        assert!(std::fs::read_dir(staging).unwrap().next().is_none());
     }
 
     #[test]

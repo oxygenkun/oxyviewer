@@ -342,16 +342,27 @@ pub fn render_jpeg(
     }
 }
 
-pub fn write_jpeg(image: &DynamicImage, path: &Path, quality: u8) -> Result<(), MediaError> {
-    let _guard = HEIF_TRANSCODE_LOCK.lock();
+pub fn write_jpeg(
+    image: &DynamicImage,
+    path: &Path,
+    quality: u8,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), MediaError> {
+    // A delayed display write can lose its selection while an HSP or HEIF
+    // transcode owns ImageIO. Leave the Full worker available on cancellation.
+    let _guard = crate::decode_control::acquire_file_lock(&HEIF_TRANSCODE_LOCK, cancelled)?;
     let converted;
     let rgba = if let Some(rgba) = image.as_rgba8() {
         rgba
     } else {
         converted = image.to_rgba8();
+        if cancelled() {
+            return Err(MediaError::Cancelled);
+        }
         &converted
     };
     let path_bytes = path.as_os_str().as_bytes();
+    // SAFETY: the path and pixel buffers outlive the synchronous encoder.
     let status = unsafe {
         oxy_apple_image_io_write_jpeg(
             path_bytes.as_ptr(),
@@ -544,7 +555,7 @@ mod tests {
     fn writes_jpeg_with_image_io() {
         let output = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
         let image = DynamicImage::new_rgba8(32, 16);
-        write_jpeg(&image, output.path(), 90).unwrap();
+        write_jpeg(&image, output.path(), 90, &|| false).unwrap();
         let decoded = image::ImageReader::open(output.path())
             .unwrap()
             .decode()
@@ -554,17 +565,25 @@ mod tests {
 
     #[test]
     fn cancelled_transcode_stops_at_the_shared_writer_handoff() {
-        let output = tempfile::NamedTempFile::new().unwrap();
-        let token = crate::control::CancellationToken::default();
-        let result = transcode_jpeg_bytes(&[], output.path(), 95, &|| {
-            // The initial check admits the waiter. It loses its owner
-            // before the next check, even when the lock was immediately free.
-            let cancelled = token.is_cancelled();
-            token.cancel();
-            cancelled
-        });
-        assert!(matches!(result, Err(MediaError::Cancelled)));
-        assert_eq!(output.as_file().metadata().unwrap().len(), 0);
+        for display_write in [false, true] {
+            let output = tempfile::NamedTempFile::new().unwrap();
+            let token = crate::control::CancellationToken::default();
+            let cancelled = || {
+                // The initial check admits the waiter. It loses its owner
+                // before the next check, even when the lock was immediately free.
+                let cancelled = token.is_cancelled();
+                token.cancel();
+                cancelled
+            };
+            let result = if display_write {
+                let image = DynamicImage::new_rgba8(32, 16);
+                write_jpeg(&image, output.path(), 95, &cancelled)
+            } else {
+                transcode_jpeg_bytes(&[], output.path(), 95, &cancelled)
+            };
+            assert!(matches!(result, Err(MediaError::Cancelled)));
+            assert_eq!(output.as_file().metadata().unwrap().len(), 0);
+        }
     }
 
     #[test]

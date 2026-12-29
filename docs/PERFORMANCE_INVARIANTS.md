@@ -318,6 +318,8 @@ macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-t
 原生单次读取会话取消时也要在锁外释放[未领取的独立 JPEG 和 RGBA](research/2026-12-30-gpui-cancel.md#unread-heif-tiles)，已经取走的瓦片由读取方持有。
 延迟写盘仍核对来源、代次和取消，仅写入 Display 变体。WebView 保留按地址重复读取的能力。
 取消[延迟写盘](research/2026-12-30-gpui-cancel.md#cancelling-a-delayed-heif-write)后直接归还 Full 工作线程。
+macOS 的锐化帧和瓦片回退图在[等待共享编码器](research/2026-12-30-gpui-cancel.md#waiting-to-write-a-sharpened-frame)
+和取得许可时都复核取消。保留未锐化缓存的复用规则。已进入 ImageIO 的编码仍占用许可直至返回。
 仅在缓存成功时传路径给清理任务，下一次显示仍要重新验证来源和申请租约。
 
 异步图像结果仍立即合并。首次可见变化立即通知 GPUI，下一次 Viewer 渲染开始前的

@@ -355,3 +355,25 @@ All seven focused checks passed. Both Clippy configurations, formatting
 and the 236 enabled GPUI binary tests passed. The 273-test daily run
 took 2.10 s with a warm build. The final video and Metal pass took
 10.16 s, with no mismatches in the 40 edge comparisons.
+
+## Waiting to write a sharpened frame
+
+Starting at `fec295d6`, cancel after assembling a 32 × 16 display
+image but before taking the shared ImageIO writer. Inspect staging
+on the next cancellation check. Both runs discarded the final artifact.
+The old writer had already encoded 777 bytes. The cancellable writer
+left zero bytes and an empty staging directory. The native handoff test
+also cancels between checking the flag and receiving a free writer.
+
+The shared Metal frame and the fallback assembled from tiles both pass
+the existing cancellation condition. Waiting uses the shared lock's
+25 ms cancellation check. An RGB conversion checks again before
+encoding. An ImageIO call that has already started still holds the
+writer until it returns. Unsharpened cache work keeps its previous
+reuse policy.
+
+The sandbox run missed the Metal-only display path. All 12 media
+checks and the HSP join regression passed on the same Mac with Metal.
+Three real HIF files delivered sharpening-enabled detail through the
+GPUI Release replay. The synthetic cancellation check isolates the
+handoff, which the camera run cannot force.

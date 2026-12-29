@@ -80,7 +80,9 @@ pub(super) fn write_pixel_fallback(
         file.persist_noclobber(destination).map_err(|e| e.error)?;
         return Ok(());
     }
-    crate::pipeline::heif::artifact::write_session_jpeg(image, destination, presentation)
+    crate::pipeline::heif::artifact::write_session_jpeg(image, destination, presentation, &|| {
+        cancel.load(Ordering::Acquire)
+    })
 }
 
 #[cfg(test)]
@@ -201,6 +203,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn cancelled_display_write_skips_the_assembled_tiles() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("display.jpg");
+        let mut presentation = crate::pipeline::artifact::applied_srgb();
+        presentation.sharpening = crate::cache::SharpeningState::Display;
+        let image = image::DynamicImage::new_rgb8(32, 16);
+        let result = write_pixel_fallback(&image, &out, presentation, &AtomicBool::new(true));
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(!out.exists());
     }
 
     #[test]
