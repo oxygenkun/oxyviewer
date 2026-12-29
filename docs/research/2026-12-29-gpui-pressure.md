@@ -96,6 +96,34 @@ dropped trace events. All four pan responses were slightly slower in this
 single pair. This sample cannot establish a latency change or qualify the
 window budget. The session was locked.
 
+### Checking the four response times
+
+Repeat just the four-file pan sequence in AB, BA, AB order. Use the
+GPUI sources from `36636c14` for A and `a164e5d5` for B. Both use the
+same Release compiler arguments and the same new Core and media libraries.
+Only the GPUI sources differ. Each process uses a fresh profile, local
+SSD files, `quality-check`, preview and lease tracing and atlas samples.
+The OS file cache was uncontrolled. Offscreen results below are in ms.
+
+| File | Actual input after selection A / B | Response A / B | Focus and viewport A / B |
+| --- | --- | --- | --- |
+| sony_fx3.JPG | 0.83, 0.20, 0.20 / 0.75, 0.23, 0.20 | 37.98, 30.23, 36.33 / 34.33, 40.40, 38.34 | 121.02, 135.46, 98.16 / 135.77, 118.46, 129.46 |
+| DSC01419.HIF | 51.59, 66.37, 53.83 / 65.41, 70.28, 66.52 | 24.29, 26.77, 22.20 / 27.53, 26.60, 26.93 | 396.05, 356.03, 398.31 / 396.96, 355.65, 372.72 |
+| 2043.ARW | 172.11, 161.47, 167.22 / 153.33, 151.30, 168.31 | 23.42, 21.12, 23.28 / 23.28, 22.47, 21.72 | 335.88, 375.84, 341.50 / 323.11, 367.16, 319.31 |
+| nikon_z50.JPG | 512.93, 501.21, 503.53 / 507.47, 510.31, 516.47 | 15.03, 21.65, 21.03 / 20.51, 21.79, 21.10 | 15.03, 21.65, 21.03 / 20.51, 21.79, 21.10 |
+
+Only the first input lacked a base and only the fourth already had Full
+in all six runs. All 24 pans reached the same outward offsets as above
+and returned to zero. Each run peaked at 72,414,336 shared cache bytes
+and ended with no dropped rows or outstanding leases or reads.
+
+None of the three pairs repeated the simultaneous four-file slowdown.
+The Nikon response was slower in all pairs by 5.48, 0.14 and 0.07 ms.
+Its median difference was 0.07 ms. First-file viewport medians were
+121.02 and 129.46 ms. Actual input timing also varied, especially on HIF.
+Keep the geometry fix. These short checks do not establish equivalence or
+an improvement in window latency.
+
 ## Idle memory pressure
 
 The macOS callback restricted new work, but existing pixels could remain
