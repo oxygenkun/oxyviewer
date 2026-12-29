@@ -68,6 +68,7 @@ struct Viewer {
     photo: Option<Photo>,
     error: Option<String>,
     measure: Option<Instant>,
+    image_refresh: app::ImageRefresh,
     zoom: bool,
     previous: std::sync::Weak<gpui::RenderImage>,
 }

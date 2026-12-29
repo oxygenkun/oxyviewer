@@ -118,6 +118,7 @@ impl Viewer {
 
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.image_refresh.begin_frame();
         if self.closing.is_some() {
             return div()
                 .size_full()

@@ -442,7 +442,7 @@ impl Viewer {
                         .binary_search(&index)
                         .is_ok_and(|i| view.grid.visible.contains(&i))
                 {
-                    cx.notify();
+                    view.image_changed(cx);
                 } else if view
                     .management
                     .summaries_due(view.grid.images.len(), view.session.prefix())

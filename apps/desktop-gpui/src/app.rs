@@ -29,7 +29,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Image delivery can run several channel batches before the next draw.
+// The first change must wake the window immediately. The same draw sees
+// all later changes, even when they come from a different image layer.
+#[derive(Default)]
+pub(crate) struct ImageRefresh {
+    pending: bool,
+}
+
+impl ImageRefresh {
+    pub(crate) fn begin_frame(&mut self) {
+        self.pending = false;
+    }
+
+    fn request(&mut self) -> bool {
+        !std::mem::replace(&mut self.pending, true)
+    }
+}
+
 impl Viewer {
+    pub(crate) fn image_changed(&mut self, cx: &mut Context<Self>) {
+        if self.image_refresh.request() {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn new(
         services: Services,
         layout: Layout,
@@ -87,6 +111,7 @@ impl Viewer {
             photo: None,
             error: None,
             measure: None,
+            image_refresh: Default::default(),
             zoom: false,
             previous: std::sync::Weak::new(),
         }
@@ -232,7 +257,7 @@ impl Viewer {
                             if viewer.loupe_base().is_none() {
                                 viewer.loupe.size = Some(size);
                                 viewer.loupe.interim = Some(image);
-                                cx.notify();
+                                viewer.image_changed(cx);
                             }
                         }
                         preview::EarlyPage::Paged { source, interim } => {
@@ -241,7 +266,7 @@ impl Viewer {
                             if viewer.loupe_base().is_none() {
                                 viewer.loupe.interim = interim;
                             }
-                            cx.notify();
+                            viewer.image_changed(cx);
                         }
                         preview::EarlyPage::Original => {
                             viewer.loupe.original = true;
@@ -249,7 +274,7 @@ impl Viewer {
                             // Input may have arrived before validation. Wake
                             // the stage only when it can paint the thumbnail.
                             if viewer.zoom && viewer.loupe_base().is_some() {
-                                cx.notify();
+                                viewer.image_changed(cx);
                             }
                         }
                         preview::EarlyPage::Prefetched => {
@@ -294,7 +319,7 @@ impl Viewer {
                             }
                             viewer.error = None;
                             viewer.loupe.base_error = None;
-                            cx.notify();
+                            viewer.image_changed(cx);
                         }
                         Err(error)
                             if parallel && viewer.loupe.started.is_some() && !viewer.smoke =>
@@ -306,7 +331,7 @@ impl Viewer {
                                     viewer.error = viewer.loupe.base_error.take();
                                 }
                             }
-                            cx.notify();
+                            viewer.image_changed(cx);
                         }
                         Err(error) => {
                             if viewer.loupe.paged.is_some() || viewer.loupe.interim.is_some() {
@@ -760,4 +785,21 @@ pub fn run() -> Result<(), String> {
             cx.activate(true);
         });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImageRefresh;
+
+    #[test]
+    fn image_batches_wake_once_until_render_starts() {
+        let mut refresh = ImageRefresh::default();
+        for _ in 0..2 {
+            assert!(refresh.request());
+            for _ in 0..24 {
+                assert!(!refresh.request());
+            }
+            refresh.begin_frame();
+        }
+    }
 }

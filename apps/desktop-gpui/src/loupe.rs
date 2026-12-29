@@ -603,7 +603,7 @@ impl Viewer {
                             || (visible_tile
                                 && geometry::can_present_tiles(view.loupe_base(), view.loupe.size)))
                     {
-                        cx.notify();
+                        view.image_changed(cx);
                     }
                     !finished
                 });
