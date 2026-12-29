@@ -114,3 +114,38 @@ frequency could be timing noise. Keep the independent loupe metadata
 notifications and the existing image gate. A quality-check regression
 observes the selected projection and the separate management inbox
 before a render, the next progress wake and the return to the loupe.
+
+## Releasing a hidden Fit texture
+
+The native loupe can keep a fitted image for its navigator after Full
+has covered the whole photo. Under critical macOS memory pressure,
+release the hidden large atlas mapping on a normal draw. Keep the CPU
+image, visible tiles and their leases. Only try once per selected image.
+A busy cache skips this draw. A stationary window waits for its next draw.
+
+Use the local Nikon Z50 JPEG at Actual, wait for Fit and Full, inject
+the same critical signal in both branches, then alternate Fit and
+Actual on the same selection. The temporary driver switched only
+texture retirement. This simulated the signal with normal system load.
+The same Apple M1, macOS and fresh GPUI Release profiles were used.
+
+| Headless Metal measurement in bytes | Control | Retire |
+| --- | ---: | ---: |
+| First Fit, selected preview texture | 45,613,056 | 0 |
+| First Fit, all mapped images | 129,007,616 | 83,394,560 |
+| First Fit, device allocation | 132,923,392 | 87,310,336 |
+| Rezoom and next Fit, selected preview texture | 45,613,056 | 45,613,056 |
+
+The 24 full tiles stayed mapped during Fit. Logical photo and tile bytes
+remained 44,744,704 and 82,673,664. The navigator uploaded the large
+texture once on rezoom. This releases 43.5 MiB while hidden. It does
+not lower the allocation peak. An initial crop missed the photo and
+was discarded. The full 2080 × 1280 readbacks matched byte for byte
+at all 13 checkpoints, covering both scales and the navigator.
+
+Time the real 60 Hz window separately with no readback, four AB/BA
+pairs, nine rezooms per window. First rezoom callbacks in µs were
+16,635/16,665/16,658/16,676 → 16,651/16,710/16,655/16,641.
+The next eight per window spanned 16,654–16,712 → 16,628–16,714 µs.
+Every window drained both lease counts. This measures callbacks on
+one photo. Real low-memory latency and scanout remain unmeasured.

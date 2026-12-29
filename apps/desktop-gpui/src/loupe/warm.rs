@@ -243,6 +243,12 @@ impl Warm {
         }
     }
 
+    // Optional texture retirement can wait for another draw if a worker is busy.
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn critical_pressure(&self) -> bool {
+        self.0.try_lock().is_ok_and(|s| s.pressure.is_critical())
+    }
+
     #[cfg(feature = "quality-check")]
     pub(crate) fn retained_bytes(&self) -> (usize, usize) {
         let state = self.0.lock().unwrap();
@@ -450,6 +456,22 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(matches!(warm, Pixels::Source(NativePixels::Rgba(p)) if p.as_ptr() == original));
+    }
+
+    #[test]
+    fn pressure_check_skips_a_busy_cache_during_draw() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
+
+        let cache = Warm::default();
+        cache.pressure_changed(Warning);
+        assert!(!cache.critical_pressure());
+        cache.pressure_changed(Critical);
+        let guard = cache.0.lock().unwrap();
+        assert!(!cache.critical_pressure());
+        drop(guard);
+        assert!(cache.critical_pressure());
+        cache.pressure_changed(Normal);
+        assert!(!cache.critical_pressure());
     }
 
     #[test]

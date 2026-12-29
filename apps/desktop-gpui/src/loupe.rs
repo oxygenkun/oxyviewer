@@ -67,6 +67,8 @@ pub struct Loupe {
     // A camera preview is never a stable Photo or a reusable thumbnail.
     pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
+    #[cfg(any(target_os = "macos", test))]
+    pub(crate) retired_fit_texture: Option<gpui::ImageId>,
     pub(crate) prefetched: bool,
     pub(crate) raw_zoom: Option<Box<crate::app::preview::RawZoom>>,
     pub(crate) deferred_neighbors: bool,
@@ -142,6 +144,39 @@ impl Loupe {
         !zoom
             || geometry::can_present_tiles(Some((preview, None)), Some(size))
             || !region::Region::visible(self, size, f32::INFINITY).covered_by(&self.tiles)
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn hidden_fit_for_release(
+        &mut self,
+        image: &Arc<gpui::RenderImage>,
+        zoom: bool,
+        warm: &warm::Warm,
+    ) -> Option<Arc<gpui::RenderImage>> {
+        // Check before resolving input. The navigator can still use Fit on
+        // the very draw that consumes an early zoom command.
+        if self.retired_fit_texture == Some(image.id)
+            || self.zoom_requested(zoom)
+            || self.pending_scale.is_some()
+            || self.pending_factor.is_some()
+            || self.pending_focus
+            || self.drag.is_some()
+            || self.navigator_drag.is_some()
+            || self.paged.is_some()
+            || self.error.is_some()
+            || self.draws_base(image, self.size?, zoom)
+        {
+            return None;
+        }
+        // GPUI 0.3 Metal uses a dedicated texture above 512 on either axis.
+        let size = image.size(0);
+        if size.width.0.max(size.height.0) <= 512 || !warm.critical_pressure() {
+            return None;
+        }
+        // Keep the CPU image. If the navigator uploads it again, further
+        // zoom cycles on this selection should keep that mapping.
+        self.retired_fit_texture = Some(image.id);
+        Some(Arc::clone(image))
     }
 
     pub(crate) fn set_page(&mut self, source: Arc<oxy_media::LargeJpeg>) {
@@ -848,6 +883,15 @@ impl Viewer {
         self.loupe.viewport = (width, area_h);
         let frame = self.loupe_frame();
         let canvas = if let Some(frame) = &frame {
+            #[cfg(target_os = "macos")]
+            if let Some(photo) = &self.photo
+                && let Some(image) =
+                    self.loupe
+                        .hidden_fit_for_release(&photo.image, self.zoom, &self.services.warm)
+            {
+                // GPUI defers removal while either painted frame uses it.
+                let _ = window.drop_image(image);
+            }
             let (w, h) = frame.size;
             let fit = fitted_scale(self.loupe.viewport, frame.size, scale);
             let ready = self.photo.is_some() || frame.has_source_size;
@@ -984,6 +1028,55 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn critical_pressure_releases_only_the_hidden_fit_texture_once() {
+        use crate::app::preview::drawable;
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Warning};
+
+        let warm = warm::Warm::default();
+        let image = drawable(image::RgbaImage::new(513, 4));
+        let mut loupe = Loupe {
+            size: Some((513, 4)),
+            done: true,
+            ..Default::default()
+        };
+        let retire = |l: &mut Loupe| l.hidden_fit_for_release(&image, false, &warm);
+        warm.pressure_changed(Critical);
+        assert!(retire(&mut loupe).is_none()); // Fit is the only layer.
+        loupe.tiles.push(Tile {
+            x: 0,
+            y: 0,
+            w: 513,
+            h: 4,
+            image: drawable(image::RgbaImage::new(513, 4)),
+        });
+        loupe.done = false;
+        assert!(retire(&mut loupe).is_none());
+        loupe.done = true;
+        assert!(loupe.hidden_fit_for_release(&image, true, &warm).is_none());
+        loupe.pending_cycles = 1;
+        assert!(retire(&mut loupe).is_none());
+        loupe.reset();
+        let packed = drawable(image::RgbaImage::new(512, 4));
+        assert!(
+            loupe
+                .hidden_fit_for_release(&packed, false, &warm)
+                .is_none()
+        );
+        warm.pressure_changed(Warning);
+        assert!(retire(&mut loupe).is_none());
+        warm.pressure_changed(Critical);
+        let texture = retire(&mut loupe).unwrap();
+        assert!(Arc::ptr_eq(&texture, &image));
+        drop(texture);
+        assert_eq!(Arc::strong_count(&image), 1);
+        assert_eq!(loupe.tiles.len(), 1);
+        // A return to Fit after using the navigator must keep the new upload.
+        loupe.set_factor(1., false);
+        loupe.reset();
+        assert!(retire(&mut loupe).is_none());
+    }
 
     #[test]
     fn focus_frames_are_green_and_only_estimates_are_dashed() {
