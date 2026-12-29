@@ -224,17 +224,47 @@ impl Grid {
         order: &[usize],
         len: usize,
         matches: Option<&[usize]>,
+        snapshot: bool,
     ) -> Option<(usize, PreviewPriority)> {
         self.thumbnail_motion();
-        self.thumbnails.next(
-            order,
-            self.visible.clone(),
-            if self.shown { self.columns.max(1) } else { 2 },
-            len,
-            matches,
-            |i| self.images.contains_key(&i),
-        )
+        let margin = if self.shown { self.columns.max(1) } else { 2 };
+        let visible = self.visible.clone();
+        let (order, visible) = if snapshot && order.len() > len {
+            snapshot_window(order, visible, margin)
+        } else {
+            (order, visible)
+        };
+        self.thumbnails
+            .next(order, visible, margin, len, matches, |i| {
+                self.images.contains_key(&i)
+            })
     }
+}
+
+// Snapshot positions include holes that the compact list of loaded indices
+// omits. Expose only contiguous neighbors on either side of the viewport.
+// Look at most one screen or the normal margin in either direction.
+fn snapshot_window(
+    order: &[usize],
+    visible: Range<usize>,
+    margin: usize,
+) -> (&[usize], Range<usize>) {
+    let start = visible.start.min(order.len());
+    let end = visible.end.min(order.len());
+    if start >= end {
+        return (&[], 0..0);
+    }
+    let reach = margin.max(end - start);
+    let mut left = start;
+    let mut right = end;
+    while left > start.saturating_sub(reach) && order[left - 1] + 1 == order[left] {
+        left -= 1;
+    }
+    while right < order.len().min(end.saturating_add(reach)) && order[right - 1] + 1 == order[right]
+    {
+        right += 1;
+    }
+    (&order[left..right], start - left..end - left)
 }
 
 pub fn thumbnail(
@@ -375,10 +405,11 @@ impl Viewer {
         } else {
             None
         };
-        let missing_page = !self.grid.viewport.is_empty()
+        let snapshot = self.snapshot_grid();
+        let missing_page = snapshot
+            && !self.grid.viewport.is_empty()
             && self.grid.visible.is_empty()
-            && self.library.failed.is_none()
-            && self.snapshot_grid();
+            && self.library.failed.is_none();
         while !self
             .grid
             .thumbnails
@@ -387,6 +418,7 @@ impl Viewer {
                 self.grid.order_for_thumbnails(&self.session),
                 self.session.prefix(),
                 self.session.filtered().then_some(&self.session.visible),
+                snapshot,
             )
         {
             let priority = thumbnail_priority(priority, self.video.is_some(), self.gallery_video);
@@ -1108,9 +1140,44 @@ mod tests {
         grid.visible = grid.visible_photos(2..3, 4);
         assert_eq!(grid.visible, 2..4);
         assert_eq!(
-            grid.next(&[0, 1, 3, 4], 5, None),
+            grid.next(&[0, 1, 3, 4], 5, None, false),
             Some((3, PreviewPriority::Visible))
         );
+    }
+
+    #[test]
+    fn snapshot_neighbors_stop_at_missing_pages_in_both_directions() {
+        let order = [0, 1, 2, 90_000, 90_001, 90_002, 90_003, 95_000];
+        for shown in [false, true] {
+            let mut grid = Grid {
+                shown,
+                columns: 4,
+                visible: 4..6,
+                ..Default::default()
+            };
+            // The entire visible range and both adjacent slots still win.
+            for i in [90_001, 90_002, 90_003, 90_000] {
+                let priority = if (90_001..90_003).contains(&i) {
+                    PreviewPriority::Visible
+                } else {
+                    PreviewPriority::Nearby
+                };
+                assert_eq!(grid.next(&order, 3, None, true), Some((i, priority)));
+                grid.images.insert(i, None);
+            }
+            assert_eq!(
+                grid.next(&order, 3, None, true),
+                Some((0, PreviewPriority::Preload))
+            );
+            // In a filtered or grouped display, gaps are intentional.
+            assert_eq!(
+                grid.next(&order, 3, None, false),
+                Some((95_000, PreviewPriority::Nearby))
+            );
+            grid.images.insert(1, None);
+            grid.images.insert(2, None);
+            assert_eq!(grid.next(&order, 3, None, true), None);
+        }
     }
 
     #[test]
@@ -1131,14 +1198,14 @@ mod tests {
         }
         for index in [7, 8, 3, 2] {
             assert_eq!(
-                grid.next(&order, 12, None),
+                grid.next(&order, 12, None, false),
                 Some((index, PreviewPriority::Nearby))
             );
             grid.thumbnails
                 .started(index, PathBuf::new(), String::new());
         }
         assert!(grid.thumbnails.grid_motion.current(now).is_none());
-        assert_eq!(grid.next(&order, 12, None), None);
+        assert_eq!(grid.next(&order, 12, None, false), None);
     }
 
     #[test]
@@ -1161,7 +1228,7 @@ mod tests {
             }
             for index in expected {
                 assert_eq!(
-                    grid.next(&order, order.len(), None),
+                    grid.next(&order, order.len(), None, false),
                     Some((index, PreviewPriority::Nearby))
                 );
                 grid.images.insert(index, None);
@@ -1171,7 +1238,7 @@ mod tests {
             grid.images.insert(18, None);
             grid.images.insert(19, None);
             assert_eq!(
-                grid.next(&order, order.len(), None),
+                grid.next(&order, order.len(), None, false),
                 Some((20, PreviewPriority::Nearby))
             );
             assert!(grid.thumbnail_motion().current(now).is_none());
@@ -1195,7 +1262,12 @@ mod tests {
         session.append(vec!["c.png".into()]);
         assert!(!grid.thumbnails_complete(&session));
         assert_eq!(
-            grid.next(session.tiles(), session.prefix(), Some(&session.visible)),
+            grid.next(
+                session.tiles(),
+                session.prefix(),
+                Some(&session.visible),
+                false
+            ),
             Some((2, PreviewPriority::Preload))
         );
     }
@@ -1215,7 +1287,7 @@ mod tests {
             (4, PreviewPriority::Nearby),
             (0, PreviewPriority::Preload),
         ] {
-            assert_eq!(grid.next(&order, 10, None), Some((i, priority)));
+            assert_eq!(grid.next(&order, 10, None, false), Some((i, priority)));
             grid.thumbnails.started(i, PathBuf::new(), String::new());
         }
     }
@@ -1286,11 +1358,11 @@ mod tests {
         };
         let visible = [0, 2, 4, 8];
         assert_eq!(
-            grid.next(&visible, 10, None),
+            grid.next(&visible, 10, None, false),
             Some((4, PreviewPriority::Visible))
         );
         grid.images.insert(4, None);
-        assert_eq!(grid.next(&visible, 10, None).unwrap().0, 8);
+        assert_eq!(grid.next(&visible, 10, None, false).unwrap().0, 8);
         grid.select(&visible, 2, false, false);
         grid.select(&visible, 8, true, false);
         assert_eq!(grid.selected, HashSet::from([2, 4, 8]));
