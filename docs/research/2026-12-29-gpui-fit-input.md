@@ -716,3 +716,38 @@ Response P95 was 16.66 ms in both groups. Median viewport time was
 focus and viewport readiness markers. Full was ready once, and
 visits also differ in order and other cache state. The small groups
 do not establish how much time reuse alone saved.
+
+## Distant reads before the new viewport is drawn
+
+The last filmstrip callback can refill a thumbnail slot between input
+and layout. In this interval neither an old visible tile nor a finished
+page establishes coverage. Distinguish a viewport waiting for a draw
+from a draw with no visible detail. A pending Space cycle still needs
+layout to resolve its level. For paged JPEGs the previous completion
+flag can apply to Fit or an old region. Recheck on the next draw
+without invalidating the page or incrementing its revision early.
+A finished ordinary Full is still available across view changes.
+
+Both regression cases admitted distant reads too early before this
+change. For a 7952 × 5304 source at 2× in a 688 × 456 logical viewport,
+the top-left tile is visible at 20% and outside the viewport at 100%.
+The second Space now holds new distant reads through the draw until a
+center tile is visible. A separate paged case holds reads between Fit
+and Actual and again during a pan. A covered pan, a failed region and
+a completed non-paged image all release the hold. The existing Core
+test checks that nearby and visible work can still start.
+
+The M1 Release Metal replay used `OXY_GPUI_PAN=step` with
+`--perf-zoom --offscreen`. Both photos moved 1024 px, returned to zero
+and released all page tiles at Fit. Times are callback measurements
+in ms, one sample each.
+
+| JPEG | Initial response | Viewport | Pan | Back | Fit | Fit preview | Rezoom |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| fujifilm_gfx_100rf.JPG | 138.80 | 213.03 | 49.53 | 37.19 | 12.53 | 313.98 | 56.54 |
+| fujifilm_gfx_100_ii.JPG | 23.04 | 51.55 | 43.73 | 21.51 | 17.53 | 183.39 | 37.22 |
+
+The first photo had no base at input. The second had one. Both
+completed with zero trace drops, leases and reads. This checks
+retargeting and recovery. The exact callback ordering is forced only
+in the regressions.

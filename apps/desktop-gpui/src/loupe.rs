@@ -72,6 +72,15 @@ pub(super) enum PendingFactor {
     Step,
 }
 
+// Only a draw can establish whether detail is visible in a new viewport.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ZoomTile {
+    #[default]
+    AwaitingDraw,
+    Hidden,
+    Visible,
+}
+
 #[derive(Default)]
 pub struct Loupe {
     pub size: Option<(u32, u32)>,
@@ -89,7 +98,7 @@ pub struct Loupe {
     pub started: Option<Instant>,
     pub done: bool,
     pub presented: bool,
-    pub(super) drew_zoom_tile: bool,
+    pub(super) zoom_tile: ZoomTile,
     pub error: Option<String>,
     pub base_error: Option<String>,
     pub factor: f32,
@@ -121,12 +130,24 @@ impl Loupe {
         zoom || self.pending_cycles != 0
     }
 
+    fn zoom_tile(&self) -> ZoomTile {
+        // Space resolves during layout. A filmstrip completion can run first.
+        if self.pending_cycles != 0 {
+            ZoomTile::AwaitingDraw
+        } else {
+            self.zoom_tile
+        }
+    }
+
     pub(crate) fn waiting_for_detail(&self, zoom: bool) -> bool {
-        !self.done && self.zoom_requested(zoom)
+        // A completed page covers the previous target. Wait for layout to
+        // recheck coverage before admitting work for the new viewport.
+        let retarget = self.paged.is_some() && self.zoom_tile() == ZoomTile::AwaitingDraw;
+        self.zoom_requested(zoom) && (!self.done || retarget)
     }
 
     pub(crate) fn waiting_for_zoom_tile(&self, zoom: bool) -> bool {
-        self.waiting_for_detail(zoom) && !self.drew_zoom_tile
+        self.waiting_for_detail(zoom) && self.zoom_tile() != ZoomTile::Visible
     }
 
     fn initial_jpeg_view(
@@ -280,7 +301,7 @@ impl Loupe {
             axis(self.offset.1, y, dimensions.1, self.viewport.1),
         );
         if self.offset != offset {
-            self.drew_zoom_tile = false;
+            self.zoom_tile = ZoomTile::AwaitingDraw;
             self.offset = offset;
         }
     }
@@ -324,13 +345,17 @@ impl Loupe {
         // Reuse the crop and viewport checks from this draw. A merged tile
         // can be hidden, and the filmstrip can refill between draws.
         let (layer, visible_tile) = image_layer(self, preview, (w, h), dims, scale, zoom);
-        self.drew_zoom_tile = zoom && visible_tile;
+        self.zoom_tile = if zoom && visible_tile {
+            ZoomTile::Visible
+        } else {
+            ZoomTile::Hidden
+        };
         (layer, dims)
     }
 
     pub fn reset(&mut self) {
         self.factor = 1.;
-        self.drew_zoom_tile = false;
+        self.zoom_tile = ZoomTile::AwaitingDraw;
         self.pending_scale = None;
         self.pending_fit_center = None;
         self.pending_cycles = 0;
@@ -421,7 +446,7 @@ impl Loupe {
             return zoom;
         }
         if next != old || self.offset != offset {
-            self.drew_zoom_tile = false;
+            self.zoom_tile = ZoomTile::AwaitingDraw;
         }
         self.offset = offset;
         self.zoom_anchor = anchor;
@@ -1388,6 +1413,52 @@ mod tests {
         let next = Loupe::default();
         assert!(next.waiting_for_zoom_tile(true));
         assert!(!next.waiting_for_zoom_tile(false));
+    }
+
+    #[test]
+    fn next_space_cycle_cannot_reuse_the_previous_visible_tile() {
+        use crate::app::preview::drawable;
+        use image::RgbaImage;
+
+        let size = (7952, 5304);
+        let viewport = (688., 456.);
+        let fit = fitted_scale(viewport, size, 2.);
+        let base = drawable(RgbaImage::new(994, 663));
+        let image = drawable(RgbaImage::new(1024, 1024));
+        let tile = |x, y| Tile {
+            x,
+            y,
+            w: 1024,
+            h: 1024,
+            image: Arc::clone(&image),
+        };
+        let mut loupe = Loupe {
+            size: Some(size),
+            tiles: vec![tile(0, 0)],
+            ..Default::default()
+        };
+        let mut zoom = false;
+        loupe.pending_cycles = 1;
+        loupe.resolve_input(fit, Some(size), &mut zoom);
+        loupe.layer(Some(&base), size, zoom, viewport, 2., fit);
+        assert_eq!(loupe.factor, 0.2);
+        assert!(!loupe.waiting_for_zoom_tile(zoom));
+
+        // A filmstrip completion can refill the queue before the next draw.
+        loupe.pending_cycles += 1;
+        assert!(loupe.waiting_for_zoom_tile(zoom));
+        loupe.resolve_input(fit, Some(size), &mut zoom);
+        loupe.layer(Some(&base), size, zoom, viewport, 2., fit);
+        assert_eq!(loupe.factor, 1.);
+        assert!(loupe.waiting_for_zoom_tile(zoom));
+        loupe.tiles.push(tile(3072, 2048));
+        loupe.layer(Some(&base), size, zoom, viewport, 2., fit);
+        assert!(!loupe.waiting_for_zoom_tile(zoom));
+
+        loupe.pending_cycles += 1;
+        loupe.resolve_input(fit, Some(size), &mut zoom);
+        assert!(!zoom);
+        assert!(!loupe.waiting_for_zoom_tile(zoom));
     }
 
     #[test]

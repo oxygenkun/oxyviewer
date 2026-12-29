@@ -471,6 +471,53 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_page_only_releases_filmstrip_work_for_the_drawn_viewport() {
+        let size = (8, 8);
+        let viewport = (4., 4.);
+        let mut loupe = Loupe {
+            size: Some(size),
+            paged: Some(page()),
+            scale_size: Some(size),
+            done: true,
+            ..Default::default()
+        };
+        loupe.layer(None, size, false, viewport, 1., 0.5);
+        assert!(!loupe.waiting_for_detail(false));
+        // Fit needed no native region. Actual still needs a draw to find it.
+        loupe.set_actual(false);
+        assert!(loupe.waiting_for_zoom_tile(true));
+        loupe.layer(None, size, true, viewport, 1., 0.5);
+        loupe.done = false;
+        assert!(loupe.waiting_for_zoom_tile(true));
+
+        loupe.tiles = fill(Region {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+        });
+        loupe.done = true;
+        loupe.layer(None, size, true, viewport, 1., 0.5);
+        assert!(!loupe.waiting_for_detail(true));
+        loupe.pan_input((1., 0.), true);
+        assert!(loupe.waiting_for_zoom_tile(true));
+        // The current page covers this small pan without a new job.
+        loupe.layer(None, size, true, viewport, 1., 0.5);
+        assert!(!loupe.waiting_for_detail(true));
+        loupe.pan_input((0., 0.), true);
+        assert!(!loupe.waiting_for_detail(true));
+
+        // A failed request must not hold back the filmstrip indefinitely.
+        loupe.tiles.clear();
+        loupe.error = Some("region unavailable".into());
+        loupe.layer(None, size, true, viewport, 1., 0.5);
+        assert!(!loupe.waiting_for_detail(true));
+        loupe.paged = None;
+        loupe.set_actual(true);
+        assert!(!loupe.waiting_for_detail(true));
+    }
+
+    #[test]
     fn only_a_finished_region_worker_can_be_linked_to_the_viewport() {
         let mut page = page();
         let target = Region {

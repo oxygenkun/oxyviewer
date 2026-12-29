@@ -47,7 +47,10 @@ impl ZoomProbe {
         zoom: bool,
         photo: bool,
     ) {
-        if !self.first_zoom_tile && self.input.is_some() && loupe.drew_zoom_tile {
+        if !self.first_zoom_tile
+            && self.input.is_some()
+            && loupe.zoom_tile == super::ZoomTile::Visible
+        {
             LoupeStage::FirstZoomTileLayer.record(id);
             self.first_zoom_tile = true;
         }
