@@ -509,10 +509,11 @@ impl crate::Viewer {
                                 page.next
                             };
                         if more {
-                            if view.snapshot_grid() {
-                                view.grid.visible =
-                                    view.session.snapshot_range(view.grid.viewport.clone());
-                            }
+                            view.library.remap_snapshot_viewport(
+                                &view.session,
+                                &mut view.grid,
+                                view.catalog.active,
+                            );
                             view.finish_snapshot_step(cx);
                         }
                         if view.library.next.is_none() {

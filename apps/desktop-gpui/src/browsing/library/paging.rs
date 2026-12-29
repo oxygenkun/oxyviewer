@@ -1,5 +1,6 @@
 //! Prioritize the first missing viewport page without losing the prefix cursor.
-use super::Cursor;
+use super::{Cursor, Library};
+use crate::browsing::grid::Grid;
 use crate::workspace::{
     Session,
     slots::{FIRST_PAGE, NEXT_PAGE},
@@ -38,19 +39,39 @@ pub(crate) struct PendingStep {
     grid: bool,
 }
 
-impl crate::Viewer {
+impl Library {
     // Only an unfiltered folder maps grid and filmstrip positions directly to
     // Core offsets. Filtered, grouped and tag grids keep their compact order.
+    fn snapshot_order(&self, session: &Session, grid: &Grid, catalog_active: bool) -> bool {
+        self.snapshot_revision.is_some()
+            && !catalog_active
+            && !session.filtered()
+            && session.len() == session.visible.len()
+            && !session.bursts.enabled
+            && grid.folders.is_empty()
+            && self.restore.is_none()
+            && self.pending_paths.is_empty()
+            && grid.migrated.empty()
+    }
+
+    pub(super) fn remap_snapshot_viewport(
+        &self,
+        session: &Session,
+        grid: &mut Grid,
+        catalog_active: bool,
+    ) {
+        // Filling the last gap still shifts the loaded positions after it,
+        // even though there is no next cursor. Keep the seed until layout.
+        if !grid.viewport.is_empty() && self.snapshot_order(session, grid, catalog_active) {
+            grid.visible = session.snapshot_range(grid.viewport.clone());
+        }
+    }
+}
+
+impl crate::Viewer {
     fn snapshot_order(&self) -> bool {
-        self.library.snapshot_revision.is_some()
-            && !self.catalog.active
-            && !self.session.filtered()
-            && self.session.len() == self.session.visible.len()
-            && !self.session.bursts.enabled
-            && self.grid.folders.is_empty()
-            && self.library.restore.is_none()
-            && self.library.pending_paths.is_empty()
-            && self.grid.migrated.empty()
+        self.library
+            .snapshot_order(&self.session, &self.grid, self.catalog.active)
     }
 
     pub(crate) fn snapshot_grid(&self) -> bool {
@@ -139,10 +160,7 @@ mod tests {
     use super::*;
     use crate::{
         app::profile::Profile,
-        browsing::{
-            grid::Grid,
-            library::{Library, Operation, page},
-        },
+        browsing::library::{Operation, page},
         workspace::Layout,
     };
     use oxy_core::{
@@ -312,12 +330,41 @@ mod tests {
         session.insert_page(cursor.offset, tail.items);
         let next = cursor.resume(&session, total).unwrap();
         assert_eq!(next.offset, FIRST_PAGE);
+        let mut library = Library {
+            snapshot_revision: first.snapshot_revision,
+            total,
+            next: Some(next.clone()),
+            ..Default::default()
+        };
+        let mut views = [true, false].map(|shown| Grid {
+            shown,
+            tracking_filmstrip: !shown,
+            viewport: last..total,
+            ..Default::default()
+        });
+        for grid in &mut views {
+            library.remap_snapshot_viewport(&session, grid, false);
+            assert_eq!(grid.thumbnail_range(), FIRST_PAGE..FIRST_PAGE + 3);
+        }
         let middle = page(&app, Operation::More(next.clone()), NEXT_PAGE, layout).unwrap();
         assert_eq!(middle.next.unwrap().offset, last);
         session.insert_page(next.offset, middle.items);
-        assert!(next.resume(&session, total).is_none());
+        library.next = next.resume(&session, total);
+        assert!(library.next.is_none());
         assert_eq!(session.prefix(), total);
         assert_eq!(session.visible, (0..total).collect::<Vec<_>>());
+        for grid in &mut views {
+            library.remap_snapshot_viewport(&session, grid, false);
+            let visible = grid.thumbnail_range();
+            assert_eq!(visible, last..total);
+            assert_eq!(
+                grid.thumbnails
+                    .next(session.tiles(), visible, 2, session.prefix(), None, |_| {
+                        false
+                    }),
+                Some((last, PreviewPriority::Visible))
+            );
+        }
         assert!(app.shutdown(Duration::from_secs(4)));
     }
 }
