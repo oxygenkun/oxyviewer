@@ -259,7 +259,7 @@ mod tests {
             preview_dir: directory.path().join("previews"),
         })
         .unwrap();
-        let cache = oxy_media::DiskMediaCache::new(&app.cache.preview_dir(), 8).unwrap();
+        let cache = oxy_media::DiskMediaCache::new(app.cache.preview_dir(), 8).unwrap();
         let service = &app.resource_service;
         let prepared = service
             .prepare_heif_full(HeifFullInput {

@@ -431,8 +431,8 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.02 秒，GPUI 205 项、Core 38 项和媒体层 20 项通过，
-19 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.07 秒，GPUI 205 项、Core 39 项和媒体层 29 项通过，
+20 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
@@ -442,6 +442,37 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+改动 [HIF 退出、TIFF 转换或 RGB 分块](research/2026-12-30-gpui-cancel.md)时，可先跑以下 13 项。
+复用编译产物用时 0.60 秒，另两项实拍检查默认跳过。按测试名比对，这 13 项已全部包含在
+`pnpm test:gpui:browse` 中，两种入口选一个即可。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  rejected_embedded_full cancellation_at_publication native_session_cancel_releases \
+  cancelled_session_does_not_publish_completion tiff_rejects_cancelled tiff_conversion_preserves \
+  full_tile_source_keeps_only_large cancelled_embedded_lookup strip_stream_matches \
+  successful_begin_supersedes only_standalone_playback_hides_the_thumbnail_viewport pending_tiles_share
+```
+
+改动独立视频覆盖时，单跑以下 4 项，验证隐藏缩略图、瓦片和退出后恢复。切换到
+`quality-check` 可能需要重新编译。本轮首次共 19.96 秒，复用构建只用 0.47 秒。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --bin oxyviewer-gpui -- standalone_video_retains_thumbnails video_hides_partial_full_updates \
+  video_between_thumbnail only_standalone_playback_hides_the_thumbnail_viewport --test-threads=1
+```
+
+改动跨层租约时，加测 [HIF 等待写盘时切图](research/2026-12-30-gpui-cancel.md#cancelling-a-delayed-heif-write)
+和 [D850 邻图拒收](research/2026-12-30-gpui-cancel.md#rejecting-the-d850-interim)。
+本机有 `tests/fixtures/DSC00449.HIF` 和 `tests/fixtures/cameras/nikon_d850.tif`，两项运行 0.21 秒，编译另计。
+
+```sh
+OXY_HIF_FIXTURE="$PWD/tests/fixtures/DSC00449.HIF" \
+  cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  cancelled_heif_dwell cancelled_tiff_full --ignored --test-threads=1
+```
 
 修改[预读 JPEG 放大](research/2026-12-30-gpui-tiles.md)、邻图撤销、压力或多选摘要时，
 可先只跑下列 10 项。复用编译产物用时 0.48 秒，无需相机样片，已包含在日常检查中。

@@ -1482,7 +1482,7 @@ mod tests {
                 v.grid.thumbnail_motion();
                 v.start_video(clip, true, cx);
                 assert!(v.video.is_some() && v.gallery_video);
-            })
+            });
         });
         let gallery = notifications.len();
         deliver(&cx, 3);
