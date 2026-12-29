@@ -22,7 +22,10 @@ use crate::{
     },
     decode_control::{DecodePriority, acquire_decode, acquire_file_lock, file_lock},
     formats::heif::quirks::sony,
-    pipeline::artifact::{ArtifactCache, ArtifactPreparation, duration_ms},
+    pipeline::{
+        artifact::{ArtifactCache, ArtifactPreparation, duration_ms},
+        input::check_cancelled,
+    },
     policy::{HEIF_FULL, HEIF_PREVIEW},
     presentation::{HEIF_DECODED_JPEG, HEIF_UNCONVERTED_JPEG},
 };
@@ -146,8 +149,13 @@ pub(crate) fn preview(
                 ArtifactPreparation::Cached(result) => return Ok(*result),
                 ArtifactPreparation::Generate { cache_generation } => cache_generation,
             };
+        // The shared source lock also covers the disk lookup. A cancelled
+        // thumbnail must not keep the next reader waiting for inspection.
+        check_cancelled(cancellation)?;
         cancellation.start_source();
-        if let Ok(inspection) = sony::inspect(path, None)
+        let inspection = sony::inspect(path, None);
+        check_cancelled(cancellation)?;
+        if let Ok(inspection) = inspection
             && let Some(image) = inspection.embedded_jpeg
             && image.matches_frame()
         {
@@ -712,6 +720,98 @@ fn transcode_heif_source(
 #[cfg(test)]
 mod delivery_tests {
     use super::*;
+
+    #[test]
+    fn cancelled_embedded_lookup_skips_heif_inspection() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("leaving.HIF");
+        std::fs::write(&path, []).unwrap();
+        cancel_during_embedded_lookup(&path, directory.path());
+    }
+
+    #[test]
+    #[ignore = "requires a Sony HIF with an embedded JPEG"]
+    fn cancelled_embedded_lookup_keeps_the_next_heif_thumbnail_available() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("selected.HIF");
+        std::fs::copy(crate::sony_hif_fixture().unwrap(), &path).unwrap();
+        cancel_during_embedded_lookup(&path, directory.path());
+        let token = CancellationToken::timed();
+        let result = embedded_thumbnail(&path, directory.path(), &token).unwrap();
+        assert!(token.source_started_at().is_some());
+        assert!(result.path.is_file());
+        let hit = CancellationToken::timed();
+        let cached = embedded_thumbnail(&path, directory.path(), &hit).unwrap();
+        assert!(hit.source_started_at().is_none());
+        assert_eq!(cached.path, result.path);
+    }
+
+    fn embedded_thumbnail(
+        path: &Path,
+        directory: &Path,
+        token: &CancellationToken,
+    ) -> Result<PreviewResult, MediaError> {
+        preview(
+            path,
+            directory,
+            512,
+            DecodePriority::Background,
+            true,
+            false,
+            true,
+            false,
+            token,
+        )
+    }
+
+    fn cancel_during_embedded_lookup(path: &Path, directory: &Path) {
+        use crate::DiskMediaCache;
+        use fs2::FileExt;
+        use std::{thread, time::Duration};
+
+        let cache = DiskMediaCache::new(directory, 8).unwrap();
+        let artifacts = ArtifactCache::new(path, directory).unwrap();
+        let source = file_lock(&artifacts.source_lock_key("heif-fast-embedded"));
+        let guard = source.lock();
+        let token = CancellationToken::timed();
+        let path = path.to_owned();
+        let directory = directory.to_owned();
+        let background = token.clone();
+        let worker = thread::spawn(move || embedded_thumbnail(&path, &directory, &background));
+        let wait_until = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !ready() {
+                if Instant::now() >= deadline {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            true
+        };
+        // The worker takes its own source lock reference only after the
+        // initial lookup. Block the second lookup under the source lock.
+        let waiting = wait_until(&|| Arc::strong_count(&source) > 1);
+        let disk = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(cache.root().join(".cache.lock"))
+            .unwrap();
+        FileExt::try_lock_exclusive(&disk).unwrap();
+        drop(guard);
+        let blocked = wait_until(&|| source.try_lock().is_none());
+        token.cancel();
+        drop(disk);
+        assert!(wait_until(&|| worker.is_finished()));
+        let result = worker.join().unwrap();
+        assert!(waiting && blocked, "missed the protected HEIF lookup");
+        assert!(source.try_lock().is_some());
+        assert!(
+            token.source_started_at().is_none(),
+            "inspected a cancelled HIF"
+        );
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(cache.usage().unwrap().artifact_count, 0);
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

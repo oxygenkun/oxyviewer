@@ -27,3 +27,18 @@ before publishing the staged artifact. Source validation, staging leases,
 cache generations, EXIF orientation and embedded color still apply.
 This removes contention during cache work. A running conversion still
 occupies capacity until it returns.
+
+## Leaving a queued HIF thumbnail
+
+The Sony embedded-thumbnail path serializes readers of the same file.
+A second disk lookup runs inside the source lock. Holding the cache lock
+through cancellation exposed a wasted inspection on both an empty HIF
+and a copy of the Sony DSC00449.HIF. The source timer started even after
+the request lost its last consumer.
+
+Check the token after a second miss and again when inspection returns,
+including its error path. Both tests now leave the timer unset, the lock
+available and the cache empty. A new request for the real file decoded
+the thumbnail and the next hit reused it without another inspection.
+The 160 px thumbnail and preview still share their artifact. An inspection
+already in progress remains synchronous.
