@@ -273,6 +273,8 @@ count, median, P95 and maximum gaps between animation callbacks in ms.
 Each group also counts gaps strictly above 50 ms and above two periods
 at 60 and 120 Hz. Both are fixed reference thresholds on the same
 samples. Record the actual display refresh rate separately.
+Match the first maximum interval's `longest.startMs` and `longest.endMs`
+to the existing marks' `t` values on the same WebView clock.
 Warm starts with the interval spanning the warmed mark. Switching stops
 sampling before waiting for leases. A missing interval or unobserved
 clear or revoke operation has null timing. The two retirement peaks
