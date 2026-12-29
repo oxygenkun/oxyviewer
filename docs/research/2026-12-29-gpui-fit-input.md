@@ -618,3 +618,56 @@ with no drops or outstanding leases. The Metal quality run passed in
 9.92 s. The native loupe, native HIF, zoom slider and grid snapshots
 matched the earlier baseline byte for byte. These timings validate
 the trace only. They do not measure presentation by a display.
+
+## Waiting for the next RAW tile batch
+
+To isolate the slower Full merge, replay 2043.ARW through 2046.ARW
+in Release on the M1. Start each process with an empty profile, atlas,
+preview and lease tracing enabled and HIF sharpening disabled. For each
+pair alternate whether the upgrade uses row order (A) or the centered
+target (B). Both orders send the same 48 tiles per image. Time preparation
+through RenderImage creation and the channel send separately, retaining
+the samples locally until all tiles have been sent. These are elapsed
+times including scheduling. The channel still admits six large tiles.
+
+The normal offscreen loop sleeps until the next simulated draw. As a
+sensitivity check, also run ready tasks between draws after sleeps of at
+most 2 ms, without advancing the virtual clock or adding a draw. This
+temporary test changes when the consumer runs. It is unsuitable for
+window budgets. The changes to the harness and the per-tile timers were
+removed.
+
+Lower medians over twelve upgrades per cell in ms. The count is sends
+taking over 1 ms per image. Merge runs from pixels ready to Full merged.
+Focus runs from the first tile merged to the focus callback.
+
+| Dispatch | Order | Prepare | Send | Count | Merge | Focus |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Frame | A | 22.28 | 111.15 | 6 | 153.91 | 67.17 |
+| Frame | B | 24.34 | 123.69 | 7 | 167.58 | 6.55 |
+| Between draws | A | 21.38 | 9.93 | 3 | 35.63 | 22.70 |
+| Between draws | B | 20.70 | 9.66 | 2 | 36.81 | 8.26 |
+
+Raw merge times in ms, in photo order. The session order was BA, AB, BA.
+
+| Dispatch | Order | Pair 1 | Pair 2 | Pair 3 |
+| --- | --- | --- | --- | --- |
+| Frame | A | 153.07, 170.52, 167.48, 143.53 | 147.82, 178.02, 144.42, 166.89 | 152.33, 162.30, 163.44, 153.91 |
+| Frame | B | 167.58, 179.92, 180.08, 140.88 | 153.74, 172.60, 166.55, 162.76 | 183.06, 176.01, 174.02, 142.98 |
+| Between draws | A | 68.23, 39.52, 33.30, 35.63 | 39.66, 31.65, 35.39, 35.66 | 41.21, 32.91, 39.08, 35.15 |
+| Between draws | B | 40.53, 35.77, 37.84, 31.71 | 36.62, 36.62, 36.81, 38.24 | 38.92, 36.49, 37.81, 38.35 |
+
+With between-draw dispatch disabled in the second build, a separate
+BA pair gave median merge times of 163.98 and 146.56 ms respectively.
+All 14 sessions drained with zero drops and no outstanding leases or
+reads. The observed merge gap depends strongly on how often the test
+dispatches the receiver. Keep the normal replay and queue limits intact.
+Verify the window gap separately before treating this as a release win.
+
+After removing the instrumentation, the [five-photo scan
+check](../PERF_E2E.md#放大时并行索引和标签扫描) finished in 3.69 s for
+the control and 3.35 s with scanning. Indexing and tag scanning finished
+in 524 and 565 ms. Both sessions drained with no drops, leases or reads.
+This single pair checks progress only. The Metal quality suite passed
+in 10.05 s, including 40 edge checks. The regular Release window check
+stopped before launch because the macOS console was locked.
