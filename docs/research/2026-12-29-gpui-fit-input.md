@@ -437,3 +437,82 @@ logs with 240 zooms reproduced byte-identical reports. The 93 reporting
 tests passed, including missing and duplicate events and boundary ties.
 Queued tiles, other workers, allocations inside codecs and between-frame
 peaks remain outside this measurement.
+
+## Window comparison after centered JPEG delivery
+
+On 30 December, compare the saved visible-tile build (`941bf936`)
+with `c78294f2`. The second build includes centered delivery, the
+subsequent probes, pressure handling and input fixes. This comparison
+measures their combined effect. Use the local M1, warm SSD, normal
+memory pressure and a 60 Hz display at 1080 × 1920. These are GPUI
+frame callbacks. Physical presentation was not sampled.
+
+Both optimized builds had `quality-check` enabled. Run
+`node tests/perf/gpui-perf.mjs zoom 1 <files…>` with preview and
+lease traces enabled and HIF sharpening off. Alternate AB, BA, AB
+with fresh profiles, cycling 0, 50, 150 and 500 ms from selection.
+Combine each arm with `tests/perf/gpui-zoom-report.mjs`. Reuse the
+[ten JPEGs](2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+and [thirty mixed files](2026-12-29-native-browse.md#mixed-window-milestone).
+Times below are P50 / P95 / maximum in ms. Focus and viewport have
+the same distribution. Merge starts at selection, response and detail
+at the actual zoom input.
+
+| Observation | Visible tile | Centered delivery and fixes |
+| --- | --- | --- |
+| JPEG response with base, 27 | 16.65 / 16.66 / 16.66 | 16.65 / 16.67 / 16.68 |
+| JPEG detail, 30 | 266.70 / 1015.66 / 1016.79 | 266.66 / 953.25 / 1008.13 |
+| JPEG Full merge | 364.59 / 1024.22 / 1036.28 | 363.96 / 990.89 / 1049.17 |
+| Mixed response with base, 87 | 16.65 / 16.66 / 16.68 | 16.65 / 16.67 / 16.68 |
+| Mixed detail, 90 | 366.67 / 900.01 / 1150.03 | 333.35 / 950.00 / 1033.36 |
+| Mixed Full merge | 521.32 / 974.74 / 1323.83 | 522.73 / 1036.02 / 1188.14 |
+
+At input, 3 of 30 JPEGs had Full, focus and viewport ready in both
+arms. Mixed Full readiness went from 11 to 12 of 90. Focus and viewport
+were ready for 12 in each arm. The first photo in each window had no
+base at input.
+
+| Per session in run order | Visible tile | Centered delivery and fixes |
+| --- | --- | --- |
+| JPEG first response | 416.76, 382.29, 360.08 | 408.11, 361.70, 386.55 |
+| JPEG first and slowest detail | 1016.79, 1015.66, 976.79 | 1008.13, 945.07, 953.25 |
+| First JPEG tile merge to visible layer | 26.356, 30.273, 31.320 | 7.473, 3.238, 13.923 |
+| Mixed first response | 144.48, 154.85, 135.34 | 145.28, 152.81, 164.59 |
+| Mixed first detail | 544.47, 554.85, 518.68 | 545.28, 586.15, 577.44 |
+| JPEG peak RSS, MiB | 1586, 1588, 1589 | 1584, 1613, 1583 |
+| JPEG CPU, s | 7.30, 7.39, 7.25 | 7.24, 7.19, 7.11 |
+| Mixed peak RSS, MiB | 2493, 3230, 3228 | 3031, 3228, 3215 |
+| Mixed CPU, s | 22.45, 21.79, 22.08 | 21.95, 22.20, 22.08 |
+
+| Scheduled delay | JPEG count | JPEG median / max, before → after | Mixed count | Mixed median / max, before → after |
+| --- | --- | --- | --- | --- |
+| 0 | 9 | 683.12 / 1016.79 → 683.14 / 1008.13 | 24 | 383.01 / 649.90 → 333.11 / 666.53 |
+| 50 | 9 | 283.34 / 383.35 → 283.30 / 333.34 | 24 | 433.36 / 900.01 → 500.02 / 950.00 |
+| 150 | 6 | 99.98 / 216.65 → 99.97 / 216.64 | 21 | 433.32 / 1000.02 → 416.67 / 1000.01 |
+| 500 | 6 | 16.66 / 199.99 → 16.65 / 233.34 | 21 | 16.65 / 183.32 → 16.66 / 183.29 |
+
+The offscreen JPEG delay at 150 ms did not repeat in windows.
+At 500 ms, `DSC_0019.JPG` took 199.99, 199.99, 183.33 versus
+200.00, 233.34, 199.99. Both builds used row order because all six
+decodes started by 351.49 ms, before input. The longest took 400.30 ms
+to decode. Repeating just the first four files in BA, AB, BA order
+gave 183.34, 183.32, 183.33 versus 183.33, 199.98, 200.00. A difference
+of one frame remains in two pairs.
+
+The mixed P95 rose by 50 ms. At position 14, `nikon_z7.JPG` took
+900.01, 900.02, 900.01 versus 916.69, 1033.36, 950.00. The first
+input landed one frame earlier, the second decode took 690 ms and the
+third base was ready at 420 instead of 379 ms. Replaying positions
+13–18 separately in BA, AB, BA order gave 933.37, 916.71, 950.04
+versus 916.69, 900.04, 900.04 on that file. Position 27, `2043.ARW`,
+took 1150.03, 1000.02, 1000.02 versus 1033.34, 1000.01, 983.36 in
+the main comparison. Keep the short repeats separate. The mixed
+result does not establish parity.
+
+For a separate pan check compare centered delivery at `6dada682`
+with `c78294f2`. After Full, `L0104435.JPG`, `nikon_z50.JPG`,
+`DSC00449.HIF` and `DSC00529.ARW` moved 4465, 1569, 2049 and
+2049 pixels and returned to zero. Outward callbacks took 16.62–16.67 ms
+on both builds. Return took 16.63–16.66 and 16.65–16.68 ms. The twelve
+main sessions, twelve short checks and two pan sessions finished with
+known targets, zero trace drops and no outstanding reads or leases.
