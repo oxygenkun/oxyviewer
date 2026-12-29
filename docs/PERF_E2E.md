@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.36 秒，GPUI 168 项、Core 38 项和媒体层 14 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.48 秒，GPUI 169 项、Core 38 项和媒体层 14 项通过，
 11 项外部样片或长测默认跳过。包含[标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
@@ -729,6 +729,10 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 
 - `stagesMs` 和请求的 `atMs` 从本次选中起算。输入到焦点清晰用 `focus - input`。
   `firstTile` 和 `fullMerged` 是 GPUI 合并时间，不能据此判定显示器何时呈现。
+- [`views`](research/2026-12-29-browse-admission.md#matching-a-replay-step-to-a-page) 按同一选择下的
+  放大、平移、折返、适屏、再放大列出回放操作。每步的 `inputAtMs` 和 `coveredAtMs` 从选中起算。
+  `elapsedMs` 为两者之差。适屏计到预览升级，撤下原尺寸瓦片另见 `fit_proxy_ms`。
+  只有明确关联的分页请求才有 `region`。输入前就已发起的请求不再计入这一步的解码耗时。
 - `loupe` 是底图请求，等级可能已是 Full。`full` 是独立的细节请求。
   相同 `job` 的 `producer` 只统计一次。排队、首次访问来源、进入解码和工作线程占用沿用
   Core 的微秒字段。首次返回临时图时，`mediaUs` 不含升级，`workerUs` 包含后续工作。
@@ -769,9 +773,9 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 
 `inputToRegionRequestMs`、`regionQueueMs`、`regionDecodeMs`、`regionTileMs`、
 `regionMergeMs`、`regionToFocusMs` 依次统计放大输入至请求、排队、原生区域解码、
-构造瓦片、交付并合入视口、等待焦点帧回调。仅配对同一选择下同一 `revision` 的
-`loupe_region`，首次输入到焦点之间必须有且仅有一次有效合入。缺项、重复、逆序、
-取消、失败或丢行时细分字段为空。后续平移和再次放大单列。旧报告仍可复算。
+构造瓦片、交付并合入视口、等待焦点帧回调。新日志按首次放大覆盖回调标出的 `revision`
+配对同一选择下的 `loupe_region`，只计输入至焦点之间的完整请求。没有 `loupe_view` 的旧日志
+要求这段时间内仅有一次有效合入。缺项、重复、逆序、取消、失败或丢行时细分字段为空。
 
 `loupeToFullRequestMs` 统计同轮同次选择从 `loupe-N` 到 `full-N` 的 Core 请求启动间隔。
 只使用同一时钟下唯一、顺序有效且追踪无丢行的普通请求。HEIF 独立启动和回退不参与。

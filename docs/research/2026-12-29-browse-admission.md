@@ -145,3 +145,43 @@ per-run maxima changed by +2.942, +0.057, −1.089, −0.432, −0.015 and
 The larger aggregate read times warrant tracking. These samples cannot
 establish an improvement in foreground latency or meet the separate
 100,000-file first-paint and visible-zoom criteria.
+
+## Matching a replay step to a page
+
+Use the GPUI Release build with `quality-check` on top of `568a34be`.
+Set `OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 OXY_GPUI_ATLAS=1`.
+Run `--perf-zoom --offscreen` with a new profile for each sequence. Use
+`OXY_GPUI_PAN=step` on the two 102 MP Fujifilm files and `OXY_GPUI_PAN=1`
+on the four mixed files in the order below. Pass `--pan-step` or `--pan`
+respectively to `node tests/perf/gpui-zoom-report.mjs`.
+
+The probe emits input and coverage on the same clock. It identifies
+the selection and step separately from the optional native page revision.
+An in-flight, failed, reset or tile-only retarget cannot claim a finished
+worker. Associate queue, decode, conversion and merge only for the
+specified revision with a full ordered sequence. When the same page
+survives an earlier action, retain its original request and merge times
+without counting that work again.
+
+| File | Actual | Pan out | Pan back | Fit with preview | Actual again |
+| --- | --- | --- | --- | --- | --- |
+| fujifilm_gfx_100rf.JPG | 218.720 | 51.013 | 41.281 | 307.355 | 53.773 |
+| fujifilm_gfx_100_ii.JPG | 51.887 | 42.051 | 21.521 | 216.302 | 61.730 |
+| sony_fx3.JPG | 122.433 | 6.611 | 23.466 | — | — |
+| DSC01419.HIF | 403.516 | 14.906 | 22.454 | — | — |
+| 2043.ARW | 580.957 | 13.029 | 22.104 | — | — |
+| nikon_z50.JPG | 21.259 | 21.243 | 21.286 | — | — |
+
+Times are input to the corresponding application coverage callback in
+ms. The screen was locked. The 22 steps had both endpoints and both
+processes ended with zero dropped events, UI leases and read leases.
+Both large JPEGs moved 1,024 pixels and returned to zero. Their steps
+linked revisions 1, 2, 3, none and 5. Fit withdrew the native tiles in
+10.93 and 18.09 ms before the preview upgrade. The mixed replay had no
+paged revisions. The first large JPEG started without a base and took
+138.71 ms to respond. Single offscreen samples cannot establish physical
+presentation or a zoom speedup.
+
+Reprocessing six earlier 30-photo window runs preserved every previous
+field. They contained 27 attributable neighbor producers and no explicit
+view markers. The report leaves the new view list absent on old logs.

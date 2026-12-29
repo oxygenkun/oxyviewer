@@ -800,6 +800,61 @@ const firstPage = [
   regionStage(2, 4300, "Decoded"), regionStage(2, 4800, "Prepared"), regionStage(2, 5000, "Merged"),
 ];
 
+function viewStage(view, us, stage, region = "none", selection = 1) {
+  return `preview_trace us=${us} event=loupe_view id=full-${selection} view=${view} stage=${stage} region=${region}`;
+}
+
+test("pairs viewport inputs with exact page revisions and keeps Fit separate from rezoom", () => {
+  const win = JSON.parse(panWindow(stepRows, "pan-step"));
+  win.samples[0].trace = [
+    stage(1, 100, "Selected"), stage(1, 1000, "ZoomInput"), stage(1, 5100, "FocusProxy"),
+    viewStage(1, 1000, "Input"), ...firstPage, regionStage(7, 4500, "Merged"),
+    viewStage(1, 5200, "Covered", 2), viewStage(2, 5300, "Input"),
+    ...firstPage.map(line => line.replace("revision=2", "revision=8").replace("us=", "us=1")),
+    viewStage(2, 15200, "Covered", 8), viewStage(3, 15300, "Input"), viewStage(3, 15400, "Covered", 2),
+    viewStage(4, 15500, "Input"), viewStage(4, 16500, "Covered"),
+    viewStage(5, 16500, "Input"), viewStage(5, 17600, "Covered"),
+    stage(1, 17800, "SelectionEnded"),
+  ].toReversed().concat("preview_trace dropped=0");
+  const { timeline, first } = gpuiZoomReport([JSON.stringify(win)], "pan-step").sessions[0];
+  const { views } = timeline[0];
+  assert.deepEqual(views.map(row => [row.view, row.action, row.elapsedMs]), [
+    [1, "actual", 4.2], [2, "panOut", 9.9], [3, "panBack", 0.1], [4, "fit", 1], [5, "rezoom", 1.1],
+  ]);
+  assert.equal(first.regionDecodeMs, 3);
+  assert.equal(views[1].inputAtMs, 5.2);
+  assert.equal(views[1].coveredAtMs, 15.1);
+  assert.deepEqual(views[1].region, { revision: 8, requestedAtMs: 11.1, mergedAtMs: 14.9,
+    regionQueueMs: 0.1, regionDecodeMs: 3, regionTileMs: 0.5, regionMergeMs: 0.2 });
+  assert.deepEqual(views[2].region, { revision: 2, requestedAtMs: 1.1, mergedAtMs: 4.9 });
+  assert.equal(views[3].region, null);
+  assert.equal(views[4].region, null);
+});
+
+test("never borrows viewport coverage or page timings from an ambiguous or unrelated event", () => {
+  const input = viewStage(1, 1000, "Input"), covered = viewStage(1, 5200, "Covered", 2);
+  const run = (...events) => gpuiZoomReport([[log, stage(1, 100, "Selected"), stage(1, 1000, "ZoomInput"),
+    stage(1, 5100, "FocusProxy"), ...firstPage, ...events, "preview_trace dropped=0"].join("\n")]).sessions[0];
+  assert.equal(run().timeline[0].views, undefined);
+  assert.equal(run().first.regionDecodeMs, 3);
+  for (const extra of [[], [covered, covered], [viewStage(1, 990, "Covered", 2)], [viewStage(1, 5100, "Covered", 2, 2)],
+    [viewStage(1, 5200, "Covered", 2 ** 53)], [covered + " region=3"], [covered, stage(1, 5150, "SelectionEnded")]]) {
+    const { timeline, first } = run(input, ...extra);
+    assert.deepEqual(timeline[0].views, [{ view: 1, action: "actual", inputAtMs: 0.9,
+      coveredAtMs: null, elapsedMs: null, region: null }]);
+    assert.equal(first.regionDecodeMs, null);
+  }
+  for (const extra of [[viewStage(1, 5200, "Covered")], [viewStage(1, 5200, "Covered", 3)],
+    [covered, firstPage[2]], [covered, regionStage(2, 4900, "Cancelled")], [viewStage(1, 4900, "Covered", 2)]]) {
+    const { first, timeline } = run(input, ...extra);
+    assert.equal(first.regionDecodeMs, null);
+    assert.equal(timeline[0].views[0].region, null);
+  }
+  assert.equal(run(input, input, covered).first.regionDecodeMs, null);
+  const overlap = run(input, covered, viewStage(2, 5100, "Input"), viewStage(2, 5300, "Covered"));
+  assert.deepEqual(overlap.timeline[0].views.map(v => v.elapsedMs), [null, null]);
+});
+
 test("times the first accepted JPEG window without including a replaced job or later pan", () => {
   const trace = [
     stage(1, 100, "BaseReadStarted"), stage(1, 800, "BaseBytesReady"),

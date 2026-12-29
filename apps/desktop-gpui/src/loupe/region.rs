@@ -265,6 +265,15 @@ impl Paged {
     }
 }
 
+impl Loupe {
+    /// A target change without missing pixels advances the revision too,
+    /// but has no worker to associate with that viewport.
+    pub(super) fn merged_region_revision(&self) -> Option<u64> {
+        let page = self.paged.as_ref()?;
+        (self.done && self.error.is_none() && page.task.is_some()).then_some(page.revision)
+    }
+}
+
 impl Viewer {
     pub(super) fn refresh_region(&mut self, cx: &mut Context<Self>) {
         let Some(page) = &mut self.loupe.paged else {
@@ -419,6 +428,34 @@ mod tests {
             .encode_image(&image::RgbImage::new(8, 8))
             .unwrap();
         Paged::new(Arc::new(LargeJpeg::open(bytes, None).unwrap()))
+    }
+
+    #[test]
+    fn only_a_finished_region_worker_can_be_linked_to_the_viewport() {
+        let mut page = page();
+        let target = Region {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+        };
+        let revision = page.replace_target(Some(target));
+        page.task = Some(Task::ready(()));
+        let mut loupe = Loupe {
+            paged: Some(page),
+            done: false,
+            ..Default::default()
+        };
+        assert_eq!(loupe.merged_region_revision(), None);
+        loupe.done = true;
+        assert_eq!(loupe.merged_region_revision(), Some(revision));
+        loupe.error = Some("failed".into());
+        assert_eq!(loupe.merged_region_revision(), None);
+        loupe.error = None;
+        loupe.paged.as_mut().unwrap().replace_target(None);
+        assert_eq!(loupe.merged_region_revision(), None);
+        loupe.paged.as_mut().unwrap().replace_target(Some(target));
+        assert_eq!(loupe.merged_region_revision(), None);
     }
 
     #[test]

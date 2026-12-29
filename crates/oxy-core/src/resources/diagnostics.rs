@@ -41,6 +41,38 @@ pub enum LoupeStage {
     ViewportProxy,
 }
 
+/// Stable steps of the zoom replay. A view can reuse pixels and therefore
+/// need no new native region job.
+#[derive(Clone, Copy, Debug)]
+#[repr(u8)]
+pub enum LoupeView {
+    Actual = 1,
+    Pan = 2,
+    PanBack = 3,
+    Fit = 4,
+    Rezoom = 5,
+}
+
+impl LoupeView {
+    pub fn input(self, selection: usize) {
+        self.record(selection, "Input", None);
+    }
+
+    pub fn covered(self, selection: usize, region: Option<u64>) {
+        self.record(selection, "Covered", region);
+    }
+
+    fn record(self, selection: usize, stage: &str, region: Option<u64>) {
+        super::preview::trace::record(|| {
+            let view = self as u8;
+            let region = region.map_or_else(|| "none".into(), |revision| revision.to_string());
+            format!(
+                "event=loupe_view id=full-{selection} view={view} stage={stage} region={region}"
+            )
+        });
+    }
+}
+
 /// Storage owned or borrowed by the selected host immediately before it
 /// releases the compressed input. Prepared tiles move into the UI unchanged.
 #[derive(Clone, Copy, Debug)]

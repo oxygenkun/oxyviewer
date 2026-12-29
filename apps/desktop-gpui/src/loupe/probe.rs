@@ -1,6 +1,7 @@
 //! Isolated window replay. The frame callback is an application proxy, not GPU presentation.
 use super::{Command, LoupeStage, Viewer, geometry, region};
 use gpui::{Context, Window};
+use oxy_core::resources::diagnostics::LoupeView;
 use std::time::{Duration, Instant};
 
 pub(crate) struct ZoomProbe {
@@ -129,6 +130,7 @@ impl Viewer {
             }
             advance = self.loupe.done && covered(self, f32::INFINITY);
             if advance {
+                LoupeView::Rezoom.covered(id, self.loupe.merged_region_revision());
                 println!(
                     "selection={id} rezoom_proxy_ms={:.2}",
                     since.elapsed().as_secs_f64() * 1000.
@@ -154,11 +156,13 @@ impl Viewer {
             // Fit can initially show the thumbnail while the preview is still
             // decoding. Verify the upgrade and a fresh page on the same selection.
             if fit && self.photo.is_some() {
+                LoupeView::Fit.covered(id, None);
                 println!(
                     "selection={id} fit_preview_proxy_ms={:.2}",
                     since.elapsed().as_secs_f64() * 1000.
                 );
                 probe.pan = Some((5, Instant::now()));
+                LoupeView::Rezoom.input(id);
                 self.run(&Command::Actual, window, cx);
             }
         } else if let Some(start) = probe.input {
@@ -189,6 +193,7 @@ impl Viewer {
                 }
                 if !probe.viewport && covered(self, f32::INFINITY) {
                     LoupeStage::ViewportProxy.record(id);
+                    LoupeView::Actual.covered(id, self.loupe.merged_region_revision());
                     println!("selection={id} viewport_proxy_ms={ms:.2}");
                     probe.viewport = true;
                 }
@@ -196,7 +201,9 @@ impl Viewer {
                 if advance && let Some((step, since)) = &mut probe.pan {
                     advance = false;
                     if covered(self, f32::INFINITY) {
+                        let moves = [LoupeView::Pan, LoupeView::PanBack];
                         if *step > 0 {
+                            moves[*step - 1].covered(id, self.loupe.merged_region_revision());
                             println!(
                                 "selection={id} pan_step={step} pan_proxy_ms={:.2} offset_px={:.1}",
                                 since.elapsed().as_secs_f64() * 1000.,
@@ -207,6 +214,7 @@ impl Viewer {
                         if *step == 2 && single_step && self.loupe.paged.is_some() {
                             *step += 1;
                             *since = Instant::now();
+                            LoupeView::Fit.input(id);
                             self.run(&Command::Step(-32), window, cx);
                         } else if *step == 2 {
                             advance = true;
@@ -221,6 +229,7 @@ impl Viewer {
                             } else {
                                 dims
                             };
+                            moves[*step].input(id);
                             l.pan(x, y, dims);
                             *step += 1;
                             *since = Instant::now();
@@ -238,6 +247,7 @@ impl Viewer {
             );
             probe.input = Some(Instant::now());
             LoupeStage::ZoomInput.record(id);
+            LoupeView::Actual.input(id);
             self.run(&Command::Actual, window, cx);
         }
         if advance {

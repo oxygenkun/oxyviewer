@@ -121,19 +121,57 @@ function logResources(text, measurements) {
 const regionStages = ["Requested", "Started", "Decoded", "Prepared", "Merged"];
 const regionMetrics = ["inputToRegionRequestMs", "regionQueueMs", "regionDecodeMs",
   "regionTileMs", "regionMergeMs", "regionToFocusMs"];
+const viewActions = ["actual", "panOut", "panBack", "fit", "rezoom"];
 
-// Never splice stages from superseded requests or include a later pan.
-// Require one accepted revision between the original input and focus.
+function regionPhases(row, from, to) {
+  if (!row || "Failed" in row || "Cancelled" in row) return null;
+  const times = [from, ...regionStages.map(stage => row[stage]), to];
+  if (!times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us))) return null;
+  return Object.fromEntries(regionMetrics.slice(1, -1).map((metric, i) =>
+    [metric, elapsedMs(times[i + 1], times[i + 2])]));
+}
+
+// Older traces only identify a page if exactly one revision merged
+// between input and focus. Never use that fallback for explicit views.
 function firstRegion(pair) {
-  const merged = [...(pair.regions?.values() ?? [])].filter(row =>
-    "Merged" in row && (!Number.isSafeInteger(row.Merged) ||
-      (pair.ZoomInput <= row.Merged && row.Merged <= pair.FocusProxy)));
-  const row = merged.length === 1 ? merged[0] : undefined;
-  const times = [pair.ZoomInput, ...regionStages.map(stage => row?.[stage]), pair.FocusProxy];
-  const valid = row && !("Failed" in row || "Cancelled" in row) &&
-    times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us));
-  return Object.fromEntries(regionMetrics.map((metric, i) =>
-    [metric, valid ? elapsedMs(times[i], times[i + 1]) : null]));
+  let row;
+  if (pair.views) {
+    const actual = pair.viewEvents.get(1);
+    const page = pair.regions?.get(pair.views.find(v => v.view === 1)?.region?.revision);
+    if (page && pair.ZoomInput <= actual.Input && actual.Input <= page.Requested &&
+        pair.FocusProxy <= actual.Covered) row = page;
+  } else {
+    const merged = [...(pair.regions?.values() ?? [])].filter(page =>
+      "Merged" in page && (!Number.isSafeInteger(page.Merged) ||
+        (pair.ZoomInput <= page.Merged && page.Merged <= pair.FocusProxy)));
+    if (merged.length === 1) row = merged[0];
+  }
+  const phases = regionPhases(row, pair.ZoomInput, pair.FocusProxy);
+  return phases ? { inputToRegionRequestMs: elapsedMs(pair.ZoomInput, row.Requested), ...phases,
+    regionToFocusMs: elapsedMs(row.Merged, pair.FocusProxy) }
+    : Object.fromEntries(regionMetrics.map(metric => [metric, null]));
+}
+
+function viewTimeline(pair) {
+  const views = [];
+  const events = [...pair.viewEvents].sort(([a], [b]) => a - b);
+  for (const [view, { Input, Covered, revision }] of events) {
+    const inputAtMs = elapsedMs(pair.Selected, Input);
+    if (inputAtMs === null || Input > pair.SelectionEnded) continue;
+    // The replay waits for coverage before issuing the next command.
+    const overlaps = events.some(([other, row]) =>
+      (other < view && row.Covered > Input) ||
+      (other > view && Number.isSafeInteger(row.Input) && Covered > row.Input));
+    const elapsed = overlaps || Covered > pair.SelectionEnded ? null : elapsedMs(Input, Covered);
+    const page = pair.regions?.get(revision);
+    const phases = elapsed === null ? null : regionPhases(page, pair.Selected, Covered);
+    // A surviving page may cover a return pan without another decode.
+    const region = phases ? { revision, requestedAtMs: elapsedMs(pair.Selected, page.Requested),
+      mergedAtMs: elapsedMs(pair.Selected, page.Merged), ...(page.Requested >= Input && phases) } : null;
+    views.push({ view, action: viewActions[view - 1], inputAtMs,
+      coveredAtMs: elapsed === null ? null : elapsedMs(pair.Selected, Covered), elapsedMs: elapsed, region });
+  }
+  return views;
 }
 
 const artifactStages = ["FullReadStarted", "FullValidationStarted", "FullBytesReady", "FullDecodeStarted",
@@ -173,6 +211,18 @@ function loupeRequests(trace) {
       pair[key] = key in pair ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       if (layer) pair.firstLayer = layer.toLowerCase();
       if (stage === "FullPixelsReady") pair.storage = artifactStorage(line);
+    } else if (kind === "full" && event === "loupe_view") {
+      pair.viewEvents ??= new Map();
+      const [, us, index, stage, token] =
+        /^preview_trace us=(\S+) event=loupe_view id=full-\d+ view=([1-5]) stage=(Input|Covered) region=(.*)$/.exec(line) ?? [];
+      if (stage) {
+        const view = Number(index), row = pair.viewEvents.get(view) ?? {};
+        const revision = /^[1-9]\d*$/.test(token) ? Number(token) : null;
+        const valid = token === "none" || (stage === "Covered" && view !== 4 && Number.isSafeInteger(revision));
+        row[stage] = stage in row || !valid || !/^\d+$/.test(us) ? null : Number(us);
+        if (stage === "Covered") row.revision = revision;
+        pair.viewEvents.set(view, row);
+      }
     } else if (kind === "full" && event === "loupe_region") {
       const revision = Number(/ revision=(\d+)(?: |$)/.exec(line)?.[1]);
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
@@ -191,6 +241,9 @@ function loupeRequests(trace) {
       pair.outcome = pair.outcome ? "unknown" : event;
     }
     requests.set(id, pair);
+  }
+  for (const pair of requests.values()) {
+    if (pair.viewEvents) pair.views = viewTimeline(pair);
   }
   return requests;
 }
@@ -277,6 +330,7 @@ function timeline(results, requests, trace) {
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
       ...(artifact && { artifact }),
       ...(neighbors.length && { neighborProducers: neighbors }),
+      ...(pair.views && { views: pair.views }),
       loupe: request("loupe"), full: request("full"),
       heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,
         requestToCancelMs: elapsedMs(pair.heif, heif.cancelledUs), ...heif.timings } : null,
