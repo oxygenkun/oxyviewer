@@ -401,3 +401,111 @@ scrollbar mask, and reported zero mismatches in 40 rendering checks.
 The two GFX JPEGs each reached all five zoom and pan targets. The
 test dispatches an event to GPUI. It cannot measure hardware input
 latency or a physical display while the console is locked.
+
+## Holding distant reads before the first base
+
+The filmstrip can fill its visible and nearby slots before the
+selected image supplies any pixels. At that point an explicit zoom
+was already pending but a distant thumbnail could start. The GPUI
+test held a new HSP in the first UI update, with indices 0 and 1
+visible and 2 and 3 nearby. The old pump requested 4 as well.
+Now it starts 0, 1 and 2, keeps 3 and leaves 4 available for later.
+The same test covers a missing JPEG thumbnail and resumption on Fit.
+Keep the rule scoped to JPEG and TIFF, including HSP. Existing reads,
+slot count, RAW and HEIF admission stay unchanged.
+
+Compare two Release builds with the same cancellation, pressure and
+trace changes. A uses the prior filmstrip rule and gesture anchor.
+B also includes the anchor fix. The timed replay uses keyboard zoom
+so the wheel handler is idle. Both use the atlas and both preview
+traces. The first delay is zero. The ten-photo control order above
+with D850 then Z6, and separately HSP then D850, did not hit the
+race. Each build issued the four distant reads only after visible
+detail. First response / viewport in ms were 84.99 / 888.02 and
+40.41 / 912.47 on D850, 37.50 / 1827.30 and 68.08 / 1732.63 on HSP.
+
+To isolate the race, follow D850 with five small JPEGs, DSCF0075,
+Instax Mini Evo, Mini LiPlay Plus, Square SQ20 and Mini Evo Cinema.
+Finish with Z6 TIFF and Z50 JPEG. Run AB, BA, AB, BA, AB, BA, BB,
+AA, AB, BA. Extend the first three pairs because B had slower first
+responses. Compare the number of new distant requests before the first
+layer and starts before visible detail. Keep latency and readiness
+separate.
+
+| Metric | A | B |
+| --- | ---: | ---: |
+| Distant requests before first layer | 7 | 0 |
+| Distant starts before first visible tile | 7 | 0 |
+| Total distant starts | 20 | 20 |
+| First response median, ms | 73.40 | 77.66 |
+| First viewport median, ms | 877.47 | 872.62 |
+| First response worst, ms | 133.28 | 120.33 |
+| First viewport worst, ms | 898.10 | 1569.93 |
+| Ready viewports at input across all eight positions | 50/80 | 50/80 |
+| Completed zooms | 80/80 | 80/80 |
+
+The first response sometimes followed Fit and sometimes the thumbnail.
+The selected thumbnail itself finished in 13–78 ms on either build.
+The direction of the response difference changed in the additional
+runs. B6 spent 1057 ms between the interim Core result and the Full
+read. No distant thumbnail had started. A similar [long wait on
+the earlier control](#distant-thumbnails-during-zoom) occurred
+before the change. Its cause remains open. Retain the narrow rule for
+the measured reduction in competing requests. The runs establish
+neither a latency win nor a tail guarantee. Both groups drained with
+no leases, reads, unclosed jobs or dropped events.
+
+<details>
+<summary>First image in each eight-photo process, ms from zoom input</summary>
+
+| Run | First layer | Thumb start | Thumb finish | Fit bytes | First layer time | First distant request | First distant start | Visible detail | Response | Focus | Viewport |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| a0 | Photo | 2.27 | 70.41 | 26.15 | 68.74 | 66.25 | 70.18 | 865.79 | 76.0 | 873.98 | 873.99 |
+| a1 | Photo | 2.28 | 69.82 | 26.15 | 66.07 | 63.09 | 64.2 | 858.8 | 73.39 | 866.4 | 866.41 |
+| a2 | Thumbnail | 1.19 | 13.42 | 76.08 | 21.55 | 863.22 | 864.01 | 863.16 | 43.22 | 871.52 | 871.53 |
+| a3 | Thumbnail | 1.14 | 13.45 | 67.94 | 22.02 | 871.32 | 872.36 | 871.23 | 46.35 | 880.93 | 880.94 |
+| a4 | Thumbnail | 1.35 | 13.45 | 73.48 | 21.49 | 874.28 | 875.72 | 874.23 | 43.54 | 882.76 | 882.77 |
+| a5 | Photo | 1.82 | 73.97 | 26.06 | 65.18 | 62.34 | 63.96 | 876.39 | 73.41 | 884.8 | 884.81 |
+| a6 | Thumbnail | 0.82 | 33.65 | 62.18 | 121.95 | 121.17 | 125.88 | 889.98 | 133.28 | 897.87 | 897.88 |
+| a7 | Photo | 2.25 | 75.21 | 26.35 | 66.97 | 63.96 | 68.52 | 888.93 | 74.52 | 898.08 | 898.1 |
+| a8 | Photo | 2.24 | 70.59 | 26.23 | 68.52 | 65.23 | 65.56 | 848.93 | 75.87 | 856.72 | 856.73 |
+| a9 | Photo | 2.15 | 67.91 | 26.17 | 65.25 | 62.72 | 65.77 | 858.34 | 72.51 | 866.67 | 866.69 |
+| b0 | Thumbnail | 2.59 | 68.61 | 54.44 | 75.03 | 1026.3 | 1026.98 | 1026.24 | 93.31 | 1034.46 | 1034.47 |
+| b1 | Thumbnail | 2.37 | 65.07 | 26.25 | 74.37 | 845.71 | 846.79 | 845.62 | 83.05 | 856.35 | 856.35 |
+| b2 | Thumbnail | 3.43 | 75.41 | 46.35 | 105.44 | 885.43 | 886.35 | 885.36 | 120.33 | 893.64 | 893.65 |
+| b3 | Photo | 1.94 | 77.5 | 26.12 | 65.62 | 862.86 | 863.7 | 862.79 | 73.39 | 871.14 | 871.14 |
+| b4 | Thumbnail | 1.14 | 13.12 | 73.75 | 22.12 | 853.26 | 854.1 | 853.2 | 43.17 | 861.53 | 861.54 |
+| b5 | Photo | 2.33 | 69.67 | 26.2 | 65.58 | 865.7 | 866.6 | 865.64 | 73.42 | 874.08 | 874.09 |
+| b6 | Thumbnail | 1.52 | 63.2 | 29.67 | 72.99 | 1558.65 | 1559.58 | 1558.57 | 81.9 | 1569.92 | 1569.93 |
+| b7 | Thumbnail | 1.03 | 13.13 | 81.17 | 21.39 | 867.58 | 868.5 | 867.52 | 44.48 | 875.62 | 875.63 |
+| b8 | Photo | 1.93 | 70.99 | 25.74 | 73.08 | 858.62 | 859.3 | 858.56 | 84.23 | 867.0 | 867.01 |
+| b9 | Thumbnail | 0.87 | 13.23 | 70.73 | 22.05 | 848.31 | 849.22 | 848.23 | 43.98 | 859.92 | 859.93 |
+
+</details>
+
+### Mixed work and camera checks
+
+Replay Canon 800D JPEG, Sony A7R IIIA JPEG and DSC_0090.HIF,
+with 256 staged copies per photo in both modes. Only the scan arm
+registered the isolated tree. These are two processes on B. Each cell
+in the photo columns gives response / focus / viewport in ms.
+
+| Mode | Canon | Sony | Nikon | Foreground ms | Simulated frame intervals over 50 ms | Peak footprint MiB |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| Control | 101.68 / 424.00 / 424.01 | 23.04 / 287.89 / 287.90 | 23.30 / 691.25 / 691.26 | 2028.90 | 1 | 1559 |
+| Scan | 107.37 / 433.03 / 433.04 | 17.80 / 291.83 / 291.84 | 26.03 / 697.14 / 697.15 | 2041.77 | 0 | 1554 |
+
+Indexing completed at 652.68 ms. At zoom exit, 134 embedded reads
+had been reported. The scan finished all 768 paths at 3203.77 ms.
+The two runs drained cleanly. One pair cannot establish a performance
+difference. Physical I/O and display intervals were unavailable.
+
+The six pinned Release camera checks with Full and budgets gave
+first / repeat preview maxima of 421.335 / 4.839 ms, below the
+800 / 150 ms limits. The highest repeat thumbnail was 5.186 ms.
+D850, Nikon Z8 HIF, Sony 7CR HIF and Z50 passed. The command failed
+two color checks at the existing threshold of 3. Panasonic S5 HSP
+matched the [prior 4.36 native and 5.07 Full errors](2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority).
+Sony 2043.ARW matched the [prior 4.95 Full error](2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade).
+Keep these failures open and preserve the output transforms and
+reference thresholds.

@@ -513,7 +513,7 @@ impl Viewer {
         let warm_prefix = ThumbnailSchedule::warm_prefix(
             prefix,
             waiting_for,
-            has_base && self.loupe.waiting_for_zoom_tile(self.zoom),
+            self.loupe.waiting_for_zoom_tile(self.zoom),
         );
         // Reorder outstanding work even when all four slots are occupied or
         // the loupe is holding back further background requests.
@@ -1394,6 +1394,66 @@ mod tests {
             assert_eq!(thumbnail_priority(priority, true, true), priority);
             assert_eq!(thumbnail_priority(priority, false, false), priority);
         }
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn filmstrip_holds_distant_reads_when_zoom_precedes_the_first_base() {
+        use crate::app::{
+            profile::Profile,
+            services::{Services, isolate_preview_registry},
+        };
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let cx = gpui::TestAppContext::single();
+        let _model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                let dir = profile.paths().data_dir;
+                let paths = ["slow.hsp", "visible.jpg", "near.jpg", "seen.jpg", "far.jpg"];
+                view.session.selected = view.session.add(paths.map(|p| dir.join(p)).into());
+                view.grid.thumbnail_motion();
+                view.photo_viewport(0..2);
+                view.grid.images.insert(3, None);
+                view.focus_thumbnail(0, cx);
+                view.loupe.set_actual(false);
+                view.zoom = true;
+
+                // Dispatch in one UI turn so the selected TIFF cannot deliver
+                // its thumbnail between the zoom input and filmstrip refill.
+                assert!(view.loupe_base().is_none());
+                view.pump(cx);
+                assert!(view.grid.thumbnail_replies.contains_key(&0));
+                assert!(view.grid.thumbnail_replies.contains_key(&1));
+                assert!(view.grid.thumbnail_replies.contains_key(&2));
+                assert!(!view.grid.thumbnail_replies.contains_key(&4));
+
+                // A failed JPEG thumbnail also leaves the stage empty, but
+                // with no pending reader to enforce the JPEG one-slot limit.
+                view.grid.close_thumbnail_replies();
+                for i in 0..3 {
+                    view.grid
+                        .retain_thumbnail(&app.resource_service, &view.session, i, None);
+                }
+                view.session.selected = Some(1);
+                view.pump(cx);
+                assert!(view.grid.thumbnail_replies.is_empty());
+                view.loupe.reset();
+                view.zoom = false;
+                view.pump(cx);
+                assert!(view.grid.thumbnail_replies.contains_key(&4));
+                view
+            })
+        });
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[cfg(feature = "quality-check")]

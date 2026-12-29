@@ -431,17 +431,41 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.16 秒，GPUI 209 项、Core 41 项和媒体层 29 项通过，
-22 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.85 秒，GPUI 211 项、Core 41 项和媒体层 29 项通过，
+23 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 149 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 154 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+只改[首图前放大](research/2026-12-30-gpui-neighbors.md#holding-distant-reads-before-the-first-base)、
+远邻撤销、标签进度或分页时，下面第一组 14 项用时 1.25 秒。只改
+[HIF 写盘与仓库归还](research/2026-12-30-gpui-cancel.md#when-the-tile-store-is-empty)时，
+第二组 13 项用时 0.45 秒。按改动选组，两组均无需实拍。时间均为已编译的工作区，
+切换构建选项时先预留编译时间。多个模块联调时可合并过滤词，一次运行。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --bin oxyviewer-gpui -- region_queue_cancels manual_scan_progress_only_wakes \
+  selected_metadata_and_inbox_share pressure_withdraws_only_a_distant_full resetting_prefetch_withdraws \
+  filmstrip_holds_distant_reads filmstrip_waits_for_a_visible_zoom_tile space_keeps_filmstrip loupe::scroll::tests::
+
+cargo test --locked --workspace --features oxy-core/contracts --lib -- \
+  cancelled_display_write cancelled_transcode_stops writes_jpeg_with_image_io \
+  incompatible_quantization_leaves waiting_for_source_lock_observes_cancellation \
+  source_lock_handoff_rechecks_cancellation store_observer native_session_cancel_releases_only_unread_tiles \
+  cancelled_session_does_not_publish_completion successful_begin_supersedes_old_session
+```
+
+只改离线解析时，可直接运行 `node --test tests/perf/{gpui-zoom-report,preview-work,zoom-smoke}.test.mjs`
+或按需选其中一个文件。在 Bash 或 Zsh 下三组共 114 项，无需打开应用或编译。
+[同帧切图与滚轮](research/2026-12-30-gpui-neighbors.md#a-gesture-between-navigation-and-layout)
+沿用 `pnpm gpui:quality` 的胶片栏场景。
 
 仅复核 [TIFF 放大、邻图预算和逐视口诊断](research/2026-12-30-gpui-neighbors.md)时，
 下列 9 项涵盖颜色转换、缩略图、标签分支、缓存和目标图层。复用构建用时 1.01 秒。

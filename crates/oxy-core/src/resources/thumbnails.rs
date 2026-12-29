@@ -220,11 +220,15 @@ impl ThumbnailSchedule {
         self.preferred = self.preferred.min(first);
     }
 
-    /// New distant reads can occupy the decoder or conversion budget before
-    /// the selected Full arrives. A zero prefix keeps selection, visible and
+    /// New distant reads can occupy the decoder or conversion budget even
+    /// before the first base arrives. A zero prefix keeps selection, visible and
     /// nearby work eligible without consuming a filter, retry or warm cursor.
-    pub fn warm_prefix(loaded: usize, waiting_for: Option<AssetKind>, base_only: bool) -> usize {
-        if base_only && matches!(waiting_for, Some(AssetKind::Jpeg | AssetKind::Tiff)) {
+    pub fn warm_prefix(
+        loaded: usize,
+        waiting_for: Option<AssetKind>,
+        waiting_for_zoom_tile: bool,
+    ) -> usize {
+        if waiting_for_zoom_tile && matches!(waiting_for, Some(AssetKind::Jpeg | AssetKind::Tiff)) {
             0
         } else {
             loaded
@@ -617,8 +621,8 @@ mod tests {
         }
         assert_eq!((schedule.warm, schedule.preferred), (1, 2));
         assert!(schedule.retries.contains(&0));
-        // The first tile, a return to Fit or a different format restores
-        // the previous prefix. A missing base never put it on hold.
+        // The first visible tile, a return to Fit or a different format
+        // restores the previous prefix.
         let loaded = order.len();
         assert_eq!(
             ThumbnailSchedule::warm_prefix(loaded, Some(kind), false),
