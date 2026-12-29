@@ -450,6 +450,9 @@ impl RenderQueue {
             };
             let (resource_id, managed_path, persistence) = match completion {
                 oxy_media::PersistenceCompletion::Persisted { resource_id, path } => {
+                    // The write counts toward capacity even if the original
+                    // projection was replaced while persistence was pending.
+                    queue.cache.schedule_prune(Some(path.clone()));
                     (resource_id, Some(path), MediaPersistence::Persisted)
                 }
                 oxy_media::PersistenceCompletion::Failed { resource_id, .. } => {
@@ -479,8 +482,7 @@ impl RenderQueue {
                 return;
             };
             if let Some(managed_path) = managed_path {
-                result.path = managed_path.clone();
-                queue.cache.schedule_prune(Some(managed_path));
+                result.path = managed_path;
             }
             result.persistence = Some(persistence);
             if let Ok(projection) = queue.transition(ProjectionUpdate {
@@ -504,6 +506,66 @@ mod tests {
     };
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn stale_persistence_schedules_pruning_only_after_a_successful_write() {
+        use crate::resources::cache::CacheManager;
+        use oxy_media::{PersistenceCompletion, types::AssetKind};
+        use std::sync::mpsc;
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut queue = thumbnail_queue(directory.path());
+        let maintenance = CoreRuntime::default();
+        let cache = directory.path().join("previews");
+        queue.cache = Arc::new(
+            CacheManager::load(
+                maintenance.clone(),
+                cache.clone(),
+                directory.path().join("config.json"),
+            )
+            .unwrap(),
+        );
+        let path = directory.path().join("photo.jpg");
+        std::fs::write(&path, b"source").unwrap();
+        let source = ProjectionSourceRevision::observe(
+            &path,
+            &cache,
+            AssetKind::Jpeg,
+            RenderLevel::Thumbnail,
+        )
+        .unwrap();
+
+        for (completion, expected_workers) in [
+            (
+                PersistenceCompletion::Failed {
+                    resource_id: "failed".into(),
+                    message: "write failed".into(),
+                },
+                0,
+            ),
+            (
+                PersistenceCompletion::Persisted {
+                    resource_id: "saved".into(),
+                    path: cache.join("thumbnail.jpg"),
+                },
+                1,
+            ),
+        ] {
+            // The projection is gone. The callback owns the last event sender,
+            // so disconnection confirms it finished without publishing a reply.
+            let (app, events) = CoreRuntime::channel();
+            let (tx, rx) = mpsc::channel();
+            queue.spawn_persistence_completion(app, source.clone(), 1, rx);
+            tx.send(completion).unwrap();
+            assert!(matches!(
+                events.recv_timeout(Duration::from_secs(2)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            ));
+            assert!(queue.projections.read().unwrap().is_empty());
+            assert_eq!(maintenance.active_workers(), expected_workers);
+        }
+        assert!(maintenance.shutdown(Duration::from_secs(2)));
+    }
 
     #[test]
     fn replacing_a_file_after_enqueue_rejects_the_old_request_and_allows_a_retry() {

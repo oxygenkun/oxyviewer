@@ -4,6 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-29 Background work during GPUI browsing](2026-12-29-browse-admission.md)
 - [2026-12-29 GPUI Full delivery and summary reads](2026-12-29-gpui-stages.md)
 - [2026-12-29 Native browsing under foreground load](2026-12-29-native-browse.md)
 - [2026-12-29 GPUI delivery and cancellation](2026-12-29-gpui-handoff.md)

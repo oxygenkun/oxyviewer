@@ -77,6 +77,8 @@
 
 - 构造、命中和逐图回复不得扫描其他源目录。启动清理与发布后的容量维护由一个后台 worker
   合并触发；命中缓存不触发清理。当前实现两次维护至少间隔五秒。
+  Core 收到[预览写盘成功回调](research/2026-12-29-browse-admission.md#cache-writes-after-a-selection-change)时，
+  即使原投影已被替换也要通知容量维护。失败回调不触发维护，过期投影不得重新发布。
   间隔结束后，如共享前台保护仍生效，维护线程在打开缓存前最多再等约五秒。
   [每核验 32 个删除候选](research/2026-12-29-grid-work.md#yielding-between-eviction-batches)，
   如还有候选，下一批开始前再让行至多一个前台静默期（300 ms）。核验后因租约等原因
