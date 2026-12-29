@@ -464,3 +464,70 @@ their serial output on every BGRA tile. The five cameras above
 and Z7 II passed native detail and service budgets. Slowest first
 and repeat previews were 408.25 and 5.00 ms. The GPUI quality
 baseline passed, including all 40 tile and edge checks.
+
+## When a selected zoom joins the JPEG decoder
+
+The [scan replay](2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)
+exposed a gap. When selected Full claims a live JPEG decode it also
+supplies its centered 100% intent. Check that claim and the current
+selection again immediately before DCF color conversion. The caller
+already validated the identity and exact bytes. Mere speculation and
+ordinary Fit requests stay serial. Continue to skip a busy helper.
+Changing selection withdraws a waiting claim. Cancellation on both
+halves and the single producer's final delivery check still apply.
+
+Use Release on the M1, warm SSD, same settings as that replay. Compare
+the saved serial handoff with the new one, both with indexing and tag
+scanning. Run BA, AB, BA for each sequence. First use just the initial
+four photos, then the complete order. All twelve runs handed off the
+second photo, `sony_a7r_iiia.JPG`, from rank zero of the first.
+
+| Sony A7R IIIA, ms in session order | Before | After |
+| --- | --- | --- |
+| Four photos, producer | 446.63, 445.51, 450.56 | 322.20, 342.52, 323.61 |
+| Selected bytes to pixels | 361.08, 361.88, 364.69 | 239.27, 260.08, 240.69 |
+| Focus and viewport from input | 408.06, 406.20, 411.16 | 278.35, 306.68, 273.87 |
+| Thirty photos, producer | 495.15, 478.63, 493.11 | 354.89, 478.17, 480.38 |
+| Selected bytes to pixels | 420.07, 396.81, 414.71 | 279.19, 391.00, 394.73 |
+| Focus and viewport from input | 456.05, 439.94, 461.43 | 317.55, 428.93, 431.94 |
+
+Only the short run shows a consistent large saving. In the full order
+two candidate producer times were close to the old ones. The trace
+confirms ownership but cannot tell whether a helper slot was available.
+The four-photo runs had no simulated frame intervals above 50 ms.
+Their maximum response with a base rose from 23.35 to 25.43 ms.
+
+| Mixed offscreen, 90 per arm, ms P50 / P95 / max | Before | After |
+| --- | --- | --- |
+| Response with a base, 87 | 22.59 / 28.35 / 37.24 | 22.55 / 26.87 / 36.26 |
+| Focus and viewport | 343.46 / 784.31 / 1057.73 | 342.80 / 779.37 / 1161.32 |
+| Immediate, 24 | 329.15 / 667.40 / 673.91 | 333.50 / 651.16 / 660.46 |
+| 50 ms, 24 | 461.43 / 784.31 / 788.88 | 431.94 / 779.37 / 815.26 |
+| 150 ms, 21 | 428.58 / 1049.54 / 1057.73 | 426.89 / 1040.80 / 1161.32 |
+| 500 ms, 21 | 21.47 / 196.74 / 214.43 | 22.82 / 177.32 / 190.62 |
+| Already ready | 13 | 12 |
+
+| Session totals or first sample | Before | After |
+| --- | --- | --- |
+| First response, ms | 106.27, 104.21, 105.54 | 92.99, 107.20, 108.13 |
+| First detail, ms | 429.11, 425.76, 449.45 | 419.69, 428.44, 442.91 |
+| Intervals over 50 ms | 3, 2, 3 | 2, 4, 3 |
+| Process CPU, s | 24.44, 24.26, 24.28 | 24.60, 24.27, 24.31 |
+| Peak footprint, MiB | 3910, 3913, 3890 | 3885, 3915, 3911 |
+| Index finished, ms | 5, 690, 6 | 686, 6, 684 |
+| Tag scan finished, ms | 1139, 1161, 1174 | 1169, 1158, 1151 |
+
+The extra ready input was position 16 in A2. Every slowest viewport
+was position 27, `2043.ARW`. B1 waited 37 µs in the Core queue and
+996 ms on its Full worker, versus 874 ms in B2 and B3. The previous
+scan baseline also took 980 ms there in its first run. The first
+merged tile preceded focus by 53–72 ms across these six runs.
+All six completed 54 registry reads of 569,886,494 bytes, with no
+background drain, dropped trace events or remaining leases. These
+are simulated draws. Window latency and mixed readiness remain open.
+
+The four JPEG tile comparisons passed in 7.64 s. GPUI passed its
+15 baseline scenes and 40 edge checks in 10.09 s. The first camera
+readback attempt could not open Metal. With device access, the Z7
+and A7R IIIA passed both native detail and service budgets. The slowest
+first and repeat previews took 379.94 and 5.19 ms.

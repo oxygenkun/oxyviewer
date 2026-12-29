@@ -585,13 +585,13 @@ mod tests {
         let producer = cache.decoding(generation, key(), &bytes).unwrap();
         p.valid_at += 1;
         let other = Identity::from_projection(&p).unwrap();
-        assert!(cache.join(2, &other, &bytes, || false).is_none());
-        assert!(cache.join(2, &key(), &[1, 2, 4], || false).is_none());
-        assert!(cache.join(2, &key(), &bytes, || true).is_none());
+        assert!(cache.join(2, &other, &bytes, false, || false).is_none());
+        assert!(cache.join(2, &key(), &[1, 2, 4], false, || false).is_none());
+        assert!(cache.join(2, &key(), &bytes, false, || true).is_none());
         assert!(producer.owner().is_none());
         cache.clear();
         assert!(cache.decoding(generation, key(), &bytes).is_none());
-        assert!(cache.join(2, &key(), &bytes, || false).is_none());
+        assert!(cache.join(2, &key(), &bytes, false, || false).is_none());
     }
 
     #[test]
@@ -602,19 +602,19 @@ mod tests {
         let generation = cache.begin(&["test.jpg".into()]);
         let pending = cache.decoding(generation, key(), &bytes).unwrap();
         // Stop after the byte comparison, before registration.
-        let late = cache.join(2, &key(), &bytes, || {
+        let late = cache.join(2, &key(), &bytes, false, || {
             cache.begin(&[]);
             false
         });
         assert!(late.is_none());
         assert!(pending.owner().is_none());
-        assert!(cache.join(2, &key(), &bytes, || false).is_none());
+        assert!(cache.join(2, &key(), &bytes, false, || false).is_none());
 
         for before_finish in [true, false] {
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             cache.select();
-            let received = cache.join(3, &key(), &bytes, || {
+            let received = cache.join(3, &key(), &bytes, false, || {
                 if producer.owner() == Some(3) {
                     if before_finish {
                         cache.begin(&[]);
@@ -646,7 +646,7 @@ mod tests {
         let source = Identity::from_projection(&jpeg_projection()).unwrap();
         let producer = cache.decoding(batch, source, &bytes).unwrap();
         let selection = cache.select_for(&key.path, true);
-        let received = cache.join(2, &key, &bytes, || {
+        let received = cache.join(2, &key, &bytes, false, || {
             if producer.owner() == Some(2) {
                 cache.pressure_changed(MemoryPressure::Critical);
                 selection.prepare_load();
@@ -662,6 +662,35 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_decode_handoff_lends_color_conversion_only_to_the_current_zoom() {
+        let cache = Warm::default();
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let batch = cache.begin(&["test.jpg".into()]);
+        let producer = cache.decoding(batch, key(), &bytes).unwrap();
+
+        for centered in [false, true] {
+            assert_eq!(producer.zoom_owner(), None);
+            let claimed = std::cell::Cell::new(false);
+            let received = cache.join(2, &key(), &bytes, centered, || {
+                if producer.owner() == Some(2) {
+                    claimed.set(true);
+                    assert_eq!(producer.zoom_owner(), centered.then_some(2));
+                    if centered {
+                        cache.begin(&[]);
+                        assert_eq!(producer.zoom_owner(), Some(2));
+                    }
+                    cache.select();
+                    assert_eq!(producer.zoom_owner(), None);
+                }
+                false
+            });
+            assert!(claimed.get());
+            assert!(received.is_none());
+        }
+    }
+
+    #[test]
     fn jpeg_decode_handoff_rejects_a_claim_after_selection_change_or_clear() {
         for (clear, disable) in [(false, false), (true, false), (false, true), (true, true)] {
             let cache = Warm::default();
@@ -670,7 +699,7 @@ mod tests {
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             let claimed = std::cell::Cell::new(false);
-            let received = cache.join(2, &key(), &bytes, || {
+            let received = cache.join(2, &key(), &bytes, false, || {
                 if producer.owner() == Some(2) {
                     claimed.set(true);
                     if disable {
@@ -703,14 +732,14 @@ mod tests {
         let generation = cache.begin(&["test.jpg".into()]);
         let producer = cache.decoding(generation, key(), &bytes).unwrap();
         // A selection change during validation must prevent late registration.
-        let late = cache.join(2, &key(), &bytes, || {
+        let late = cache.join(2, &key(), &bytes, false, || {
             assert!(!producer.has_waiter());
             cache.select();
             false
         });
         assert!(late.is_none());
         let retired = std::cell::Cell::new(None);
-        let first = cache.join(2, &key(), &bytes, || {
+        let first = cache.join(2, &key(), &bytes, false, || {
             if producer.owner() == Some(2) {
                 retired.set(cache.0.lock().unwrap().waiter.clone());
                 cache.select();
@@ -720,7 +749,7 @@ mod tests {
         assert!(first.is_none());
         // Even a reused request ID must not let a late cancellation affect
         // the new selection while the same native decode is still running.
-        let second = cache.join(2, &key(), &bytes, || {
+        let second = cache.join(2, &key(), &bytes, false, || {
             if producer.owner() == Some(2) {
                 retired.take().unwrap().cancel();
                 let (_, tx) = producer.finish().unwrap();
@@ -742,7 +771,7 @@ mod tests {
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             let sent = std::cell::RefCell::new(None);
             let pixels = || NativePixels::Rgba(RgbaImage::new(8, 6));
-            let result = cache.join(2, &key(), &bytes, || {
+            let result = cache.join(2, &key(), &bytes, false, || {
                 if sent.borrow().is_some() {
                     return true;
                 }
@@ -783,7 +812,7 @@ mod tests {
         let claimed = std::cell::Cell::new(false);
         assert!(
             cache
-                .join(2, &key(), &bytes, || {
+                .join(2, &key(), &bytes, false, || {
                     claimed.set(producer.owner() == Some(2));
                     claimed.get()
                 })
@@ -794,7 +823,7 @@ mod tests {
         let image = RgbaImage::new(8, 6);
         let address = image.as_ptr();
         let pixels = std::cell::Cell::new(Some(image));
-        let received = cache.join(4, &key(), &bytes, || {
+        let received = cache.join(4, &key(), &bytes, false, || {
             if producer.owner() == Some(4) {
                 let (id, tx) = producer.finish().unwrap();
                 assert_eq!(id, 4);
@@ -809,7 +838,7 @@ mod tests {
         assert_eq!(received.as_ptr(), address);
         assert!(
             cache
-                .join(5, &key(), &bytes, || {
+                .join(5, &key(), &bytes, false, || {
                     assert!(producer.owner().is_none());
                     false
                 })
@@ -827,14 +856,14 @@ mod tests {
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             std::thread::scope(|scope| {
-                let delivery = scope.spawn(|| cache.join(2, &key(), &bytes, || false));
+                let delivery = scope.spawn(|| cache.join(2, &key(), &bytes, false, || false));
                 let start = Instant::now();
                 while producer.owner().is_none() {
                     assert!(start.elapsed() < Duration::from_secs(2));
                     std::thread::yield_now();
                 }
                 assert_eq!(producer.owner(), Some(2));
-                assert!(cache.join(3, &key(), &bytes, || false).is_none());
+                assert!(cache.join(3, &key(), &bytes, false, || false).is_none());
                 match outcome {
                     "success" => {
                         let (_, tx) = producer.finish().unwrap();

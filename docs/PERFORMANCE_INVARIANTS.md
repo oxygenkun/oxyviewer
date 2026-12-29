@@ -232,7 +232,9 @@ GPUI [居中放大 JPEG](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-
 仅对正向、未裁剪、无需缩放且匹配内置配置的 RGB8 JPEG，在至少 32 × 1024² 像素、
 可用并行度至少四且已有 JPEG 辅助槽空闲时，按完整像素分两段原地转换。各段独立使用颜色转换器，
 每处理至多 256 × 1024 个像素检查一次选择和退出。等待两段结束，任一段失败或取消均不发布。
-辅助槽繁忙或线程未启动则串行处理。邻图预读不借用该槽做颜色转换。
+辅助槽繁忙或线程未启动则串行处理。普通预读和适屏请求不借用该槽做颜色转换。
+[选中 Full 接手邻图解码](research/2026-12-29-native-browse.md#when-a-selected-zoom-joins-the-jpeg-decoder)时，
+校验相同来源和压缩字节后传递居中目标，在颜色转换前复查接手者、选择代次及当前请求。
 
 GPUI 超大 JPEG 缺少可画底图时，只允许使用同一份已校验原图内、方向和裁幅匹配的
 临时预览。[单独打开 Nikon JPEG](research/2026-12-29-grid-work.md#one-jpeg-without-a-filmstrip)

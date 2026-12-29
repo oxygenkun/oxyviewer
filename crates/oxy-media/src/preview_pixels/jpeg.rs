@@ -39,8 +39,12 @@ pub(super) fn convert_dcf(
     profile: &[u8],
     read: super::DecodeCheck<'_>,
 ) -> Result<(), MediaError> {
-    if let super::DecodeCheck::Zoom(cancelled) = read
+    if let super::DecodeCheck::Zoom {
+        requested,
+        cancelled,
+    } = read
         && pixels.len() >= 3 * 32 * 1024 * 1024
+        && requested()
         && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
         && let Ok(_slot) = HELPER.try_lock()
         && let Some(result) = convert_halves(pixels, profile, cancelled)

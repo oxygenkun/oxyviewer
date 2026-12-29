@@ -345,29 +345,27 @@ impl Job {
                 .map_err(|e| format!("Large JPEG ({:?}): {e}", result.geometry))?;
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }
-        let mut pixels =
-            if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry) {
-                if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
-                    println!("selection={} predecoded=hit", self.request.id);
-                }
-                warm
-            } else if let Some(source) = identity
-                .as_ref()
-                .and_then(|key| self.warm.join(self.request.id, key, &bytes, cancelled))
-            {
-                if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
-                    println!("selection={} predecoded=joined", self.request.id);
-                }
-                Pixels::Source(source)
-            } else {
-                LoupeStage::FullDecodeStarted.record(id);
-                let decoded = if self.initial.is_some() {
-                    oxy_media::zoom_artifact_source(&bytes, &result, cancelled)
-                } else {
-                    oxy_media::full_artifact_source(&bytes, &result, cancelled)
-                };
-                Pixels::Source(decoded.map_err(|e| e.to_string())?)
-            };
+        let centered = self.initial.is_some();
+        let mut pixels = if let Some(warm) =
+            self.warm.take(&self.request.path, &bytes, result.geometry)
+        {
+            if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
+                println!("selection={} predecoded=hit", self.request.id);
+            }
+            warm
+        } else if let Some(source) = identity.as_ref().and_then(|key| {
+            self.warm
+                .join(self.request.id, key, &bytes, centered, cancelled)
+        }) {
+            if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
+                println!("selection={} predecoded=joined", self.request.id);
+            }
+            Pixels::Source(source)
+        } else {
+            LoupeStage::FullDecodeStarted.record(id);
+            let decoded = oxy_media::zoom_artifact_source(&bytes, &result, || centered, cancelled);
+            Pixels::Source(decoded.map_err(|e| e.to_string())?)
+        };
         pixels.record_storage(id, bytes.capacity());
         drop(bytes);
         let (width, height) = pixels.dimensions();

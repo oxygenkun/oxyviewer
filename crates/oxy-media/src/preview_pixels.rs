@@ -197,27 +197,38 @@ pub fn full_artifact_source(
     artifact_source(bytes, result, DecodeCheck::Single(&cancelled))
 }
 
-/// A selected zoom may borrow the existing JPEG helper. Both halves
-/// must be able to check the selection and shutdown independently.
+/// Recheck zoom ownership at color conversion, after native decode.
+/// Both halves check the selection and shutdown independently.
 pub fn zoom_artifact_source(
     bytes: &[u8],
     result: &crate::types::PreviewResult,
+    zooming: impl Fn() -> bool,
     cancelled: impl Fn() -> bool + Sync,
 ) -> Result<NativePixels, MediaError> {
-    artifact_source(bytes, result, DecodeCheck::Zoom(&cancelled))
+    artifact_source(
+        bytes,
+        result,
+        DecodeCheck::Zoom {
+            requested: &zooming,
+            cancelled: &cancelled,
+        },
+    )
 }
 
 #[derive(Clone, Copy)]
 enum DecodeCheck<'a> {
     Single(&'a dyn Fn() -> bool),
-    Zoom(&'a (dyn Fn() -> bool + Sync)),
+    Zoom {
+        requested: &'a dyn Fn() -> bool,
+        cancelled: &'a (dyn Fn() -> bool + Sync),
+    },
 }
 
 impl<'a> DecodeCheck<'a> {
     fn cancellation(self) -> &'a dyn Fn() -> bool {
         match self {
             Self::Single(check) => check,
-            Self::Zoom(check) => check,
+            Self::Zoom { cancelled, .. } => cancelled,
         }
     }
 }

@@ -591,7 +591,15 @@ impl Services {
                     let start = trace.then(std::time::Instant::now);
                     let bytes = Arc::new(bytes);
                     let decoding = key.and_then(|key| cache.decoding(generation, key, &bytes));
-                    let source = oxy_media::full_artifact_source(&bytes, &result, || {
+                    // A selected Full may claim these bytes during native decode.
+                    // Only lend the JPEG helper to a current centered zoom.
+                    let zooming = || {
+                        decoding
+                            .as_ref()
+                            .and_then(|d| d.zoom_owner())
+                            .is_some_and(|owner| neighbor_selection.current(owner))
+                    };
+                    let source = oxy_media::zoom_artifact_source(&bytes, &result, zooming, || {
                         app.runtime.is_stopping()
                             || !(speculative()
                                 || decoding

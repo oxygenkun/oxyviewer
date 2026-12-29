@@ -18,7 +18,12 @@ pub(crate) struct Decoding {
 
 enum Claim {
     Open,
-    Waiting(usize, Selection, mpsc::SyncSender<NativePixels>),
+    Waiting {
+        id: usize,
+        selection: Selection,
+        centered: bool,
+        tx: mpsc::SyncSender<NativePixels>,
+    },
     Finished,
 }
 
@@ -37,7 +42,7 @@ impl Waiter {
             return;
         };
         let mut claim = producer.claim.lock().unwrap();
-        if matches!(&*claim, Claim::Waiting(id, selection, _)
+        if matches!(&*claim, Claim::Waiting { id, selection, .. }
             if *id == self.owner && selection.generation == self.generation)
         {
             let old = std::mem::replace(&mut *claim, Claim::Open);
@@ -50,23 +55,40 @@ impl Waiter {
 impl Decoding {
     #[cfg(test)]
     pub(super) fn has_waiter(&self) -> bool {
-        matches!(*self.claim.lock().unwrap(), Claim::Waiting(..))
+        matches!(*self.claim.lock().unwrap(), Claim::Waiting { .. })
     }
 
     pub(crate) fn owner(&self) -> Option<usize> {
+        self.current().map(|(id, _)| id)
+    }
+
+    pub(crate) fn zoom_owner(&self) -> Option<usize> {
+        self.current()
+            .and_then(|(id, centered)| centered.then_some(id))
+    }
+
+    fn current(&self) -> Option<(usize, bool)> {
         // join() takes the cache lock first. Release the claim before
         // consulting the selection on both producer paths.
-        let (id, selection) = match &*self.claim.lock().unwrap() {
-            Claim::Waiting(id, selection, _) => (*id, selection.clone()),
+        let (id, selection, centered) = match &*self.claim.lock().unwrap() {
+            Claim::Waiting {
+                id,
+                selection,
+                centered,
+                ..
+            } => (*id, selection.clone(), *centered),
             _ => return None,
         };
-        selection.current().then_some(id)
+        selection.current().then_some((id, centered))
     }
 
     // Seal the handoff even if the producer finished during a byte comparison.
     pub(crate) fn finish(&self) -> Option<(usize, mpsc::SyncSender<NativePixels>)> {
         let claim = std::mem::replace(&mut *self.claim.lock().unwrap(), Claim::Finished);
-        let Claim::Waiting(id, selection, tx) = claim else {
+        let Claim::Waiting {
+            id, selection, tx, ..
+        } = claim
+        else {
             return None;
         };
         selection.current().then_some((id, tx))
@@ -100,6 +122,7 @@ impl Warm {
         id: usize,
         key: &Identity,
         bytes: &[u8],
+        centered: bool,
         cancelled: impl Fn() -> bool,
     ) -> Option<NativePixels> {
         let (decoding, selection) = {
@@ -128,7 +151,12 @@ impl Warm {
                 owner: id,
                 generation: selection.generation,
             };
-            *claim = Claim::Waiting(id, selection.clone(), tx);
+            *claim = Claim::Waiting {
+                id,
+                selection: selection.clone(),
+                centered,
+                tx,
+            };
             state.waiter = Some(waiter.clone());
             waiter
         };
