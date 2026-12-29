@@ -1145,11 +1145,11 @@ mod tests {
     fn filmstrip_uses_its_own_speed_and_releases_direction_on_grid_return() {
         use std::time::Duration;
         let order: Vec<_> = (0..30).collect();
-        for (ms, expected) in [(100, [9, 8, 7, 6]), (10, [9, 8, 16, 17])] {
+        for (ms, expected) in [(100, [9, 8, 7, 6]), (10, [9, 8, 15, 16])] {
             let mut grid = Grid {
                 shown: false,
                 columns: 2,
-                visible: 10..16,
+                visible: 10..15,
                 ..Default::default()
             };
             let now = Instant::now();

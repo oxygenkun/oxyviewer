@@ -48,6 +48,11 @@ struct StripGeometry {
     inset: f32,
 }
 
+struct StripCells {
+    mounted: Range<usize>,
+    visible: Range<usize>,
+}
+
 impl StripGeometry {
     fn left(self, index: usize) -> f32 {
         self.inset + index as f32 * (self.edge + self.gap)
@@ -57,12 +62,17 @@ impl StripGeometry {
         self.left(len.saturating_sub(1)) + self.edge + self.inset
     }
 
-    fn range(self, offset: f32, len: usize) -> Range<usize> {
+    fn cells(self, offset: f32, len: usize) -> StripCells {
         let stride = self.edge + self.gap;
         let start = ((offset - self.inset).max(0.) / stride).floor() as usize;
-        // Keep one extra thumbnail at the trailing edge, as in Kit's list.
         let end = ((offset + self.viewport - self.inset) / stride).ceil() as usize;
-        start.min(len)..(end + 1).min(len)
+        // Keep Kit's trailing overscan mounted. Neither that cell nor a cell
+        // ending in the gap at the left edge should claim a visible slot.
+        let in_gap = offset >= self.left(start) + self.edge;
+        StripCells {
+            mounted: start.min(len)..(end + 1).min(len),
+            visible: (start + usize::from(in_gap)).min(len)..end.min(len),
+        }
     }
 }
 
@@ -73,7 +83,7 @@ struct Filmstrip {
 }
 
 impl Filmstrip {
-    fn layout(&mut self, geometry: StripGeometry, position: usize, len: usize) -> Range<usize> {
+    fn layout(&mut self, geometry: StripGeometry, position: usize, len: usize) -> StripCells {
         let anchor = (position, geometry);
         let current = -f32::from(self.scroll.offset().x);
         let offset = if self.anchor == Some(anchor) {
@@ -88,7 +98,7 @@ impl Filmstrip {
         if offset != current {
             self.scroll.set_offset(point(px(-offset), px(0.)));
         }
-        geometry.range(offset, len)
+        geometry.cells(offset, len)
     }
 }
 
@@ -635,10 +645,10 @@ impl Viewer {
         let state = window.use_keyed_state(("filmstrip", self.grid.epoch), cx, |_, _| {
             Filmstrip::default()
         });
-        let (scroll, range) = state.update(cx, |strip, _| {
+        let (scroll, cells) = state.update(cx, |strip, _| {
             let anchored = strip.anchor == Some((position, geometry));
             let before = strip.scroll.offset().x;
-            let range = strip.layout(geometry, position, len);
+            let cells = strip.layout(geometry, position, len);
             let offset = strip.scroll.offset().x;
             let motion = self.grid.thumbnail_motion();
             // Recentring and clamping after deletion are not user motion.
@@ -650,16 +660,16 @@ impl Viewer {
                 geometry.viewport,
                 std::time::Instant::now(),
             );
-            (strip.scroll.clone(), range)
+            (strip.scroll.clone(), cells)
         });
-        self.photo_viewport(range.clone());
+        self.photo_viewport(cells.visible);
         self.pump(cx);
         self.summaries(cx);
         let track = div()
             .relative()
             .w(px(geometry.content_width(len)))
             .h_full()
-            .children(range.filter_map(|index| {
+            .children(cells.mounted.filter_map(|index| {
                 let i = if snapshot {
                     self.session.loaded(index).then_some(index)?
                 } else {
@@ -710,17 +720,34 @@ mod tests {
     };
 
     #[test]
+    fn filmstrip_prioritizes_only_intersecting_cells() {
+        let cells = STRIP.cells(1349., 30);
+        assert_eq!(cells.mounted, 10..16);
+        assert_eq!(cells.visible, 10..15);
+
+        let left = STRIP.left(10) + STRIP.edge;
+        assert_eq!(STRIP.cells(left - 0.5, 30).visible.start, 10);
+        assert_eq!(STRIP.cells(left, 30).visible.start, 11);
+        assert_eq!(STRIP.cells(left + 1., 30).mounted.start, 10);
+        let right = STRIP.left(15) - STRIP.viewport;
+        assert_eq!(STRIP.cells(right, 30).visible.end, 15);
+        assert_eq!(STRIP.cells(right + 0.5, 30).visible.end, 16);
+        assert_eq!(STRIP.cells(0., 2).visible, 0..2);
+        assert_eq!(STRIP.cells(0., 0).visible, 0..0);
+    }
+
+    #[test]
     fn filmstrip_keeps_manual_scroll_through_append_and_delete() {
         let mut strip = Filmstrip::default();
-        assert_eq!(strip.layout(STRIP, 0, 20), 0..6);
+        assert_eq!(strip.layout(STRIP, 0, 20).mounted, 0..6);
         strip.scroll.set_offset(point(px(-1349.), px(0.)));
         for len in [20, 100_000, 99_999, 20] {
-            assert_eq!(strip.layout(STRIP, 0, len), 10..16);
+            assert_eq!(strip.layout(STRIP, 0, len).mounted, 10..16);
             assert_eq!(strip.scroll.offset().x, px(-1349.));
         }
-        assert_eq!(strip.layout(STRIP, 0, 10), 5..10);
+        assert_eq!(strip.layout(STRIP, 0, 10).mounted, 5..10);
         assert_eq!(strip.scroll.offset().x, px(-753.));
-        assert_eq!(strip.layout(STRIP, 0, 2), 0..2);
+        assert_eq!(strip.layout(STRIP, 0, 2).mounted, 0..2);
         assert_eq!(strip.scroll.offset().x, px(0.));
     }
 
@@ -728,8 +755,8 @@ mod tests {
     fn filmstrip_centers_selection_and_clamps_both_ends_of_large_folders() {
         let mut strip = Filmstrip::default();
         let len = 100_000;
-        assert_eq!(strip.layout(STRIP, len - 1, len), len - 5..len);
-        let range = strip.layout(STRIP, 100, len);
+        assert_eq!(strip.layout(STRIP, len - 1, len).mounted, len - 5..len);
+        let range = strip.layout(STRIP, 100, len).mounted;
         assert!(range.contains(&100) && range.len() <= 7);
         let center = STRIP.left(100) + STRIP.edge / 2.;
         assert_eq!(center + f32::from(strip.scroll.offset().x), 300.);
@@ -739,7 +766,7 @@ mod tests {
         };
         strip.layout(resized, 100, len);
         assert_eq!(center + f32::from(strip.scroll.offset().x), 210.);
-        assert_eq!(strip.layout(resized, 0, len).start, 0);
+        assert_eq!(strip.layout(resized, 0, len).mounted.start, 0);
         assert_eq!(strip.scroll.offset().x, px(0.));
     }
 
