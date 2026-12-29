@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkReplayDisplay, slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
+import { checkReplaySetup, slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
 import { zoomReport } from "./zoom-report.mjs";
 import { checkWindowDisplay } from "./window-display.mjs";
 
@@ -19,14 +19,25 @@ test("Window checks only stop for a confirmed lock on the active macOS console",
   assert.equal(calls, 0);
 });
 
+test("rejects a file filter on the scenario-wide completion mark before opening the window", () => {
+  const scenario = { resourceStress: "filmstrip-scroll", awaitMarks: ["resource:stress-complete"] };
+  let checks = 0;
+  const check = () => { checks++; };
+  assert.throws(() => checkReplaySetup({ ...scenario, selectName: "A.ARW" }, check), /remove selectName/);
+  assert.equal(checks, 0);
+  checkReplaySetup(scenario, check);
+  assert.equal(checks, 1);
+  checkReplaySetup({ selectName: "A.ARW", awaitMarks: ["image:loaded"] }, check);
+});
+
 test("WebView checks for a locked console before zoom, mixed browsing and scroll replays", () => {
   const locked = () => { throw new Error("display locked"); };
   for (const resourceStress of ["loupe-early", "loupe-tour", "loupe-rapid", "loupe-pan", "loupe-zoom",
     "mixed-control", "mixed-browse", "filmstrip-scroll", "grid-scroll"]) {
-    assert.throws(() => checkReplayDisplay({ resourceStress }, locked), /display locked/);
+    assert.throws(() => checkReplaySetup({ resourceStress }, locked), /display locked/);
   }
-  checkReplayDisplay({}, locked);
-  checkReplayDisplay({ resourceStress: "folder-thumbnails" }, locked);
+  checkReplaySetup({}, locked);
+  checkReplaySetup({ resourceStress: "folder-thumbnails" }, locked);
 });
 
 function sample(selection = 1, file = "one.HIF", delay = 0) {

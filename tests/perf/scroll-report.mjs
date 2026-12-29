@@ -43,6 +43,39 @@ function dispatchByPhase(marks, surface, trace) {
   return phases;
 }
 
+// WebView samples every eighth step, then polls after stopping. A photo
+// already displayed on the last step did not wait for that first poll.
+function attachCoverage(phases, marks, surface) {
+  const last = new Map();
+  for (const { name, detail } of marks) {
+    if (name !== surface + ":moving" && name !== surface + ":ready") continue;
+    if (!Number.isInteger(detail?.phase)) continue;
+    const phase = phases[detail.phase];
+    if (!phase) throw new Error("Unknown scroll coverage phase");
+    const { count, displayed, step, firstReadyMs, allReadyMs } = detail;
+    if (name === surface + ":moving") {
+      if (!Number.isInteger(step) || step < 1 || step > phase.speeds.length ||
+          !Number.isInteger(count) || count < 0 ||
+          !Number.isInteger(displayed) || displayed < 0 || displayed > count ||
+          step <= (last.get(phase)?.step ?? 0)) {
+        throw new Error("Invalid scroll coverage sample");
+      }
+      last.set(phase, detail);
+      const coverage = phase.coverage ??= { photoSamples: 0, emptyPhotoSamples: 0, noImageAfterStopMs: null };
+      if (count > 0) {
+        coverage.photoSamples++;
+        if (!displayed) coverage.emptyPhotoSamples++;
+      }
+      continue;
+    }
+    const final = last.get(phase);
+    if (!final || final.step !== phase.speeds.length || !final.count || !count) continue;
+    if (!Number.isFinite(firstReadyMs) || firstReadyMs < 0 ||
+        !Number.isFinite(allReadyMs) || allReadyMs < firstReadyMs) continue;
+    phase.coverage.noImageAfterStopMs = final.displayed ? 0 : firstReadyMs;
+  }
+}
+
 export function scrollReport(text, nativeTrace) {
   const traces = [...text.matchAll(/^scroll_trace=(.*)$/gm)];
   if (traces.length > 1) throw new Error("Expected one GPUI scroll trace per log");
@@ -85,6 +118,7 @@ export function scrollReport(text, nativeTrace) {
     }
     previous = { t, scrollOffset };
   }
+  if (!traces.length) attachCoverage(phases, marks, surface);
   if (nativeTrace !== undefined) {
     if (traces.length) throw new Error("A separate native trace requires WebView JSON");
     const dispatch = dispatchByPhase(marks, surface, nativeTrace);

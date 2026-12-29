@@ -40,6 +40,28 @@ function sample(phase, step, t, scrollOffset, viewportSize = 100) {
     detail: { phase, step: step || undefined, scrollOffset, viewportSize } };
 }
 
+test("coverage separates a blank stop from polling delay, folders and missing observations", () => {
+  const run = (count, displayed, ready = true, extraStep = false) => {
+    const marks = [
+      sample(0, 0, 0, 0), sample(0, 1, 20, 100),
+      { name: "grid-scroll:moving", detail: { phase: 0, step: 1, count: 3, displayed: 0 } },
+      sample(0, 2, 40, 200),
+      { name: "grid-scroll:moving", detail: { phase: 0, step: 2, count, displayed, folders: 1 } },
+    ];
+    if (extraStep) marks.push(sample(0, 3, 60, 300));
+    if (ready) marks.push({ name: "grid-scroll:ready", detail: {
+      phase: 0, count, firstReadyMs: count ? 51 : null, allReadyMs: 76, assets: ["private"],
+    } });
+    return scrollReport(JSON.stringify({ marks })).phases[0].coverage;
+  };
+  assert.deepEqual(run(3, 0), { photoSamples: 2, emptyPhotoSamples: 2, noImageAfterStopMs: 51 });
+  assert.deepEqual(run(3, 1), { photoSamples: 2, emptyPhotoSamples: 1, noImageAfterStopMs: 0 });
+  assert.deepEqual(run(0, 0), { photoSamples: 1, emptyPhotoSamples: 1, noImageAfterStopMs: null });
+  assert.equal(run(3, 0, false).noImageAfterStopMs, null);
+  assert.equal(run(3, 0, true, true).noImageAfterStopMs, null);
+  assert.throws(() => run(1, 2), /coverage sample/);
+});
+
 test("WebView uses observed intervals and viewport sizes without counting readiness pauses", () => {
   const marks = [
     sample(0, 0, 10, 20), sample(0, 1, 30, 30), sample(0, 2, 70, 230, 200),

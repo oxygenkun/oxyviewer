@@ -512,6 +512,13 @@ node tests/perf/scroll-report.mjs target/gpui-scroll.log
 node tests/perf/scroll-report.mjs tests/perf/.reports/manual-folder.run1.json tests/perf/.reports/filmstrip-scroll-hif.run1.json
 ```
 
+WebView 同时输出各段 [`coverage`](research/2026-12-29-grid-work.md#webview-coverage-after-stopping)。
+每八步观察一次，`photoSamples` 是可见照片或封面数量大于零的采样次数，
+`emptyPhotoSamples` 是其中一张也没加载的次数。`noImageAfterStopMs` 在末步
+已有图时为零，否则取停下后第一次观测到图片的耗时。缺少末步或就绪记录、
+仅含文件夹时为空。不能由离散采样推算滚动中的连续空白时长。
+等待 `resource:stress-complete` 的配置须省略 `selectName`，场景完成事件没有文件名。
+
 每个文件独立报告各段 `viewportsPerSecond`。取两次偏移之差的绝对值，除以本步
 视口尺寸和实际间隔秒数。静止步计零，保留上次方向，`reversals` 标出反向的步号。
 `jumps` 统计单步至少跨一屏的次数。GPUI 的三次跳页各单列一段，从发起到首次

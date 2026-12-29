@@ -565,9 +565,14 @@ export function slowPanSteps(marks) {
   return steps;
 }
 
-// Preserve previous reports when macOS cannot deliver the required frames.
-export function checkReplayDisplay(scenario, check = checkWindowDisplay) {
+// Check before preparing fixtures or replacing any existing reports.
+export function checkReplaySetup(scenario, check = checkWindowDisplay) {
   const mode = scenario.resourceStress;
+  // The harness skips named selection during stress runs. Its completion
+  // mark has no assetName, so the selected-file filter can never match.
+  if (mode && scenario.selectName && scenario.awaitMarks?.includes("resource:stress-complete")) {
+    throw new Error(`${mode}: remove selectName when awaiting resource:stress-complete`);
+  }
   if (mode?.startsWith("loupe-") || mode === "mixed-browse" || mode === "mixed-control"
     || mode === "grid-scroll" || mode === "filmstrip-scroll") check();
 }
@@ -640,7 +645,7 @@ async function main() {
       failures.push(`${name}: unknown scenario`);
       continue;
     }
-    checkReplayDisplay(scenario);
+    checkReplaySetup(scenario);
     let folder;
     try {
       folder = prepareFixture(name, scenario.fixture);
