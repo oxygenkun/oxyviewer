@@ -33,12 +33,13 @@ pub fn analyse_folder(
         .map_err(|error| error.to_string())?;
     operation.update(|status| status.run = Some(run.clone()));
     let result = (|| {
-        crate::people::execution::enrollment::enroll_folder_snapshot(
+        crate::people::execution::enrollment::enroll_snapshot(
             catalog,
             session_id,
             &run,
             &manifest,
             &mut Sink(people),
+            Some(&operation.foreground),
             || operation.is_cancelled(),
         )
         .map_err(|error| error.to_string())?;

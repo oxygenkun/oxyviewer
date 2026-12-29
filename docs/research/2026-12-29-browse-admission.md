@@ -22,3 +22,25 @@ delay. This checks scheduling only. No physical deletion was attempted.
 The check covers callbacks that reach Core. It does not count writes for
 which no callback was registered. Keep the existing [coalescing, leases
 and candidate checks](../PERFORMANCE_INVARIANTS.md#2-快路径中不得遍历整个缓存).
+
+## Enrolling person analysis tasks
+
+The operation already yielded before claiming a detector job. Earlier
+work could still enumerate a folder, check each source and submit
+successive batches while the foreground was busy. The folder worker now
+uses its own process's existing foreground gate for enumeration and
+source checks. Adjacent reads may share an 8 ms slice after a 300 ms
+wait under continuous pressure. A prepared batch can commit. A full
+batch resets admission before reading another file.
+
+Run `enrollment_yields_between_commits_and_progresses_or_cancels_under_pressure`
+with 44 temporary files, six stages per file and an isolated SQLite store.
+Hold the foreground guard after committing task 256. Originally the next
+eight tasks committed 502 µs later in a debug run. With admission they
+committed after at least one quiet period, with the guard still held.
+In a separate run, cancellation during the wait left exactly 256 tasks
+and enumeration unsealed. Both branches passed. The five-second escape
+in the progress case is a test timeout.
+
+These are Core enrollment checks. They do not exercise model execution,
+concurrent use of a GPUI analysis command or a Windows DirectML device.

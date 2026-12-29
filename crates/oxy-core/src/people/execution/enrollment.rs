@@ -3,12 +3,13 @@
 //! work as part of the interactive folder-open path.
 
 use crate::files::{FsCatalog, FsError, observe_file, scan_assets_with_progress_and_cancel};
+use crate::jobs::ForegroundGate;
 use crate::people::types::{
     PersonAnalysisRun, PersonAnalysisState, PersonAnalysisTaskInput, PersonStageKind,
     PipelineManifest,
 };
 use crate::people::{PipelineError, pipeline_fingerprint, require_installable, stage_fingerprint};
-use std::{collections::HashMap, error::Error, path::Path};
+use std::{cell::Cell, collections::HashMap, error::Error, path::Path, time::Instant};
 use thiserror::Error;
 
 const TASK_BATCH_SIZE: usize = 256;
@@ -105,6 +106,18 @@ pub fn enroll_folder_snapshot<S: AnalysisTaskSink>(
     sink: &mut S,
     cancelled: impl Fn() -> bool,
 ) -> Result<usize, AnalysisEnrollmentError<S::Error>> {
+    enroll_snapshot(catalog, session_id, run, manifest, sink, None, cancelled)
+}
+
+pub(super) fn enroll_snapshot<S: AnalysisTaskSink>(
+    catalog: &FsCatalog,
+    session_id: &str,
+    run: &PersonAnalysisRun,
+    manifest: &PipelineManifest,
+    sink: &mut S,
+    foreground: Option<&ForegroundGate>,
+    cancelled: impl Fn() -> bool,
+) -> Result<usize, AnalysisEnrollmentError<S::Error>> {
     let stages = asset_stage_order(manifest)?;
     let fingerprint = pipeline_fingerprint(manifest)?;
     if !matches!(
@@ -117,12 +130,24 @@ pub fn enroll_folder_snapshot<S: AnalysisTaskSink>(
         return Err(AnalysisEnrollmentError::RunMismatch);
     }
     let folder = run.folder_path.as_path();
+    // Share a bounded slice across adjacent reads. A prepared batch can
+    // commit immediately, even if the foreground became busy meanwhile.
+    let admitted_until = Cell::new(None);
+    let cancelled_before_read = || {
+        if let Some(gate) = foreground
+            && admitted_until.get().is_none_or(|end| Instant::now() >= end)
+        {
+            admitted_until.set(gate.admit_scan_slice(&cancelled));
+        }
+        cancelled()
+    };
     // An explicit analysis run must include files added since the browsing
     // cache was filled. Keep this fresh scan separate from the open path.
-    let mut assets = match scan_assets_with_progress_and_cancel(folder, |_| {}, &cancelled) {
-        Err(FsError::Cancelled) => return Err(AnalysisEnrollmentError::Cancelled),
-        result => result?,
-    };
+    let mut assets =
+        match scan_assets_with_progress_and_cancel(folder, |_| {}, cancelled_before_read) {
+            Err(FsError::Cancelled) => return Err(AnalysisEnrollmentError::Cancelled),
+            result => result?,
+        };
     assets.retain(|asset| asset.kind != oxy_media::types::AssetKind::Video);
     assets.sort_unstable_by(|left, right| left.path.cmp(&right.path));
     let fingerprints = stages
@@ -133,7 +158,7 @@ pub fn enroll_folder_snapshot<S: AnalysisTaskSink>(
     let mut enrolled = 0usize;
     let mut previous: Option<&Path> = None;
     for asset in &assets {
-        if cancelled() {
+        if cancelled_before_read() {
             return Err(AnalysisEnrollmentError::Cancelled);
         }
         if asset.path.parent() != Some(folder) || previous == Some(asset.path.as_path()) {
@@ -161,6 +186,7 @@ pub fn enroll_folder_snapshot<S: AnalysisTaskSink>(
                     .enqueue(&run.run_id, &batch)
                     .map_err(AnalysisEnrollmentError::Store)?;
                 batch.clear();
+                admitted_until.set(None);
             }
         }
     }
@@ -193,7 +219,7 @@ mod tests {
 
     struct PeopleSink<'a> {
         people: &'a People,
-        batch_sizes: Vec<usize>,
+        committed: &'a mut dyn FnMut(usize),
     }
 
     impl AnalysisTaskSink for PeopleSink<'_> {
@@ -204,8 +230,9 @@ mod tests {
             run_id: &str,
             tasks: &[PersonAnalysisTaskInput],
         ) -> Result<usize, Self::Error> {
-            self.batch_sizes.push(tasks.len());
-            self.people.enqueue_person_analysis_tasks(run_id, tasks)
+            let count = self.people.enqueue_person_analysis_tasks(run_id, tasks)?;
+            (self.committed)(count);
+            Ok(count)
         }
     }
 
@@ -272,6 +299,19 @@ mod tests {
         }
     }
 
+    fn begin(folder: &Path, pipeline: &PipelineManifest) -> (People, PersonAnalysisRun) {
+        let people = testing::in_memory();
+        let run = people
+            .begin_person_analysis(&BeginPersonAnalysis {
+                folder_path: folder.to_owned(),
+                pipeline_id: pipeline.pipeline_id.clone(),
+                pipeline_fingerprint: pipeline_fingerprint(pipeline).unwrap(),
+                request_id: "enroll".into(),
+            })
+            .unwrap();
+        (people, run)
+    }
+
     #[test]
     fn enrolls_current_layer_in_bounded_batches_with_real_revisions() {
         let temporary = tempfile::tempdir().unwrap();
@@ -304,24 +344,17 @@ mod tests {
                 > ordered.iter().position(|id| id == "body").unwrap()
         );
 
-        let people = testing::in_memory();
-        let run = people
-            .begin_person_analysis(&BeginPersonAnalysis {
-                folder_path: folder.clone(),
-                pipeline_id: pipeline.pipeline_id.clone(),
-                pipeline_fingerprint: pipeline_fingerprint(&pipeline).unwrap(),
-                request_id: "enroll-once".into(),
-            })
-            .unwrap();
+        let (people, run) = begin(&folder, &pipeline);
+        let mut batches = Vec::new();
         let mut sink = PeopleSink {
             people: &people,
-            batch_sizes: Vec::new(),
+            committed: &mut |count| batches.push(count),
         };
         let enrolled =
             enroll_folder_snapshot(&catalog, &session.id, &run, &pipeline, &mut sink, || false)
                 .unwrap();
         assert_eq!(enrolled, 44 * 6);
-        assert_eq!(sink.batch_sizes, vec![256, 8]);
+        assert_eq!(batches, [256, 8]);
         let current = people.get_person_analysis(&run.run_id).unwrap();
         assert!(!current.enumeration_complete);
         assert_eq!(current.total_tasks, enrolled as u64);
@@ -345,6 +378,66 @@ mod tests {
     }
 
     #[test]
+    fn enrollment_yields_between_commits_and_progresses_or_cancels_under_pressure() {
+        use std::time::Duration;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let folder = temporary.path().canonicalize().unwrap();
+        for index in 0..44 {
+            fs::write(folder.join(format!("{index:03}.jpg")), b"image").unwrap();
+        }
+        let catalog = FsCatalog::default();
+        let session = catalog.open_folder(&folder).unwrap();
+        let pipeline = manifest();
+        for cancel in [false, true] {
+            let (people, run) = begin(&folder, &pipeline);
+            let foreground = ForegroundGate::default();
+            let mut reading = None;
+            let started = Cell::new(None);
+            let mut batches = Vec::new();
+            let mut sink = PeopleSink {
+                people: &people,
+                committed: &mut |count| {
+                    batches.push(count);
+                    if batches.len() == 1 {
+                        reading = Some(foreground.enter_continuation());
+                        started.set(Some(Instant::now()));
+                    } else {
+                        let delay = started.get().unwrap().elapsed();
+                        assert!(delay >= ForegroundGate::QUIET_PERIOD, "{delay:?}");
+                    }
+                },
+            };
+            let timeout = if cancel {
+                Duration::from_millis(10)
+            } else {
+                Duration::from_secs(5)
+            };
+            let result = enroll_snapshot(
+                &catalog,
+                &session.id,
+                &run,
+                &pipeline,
+                &mut sink,
+                Some(&foreground),
+                || started.get().is_some_and(|at| at.elapsed() >= timeout),
+            );
+            assert!(reading.is_some() && foreground.is_busy());
+            let pending = people.get_person_analysis(&run.run_id).unwrap();
+            assert!(!pending.enumeration_complete);
+            if cancel {
+                assert!(matches!(result, Err(AnalysisEnrollmentError::Cancelled)));
+                assert_eq!(batches, [256]);
+                assert_eq!(pending.total_tasks, 256);
+            } else {
+                assert_eq!(result.unwrap(), 44 * 6);
+                assert_eq!(batches, [256, 8]);
+                assert_eq!(pending.total_tasks, 264);
+            }
+        }
+    }
+
+    #[test]
     fn cancellation_leaves_run_unsealed() {
         let temporary = tempfile::tempdir().unwrap();
         let folder = temporary.path().canonicalize().unwrap();
@@ -352,18 +445,10 @@ mod tests {
         let catalog = FsCatalog::default();
         let session = catalog.open_folder(&folder).unwrap();
         let pipeline = manifest();
-        let people = testing::in_memory();
-        let run = people
-            .begin_person_analysis(&BeginPersonAnalysis {
-                folder_path: folder,
-                pipeline_id: pipeline.pipeline_id.clone(),
-                pipeline_fingerprint: pipeline_fingerprint(&pipeline).unwrap(),
-                request_id: "cancel-enroll".into(),
-            })
-            .unwrap();
+        let (people, run) = begin(&folder, &pipeline);
         let mut sink = PeopleSink {
             people: &people,
-            batch_sizes: Vec::new(),
+            committed: &mut |_| panic!("cancelled enrollment committed a batch"),
         };
         assert!(matches!(
             enroll_folder_snapshot(&catalog, &session.id, &run, &pipeline, &mut sink, || true),
