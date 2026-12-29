@@ -687,20 +687,20 @@ impl Services {
                     if app.runtime.is_stopping() {
                         break;
                     }
-                    let current = neighbor_selection.current(id);
                     if let Some(entry) = pending {
-                        if entry.available(current).is_some() {
+                        if entry.available(neighbor_selection.current(id)).is_some() {
                             entry.put(&bytes, result.geometry, pixels);
                         }
-                    } else if current
-                        && let Some(entry) = cache.publishing(
-                            generation,
-                            rank,
-                            projection.path,
-                            pixels.dimensions(),
-                            false,
-                        )
+                    } else if let Some(entry) = cache.publishing(
+                        generation,
+                        rank,
+                        projection.path,
+                        pixels.dimensions(),
+                        false,
+                    ) && neighbor_selection.current(id)
                     {
+                        // Register before checking the selection. A new Full
+                        // can now revoke us even while hashing the source.
                         entry.put(&bytes, result.geometry, pixels);
                     }
                 }
@@ -808,11 +808,13 @@ impl Services {
     ) {
         let (output, rx) = async_channel::bounded(crate::loupe::full::SMALL_TILE_SLOTS);
         let (tx, events) = mpsc::channel();
+        let selection_generation = self.warm.selection_generation();
         let job = self.selected.0.lock().unwrap().as_mut().map(|active| {
             active.full = Some(tx);
             crate::loupe::full::Job {
                 initial,
                 warm: self.warm.clone(),
+                selection_generation,
                 request: active.request.clone(),
                 events,
                 output,

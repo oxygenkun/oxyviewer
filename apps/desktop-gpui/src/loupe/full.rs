@@ -68,6 +68,7 @@ fn try_send(
 pub struct Job {
     pub initial: Option<CenteredActual>,
     pub warm: crate::loupe::warm::Warm,
+    pub selection_generation: u64,
     pub request: Request,
     pub events: mpsc::Receiver<CoreEvent>,
     pub output: async_channel::Sender<Update>,
@@ -357,9 +358,12 @@ impl Job {
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }
         let centered = self.initial.is_some();
-        let mut pixels = if let Some(warm) =
-            self.warm.take(&self.request.path, &bytes, result.geometry)
-        {
+        let mut pixels = if let Some(warm) = self.warm.take_for(
+            self.selection_generation,
+            &self.request.path,
+            &bytes,
+            result.geometry,
+        ) {
             if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
                 println!("selection={} predecoded=hit", self.request.id);
             }

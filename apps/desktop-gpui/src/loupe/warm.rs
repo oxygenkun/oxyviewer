@@ -405,21 +405,37 @@ impl Warm {
         }
     }
 
-    pub fn take(
+    pub(crate) fn selection_generation(&self) -> u64 {
+        self.0.lock().unwrap().recent.generation
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take(
         &self,
+        path: &Path,
+        bytes: &[u8],
+        geometry: Option<PreviewGeometry>,
+    ) -> Option<Pixels> {
+        self.take_for(self.selection_generation(), path, bytes, geometry)
+    }
+
+    pub(crate) fn take_for(
+        &self,
+        selection_generation: u64,
         path: &Path,
         bytes: &[u8],
         geometry: Option<PreviewGeometry>,
     ) -> Option<Pixels> {
         let entry = {
             let mut state = self.0.lock().unwrap();
-            // Selected Full never waits for a tile conversion. If it got
-            // here first, stop the late writer before decoding locally.
-            if state
-                .publishing
-                .as_ref()
-                .is_some_and(|p| p.selected && p.path == path)
-            {
+            // A late Full from the first visit to A must leave the second
+            // visit's pending and completed neighbors alone after A → B → A.
+            if state.recent.generation != selection_generation {
+                return None;
+            }
+            // Full never waits for tile conversion or a source digest.
+            // Either way the late writer would retain a duplicate.
+            if state.publishing.as_ref().is_some_and(|p| p.path == path) {
                 state.publishing = None;
             }
             let index = state.entries.iter().position(|e| e.path == path)?;
@@ -719,6 +735,50 @@ mod tests {
         cache.clear();
         pending.put(b"same", None, Pixels::Source(rgb()));
         assert!(!cache.contains(&path));
+    }
+
+    #[test]
+    fn selected_full_prevents_a_late_neighbor_digest_from_retaining_pixels() {
+        let cache = Warm::default();
+        let path = PathBuf::from("next.arw");
+        let batch = cache.begin(std::slice::from_ref(&path));
+        let pixels = || Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        for hit in [false, true] {
+            if hit {
+                cache.put(batch, path.clone(), b"same", None, pixels());
+            }
+            let pending = cache
+                .publishing(batch, 0, path.clone(), (5, 7), false)
+                .unwrap();
+            // The neighbor has its pixels, but Full arrives before the digest.
+            cache.select_for(&path, true);
+            assert_eq!(cache.take(&path, b"same", None).is_some(), hit);
+            pending.put(b"same", None, pixels());
+            assert_eq!(cache.retained_sample().0.1, 0);
+            assert!(!cache.contains(&path));
+        }
+    }
+
+    #[test]
+    fn selected_full_leaves_another_path_and_a_later_visit_intact() {
+        let cache = Warm::default();
+        let path = PathBuf::from("first.arw");
+        let other = Path::new("second.arw");
+        let first = cache.select_for(&path, true);
+        cache.select_for(other, true);
+        let batch = cache.begin(std::slice::from_ref(&path));
+        let pending = cache
+            .publishing(batch, 0, path.clone(), (5, 7), false)
+            .unwrap();
+        assert!(cache.take(other, b"same", None).is_none());
+        cache.select_for(&path, true);
+        let stale = || cache.take_for(first.generation, &path, b"same", None);
+        assert!(stale().is_none());
+        let pixels = Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        pending.put(b"same", None, pixels);
+        assert!(stale().is_none());
+        assert!(cache.take(&path, b"same", None).is_some());
+        assert_eq!(cache.retained_sample().0.1, 0);
     }
 
     #[test]

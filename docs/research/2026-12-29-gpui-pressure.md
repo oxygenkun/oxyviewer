@@ -362,3 +362,23 @@ after compilation. The separate quality run passed 15 scene comparisons
 and 40 edge checks in 10.85 s. This measures an atlas mapping under
 injected pressure. Process memory, OS pressure and the standalone video
 transition were outside this check.
+
+## A neighbor finishing its digest after Full
+
+A neighbor can finish preparing pixels and still be hashing its
+compressed source when the user selects it. Register the pending
+publication before the last selection check. If the selected Full
+arrives first, it revokes that pending write whether it found a
+completed entry or will decode locally. Keep the digest and geometry
+check for completed entries. The Full carries the selection generation
+so an old A cannot consume or revoke work for a later A after A → B → A.
+
+A temporary test used the 19,898,689 byte JPEG from the 2043.ARW
+development on this M1. Decode it into an RGBA buffer, register a
+pending neighbor, select A, request Full and let the delayed neighbor
+complete. With the original conversion-only revocation the neighbor
+cache retained all 168,709,632 bytes (7952 × 5304 × 4). With the same
+input and ordering it retained zero. This is a forced ordering. It
+measures neither how often it occurs nor the process peak. The permanent
+small tests also cover a cache hit, an unrelated path and a stale Full
+arriving both before and after publication.

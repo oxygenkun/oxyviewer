@@ -326,6 +326,8 @@ RGB 源和整张 BGRA。其他候选复核整张 BGRA 的保留成本。
 最近一张 JPEG 已解码、[正在转换 BGRA](research/2026-12-29-gpui-window.md#switching-during-jpeg-tile-conversion)
 时，下一次单图选择恰好是它才允许继续转换。此时适屏副本不能抢占它的余额。
 网格选图、再次切图、改预读设置、清空或当前 Full 先取用时停止未完成的转换。
+当前 Full 取用时也撤销[同路径仍在计算摘要的邻图写入](research/2026-12-29-gpui-pressure.md#a-neighbor-finishing-its-digest-after-full)，
+命中和未命中都要检查。先核对选片代次，旧 Full 不能撤销或取走重新选中同一张图后的结果。
 路径相同只允许首帧复查，不能省略完整像素的来源校验，也不能让 Full 等待转换。
 
 GPUI 普通邻图收到[临时 Full](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)后，
