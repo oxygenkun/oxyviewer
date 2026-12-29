@@ -76,7 +76,7 @@ function generatedLevel(method: RenderMethod | undefined): RenderLevel | undefin
   return method?.type === "generatedImage" ? method.requestLevel : undefined;
 }
 
-function keepFolderCopy(asset: AssetSummary, source: string, result?: PreviewResult) {
+function keepFolderCopy(asset: AssetSummary, source: string, result?: PreviewResult, onFailure?: () => void) {
   // The folder transfer may outlive both this mount and the general image cache.
   const id = result?.resource?.resourceId;
   const release = id ? retainMediaResource(id) : undefined;
@@ -84,6 +84,8 @@ function keepFolderCopy(asset: AssetSummary, source: string, result?: PreviewRes
     .finally(release)
     .then(() => { if (getFolderThumbnail(asset)) discardBrowserImageResource(source); })
     .catch((error) => {
+      if (error?.name === "AbortError") return;
+      onFailure?.();
       console.warn(`[OxyPreview] thumbnail retention failed for ${asset.name}`, error);
     });
 }
@@ -283,6 +285,20 @@ export function Thumbnail({
   const [confirmedFull, setConfirmedFull] = useState<string>();
   const waitForLease = releasedFull && releasedFull !== confirmedFull && source === fullSource?.url;
   const pendingSource = !waitForLease && source !== visibleImage?.source ? source : undefined;
+  // The folder owns offscreen thumbnail pixels after this mount leaves.
+  // A visible or selected card can still read the native image immediately.
+  const [failedCopy, setFailedCopy] = useState<string>();
+  const nearbyCopy = enabled && !large && !crossFolder && requestPriority === "nearby"
+    && pendingSource && pendingSource !== failedCopy && generatedSource?.renderLevel === "thumbnail"
+    && generatedSource.resource && isTauri() ? generatedSource : undefined;
+  useLayoutEffect(() => {
+    if (!nearbyCopy) return;
+    let active = true;
+    keepFolderCopy(asset, nearbyCopy.url, nearbyCopy, () => {
+      if (active) setFailedCopy(nearbyCopy.url);
+    });
+    return () => { active = false; };
+  }, [asset, nearbyCopy]);
   const lateBase = decodingFull && preview?.url && preview.url !== pendingSource
     && preview.renderLevel === "thumbnail"
     ? preview : undefined;
@@ -627,7 +643,7 @@ export function Thumbnail({
     >
       {pixels}
       {mirror && createPortal(pixels, mirror)}
-      {pendingSource ? (
+      {pendingSource && !nearbyCopy ? (
         <img
           className="thumbnail__pending-image"
           key={`${asset.id}:${pendingSource}`}

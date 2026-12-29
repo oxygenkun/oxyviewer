@@ -878,6 +878,13 @@ in flight. Visible/nearby requests retain their higher priorities; the schedulin
 scope alone still only adjusts admitted work. This does not recursively enumerate
 subdirectories. Search and filters do not evict retained same-directory thumbnails.
 
+A nearby offscreen card can start the current folder's Blob transfer
+directly from a native thumbnail. Its lease follows the transfer across
+unmount. This avoids a second protocol read for a hidden image on the
+same card. A visible or selected card can still show the native image
+while that transfer is pending. A failed copy can fall back to loading
+the image directly. See [the protocol read counts](research/2026-12-29-grid-work.md#offscreen-thumbnail-transfers).
+
 Small encoded thumbnails are fetched into a browser-owned Blob and decoded once.
 At up to 512 pixels on the longest edge, that Blob URL and decoded image are
 retained directly; no Canvas/PNG round trip is needed. Larger images are reduced

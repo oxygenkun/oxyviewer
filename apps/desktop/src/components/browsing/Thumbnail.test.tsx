@@ -604,6 +604,46 @@ describe("filmstrip thumbnail display retention", () => {
     expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("late");
   });
 
+  it("starts a nearby folder copy before the first load event and keeps its lease on departure", async () => {
+    apiMocks.tauri = true;
+    let finish!: () => void;
+    const transfer = new Promise<void>(resolve => { finish = resolve; });
+    apiMocks.preloadFolderThumbnail.mockReturnValue(transfer);
+    await render("nearby");
+    await act(async () => project(2, "nearby-copy"));
+    expect(apiMocks.preloadFolderThumbnail).toHaveBeenCalledWith(
+      asset, "http://oxy-media.localhost/resource/nearby-copy", undefined,
+    );
+    expect(container.querySelector(".thumbnail__pending-image")).toBeNull();
+    await act(async () => root.render(null));
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("nearby-copy");
+    await act(async () => finish());
+    expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("nearby-copy");
+  });
+
+  it("allows a promoted card to load directly while its folder copy is pending", async () => {
+    apiMocks.tauri = true;
+    let finish!: () => void;
+    apiMocks.preloadFolderThumbnail.mockReturnValue(new Promise<void>(resolve => { finish = resolve; }));
+    project(2, "selected");
+    await render("nearby");
+    await render("visible");
+    expect(container.querySelector(".thumbnail__pending-image")?.getAttribute("src"))
+      .toContain("/resource/selected");
+    await act(async () => finish());
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("selected");
+  });
+
+  it("falls back to the original nearby image if its folder transfer fails", async () => {
+    apiMocks.tauri = true;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    apiMocks.preloadFolderThumbnail.mockRejectedValue(new Error("read failed"));
+    project(2, "retry");
+    await render("nearby");
+    expect(container.querySelector(".thumbnail__pending-image")?.getAttribute("src")).toContain("/resource/retry");
+    expect(apiMocks.releaseMediaResource).not.toHaveBeenCalledWith("retry");
+  });
+
   it("keeps the visible transfer alive after unmount and general image eviction", async () => {
     let finish!: () => void;
     apiMocks.preloadFolderThumbnail.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
