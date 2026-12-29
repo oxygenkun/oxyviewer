@@ -291,7 +291,16 @@ Times in µs below use the same monotonic trace within each process.
 Run 3 cancelled after media returned. The other two cancelled before
 registration. All three still finished the same cache write. The first
 focus proxy across the six sessions was 350/310/295/327/285/307 ms.
-This is a lifecycle check. The console remained locked.
+This is a lifecycle check. The console remained locked for these runs.
+
+After the console unlocked, run the same 12 photos in two fresh
+Release windows at `40efec94` with both trace flags. All 24 operations
+completed. There were no dropped trace events or outstanding leases.
+Neither session hit the rejection race. The first input had no base.
+Response was 162.09/176.25 ms and focus and viewport were
+526.85/426.26 ms. The final 500 ms input had Full ready in both runs.
+Response, focus and viewport were 16.62/16.64 ms. These two sessions
+verify shutdown separately from the offscreen race evidence.
 
 The isolated registry regression also covers an active reader, renewed
 and republished deadlines, unrelated formats, lower levels and skipped
