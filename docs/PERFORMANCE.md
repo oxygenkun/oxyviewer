@@ -360,10 +360,13 @@ Grid thumbnails are independent.
 
 On macOS, [memory pressure](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)
 restricts new predecodes to the nearest position. Critical pressure caps that
-candidate at 128 MiB of retained pixels and pauses new fitted copies. On
-the next foreground load the worker removes unused neighbors and trims
-recent previews. It keeps the selected preview and can retain the latest
-pair for comparisons if both fit in 128 MiB. An in-flight handoff to the
+candidate at 128 MiB of retained pixels and pauses new fitted copies. GPUI
+[rechecks that ceiling](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)
+before submitting a neighbor, at file copy boundaries and at cooperative
+decode checkpoints. On the next foreground load the worker removes
+unused neighbors and trims recent previews. It keeps the selected preview
+and can retain the latest pair for comparisons if both fit in 128 MiB.
+An in-flight handoff to the
 selected Full keeps its original budget. Once pressure returns to normal,
 the first nonempty batch admits one position and subsequent batches add
 one each up to the configured count. There is no background refill.

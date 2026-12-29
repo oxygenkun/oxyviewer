@@ -515,6 +515,7 @@ impl Services {
                     }
                     let request_id = format!("neighbor-{id}-{rank}-{generation}");
                     let service = &app.resource_service;
+                    let permitted = |size| cache.permits_in_flight(generation, kind, rank, size);
                     let result = neighbor_selection.load_neighbor(
                         id,
                         rank,
@@ -523,7 +524,7 @@ impl Services {
                         |path, request_id| {
                             // Register first. A reset before registration invalidates
                             // this generation, a later one cancels the registered ID.
-                            if cache.available_for(generation, rank).is_none() {
+                            if !permitted(hint) {
                                 return Ok(None);
                             }
                             if plan == Admission::CachedOnly {
@@ -540,7 +541,7 @@ impl Services {
                                 },
                                 oxy_core::resources::service::FullPurpose::Neighbor,
                             )?;
-                            if !neighbor_selection.current(id) {
+                            if !neighbor_selection.current(id) || !permitted(hint) {
                                 return Ok(None);
                             }
                             service.resolve_preview(input).map(Some)
@@ -574,11 +575,9 @@ impl Services {
                         continue;
                     }
                     let Some(lease) = lease else { break };
-                    let stale = || {
-                        app.runtime.is_stopping() || cache.available_for(generation, rank).is_none()
-                    };
+                    let speculative = || neighbor_selection.current(id) && permitted(Some(size));
                     let Ok(bytes) = registry.materialize_cancellable(&lease, || {
-                        stale() || !neighbor_selection.current(id)
+                        app.runtime.is_stopping() || !speculative()
                     }) else {
                         break;
                     };
@@ -594,8 +593,7 @@ impl Services {
                     let decoding = key.and_then(|key| cache.decoding(generation, key, &bytes));
                     let source = oxy_media::full_artifact_source(&bytes, &result, || {
                         app.runtime.is_stopping()
-                            || !((neighbor_selection.current(id)
-                                && cache.available_for(generation, rank).is_some())
+                            || !(speculative()
                                 || decoding
                                     .as_ref()
                                     .and_then(|d| d.owner())

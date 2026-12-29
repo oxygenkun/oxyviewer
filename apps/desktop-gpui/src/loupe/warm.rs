@@ -317,6 +317,23 @@ impl Warm {
             .then(|| state.speculative_bytes())
     }
 
+    // At each copy or decode checkpoint recheck the pressure ceiling.
+    // A temporary drop in shared free space only skips this candidate
+    // at admission and publication, without cancelling the whole batch.
+    pub(crate) fn permits_in_flight(
+        &self,
+        generation: u64,
+        kind: AssetKind,
+        rank: usize,
+        size: Option<oxy_media::ImageDimensions>,
+    ) -> bool {
+        let state = self.0.lock().unwrap();
+        let ceiling = state.pressure.speculative_bytes(LIMIT, LIMIT);
+        state.generation == generation
+            && state.pressure.allows(rank)
+            && admission(kind, rank, size, ceiling, 0) != Admission::Skip
+    }
+
     // Fit can enter the shared cache while an artifact is being read.
     // Recheck the actual dimensions even for the nearest neighbor.
     pub(crate) fn can_decode_neighbor(
@@ -517,6 +534,59 @@ mod tests {
         cache.trim_idle();
         assert!(cache.contains(&paths[0]));
         assert!(!cache.contains(&paths[1]));
+    }
+
+    #[test]
+    fn pressure_during_a_neighbor_read_respects_the_new_pixel_limit() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
+        use oxy_media::{ImageOrigin, MediaError, ResourceRegistry, ResourceRegistryLimits};
+
+        let cache = Warm::default();
+        let paths = [PathBuf::from("near.jpg"), PathBuf::from("far.jpg")];
+        let batch = cache.begin(&paths);
+        let size = (8192, 4097).into();
+        let allowed = || cache.permits_in_flight(batch, AssetKind::Jpeg, 0, Some(size));
+        assert!(allowed());
+        cache.pressure_changed(Warning);
+        assert!(allowed());
+        assert!(!cache.permits_in_flight(batch, AssetKind::Jpeg, 1, None));
+
+        // A pressure change at a copy boundary must stop the next block, even
+        // though the nearest slot itself is still eligible.
+        const MIB: usize = 1024 * 1024;
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(4, 4 * MIB));
+        let id = registry
+            .register_encoded(
+                vec![1; MIB + 1].into(),
+                "image/jpeg",
+                size,
+                ImageOrigin::PrimaryImage,
+            )
+            .unwrap()
+            .descriptor
+            .resource_id;
+        let lease = registry.resolve(&id).unwrap();
+        registry.release(&id);
+        let checks = std::cell::Cell::new(0);
+        let read = registry.materialize_cancellable(&lease, || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 2 {
+                cache.pressure_changed(Critical);
+            }
+            !allowed()
+        });
+        assert!(matches!(read, Err(MediaError::Cancelled)));
+        assert_eq!(checks.get(), 2);
+        assert_eq!(registry.stats().materialized_bytes, 0);
+        assert!(cache.permits_in_flight(batch, AssetKind::Jpeg, 0, Some((8192, 4096).into())));
+        assert!(!allowed());
+        cache.pressure_changed(Normal);
+        assert!(allowed());
+        assert_eq!(registry.materialize(&lease).unwrap().len(), MIB + 1);
+        drop(lease);
+        assert_eq!(registry.stats().read_leased, 0);
+        cache.begin(&paths);
+        assert!(!allowed());
     }
 
     #[test]

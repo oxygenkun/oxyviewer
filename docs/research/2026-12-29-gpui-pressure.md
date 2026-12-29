@@ -190,3 +190,43 @@ The default short suite also checks a simulated interim reply with a
 prepared request. Critical cleanup withdraws the second slot, preserves
 the first for a subsequent explicit reset and leaves another ID for the
 same file usable.
+
+## Pressure during a neighbor read
+
+The nearest position can stay eligible while its pixel allowance shrinks.
+GPUI now checks the pressure limit against the known dimensions before
+Core lookup and submission, at each 1 MiB copy checkpoint and when the
+decoder checks cancellation. The shared-space checks still include the
+input capacity when available. A temporary drop in free space can skip
+one candidate without revoking the remaining batch. A decode already
+claimed by the current Full can finish under foreground ownership.
+
+On the M1 SSD, a temporary Release build based on `5450c8b5` switched
+only this guard. Each offscreen `--perf-rapid` process used isolated state,
+warm OS pages, the Metal atlas and `OXY_GPUI_SLOW_TOUR=1`. Two 500 ms
+selections of `sony_fx3.JPG` preceded `DSC_0293.JPG` (8256 × 5504).
+The test injected Critical at a fixed cancellation check, without
+creating system memory pressure. A used the previous guard and B the new
+one. The measures below count application copies and decoder time.
+
+| Injection | Order | A | B |
+| --- | --- | --- | --- |
+| After the first block | AB, BA, AB | 24,226,941 bytes in 4865 / 4328 / 4548 µs | 1,048,576 bytes in 817 / 834 / 722 µs |
+| After reading, just before JPEG decode | BA, AB, BA | 136,323,072 RGB bytes discarded after 339,057 / 343,820 / 362,182 µs | No pixels returned, 7 / 7 / 7 µs |
+
+The requested file length was identical. Neither arm started a decode
+in the first experiment. With the smaller `canon_eos_r6.JPG` at the second
+checkpoint, both arms retained 79,847,424 bytes and the following selection
+hit the predecode. All 14 traces drained without dropped events, remaining
+leases or readers.
+
+| Final selection, ms | Response A → B | Focus and viewport A → B |
+| --- | --- | --- |
+| First block | 28.30 / 27.81 / 26.61 → 27.62 / 27.48 / 26.97 | 422.31 / 402.33 / 404.65 → 403.11 / 404.85 / 407.68 |
+| Before decode | 28.31 / 29.19 / 26.38 → 27.90 / 26.69 / 27.98 | 409.57 / 414.73 / 421.42 → 411.56 / 385.89 / 410.79 |
+| Canon control | 26.33 → 26.12 | 71.87 → 67.31 |
+
+This demonstrates avoided work. The short replay cannot establish a
+window latency gain, physical disk traffic or interruption of a native
+call already in progress. A registry regression tests the exact 128 MiB
+limit, one extra row, recovery and generation changes.

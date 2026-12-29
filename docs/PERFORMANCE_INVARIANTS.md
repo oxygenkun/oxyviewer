@@ -267,6 +267,9 @@ macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-t
 macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)。
 回调改变准入并撤销未接管的远邻发布，不扫描缓存。警告时只允许第一个方向槽位，
 严重时新邻图还须满足 128 MiB 的保留上限，暂停打包和写回近期预览。
+已开始的[邻图读取和解码](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)
+在提交前、每块复制和解码取消点复核当前压力上限。共享余量的短时变化
+只影响候选的准入和发布，不能取消整个批次。
 严重时还会[唤醒已有邻图线程](research/2026-12-29-gpui-pressure.md#idle-memory-pressure)，
 不替换待处理的预读批次。该线程开始工作时在同一把锁下复查压力、当前路径和预读方向。
 移出未用远邻，保留当前图和不超过 128 MiB 的首个方向槽位，再按下述规则收缩近期预览。
