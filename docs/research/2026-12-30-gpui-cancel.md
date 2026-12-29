@@ -287,3 +287,71 @@ snapshot also matched the preceding one byte for byte. This test took
 and lease handling (45 checks across three files in 1.28 s). No timing
 claim here extends to a physical display, a different volume class,
 Windows or WebView.
+
+## Centering a TIFF upgrade
+
+Once the pixels were ready, the D850 still took around 100 ms to
+show the center. GPUI already records the most recent unambiguous
+centered 100% view for a RAW interim. Share that selection-scoped hint
+with TIFF. Draws use a nonblocking lock. A return to fit or a pan
+clears the target. A worker that upgraded an interim reads it once
+before the first tile, after learning the actual upright dimensions.
+Direct hits, ongoing streams and HEIF sessions retain their order. No
+extra decode, queue slot or tile copy is needed. HSP uses the TIFF
+asset kind but its exact Full request disallows an interim.
+
+Repeat the local four-photo sequence above. E is the version through
+`6ddf91c5` and F adds the GPUI hint. Use EF, FE, EF, FE, EF, FE.
+The second three pairs reverse the first set because the last HIF
+took longer in two early pairs. It was faster on F in each of the
+three reversals. No Full was ready at input. Each TIFF in F sent the
+focus group first. All 12 sessions closed without outstanding leases,
+reads, jobs or dropped events.
+
+| Median in ms | D850 E | D850 F | Z6 E | Z6 F |
+|---|---:|---:|---:|---:|
+| Input to response | 26.91 | 22.27 | 22.87 | 23.22 |
+| Input to focus | 978.97 | 905.04 | 206.60 | 164.77 |
+| Input to viewport | 992.91 | 905.04 | 206.61 | 164.78 |
+| Pixels ready to focus | 92.32 | 17.88 | 60.41 | 16.14 |
+| Pixels ready to viewport | 110.96 | 17.89 | 60.42 | 16.15 |
+| Pixels ready to Full merge | 170.24 | 183.77 | 70.42 | 75.31 |
+| Selection to Full merge | 1118.67 | 1124.58 | 385.10 | 392.55 |
+
+Keep the change for earlier visible detail. Both TIFF viewports were
+ready sooner in every pair. All-tile delivery took longer. The JPEG
+response median rose from 30.78 to 36.43 ms, with a slow first F
+response of 56.13 ms before either TIFF had been selected. The JPEG
+viewport median went from 196.38 to 194.60 ms. The last HIF viewport
+median went from 336.21 to 311.55 ms. Peak process footprint medians
+were 1,413 and 1,414.5 MiB. These small samples leave the physical
+window, first-response noise and tail latency open.
+
+The first four timing columns below have the same order and units as
+the preceding camera tables. The next two give focus, viewport and
+Full merge from FullPixelsReady. Values use the individual trace
+timestamps before rounding, so printed probe times can differ by
+0.01 ms. Peak is in MiB.
+
+| Run | JPEG 0 | D850 50 | Z6 150 | HIF 500 | D850 after decode | Z6 after decode | Peak |
+|---|---|---|---|---|---|---|---:|
+| E7 | 32.52/184.44/184.45 | 17.87/969.66/990.63 | 22.50/204.79/204.79 | 26.14/341.00/341.01 | 93.92/114.89/176.38 | 51.22/51.23/66.93 | 1410 |
+| E8 | 28.44/207.15/207.16 | 27.06/983.08/1005.02 | 20.26/207.58/207.58 | 19.77/324.43/324.44 | 86.88/108.82/170.08 | 36.70/36.70/46.30 | 1416 |
+| E9 | 37.43/196.16/196.16 | 27.07/987.59/1005.59 | 23.40/234.25/234.25 | 18.75/340.96/340.97 | 96.23/114.22/172.26 | 70.99/71.00/86.29 | 1410 |
+| E10 | 28.36/199.69/199.71 | 15.69/957.30/979.62 | 23.10/198.08/198.09 | 23.48/331.44/331.45 | 90.78/113.10/170.39 | 58.25/58.25/73.90 | 1421 |
+| E11 | 37.40/193.55/193.55 | 27.13/984.14/984.15 | 23.09/205.62/205.63 | 21.26/420.43/420.45 | 93.85/93.86/144.32 | 62.58/62.59/78.02 | 1415 |
+| E12 | 29.05/196.58/196.60 | 26.76/974.87/995.19 | 22.64/209.40/209.41 | 20.89/306.98/306.99 | 85.40/105.72/167.94 | 69.10/69.11/64.92 | 1411 |
+| F7 | 56.13/213.34/213.35 | 22.02/934.64/934.65 | 23.25/161.45/161.45 | 19.15/360.25/360.26 | 31.11/31.12/208.83 | 11.66/11.66/68.67 | 1413 |
+| F8 | 28.09/192.64/192.65 | 17.99/880.40/880.41 | 23.41/167.12/167.13 | 16.61/363.20/363.21 | 13.47/13.48/178.96 | 29.13/29.14/89.68 | 1414 |
+| F9 | 37.89/193.58/193.58 | 27.22/954.95/954.96 | 23.13/165.18/165.18 | 20.38/306.24/306.24 | 26.80/26.81/199.94 | 14.37/14.38/71.30 | 1420 |
+| F10 | 30.43/198.82/198.86 | 14.09/869.55/869.56 | 23.35/164.37/164.37 | 17.45/315.15/315.16 | 12.52/12.53/187.74 | 17.91/17.92/79.31 | 1415 |
+| F11 | 36.42/194.57/194.59 | 26.97/906.25/906.25 | 22.87/185.50/185.50 | 19.21/307.94/307.94 | 18.06/18.07/172.32 | 24.47/24.48/86.10 | 1415 |
+| F12 | 36.44/194.62/194.62 | 22.53/903.83/903.83 | 23.19/162.13/162.14 | 19.07/304.02/304.03 | 17.70/17.71/179.80 | 13.82/13.83/68.35 | 1413 |
+
+The real tile comparison checked every BGRA byte at its original
+coordinates across the first upgrade and a cached open for both TIFFs
+and 2043.ARW. LibRaw handled the RAW after both Apple backends failed.
+All seven focused checks passed. Both Clippy configurations, formatting
+and the 236 enabled GPUI binary tests passed. The 273-test daily run
+took 2.10 s with a warm build. The final video and Metal pass took
+10.16 s, with no mismatches in the 40 edge comparisons.

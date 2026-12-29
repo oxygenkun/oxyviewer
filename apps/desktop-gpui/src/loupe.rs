@@ -1065,11 +1065,16 @@ impl Viewer {
             self.refresh_region(cx);
             dimensions = Some(dims);
             let mut layer = layer;
-            if self.session.current().and_then(AssetKind::from_path) == Some(AssetKind::Raw) {
-                if self.loupe.started.is_some() && self.loupe.size.is_none() && !self.loupe.done {
-                    self.services
-                        .update_raw_view(self.count, self.loupe.centered_actual(zoom, scale));
-                }
+            let kind = self.session.current().and_then(AssetKind::from_path);
+            if matches!(kind, Some(AssetKind::Raw | AssetKind::Tiff))
+                && self.loupe.started.is_some()
+                && self.loupe.size.is_none()
+                && !self.loupe.done
+            {
+                self.services
+                    .update_upgrade_view(self.count, self.loupe.centered_actual(zoom, scale));
+            }
+            if kind == Some(AssetKind::Raw) {
                 let (x, y) = self.loupe.origin;
                 layer = layer.child(
                     div()

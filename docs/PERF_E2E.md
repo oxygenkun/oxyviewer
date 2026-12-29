@@ -431,8 +431,8 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.07 秒，GPUI 205 项、Core 39 项和媒体层 29 项通过，
-20 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 2.10 秒，GPUI 205 项、Core 39 项和媒体层 29 项通过，
+21 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
@@ -611,6 +611,10 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 日常先过滤 `raw_upgrade_uses_only_the_last centered_jpeg_requires centered_jpeg_delivers`。
 比对实拍时，沿用上方命令，把测试名替换为 `centered_raw_upgrade_matches_row_order`。
 需要 `tests/fixtures/cameras/2043.ARW`，覆盖首次显影和第二次命中缓存。编译后原生运行用时 1.53 秒。
+[TIFF 升级](research/2026-12-30-gpui-cancel.md#centering-a-tiff-upgrade)使用同一个目标。
+实拍检查可单独过滤 `centered_tiff_upgrade_matches_row_order` 并加 `--ignored`，
+需要相机目录下的 `nikon_d850.tif` 和 `nikon_z_6.tif`。验证首次放大先送焦点、
+缓存命中沿用行序，以及两次每块像素相同。仅调整统计时可直接复算已有日志。
 
 日常短测使用空文件验证 RAW 取消，使用小像素缓冲验证空闲回收。只核对某条实拍路径时，
 可从下列两条命令中选一条，沿用工作区构建。第一条在临时目录中复制 `2043.ARW`，

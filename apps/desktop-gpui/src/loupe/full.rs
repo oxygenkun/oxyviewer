@@ -394,7 +394,7 @@ impl Job {
         // Use the most recent centered view once, after the upgrade has
         // produced upright pixels. Never reorder a running tile stream.
         let target = if upgrading {
-            selected.raw_view(id)
+            selected.upgrade_view(id)
         } else {
             self.initial
         };
@@ -623,6 +623,12 @@ mod tests {
         compare_camera_tiles(&["2043.ARW"], false);
     }
 
+    #[test]
+    #[ignore = "requires Nikon D850 and Z6 TIFF fixtures"]
+    fn centered_tiff_upgrade_matches_row_order_for_every_camera_tile() {
+        compare_camera_tiles(&["nikon_d850.tif", "nikon_z_6.tif"], false);
+    }
+
     fn compare_camera_tiles(names: &[&str], prefetch: bool) {
         use oxy_core::contracts::AssetKind;
         let _registry = crate::app::services::isolate_preview_registry();
@@ -638,7 +644,10 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
         for (index, name) in names.iter().enumerate() {
             let path = folder.join(name).canonicalize().unwrap();
-            let raw = AssetKind::from_path(&path) == Some(AssetKind::Raw);
+            let upgrade = matches!(
+                AssetKind::from_path(&path),
+                Some(AssetKind::Raw | AssetKind::Tiff)
+            );
             let mut reference = std::collections::BTreeMap::new();
             let mut size = None;
             for pass in 0..2 {
@@ -666,13 +675,13 @@ mod tests {
                 }
                 let request = Request::new(id, path.clone());
                 services.preview(request).recv_blocking().unwrap().unwrap();
-                // Only the first RAW pass upgrades an interim result. Supply
-                // its target after submitting Full, just as the viewer does.
-                let centered = if raw { pass == 0 } else { pass == 1 };
+                // Only the first RAW or TIFF pass upgrades an interim result.
+                // Supply its target after submitting Full, as the viewer does.
+                let centered = if upgrade { pass == 0 } else { pass == 1 };
                 let target = centered.then(|| CenteredActual::new((534., 400.), 2.).unwrap());
-                let updates = if raw {
+                let updates = if upgrade {
                     let updates = services.full();
-                    services.update_raw_view(id, target);
+                    services.update_upgrade_view(id, target);
                     updates
                 } else {
                     services.full_with(Default::default(), target)

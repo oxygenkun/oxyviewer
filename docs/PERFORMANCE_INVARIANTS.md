@@ -255,7 +255,8 @@ GPUI [居中放大 JPEG](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-
 才覆盖焦点（每批 6 项，首批含 Begin），也用同一分组顺序，否则仍按行交付。
 分页另走区域路径。在途放大和平移不重启整图，也不改变这次交付顺序。
 
-[RAW 临时画面升级](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)可能早于用户放大。
+[RAW 临时画面升级](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)和
+[TIFF 临时画面升级](research/2026-12-30-gpui-cancel.md#centering-a-tiff-upgrade)可能早于用户放大。
 完整尺寸到达前，在普通绘制中按选择编号更新已确认的居中 100% 目标，适屏或平移时清除，
 选择锁忙则跳过。升级成功后，在开始交付前读取一次，按最终尺寸复用同一顺序。
 该提示仅影响瓦片顺序。已开始交付的整图、直接满足 Full 的内嵌预览和预转换帧保持原顺序。

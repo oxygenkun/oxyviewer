@@ -55,7 +55,7 @@ struct Active {
     overlap: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
     hsp_revision: Option<std::cell::OnceCell<String>>,
     full: Option<mpsc::Sender<CoreEvent>>,
-    raw_view: Option<CenteredActual>,
+    upgrade_view: Option<CenteredActual>,
     neighbor: Option<NeighborRequest>,
     detail_revision: u64,
 }
@@ -102,13 +102,13 @@ impl Active {
 pub struct Selection(Arc<Mutex<Option<Active>>>);
 
 impl Selection {
-    pub(crate) fn raw_view(&self, id: usize) -> Option<CenteredActual> {
+    pub(crate) fn upgrade_view(&self, id: usize) -> Option<CenteredActual> {
         self.0
             .lock()
             .unwrap()
             .as_ref()
             .filter(|active| active.request.id == id)
-            .and_then(|active| active.raw_view)
+            .and_then(|active| active.upgrade_view)
     }
 
     pub fn current(&self, id: usize) -> bool {
@@ -268,7 +268,7 @@ impl Selection {
             overlap: None,
             hsp_revision: join_hsp.then(Default::default),
             full: None,
-            raw_view: None,
+            upgrade_view: None,
             neighbor: None,
             detail_revision: 0,
         });
@@ -818,13 +818,13 @@ impl Services {
         hint.bytes <= hint.recent.available() && self.selected.prepare_zoom(id, hint.source, None)
     }
 
-    // RAW development can start before the first zoom. A draw must never
+    // RAW and TIFF upgrades can start before zoom. A draw must never
     // wait for the worker in order to suggest a tile order.
-    pub(crate) fn update_raw_view(&self, id: usize, view: Option<CenteredActual>) {
+    pub(crate) fn update_upgrade_view(&self, id: usize, view: Option<CenteredActual>) {
         if let Ok(mut slot) = self.selected.0.try_lock()
             && let Some(active) = slot.as_mut().filter(|a| a.request.id == id)
         {
-            active.raw_view = view;
+            active.upgrade_view = view;
         }
     }
 
@@ -1062,22 +1062,22 @@ mod tests {
         let path = profile.paths().data_dir.join("same.arw");
         let target = CenteredActual::new((880., 640.), 2.);
         services.select(Request::new(1, path.clone()), true);
-        assert!(services.selected.raw_view(1).is_none());
+        assert!(services.selected.upgrade_view(1).is_none());
         // A busy selection is skipped without blocking the draw.
         {
             let _busy = services.selected.0.lock().unwrap();
-            services.update_raw_view(1, target);
+            services.update_upgrade_view(1, target);
         }
-        assert!(services.selected.raw_view(1).is_none());
-        services.update_raw_view(1, target);
-        assert!(services.selected.raw_view(1).is_some());
-        services.update_raw_view(1, None);
-        assert!(services.selected.raw_view(1).is_none());
-        services.update_raw_view(1, target);
+        assert!(services.selected.upgrade_view(1).is_none());
+        services.update_upgrade_view(1, target);
+        assert!(services.selected.upgrade_view(1).is_some());
+        services.update_upgrade_view(1, None);
+        assert!(services.selected.upgrade_view(1).is_none());
+        services.update_upgrade_view(1, target);
         services.select(Request::new(2, path), true);
-        services.update_raw_view(1, target);
-        assert!(services.selected.raw_view(1).is_none());
-        assert!(services.selected.raw_view(2).is_none());
+        services.update_upgrade_view(1, target);
+        assert!(services.selected.upgrade_view(1).is_none());
+        assert!(services.selected.upgrade_view(2).is_none());
         assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 

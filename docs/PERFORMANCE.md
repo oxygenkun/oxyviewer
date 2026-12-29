@@ -436,6 +436,15 @@ when their long edge exceeds 4096 px and no orientation, geometry,
 resize or ICC conversion is required. A tagged PNG or alpha channel
 keeps the existing RGBA path.
 
+On a [TIFF](research/2026-12-30-gpui-cancel.md#centering-a-tiff-upgrade)
+or [RAW](research/2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade)
+interim upgrade, GPUI can learn the centered 100% view while Full is
+in progress. Sample the current selection once before tile delivery.
+Send the focus area, the rest of the viewport, then the remaining tiles.
+Fit, pan and a different selection invalidate the hint. In six pairs
+both Nikon TIFFs showed the viewport sooner. Sending the whole image
+took longer.
+
 For a [centered JPEG at Full submission](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)
 at 100%, the worker delivers tiles intersecting the center first, then
 the rest of the visible area, then the remainder. Each group keeps row
