@@ -4,6 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-29 GPUI delivery and cancellation](2026-12-29-gpui-handoff.md)
 - [2026-12-29 GPUI first window and batch updates](2026-12-29-gpui-window.md)
   measures when a selected thumbnail reaches the first available draw
   and when zoom detail reaches the viewport.

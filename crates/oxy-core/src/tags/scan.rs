@@ -46,6 +46,18 @@ pub(crate) struct WarmScan {
     last: Option<WarmRequest>,
 }
 
+impl WarmScan {
+    fn replace(&mut self, request: WarmRequest) {
+        if self.active.as_ref() == Some(&request) {
+            return;
+        }
+        // A worker may already have broken out of its photo loop. Only
+        // taking the next request can make a cancelled pass active again.
+        self.active = None;
+        self.pending = (self.last.as_ref() != Some(&request)).then_some(request);
+    }
+}
+
 impl TagScanService {
     pub fn status(&self) -> TagScanStatus {
         self.manual.lock().status.clone()
@@ -147,16 +159,11 @@ impl TagScanService {
         snapshot_revision: u64,
     ) -> Result<(), String> {
         let mut state = self.warm.lock();
-        let request = (root, directory, snapshot_revision);
-        if self.runtime.is_stopping() || state.last.as_ref() == Some(&request) {
+        if self.runtime.is_stopping() {
             return Ok(());
         }
-        if state.active.as_ref() == Some(&request) {
-            state.pending = None;
-            return Ok(());
-        }
-        state.pending = Some(request);
-        if state.running {
+        state.replace((root, directory, snapshot_revision));
+        if state.running || state.pending.is_none() {
             return Ok(());
         }
         state.running = true;
@@ -191,12 +198,7 @@ impl TagScanService {
                 request
             };
             let (root, directory, _) = &request;
-            let cancelled = || {
-                self.runtime.is_stopping() || {
-                    let state = self.warm.lock();
-                    state.pending.is_some() || state.active.is_none()
-                }
-            };
+            let cancelled = || self.runtime.is_stopping() || self.warm.lock().active.is_none();
             // The first page may precede the full listing. Wait without a
             // warm-queue or database lock so navigation can supersede us.
             self.foreground.wait_for_background_or_cancel(&cancelled);
@@ -221,8 +223,9 @@ impl TagScanService {
                     &cancelled,
                     None,
                 );
-                if !cancelled() {
-                    self.warm.lock().last = Some(request.clone());
+                let mut state = self.warm.lock();
+                if !self.runtime.is_stopping() && state.active.is_some() {
+                    state.last = state.active.take();
                 }
             }
         }
@@ -496,6 +499,62 @@ mod tests {
             assert_eq!(second.page.items[0].name, names[1]);
             assert!(second.page.next_cursor.is_none());
         }
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn returning_to_an_interrupted_warm_restarts_the_pass() {
+        let root = PathBuf::from("photos");
+        let first = (root.clone(), root.join("a"), 1);
+        let mut state = WarmScan {
+            running: true,
+            active: Some(first.clone()),
+            ..WarmScan::default()
+        };
+        state.replace(first.clone());
+        assert!(state.pending.is_none());
+        assert_eq!(state.active.as_ref(), Some(&first));
+        state.replace((root.clone(), root.join("b"), 2));
+        assert!(state.active.is_none());
+        state.replace(first.clone());
+        assert_eq!(state.pending.as_ref(), Some(&first));
+        assert!(state.active.is_none());
+        state.last = Some(first.clone());
+        state.replace((root.clone(), root.join("a"), 3));
+        assert_eq!(state.pending.as_ref().unwrap().2, 3);
+        state.replace(first);
+        assert!(state.pending.is_none());
+    }
+
+    #[test]
+    fn returning_to_a_completed_warm_stops_other_directory_reads() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().canonicalize().unwrap().join("photos");
+        std::fs::create_dir(&root).unwrap();
+        jpeg(&root.join("photo.jpg"), "skip-me");
+        let (app, _) = OxyApp::open(AppPaths::from_roots(
+            base.path().join("data"),
+            base.path().join("cache"),
+        ))
+        .unwrap();
+        app.browse.library.add_root(&root).unwrap();
+        let session = app.files.restore_registered_folder(root.clone());
+        let page = app
+            .browse
+            .list_assets(session.id, None, AssetQuery::default(), None, None)
+            .unwrap();
+        let completed = (root.clone(), root.join("a"), 1);
+        app.tag_scan.warm.lock().last = Some(completed.clone());
+        let foreground = app.browse.library.foreground.enter_continuation();
+        app.tag_scan
+            .warm(root.clone(), root.clone(), page.snapshot_revision.unwrap())
+            .unwrap();
+        wait_until(|| app.tag_scan.warm.lock().active.is_some());
+        app.tag_scan.warm(root, completed.1.clone(), 1).unwrap();
+        drop(foreground);
+        wait_until(|| !app.tag_scan.warm.lock().running);
+        assert_eq!(app.browse.tag_tree().unwrap().count, 0);
+        assert_eq!(app.tag_scan.warm.lock().last.as_ref(), Some(&completed));
         assert!(app.shutdown(Duration::from_secs(3)));
     }
 
