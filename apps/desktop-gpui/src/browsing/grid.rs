@@ -13,7 +13,10 @@ use gpui_kit::component::{
 use oxy_core::{
     OxyApp,
     contracts::{PreviewPriority, RenderLevel, TagBrowseFolder},
-    resources::{service::PreviewInput, thumbnails::ThumbnailSchedule},
+    resources::{
+        service::{PreviewInput, ResourceService},
+        thumbnails::{THUMBNAIL_SLOTS, ThumbnailSchedule},
+    },
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -102,6 +105,42 @@ impl Grid {
         let result = self.thumbnail_replies.get(&index)?.try_recv().ok()?;
         self.thumbnail_replies.remove(&index);
         Some(result)
+    }
+
+    fn retain_thumbnail(
+        &mut self,
+        service: &ResourceService,
+        session: &crate::workspace::Session,
+        index: usize,
+        image: Option<Thumbnail>,
+    ) {
+        if self.thumbnails.finish(service, index, image.is_some()) && !session.retired(index) {
+            self.images.insert(index, image);
+        }
+    }
+
+    fn select_thumbnail(
+        &mut self,
+        service: &ResourceService,
+        session: &crate::workspace::Session,
+        index: usize,
+    ) -> Option<usize> {
+        let order = self.order_for_thumbnails(session);
+        let target = (!self.images.contains_key(&index) && (self.shown || order.len() > 1))
+            .then(|| (index, session.path(index).to_owned()));
+        // A reply can be queued ahead of its UI callback. Hand one completed
+        // slot directly to the new selection before displacing a live read.
+        if target.is_some()
+            && self.thumbnail_replies.len() == THUMBNAIL_SLOTS
+            && !self.thumbnail_replies.contains_key(&index)
+            && let Some((&ready, _)) = self.thumbnail_replies.iter().find(|(_, rx)| !rx.is_empty())
+            && let Some(result) = self.take_ready_thumbnail(ready)
+        {
+            self.retain_thumbnail(service, session, ready, result.ok());
+        }
+        let range = self.thumbnail_range();
+        let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
+        self.thumbnails.select(service, target, visible)
     }
 
     /// Keep a completed slot so background warming cannot request the deleted file again.
@@ -443,16 +482,9 @@ impl Viewer {
     }
 
     pub(crate) fn focus_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
-        let order = self.grid.order_for_thumbnails(&self.session);
-        let range = self.grid.thumbnail_range();
-        let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
-        let target = (!self.grid.images.contains_key(&index)
-            && (self.grid.shown || order.len() > 1))
-            .then(|| (index, self.session.path(index).to_owned()));
         if let Some(index) =
             self.grid
-                .thumbnails
-                .select(&self.services.core.resource_service, target, visible)
+                .select_thumbnail(&self.services.core.resource_service, &self.session, index)
         {
             self.start_thumbnail(index, PreviewPriority::Visible, cx);
         }
@@ -600,14 +632,12 @@ impl Viewer {
     }
 
     fn finish_thumbnail(&mut self, index: usize, image: Option<Thumbnail>, cx: &mut Context<Self>) {
-        if self
-            .grid
-            .thumbnails
-            .finish(&self.services.core.resource_service, index, image.is_some())
-            && !self.session.retired(index)
-        {
-            self.grid.images.insert(index, image);
-        }
+        self.grid.retain_thumbnail(
+            &self.services.core.resource_service,
+            &self.session,
+            index,
+            image,
+        );
         self.pump(cx);
     }
 
@@ -1284,6 +1314,58 @@ mod tests {
         assert!(rx.try_recv().unwrap().is_err());
         assert!(grid.claim_reply(2, &rx));
         assert!(grid.take_ready_thumbnail(2).is_none());
+    }
+
+    #[test]
+    fn reversing_selection_takes_one_completed_slot_before_the_callbacks_run() {
+        let _registry = crate::app::services::isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, _events) = OxyApp::open(profile.paths()).unwrap();
+        let service = &app.resource_service;
+        let mut session = crate::workspace::Session::default();
+        session.add(
+            (0..=THUMBNAIL_SLOTS)
+                .map(|i| format!("{i}.jpg").into())
+                .collect(),
+        );
+        let mut grid = Grid::default();
+        let mut replies = Vec::new();
+        for i in 1..=THUMBNAIL_SLOTS {
+            grid.thumbnails.started(
+                i,
+                session.path(i).to_owned(),
+                format!("grid-0-{i}"),
+                PreviewPriority::Visible,
+            );
+            let (tx, rx) = async_channel::bounded(1);
+            grid.thumbnail_replies.insert(i, rx.clone());
+            replies.push((tx, rx));
+        }
+        let image = crate::app::preview::drawable(image::RgbaImage::new(4, 4));
+        for (tx, _) in replies.iter().take(2) {
+            tx.try_send(Ok(Thumbnail {
+                image: Arc::clone(&image),
+                display_size: None,
+            }))
+            .unwrap();
+        }
+        // A pending selection keeps its slot. A new one needs exactly one.
+        assert_eq!(grid.select_thumbnail(service, &session, 1), None);
+        assert!(grid.images.is_empty());
+        assert_eq!(grid.select_thumbnail(service, &session, 0), Some(0));
+        assert_eq!(grid.images.len(), 1);
+        let (&ready, retained) = grid.images.iter().next().unwrap();
+        assert!(Arc::ptr_eq(&retained.as_ref().unwrap().image, &image));
+        assert!(!grid.claim_reply(ready, &replies[ready - 1].1));
+        assert_eq!(grid.thumbnail_replies.len(), THUMBNAIL_SLOTS - 1);
+        for i in 1..=THUMBNAIL_SLOTS {
+            if i != ready {
+                // A displaced request would have to retry on failure.
+                assert!(grid.thumbnails.finish(service, i, false));
+            }
+        }
+        grid.thumbnails.clear(service);
+        assert!(app.shutdown(std::time::Duration::from_secs(3)));
     }
 
     #[test]

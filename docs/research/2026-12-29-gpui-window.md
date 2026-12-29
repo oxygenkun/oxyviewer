@@ -644,3 +644,27 @@ In a separate Release window check using [the three JPEGs](2026-12-29-grid-work.
 both neighbors hit at 500 ms and neither hit at 80 ms. The last image
 responded in 16.41 and 66.57 ms respectively, with focus and viewport
 at 49.77 and 183.23 ms. Both windows drained leases and reads.
+
+## A completed thumbnail before selection
+
+When a new selection needs a fifth slot, check the four bounded reply
+channels for one queued reply before asking Core to displace a live
+read. Retire at most one completed request through the usual retry,
+selection and hidden-file checks. The detached callback must still own
+that channel to finish. No polling, duplicate notification or extra
+slot. The regression starts with four pending requests and two replies.
+Selecting an existing request leaves both intact. Reversing to the
+missing item can now start it synchronously instead of cancelling the
+farthest request and waiting for its callback. Three slots remain live.
+
+A separate M1 Release check used 12 consecutive local JPEGs at 80 ms
+and zoomed the last. Compare 8fd590ec and the combined diagnostic
+build. Final focus in ms was 417/417/417/467/417/417 versus
+450/450/500/450/450/417. In both builds the final thumbnail arrived
+within 0.4 ms of zoom input and response was 16.5 ms. Time to fitted
+pixels ranged over 288–335 versus 299–387 ms. Six additional runs with
+the decision instrumented and alternated in one binary saw **zero**
+eligible replies on this forward path. Focus was 416.5 ms in all six.
+Every run made 12 thumbnail requests and drained leases and reads.
+The between-build difference remains unexplained. Only the controlled
+reversal test demonstrates the saved cancellation.
