@@ -583,8 +583,13 @@ impl Viewer {
             Step(step) if !self.grid.shown => self.zoom_by(1.25_f32.powi(step)),
             CycleZoom if self.can_zoom() => self.loupe.pending_cycles += 1,
             Zoom | Fit | Actual if self.can_zoom() => {
-                self.loupe.set_factor(1., self.zoom && *cmd == Actual);
-                self.zoom = *cmd == Actual || (*cmd == Zoom && !self.zoom);
+                let actual = *cmd == Actual || (*cmd == Zoom && !self.zoom);
+                if actual {
+                    self.loupe.set_actual(self.zoom);
+                } else {
+                    self.loupe.reset();
+                }
+                self.zoom = actual;
             }
             Toggle(Panel::Sidebar) => self.layout.sidebar = !self.layout.sidebar,
             Toggle(Panel::Inspector) => self.layout.inspector = !self.layout.inspector,

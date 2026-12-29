@@ -51,3 +51,47 @@ reported 307,004 bytes each. Comparing those 180 selections against archived
 JSON after removing only the new registry and neighbor producer fields gave
 identical results. Missing registry data stays absent, distinct from a
 measured zero. File-backed entries do not contribute payload bytes.
+
+## Dragging before the source size arrives
+
+The thumbnail could erase a drag while waiting for source bounds. Two
+regressions returned (0, 0) before the change. A direct Actual command now
+preserves (42, −30). A half step around (80, −60) followed by one pixel
+of pan preserves (41, −30). When the matching Full doubles in both axes the
+second offset becomes (82, −60). A 75% request with only six pixels of
+horizontal travel and no vertical travel stops at (6, 0).
+
+For a controlled Release check, a temporary offscreen probe withheld
+thumbnail and metadata size hints until a photo or Full size was available.
+Single-file runs with ARW, HIF and JPEG already had source dimensions at
+their first drawable layer and did not exercise this case. With `2043.ARW`
+followed by `nikon_z50.JPG`, Actual was issued 56.77 ms after the second
+selection. The probe called the normal pan handler on its 341 × 512
+filmstrip thumbnail with (42, −30) logical pixels.
+
+The thumbnail stayed centered at (152.5, 28) in a 534 × 400 viewport.
+The first 3712 × 5568 source layer at 2× display scale retained the drag
+and drew at (−619, −1222), exactly the expected offset from the centered
+origin of (−661, −1192). Both selections finished with zero outstanding
+leases or reads. The temporary probe was removed. This is a geometry check
+with a deliberately delayed hint, separate from the timing samples below.
+
+### Normal offscreen replay
+
+One isolated Release replay before and after, using the unmodified probe
+with `OXY_GPUI_PAN=1`. Values in ms are input to the first matching layer
+and input to complete viewport coverage, sampled by the offscreen loop.
+
+| File | Target delay | Response before → after | Viewport before → after | Outward offset in both runs |
+| --- | ---: | ---: | ---: | ---: |
+| sony_fx3.JPG | 0 | 33.96 → 37.21 | 122.43 → 119.18 | 1586 |
+| DSC01419.HIF | 50 | 23.65 → 25.53 | 403.26 → 358.35 | 4218 |
+| 2043.ARW | 150 | 22.68 → 23.00 | 580.95 → 370.94 | 3442 |
+| nikon_z50.JPG | 500 | 21.24 → 21.31 | 21.24 → 21.31 | 1322 |
+
+Every return reached zero. In a separate 500 ms tour from Nikon to ARW,
+the final response was 30.56 → 30.57 and viewport coverage was
+1164.44 → 1111.16. Both new runs drained all leases and reads with zero
+dropped trace events. All four pan responses were slightly slower in this
+single pair. This sample cannot establish a latency change or qualify the
+window budget. The session was locked.

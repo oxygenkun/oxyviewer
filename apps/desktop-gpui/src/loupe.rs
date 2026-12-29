@@ -56,6 +56,7 @@ use oxy_core::{contracts::AssetKind, resources::diagnostics::LoupeStage};
 use std::{sync::Arc, time::Instant};
 
 pub(super) enum PendingFactor {
+    Actual,
     Percent,
     Step,
 }
@@ -199,6 +200,13 @@ impl Loupe {
             self.pending_focus = false;
             self.zoom_anchor = (0., 0.);
         }
+        if self.pending_factor.is_some() {
+            // Drag and scroll are in logical pixels. Only the first source
+            // layer can bound their displacement for a pending pixel zoom.
+            self.offset.0 += x;
+            self.offset.1 += y;
+            return;
+        }
         let axis = |offset: f32, delta: f32, edge: f32, view: f32| {
             let max = ((edge - view) / 2.).max(0.);
             (offset + delta).clamp(-max, max)
@@ -263,7 +271,7 @@ impl Loupe {
 
     // Preserve the source point under the viewport center for the percentage
     // field, Actual and keyboard steps. Layer clamps it to the new bounds.
-    pub fn set_factor(&mut self, factor: f32, zoom: bool) {
+    fn set_factor(&mut self, factor: f32, zoom: bool) {
         let previous = self.factor;
         let offset = self.offset;
         self.reset();
@@ -271,6 +279,11 @@ impl Loupe {
         if zoom && previous > 0. {
             self.offset = (offset.0 * factor / previous, offset.1 * factor / previous);
         }
+    }
+
+    pub fn set_actual(&mut self, zoom: bool) {
+        self.set_factor(1., zoom);
+        self.pending_factor = self.scale_size.is_none().then_some(PendingFactor::Actual);
     }
 
     pub fn set_percent(&mut self, value: f32, zoom: &mut bool) {
@@ -366,7 +379,8 @@ impl Loupe {
         let at_fit = match self.pending_factor.take() {
             Some(PendingFactor::Step) => self.factor <= fit.next_up(),
             Some(PendingFactor::Percent) => self.factor <= fit,
-            None => false,
+            // Actual stays at 100% even when the source is smaller than Fit.
+            Some(PendingFactor::Actual) | None => false,
         };
         if at_fit {
             self.factor = fit;
@@ -1310,7 +1324,7 @@ mod tests {
             if let Some(value) = percent {
                 state.set_percent(value, &mut zoom);
             } else {
-                state.set_factor(1., false);
+                state.set_actual(false);
                 zoom = true;
             }
             zoom = state.step(ratio, zoom, anchor);
@@ -1329,13 +1343,60 @@ mod tests {
     }
 
     #[test]
+    fn actual_keeps_a_drag_before_source_dimensions_arrive() {
+        let viewport = (888., 656.);
+        let mut state = Loupe::default();
+        state.set_actual(false);
+        let mut zoom = true;
+        state.resolve_input(10., None, &mut zoom);
+        let (_, dims) = state.layer(None, (80, 60), false, viewport, 1., 10.);
+        state.pan(42., -30., dims);
+        state.layer(None, (80, 60), false, viewport, 1., 10.);
+        assert_eq!(state.origin, (44., 28.));
+        state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+        state.layer(None, (8000, 6000), zoom, viewport, 1., 0.1);
+        assert_eq!(state.offset, (42., -30.));
+    }
+
+    #[test]
+    fn pan_over_a_fitted_thumbnail_waits_for_source_bounds() {
+        let viewport = (888., 656.);
+        let mut state = Loupe::default();
+        state.set_actual(false);
+        let mut zoom = state.step(0.5, true, (80., -60.));
+        state.resolve_input(10., None, &mut zoom);
+        let (_, dims) = state.layer(None, (80, 60), false, viewport, 1., 10.);
+        state.pan(1., 0., dims);
+        state.layer(None, (80, 60), false, viewport, 1., 10.);
+        assert_eq!(state.origin, (44., 28.));
+        state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+        state.layer(None, (8000, 6000), zoom, viewport, 1., 0.1);
+        assert_eq!(state.offset, (41., -30.));
+
+        // A pan makes the viewport center the anchor for a larger Full.
+        state.resolve_input(0.05, Some((16000, 12000)), &mut zoom);
+        assert_eq!(state.offset, (82., -60.));
+
+        let mut state = Loupe::default();
+        let mut zoom = false;
+        state.set_percent(0.75, &mut zoom);
+        let (_, dims) = state.layer(None, (80, 60), false, viewport, 1., 10.);
+        state.pan(40., -20., dims);
+        let size = (1200, 800);
+        let fit = fitted_scale(viewport, size, 1.);
+        state.resolve_input(fit, Some(size), &mut zoom);
+        state.layer(None, size, zoom, viewport, 1., fit);
+        assert_eq!(state.offset, (6., 0.));
+    }
+
+    #[test]
     fn steps_from_actual_wait_for_source_fit_and_clear_the_anchor_at_fit() {
         let size = (8736, 11648);
         let fit = fitted_scale((888., 596.), size, 2.);
         let anchor = (80., -60.);
         for ratio in [1.25_f32.powi(-32), fit.next_up()] {
             let mut state = Loupe::default();
-            state.set_factor(1., false);
+            state.set_actual(false);
             let mut zoom = state.step(ratio, true, anchor);
             state.resolve_input(10., None, &mut zoom);
             assert!(zoom);
@@ -1348,10 +1409,10 @@ mod tests {
         }
 
         let mut state = Loupe::default();
-        state.set_factor(1., false);
+        state.set_actual(false);
         let mut zoom = state.step(0.5, true, anchor);
         // A fresh Actual command cancels the pending step even on a small image.
-        state.set_factor(1., zoom);
+        state.set_actual(zoom);
         state.resolve_input(2., Some((400, 300)), &mut zoom);
         assert!(zoom);
         assert_eq!(state.factor, 1.);
