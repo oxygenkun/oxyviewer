@@ -135,6 +135,7 @@ export async function runFolderSwitchProbe(
       await wait(20);
     }
   }
+  perfMark("folder-switch:settling");
   // Allow the 5 s publication grace and one UI heartbeat, as in grid stress.
   const deadline = performance.now() + 11_000;
   let native = await getMediaResourceStats();

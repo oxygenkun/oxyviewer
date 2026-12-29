@@ -1,6 +1,7 @@
 import { getBrowserImageStats } from "@/lib/cache/browserImageCache";
 import { runMixedBrowse } from "@/lib/diagnostics/mixedBrowse";
 import { runTagBrowseStress } from "@/lib/diagnostics/tagBrowseStress";
+import { observeFolderFrames } from "@/lib/diagnostics/folderFrames";
 import { runFolderSwitchProbe } from "@/lib/diagnostics/folderThumbnailProbe";
 import { runResourceStress } from "@/lib/diagnostics/resourceStress";
 import { exerciseVideoPlayback } from "@/lib/diagnostics/videoPlayback";
@@ -210,11 +211,13 @@ export function PerfHarness({
   }, [scenario, session?.id, assetsLoading]);
 
   useEffect(() => {
+    const frames = scenario.resourceStress === "folder-thumbnails" || scenario.resourceStress === "folder-switch"
+      ? observeFolderFrames() : undefined;
     const finalize = (reason: "complete" | "timeout" | "failed") => {
       if (doneRef.current) return;
       doneRef.current = true;
       stressAbort.current?.abort();
-      perfMark("harness:done", { reason });
+      perfMark("harness:done", { reason, ...(frames && { folderFrames: frames.report() }) });
       void writePerfReport(scenario.reportPath, {
         scenario: scenario.name,
         generatedAt: new Date().toISOString(),
@@ -225,6 +228,7 @@ export function PerfHarness({
     const unsubscribe = watchCompletion(scenario, finalize);
     const timer = setTimeout(() => finalize("timeout"), scenario.timeoutMs ?? DEFAULT_TIMEOUT_MS);
     return () => {
+      frames?.stop();
       unsubscribe();
       clearTimeout(timer);
     };

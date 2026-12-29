@@ -1,7 +1,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import type { AssetSummary, PreviewGeometry } from "@/types";
 import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
-import { perfMark } from "@/lib/diagnostics/perfProbe";
+import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
 
 export const FOLDER_THUMBNAIL_MAX_EDGE = 512;
 const FOLDER_THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
@@ -162,6 +162,7 @@ function release(thumbnail: FolderThumbnail, deferUrl = false): void {
 
 /** Directory/source invalidation also fences image loads still in flight. */
 export function clearFolderThumbnails(reason: "switch" | "clear" = "clear"): void {
+  const started = isPerfActive() ? performance.now() : undefined;
   generation += 1;
   if (reason === "clear") drainRetiredUrls();
   const deferUrls = reason === "switch" && thumbnails.size > URLS_PER_SLICE;
@@ -174,6 +175,7 @@ export function clearFolderThumbnails(reason: "switch" | "clear" = "clear"): voi
   invalidationListeners.forEach(listener => listener());
   for (const path of paths) listeners.get(path)?.forEach((listener) => listener());
   resetListeners.forEach((listener) => listener());
+  if (started !== undefined) perfMark("thumbnail:cleared", { reason, elapsedMs: performance.now() - started });
 }
 
 export function discardFolderThumbnail(path: string): void {

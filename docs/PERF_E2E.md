@@ -267,6 +267,16 @@ run. `folderWarmMs` includes polling. `warmJumpMaxMs` includes the 40 ms
 mount wait. Use `--grid-scroll` separately for continuous motion. Keep
 the larger scenarios for stress and milestone checks.
 
+In `folder-thumbnails` and `folder-switch` runs, inspect
+`harness:done.detail.folderFrames`. The loading and warm groups give the
+count, median, P95 and maximum gaps between animation callbacks in ms.
+Warm starts with the interval spanning the warmed mark. Switching stops
+sampling before waiting for leases. A missing interval or unobserved
+clear or revoke operation has null timing. The two retirement peaks
+count pending Blob URLs and their encoded bytes independently. Clear
+time includes synchronous listener work. Callback gaps alone cannot
+identify long tasks or prove when the display presented an image.
+
 `folder-thumbnail-retention-small` exercises the explicit 96-item threshold.
 For a private directory use `"resourceStress": "folder-thumbnails"` and set
 `expectedAssets` to its number of direct photo entries. The default is 1,100.
