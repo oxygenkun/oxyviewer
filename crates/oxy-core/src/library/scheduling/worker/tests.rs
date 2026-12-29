@@ -621,6 +621,158 @@ fn single_root_yields_to_foreground_between_commits() {
 }
 
 #[test]
+fn new_root_gets_a_turn_between_buffered_writes_during_continuous_browsing() {
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let [first, second, third] = ["A", "B", "C"].map(|name| base.join(name));
+    let count = INDEX_WRITE_BATCH_SIZE * 2 + 1;
+    fill_directory(&first, count);
+    fill_directory(&second, 1);
+    fill_directory(&third, 1);
+    let queue = manual_queue(&[&first, &second, &third]);
+    let (app, events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    queue.schedule(app.clone(), first.clone());
+    let foreground = queue.library.foreground.enter_continuation();
+    worker.run_turn(queue.next().unwrap());
+    worker.run_turn(queue.next().unwrap());
+    assert!(matches!(
+        events.try_recv(),
+        Ok(CoreEvent::LibraryDirectoriesIndexed(update)) if update.root_path == first
+    ));
+    let scan_id = queue.asset_search_state(&first).0.unwrap();
+    let written = committed_assets(&queue, scan_id);
+    assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&written));
+    assert!(worker.plans[&first].has_buffered_directory());
+    fs::File::create(first.join("arrived-late.jpg")).unwrap();
+
+    // Two arrivals after the first commit. Discover one in its own turn,
+    // with the normal foreground admission, then resume the original scan.
+    queue.schedule(app.clone(), second.clone());
+    queue.schedule(app.clone(), third.clone());
+    let discovery = queue.next().unwrap();
+    assert_eq!(discovery.root, second);
+    let started = Instant::now();
+    worker.run_turn(discovery);
+    assert!(started.elapsed() >= crate::jobs::ForegroundGate::QUIET_PERIOD);
+    assert!(matches!(
+        events.try_recv(),
+        Ok(CoreEvent::LibraryDirectoriesIndexed(update)) if update.root_path == second
+    ));
+    assert_eq!(committed_assets(&queue, scan_id), written);
+    let resume = queue.next().unwrap();
+    assert_eq!(resume.root, first);
+    worker.run_turn(resume);
+    let resumed = committed_assets(&queue, scan_id);
+    assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&(resumed - written)));
+    assert_eq!(queue.asset_search_state(&first), (Some(scan_id), true));
+    assert!(events.try_recv().is_err());
+    drop(foreground);
+
+    // Idle selection still resumes ready writers in FIFO order before C.
+    let next = queue.next().unwrap();
+    assert!(next.assets && next.root == second);
+    worker.run_turn(next);
+    while let Some(turn) = queue.next() {
+        worker.run_turn(turn);
+    }
+    let mut completed = events
+        .try_iter()
+        .filter_map(|event| match event {
+            CoreEvent::LibraryIndexed(update) => Some((update.root_path, update.asset_count)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    completed.sort();
+    assert_eq!(completed, [(first, count), (second, 1), (third, 1)]);
+}
+
+#[test]
+fn discovery_turns_are_bounded_even_after_cancellation_or_failure() {
+    let temp = tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let [a, b, c, missing] = ["A", "B", "C", "missing"].map(|name| base.join(name));
+    fill_directory(&a, INDEX_WRITE_BATCH_SIZE * 2 + 1);
+    fill_directory(&b, INDEX_WRITE_BATCH_SIZE + 1);
+    fs::create_dir(&c).unwrap();
+    fs::create_dir(&missing).unwrap();
+    let parked = ["X", "Y"].map(|name| base.join(name));
+    for root in &parked {
+        fill_directory(root, 1);
+    }
+    let queue = manual_queue(&[&a, &b, &c, &missing, &parked[0], &parked[1]]);
+    fs::remove_dir(&missing).unwrap();
+    let (app, _events) = CoreRuntime::channel();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    // Hold foreground pressure only at the actual scheduling decision.
+    let next_busy = || {
+        let _foreground = queue.library.foreground.enter_continuation();
+        queue.next().unwrap()
+    };
+    // Final cleanup cannot run until idle. These roots must not consume
+    // either listing slot or the extra turn for a pending discovery.
+    for root in &parked {
+        queue.schedule(app.clone(), root.clone());
+        worker.run_turn(next_busy());
+        drop(defer_final_commit(&mut worker, next_busy()));
+    }
+    queue.schedule(app.clone(), a.clone());
+    queue.schedule(app.clone(), b.clone());
+    worker.run_turn(next_busy());
+    worker.run_turn(next_busy());
+    assert!(worker.plans[&a].has_buffered_directory());
+
+    queue.schedule(app.clone(), c.clone());
+    queue.schedule(app.clone(), missing.clone());
+    let cancelled = next_busy();
+    assert_eq!(cancelled.root, c);
+    queue.forget(&c);
+    worker.run_turn(cancelled);
+    let resume = next_busy();
+    assert!(resume.assets && resume.root == b);
+    queue.forget(&missing);
+    // An unregistered root exits discovery before any foreground wait.
+    let d = base.join("D");
+    queue.schedule(app.clone(), d.clone());
+    {
+        let gate = queue.library.index_gate.lock();
+        let _foreground = queue.library.foreground.enter_continuation();
+        assert!(worker.checkpoint(&gate));
+        assert!(queue.work.lock().pending.is_empty());
+    }
+    worker.run_turn(resume);
+    assert!(worker.plans[&b].has_buffered_directory());
+
+    queue.schedule(app.clone(), missing.clone());
+    queue.schedule(app.clone(), c);
+    let failed = next_busy();
+    assert_eq!(failed.root, missing);
+    worker.run_turn(failed);
+    assert!(queue.work.lock().failures.contains_key(&missing));
+    let resume = next_busy();
+    assert!(resume.assets && resume.root == a);
+    // A's idle checkpoint discovers C. Both listing slots are occupied
+    // and a third plan is waiting, so D must stay in the pending queue.
+    worker.run_turn(resume);
+    assert_eq!(worker.plans.len(), parked.len() + 3);
+    queue.schedule(app.clone(), d.clone());
+    assert_eq!(next_busy().root, b);
+    assert_eq!(queue.work.lock().pending.front(), Some(&d));
+    let gate = queue.library.index_gate.lock();
+    let _foreground = queue.library.foreground.enter_continuation();
+    assert!(worker.checkpoint(&gate));
+    assert_eq!(queue.work.lock().pending.front(), Some(&d));
+}
+
+#[test]
 fn single_root_writes_every_slice_in_one_turn() {
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

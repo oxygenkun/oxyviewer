@@ -36,6 +36,7 @@ struct LibraryIndexWork {
     // asset enumeration. The worker alone owns the heavy visit plans.
     interrupted: Option<Active>,
     ready: VecDeque<Active>,
+    after_buffered_write: bool,
     failures: HashMap<PathBuf, Failure>,
 }
 

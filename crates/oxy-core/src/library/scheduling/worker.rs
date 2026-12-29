@@ -14,8 +14,38 @@ pub(super) struct Turn {
     wait_for_idle: bool,
 }
 
+impl Active {
+    fn runnable_while_busy(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            || self
+                .progress
+                .as_ref()
+                .is_some_and(|p| p.pending_directory_count > 0)
+    }
+}
+
 impl LibraryIndexWork {
+    // Allow one discovery beyond the two listing slots. Count the writer
+    // inside a checkpoint, but ignore plans parked for idle cleanup.
+    fn has_discovery_slot(&self) -> bool {
+        self.active
+            .iter()
+            .chain(&self.ready)
+            .filter(|plan| plan.runnable_while_busy())
+            .nth(MAX_BUFFERED_DIRECTORIES)
+            .is_none()
+    }
+
     fn next_assets(&mut self, busy: bool) -> Option<Active> {
+        // Busy buffered writes skip the inline discovery checkpoint. Offer
+        // one separate turn, consumed even if discovery fails or is cancelled.
+        if std::mem::take(&mut self.after_buffered_write)
+            && busy
+            && !self.pending.is_empty()
+            && self.has_discovery_slot()
+        {
+            return None;
+        }
         // A third listing waits until one of the two existing readers has
         // drained. Within each eligible set, preserve FIFO order.
         if self.ready.len() > MAX_BUFFERED_DIRECTORIES
@@ -27,13 +57,7 @@ impl LibraryIndexWork {
         if busy {
             // A completed listing has no directories left to visit. Keep
             // its scan ID but let runnable roots use the worker first.
-            let next = self.ready.iter().position(|item| {
-                item.cancelled.load(Ordering::Acquire)
-                    || item
-                        .progress
-                        .as_ref()
-                        .is_some_and(|p| p.pending_directory_count > 0)
-            })?;
+            let next = self.ready.iter().position(Active::runnable_while_busy)?;
             return self.ready.remove(next);
         }
         self.ready.pop_front()
@@ -214,6 +238,7 @@ impl<'a> Worker<'a> {
         if self.app.is_stopping() {
             return false;
         }
+        let busy = self.queue.library.foreground.is_busy();
         let turn = {
             let mut work = self.queue.work.lock();
             if work
@@ -222,6 +247,9 @@ impl<'a> Worker<'a> {
                 .is_none_or(|a| a.cancelled.load(Ordering::Acquire))
             {
                 return false;
+            }
+            if busy && !work.pending.is_empty() && !work.has_discovery_slot() {
+                return true;
             }
             let Some(root) = work.pending.pop_front() else {
                 return !work.ready.is_empty();
@@ -248,6 +276,7 @@ impl<'a> Worker<'a> {
             match &result {
                 Ok(Outcome::Ready(plan)) => {
                     active.buffered = plan.has_buffered_directory();
+                    work.after_buffered_write = active.buffered;
                     work.ready.push_back(active);
                     None
                 }
