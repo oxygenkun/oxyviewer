@@ -6,27 +6,62 @@ use crate::{
     browsing::library::Operation,
     loupe::probe::ZoomProbe,
 };
-use gpui::{HeadlessAppContext, RenderImage, prelude::*, px, size};
+use gpui::{
+    HeadlessAppContext, ImageId, PlatformAtlas, RenderImage, RenderImageParams, prelude::*, px,
+    size,
+};
 use std::{
+    cell::OnceCell,
     collections::{HashSet, VecDeque},
     path::PathBuf,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-fn unique_bytes() -> impl FnMut(&RenderImage) -> usize {
-    let mut seen = HashSet::new();
-    move |image| {
-        if seen.insert(image.id) {
-            image.as_bytes(0).unwrap().len()
-        } else {
-            0
-        }
+fn unique_bytes(seen: &mut HashSet<ImageId>, image: &RenderImage) -> usize {
+    if seen.insert(image.id) {
+        image.as_bytes(0).unwrap().len()
+    } else {
+        0
     }
 }
 
-fn sample(view: &Viewer) {
-    let mut bytes = unique_bytes();
+#[derive(Default, Debug, PartialEq)]
+struct AtlasUsage {
+    images: usize,
+    textures: usize,
+    bytes: usize,
+}
+
+fn atlas_usage(atlas: &dyn PlatformAtlas, ids: &HashSet<ImageId>) -> Result<AtlasUsage, String> {
+    let mut textures = HashSet::new();
+    let mut images = 0;
+    for &image_id in ids {
+        let key = RenderImageParams {
+            image_id,
+            frame_index: 0,
+        }
+        .into();
+        // A miss must never upload an image just to measure it.
+        if let Some(tile) = atlas
+            .get_or_insert_with(key, &mut || Ok(None))
+            .map_err(|e| e.to_string())?
+        {
+            images += 1;
+            textures.insert(tile.texture_id);
+        }
+    }
+    Ok(AtlasUsage {
+        images,
+        textures: textures.len(),
+        bytes: textures.into_iter().map(|id| atlas.texture_bytes(id)).sum(),
+    })
+}
+
+fn sample(view: &Viewer, atlas: Option<&dyn PlatformAtlas>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    let mut bytes = |image: &RenderImage| unique_bytes(&mut seen, image);
     let photo = view.photo.as_ref().map_or(0, |p| bytes(&p.image));
     let interim = view.loupe.interim.as_deref().map_or(0, &mut bytes);
     let tiles: usize = view.loupe.tiles.iter().map(|t| bytes(&t.image)).sum();
@@ -38,10 +73,21 @@ fn sample(view: &Viewer) {
         .map(|t| bytes(&t.image))
         .sum();
     let (recent, neighbors) = view.services.warm.retained_bytes();
+    let extra = if let Some(atlas) = atlas {
+        let AtlasUsage {
+            images,
+            textures,
+            bytes,
+        } = atlas_usage(atlas, &seen)?;
+        format!(" atlas_images={images} atlas_textures={textures} atlas_bytes={bytes}")
+    } else {
+        String::new()
+    };
     println!(
-        "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles} interim={interim}",
+        "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles} interim={interim}{extra}",
         view.count
     );
+    Ok(())
 }
 
 pub(crate) fn run(paths: VecDeque<PathBuf>, rapid: bool) -> Result<(), String> {
@@ -236,10 +282,19 @@ fn replay(mode: Replay) -> Result<(), String> {
     let app = Arc::new(app);
     let result: Result<usize, String> = (|| {
         let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
+        let track_atlas = std::env::var_os("OXY_GPUI_ATLAS").as_deref() == Some("1".as_ref());
+        let atlas = Rc::new(OnceCell::new());
+        let captured = Rc::clone(&atlas);
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             Arc::new(gpui_kit::assets::AllAssets),
-            gpui_platform::current_headless_renderer,
+            move || {
+                let renderer = gpui_platform::current_headless_renderer()?;
+                if track_atlas && let Some(renderer) = &renderer {
+                    captured.get_or_init(|| renderer.sprite_atlas());
+                }
+                Ok(renderer)
+            },
         );
         cx.update(crate::ui::theme::init);
         cx.update(crate::shell::actions::install);
@@ -271,6 +326,10 @@ fn replay(mode: Replay) -> Result<(), String> {
                 cx.new(|cx| gpui_kit::base::Root::new(entity, window, cx))
             })
             .map_err(|e| e.to_string())?;
+        let atlas = atlas.get().map(Arc::as_ref);
+        if track_atlas && atlas.is_none() {
+            return Err("Atlas measurement requires a headless renderer".into());
+        }
         let model = model.unwrap();
         let period = Duration::from_secs_f64(1. / 60.);
         let mut first = true;
@@ -313,6 +372,10 @@ fn replay(mode: Replay) -> Result<(), String> {
                                 checked = true;
                             }
                             let done = v.step_scroll(window, cx);
+                            // Avoid walking the retained directory on every scroll frame.
+                            if done && atlas.is_some() {
+                                sample(v, atlas)?;
+                            }
                             if done && v.grid.requests != count {
                                 return Err(format!(
                                     "Grid replay repeated thumbnails: assets={count} requests={}",
@@ -338,7 +401,7 @@ fn replay(mode: Replay) -> Result<(), String> {
                             {
                                 return Err("Unexpected photo in replay".to_string());
                             }
-                            sample(v);
+                            sample(v, atlas)?;
                             v.step_zoom(window, cx)
                         }
                     })
@@ -375,6 +438,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn atlas_sampling_never_populates_missing_or_retired_images() {
+        use gpui::{DevicePixels, HeadlessAtlas};
+        let atlas = HeadlessAtlas::default();
+        let ids = HashSet::from([ImageId(3), ImageId(5)]);
+        let key = |image_id| {
+            RenderImageParams {
+                image_id,
+                frame_index: 0,
+            }
+            .into()
+        };
+        atlas
+            .get_or_insert_with(key(ImageId(3)), &mut || {
+                Ok(Some((
+                    size(DevicePixels(3), DevicePixels(5)),
+                    vec![0; 60].into(),
+                )))
+            })
+            .unwrap();
+        assert_eq!(
+            atlas_usage(&atlas, &ids).unwrap(),
+            AtlasUsage {
+                images: 1,
+                textures: 1,
+                bytes: 60
+            }
+        );
+        assert!(!atlas.contains(&key(ImageId(5))));
+        atlas.remove(&key(ImageId(3)));
+        assert_eq!(atlas_usage(&atlas, &ids).unwrap(), AtlasUsage::default());
+        assert!(!atlas.contains(&key(ImageId(3))));
+    }
+
+    #[test]
     fn shared_drawables_count_once_per_sample_even_across_owners() {
         let image = || {
             Arc::new(RenderImage::new([image::Frame::new(
@@ -383,10 +480,11 @@ mod tests {
         };
         let photo = image();
         let grid = Arc::clone(&photo);
-        let mut bytes = unique_bytes();
+        let mut seen = HashSet::new();
+        let mut bytes = |image: &RenderImage| unique_bytes(&mut seen, image);
         assert_eq!(bytes(&photo), 60);
         assert_eq!(bytes(&grid), 0);
         assert_eq!(bytes(&image()), 60);
-        assert_eq!(unique_bytes()(&grid), 60);
+        assert_eq!(unique_bytes(&mut HashSet::new(), &grid), 60);
     }
 }

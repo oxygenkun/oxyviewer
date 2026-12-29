@@ -92,6 +92,7 @@ test("reports one simultaneous pixel peak separately from per-owner maxima and p
   assert.equal(resources.retainedBytes.peak.selection, 2);
   assert.equal(resources.retainedBytes.peak.neighbors, 0);
   assert.equal(resources.retainedBytes.peak.total, 112);
+  assert.equal(resources.retainedBytes.atlasPeak, null);
   assert.equal(resources.peakRssBytes, 2048);
   assert.deepEqual(resources.seconds, { wall: 3.4, user: 4.1, kernel: 0.2 });
   assert.throws(() => gpuiZoomReport([timed.replace("photo=35", "photo=-1")]), /bytes/);
@@ -103,6 +104,32 @@ test("reports one simultaneous pixel peak separately from per-owner maxima and p
   const runs = gpuiZoomReport([JSON.stringify(window)]).sessions;
   assert.deepEqual(runs[0].resources, { peakRssBytes: 2345, seconds: resources.seconds, retainedBytes: null });
   assert.equal(runs[1].resources.peakRssBytes, null);
+});
+
+test("reports the texture allocation peak with logical pixels from that same frame only", () => {
+  const first = "offscreen=1 recent=10 neighbors=70 grid=5 photo=0 tiles=0 interim=2";
+  const second = "offscreen=2 recent=20 neighbors=0 grid=7 photo=35 tiles=50 interim=0";
+  const atlas = " atlas_images=3 atlas_textures=2 atlas_bytes=8388608";
+  const next = " atlas_images=5 atlas_textures=1 atlas_bytes=4194304";
+  const resources = (...frames) => gpuiZoomReport([
+    [...frames, log, " 12345678  maximum resident set size"].join("\n"),
+  ]).sessions[0].resources;
+  const { retainedBytes, peakRssBytes } = resources(first + atlas, second + next);
+  assert.deepEqual(retainedBytes.atlasPeak, {
+    selection: 1, images: 3, textures: 2, bytes: 8388608, logicalBytes: 87,
+  });
+  assert.equal(retainedBytes.peak.total, 112);
+  assert.equal(peakRssBytes, 12345678);
+  const none = resources(first + " atlas_images=0 atlas_textures=0 atlas_bytes=0");
+  assert.equal(none.retainedBytes.atlasPeak.bytes, 0);
+  for (const incomplete of [[first, second + next], [first + atlas, second + " atlas_bytes=0"]]) {
+    const partial = resources(...incomplete).retainedBytes;
+    assert.equal(partial.atlasPeak, null);
+    assert.equal(partial.peak.total, 112);
+  }
+  for (const bad of ["atlas_images=-1", "atlas_textures=1.5", "atlas_bytes=9007199254740992", "atlas_bytes=NaN"]) {
+    assert.throws(() => resources(first, second + " " + bad), /atlas/);
+  }
 });
 
 test("rejects mismatched selections, reordered or duplicate events, cancellation and unfinished runs", () => {

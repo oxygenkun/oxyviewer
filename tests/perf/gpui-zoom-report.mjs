@@ -5,6 +5,7 @@ import { distribution, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const delays = [0, 50, 150, 500];
+const atlasFields = ["atlas_images", "atlas_textures", "atlas_bytes"];
 
 function elapsedMs(start, end) {
   return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? (end - start) / 1000 : null;
@@ -16,6 +17,9 @@ function offscreenRows(lines) {
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
       if (!pair || Object.hasOwn(row, pair[1])) throw new Error("Malformed or duplicate GPUI field");
+      if (atlasFields.includes(pair[1]) && (!/^\d+$/.test(pair[2]) || !Number.isSafeInteger(Number(pair[2])))) {
+        throw new Error("Invalid atlas measurement");
+      }
       row[pair[1]] = /^\d+(\.\d+)?$/.test(pair[2]) ? Number(pair[2]) : pair[2];
     }
     return row;
@@ -28,6 +32,8 @@ function retainedBytes(measurements) {
   const owners = ["recent", "neighbors", "grid", "photo", "tiles", "interim"];
   const maxima = Object.fromEntries(owners.map(key => [key, 0]));
   let peak = null;
+  let atlasPeak = null;
+  let completeAtlas = true;
   let frames = 0;
   for (const row of measurements) {
     if (!("offscreen" in row)) continue;
@@ -44,8 +50,15 @@ function retainedBytes(measurements) {
     if (!peak || total > peak.total) {
       peak = { selection: row.offscreen, total, ...Object.fromEntries(owners.map(key => [key, row[key]])) };
     }
+    // Textures can back several images. Keep the logical size at this frame
+    // for comparison, without adding either value to the other.
+    completeAtlas &&= atlasFields.every(key => key in row);
+    if (completeAtlas && (!atlasPeak || row.atlas_bytes > atlasPeak.bytes)) {
+      atlasPeak = { selection: row.offscreen, images: row.atlas_images, textures: row.atlas_textures,
+        bytes: row.atlas_bytes, logicalBytes: total };
+    }
   }
-  return peak ? { frames, maxima, peak } : null;
+  return peak ? { frames, maxima, peak, atlasPeak: completeAtlas ? atlasPeak : null } : null;
 }
 
 function offscreenResources(text, measurements) {

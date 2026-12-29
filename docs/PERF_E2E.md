@@ -621,6 +621,20 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `retainedBytes.peak` 对应同一帧的去重像素总量和各项构成，
 `maxima` 是各项独立峰值，不能相加。缺失的测量显示为 `null`。
 
+单独测量 GPUI 图像纹理分配时，使用 `quality-check` 构建并设置 `OXY_GPUI_ATLAS=1`。
+离屏放大按帧采样，离屏滚动仅在结束时输出一次，避免每帧遍历整个目录。
+
+```sh
+OXY_GPUI_ATLAS=1 target/release/oxyviewer-gpui --perf-zoom --offscreen "$a" "$b" "$a" "$b" > target/atlas.log
+node tests/perf/gpui-zoom-report.mjs target/atlas.log
+```
+
+`retainedBytes.atlasPeak` 记录纹理字节峰值帧的选择、已映射图片数、纹理数、
+纹理字节和同帧逻辑字节。只查询仍持有的图像第 0 帧，按纹理编号去重。
+缺失的映射不会触发上传。旧日志或采样不完整时为 `null`。
+一张纹理可能含多个图块和空白空间，结果不涵盖其他 GPU 资源。
+不要与逻辑像素或进程 RSS 相加。纹理采样和时延对照分轮执行。
+
 只改超大 JPEG 区域解码时，以下命令使用五张本地 GFX 100 系列样片，
 在 Release 下核对 30 个视口与顺序解码的逐字节差异，并覆盖取消和奇数边界。
 
