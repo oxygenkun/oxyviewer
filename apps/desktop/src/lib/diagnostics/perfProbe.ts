@@ -1,4 +1,5 @@
-import type { PerfMark } from "@/types";
+import { imageSourceKey } from "@/lib/preview/preview";
+import type { AssetSummary, PerfMark } from "@/types";
 
 /**
  * Lightweight performance probe for the end-to-end performance harness
@@ -9,6 +10,27 @@ import type { PerfMark } from "@/types";
 let active = false;
 const marks: PerfMark[] = [];
 const listeners = new Set<(mark: PerfMark) => void>();
+let zoomTarget: { key: string; selection: number; signal: AbortSignal } | undefined;
+
+// Keep the source identity local. Only the replay's selection number may be logged.
+export function trackZoomSelection(asset: AssetSummary, selection: number, signal: AbortSignal) {
+  if (!active) return;
+  // HEIF has its own session/generation trace instead of a generated Full.
+  if (asset.kind === "heif" || asset.kind === "video") {
+    zoomTarget = undefined;
+    return;
+  }
+  const target = { key: imageSourceKey(asset), selection, signal };
+  zoomTarget = target;
+  return () => {
+    if (zoomTarget === target) zoomTarget = undefined;
+  };
+}
+
+export function zoomSelectionFor(asset: AssetSummary) {
+  return zoomTarget && !zoomTarget.signal.aborted && zoomTarget.key === imageSourceKey(asset)
+    ? zoomTarget.selection : undefined;
+}
 
 export function activatePerfProbe(): void {
   active = true;

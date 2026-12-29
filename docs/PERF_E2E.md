@@ -731,6 +731,24 @@ JSON 保留每轮逐项样本，按输入延迟和扩展名加延迟分别统计
 按事件计数，同次交付可能出现多条错误。正常清理和主动取消不算失败。完整轮次的计时仍保留。
 离线输出的 `sessions[].errors[].photo` 是对应文件的序号，文件名不能唯一匹配时为空。
 
+普通图片的 `sessions[].samples[].fullRequests` 按选择编号和请求编号列出本次选中图的 Full。
+同名、折返、迟到和重试均不按文件名或事件相邻关系配对。首张请求可能早于选择标记。
+空数组表示探针已覆盖但未见新的前台请求，不能单凭它判断缓存命中。
+旧报告和 HEIF 为 null，数组中的 null 表示请求编号或归属不明确。
+
+- `queuedToResultMs`、`queuedToCancelMs` 分别截至浏览器接受返回、订阅方发出取消。
+  后者不代表原生工作已停。临时图返回后仍可取消升级。
+- `resultBeforeInputMs` 和 `inputToResultMs` 区分结果早于或晚于放大输入。
+  `resultToFullFrameMs` 只在最终结果和可见图的投影版本相符时计算，可能包括用户停留。
+- 保存同轮 `OXY_PREVIEW_TRACE=1` 的 `.json.stderr.log` 后，`native.admission`
+  区分新任务、排队中或运行中的合并和命中。返回时核对 `validAt` 与 Core 作业编号。
+  `native.producer` 记录原任务的排队、首次来源访问、首次解码和结束时间。
+  原任务可能早已完成，这些微秒值不与浏览器时长相加。没有原生解码入口时保持 null。
+- 同时启用 `OXY_PREVIEW_LEASE_TRACE=1` 可核对 `native.resource`。
+  命中时按此次返回的资源编号匹配。记录快照时未归还的原生令牌数，以及请求后
+  观察到的最后一次解锁和显式释放距请求的微秒数。观察不到、仍有令牌或再次续租时，
+  对应时间为空。详见[普通 Full 关联实测](research/2026-12-29-loupe-pan.md#ordinary-full-requests-by-selection)。
+
 HEIF 瓦片样本另有 `sessions[].samples[].tiles`。只有焦点与可见区域来自同一画布代次，
 且请求和会话回复的编号一致时才关联。内存中的旧画布可能在本次输入前已经画完。
 不同代次、旧日志缺少编号或直接显示缓存图片时，这一项为 null。

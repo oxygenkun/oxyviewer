@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { panMoves, zoomImageErrors, zoomSamples } from "./perf-e2e.mjs";
-import { distribution, nativeHeifSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
+import { distribution, nativeZoomSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 import smoke from "./zoom-smoke.json" with { type: "json" };
 
 function summarize(rows) {
@@ -23,10 +23,57 @@ function interval(start, end) {
   return Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end >= start ? end - start : null;
 }
 
+// A selection can issue multiple requests, or paint without submitting one.
+// Keep late results with their original visit, even across A → B → A.
+function fullTimings(marks, native) {
+  const selections = new Map();
+  const viewports = new Map();
+  const inputs = new Map();
+  for (const m of marks) {
+    const { name, detail } = m;
+    if (name === "zoom:select" && detail?.tracksFullRequest === true) selections.set(detail.selection, []);
+    if (name === "zoom:viewport") viewports.set(detail.selection, m);
+    if (name === "zoom:input") inputs.set(detail.selection, m.t);
+  }
+  if (!selections.size) return selections;
+  const requests = Map.groupBy(marks.filter(m => m.name.startsWith("preview:") && m.detail?.requestId),
+    m => m.detail.requestId);
+  for (const [id, events] of requests) {
+    const queued = events.filter(m => m.name === "preview:queued");
+    const results = events.filter(m => m.name === "preview:result");
+    const cancels = events.filter(m => m.name === "preview:cancel");
+    for (const { detail: { selection, level, priority }, t } of queued) {
+      if (level !== "full" || priority !== "loupe" || !selections.has(selection)) continue;
+      const list = selections.get(selection);
+      if (queued.length !== 1 || results.length > 1 || cancels.length > 1
+        || [...results, ...cancels].some(m => m.detail.selection !== selection)) {
+        list.push(null);
+        continue;
+      }
+      const result = results[0];
+      const revision = result?.detail.validAt;
+      const viewport = viewports.get(selection);
+      const matches = Number.isSafeInteger(revision) && revision === viewport?.detail.fullValidAt
+        && result.detail.satisfaction === "satisfied";
+      const input = inputs.get(selection);
+      const core = native.get(id);
+      list.push({
+        queuedToResultMs: interval(t, result?.t),
+        queuedToCancelMs: interval(t, cancels[0]?.t),
+        interim: result?.detail.satisfaction === "interim" ? true : result?.detail.satisfaction === "satisfied" ? false : null,
+        resultBeforeInputMs: interval(result?.t, input),
+        inputToResultMs: interval(input, result?.t),
+        resultToFullFrameMs: matches ? interval(result.t, viewport.t) : null,
+        native: core && (!result || revision === core.job) ? core : null,
+      });
+    }
+  }
+  return selections;
+}
+
 // A retained canvas can predate selection, and a preload can use the same
 // path as a new request. Match the actual drawn pixels, never the file name.
-function tileTimings(marks, nativeLines) {
-  const native = nativeHeifSessions(nativeLines);
+function tileTimings(marks, native) {
   const requests = Map.groupBy(marks.filter(m => m.name.startsWith("heif:")), m => m.detail?.generation);
   const selections = Map.groupBy(marks.filter(m => m.name.startsWith("zoom:")), m => m.detail?.selection);
   const result = new Map();
@@ -155,9 +202,12 @@ export function zoomReport(reports) {
     if (!generatedAt || dates.has(generatedAt)) throw new Error(label + ": missing or duplicate session timestamp");
     dates.add(generatedAt);
     const errors = zoomImageErrors(marks, files);
-    const tiles = tileTimings(marks, report.nativeLines ?? []);
+    const native = nativeZoomSessions(report.nativeLines ?? []);
+    const tiles = tileTimings(marks, native.heif);
+    const full = fullTimings(marks, native.full);
     const samples = zoomSamples(marks, files, mode === "loupe-pan").map(({ file, ...sample }, i) =>
-      ({ selection: i + 1, format: extname(file).slice(1).toUpperCase(), ...sample, tiles: tiles.get(i + 1) ?? null }));
+      ({ selection: i + 1, format: extname(file).slice(1).toUpperCase(), ...sample,
+        tiles: tiles.get(i + 1) ?? null, fullRequests: full.get(i + 1) ?? null }));
     return { generatedAt, errors, summary: summarize(samples), samples,
       ...(mixed && { mixed: mixedTimings(marks, mode, samples.length) }) };
   });

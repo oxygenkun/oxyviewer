@@ -7,7 +7,7 @@ import { getImageProjection } from "@/lib/projection/imageProjection";
 import { validPreviewGeometry } from "@/lib/preview/previewGeometry";
 import { centerTilesReady, loupeTileCoverage, visibleHeifLayer } from "./loupeTileCoverage";
 import { checkLoupePan, pressLoupeKey } from "./loupePanProbe";
-import { perfMark } from "./perfProbe";
+import { perfMark, trackZoomSelection } from "./perfProbe";
 
 /** Real-WebView geometry regression, enabled only by the isolated perf harness. */
 export async function runLoupeZoomProbe(assets: readonly AssetSummary[], signal: AbortSignal): Promise<void> {
@@ -73,6 +73,8 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
   const photos = assets.filter(asset => asset.kind !== "video").slice(0, rapid ? 100 : 30);
   if (!photos.length) throw new Error("Early zoom requires photos");
   const failures: number[] = [];
+  // Opening the Loupe can already submit the first Full, before select().
+  let stopTracking = trackZoomSelection(photos[0], offset + 1, signal);
   try {
     flushSync(() => useWorkspaceStore.setState({
       ...(!offset && { view: "loupe" as const }), ...(pan && { loupeWheelZoom: false }),
@@ -87,8 +89,9 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
     for (const [index, asset] of photos.entries()) {
       signal.throwIfAborted();
       const selection = offset + index + 1;
+      if (index) stopTracking = trackZoomSelection(asset, selection, signal);
       const selected = performance.now();
-      perfMark("zoom:select", { selection, assetName: asset.name });
+      perfMark("zoom:select", { selection, assetName: asset.name, ...(stopTracking && { tracksFullRequest: true }) });
       flushSync(() => {
         useWorkspaceStore.getState().select(asset.id);
         // Escape left the video selected in the grid. Reopening the loupe
@@ -174,7 +177,13 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
             && near(rasterBox.height, final.naturalHeight * geometry.displaySize.height / geometry.contentRect.height));
           const correct = full && actual && cropMatches && near(box.width, target.width) && near(box.height, target.height);
           if (correct && !(layer instanceof HTMLCanvasElement)) markCoverage(elapsed);
+          // An Interim can upgrade via the projection store alone. A reused
+          // projection also identifies displayed pixels, not a new request.
+          const fullValidAt = correct && final && projection?.status === "ready"
+            && projection.result?.renderLevel === "full" && projection.result.satisfaction === "satisfied"
+            && projection.result.url === (final.currentSrc || final.getAttribute("src")) ? projection.validAt : undefined;
           perfMark("zoom:viewport", { selection, elapsed, full, actual, browserImages: getBrowserImageStats(), width: box.width,
+            ...(fullValidAt !== undefined && { fullValidAt }),
             naturalWidth: final?.naturalWidth, displayWidth: target.width, correct: !!correct && visible });
           if (!correct || !visible) failures.push(selection);
           else if (pan) {
@@ -187,6 +196,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
     }
     if (failures.length) throw new Error("Actual zoom failed for selections " + failures.join(","));
   } finally {
+    stopTracking?.();
     useWorkspaceStore.setState({ inputConfig: previous, ...(pan && { loupeWheelZoom: previousWheelZoom }) });
   }
 }

@@ -338,3 +338,107 @@ test("mixed zoom cannot hide an incomplete scan, wrong session or missing video 
     assert.throws(() => zoomReport([run]));
   }
 });
+
+function ordinaryReport() {
+  const report = session("ordinary");
+  const marks = report.marks;
+  Object.assign(marks[6].detail, { tracksFullRequest: true });
+  marks[7].t = 78;
+  marks[11].t = 102;
+  marks[11].detail.fullValidAt = 43;
+  const request = { selection: 2, priority: "loupe", level: "full", requestId: "selected-id" };
+  marks.unshift({ name: "preview:queued", t: 75, detail: request });
+  marks.push({ name: "preview:result", t: 81, detail: { ...request, validAt: 43, satisfaction: "satisfied" } });
+  report.nativeLines = [
+    "preview_trace us=100 event=request id=neighbor-id level=Full priority=Preload",
+    "preview_trace us=300 event=start job=43 level=Full priority=Loupe",
+    "preview_trace us=330 event=enqueue id=neighbor-id job=43 queued_us=200",
+    "preview_trace us=900 event=media_return job=43 source_us=Some(310) decode_us=Some(400)",
+    "preview_trace us=950 event=end job=43 cancelled=false",
+    "preview_trace us=8000 event=request id=selected-id level=Full priority=Loupe",
+    "preview_trace us=8020 event=hit id=selected-id job=43",
+    "preview_trace dropped=0",
+  ];
+  return report;
+}
+
+const fullRequests = report => zoomReport([report]).sessions[0].samples[1].fullRequests;
+
+test("attributes a Full hit to a separate preload job without adding its cost to the selected request", () => {
+  const report = ordinaryReport();
+  assert.deepEqual(fullRequests(report), [{
+    queuedToResultMs: 6, queuedToCancelMs: null, interim: false, resultToFullFrameMs: 21,
+    resultBeforeInputMs: null, inputToResultMs: 3,
+    native: { job: 43, resource: null, admission: "hit", admissionUs: 20, producer: {
+      origin: "neighbor", queueUs: 100, startToSourceUs: 10, startToDecodeUs: 100,
+      mediaUs: 600, workerUs: 650, cancelled: false,
+    } },
+  }]);
+  assert.doesNotMatch(JSON.stringify(fullRequests(report)), /selected-id|neighbor-id/);
+  report.marks = report.marks.filter(mark => !mark.name.startsWith("preview:"));
+  assert.deepEqual(fullRequests(report), []);
+  assert.equal(fullRequests(session("old")), null);
+});
+
+test("a late interim or cancelled Full never establishes time to the displayed frame", () => {
+  const report = ordinaryReport();
+  report.nativeLines[5] = report.nativeLines[5].replace("8000", "340");
+  report.nativeLines[6] = "preview_trace us=360 event=join_active id=selected-id job=43";
+  const result = report.marks.at(-1);
+  result.detail.satisfaction = "interim";
+  report.marks.push({ name: "preview:cancel", t: 93, detail: { requestId: "selected-id", selection: 2 } });
+  const [row] = fullRequests(report);
+  assert.equal(row.native.admission, "join_active");
+  assert.equal(row.queuedToCancelMs, 18);
+  assert.equal(row.interim, true);
+  assert.equal(row.resultToFullFrameMs, null);
+  result.detail.satisfaction = "satisfied";
+  result.detail.validAt = 44;
+  assert.equal(fullRequests(report)[0].native, null);
+  assert.equal(fullRequests(report)[0].resultToFullFrameMs, null);
+  result.detail.selection = 1;
+  assert.deepEqual(fullRequests(report), [null]);
+});
+
+test("ordinary Full skips ambiguous jobs and incomplete traces", () => {
+  for (const row of [0, 1, 2, 3, 4, 5, 6, 7]) {
+    const report = ordinaryReport();
+    report.nativeLines.push(report.nativeLines[row]);
+    const { native } = fullRequests(report)[0];
+    if (row === 0) assert.equal(native.producer.origin, "unknown");
+    else assert.equal(native, null);
+  }
+  const report = ordinaryReport();
+  report.nativeLines[7] = "preview_trace dropped=3";
+  assert.equal(fullRequests(report)[0].native, null);
+});
+
+test("a Full hit follows the returned pin history even if the producer used another resource", () => {
+  const report = ordinaryReport();
+  const lines = report.nativeLines;
+  lines[4] += " serial=Some(1)";
+  lines[6] += " serial=Some(2)";
+  lines.splice(-1, 0, "preview_trace us=1 event=lease_begin",
+    "preview_trace us=8400 event=lease serial=1 action=Released",
+    "preview_trace us=8100 event=lease serial=2 action=Read(7)",
+    "preview_trace us=8200 event=lease serial=2 action=Released",
+    "preview_trace us=8300 event=lease serial=2 action=Unpinned(7)");
+  assert.deepEqual(fullRequests(report)[0].native.resource,
+    { openPins: 0, requestToLastReleaseUs: 200, requestToLastUnpinUs: 300 });
+  lines.splice(-1, 0, "preview_trace us=8800 event=lease serial=2 action=Renewed",
+    "preview_trace us=8900 event=lease serial=2 action=Read(8)");
+  assert.deepEqual(fullRequests(report)[0].native.resource,
+    { openPins: 1, requestToLastReleaseUs: null, requestToLastUnpinUs: null });
+});
+
+test("reports each Full retry and distinguishes an early result from a late viewport", () => {
+  const report = ordinaryReport();
+  const [queued] = report.marks;
+  report.marks.find(m => m.name === "zoom:input" && m.detail.selection === 2).t = 98;
+  report.marks.push({ ...queued, t: 110, detail: { ...queued.detail, requestId: "second" } });
+  const [initial, retry] = fullRequests(report);
+  assert.equal(initial.resultBeforeInputMs, 17);
+  assert.equal(initial.inputToResultMs, null);
+  assert.equal(retry.queuedToResultMs, null);
+  assert.equal(retry.native, null);
+});

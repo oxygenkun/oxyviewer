@@ -186,7 +186,7 @@ function previewRows(lines) {
 
 // One immutable resource can be returned to several consumers. Match by
 // process-local serial and native pin, never by path or arrival order.
-function leaseSummary(rows) {
+function leaseSummary(rows, details) {
   if (rows.filter(row => row.event === "lease_begin").length !== 1) return null;
   const linked = new Set();
   const resources = new Map();
@@ -206,7 +206,7 @@ function leaseSummary(rows) {
   for (const [index, row] of events.entries()) {
     const t = Number(row.us);
     if (!/^\d+$/.test(row.serial) || !Number.isSafeInteger(t) || t < 0) return null;
-    const state = resources.get(row.serial) ?? { release: -1, tail: 0 };
+    const state = resources.get(row.serial) ?? { release: -1, tail: 0, openPins: 0 };
     resources.set(row.serial, state);
     // A write can finish after the last reader or after the trace ends.
     // Never infer a write from registration, a consumer hit or a release.
@@ -237,6 +237,8 @@ function leaseSummary(rows) {
         if (!pin) { unmatchedEnds++; continue; }
         if (pin.state !== state) return null;
         pins.delete(token);
+        state.openPins--;
+        state.unpinned = t;
         if (pin.read && pin.start < state.release) {
           state.tail = Math.max(state.tail, t - Number(events[state.release].us));
         }
@@ -244,6 +246,7 @@ function leaseSummary(rows) {
         if (pin) return null;
         if (action === "Read") reads++;
         else publications++;
+        state.openPins++;
         pins.set(token, { state, start: index, read: action === "Read" });
       }
     }
@@ -252,6 +255,10 @@ function leaseSummary(rows) {
   let released = 0, linkedResources = 0;
   for (const [serial, state] of resources) {
     if (linked.has(serial)) linkedResources++;
+    details?.set(serial, {
+      openPins: state.openPins, unpinned: state.openPins === 0 ? state.unpinned : undefined,
+      released: events[state.release]?.us,
+    });
     if (state.release < 0) continue;
     released++;
     if (state.tail > 0) tails.push(state.tail);
@@ -262,10 +269,69 @@ function leaseSummary(rows) {
 }
 
 // Only use these keys in-process. The report must never contain request IDs.
-export function nativeHeifSessions(lines) {
+export function nativeZoomSessions(lines) {
   const rows = previewRows(lines);
   const footer = rows.filter(row => row.dropped !== undefined);
-  return footer.length === 1 && footer[0].dropped === "0" ? heifSessions(rows) : new Map();
+  if (footer.length !== 1 || footer[0].dropped !== "0") return { heif: new Map(), full: new Map() };
+  return { heif: heifSessions(rows), full: fullRequests(rows) };
+}
+
+// Correlate an ordinary Full consumer with its producer, which may have
+// started on behalf of an earlier selection. Never charge that producer's
+// queue or decode time to a cache hit or to the joining consumer.
+function fullRequests(rows) {
+  const requests = new Map();
+  const leases = new Map();
+  leaseSummary(rows, leases);
+  const byJob = Map.groupBy(rows.filter(row => row.job), row => row.job);
+  const byId = Map.groupBy(rows.filter(row => row.id && row.id !== "other"), row => row.id);
+  const one = entries => entries?.length === 1 ? entries[0] : undefined;
+  const request = id => one(byId.get(id)?.filter(row => row.event === "request"));
+  const elapsed = (start, end) => {
+    const a = Number(start), b = Number(end);
+    return Number.isSafeInteger(a) && a >= 0 && Number.isSafeInteger(b) && b >= a ? b - a : null;
+  };
+  for (const [id, events] of byId) {
+    const consumer = request(id);
+    if (consumer?.level !== "Full" || consumer.priority !== "Loupe") continue;
+    const admission = one(events.filter(row => ["enqueue", "hit", "join_active", "join_pending"].includes(row.event)));
+    if (!admission || !/^\d+$/.test(admission.job) || !Number.isSafeInteger(Number(admission.job))) continue;
+    const stages = Map.groupBy(byJob.get(admission.job), row => row.event);
+    const enqueue = one(stages.get("enqueue"));
+    const start = one(stages.get("start"));
+    const media = one(stages.get("media_return"));
+    const end = one(stages.get("end"));
+    if (["enqueue", "start", "media_return", "end"].some(stage => stages.get(stage)?.length > 1)
+      || (start && start.level !== "Full")) continue;
+    // A later hit can have a different resource from the original producer.
+    // Only follow the observed descriptor. An Interim may be replaced again.
+    const descriptor = admission.event === "hit" ? admission : end;
+    const serial = /^Some\((\d+)\)$/.exec(descriptor?.serial)?.[1];
+    const resource = leases.get(serial);
+    const fromStart = value => {
+      const timestamp = optional(value);
+      return elapsed(timestamp, media?.us) === null ? null : elapsed(start?.us, timestamp);
+    };
+    requests.set(id, {
+      job: Number(admission.job), admission: admission.event,
+      admissionUs: elapsed(consumer.us, admission.queued_us ?? admission.us),
+      resource: resource ? {
+        openPins: resource.openPins,
+        requestToLastUnpinUs: elapsed(consumer.us, resource.unpinned),
+        requestToLastReleaseUs: elapsed(consumer.us, resource.released),
+      } : null,
+      producer: enqueue && start ? {
+        origin: origin(request(enqueue.id)),
+        queueUs: elapsed(enqueue.queued_us, start.us),
+        startToSourceUs: fromStart(media?.source_us),
+        startToDecodeUs: fromStart(media?.decode_us),
+        mediaUs: elapsed(start.us, media?.us),
+        workerUs: elapsed(start.us, end?.us),
+        cancelled: end?.cancelled === "true" ? true : end?.cancelled === "false" ? false : null,
+      } : null,
+    });
+  }
+  return requests;
 }
 
 // Optional per-request index stays out of the printable summary. Null

@@ -1,25 +1,27 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import type { AssetSummary } from "@/types";
-import { activatePerfProbe, onPerfMark } from "./perfProbe";
+import { activatePerfProbe, onPerfMark, zoomSelectionFor } from "./perfProbe";
 import { centerTilesReady, loupeTileCoverage, trackLoupeTiles, visibleHeifLayer } from "./loupeTileCoverage";
 import { runEarlyZoomProbe } from "./loupeZoomProbe";
 
-const store = vi.hoisted(() => ({ select: vi.fn(), setState: vi.fn() }));
+const store = vi.hoisted(() => ({ select: vi.fn(), setState: vi.fn(), projection: vi.fn() }));
 vi.mock("@/store", () => ({ useWorkspaceStore: {
   getState: () => ({ select: store.select }), setState: store.setState,
 } }));
-vi.mock("@/lib/projection/imageProjection", () => ({ getImageProjection: () => undefined }));
+vi.mock("@/lib/projection/imageProjection", () => ({ getImageProjection: store.projection }));
 vi.mock("@/lib/cache/browserImageCache", () => ({ getBrowserImageStats: () => ({ count: 0 }) }));
 
 it("selects the fifth photo before reopening the loupe after video playback", async () => {
+  activatePerfProbe();
   const photo = { id: "five", kind: "jpeg", name: "five.jpg" } as AssetSummary;
-  store.select.mockClear();
+  store.select.mockClear().mockImplementationOnce(() => expect(zoomSelectionFor(photo)).toBe(5));
   store.setState.mockClear();
   // Stop at the first DOM check. The closed video is still active in grid view.
   await expect(runEarlyZoomProbe([photo], new AbortController().signal, "loupe-early", 4))
     .rejects.toThrow("Wrong zoom selection");
   expect(store.select).toHaveBeenCalledExactlyOnceWith("five");
+  expect(zoomSelectionFor(photo)).toBeUndefined();
   const opened = store.setState.mock.calls.findIndex(([update]) => update.view === "loupe");
   expect(opened).toBeGreaterThanOrEqual(0);
   expect(store.select.mock.invocationCallOrder[0]).toBeLessThan(store.setState.mock.invocationCallOrder[opened]);
@@ -28,10 +30,14 @@ it("selects the fifth photo before reopening the loupe after video playback", as
 it.each([1, 3])("separates dispatch and the first callback from a response on frame %i", async (responseFrame) => {
   activatePerfProbe();
   const asset = { id: "one", path: "one.jpg", kind: "jpeg" } as AssetSummary;
+  store.setState.mockImplementationOnce(() => expect(zoomSelectionFor(asset)).toBe(1));
+  store.projection.mockReturnValueOnce({ status: "ready", validAt: 41, result: {
+    renderLevel: "full", satisfaction: "satisfied", url: responseFrame === 1 ? "blob:current" : "blob:stale",
+  } });
   const render = document.createElement("div");
   render.className = "loupe__render";
   render.dataset.assetId = asset.id;
-  render.innerHTML = '<img><span class="loupe__zoom-label">Fit</span>';
+  render.innerHTML = '<img src="blob:current"><span class="loupe__zoom-label">Fit</span>';
   document.body.append(render);
   Object.defineProperties(render.querySelector("img")!, {
     naturalWidth: { value: 640 }, naturalHeight: { value: 480 },
@@ -51,11 +57,14 @@ it.each([1, 3])("separates dispatch and the first callback from a response on fr
   const responses: unknown[] = [];
   const coverage: unknown[] = [];
   const stop = onPerfMark(mark => {
+    if (mark.name === "zoom:select") expect(mark.detail?.tracksFullRequest).toBe(true);
+    if (mark.name === "zoom:viewport") expect(mark.detail?.fullValidAt).toBe(responseFrame === 1 ? 41 : undefined);
     if (mark.name === "zoom:response") responses.push(mark.detail);
     if (mark.name === "zoom:focus" || mark.name === "zoom:visible") coverage.push([mark.name, mark.detail]);
   });
   try {
     await runEarlyZoomProbe([asset], new AbortController().signal, "loupe-early");
+    expect(zoomSelectionFor(asset)).toBeUndefined();
     expect(responses).toEqual([{
       selection: 1, dispatchMs: 3, firstFrameMs: 83, frames: responseFrame,
       elapsed: 83 + 16 * (responseFrame - 1),
@@ -168,6 +177,7 @@ it.each(["none", "base", "thumbnail"])("ignores an offscreen HEIF tile and count
   });
   const marks: unknown[] = [];
   const stop = onPerfMark(({ name, detail }) => {
+    if (name === "zoom:select") expect(detail).not.toHaveProperty("tracksFullRequest");
     if (name === "zoom:focus") expect(detail).toMatchObject({ generation: 7, drawnAt: 5 });
     if (name === "zoom:visible") expect(detail).toMatchObject({ generation: 7, drawnAt: 9 });
     if (name === "zoom:input") expect(detail).toMatchObject({ base: underlay !== "none", focusReady: false, fullReady: false });

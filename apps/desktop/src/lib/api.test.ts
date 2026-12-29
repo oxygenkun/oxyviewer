@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AssetSummary, ImageProjection } from "@/types";
 import { isAssetDragActive } from "@/lib/assets/assetDragSession";
+import { activatePerfProbe, perfSnapshot, trackZoomSelection } from "@/lib/diagnostics/perfProbe";
 
 const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -200,6 +201,63 @@ describe("generated preview cancellation", () => {
     mocks.listen.mockReset();
     mocks.beginPreviewDebug.mockClear();
     vi.unstubAllGlobals();
+  });
+
+  it("keeps the submitting zoom selection on a late Interim and its cancelled upgrade", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    activatePerfProbe();
+    const start = perfSnapshot().length;
+    const interim = thumbnailProjection("zoom-interim", 42);
+    interim.level = "full";
+    interim.result!.satisfaction = "interim";
+    mocks.invoke.mockResolvedValueOnce(interim).mockResolvedValue(true);
+    const replay = new AbortController();
+    const request = new AbortController();
+    let stop = trackZoomSelection(asset, 1, replay.signal);
+    try {
+      const pending = generatedPreview(asset, "full", request.signal, "loupe");
+      const { requestId } = mocks.invoke.mock.calls[0][1];
+      stop = trackZoomSelection({ ...asset, path: "other" }, 2, replay.signal);
+      await pending;
+      stop = trackZoomSelection(asset, 3, replay.signal);
+      request.abort();
+      const marks = perfSnapshot().slice(start);
+      expect(marks).toMatchObject([
+        { name: "preview:queued", detail: { selection: 1, requestId } },
+        { name: "preview:result", detail: { selection: 1, requestId, validAt: 42, satisfaction: "interim" } },
+        { name: "preview:cancel", detail: { selection: 1, requestId } },
+      ]);
+      expect(JSON.stringify(marks)).not.toContain("photos");
+    } finally {
+      stop?.();
+    }
+  });
+
+  it("excludes unrelated sources, preloads, history and stopped replays from Full attribution", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
+    activatePerfProbe();
+    const start = perfSnapshot().length;
+    mocks.invoke.mockImplementation(async (cmd: string) => cmd === "get_preview" ? new Promise(() => {}) : true);
+    const replay = new AbortController();
+    const request = new AbortController();
+    const stop = trackZoomSelection(asset, 1, replay.signal);
+    try {
+      const pending = [
+        generatedPreview({ ...asset, path: "other" }, "full", request.signal, "loupe"),
+        generatedPreview({ ...asset, modifiedAtMs: 2 }, "full", request.signal, "loupe"),
+        generatedPreview(asset, "full", request.signal, "preload"),
+        generatedPreview(asset, "full", request.signal, "loupe", 0, true),
+      ];
+      replay.abort();
+      pending.push(generatedPreview(asset, "full", request.signal, "loupe"));
+      request.abort();
+      await Promise.allSettled(pending);
+      const marks = perfSnapshot().slice(start);
+      expect(marks.map(mark => mark.name)).toEqual(Array(5).fill("preview:queued"));
+      for (const mark of marks) expect(mark.detail).not.toHaveProperty("selection");
+    } finally {
+      stop?.();
+    }
   });
 
   it("skips further IPC only for a definitively expired immutable resource ID", async () => {

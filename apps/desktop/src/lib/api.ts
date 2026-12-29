@@ -152,7 +152,7 @@ import { acceptImageProjection, getImageProjection, noteSelectedFullResponse } f
 import { imageSourceKey } from "@/lib/preview/preview";
 import { mediaProtocolUrl } from "@/lib/media/mediaProtocolUrl";
 import { acceptMetadataProjection } from "@/lib/projection/metadataProjection";
-import { isPerfActive, perfMark } from "@/lib/diagnostics/perfProbe";
+import { isPerfActive, perfMark, zoomSelectionFor } from "@/lib/diagnostics/perfProbe";
 import { recordBrowseTiming } from "@/lib/diagnostics/browseDiagnostics";
 import { beginPreviewDebug } from "@/lib/diagnostics/previewDebug";
 import { sharedThumbnailRequests } from "@/lib/preview/sharedThumbnailRequests";
@@ -1206,7 +1206,13 @@ async function requestGeneratedPreview(
     : undefined;
   debug?.start();
   const requestId = crypto.randomUUID();
-  perfMark("preview:queued", { assetName: asset.name, level, priority, requestId });
+  // Freeze ownership before IPC. A late result or cancellation can arrive
+  // after the probe has left and selected this same photo again.
+  const tracing = isPerfActive();
+  const selection = tracing && level === "full" && priority === "loupe" && !crossFolder
+    ? zoomSelectionFor(asset) : undefined;
+  if (tracing) perfMark("preview:queued", { assetName: asset.name, level, priority, requestId,
+    ...(selection !== undefined && { selection }) });
   const backendRequest = invoke("get_preview", {
     requestId,
     path: asset.path,
@@ -1225,6 +1231,7 @@ async function requestGeneratedPreview(
     rejectAbort = reject;
   });
   const stopWaiting = () => {
+    if (selection !== undefined) perfMark("preview:cancel", { selection, requestId });
     cancelGeneratedPreviewRequest(asset, level, requestId);
     rejectAbort?.(signal?.reason ?? new DOMException("Aborted", "AbortError"));
   };
@@ -1239,7 +1246,8 @@ async function requestGeneratedPreview(
     }
     const result = projection.result;
     if (!result) throw new Error("Ready image projection has no artifact");
-    perfMark("preview:result", {
+    if (tracing) perfMark("preview:result", {
+      ...(selection !== undefined && { selection, requestId, validAt: projection.validAt, satisfaction: result.satisfaction }),
       assetName: asset.name,
       level,
       priority,
