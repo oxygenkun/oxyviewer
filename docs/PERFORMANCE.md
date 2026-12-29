@@ -899,6 +899,13 @@ entropy outside the required restart intervals. The optional index is
 capped at 1 MiB and temporary compressed data at 8 MiB. Wide views retain
 the full strip path.
 
+For a [paged JPEG without a color transform](research/2026-12-29-loupe-pan.md#rgb-pages-for-oversized-jpegs),
+GPUI builds the missing BGRA tiles from the decoded RGB window. EXIF 5–8
+transpose only the requested tiles. The 4096² threshold for ordinary
+Full images does not apply to these bounded windows. A 4096² page holds
+48 MiB of source samples during tile preparation, down from 64 MiB.
+Images requiring a profile still use upright RGBA before conversion.
+
 For uncropped RGB8 originals above the 256 MiB decode limit, GPUI can
 reuse the single resize helper for half-size IDCT at an independent
 restart boundary. Both decoders write disjoint rows of one output buffer.

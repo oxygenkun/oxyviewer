@@ -31,7 +31,7 @@ pub(super) fn verify(
             };
             let page_start = Instant::now();
             let pixels = source
-                .region(x, y, area.w, area.h, || false)
+                .native_region(x, y, area.w, area.h, || false)
                 .map_err(|e| e.to_string())?;
             let mut tiles = area.tiles(&pixels, area.parts(), || false)?;
             if page_ms.is_empty() {
@@ -42,6 +42,9 @@ pub(super) fn verify(
             // time to decode and prepare the actual upload tiles per region.
             page_ms.push(page_start.elapsed().as_secs_f64() * 1000.);
             let verify_start = Instant::now();
+            // Only readback needs the entire upright RGBA frame. Reuse the
+            // decoded page after timing the viewer's actual upload preparation.
+            let pixels = pixels.into_rgba(|| false).map_err(|e| e.to_string())?;
             let mut seen = vec![false; (area.w * area.h) as usize];
             for tile in &mut tiles {
                 let bytes = tile.image.as_bytes(0).ok_or("Missing native tile")?;

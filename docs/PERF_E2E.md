@@ -858,6 +858,15 @@ cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui \
 `cargo test --locked --release -p oxy-media --lib -- libjpeg::restart:: preview_pixels::region:: --include-ignored`。
 它额外读取本地 GFX100RF 样片，将靠近底边的区域与从头解码逐像素比较，无需启动 GPUI。
 
+只改区域像素交付时可合并运行以下短测。用 8 个 EXIF 方向分别检查有无 ICC 的
+裁剪窗口、内部瓦片和边缘。GPUI 的 `pageMs` 截止到生成上传瓦片，之后再将同一份
+源像素转成整页 RGBA 做读回核对。对照过程不重复解码 JPEG。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui \
+  -- native_tiles_match_full_image loupe::region::
+```
+
 `jump` 接受一个目录，依次跳到 45%、末页和 20%，等待可见缩略图齐备，
 再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。
 窗口遮挡会暂停帧回调，各窗口测试应串行。失败的采样另存为 `.json.failed`。

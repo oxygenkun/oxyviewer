@@ -4,7 +4,7 @@ use super::{Loupe, Tile};
 use crate::Viewer;
 use async_channel::Sender;
 use gpui::{Context, Task};
-use oxy_media::LargeJpeg;
+use oxy_media::{LargeJpeg, NativePixels};
 use std::sync::Arc;
 
 pub(super) const TILE: u32 = 1024;
@@ -125,7 +125,7 @@ impl Region {
 
     pub(crate) fn tiles(
         self,
-        image: &image::RgbaImage,
+        image: &NativePixels,
         parts: impl IntoIterator<Item = Self>,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<Tile>, String> {
@@ -140,7 +140,8 @@ impl Region {
             if cancelled() {
                 return Err("Cancelled".into());
             }
-            let pixels = oxy_media::copy_bgra_frame(image, x - self.x, y - self.y, w, h)
+            let pixels = image
+                .bgra_frame(x - self.x, y - self.y, w, h)
                 .map_err(|e| e.to_string())?;
             tiles.push(Tile {
                 x,
@@ -183,7 +184,7 @@ impl Job {
         let Region { x, y, w, h } = region;
         let result = self
             .source
-            .region(x, y, w, h, cancelled)
+            .native_region(x, y, w, h, cancelled)
             .map_err(|e| e.to_string())
             .and_then(|pixels| region.tiles(&pixels, self.missing, cancelled));
         if !cancelled() {
@@ -369,20 +370,24 @@ mod tests {
             w: 1025,
             h: 17,
         };
-        let pixels = image::RgbaImage::new(r.w, r.h);
+        let pixels = NativePixels::Rgb(image::RgbImage::new(r.w, r.h));
         let tiles = r.tiles(&pixels, r.parts(), || false).unwrap();
         assert_eq!(tiles.len(), 2);
         let edge = &tiles[1];
         assert_eq!((edge.x, edge.y, edge.w, edge.h), (1262, 471, 1, 17));
         assert!(r.tiles(&pixels, r.parts(), || true).is_err());
         assert!(
-            r.tiles(&image::RgbaImage::new(1, 1), r.parts(), || false)
-                .is_err()
+            r.tiles(
+                &NativePixels::Rgb(image::RgbImage::new(1, 1)),
+                r.parts(),
+                || false
+            )
+            .is_err()
         );
     }
 
     fn fill(region: Region) -> Vec<Tile> {
-        let pixels = image::RgbaImage::new(region.w, region.h);
+        let pixels = NativePixels::Rgba(image::RgbaImage::new(region.w, region.h));
         region.tiles(&pixels, region.parts(), || false).unwrap()
     }
 
@@ -510,7 +515,7 @@ mod tests {
         let missing = next.missing(&tiles);
         assert_eq!(missing.len(), 3);
         assert_eq!(missing.iter().copied().reduce(Region::union), Some(next));
-        let pixels = image::RgbaImage::new(next.w, next.h);
+        let pixels = NativePixels::Rgb(image::RgbImage::new(next.w, next.h));
         let calls = std::cell::Cell::new(0);
         assert!(
             next.tiles(&pixels, missing.clone(), || calls.replace(1) == 1)

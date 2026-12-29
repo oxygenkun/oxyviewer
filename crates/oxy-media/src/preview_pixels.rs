@@ -518,7 +518,8 @@ impl NativePixels {
         }
     }
 
-    fn into_rgba(self, cancelled: impl Fn() -> bool) -> Result<RgbaImage, MediaError> {
+    /// Materialize the upright frame when the caller needs all pixels at once.
+    pub fn into_rgba(self, cancelled: impl Fn() -> bool) -> Result<RgbaImage, MediaError> {
         match self {
             Self::Rgb(rgb) => {
                 if cancelled() {

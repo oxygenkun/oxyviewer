@@ -1,11 +1,14 @@
 //! Native-detail access to oversized JPEGs without a full decoded raster.
+use super::NativePixels;
 use crate::{
     MediaError,
     backends::libjpeg,
     formats::jpeg,
     types::{EncodedDimensions, PixelDimensions, PreviewContentRect, PreviewGeometry},
 };
-use image::{ImageDecoder, RgbaImage, codecs::jpeg::JpegDecoder, metadata::Orientation};
+use image::{
+    DynamicImage, ImageDecoder, RgbaImage, codecs::jpeg::JpegDecoder, metadata::Orientation,
+};
 use std::{io::Cursor, sync::Arc};
 
 const MAX_REGION_PIXELS: u64 = 16 * 1024 * 1024;
@@ -174,6 +177,20 @@ impl LargeJpeg {
         height: u32,
         cancelled: impl Fn() -> bool,
     ) -> Result<RgbaImage, MediaError> {
+        self.native_region(x, y, width, height, &cancelled)?
+            .into_rgba(cancelled)
+    }
+
+    /// Read the same upright window for tile uploads. Without a color
+    /// transform the decoder's RGB samples can go straight into the tiles.
+    pub fn native_region(
+        &self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<NativePixels, MediaError> {
         let mut rect = PreviewContentRect {
             x,
             y,
@@ -201,18 +218,25 @@ impl LargeJpeg {
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
+        // encoded_window already mapped the crop. For a transposed source
+        // each requested tile can now rotate just its own local samples.
+        if self.profile.is_none()
+            && self.orientation.to_exif() >= 5
+            && let DynamicImage::ImageRgb8(rgb) = image
+        {
+            return Ok(NativePixels::Transposed(rgb, self.orientation));
+        }
         image.apply_orientation(self.orientation);
-        let mut pixels = image.into_rgba8();
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        if let Some(profile) = &self.profile {
-            super::apply_profile(&mut pixels, profile)?;
-            if cancelled() {
-                return Err(MediaError::Cancelled);
-            }
+        if self.profile.is_none()
+            && let DynamicImage::ImageRgb8(rgb) = image
+        {
+            return Ok(NativePixels::Rgb(rgb));
         }
-        Ok(pixels)
+        super::finish_pixels(image.into_rgba8(), self.profile.as_deref(), &cancelled)
+            .map(NativePixels::Rgba)
     }
 
     // Invert the EXIF mapping using half-open bounds. The upright rectangle
@@ -254,7 +278,7 @@ mod tests {
     use std::cell::Cell;
 
     fn sample(orientation: u8) -> Vec<u8> {
-        rows(orientation, 0, 297)
+        rows(orientation, 0, 297, true)
     }
 
     #[test]
@@ -268,7 +292,7 @@ mod tests {
         assert!(matches!(result, Err(MediaError::Cancelled)));
     }
 
-    fn rows(orientation: u8, start: u32, height: u32) -> Vec<u8> {
+    fn rows(orientation: u8, start: u32, height: u32, icc: bool) -> Vec<u8> {
         let image = RgbImage::from_fn(93, height, |x, y| {
             let y = y + start;
             Rgb([(x * 19) as u8, (y * 37) as u8, (x * y) as u8])
@@ -279,9 +303,11 @@ mod tests {
         let mut exif = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
         exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
         encoder.set_exif_metadata(exif).unwrap();
-        encoder
-            .set_icc_profile(lcms2::Profile::new_srgb().icc().unwrap())
-            .unwrap();
+        if icc {
+            encoder
+                .set_icc_profile(lcms2::Profile::new_srgb().icc().unwrap())
+                .unwrap();
+        }
         encoder.encode_image(&image).unwrap();
         bytes
     }
@@ -291,7 +317,7 @@ mod tests {
     fn restart_sample(orientation: u8) -> Vec<u8> {
         let mut out = Vec::new();
         for (i, y) in (0..297).step_by(8).enumerate() {
-            let mut strip = rows(orientation, y, 8.min(297 - y));
+            let mut strip = rows(orientation, y, 8.min(297 - y), true);
             let sos = strip.windows(2).position(|m| m == [0xff, 0xda]).unwrap();
             if i == 0 {
                 let sof = strip.windows(2).position(|m| m == [0xff, 0xc0]).unwrap();
@@ -439,6 +465,54 @@ mod tests {
                 let reference =
                     image::imageops::crop_imm(&expected, x, y, width, height).to_image();
                 assert!(got == reference, "EXIF {code} at ({x},{y})");
+            }
+        }
+    }
+
+    #[test]
+    fn native_tiles_match_full_image_inside_a_cropped_oriented_window() {
+        let geometry = PreviewGeometry {
+            display_size: PreviewDisplaySize {
+                width: 75,
+                height: 71,
+            },
+            content_rect: PreviewContentRect {
+                x: 7,
+                y: 9,
+                width: 75,
+                height: 71,
+            },
+        };
+        for code in 1..=8 {
+            for icc in [false, true] {
+                let bytes = rows(code, 0, 297, icc);
+                let source = LargeJpeg::open(bytes, Some(geometry)).unwrap();
+                let native = source.native_region(5, 3, 65, 61, || false).unwrap();
+                assert_eq!(native.dimensions(), (65, 61));
+                assert_eq!(matches!(native, NativePixels::Rgba(_)), icc);
+                assert_eq!(
+                    matches!(native, NativePixels::Transposed(..)),
+                    !icc && code >= 5
+                );
+
+                // Independently orient the complete source, including pixels
+                // outside the crop, and compare an interior tile and both edges.
+                let plan = libjpeg::plan_decode(source.encoded, u32::MAX);
+                let mut full = libjpeg::decode_cancellable(&source.bytes, plan, &|| false).unwrap();
+                full.apply_orientation(Orientation::from_exif(code).unwrap());
+                let mut full = full.into_rgba8();
+                if let Some(profile) = &source.profile {
+                    super::super::apply_profile(&mut full, profile).unwrap();
+                }
+                for (x, y, w, h) in [(0, 0, 1, 61), (3, 5, 51, 43), (54, 52, 11, 9)] {
+                    let expected =
+                        super::super::copy_bgra_frame(&full, 12 + x, 12 + y, w, h).unwrap();
+                    let actual = native.bgra_frame(x, y, w, h).unwrap();
+                    assert!(
+                        actual.buffer() == expected.buffer(),
+                        "EXIF {code}, ICC {icc}"
+                    );
+                }
             }
         }
     }
