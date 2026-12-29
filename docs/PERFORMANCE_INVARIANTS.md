@@ -359,12 +359,14 @@ RGB 源和整张 BGRA。其他候选复核整张 BGRA 的保留成本。
 网格选图、再次切图、改预读设置、清空或当前 Full 先取用时停止未完成的转换。
 当前 Full 取用时也撤销[同路径仍在计算摘要的邻图写入](research/2026-12-29-gpui-pressure.md#a-neighbor-finishing-its-digest-after-full)，
 命中和未命中都要检查。先核对选片代次，旧 Full 不能撤销或取走重新选中同一张图后的结果。
+邻图在线程锁外按 1 MiB 分段计算完整摘要，段间复核停机、写入资格和预算，入缓存前再次核对。
 路径相同只允许首帧复查，不能省略完整像素的来源校验，也不能让 Full 等待转换。
 
 GPUI 普通邻图收到[临时 Full](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)后，
 释放临时资源并结束这一批预读，保留 Core 正在升级的订阅编号和方向槽位。
 切图、停止预读或离开目录时按编号撤销，不能撤销共享同一份显影的其他订阅。
-严重内存压力下，邻图线程在批次之间还会[单独撤销远邻的升级订阅](research/2026-12-29-gpui-pressure.md#an-outstanding-raw-upgrade)。
+内存警告或严重压力下，邻图线程在批次之间[单独撤销远邻的升级订阅](research/2026-12-29-gpui-pressure.md#withdrawing-a-distant-upgrade-at-warning)。
+执行前复核最新压力。警告保留已有像素，恢复正常后迟到的唤醒不能因新批次仍限流而误撤订阅。
 最近邻和当前 Full 不受此撤销影响。原生调用未返回前仍占用许可。
 Full 探测未命中时，不能为保留的临时图注册或续租。重放只可沿用仍有 UI 租约的地址，
 原生读者持有的地址可能已经归还。RAW 升级发现最大嵌入图仍不够清晰时，

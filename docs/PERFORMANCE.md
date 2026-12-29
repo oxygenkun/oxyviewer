@@ -363,8 +363,10 @@ restricts new predecodes to the nearest position. Critical pressure caps that
 candidate at 128 MiB of retained pixels and pauses new fitted copies. GPUI
 [rechecks that ceiling](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)
 before submitting a neighbor, at file copy boundaries and at cooperative
-decode checkpoints. On the next foreground load the worker removes
-unused neighbors and trims recent previews. It keeps the selected preview
+decode checkpoints. Warning and critical events wake the neighbor worker
+to [withdraw a distant RAW subscription](research/2026-12-29-gpui-pressure.md#withdrawing-a-distant-upgrade-at-warning)
+after an interim reply. Only critical pressure also trims unused neighbors
+and recent previews. A foreground load can retry the trim. It keeps the selected preview
 and can retain the latest pair for comparisons if both fit in 128 MiB.
 An in-flight handoff to the
 selected Full keeps its original budget. Once pressure returns to normal,

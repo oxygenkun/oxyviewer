@@ -539,3 +539,28 @@ Response proxies in ms were 100.74 without a base and 23.09, 22.30,
 lost trace events and no remaining read or UI leases. The HSP viewport
 took 3034.26 ms. The trace revealed repeated work on a selection change.
 This short run checks behavior only, without a window latency claim.
+
+## Withdrawing a distant upgrade at warning
+
+Warning already prevented new distant work. A RAW neighbor that had
+returned an interim image could still hold a subscription until critical
+pressure or another selection. Wake the single worker through the existing
+bounded channel at either level. A queued batch performs the same check.
+Read the current pressure before acting. During normal recovery the next
+batch can still be restricted to one slot, even though the delayed wake
+should leave existing work alone.
+
+With a fresh profile and `2043.ARW`, wait for two subscribers on one
+development. Both warning and critical tests saw the count fall to one.
+The remaining subscriber received the final image. The selected photo
+stayed current and both UI and read lease counts returned to zero.
+A controlled admission test checked the nearest slot and recovery before
+the wake. Warning kept resident pixels. Critical pressure still reclaimed
+distant pixels while idle.
+
+The same worker now rechecks a pending publication between 1 MiB chunks
+of the source digest. In a deterministic 2 MiB plus one byte test, the
+selected Full took the path at the second checkpoint. Only the first MiB
+was hashed and no entry was published. A subsequent complete publication
+matched the one-shot digest on retrieval. Hashing stays outside the cache
+mutex and publication still checks the generation and available bytes.

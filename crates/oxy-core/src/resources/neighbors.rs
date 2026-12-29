@@ -59,6 +59,11 @@ impl NeighborPressure {
     pub fn is_critical(&self) -> bool {
         self.level == MemoryPressure::Critical
     }
+
+    /// Current pressure, independent of the gradual recovery of new admissions.
+    pub fn level(&self) -> MemoryPressure {
+        self.level
+    }
 }
 
 /// A video or unavailable position consumes its original slot. Hosts resolve
@@ -122,6 +127,7 @@ mod tests {
         assert!(policy.allows(MAX_COUNT - 1));
         policy.change(Warning);
         assert!(policy.allows(0) && !policy.allows(1));
+        assert_eq!(policy.level(), Warning);
         assert!(!policy.is_critical());
         policy.change(Critical);
         policy.begin_batch();
@@ -129,6 +135,8 @@ mod tests {
         assert_eq!(policy.speculative_bytes(200, 256), 128);
         assert_eq!(policy.speculative_bytes(40, 256), 40);
         policy.change(Normal);
+        assert_eq!(policy.level(), Normal);
+        assert!(!policy.allows(1));
         assert_eq!(policy.speculative_bytes(200, 256), 200);
         for count in 1..=MAX_COUNT {
             policy.begin_batch();

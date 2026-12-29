@@ -68,8 +68,29 @@ impl Pending<'_> {
             .then(|| pending.available(&state))
     }
 
+    #[cfg(test)]
     pub(crate) fn put(self, bytes: &[u8], geometry: Option<PreviewGeometry>, pixels: Pixels) {
-        let digest = Sha256::digest(bytes).into();
+        self.publish(bytes, geometry, pixels, || false);
+    }
+
+    pub(crate) fn publish(
+        self,
+        bytes: &[u8],
+        geometry: Option<PreviewGeometry>,
+        pixels: Pixels,
+        mut stopping: impl FnMut() -> bool,
+    ) {
+        // The only neighbor worker can still be verifying a large input
+        // when Full consumes this path. Never hash under the cache lock.
+        let size = pixels.storage_bytes();
+        let mut digest = Sha256::new();
+        for chunk in bytes.chunks(1024 * 1024) {
+            if stopping() || self.available(true).is_none_or(|free| size > free) {
+                return;
+            }
+            digest.update(chunk);
+        }
+        let digest = digest.finalize().into();
         let mut state = self.cache.0.lock().unwrap();
         if state.generation != self.generation {
             return;
@@ -78,7 +99,7 @@ impl Pending<'_> {
             return;
         };
         if state.entries.len() < oxy_core::resources::neighbors::MAX_COUNT
-            && pixels.storage_bytes() <= pending.available(&state)
+            && size <= pending.available(&state)
         {
             state.entries.push(Entry {
                 path: pending.path,
@@ -757,6 +778,33 @@ mod tests {
             assert_eq!(cache.retained_sample().0.1, 0);
             assert!(!cache.contains(&path));
         }
+    }
+
+    #[test]
+    fn neighbor_digest_stops_after_full_takes_the_path() {
+        let cache = Warm::default();
+        let path = PathBuf::from("next.jpg");
+        let batch = cache.begin(std::slice::from_ref(&path));
+        let pixels = || Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        let bytes = vec![42; 2 * 1024 * 1024 + 1];
+        let pending = cache
+            .publishing(batch, 0, path.clone(), (5, 7), false)
+            .unwrap();
+        let mut checks = 0;
+        pending.publish(&bytes, None, pixels(), || {
+            checks += 1;
+            if checks == 2 {
+                cache.select_for(&path, true);
+                assert!(cache.take(&path, &bytes, None).is_none());
+            }
+            false
+        });
+        assert_eq!(checks, 2);
+        assert!(!cache.contains(&path));
+
+        // A fresh publication must still match the one-shot digest at take.
+        cache.put(batch, path.clone(), &bytes, None, pixels());
+        assert!(cache.take(&path, &bytes, None).is_some());
     }
 
     #[test]

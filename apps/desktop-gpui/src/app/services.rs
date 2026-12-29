@@ -13,7 +13,7 @@ use oxy_core::{
     },
     events::CoreEvent,
     resources::diagnostics::LoupeStage,
-    resources::neighbors::{Admission, admission},
+    resources::neighbors::{Admission, MemoryPressure, admission},
     resources::service::{LoupeOptions, LoupePreviews},
     resources::thumbnails::THUMBNAIL_SLOTS,
 };
@@ -181,7 +181,10 @@ impl Selection {
     // Called between batches on the single neighbor worker. Only an
     // Interim reply can leave a Core subscription here. Never cancel the
     // nearest slot or another consumer of the same RAW development.
-    fn cancel_distant_upgrade(&self, app: &OxyApp) {
+    fn apply_neighbor_pressure(&self, app: &OxyApp, cache: &crate::loupe::warm::Warm) {
+        if cache.trim_idle() == MemoryPressure::Normal {
+            return;
+        }
         let neighbor = self
             .0
             .lock()
@@ -445,14 +448,12 @@ pub struct Services {
 
 impl Services {
     #[cfg(any(target_os = "macos", test))]
-    pub(super) fn pressure_handler(
-        &self,
-    ) -> impl Fn(oxy_core::resources::neighbors::MemoryPressure) + Send + Sync + 'static {
+    pub(super) fn pressure_handler(&self) -> impl Fn(MemoryPressure) + Send + Sync + 'static {
         let warm = self.warm.clone();
         let neighbors = self.neighbors.clone();
         move |level| {
             warm.pressure_changed(level);
-            if level == oxy_core::resources::neighbors::MemoryPressure::Critical {
+            if level != MemoryPressure::Normal {
                 // A queued or replacement batch also checks for the request.
                 // Never overwrite real work to wake the single consumer.
                 let _ = neighbors.try_send(None);
@@ -539,9 +540,7 @@ impl Services {
             "gpui-neighbors",
             move |batch: Option<NeighborBatch>| {
                 use oxy_core::resources::service::PreviewInput;
-                if cache.trim_idle() {
-                    neighbor_selection.cancel_distant_upgrade(&app);
-                }
+                neighbor_selection.apply_neighbor_pressure(&app, &cache);
                 let Some(NeighborBatch {
                     id,
                     candidates,
@@ -732,21 +731,23 @@ impl Services {
                     if app.runtime.is_stopping() {
                         break;
                     }
-                    if let Some(entry) = pending {
-                        if entry.available(neighbor_selection.current(id)).is_some() {
-                            entry.put(&bytes, result.geometry, pixels);
-                        }
-                    } else if let Some(entry) = cache.publishing(
-                        generation,
-                        rank,
-                        projection.path,
-                        pixels.dimensions(),
-                        false,
-                    ) && neighbor_selection.current(id)
+                    // Register before checking the selection. A new Full can
+                    // revoke us even while hashing the source.
+                    let pending = pending.or_else(|| {
+                        cache.publishing(
+                            generation,
+                            rank,
+                            projection.path,
+                            pixels.dimensions(),
+                            false,
+                        )
+                    });
+                    if let Some(entry) = pending
+                        && entry.available(neighbor_selection.current(id)).is_some()
                     {
-                        // Register before checking the selection. A new Full
-                        // can now revoke us even while hashing the source.
-                        entry.put(&bytes, result.geometry, pixels);
+                        entry.publish(&bytes, result.geometry, pixels, || {
+                            app.runtime.is_stopping()
+                        });
                     }
                 }
             },
@@ -1137,7 +1138,6 @@ mod tests {
     #[test]
     fn idle_pressure_trims_distant_pixels_without_waiting_for_another_selection() {
         use crate::loupe::warm::Pixels;
-        use oxy_core::resources::neighbors::MemoryPressure;
         use std::time::Instant;
 
         let profile = crate::app::profile::Profile::new(true).unwrap();
@@ -1158,6 +1158,7 @@ mod tests {
         services.select(Request::new(1, paths[2].clone()), true);
         let pressure = services.pressure_handler();
         pressure(MemoryPressure::Warning);
+        assert_eq!(warm.trim_idle(), MemoryPressure::Warning);
         assert!(warm.contains(&paths[1]));
         pressure(MemoryPressure::Critical);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1171,7 +1172,6 @@ mod tests {
 
     #[test]
     fn idle_pressure_rechecks_a_grid_selection_after_the_first_trim() {
-        use oxy_core::resources::neighbors::MemoryPressure;
         use std::time::Instant;
 
         let _registry = isolate_preview_registry();
@@ -1212,7 +1212,6 @@ mod tests {
     #[test]
     #[ignore = "requires the local camera JPEGs"]
     fn idle_pressure_preserves_the_nearest_camera_predecode() {
-        use oxy_core::resources::neighbors::MemoryPressure;
         use std::time::Instant;
         let _registry = isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
@@ -1366,6 +1365,7 @@ mod tests {
 
     #[test]
     fn resetting_prefetch_withdraws_only_the_speculative_requests() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
         use oxy_core::resources::service::{FullPurpose, PreviewInput};
         let _registry = isolate_preview_registry();
         let profile = crate::app::profile::Profile::new(true).unwrap();
@@ -1427,9 +1427,9 @@ mod tests {
         // Simulate the interim reply. Use a prepared request as a probe
         // for withdrawal of that ID, independently of the native decoder.
         result.satisfaction = Some(MediaSatisfaction::Interim);
-        let simulate = |rank| {
+        let simulate = |rank, generation| {
             let path = projection.path.clone();
-            let key = format!("neighbor-1-{rank}-2");
+            let key = format!("neighbor-1-{rank}-{generation}");
             let upgrade = prepare(key.clone(), path.clone(), rank as u32);
             selection
                 .load_neighbor(1, rank, path, key, &Admission::Full, |_, _| {
@@ -1440,17 +1440,33 @@ mod tests {
             upgrade
         };
         let other = prepare("still-wanted".into(), projection.path.clone(), 1);
-        let far = simulate(1);
-        selection.cancel_distant_upgrade(&services.core);
-        let error = service.resolve_preview(far).unwrap_err();
-        assert!(error.contains("cancelled before admission"));
-
-        let near = simulate(0);
-        selection.cancel_distant_upgrade(&services.core);
-        {
+        let apply_pressure = || selection.apply_neighbor_pressure(&services.core, &services.warm);
+        let pending_rank = || {
             let slot = selection.0.lock().unwrap();
-            assert!(slot.as_ref().unwrap().neighbor.is_some());
+            slot.as_ref().unwrap().neighbor.as_ref().map(|n| n.rank)
+        };
+        for (level, generation) in [(Warning, 2), (Critical, 3)] {
+            let far = simulate(1, generation);
+            // A delayed wake must use current pressure. Admission during
+            // recovery still allows only the first slot.
+            services.warm.pressure_changed(level);
+            services.warm.pressure_changed(Normal);
+            apply_pressure();
+            assert_eq!(pending_rank(), Some(1));
+
+            services.warm.pressure_changed(level);
+            apply_pressure();
+            let error = service.resolve_preview(far).unwrap_err();
+            assert!(error.contains("cancelled before admission"));
+            services.warm.pressure_changed(Normal);
         }
+        let near = simulate(0, 4);
+        for level in [Warning, Critical] {
+            services.warm.pressure_changed(level);
+            apply_pressure();
+            assert_eq!(pending_rank(), Some(0));
+        }
+        services.warm.pressure_changed(Normal);
         services.reset_prefetch();
         let error = service.resolve_preview(near).unwrap_err();
         assert!(error.contains("cancelled before admission"));
@@ -1484,7 +1500,16 @@ mod tests {
     #[ignore = "requires cameras/2043.ARW and RAW development"]
     fn pressure_after_raw_neighbor_interim_preserves_another_full_subscriber() {
         shared_raw_upgrade(|services, _| {
-            services.pressure_handler()(oxy_core::resources::neighbors::MemoryPressure::Critical);
+            services.pressure_handler()(MemoryPressure::Critical);
+            assert!(services.selected.current(1));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and RAW development"]
+    fn warning_after_raw_neighbor_interim_preserves_another_full_subscriber() {
+        shared_raw_upgrade(|services, _| {
+            services.pressure_handler()(MemoryPressure::Warning);
             assert!(services.selected.current(1));
         });
     }
