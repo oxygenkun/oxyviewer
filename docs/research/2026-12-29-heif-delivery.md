@@ -181,3 +181,22 @@ It reported one cache error and rejection and one successful call and
 acceptance. Neither had a decode duration. No cancellation or dropped
 events. Older logs leave both outcome counts null. This negative check
 ends on the expected grid failure before normal exit lease validation.
+
+## Offscreen tiles at Actual
+
+HEIF transfers can finish out of order. A visible canvas with a single
+draw outside the clipped stage was sufficient to report a response in
+the WebView probe. The probe now projects the visible rectangle into
+canvas coordinates at input and while waiting for a response. A tracked
+tile must overlap by a positive area. A native base or thumbnail can
+still supply the first pixels. Focus and viewport require the same full
+coverage as before.
+
+A deterministic five-frame test uses a 1536 × 1536 canvas and a centered
+800 × 400 stage. The first tile starts at y = 1024, beyond the visible
+bottom at 968. Without a base the response moved from frame 1 to 2.
+With either base it stayed at 1. Focus, viewport detail and completion
+followed on frames 3, 4 and 5. A scaled pre-input case also covers edge
+contact, one pixel of overlap and a new generation on the same canvas.
+All 846 frontend tests passed. This does not change rendering. Historical
+traces lack the full per-frame geometry to correct old response samples.

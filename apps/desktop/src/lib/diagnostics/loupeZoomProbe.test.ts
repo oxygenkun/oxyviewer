@@ -84,6 +84,22 @@ it("does not count hidden retained HEIF pixels as a displayed image", () => {
   expect(visibleHeifLayer(render)).toBe(image);
 });
 
+it("checks the clipped tile area in native coordinates before Actual", () => {
+  const stage = document.createElement("div");
+  stage.getBoundingClientRect = () => new DOMRect(138, 148, 256, 256);
+  const render = document.createElement("div");
+  render.innerHTML = '<canvas class="loupe__heif-canvas" width="1024" height="1024"></canvas>';
+  const canvas = render.querySelector("canvas")!;
+  canvas.getBoundingClientRect = () => new DOMRect(10, 20, 512, 512);
+  const draw = trackLoupeTiles(canvas, 1);
+  draw({ x: 0, y: 256, width: 256, height: 512 }, 1);
+  expect(visibleHeifLayer(render, stage)).toBeUndefined();
+  draw({ x: 256, y: 256, width: 1, height: 512 }, 2);
+  expect(visibleHeifLayer(render, stage)).toBe(canvas);
+  trackLoupeTiles(canvas, 2);
+  expect(visibleHeifLayer(render, stage)).toBeUndefined();
+});
+
 it("requires distinct drawn pixels at Actual, including the last strip at the edge", () => {
   const stage = document.createElement("div");
   stage.getBoundingClientRect = () => new DOMRect(10, 20, 512, 512);
@@ -114,46 +130,54 @@ it("requires distinct drawn pixels at Actual, including the last strip at the ed
   }
 });
 
-it("separates the HEIF base, focus, visible pixels and Full on consecutive frames", async () => {
+it.each(["none", "base", "thumbnail"])("ignores an offscreen HEIF tile and counts underlying pixels (%s)", async underlay => {
   activatePerfProbe();
   const asset = { id: "one", path: "one.hif", kind: "heif" } as AssetSummary;
   const stage = document.createElement("div");
   stage.className = "loupe__stage";
   stage.innerHTML = `<div class="loupe__render" data-asset-id="one">
     <canvas class="loupe__heif-canvas" width="64" height="64"></canvas>
-    <canvas class="loupe__heif-canvas" width="512" height="512" style="visibility:hidden"></canvas>
+    <canvas class="loupe__heif-canvas" width="1536" height="1536" style="visibility:hidden"></canvas>
     <span class="loupe__zoom-label">100%</span></div>`;
   document.body.append(stage);
   const render = stage.querySelector<HTMLElement>(".loupe__render")!;
-  const canvas = stage.querySelectorAll("canvas")[1];
+  const [base, canvas] = stage.querySelectorAll("canvas");
+  if (underlay !== "base") base.remove();
+  if (underlay === "thumbnail") {
+    const thumbnail = document.createElement("img");
+    Object.defineProperty(thumbnail, "naturalWidth", { value: 128 });
+    render.prepend(thumbnail);
+  }
   const draw = trackLoupeTiles(canvas, 7);
-  stage.getBoundingClientRect = render.getBoundingClientRect = canvas.getBoundingClientRect =
-    () => new DOMRect(0, 0, 512, 512);
+  stage.getBoundingClientRect = () => new DOMRect(368, 568, 800, 400);
+  render.getBoundingClientRect = canvas.getBoundingClientRect = () => new DOMRect(0, 0, 1536, 1536);
   const actual = (event: KeyboardEvent) => event.preventDefault();
   window.addEventListener("keydown", actual);
   let frame = 0;
   vi.stubGlobal("requestAnimationFrame", (next: FrameRequestCallback) => {
     frame++;
-    if (frame === 2) {
+    if (frame === 1) {
       canvas.style.visibility = "visible";
-      draw({ x: 128, y: 128, width: 256, height: 256 }, 5);
+      draw({ x: 512, y: 1024, width: 512, height: 512 }, 1);
     }
-    if (frame === 3) draw({ x: 0, y: 0, width: 512, height: 512 }, 9);
-    if (frame === 4) render.dataset.fullReady = "true";
+    if (frame === 2) draw({ x: 0, y: 512, width: 512, height: 512 }, 3);
+    if (frame === 3) draw({ x: 512, y: 512, width: 512, height: 512 }, 5);
+    if (frame === 4) draw({ x: 1024, y: 512, width: 512, height: 512 }, 9);
+    if (frame === 5) render.dataset.fullReady = "true";
     next(frame);
   });
   const marks: unknown[] = [];
   const stop = onPerfMark(({ name, detail }) => {
     if (name === "zoom:focus") expect(detail).toMatchObject({ generation: 7, drawnAt: 5 });
     if (name === "zoom:visible") expect(detail).toMatchObject({ generation: 7, drawnAt: 9 });
-    if (name === "zoom:input") expect(detail).toMatchObject({ base: true, focusReady: false, fullReady: false });
+    if (name === "zoom:input") expect(detail).toMatchObject({ base: underlay !== "none", focusReady: false, fullReady: false });
     if (name.startsWith("zoom:")) marks.push([name, frame]);
   });
   try {
     await runEarlyZoomProbe([asset], new AbortController().signal, "loupe-early");
     expect(marks).toEqual([
-      ["zoom:select", 0], ["zoom:input", 0], ["zoom:response", 1],
-      ["zoom:focus", 2], ["zoom:visible", 3], ["zoom:viewport", 4],
+      ["zoom:select", 0], ["zoom:input", 0], ["zoom:response", underlay === "none" ? 2 : 1],
+      ["zoom:focus", 3], ["zoom:visible", 4], ["zoom:viewport", 5],
     ]);
   } finally {
     stop();

@@ -108,8 +108,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         "img:not(.thumbnail__pending-image):not(.loupe__heif-canvas)",
       );
       // A hidden, loading artifact or an empty session canvas is not a base.
-      const presentation = () => heif ? visibleHeifLayer(render) : undefined;
-      const initial = presentation();
+      const initial = heif ? visibleHeifLayer(render, stage) : undefined;
       const base = !!(initial || image()?.naturalWidth);
       const fullReady = render.dataset.fullReady === "true" && base;
       const focusReady = fullReady || (initial instanceof HTMLCanvasElement && centerTilesReady(initial));
@@ -143,7 +142,7 @@ export async function runEarlyZoomProbe(assets: readonly AssetSummary[], signal:
         frames++;
         if (frames === 1) firstFrameMs = elapsed;
         const actual = document.querySelector(".loupe__zoom-label")?.textContent?.trim() === "100%";
-        const layer = presentation();
+        const layer = heif ? visibleHeifLayer(render, actual && !response ? stage : null) : undefined;
         const drawable = !!(layer || image()?.naturalWidth);
         const full = render.dataset.fullReady === "true" && drawable;
         if (actual && !response && drawable) {

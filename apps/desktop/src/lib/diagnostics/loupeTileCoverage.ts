@@ -6,13 +6,37 @@ import { covered, intersect, tileCompletingCoverage, type Rect } from "@/lib/pre
 type TileDraw = Rect & { drawnAt: number };
 const draws = new WeakMap<HTMLCanvasElement, { generation: number; tiles: TileDraw[] }>();
 
+function project(canvas: HTMLCanvasElement, box: DOMRect, rect: Rect) {
+  return {
+    left: (rect.left - box.left) * canvas.width / box.width,
+    right: (rect.right - box.left) * canvas.width / box.width,
+    top: (rect.top - box.top) * canvas.height / box.height,
+    bottom: (rect.bottom - box.top) * canvas.height / box.height,
+  };
+}
+
 /** Both zoom and cached navigation need a drawable, even after a retained hit. */
-export function visibleHeifLayer(render: HTMLElement) {
+export function visibleHeifLayer(render: HTMLElement, stage?: HTMLElement | null) {
   const layers = render.querySelectorAll<HTMLCanvasElement | HTMLImageElement>(".loupe__heif-canvas");
   for (let i = layers.length - 1; i >= 0; i--) {
     const layer = layers[i];
-    if (layer.style.visibility !== "hidden"
-      && (layer instanceof HTMLCanvasElement ? layer.width : layer.naturalWidth)) return layer;
+    if (layer.style.visibility === "hidden") continue;
+    if (layer instanceof HTMLImageElement) {
+      if (layer.naturalWidth) return layer;
+      continue;
+    }
+    if (!layer.width || !layer.height) continue;
+    // Concurrent fetches can expose a tile outside the clipped stage first.
+    // The independent native base underneath can still supply the response.
+    const tiles = draws.get(layer)?.tiles;
+    if (tiles && stage) {
+      const box = layer.getBoundingClientRect();
+      const visible = intersect(box, stage.getBoundingClientRect());
+      if (!visible) continue;
+      const target = project(layer, box, visible);
+      if (!tiles.some(tile => intersect(target, tile))) continue;
+    }
+    return layer;
   }
 }
 
@@ -51,14 +75,9 @@ export function loupeTileCoverage(canvas: HTMLCanvasElement, stage: HTMLElement)
   const x = bounds.left + bounds.width / 2, y = bounds.top + bounds.height / 2;
   const focus = intersect(visible, focusSquare(x, y));
   if (!focus) return;
-  const project = (rect: Rect) => ({
-    left: (rect.left - box.left) * canvas.width / box.width,
-    right: (rect.right - box.left) * canvas.width / box.width,
-    top: (rect.top - box.top) * canvas.height / box.height,
-    bottom: (rect.bottom - box.top) * canvas.height / box.height,
-  });
   const { generation, tiles } = session;
-  const sharp = tileCompletingCoverage(project(focus), tiles);
+  const sharp = tileCompletingCoverage(project(canvas, box, focus), tiles);
   if (!sharp) return;
-  return { generation, focusAt: sharp.drawnAt, visibleAt: tileCompletingCoverage(project(visible), tiles)?.drawnAt };
+  const visibleAt = tileCompletingCoverage(project(canvas, box, visible), tiles)?.drawnAt;
+  return { generation, focusAt: sharp.drawnAt, visibleAt };
 }
