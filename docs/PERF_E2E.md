@@ -621,7 +621,8 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 实际选择到输入的耗时见 `input`。缺少扩展名时格式为 `unknown`。
 离屏输入是 `--perf-zoom --offscreen` 的完整日志，格式分组为 null，
 只含选择编号和数量，需确保照片和顺序相同。两种输入分开运行，使用同一版本、
-场景和缓存条件，保留对应命令。不能用快速切换、平移或缺少退出记录的日志。
+场景和缓存条件，保留对应命令。默认只接收逐张放大，平移需要按下文单独指定场景。
+快速切换或缺少退出记录的日志不能用作逐张放大。
 报告会拒绝错序、阶段缺失或重复、取消和退出租约未归零的记录。
 当运行时开启 `OXY_PREVIEW_TRACE=1`，`byLoupeRequest` 按同进程
 `loupe-<选择序号>` 的首次请求区分入队、命中、加入已启动或排队的生产。
@@ -835,7 +836,21 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 同一目录用 `loupe-tour` 和 `pnpm gpui:perf tour 1 <照片路径…>` 对照 500 ms
 间隔。GPUI 的 `pan` 在每张 100% 视口就绪后，移至左上角再回中心，
-分别记录覆盖目标区域的应用帧回调。可按顺序重复传入相同路径检查往返。
+分别记录覆盖目标区域的应用帧回调。可交替传入相同的几张照片检查往返。
+
+已有窗口 JSON 或离屏原始日志可[直接复算平移](research/2026-12-29-loupe-pan.md#reusing-gpui-pan-reports)。
+按实际命令选 `--pan`（左上角往返）或 `--pan-step`（横移 1,024 像素往返）。
+新窗口 JSON 会核对 `scenario`。旧报告和离屏日志没有场景名，需按录制命令区分。
+两种平移与普通放大分开运行，切图时序和邻图准备时间不同。
+
+```sh
+node tests/perf/gpui-zoom-report.mjs --pan tests/perf/.reports/gpui-pan.json
+node tests/perf/gpui-zoom-report.mjs --pan-step tests/perf/.reports/gpui-pan-step.json
+```
+
+`panOut` 和 `panBack` 分别从移动、折返开始计时。`fit` 与 `fitPreview` 共用缩回时刻，
+分别观察原图瓦片清空与稳定预览就绪，不能相加。`rezoom` 从再次放大计时。
+无对应操作时汇总为 `null`。旧记录只测到适屏时，不能与测到再次放大的记录合并。
 
 超大 JPEG 的局部平移可用下面的短检查。第一条命令需要已构建的 GPUI Release
 和足够横移 1,024 原图像素的窗口余量。每张图先等 100% 视口覆盖，再横移一格并返回，

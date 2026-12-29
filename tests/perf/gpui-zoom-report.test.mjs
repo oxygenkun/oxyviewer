@@ -50,6 +50,70 @@ test("keeps window samples separate, omits paths and checks the saved sequence",
   assert.throws(() => gpuiZoomReport([windowReport.replace('"reads":0', '"reads":1')]), /leases/);
 });
 
+const stepRows = [
+  { selection: 1, pan_step: 1, pan_proxy_ms: 6, offset_px: 1024 },
+  { selection: 1, pan_step: 2, pan_proxy_ms: 7, offset_px: 0 },
+  { selection: 1, fit_proxy_ms: 8, fit_tiles: 0 },
+  { selection: 1, fit_preview_proxy_ms: 20 },
+  { selection: 1, rezoom_proxy_ms: 21 },
+];
+
+function panWindow(moves, scenario) {
+  return JSON.stringify({ mode: "zoom", scenario, files: ["private/a.JPG"], samples: [{ run: 0,
+    measurements: [...measurements.slice(0, 4), ...moves, measurements[4], { leases: 0, reads: 0 }] }] });
+}
+
+test("reports both directions from saved corner runs without pooling ordinary zoom or step runs", () => {
+  const old = panWindow(stepRows.slice(0, 2).map(({ offset_px, ...row }) => row));
+  const current = panWindow(stepRows.slice(0, 2), "pan");
+  const result = gpuiZoomReport([old, current], "pan");
+  assert.equal(result.scenario, "pan");
+  assert.deepEqual(result.total.panOut, { count: 2, p50: 6, p95: 6, max: 6 });
+  assert.equal(result.byBase.withoutBase.panBack.max, 7);
+  assert.equal(result.total.rezoom, null);
+  assert.equal(result.sessions[0].first.focus, 20);
+  assert.ok(!JSON.stringify(result).includes("private"));
+  assert.throws(() => gpuiZoomReport([old]));
+  assert.throws(() => gpuiZoomReport([current], "pan-step"), /scenarios/);
+  assert.throws(() => gpuiZoomReport([old], "pan-step"), /pan/);
+  assert.throws(() => gpuiZoomReport([windowReport], "pan"));
+});
+
+test("Fit and the stable preview share one clock and rezoom starts a new one", () => {
+  // Leave at 80 = input 1 + viewport 25 + pans 6 and 7 + stable Fit 20 + rezoom 21.
+  const sample = panWindow(stepRows, "pan-step");
+  const report = gpuiZoomReport([sample], "pan-step");
+  assert.equal(report.byDelay[0].fit.max, 8);
+  assert.equal(report.byFormatAndDelay["JPG/0"].fitPreview.max, 20);
+  assert.equal(report.sessions[0].last.rezoom, 21);
+  const legacy = panWindow(stepRows.slice(0, 3));
+  assert.equal(gpuiZoomReport([legacy], "pan-step").total.fitPreview, null);
+  assert.throws(() => gpuiZoomReport([legacy, sample], "pan-step"), /sequences/);
+  assert.throws(() => gpuiZoomReport([panWindow(stepRows.slice(0, 2)), legacy], "pan-step"), /sequences/);
+  for (const invalid of [
+    sample.replace('"pan_step":1', '"pan_step":2'), sample.replace('"offset_px":1024', '"offset_px":900'),
+    sample.replace('"offset_px":0', '"offset_px":1'), sample.replace('"pan_proxy_ms":7', '"pan_proxy_ms":-1'),
+    sample.replace('"fit_tiles":0', '"fit_tiles":1'), sample.replace('"fit_preview_proxy_ms":20', '"fit_preview_proxy_ms":7'),
+    sample.replace('"leave_ms":80', '"leave_ms":79'), sample.replace('"rezoom_proxy_ms":21', '"rezoom_proxy_ms":null'),
+    sample.replace('"pan_step":1', '"pan_step":1,"viewport_proxy_ms":1'),
+    panWindow([...stepRows, stepRows.at(-1)]), panWindow(stepRows.slice(0, 3), "pan-step"),
+    panWindow(stepRows.slice(0, 4)), panWindow(stepRows.slice(1)),
+  ]) assert.throws(() => gpuiZoomReport([invalid], "pan-step"));
+});
+
+test("accepts offscreen pan steps, checking the same ordering and shutdown as window runs", () => {
+  const moves = stepRows.map(row => Object.entries(row).map(([k, v]) => `${k}=${v}`).join(" "));
+  const text = ["offscreen_zoom_start=after_open", ...lines.slice(0, 4), ...moves, lines[4],
+    "offscreen_finished=1 leases=0 reads=0"].join("\n");
+  const report = gpuiZoomReport([text], "pan-step");
+  assert.equal(report.mode, "offscreen");
+  assert.equal(report.total.panBack.p50, 7);
+  assert.equal(report.total.rezoom.count, 1);
+  assert.throws(() => gpuiZoomReport([text.replace("leases=0", "leases=1")], "pan-step"), /leases/);
+  assert.throws(() => gpuiZoomReport([text.replace(moves.slice(3).join("\n"), "")], "pan-step"));
+  assert.throws(() => gpuiZoomReport([text], "pan"));
+});
+
 test("splits the same planned delay by window file extension without guessing offscreen formats", () => {
   const win = JSON.parse(windowReport);
   win.files = ["private/a.Cr2", "C:\\private.folder\\b", "c.HIF", "d.NEF", "e.nef"];

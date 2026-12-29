@@ -143,7 +143,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       sample.sampledPeakRss = result.resident.reduce((max, p) => Math.max(max, p.bytes), 0) || null;
     }
     samples.push(sample);
-    writeFileSync(report, JSON.stringify({ mode, files, samples }, null, 2));
+    writeFileSync(report, JSON.stringify({ mode, scenario, files, samples }, null, 2));
     if (looping) console.log("full deliveries", sequence.length, "RSS samples", sample.resident.length, "sampled peak bytes", sample.sampledPeakRss);
     else console.log(mode, run + 1, variant, lines.filter(l => /_ms=/.test(l)).join(" "));
   }

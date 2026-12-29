@@ -4,6 +4,7 @@ import { win32 } from "node:path";
 import { distribution, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
+const clocks = [...stages, "pan_proxy_ms", "fit_proxy_ms", "fit_preview_proxy_ms", "rezoom_proxy_ms"];
 const delays = [0, 50, 150, 500];
 const atlasFields = ["atlas_images", "atlas_textures", "atlas_bytes"];
 
@@ -174,18 +175,43 @@ function neighborWork(rows) {
     unconfirmed: groups.has("unconfirmed") ? work(groups.get("unconfirmed")) : null };
 }
 
-function selections(measurements, files, run, trace = []) {
+function panMeasurements(scenario, take, has, legacy, run, selection) {
+  const out = take("pan_proxy_ms");
+  const back = take("pan_proxy_ms");
+  // Early corner replays did not record a horizontal offset.
+  if (out.pan_step !== 1 || back.pan_step !== 2 ||
+      (scenario === "pan-step" && out.offset_px !== 1024) ||
+      (("offset_px" in out || "offset_px" in back) &&
+        (!Number.isFinite(out.offset_px) || out.offset_px < 0 || back.offset_px !== 0))) {
+    throw new Error(`Run ${run}: invalid pan at selection ${selection}`);
+  }
+  const motion = { panOut: out.pan_proxy_ms, panBack: back.pan_proxy_ms };
+  if (scenario === "pan-step" && has("fit_proxy_ms")) {
+    const fit = take("fit_proxy_ms");
+    if (fit.fit_tiles !== 0) throw new Error("Native tiles retained at Fit");
+    motion.fit = fit.fit_proxy_ms;
+    // Only paged JPEGs return to Fit. Older probes ended there.
+    if (!legacy || has("fit_preview_proxy_ms")) {
+      motion.fitPreview = take("fit_preview_proxy_ms").fit_preview_proxy_ms;
+      motion.rezoom = take("rezoom_proxy_ms").rezoom_proxy_ms;
+      if (motion.fitPreview < motion.fit) throw new Error("Preview preceded Fit");
+    }
+  }
+  return motion;
+}
+
+function selections(measurements, files, run, scenario, trace = [], legacy = false) {
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
     ("selection" in row && !("neighbor" in row) && !("original" in row) && !("predecoded" in row)) ||
-    stages.some(stage => stage in row));
+    clocks.some(stage => stage in row) || "pan_step" in row || "fit_tiles" in row || "offset_px" in row);
   const end = events.pop();
   if (end?.leases !== 0 || end.reads !== 0 || "selection" in end ||
       ("offscreen_finished" in end) !== (files === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
   const count = files?.length ?? end.offscreen_finished;
-  if (!Number.isSafeInteger(count) || count < 1 || events.length !== count * stages.length) {
+  if (!Number.isSafeInteger(count) || count < 1 || events.length < count * stages.length) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
   const requests = loupeRequests(trace);
@@ -197,19 +223,34 @@ function selections(measurements, files, run, trace = []) {
     if (predecoded.has(target)) throw new Error("Conflicting neighbor hit and join");
   }
   const previews = Map.groupBy(measurements.filter(row => Number.isSafeInteger(row.sample)), row => row.sample);
-  return Array.from({ length: count }, (_, i) => {
+  let cursor = 0;
+  const results = Array.from({ length: count }, (_, i) => {
     const selection = i + 1;
-    const rows = events.slice(i * stages.length, (i + 1) * stages.length);
-    const { delay_ms: delay, base, full_ready: ready } = rows[0];
-    const [input, response, focus, viewport, leave] = rows.map((row, j) => row[stages[j]]);
-    // Input and leave start at selection. Actual starts the other clocks.
-    // Each timestamp was rounded independently to 0.01 ms.
-    if (rows.some((row, j) => row.selection !== selection || !Number.isFinite(row[stages[j]]) ||
-        stages.some((key, k) => k !== j && key in row)) ||
-        delay !== delays[i % delays.length] || input < delay || response < 0 ||
-        response > focus || focus > viewport || leave + 0.02 < input + viewport ||
+    const take = key => {
+      const row = events[cursor++];
+      if (row?.selection !== selection || !Number.isFinite(row[key]) || row[key] < 0 ||
+          clocks.some(other => other !== key && other in row) ||
+          ("pan_step" in row) !== (key === "pan_proxy_ms") || ("fit_tiles" in row) !== (key === "fit_proxy_ms") ||
+          ("offset_px" in row && key !== "pan_proxy_ms")) {
+        throw new Error(`Run ${run}: invalid ${key} at selection ${selection}`);
+      }
+      return row;
+    };
+    const { delay_ms: delay, base, full_ready: ready, input_ms: input } = take("input_ms");
+    const response = take("response_proxy_ms").response_proxy_ms;
+    const focus = take("focus_proxy_ms").focus_proxy_ms;
+    const viewport = take("viewport_proxy_ms").viewport_proxy_ms;
+    const motion = scenario === "zoom" ? {} :
+      panMeasurements(scenario, take, key => events[cursor]?.[key] !== undefined, legacy, run, selection);
+    // Both Fit clocks start at the same input.
+    const elapsed = input + viewport + (motion.panOut ?? 0) + (motion.panBack ?? 0) +
+      (motion.fitPreview ?? motion.fit ?? 0) + (motion.rezoom ?? 0);
+    const { leave_ms: leave, cancelled } = take("leave_ms");
+    // Input and leave start at selection. Each clock rounds to 0.01 ms.
+    if (delay !== delays[i % delays.length] || input < delay ||
+        response > focus || focus > viewport || leave + (scenario === "zoom" ? 0.02 : 0.05) < elapsed ||
         !["true", "false"].includes(base) || !["true", "false"].includes(ready) ||
-        rows.at(-1).cancelled !== "false") {
+        cancelled !== "false") {
       throw new Error(`Run ${run}: invalid zoom events at selection ${selection}`);
     }
     const samples = previews.get(selection);
@@ -233,12 +274,17 @@ function selections(measurements, files, run, trace = []) {
       predecodedJoin: joined.get(selection) ?? null,
       neighborDecodes: neighbors.get(selection) ?? [],
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
-      input, response, focus, viewport, leave };
+      input, response, focus, viewport, ...motion, leave };
   });
+  if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
+  return results;
 }
 
 function summarize(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
+  const metrics = ["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
+    "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"];
+  if ("panOut" in rows[0]) metrics.push("panOut", "panBack", "fit", "fitPreview", "rezoom");
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
     ...zoomResponses(rows),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
@@ -246,12 +292,12 @@ function summarize(rows) {
     predecodedJoinedCount: rows.filter(row => row.predecodedJoin === "confirmed").length || null,
     unconfirmedJoinCount: rows.filter(row => row.predecodedJoin === "unconfirmed").length || null,
     neighborWork: neighborWork(rows),
-    ...Object.fromEntries(["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
-      "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"].map(key =>
+    ...Object.fromEntries(metrics.map(key =>
       [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))])) };
 }
 
-export function gpuiZoomReport(inputs) {
+export function gpuiZoomReport(inputs, scenario = "zoom") {
+  if (!["zoom", "pan", "pan-step"].includes(scenario)) throw new Error("Invalid GPUI zoom scenario");
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
   const windowed = inputs[0].trimStart().startsWith("{");
   const runs = [];
@@ -270,11 +316,12 @@ export function gpuiZoomReport(inputs) {
       offscreenZoomStart ??= start;
       if (start !== offscreenZoomStart) throw new Error("Cannot mix offscreen zoom starts");
       const measurements = offscreenRows(lines);
-      runs.push(selections(measurements, undefined, runs.length + 1, lines));
+      runs.push(selections(measurements, undefined, runs.length + 1, scenario, lines, start === "legacy"));
       resources.push(offscreenResources(text, measurements));
       continue;
     }
-    const { mode, files, samples } = JSON.parse(text);
+    const { mode, scenario: recorded, files, samples } = JSON.parse(text);
+    if (recorded !== undefined && recorded !== scenario) throw new Error("Cannot mix GPUI zoom scenarios");
     sequence ??= JSON.stringify(files);
     if (mode !== "zoom" || !Array.isArray(files) || !files.length || files.some(f => typeof f !== "string" || !f) ||
         !Array.isArray(samples) || !samples.length || sequence !== JSON.stringify(files)) {
@@ -282,16 +329,20 @@ export function gpuiZoomReport(inputs) {
     }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
-      runs.push(selections(sample.measurements, files, runs.length + 1, sample.trace));
+      runs.push(selections(sample.measurements, files, runs.length + 1, scenario, sample.trace, recorded === undefined));
       resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
     }
   }
   if (runs.some(run => run.length !== runs[0].length)) throw new Error("Different zoom sequence lengths");
+  if (runs.some(run => run.some((row, i) =>
+      ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
+    throw new Error("Cannot mix different Fit and rezoom sequences");
+  }
   const rows = runs.flat();
   const group = key => Object.fromEntries(Array.from(Map.groupBy(rows, key),
     ([name, subset]) => [name, summarize(subset)]));
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
-  return { mode: windowed ? "window" : "offscreen", offscreenZoomStart, timeUnit: "ms", total: summarize(rows),
+  return { mode: windowed ? "window" : "offscreen", scenario, offscreenZoomStart, timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
     byFormatAndDelay: windowed ? group(row => row.format + "/" + row.delay) : null,
     byReadiness: group(zoomReadiness),
@@ -303,6 +354,8 @@ export function gpuiZoomReport(inputs) {
 }
 
 if (import.meta.main) {
-  const inputs = process.argv.slice(2).map(file => readFileSync(file, "utf8"));
-  console.log(JSON.stringify(gpuiZoomReport(inputs), null, 2));
+  const files = process.argv.slice(2);
+  const scenario = files[0]?.startsWith("--") ? files.shift().slice(2) : "zoom";
+  const inputs = files.map(file => readFileSync(file, "utf8"));
+  console.log(JSON.stringify(gpuiZoomReport(inputs, scenario), null, 2));
 }
