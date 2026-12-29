@@ -291,7 +291,9 @@ impl Job {
         }
         let pixels = if let Some(warm) = self.warm.take(&self.request.path, &bytes, result.geometry)
         {
-            println!("predecoded=hit");
+            if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
+                println!("selection={} predecoded=hit", self.request.id);
+            }
             oxy_media::NativePixels::Rgba(warm)
         } else {
             oxy_media::full_artifact_source(&bytes, &result, || {

@@ -524,6 +524,11 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 `originalSharedCount` 按选择去重统计明确记录 `original=shared` 的原始压缩字节复用。
 没有证据时为 `null`，不能将缺失记录推断为未复用，也不能把它计为已解码像素命中。
 
+打开 `OXY_PREVIEW_TRACE=1` 时，选中图校验来源后取用邻图预解码的 Full 像素会输出
+`selection=N predecoded=hit`。报告的 `predecodedHitCount` 按进程内的选择编号去重。
+没有明确命中或旧日志缺少编号时为 `null`。每轮 `first` 和 `last` 单列 `predecodedHit`，
+与适屏预览复用 `preview`、输入时已就绪 `fullReady` 分开。取用像素不保证已显示。
+
 每轮 `resources` 分开列出进程峰值 RSS、耗时和离屏像素。macOS 可用
 `/usr/bin/time -l` 包住离屏命令。分别捕获标准输出与错误输出，进程退出后再拼接。
 直接重定向到同一文件可能把诊断行插进选择事件。

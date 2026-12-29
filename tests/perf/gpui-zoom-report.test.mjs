@@ -132,6 +132,38 @@ test("keeps artifact hits distinct from decoded preview reuse for each selection
   assert.equal(report.byLoupeRequest.hit.count, 1);
 });
 
+test("counts consumed predecoded Full pixels once per selection, independently of preview reuse", () => {
+  const recorded = [
+    "selection=1 neighbor=0 decode_us=500 current=true", "sample=1 preview_reused=true",
+    "selection=4 predecoded=hit", "selection=4 predecoded=hit", "sample=4 preview_reused=false", log,
+  ].join("\n");
+  const report = gpuiZoomReport([recorded, "predecoded=hit\n" + log]);
+  assert.equal(report.total.predecodedHitCount, 1);
+  assert.equal(report.byDelay[500].predecodedHitCount, 1);
+  assert.equal(report.byPreview.reused.predecodedHitCount, null);
+  const [current, legacy] = report.sessions;
+  assert.equal(current.first.predecodedHit, null);
+  assert.equal(current.last.selection, 4);
+  assert.equal(current.last.predecodedHit, true);
+  assert.equal(current.last.preview, "notReused");
+  assert.equal(legacy.last.predecodedHit, null);
+  assert.equal(legacy.last.run, 2);
+});
+
+test("attributes window hits to their own process and keeps both endpoints of a single selection", () => {
+  const win = JSON.parse(windowReport);
+  win.files = win.files.slice(0, 1);
+  for (const sample of win.samples) {
+    sample.measurements = [{ predecoded: "hit" }, ...measurements.slice(0, 5), { leases: 0, reads: 0 }];
+  }
+  win.samples[1].measurements[0].selection = 1;
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  assert.equal(report.total.predecodedHitCount, 1);
+  assert.equal(report.sessions[0].first.predecodedHit, null);
+  assert.equal(report.sessions[1].first.predecodedHit, true);
+  for (const session of report.sessions) assert.deepEqual(session.first, session.last);
+});
+
 test("pairs only unique Core request timestamps and counts positive sharing evidence per selection", () => {
   const recorded = [
     log, "selection=1 original=shared", "selection=1 original=shared", "selection=3 original=shared",

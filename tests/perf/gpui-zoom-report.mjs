@@ -95,7 +95,8 @@ function loupeRequests(trace) {
 function selections(measurements, expected, run, trace = []) {
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
-    ("selection" in row && !("neighbor" in row) && !("original" in row)) || stages.some(stage => stage in row));
+    ("selection" in row && !("neighbor" in row) && !("original" in row) && !("predecoded" in row)) ||
+    stages.some(stage => stage in row));
   const end = events.pop();
   if (end?.leases !== 0 || end.reads !== 0 || "selection" in end ||
       ("offscreen_finished" in end) !== (expected === undefined)) {
@@ -107,6 +108,8 @@ function selections(measurements, expected, run, trace = []) {
   }
   const requests = loupeRequests(trace);
   const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
+  // Only a selected Full consuming the pixels is a hit. Older markers had no selection ID.
+  const predecoded = new Set(measurements.filter(row => row.predecoded === "hit").map(row => row.selection));
   const previews = Map.groupBy(measurements.filter(row => Number.isSafeInteger(row.sample)), row => row.sample);
   return Array.from({ length: count }, (_, i) => {
     const selection = i + 1;
@@ -137,6 +140,7 @@ function selections(measurements, expected, run, trace = []) {
       selectedToBaseReadyMs: elapsedMs(pair.Selected, pair.BaseReady),
       zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
       originalShared: shared.has(selection) ? true : null,
+      predecodedHit: predecoded.has(selection) ? true : null,
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, leave };
   });
@@ -147,6 +151,7 @@ function summarize(rows) {
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
     ...zoomResponses(rows),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
+    predecodedHitCount: rows.filter(row => row.predecodedHit).length || null,
     ...Object.fromEntries(["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
       "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"].map(key =>
       [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))])) };
@@ -196,7 +201,8 @@ export function gpuiZoomReport(inputs) {
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
-    sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], slowestResponse: slowest(run, "response"),
+    sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], last: run.at(-1),
+      slowestResponse: slowest(run, "response"),
       slowestFocus: slowest(run, "focus"), slowestViewport: slowest(run, "viewport") })) };
 }
 
