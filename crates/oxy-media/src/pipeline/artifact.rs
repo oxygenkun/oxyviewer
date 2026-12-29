@@ -1,8 +1,6 @@
 //! Helpers shared by preview artifact pipelines.
 
-#[cfg(test)]
-use crate::types::PreviewKind;
-use crate::types::{PreviewResult, RenderLevel};
+use crate::types::{AssetKind, PreviewKind, PreviewResult, RenderLevel};
 use crate::{
     MediaError,
     cache::{
@@ -127,6 +125,24 @@ pub(crate) fn register_original_resource(
         result,
         || cancellation.is_cancelled(),
     )
+}
+
+impl crate::publication::ResourceRegistry {
+    /// Only for a fresh dispatcher reply rejected before entering a projection.
+    /// Full originals get a new ID per call. Smaller levels can return an
+    /// original through shared work, so even their grace period must survive.
+    pub fn release_unpublished_original(&self, result: &PreviewResult) {
+        if result.render_level == RenderLevel::Full
+            && result.kind == PreviewKind::Original
+            && matches!(
+                AssetKind::from_path(&result.path),
+                Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
+            )
+            && let Some(resource) = &result.resource
+        {
+            self.release(&resource.resource_id);
+        }
+    }
 }
 
 fn publish_original(
@@ -1218,6 +1234,44 @@ mod tests {
         );
         registry.release(&live.resource.unwrap().resource_id);
         assert_eq!(registry.stats().ui_leased, 0);
+    }
+
+    #[test]
+    fn rejected_full_original_releases_only_its_fresh_registration() {
+        use crate::publication::{ResourceRegistry, ResourceRegistryLimits};
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(4, 1024));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("original.jpg");
+        std::fs::write(&path, jpeg()).unwrap();
+        let result = crate::media_source::preview_result(
+            path.clone(),
+            PreviewKind::Original,
+            RenderLevel::Full,
+        )
+        .unwrap();
+        let mut live = publish_original(&registry, &path, result.clone(), || false).unwrap();
+        let rejected = publish_original(&registry, &path, result, || false).unwrap();
+        let read = registry
+            .resolve(&rejected.resource.as_ref().unwrap().resource_id)
+            .unwrap();
+        assert_eq!(registry.stats().ui_leased, 2);
+        // The dispatcher succeeded before the queue noticed cancellation.
+        registry.release_unpublished_original(&rejected);
+        let stats = registry.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (1, 1));
+        drop(read);
+
+        for level in [RenderLevel::Thumbnail, RenderLevel::Preview] {
+            live.render_level = level;
+            registry.release_unpublished_original(&live);
+        }
+        live.render_level = RenderLevel::Full;
+        live.kind = PreviewKind::Embedded;
+        registry.release_unpublished_original(&live);
+        assert_eq!(registry.stats().ui_leased, 1);
+        registry.release(&live.resource.unwrap().resource_id);
+        let stats = registry.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
     }
 
     #[test]

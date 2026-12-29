@@ -203,8 +203,9 @@ impl RenderQueue {
             )
         });
         let projection = if cancellation.is_cancelled() {
-            // Another consumer can own the same immutable resource.
-            // Leave its lease intact; unclaimed publication grace expires.
+            if let Ok(result) = &result {
+                oxy_media::shared_resource_registry().release_unpublished_original(result);
+            }
             Err("preview request cancelled".to_owned())
         } else {
             match &result {

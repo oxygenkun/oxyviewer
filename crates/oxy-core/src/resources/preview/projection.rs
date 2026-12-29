@@ -73,7 +73,7 @@ impl ProjectionSourceRevision {
             .as_ref()
             .is_none_or(|facts| facts.source.revision_id != self.media_revision.revision_id)
         {
-            // As on cancellation, another subscriber may own this resource.
+            oxy_media::shared_resource_registry().release_unpublished_original(&preview.result);
             return Err(oxy_media::MediaError::StaleSourceRevision);
         }
         Ok(preview)
