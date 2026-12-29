@@ -192,9 +192,11 @@ impl Library {
         mut report_progress: impl FnMut(IndexProgress),
     ) -> Result<Option<IndexStats>, LibraryError> {
         self.index_root_with_progress_and_directory_scan(root, &mut report_progress, |directory| {
-            crate::files::scan_index_directories_with_checkpoint(directory, || {
-                self.foreground.wait_for_background();
-            })
+            crate::files::scan_index_directories_cancellable(
+                directory,
+                || self.foreground.wait_for_background(),
+                || self.foreground.is_stopped(),
+            )
         })
     }
 

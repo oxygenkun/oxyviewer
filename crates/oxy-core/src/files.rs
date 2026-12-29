@@ -404,9 +404,22 @@ impl FsCatalog {
         directory: &Path,
         checkpoint: impl FnMut(),
     ) -> Result<Vec<DirectorySummary>, FsError> {
+        self.scan_index_directories_cached_cancellable(directory, checkpoint, || false)
+    }
+
+    pub(crate) fn scan_index_directories_cached_cancellable(
+        &self,
+        directory: &Path,
+        checkpoint: impl FnMut(),
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<DirectorySummary>, FsError> {
         self.cached_directories_with(directory, |directory| {
-            let mut directories = scan_index_directories_with_checkpoint(directory, checkpoint)?;
+            let mut directories =
+                scan_index_directories_cancellable(directory, checkpoint, &cancelled)?;
             sort_directories(&mut directories);
+            if cancelled() {
+                return Err(FsError::Cancelled);
+            }
             Ok(directories)
         })
         .map(|directories| directories.as_ref().clone())
@@ -669,15 +682,31 @@ pub fn scan_index_directories(root: &Path) -> Result<Vec<DirectorySummary>, FsEr
 
 pub fn scan_index_directories_with_checkpoint(
     root: &Path,
-    mut checkpoint: impl FnMut(),
+    checkpoint: impl FnMut(),
 ) -> Result<Vec<DirectorySummary>, FsError> {
+    scan_index_directories_cancellable(root, checkpoint, || false)
+}
+
+pub(crate) fn scan_index_directories_cancellable(
+    root: &Path,
+    mut checkpoint: impl FnMut(),
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<DirectorySummary>, FsError> {
+    // A foreground wait can return because the index was cancelled. Stop
+    // before classifying another entry under the shared directory gate.
     checkpoint();
+    if cancelled() {
+        return Err(FsError::Cancelled);
+    }
     if !root.is_dir() {
         return Err(FsError::InvalidFolder(root.to_owned()));
     }
     let mut directories = Vec::new();
     for entry in fs::read_dir(root)? {
         checkpoint();
+        if cancelled() {
+            return Err(FsError::Cancelled);
+        }
         let entry = entry?;
         if migration::is_workspace_entry(&entry.file_name()) {
             continue;
@@ -702,6 +731,9 @@ pub fn scan_index_directories_with_checkpoint(
             name,
             has_children: true,
         });
+    }
+    if cancelled() {
+        return Err(FsError::Cancelled);
     }
     Ok(directories)
 }
@@ -861,18 +893,18 @@ fn scan_assets_portable_cancellable(
         }
         if file_type.is_dir() {
             children.add(root, &entry.file_name());
-            continue;
-        }
-        let path = entry.path();
-        match ScanFile::classify(&path) {
-            Some(ScanFile::Sidecar) if file_type.is_file() || path.is_file() => {
-                sidecars.insert(&path);
+        } else {
+            let path = entry.path();
+            match ScanFile::classify(&path) {
+                Some(ScanFile::Sidecar) if file_type.is_file() || path.is_file() => {
+                    sidecars.insert(&path);
+                }
+                Some(ScanFile::Asset(format)) => {
+                    entries.push((entry, file_type.is_symlink(), path, format));
+                    progress.discovered_count += 1;
+                }
+                _ => {}
             }
-            Some(ScanFile::Asset(format)) => {
-                entries.push((entry, file_type.is_symlink(), path, format));
-                progress.discovered_count += 1;
-            }
-            _ => {}
         }
         if (entry_index + 1) % SCAN_PROGRESS_INTERVAL == 0 {
             progress.enumeration_ms = started.elapsed().as_millis() as u64;
@@ -893,14 +925,13 @@ fn scan_assets_portable_cancellable(
         } else {
             entry.metadata()
         };
-        let metadata = match metadata {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-        };
-        if metadata.is_file() {
-            let has_sidecar = sidecars.contains(&path, format.kind);
-            assets.push(summary_from_metadata(path, format, &metadata, has_sidecar)?);
+        match metadata {
+            Ok(metadata) if metadata.is_file() => {
+                let has_sidecar = sidecars.contains(&path, format.kind);
+                assets.push(summary_from_metadata(path, format, &metadata, has_sidecar)?);
+            }
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
         }
         if (entry_index + 1) % SCAN_PROGRESS_INTERVAL == 0 {
             progress.attributes_ms = attributes_started.elapsed().as_millis() as u64;
@@ -1835,6 +1866,26 @@ mod tests {
     }
 
     #[test]
+    fn portable_scan_reports_batches_of_subdirectories_before_attributes() {
+        let root = tempdir().unwrap();
+        for n in 0..=SCAN_PROGRESS_INTERVAL {
+            fs::create_dir(root.path().join(n.to_string())).unwrap();
+        }
+        let reports = std::cell::Cell::new(0);
+        let result = scan_assets_portable_cancellable(
+            root.path(),
+            |progress| {
+                assert!(!progress.reading_attributes);
+                assert_eq!(progress.discovered_count, 0);
+                reports.set(reports.get() + 1);
+            },
+            || reports.get() == 2,
+            &mut ScanContext::Background,
+        );
+        assert!(matches!(result, Err(FsError::Cancelled)));
+    }
+
+    #[test]
     fn portable_scan_cancels_before_returning_unpaired_entries() {
         let directory = tempdir().unwrap();
         File::create(directory.path().join("single.jpg")).unwrap();
@@ -1945,6 +1996,29 @@ mod tests {
             catalog.list_directories(&session.id, None).unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn cancelled_index_enumeration_stops_without_caching_partial_children() {
+        let root = tempdir().unwrap();
+        for name in ["one", "two", "three"] {
+            fs::create_dir(root.path().join(name)).unwrap();
+        }
+        let catalog = FsCatalog::default();
+        let checkpoints = std::cell::Cell::new(0);
+        let result = catalog.scan_index_directories_cached_cancellable(
+            root.path(),
+            || checkpoints.set(checkpoints.get() + 1),
+            || checkpoints.get() >= 3,
+        );
+        assert!(matches!(result, Err(FsError::Cancelled)));
+        assert_eq!(checkpoints.get(), 3);
+
+        fs::create_dir(root.path().join("four")).unwrap();
+        let children = catalog
+            .scan_index_directories_cached(root.path(), || {})
+            .unwrap();
+        assert_eq!(children.len(), 4);
     }
 
     #[test]

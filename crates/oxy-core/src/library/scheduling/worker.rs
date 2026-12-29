@@ -130,11 +130,11 @@ impl<'a> Worker<'a> {
             reservation,
             |progress| self.queue.update_progress(progress),
             |directory| {
-                self.queue
-                    .files
-                    .scan_index_directories_cached(directory, || {
-                        library.foreground.wait_for_background_or_cancel(&cancelled);
-                    })
+                self.queue.files.scan_index_directories_cached_cancellable(
+                    directory,
+                    || library.foreground.wait_for_background_or_cancel(&cancelled),
+                    || cancelled() || library.foreground.is_stopped(),
+                )
             },
             &cancelled,
         )?
