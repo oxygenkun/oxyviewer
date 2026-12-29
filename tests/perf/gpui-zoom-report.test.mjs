@@ -1231,6 +1231,35 @@ test("pairs viewport inputs with exact page revisions and keeps Fit separate fro
   assert.deepEqual(views[2].region, { revision: 2, requestedAtMs: 1.1, mergedAtMs: 4.9 });
   assert.equal(views[3].region, null);
   assert.equal(views[4].region, null);
+  assert.ok(views.every(row => !("targetLayerAtMs" in row)));
+  win.samples[0].trace.unshift(...[5050, 15100, 15390, 16400, 17000].map((us, i) =>
+    viewStage(i + 1, us, "TargetLayer")));
+  const observed = gpuiZoomReport([JSON.stringify(win)], "pan-step").sessions[0].timeline[0].views;
+  assert.deepEqual(observed.map(row => row.targetLayerAtMs), [4.95, 15, 15.29, 16.3, 16.9]);
+  assert.deepEqual(observed.map(({ targetLayerAtMs, ...row }) => row), views);
+});
+
+test("binds the target layer to one viewport and selection, independently of the first visible tile", () => {
+  const selected = stage(1, 100, "Selected"), input = viewStage(1, 200, "Input");
+  const target = viewStage(1, 500, "TargetLayer"), covered = viewStage(1, 600, "Covered");
+  const read = (...rows) => gpuiZoomReport([[log, selected, input, stage(1, 300, "FirstZoomTileLayer"),
+    ...rows, "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0];
+  const observed = read(covered, target);
+  assert.equal(observed.stagesMs.firstZoomTileLayer, 0.2);
+  assert.equal(observed.views[0].targetLayerAtMs, 0.4);
+  assert.equal(observed.views[0].coveredAtMs, 0.5);
+  for (const invalid of [[target, target], [viewStage(1, 199, "TargetLayer")], [viewStage(1, 601, "TargetLayer")],
+    [viewStage(1, 500, "TargetLayer", 1)], [viewStage(1, "NaN", "TargetLayer")]]) {
+    const { views } = read(covered, ...invalid);
+    assert.equal(views[0].targetLayerAtMs, null);
+    assert.equal(views[0].coveredAtMs, 0.5);
+  }
+  assert.equal(read(target).views[0].targetLayerAtMs, null);
+  assert.equal(read(covered, target, viewStage(2, 550, "Input")).views[0].targetLayerAtMs, null);
+  const trace = [rapidLog, selected, target, stage(3, 100, "Selected"), ...[input, covered].map(line =>
+    line.replace("full-1", "full-3")), "preview_trace dropped=0"];
+  const { timeline } = gpuiZoomReport([trace.join("\n")], "rapid").sessions[0];
+  assert.ok(!("targetLayerAtMs" in timeline[2].views[0]));
 });
 
 test("never borrows viewport coverage or page timings from an ambiguous or unrelated event", () => {

@@ -128,3 +128,37 @@ Footprint is the process peak in MiB.
 | s-b-0 | thumb | 35.42 | 1812.91 | 1812.91 | 1519.29 | 1829.29 | 0 | 1 | 25.51 | 800.53 | 1331 |
 | s-b-1 | thumb | 38.1 | 1780.58 | 1780.58 | 1508.87 | 1771.46 | 0 | 1 | 31.57 | 787.01 | 1385 |
 | s-b-2 | fit | 67.38 | 1747.17 | 1747.17 | 1526.5 | 1740.78 | 0 | 1 | 25.29 | 799.9 | 1387 |
+
+## Each target layer
+
+One selection can have five different targets. Track each input until
+the first constructed layer covers that target. At 100% the visible
+image area must be covered by original detail. A newly exposed strip
+on a pan needs its own check even if the previous page completed.
+Fit requires the stable preview to be drawn. The next frame callback
+checks coverage and records the page revision. The layer event alone
+cannot establish that the GPU presented it.
+
+Replay the two GFX JPEGs in the [pan check](../PERF_E2E.md#选择后立即放大)
+with `OXY_GPUI_PAN=step`, tracing and atlas sampling. Both selections
+finished with zero remaining reads and leases and no dropped events.
+Each row below is in ms from selection. All ten targets emitted exactly
+one layer event between input and coverage.
+
+| Image | Target | Input | Layer | Callback |
+| --- | --- | ---: | ---: | ---: |
+| GFX100RF | actual | 0.1 | 216.895 | 223.375 |
+| GFX100RF | panOut | 223.381 | 261.419 | 272.312 |
+| GFX100RF | panBack | 272.321 | 302.294 | 309.088 |
+| GFX100RF | fit | 309.096 | 603.256 | 613.563 |
+| GFX100RF | rezoom | 613.569 | 661.419 | 668.689 |
+| GFX100 II | actual | 54.966 | 100.367 | 106.503 |
+| GFX100 II | panOut | 106.51 | 141.719 | 146.547 |
+| GFX100 II | panBack | 146.556 | 163.344 | 168.294 |
+| GFX100 II | fit | 168.303 | 347.477 | 358.486 |
+| GFX100 II | rezoom | 358.492 | 389.97 | 395.991 |
+
+Replaying three earlier logs from ordinary zoom, panning and rapid
+selection produced byte-identical reports for 4, 2 and 10 selections
+respectively. A missing event preserves the historical schema. A
+duplicate or out-of-order event yields an unknown layer time.

@@ -309,7 +309,7 @@ function firstRegion(pair) {
 function viewTimeline(pair) {
   const views = [];
   const events = [...pair.viewEvents].sort(([a], [b]) => a - b);
-  for (const [view, { Input, Covered, revision }] of events) {
+  for (const [view, { Input, TargetLayer, Covered, revision }] of events) {
     const inputAtMs = elapsedMs(pair.Selected, Input);
     if (inputAtMs === null || Input > pair.SelectionEnded) continue;
     // The replay waits for coverage before issuing the next command.
@@ -317,12 +317,17 @@ function viewTimeline(pair) {
       (other < view && row.Covered > Input) ||
       (other > view && Number.isSafeInteger(row.Input) && Covered > row.Input));
     const elapsed = overlaps || Covered > pair.SelectionEnded ? null : elapsedMs(Input, Covered);
+    // This is the first constructed layer covering the requested viewport.
+    // The selection's first visible tile may belong to an earlier step.
+    const targetLayerAtMs = elapsed !== null && Input <= TargetLayer && TargetLayer <= Covered
+      ? elapsedMs(pair.Selected, TargetLayer) : null;
     const page = pair.regions?.get(revision);
     const phases = elapsed === null ? null : regionPhases(page, pair.Selected, Covered);
     // A surviving page may cover a return pan without another decode.
     const region = phases ? { revision, requestedAtMs: elapsedMs(pair.Selected, page.Requested),
       mergedAtMs: elapsedMs(pair.Selected, page.Merged), ...(page.Requested >= Input && phases) } : null;
     views.push({ view, action: viewActions[view - 1], inputAtMs,
+      ...(TargetLayer !== undefined && { targetLayerAtMs }),
       coveredAtMs: elapsed === null ? null : elapsedMs(pair.Selected, Covered), elapsedMs: elapsed, region });
   }
   return views;
@@ -368,7 +373,7 @@ function loupeRequests(trace) {
     } else if (kind === "full" && event === "loupe_view") {
       pair.viewEvents ??= new Map();
       const [, us, index, stage, token] =
-        /^preview_trace us=(\S+) event=loupe_view id=full-\d+ view=([1-5]) stage=(Input|Covered) region=(.*)$/.exec(line) ?? [];
+        /^preview_trace us=(\S+) event=loupe_view id=full-\d+ view=([1-5]) stage=(Input|TargetLayer|Covered) region=(.*)$/.exec(line) ?? [];
       if (stage) {
         const view = Number(index), row = pair.viewEvents.get(view) ?? {};
         const revision = /^[1-9]\d*$/.test(token) ? Number(token) : null;

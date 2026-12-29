@@ -79,6 +79,10 @@ impl Trace {
     }
 }
 
+pub(in crate::resources) fn enabled() -> bool {
+    TRACE.is_some()
+}
+
 pub(crate) fn record(line: impl FnOnce() -> String) {
     if let Some(trace) = &*TRACE {
         trace.record(line());

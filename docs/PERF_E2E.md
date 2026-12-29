@@ -1281,6 +1281,13 @@ node tests/perf/gpui-zoom-report.mjs --pan-step window1.log window2.log
 分别观察原图瓦片清空与稳定预览就绪，不能相加。`rezoom` 从再次放大计时。
 无对应操作时汇总为 `null`。旧记录只测到适屏时，不能与测到再次放大的记录合并。
 
+用 `OXY_PREVIEW_TRACE=1` 追踪时，`sessions[].timeline[].views[]` 的
+[`targetLayerAtMs`](research/2026-12-30-gpui-neighbors.md#each-target-layer)
+表示从本次选片到应用首次构建覆盖对应视口的图层所用的毫秒数。
+减去 `inputAtMs` 可得这次输入到构建的时间，用 `coveredAtMs` 减去它可得构建到应用帧回调的时间。
+适屏要求画出稳定预览，其余操作要求 100% 原始细节覆盖目标区域。仅出现第一块瓦片不算覆盖。
+旧记录没有该字段。事件重复或超出这次输入至覆盖的区间时值为 `null`。这三个时刻都不代表物理呈现。
+
 超大 JPEG 的局部平移可用下面的短检查。第一条命令需要已构建的 GPUI Release
 和足够横移 1,024 原图像素的窗口余量。每张图先等 100% 视口覆盖，再横移一格并返回，
 检查两次回调的水平偏移分别为 1,024 和 0。对分区加载的 JPEG 再用相对缩放缩到适屏，
