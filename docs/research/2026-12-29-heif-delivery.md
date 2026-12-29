@@ -200,3 +200,47 @@ followed on frames 3, 4 and 5. A scaled pre-input case also covers edge
 contact, one pixel of overlap and a new generation on the same canvas.
 All 846 frontend tests passed. This does not change rendering. Historical
 traces lack the full per-frame geometry to correct old response samples.
+
+## Queueing completion after the last tile
+
+The single producer used the six-large-tile limit for Finished, including
+after a stream of small tiles. When 6–23 updates remained, it slept in a
+2 ms retry loop despite free channel space. Keep all pixel limits, FIFO
+delivery, the bounded channel and the six-update merge limit. Only the
+final message can use any remaining slot. A regression checks 6, 23, 24
+and receiver closure. The old sender failed at six.
+
+On the M1, time the send itself with temporary Release instrumentation
+on both sides of the change from 413e4b9f. Use the first five HIFs in the
+[fixed order](#fixed-byte-budget), local files, fresh profiles, nominal
+60 Hz offscreen replay. Each cell gives queue length before the send and
+microseconds spent submitting it. Zero means less than one microsecond.
+
+| HIF | Old queue / µs | New queue / µs |
+|---|---:|---:|
+| IMG_0009 | 12 / 17660 | 12 / 0 |
+| cam0-000-000004-0 | 20 / 12690 | 24 / 15176 |
+| 7M405992 | 14 / 17671 | 14 / 0 |
+| AJKL0637 | 22 / 10063 | 22 / 0 |
+| AJKL0638 | 2 / 0 | 4 / 0 |
+
+A separate pair of 60 Hz window runs used the original and rebuilt
+executables without the timing code. Both runs used the same file order.
+The other changes in the rebuild concerned folder paging and indexing.
+No folder was opened. All times below are frame proxies from input in ms.
+
+| Input delay | Response old / new | Focus old / new | Viewport old / new |
+|---|---:|---:|---:|
+| 0, no base | 296.41 / 238.06 | 1013.11 / 938.01 | 1029.76 / 938.01 |
+| 50 | 16.54 / 16.61 | 483.22 / 416.58 | 499.88 / 416.58 |
+| 150 | 16.61 / 15.69 | 183.42 / 215.66 | 183.42 / 215.66 |
+| 500, Full ready | 16.62 / 16.65 | 16.62 / 16.65 | 16.62 / 16.65 |
+| 0, base ready | 16.54 / 16.47 | 433.17 / 449.80 | 433.17 / 449.80 |
+
+All four processes finished with zero outstanding leases, reads or
+dropped trace events. The worker avoided a wait at three matching queue
+depths. Focus was slower twice. A single pair cannot establish a change
+in window latency. The five pinned inputs passed the camera suite with
+no missing files. Maximum first metadata, thumbnail, preview and Full
+times were 2.323, 162.198, 513.930 and 679.092 ms. The independent GPU
+check on DSC00449.HIF covered all 140 native and 35 artifact tiles.

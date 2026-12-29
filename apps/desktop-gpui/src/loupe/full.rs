@@ -51,7 +51,13 @@ fn try_send(
     value: Update,
     slots: usize,
 ) -> Result<(), async_channel::TrySendError<Update>> {
-    if slots < SMALL_TILE_SLOTS && output.len() >= slots && !output.is_closed() {
+    // Completion adds no pixels. It can follow the last tile in any free
+    // channel slot without bypassing FIFO order or the physical capacity.
+    if slots < SMALL_TILE_SLOTS
+        && output.len() >= slots
+        && !matches!(value, Update::Finished(_))
+        && !output.is_closed()
+    {
         return Err(async_channel::TrySendError::Full(value));
     }
     output.try_send(value)
@@ -337,6 +343,29 @@ impl Job {
 mod tests {
     use super::*;
     use oxy_core::contracts::PreviewPriority;
+
+    #[test]
+    fn completion_follows_queued_tiles_without_reserving_more_pixels() {
+        use async_channel::TrySendError;
+        for queued in [LARGE_TILE_SLOTS, SMALL_TILE_SLOTS - 1, SMALL_TILE_SLOTS] {
+            let (tx, rx) = async_channel::bounded(SMALL_TILE_SLOTS);
+            for n in 0..queued {
+                tx.try_send(Update::Begin(n as u32, 512)).unwrap();
+            }
+            let finish = || try_send(&tx, Update::Finished(Ok(())), LARGE_TILE_SLOTS);
+            if queued == SMALL_TILE_SLOTS {
+                assert!(matches!(finish(), Err(TrySendError::Full(_))));
+            } else {
+                finish().unwrap();
+                for n in 0..queued {
+                    assert!(matches!(rx.try_recv(), Ok(Update::Begin(i, 512)) if i == n as u32));
+                }
+                assert!(matches!(rx.try_recv(), Ok(Update::Finished(Ok(())))));
+            }
+            rx.close();
+            assert!(matches!(finish(), Err(TrySendError::Closed(_))));
+        }
+    }
 
     #[test]
     fn pending_tiles_share_the_same_byte_limit_and_stop_on_close() {
