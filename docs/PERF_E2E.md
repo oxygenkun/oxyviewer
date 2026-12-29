@@ -909,6 +909,9 @@ cargo run --locked --release -p oxyviewer-gpui --features quality-check \
 减少窗口启动对 80 ms 间隔的影响。保留原选片时输出 `reselect` 和实际 `after_ms`，
 下一次输入以本次点击重新计时，不重复记录首个图层，也不把保留的 Full 标为取消。
 `offscreen_finished` 统计输入路径数，原生 `Selected` 统计实际新选择。
+窗口短测可用 `pnpm gpui:perf rapid 1 a.JPG a.JPG b.JPG b.JPG a.JPG`。
+脚本按顺序检查 `reselect` 和 `leave_ms`，仅相邻同路径可沿用选择编号。
+这个序列有五次输入，保留两次在途选择时结束标记为 `smoke complete: 3 previews`。
 [这类重复点选](research/2026-12-29-loupe-pan.md#reselecting-the-current-photo)单列，不能混入逐张放大报告。
 
 指定 `OXY_GPUI_PAN=step` 可离屏复查大图横移、折返和适屏回收。

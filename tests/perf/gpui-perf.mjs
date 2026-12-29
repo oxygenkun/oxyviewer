@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
+import { replaySelections } from "./gpui-zoom-report.mjs";
 import { checkWindowDisplay } from "./window-display.mjs";
 
 const [scenario, count, ...files] = process.argv.slice(2);
@@ -98,7 +99,8 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     const measurements = lines.map(line => Object.fromEntries([...line.matchAll(/(\w+)=([^ ]+)/g)]
       .map(([,k,v]) => [k,Number.isFinite(+v) ? +v : v]))).filter(row => Object.keys(row).length);
     const expected = mode === "rapid" ? 1 : sequence.length;
-    const ok = replay ? lines.includes("smoke complete: " + sequence.length + " previews") &&
+    const selections = replay ? replaySelections(sequence, measurements) : null;
+    const ok = replay ? selections && lines.includes("smoke complete: " + selections.at(-1) + " previews") &&
       ["response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms"].every(key =>
         measurements.filter(m => Number.isFinite(m[key])).length === expected)
       : mode === "grid" ? measurements.some(m => m.grid_first_ms && m.rows > 0)
@@ -121,7 +123,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       : undefined;
     const pans = measurements.filter(m => m.pan_step);
     const moved = scenario !== "pan-step" || pans.every((row, i) =>
-      row.selection === Math.floor(i / 2) + 1 && row.pan_step === i % 2 + 1 &&
+      row.selection === selections?.[Math.floor(i / 2)] && row.pan_step === i % 2 + 1 &&
       row.offset_px === (i % 2 ? 0 : 1024) && Number.isFinite(row.pan_proxy_ms));
     if ((panning && pans.length !== 2 * expected) || !moved ||
         (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {

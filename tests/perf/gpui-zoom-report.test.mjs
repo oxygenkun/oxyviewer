@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gpuiZoomReport } from "./gpui-zoom-report.mjs";
+import { gpuiZoomReport, replaySelections } from "./gpui-zoom-report.mjs";
 
 const measurements = [0, 50, 150, 500].flatMap((delay, index) => {
   const selection = index + 1;
@@ -48,6 +48,25 @@ test("keeps window samples separate, omits paths and checks the saved sequence",
   assert.throws(() => gpuiZoomReport([windowReport, windowReport.replace("private", "other")]), /matching/);
   assert.throws(() => gpuiZoomReport([windowReport.replace('"run":1', '"run":0')]), /duplicate/);
   assert.throws(() => gpuiZoomReport([windowReport.replace('"reads":0', '"reads":1')]), /leases/);
+});
+
+test("counts consecutive repeat inputs without inventing a second media selection", () => {
+  const files = ["a", "a", "b", "b", "a"];
+  const steps = [
+    { reselect: 1, after_ms: 80 }, { selection: 1, leave_ms: 82 },
+    { reselect: 2, after_ms: 81 }, { selection: 2, leave_ms: 85 },
+    { selection: 3, leave_ms: 410 },
+  ];
+  assert.deepEqual(replaySelections(files, steps), [1, 1, 2, 2, 3]);
+  const reloads = files.map((_, i) => ({ selection: i + 1, leave_ms: 80 }));
+  assert.deepEqual(replaySelections(files, reloads), [1, 2, 3, 4, 5]);
+  assert.equal(replaySelections(files, reloads.slice(1)), null);
+  assert.equal(replaySelections(files, steps.slice(1)), null);
+  assert.equal(replaySelections(["a", "b", "b", "b", "a"], steps), null);
+  for (const change of [{ reselect: 2 }, { after_ms: -1 }, { leave_ms: 80 }]) {
+    assert.equal(replaySelections(files, [{ ...steps[0], ...change }, ...steps.slice(1)]), null);
+  }
+  assert.throws(() => gpuiZoomReport(["reselect=1 after_ms=80\n" + log]), /reselections/);
 });
 
 const stepRows = [

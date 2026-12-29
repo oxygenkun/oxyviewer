@@ -12,8 +12,29 @@ function elapsedMs(start, end) {
   return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? (end - start) / 1000 : null;
 }
 
+// A replay advances once per input. The media counter advances only when
+// the viewer leaves the current selection. Older builds always reloaded.
+export function replaySelections(files, measurements) {
+  const steps = measurements.filter(row => "reselect" in row || "leave_ms" in row);
+  if (!steps.length) return files.map((_, i) => i + 1);
+  if (steps.length !== files.length) return null;
+  const ids = [];
+  let id = 1;
+  for (const [i, row] of steps.entries()) {
+    ids.push(id);
+    if ("reselect" in row) {
+      if (row.reselect !== id || "leave_ms" in row || files[i] !== files[i + 1] ||
+          !Number.isFinite(row.after_ms) || row.after_ms < 0) return null;
+    } else {
+      if (row.selection !== id || !Number.isFinite(row.leave_ms) || row.leave_ms < 0) return null;
+      id++;
+    }
+  }
+  return ids;
+}
+
 function offscreenRows(lines) {
-  return lines.filter(line => /^(selection|sample|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
+  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
@@ -201,6 +222,7 @@ function panMeasurements(scenario, take, has, legacy, run, selection) {
 }
 
 function selections(measurements, files, run, scenario, trace = [], legacy = false) {
+  if (measurements.some(row => "reselect" in row)) throw new Error("Cannot pool reselections with sequential zooms");
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
     ("selection" in row && !("neighbor" in row) && !("original" in row) && !("predecoded" in row)) ||
