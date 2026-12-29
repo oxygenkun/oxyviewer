@@ -280,7 +280,7 @@ impl WorkState {
             };
             for request_key in request_keys {
                 self.pending
-                    .update_priority_if_present(&request_key, |request| {
+                    .apply_schedule_if_present(&request_key, |request| {
                         change
                             .position
                             .unwrap_or_else(|| request.requested_position())
@@ -545,6 +545,32 @@ impl PreviewQueue {
         self.queue(key.level).release_schedule(scope_id, epoch, key)
     }
 
+    /// Apply promotions and demotions atomically without touching the Full
+    /// queue. Keep the original FIFO order within each viewport tier.
+    pub(super) fn replace_thumbnail_priorities(
+        &self,
+        scope: &str,
+        priorities: impl Iterator<Item = (PathBuf, PreviewPriority)>,
+    ) {
+        let intents = priorities
+            .map(|(path, priority)| {
+                (
+                    PreviewScheduleKey {
+                        path,
+                        level: RenderLevel::Thumbnail,
+                    },
+                    schedule_position(priority, 0),
+                )
+            })
+            .collect();
+        self.thumbnail.reconcile_positions(
+            scope.to_owned(),
+            0,
+            intents,
+            OmittedIntentPolicy::Release,
+        );
+    }
+
     pub(crate) fn clear_pending_outside_directory(
         &self,
         directory: &crate::resources::MediaScope,
@@ -735,12 +761,22 @@ impl RenderQueue {
             })
             .collect::<Vec<_>>();
         let omitted = omitted_policy(omitted)?;
+        Ok(self.reconcile_positions(scope_id, epoch, intents, omitted))
+    }
+
+    fn reconcile_positions(
+        &self,
+        scope_id: String,
+        epoch: u64,
+        intents: Vec<(PreviewScheduleKey, SchedulePosition)>,
+        omitted: OmittedIntentPolicy,
+    ) -> bool {
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         let Some(changes) = work.schedule.reconcile(scope_id, epoch, intents, omitted) else {
-            return Ok(false);
+            return false;
         };
         work.apply_schedule_changes(changes);
-        Ok(true)
+        true
     }
 
     pub fn upsert_schedule(
@@ -1343,37 +1379,41 @@ mod tests {
     #[test]
     fn newest_viewport_demotes_pending_work_despite_its_original_visible_priority() {
         let directory = tempfile::tempdir().unwrap();
-        let mut work = WorkState::default();
+        let queue = PreviewQueue {
+            thumbnail: thumbnail_queue(directory.path()),
+            loupe: thumbnail_queue(directory.path()),
+        };
+        let mut work = queue.thumbnail.work.0.lock().unwrap();
         let (old, old_request) =
             thumbnail_work(directory.path(), "old.hif", PreviewPriority::Visible);
         let (new, new_request) =
             thumbnail_work(directory.path(), "new.hif", PreviewPriority::Nearby);
-        for (key, request) in [(old.clone(), old_request), (new.clone(), new_request)] {
+        let (next, next_request) =
+            thumbnail_work(directory.path(), "next.hif", PreviewPriority::Preload);
+        for (key, request) in [
+            (old.clone(), old_request),
+            (new.clone(), new_request),
+            (next.clone(), next_request),
+        ] {
             let position = request.requested_position();
             work.pending_keys
                 .insert(schedule_key(&key), HashSet::from([key.clone()]));
             work.pending.push(key, request, position);
         }
-        let changes = work
-            .schedule
-            .reconcile(
-                "viewport".into(),
-                1,
-                [
-                    (
-                        schedule_key(&old),
-                        schedule_position(PreviewPriority::Nearby, 0),
-                    ),
-                    (
-                        schedule_key(&new),
-                        schedule_position(PreviewPriority::Visible, 0),
-                    ),
-                ],
-                OmittedIntentPolicy::Release,
-            )
-            .unwrap();
-        work.apply_schedule_changes(changes);
+        drop(work);
+        // The viewport reports the two promotions in reverse order. Ties
+        // must still respect the enqueue order, even across a reversal.
+        let overrides = [
+            (schedule_key(&next).path, PreviewPriority::Visible),
+            (schedule_key(&old).path, PreviewPriority::Nearby),
+            (schedule_key(&new).path, PreviewPriority::Visible),
+        ];
+        queue.replace_thumbnail_priorities("viewport", overrides.clone().into_iter());
+        queue.replace_thumbnail_priorities("viewport", std::iter::empty());
+        queue.replace_thumbnail_priorities("viewport", overrides.into_iter());
+        let mut work = queue.thumbnail.work.0.lock().unwrap();
         assert_eq!(work.pending.pop().unwrap().0, new);
+        assert_eq!(work.pending.pop().unwrap().0, next);
         let changes = work.schedule.release_scope(&"viewport".into());
         work.apply_schedule_changes(changes);
         assert_eq!(

@@ -16,11 +16,27 @@ use std::{
 /// Request slots shared by the grid and filmstrip, including retiring reads.
 pub const THUMBNAIL_SLOTS: usize = 4;
 const SCOPE: &str = "selected-thumbnail";
+const VIEWPORT: &str = "gpui-thumbnail-viewport";
+
+struct Pending {
+    path: PathBuf,
+    id: String,
+    fallback: PreviewPriority,
+    priority: PreviewPriority,
+}
+
+impl Pending {
+    fn release_override(&self, service: &ResourceService) {
+        if self.priority != self.fallback {
+            service.release_schedule(VIEWPORT, 0, self.path.clone(), RenderLevel::Thumbnail);
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct ThumbnailSchedule {
     pub grid_motion: ScrollMotion,
-    pending: HashMap<usize, (PathBuf, String)>,
+    pending: HashMap<usize, Pending>,
     selected: Option<(usize, PathBuf)>,
     retiring: Option<usize>,
     warm: usize,
@@ -32,8 +48,9 @@ impl ThumbnailSchedule {
     pub fn clear(&mut self, service: &ResourceService) {
         self.grid_motion = ScrollMotion::default();
         self.release(service);
-        for (_, (path, id)) in self.pending.drain() {
-            service.cancel_preview(path, RenderLevel::Thumbnail, &id);
+        for (_, request) in self.pending.drain() {
+            request.release_override(service);
+            service.cancel_preview(request.path, RenderLevel::Thumbnail, &request.id);
         }
         self.retiring = None;
         self.warm = 0;
@@ -77,26 +94,73 @@ impl ThumbnailSchedule {
         }
         // A cancelled worker still counts until its blocking call returns.
         if self.retiring.is_none()
-            && let Some((&old, (path, id))) = self
+            && let Some((&old, request)) = self
                 .pending
                 .iter()
                 .max_by_key(|(i, _)| (visible.binary_search(i).is_err(), i.abs_diff(index)))
         {
             self.retiring = Some(old);
-            service.cancel_preview(path.clone(), RenderLevel::Thumbnail, id);
+            service.cancel_preview(request.path.clone(), RenderLevel::Thumbnail, &request.id);
         }
         None
     }
 
-    pub fn started(&mut self, index: usize, path: PathBuf, id: String) {
+    pub fn started(&mut self, index: usize, path: PathBuf, id: String, priority: PreviewPriority) {
         debug_assert!(self.pending.len() < THUMBNAIL_SLOTS && !self.pending.contains_key(&index));
-        self.pending.insert(index, (path, id));
+        self.pending.insert(
+            index,
+            Pending {
+                path,
+                id,
+                fallback: priority,
+                priority,
+            },
+        );
+    }
+
+    /// Slots may still be waiting for admission or queued when a new viewport
+    /// arrives. Only override changed tiers. The independent selection scope
+    /// keeps Loupe priority and the queue never restarts active work.
+    pub fn reprioritize(
+        &mut self,
+        service: &ResourceService,
+        order: &[usize],
+        visible: Range<usize>,
+        margin: usize,
+    ) {
+        let visible = visible.start.min(order.len())..visible.end.min(order.len());
+        let nearby = neighborhood(&visible, margin, self.grid_motion.current(Instant::now()));
+        let mut changed = false;
+        for (&index, request) in &mut self.pending {
+            if self.retiring == Some(index) {
+                continue;
+            }
+            let priority = match order.binary_search(&index) {
+                Ok(pos) if visible.contains(&pos) => PreviewPriority::Visible,
+                Ok(pos) if nearby.contains(&pos) => PreviewPriority::Nearby,
+                _ => PreviewPriority::Preload,
+            };
+            changed |= request.priority != priority;
+            request.priority = priority;
+        }
+        if changed {
+            let overrides = self
+                .pending
+                .values()
+                .filter(|p| p.priority != p.fallback)
+                .map(|p| (p.path.clone(), p.priority));
+            service
+                .queue
+                .replace_thumbnail_priorities(VIEWPORT, overrides);
+        }
     }
 
     /// A cancellation that lost the race with a successful read can still
     /// populate the view. A displaced failure must remain eligible for retry.
     pub fn finish(&mut self, service: &ResourceService, index: usize, success: bool) -> bool {
-        self.pending.remove(&index);
+        if let Some(request) = self.pending.remove(&index) {
+            request.release_override(service);
+        }
         if self.retiring == Some(index) {
             self.retiring = None;
             if !success {
@@ -209,6 +273,22 @@ impl ThumbnailSchedule {
 
 // Predict only within the displayed order. The opposite side keeps the
 // normal margin so a reversal doesn't displace a visible request.
+fn neighborhood(visible: &Range<usize>, margin: usize, movement: Option<Movement>) -> Range<usize> {
+    if visible.is_empty() {
+        return visible.clone();
+    }
+    let ahead = match movement {
+        Some(m) if m.speed == Speed::Slow => visible.len().max(margin),
+        _ => margin,
+    };
+    let (before, after) = if movement.is_some_and(|m| m.backward) {
+        (ahead, margin)
+    } else {
+        (margin, ahead)
+    };
+    visible.start.saturating_sub(before)..visible.end.saturating_add(after)
+}
+
 fn nearby(
     order: &[usize],
     visible: Range<usize>,
@@ -216,23 +296,24 @@ fn nearby(
     movement: Option<Movement>,
     missing: impl Fn(&usize) -> bool,
 ) -> Option<usize> {
-    let ahead = match movement {
-        Some(m) if m.speed == Speed::Slow => visible.len().max(margin),
-        _ => margin,
-    };
-    let before = |n| {
-        order[..visible.start]
+    let range = neighborhood(&visible, margin, movement);
+    let before = || {
+        order[range.start..visible.start]
             .iter()
             .rev()
-            .take(n)
             .copied()
             .find(&missing)
     };
-    let after = |n| order[visible.end..].iter().take(n).copied().find(&missing);
+    let after = || {
+        order[visible.end..range.end.min(order.len())]
+            .iter()
+            .copied()
+            .find(&missing)
+    };
     if movement.is_some_and(|m| m.backward) {
-        before(ahead).or_else(|| after(margin))
+        before().or_else(after)
     } else {
-        after(ahead).or_else(|| before(margin))
+        after().or_else(before)
     }
 }
 
@@ -255,6 +336,83 @@ mod tests {
 
     fn target(i: usize) -> (usize, PathBuf) {
         (i, format!("{i}.HIF").into())
+    }
+
+    #[test]
+    fn full_thumbnail_slots_follow_the_viewport_and_release_overrides() {
+        use PreviewPriority::{Nearby, Preload, Visible};
+        with_service(|service| {
+            let mut schedule = ThumbnailSchedule::default();
+            let order: Vec<_> = (0..40).collect();
+            let slots = [20, 21, 24, 25];
+            let original = [Visible, Visible, Nearby, Nearby];
+            let priorities = |s: &ThumbnailSchedule| slots.map(|i| s.pending[&i].priority);
+            let release = |scope: &str, i| {
+                service.release_schedule(scope, 0, target(i).1, RenderLevel::Thumbnail)
+            };
+            for (i, priority) in slots.into_iter().zip(original) {
+                schedule.started(i, target(i).1, i.to_string(), priority);
+            }
+            assert_eq!(schedule.next(&order, 24..28, 4, 40, None, |_| false), None);
+            schedule.reprioritize(service, &order, 24..28, 4);
+            assert_eq!(priorities(&schedule), [Nearby, Nearby, Visible, Visible]);
+            schedule.reprioritize(service, &order, 20..24, 4);
+            assert_eq!(priorities(&schedule), original);
+            assert!(slots.into_iter().all(|i| !release(VIEWPORT, i)));
+
+            assert_eq!(
+                schedule.select(service, Some(target(20)), &order[20..24]),
+                None
+            );
+            // A hidden viewport relinquishes visibility but not the selected
+            // thumbnail. The two scopes have independent lifetimes.
+            schedule.reprioritize(service, &order, 0..0, 4);
+            assert_eq!(priorities(&schedule), [Preload; 4]);
+            assert!(release(SCOPE, 20));
+            assert!(schedule.finish(service, 20, true));
+            assert!(!release(VIEWPORT, 20));
+            assert!(release(VIEWPORT, 21));
+            // No second update for an unchanged viewport.
+            schedule.reprioritize(service, &order, 0..0, 4);
+            assert!(!release(VIEWPORT, 21));
+            schedule.clear(service);
+            assert!(slots.into_iter().all(|i| !release(VIEWPORT, i)));
+        });
+    }
+
+    #[test]
+    fn queued_thumbnails_follow_motion_and_filter_changes() {
+        use PreviewPriority::{Nearby, Preload, Visible};
+        with_service(|service| {
+            let mut schedule = ThumbnailSchedule::default();
+            let order: Vec<_> = (0..40).map(|i| i * 2).collect();
+            let slots = [12, 24, 25, 34];
+            for i in slots {
+                schedule.started(i, target(i).1, i.to_string(), Preload);
+            }
+            let mut update = |offset, time| {
+                schedule.grid_motion.observe(offset, 400., time);
+                schedule.reprioritize(service, &order, 10..14, 2);
+                slots.map(|i| schedule.pending[&i].priority)
+            };
+            let now = Instant::now();
+            assert_eq!(update(0., now), [Preload, Visible, Preload, Preload]);
+            assert_eq!(
+                update(200., now + Duration::from_millis(100)),
+                [Preload, Visible, Preload, Nearby]
+            );
+            assert_eq!(
+                update(0., now + Duration::from_millis(200)),
+                [Nearby, Visible, Preload, Preload]
+            );
+            schedule.grid_motion = ScrollMotion::default();
+            schedule.reprioritize(service, &[12, 25, 34], 0..3, 2);
+            assert_eq!(
+                slots.map(|i| schedule.pending[&i].priority),
+                [Visible, Preload, Visible, Visible]
+            );
+            schedule.clear(service);
+        });
     }
 
     #[test]
@@ -318,11 +476,11 @@ mod tests {
                 schedule.next(&order[..3], 3..3, 1, 3, None, |_| false),
                 Some((0, PreviewPriority::Preload))
             );
-            schedule.started(0, target(0).1, "warm".into());
+            schedule.started(0, target(0).1, "warm".into(), PreviewPriority::Preload);
             assert!(schedule.defer_background(None, true));
             assert_eq!(schedule.select(service, Some(target(2)), &[]), Some(2));
             assert!(!schedule.defer_background(None, true));
-            schedule.started(2, target(2).1, "selection".into());
+            schedule.started(2, target(2).1, "selection".into(), PreviewPriority::Visible);
             assert!(schedule.defer_background(None, true));
             assert!(!schedule.defer_background(None, false));
             for index in 90_000..90_002 {
@@ -330,7 +488,12 @@ mod tests {
                     schedule.next(&order, 3..6, 1, 3, None, |_| false),
                     Some((index, PreviewPriority::Visible))
                 );
-                schedule.started(index, target(index).1, index.to_string());
+                schedule.started(
+                    index,
+                    target(index).1,
+                    index.to_string(),
+                    PreviewPriority::Visible,
+                );
             }
             assert_eq!(schedule.next(&order, 3..6, 1, 3, None, |_| false), None);
             assert!(schedule.finish(service, 0, true));
@@ -348,7 +511,7 @@ mod tests {
             let mut schedule = ThumbnailSchedule::default();
             assert!(!schedule.defer_background(Some(AssetKind::Jpeg), false));
             for i in 0..4 {
-                schedule.started(i, target(i).1, i.to_string());
+                schedule.started(i, target(i).1, i.to_string(), PreviewPriority::Preload);
                 assert!(schedule.defer_background(Some(AssetKind::Jpeg), false));
             }
             assert!(!schedule.defer_background(None, false));
@@ -360,7 +523,7 @@ mod tests {
             assert!(!schedule.finish(service, 0, false));
             let (i, _) = schedule.next(&[1, 2], 0..2, 1, 5, None, |_| false).unwrap();
             assert_eq!(i, 4);
-            schedule.started(i, target(i).1, "new".into());
+            schedule.started(i, target(i).1, "new".into(), PreviewPriority::Visible);
             for i in [4, 3, 2, 1] {
                 assert!(schedule.defer_background(Some(AssetKind::Jpeg), false));
                 assert!(schedule.finish(service, i, i != 4));
@@ -376,7 +539,7 @@ mod tests {
             let visible = [2, 3, 5];
             let mut schedule = ThumbnailSchedule::default();
             for i in [2, 3, 5, 8] {
-                schedule.started(i, target(i).1, i.to_string());
+                schedule.started(i, target(i).1, i.to_string(), PreviewPriority::Visible);
             }
             // Promote an existing observer without cancelling another.
             assert_eq!(schedule.select(service, Some(target(2)), &visible), None);
@@ -391,7 +554,7 @@ mod tests {
                 schedule.next(&visible, 0..3, 1, 12, None, |_| false),
                 Some((10, PreviewPriority::Visible))
             );
-            schedule.started(10, target(10).1, "latest".into());
+            schedule.started(10, target(10).1, "latest".into(), PreviewPriority::Visible);
             assert!(schedule.finish(service, 10, true));
             assert!(schedule.selected.is_none());
             schedule.clear(service);
@@ -435,7 +598,7 @@ mod tests {
             };
             // Two slow requests are displaced before the next idle slot.
             for i in [8, 1] {
-                schedule.started(i, target(i).1, i.to_string());
+                schedule.started(i, target(i).1, i.to_string(), PreviewPriority::Preload);
                 schedule.retiring = Some(i);
                 assert!(!schedule.finish(service, i, false));
             }
@@ -449,7 +612,7 @@ mod tests {
                     schedule.next(&[], 0..0, 1, prefix, None, retained),
                     Some((i, PreviewPriority::Preload))
                 );
-                schedule.started(i, target(i).1, "retry".into());
+                schedule.started(i, target(i).1, "retry".into(), PreviewPriority::Preload);
                 assert!(schedule.finish(service, i, false));
             }
             assert_eq!(schedule.next(&[], 0..0, 1, prefix, None, retained), None);
@@ -470,7 +633,7 @@ mod tests {
                     warm: 7,
                     ..Default::default()
                 };
-                schedule.started(6, target(6).1, "previous".into());
+                schedule.started(6, target(6).1, "previous".into(), PreviewPriority::Preload);
                 assert_eq!(schedule.select(service, Some(target(6)), &[4]), None);
                 assert_eq!(schedule.finish(service, 6, success), success);
                 let next = schedule.next(&[4, 6], 0..1, 2, 7, None, |i| i == 6 && success);
@@ -479,7 +642,7 @@ mod tests {
                     Some((if success { 4 } else { 6 }, PreviewPriority::Visible))
                 );
                 if !success {
-                    schedule.started(6, target(6).1, "selected".into());
+                    schedule.started(6, target(6).1, "selected".into(), PreviewPriority::Visible);
                     assert_eq!(schedule.next(&[], 0..0, 1, 7, None, |_| false), None);
                 }
                 schedule.clear(service);

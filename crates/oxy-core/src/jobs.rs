@@ -415,20 +415,27 @@ where
         key: &K,
         update: impl FnOnce(&mut V) -> P,
     ) -> bool {
+        self.update_or_remove_if_present(key, |value| Some(update(value)))
+    }
+
+    /// A schedule change is not a new submission. Preserve FIFO ties even
+    /// when a batch of changed keys comes from an unordered map.
+    pub(crate) fn apply_schedule_if_present(&mut self, key: &K, position: impl FnOnce(&V) -> P) {
         let Some(current) = self.pending.get_mut(key) else {
-            return false;
+            return;
         };
-        current.priority = update(&mut current.value);
+        let priority = position(&current.value);
+        if current.priority == priority {
+            return;
+        }
+        current.priority = priority;
         current.generation = current.generation.wrapping_add(1);
-        current.sequence = self.next_sequence;
-        self.next_sequence = self.next_sequence.wrapping_add(1);
         self.heap.push(HeapEntry {
             key: key.clone(),
-            priority: current.priority,
+            priority,
             generation: current.generation,
             sequence: current.sequence,
         });
-        true
     }
 
     /// Updates a pending payload and either assigns its replacement priority
@@ -466,20 +473,7 @@ where
     /// Replaces a pending entry's priority, allowing a coordinator to demote
     /// work that is no longer active as well as promote newly active work.
     pub fn reprioritize_if_present(&mut self, key: &K, priority: P) -> bool {
-        let Some(current) = self.pending.get_mut(key) else {
-            return false;
-        };
-        current.priority = priority;
-        current.generation = current.generation.wrapping_add(1);
-        current.sequence = self.next_sequence;
-        self.next_sequence = self.next_sequence.wrapping_add(1);
-        self.heap.push(HeapEntry {
-            key: key.clone(),
-            priority,
-            generation: current.generation,
-            sequence: current.sequence,
-        });
-        true
+        self.update_priority_if_present(key, |_| priority)
     }
 
     pub fn len(&self) -> usize {
@@ -734,6 +728,26 @@ mod tests {
             queue.pop(),
             Some(("asset", vec!["grid", "loupe"], JobPriority::LoupePreview))
         );
+    }
+
+    #[test]
+    fn a_schedule_change_keeps_fifo_ties_even_after_release_and_readmission() {
+        let mut queue = CoalescingPriorityQueue::default();
+        queue.push("first", 1, 1);
+        queue.push("second", 2, 2);
+        for _ in 0..3 {
+            for key in ["second", "first"] {
+                queue.apply_schedule_if_present(&key, |_| 3);
+                queue.apply_schedule_if_present(&key, |original| *original);
+            }
+        }
+        queue.apply_schedule_if_present(&"second", |_| 3);
+        queue.apply_schedule_if_present(&"first", |_| 3);
+        assert_eq!(queue.pop(), Some(("first", 1, 3)));
+        queue.push("first", 4, 3);
+        assert_eq!(queue.pop(), Some(("second", 2, 3)));
+        assert_eq!(queue.pop(), Some(("first", 4, 3)));
+        assert!(queue.pop().is_none());
     }
 
     #[test]

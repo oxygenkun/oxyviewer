@@ -178,6 +178,13 @@ impl Viewer {
                     .and_then(|i| self.grid.images.get(&i)?.as_ref())
                     .map(|thumbnail| Arc::clone(&thumbnail.image));
                 self.video = Some(cx.new(|cx| Player::new(session, layout, poster, cx)));
+                if !gallery {
+                    // The hidden grid won't measure another viewport until
+                    // playback ends. Its queued work can yield immediately.
+                    self.grid
+                        .thumbnails
+                        .reprioritize(&core.resource_service, &[], 0..0, 0);
+                }
             }
             Err(error) => self.error = Some(error.to_string()),
         }

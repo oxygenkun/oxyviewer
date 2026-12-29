@@ -232,13 +232,12 @@ impl Grid {
         &mut self.thumbnails.grid_motion
     }
 
-    fn next(
-        &mut self,
-        order: &[usize],
+    fn thumbnail_window<'a>(
+        &self,
+        order: &'a [usize],
         len: usize,
-        matches: Option<&[usize]>,
         snapshot: bool,
-    ) -> Option<(usize, PreviewPriority)> {
+    ) -> (&'a [usize], Range<usize>, usize) {
         let margin = if self.shown { self.columns.max(1) } else { 2 };
         let visible = self.thumbnail_range();
         let (order, visible) = if snapshot && order.len() > len {
@@ -246,6 +245,17 @@ impl Grid {
         } else {
             (order, visible)
         };
+        (order, visible, margin)
+    }
+
+    fn next(
+        &mut self,
+        order: &[usize],
+        len: usize,
+        matches: Option<&[usize]>,
+        snapshot: bool,
+    ) -> Option<(usize, PreviewPriority)> {
+        let (order, visible, margin) = self.thumbnail_window(order, len, snapshot);
         self.thumbnails
             .next(order, visible, margin, len, matches, |i| {
                 self.images.contains_key(&i)
@@ -426,6 +436,23 @@ impl Viewer {
         // page, one warm reader may progress and selection can always advance.
         let awaiting_viewport = (self.video.is_none() || self.gallery_video)
             && self.grid.awaiting_viewport(self.session.visible.len());
+        // Reorder outstanding work even when all four slots are occupied or
+        // the loupe is holding back further background requests.
+        let (order, visible, margin) = self.grid.thumbnail_window(
+            self.grid.order_for_thumbnails(&self.session),
+            self.session.prefix(),
+            snapshot,
+        );
+        self.grid.thumbnails.reprioritize(
+            &self.services.core.resource_service,
+            order,
+            if self.video.is_some() && !self.gallery_video {
+                0..0
+            } else {
+                visible
+            },
+            margin,
+        );
         while !self
             .grid
             .thumbnails
@@ -456,7 +483,7 @@ impl Viewer {
         let path = self.session.path(index).to_owned();
         self.grid
             .thumbnails
-            .started(index, path.clone(), id.clone());
+            .started(index, path.clone(), id.clone(), priority);
         let rx = match self.services.request_thumbnail(path, id, priority) {
             Ok(rx) => rx,
             Err(error) => {
@@ -1223,7 +1250,8 @@ mod tests {
                 );
                 grid.images.insert(i, None);
             }
-            grid.thumbnails.started(2, PathBuf::new(), String::new());
+            grid.thumbnails
+                .started(2, PathBuf::new(), String::new(), PreviewPriority::Preload);
             assert!(
                 grid.thumbnails
                     .defer_background(None, grid.awaiting_viewport(order.len()))
@@ -1251,7 +1279,8 @@ mod tests {
                 ..Default::default()
             };
             assert!(!grid.awaiting_viewport(order.len()));
-            grid.thumbnails.started(3, PathBuf::new(), String::new());
+            grid.thumbnails
+                .started(3, PathBuf::new(), String::new(), PreviewPriority::Preload);
             assert!(
                 !grid
                     .thumbnails
@@ -1286,8 +1315,12 @@ mod tests {
                 grid.next(&order, 12, None, false),
                 Some((index, PreviewPriority::Nearby))
             );
-            grid.thumbnails
-                .started(index, PathBuf::new(), String::new());
+            grid.thumbnails.started(
+                index,
+                PathBuf::new(),
+                String::new(),
+                PreviewPriority::Nearby,
+            );
         }
         assert!(grid.thumbnails.grid_motion.current(now).is_none());
         assert_eq!(grid.next(&order, 12, None, false), None);
@@ -1374,7 +1407,8 @@ mod tests {
             (0, PreviewPriority::Preload),
         ] {
             assert_eq!(grid.next(&order, 10, None, false), Some((i, priority)));
-            grid.thumbnails.started(i, PathBuf::new(), String::new());
+            grid.thumbnails
+                .started(i, PathBuf::new(), String::new(), priority);
         }
     }
 

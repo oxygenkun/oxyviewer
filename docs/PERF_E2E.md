@@ -502,6 +502,15 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 各模式最后都检查 100 个热滚动间隔、请求次数、失败和退出租约。
 不设置环境变量则只预热和热滚动。模拟帧不用于窗口放行。
 
+只改 GPUI 缩略图排队顺序时，用同一条命令覆盖满槽、方向和筛选变化、
+同级先后顺序、独立播放和退出。实机四个请求可能都立即启动，
+[短回放](research/2026-12-29-grid-work.md#reordering-queued-thumbnails-in-a-full-viewport)
+中的零重取无法单独验证等待队列。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- a_schedule_change_keeps_fifo newest_viewport_demotes full_thumbnail_slots_follow queued_thumbnails_follow only_standalone_playback
+```
+
 ### 复算滚动速度与折返
 
 仅改 WebView 跳页或筛选后的预热时，以下短测覆盖组合筛选与零匹配、
