@@ -524,7 +524,15 @@ function PhotoLoupe({
     return () => observer.disconnect();
   }, []);
 
-  const activeIndex = viewport?.indexOf(active.id) ?? assets.indexOf(active);
+  const activeIndex = useMemo(() => {
+    if (!viewport) return assets.indexOf(active);
+    // The dense list may span gaps. Only a matching virtual position can
+    // anchor speculative work while the result pages are being replaced.
+    const index = viewport.indexOf(active.id);
+    if (index === undefined || index < 0) return -1;
+    const item = viewport.at(index);
+    return item === active || (item && imageSourceKey(item) === sourceKey) ? index : -1;
+  }, [active, assets, sourceKey, viewport]);
   const [navigation, setNavigation] = useState({ id: active.id, sourceKey, index: activeIndex, direction: 1 });
   const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : assets[index], [assets, viewport]);
   if (navigation.sourceKey !== sourceKey) {
@@ -541,11 +549,16 @@ function PhotoLoupe({
     setHeifFullSize(undefined);
     const direction = activeIndex < navigation.index ? -1 : 1;
     setNavigation({ id: active.id, sourceKey, index: activeIndex, direction: moved ? direction : navigation.direction });
+  } else if (activeIndex >= 0 && navigation.index !== activeIndex) {
+    setNavigation({ ...navigation, index: activeIndex });
   }
-  const nearbyPreviewAssets = useMemo(() => (
-    [0, navigation.direction, -navigation.direction, 2 * navigation.direction, -2 * navigation.direction]
-      .flatMap((delta) => getAsset(activeIndex + delta) ?? [])
-  ), [activeIndex, getAsset, navigation.direction]);
+  // Rank zero owns the Loupe base and protects its pixels even when a
+  // filter removes the current photo from the strip.
+  const nearbyPreviewAssets = useMemo(() => activeIndex < 0 ? [active] : [
+    active,
+    ...[navigation.direction, -navigation.direction, 2 * navigation.direction, -2 * navigation.direction]
+      .flatMap((delta) => getAsset(activeIndex + delta) ?? []),
+  ], [active, activeIndex, getAsset, navigation.direction]);
   const handleInputZoom = useEffectEvent((factor: number, point: Point) => {
     setZoomAroundPoint(factor, point);
   });

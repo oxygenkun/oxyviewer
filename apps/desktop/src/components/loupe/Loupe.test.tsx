@@ -3,15 +3,20 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { clearBrowserImageResources, discardBrowserImageResource, markBrowserImageReady } from "@/lib/cache/browserImageCache";
+import {
+  canPreloadBrowserImage, clearBrowserImageResources, discardBrowserImageResource, markBrowserImageReady,
+} from "@/lib/cache/browserImageCache";
 import { acceptImageProjection, clearImageProjections } from "@/lib/projection/imageProjection";
 import { useWorkspaceStore } from "@/store";
-import { assetDetailsQueryKey } from "@/lib/preview/preview";
+import { assetDetailsQueryKey, heifDisplayKey } from "@/lib/preview/preview";
+import type { ViewportAssets } from "@/lib/hooks/useViewportAssets";
 import type { AssetSummary } from "@/types";
 import { directoryWarmupDelay } from "@/lib/preview/directoryWarmup";
+import { FilmstripPreviewPreloader } from "./FilmstripPreviewPreloader";
 import { Loupe } from "./Loupe";
 
 const readers = vi.hoisted(() => ({
+  base: vi.fn((_asset: AssetSummary, _signal: AbortSignal, _priority: string) => new Promise<void>(() => {})),
   predecode: vi.fn(() => new Promise<void>(() => {})),
   heif: vi.fn(),
   renew: vi.fn(async (_id: string) => true),
@@ -21,10 +26,15 @@ vi.mock("@/lib/api", () => ({
   getAssetDetails: () => new Promise(() => {}),
   isTauri: () => true,
   generatedPreview: async () => undefined,
+  previewUrl: () => undefined,
+  preloadAssetThumbnail: readers.base,
   renewMediaResource: readers.renew,
   releaseMediaResource: readers.release,
 }));
-vi.mock("@/components/browsing/Filmstrip", () => ({ Filmstrip: () => null }));
+vi.mock("@/components/browsing/Filmstrip", () => ({
+  Filmstrip: ({ nearbyPreviewAssets }: { nearbyPreviewAssets: AssetSummary[] }) =>
+    <FilmstripPreviewPreloader assets={nearbyPreviewAssets} nearbyAssets={nearbyPreviewAssets} />,
+}));
 vi.mock("@/components/people/GlobalPersonBoxes", () => ({ GlobalPersonBoxes: () => null }));
 vi.mock("@/lib/preview/fullPredecode", () => ({ predecodeFullImage: readers.predecode }));
 vi.mock("./HeifTileCanvas", () => ({ HeifTileCanvas: (props: unknown) => { readers.heif(props); return null; } }));
@@ -38,8 +48,10 @@ let client: QueryClient;
 let host: HTMLDivElement;
 let layout: (width?: number) => void;
 const label = () => host.querySelector(".loupe__zoom-label")?.textContent;
-const render = (photos: AssetSummary[]) => act(async () => root.render(<QueryClientProvider client={client}>
-  <Loupe assets={photos} total={photos.length} fetchNextPage={vi.fn()} hasNextPage={false} isFetchingNextPage={false}
+const render = (
+  photos: AssetSummary[], options: { heldAsset?: AssetSummary; heldIndex?: number; viewport?: ViewportAssets } = {},
+) => act(async () => root.render(<QueryClientProvider client={client}>
+  <Loupe {...options} assets={photos} total={photos.length} fetchNextPage={vi.fn()} hasNextPage={false} isFetchingNextPage={false}
     onAssetContextMenu={vi.fn()} onAssetDrag={vi.fn()} t={key => key} />
 </QueryClientProvider>));
 const press = (key = " ") => act(async () => {
@@ -208,6 +220,48 @@ it("applies Space at the shooting focus after layout and source dimensions arriv
 
 const heifPhoto: AssetSummary = { ...assets[0], path: "/a.hif", kind: "heif", extension: "hif" };
 const translateX = () => parseFloat(host.querySelector<HTMLElement>(".loupe__image")!.style.transform.split("(")[1]);
+
+it("keeps a held photo's base in flight without promoting the first remaining result", async () => {
+  const [a, b] = assets;
+  const c = { ...b, id: "c", path: "/c.jpg" };
+  const signal = readers.base.mock.calls[0][1];
+  await render([c, b], { heldAsset: a, heldIndex: 50 });
+  expect(signal.aborted).toBe(false);
+  await render([], { heldAsset: a, heldIndex: 50 });
+  await render([b, a, c]);
+  expect(signal.aborted).toBe(false);
+  expect(readers.base.mock.calls.filter(([, , priority]) => priority === "loupe").map(([file]) => file)).toEqual([a]);
+});
+
+it("uses the restored position for the first direction change after filtering", async () => {
+  const [a, b] = assets;
+  const c = { ...heifPhoto, id: "c", path: "/c.hif" };
+  await render([b], { heldAsset: a, heldIndex: 0 });
+  await render([b, c, a]);
+  await press("ArrowLeft");
+  await act(async () => readers.heif.mock.calls.at(-1)![0].onPresentationReady());
+  expect(readers.predecode).toHaveBeenCalledExactlyOnceWith(b, expect.anything());
+});
+
+it.each(["missing", "stale"])("waits for a %s viewport position before preparing neighbors", async kind => {
+  const b = assets[1];
+  const photos = [heifPhoto, b];
+  const viewport: ViewportAssets = {
+    loaded: photos, remotePages: [], busy: false,
+    request: vi.fn(), step: vi.fn(), range: vi.fn(), retry: vi.fn(),
+    indexOf: () => kind === "missing" ? undefined : 0,
+    at: index => [{ ...heifPhoto, sizeBytes: 2 }, b][index],
+  };
+  markBrowserImageReady(heifDisplayKey(heifPhoto, useWorkspaceStore.getState().displaySharpening),
+    { width: 8192, height: 8192 });
+  await render(photos, { viewport });
+  await act(async () => readers.heif.mock.calls.at(-1)![0].onPresentationReady());
+  expect(readers.predecode).not.toHaveBeenCalled();
+  expect(readers.base.mock.calls.at(-1)?.[0]).toEqual(heifPhoto);
+  expect(canPreloadBrowserImage({ width: 8192, height: 8193 })).toBe(false);
+  await render(photos, { viewport: { ...viewport, indexOf: () => 0, at: index => index === 0 ? { ...heifPhoto } : photos[index] } });
+  expect(readers.predecode).toHaveBeenCalledExactlyOnceWith(b, expect.anything());
+});
 
 async function showHeifBeforeDetails() {
   await render([heifPhoto, assets[1]]);
