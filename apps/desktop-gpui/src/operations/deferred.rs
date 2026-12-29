@@ -6,7 +6,7 @@ use crate::{
     shell::actions::Command,
     ui::{
         components::{command_button, icon},
-        theme::{BODY, CAPTION, STATUS},
+        theme::{BODY, CAPTION, STATUS, space},
     },
 };
 use gpui::{Animation, AnimationExt, Context, Div, FontWeight, Pixels, Size, div, prelude::*, px};
@@ -266,7 +266,7 @@ impl Viewer {
             .id("removal-toasts")
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(space().sm)
             .max_h((size.height - px(STATUS) - inset * 2.).max(px(0.)))
             .overflow_y_scrollbar()
             .children(

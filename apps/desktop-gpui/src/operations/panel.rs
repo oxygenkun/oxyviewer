@@ -2,7 +2,7 @@ use super::{Action, percent};
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, heading, icon, row},
+    ui::components::{button, icon, panel_header, row},
     ui::theme::*,
 };
 use gpui::{Div, div, prelude::*, px};
@@ -48,18 +48,15 @@ impl Viewer {
                 )
         };
         let mut body = div().child(
-            row()
-                .justify_between()
-                .child(heading(self.layout.text("Photo actions")))
-                .child(
-                    button(
-                        "dismiss-files",
-                        self.layout.text("Close"),
-                        Command::File(Close),
-                        true,
-                    )
-                    .child(icon(IconName::X, 15.)),
-                ),
+            panel_header(self.layout.text("Photo actions")).child(
+                button(
+                    "dismiss-files",
+                    self.layout.text("Close"),
+                    Command::File(Close),
+                    true,
+                )
+                .child(icon(IconName::X, 15.)),
+            ),
         );
         if let Some(value) = &self.operations.zoom {
             return body

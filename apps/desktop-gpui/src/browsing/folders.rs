@@ -403,7 +403,7 @@ impl Viewer {
         } else {
             IconName::Folder
         };
-        let entry = tree_row(depth, selected, enabled, cx.theme())
+        let entry = tree_row(self.layout.density, depth, selected, enabled, cx.theme())
             .id(("folder-row", i))
             .child(tree_disclosure(disclosure, expanded, cx.theme()))
             .child(tree_button(control, selected, glyph, label, cx.theme()));

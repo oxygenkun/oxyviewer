@@ -103,6 +103,13 @@ under `oxyviewer-gpui/core-v2/workspace-v1.json`. To isolate state across
 restarts, set `OXY_GPUI_HOME` to a fresh absolute directory and omit
 `--temporary`. Temporary runs and smoke tests always use a fresh profile.
 
+To try panel density without changing the default interface, close the GPUI
+window and set the top-level `density` field in `workspace-v1.json`. With
+`OXY_GPUI_HOME`, the file is under `data/core-v2/`. Preserve the other fields.
+The default `"standard"` keeps 30 px navigation rows and 44 px settings rows.
+`"compact"` uses 26 and 40 px, and `"comfortable"` uses 34 and 48 px.
+This GPUI-only preference also adjusts panel padding independently of text size.
+
 `pnpm gpui:build` writes `target/release/oxyviewer-gpui` (`.exe` on Windows).
 Windows x64 also builds an NSIS installer in `target/release/bundle/gpui/`.
 A successful build replaces previous GPUI installers there. Archive them
@@ -113,6 +120,24 @@ elsewhere or use `--no-bundle` to build only the executable.
 Restore [DSC00449.HIF and DSC00529.ARW](tests/fixtures/README.md) under
 `tests/fixtures/`. Run `pnpm gpui:quality` on a Mac with Metal. It uses an
 isolated profile and enables the `quality-check` feature.
+
+For style changes, capture a baseline before editing. Repeat on the same Mac
+with the same fonts, fixtures and display settings.
+
+```bash
+baseline=$(mktemp -d)
+OXY_GPUI_SNAPSHOTS="$baseline" pnpm gpui:quality
+# After the change, keep new captures in a separate directory.
+current=$(mktemp -d)
+OXY_GPUI_BASELINE="$baseline" OXY_GPUI_SNAPSHOTS="$current" pnpm gpui:quality
+```
+
+The baseline check compares 15 workspace scenes pixel for pixel, including
+search, settings, navigation, large text and narrow layouts. In the 2× search
+scene it skips only the exposed strips of the fading filter scrollbar.
+Review other captures separately for changing paths, timings and scrollbars.
+Every quality run also checks the painted sidebar height at each density and
+verifies that the toolbar, canvas and status bar stay identical.
 
 #### Smoke and performance checks
 

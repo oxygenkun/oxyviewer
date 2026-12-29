@@ -14,9 +14,7 @@ use gpui::Focusable;
 use gpui::{Axis, Context, Div, DragMoveEvent, Empty, Window, div, prelude::*, px};
 
 use gpui_kit::base::{InteractiveElementExt as _, resize_handle};
-use gpui_kit::component::{
-    ActiveTheme, Theme, button::ButtonVariants, empty::Empty as EmptyState, spinner::Spinner,
-};
+use gpui_kit::component::{ActiveTheme, Theme, button::ButtonVariants};
 
 impl Viewer {
     pub fn empty_canvas(&self, theme: &Theme) -> Div {
@@ -33,8 +31,7 @@ impl Viewer {
         {
             let l = &self.layout;
             return canvas.bg(theme.background).child(
-                EmptyState::new()
-                    .when(self.library.busy, |d| d.child(Spinner::new()))
+                empty_state(self.library.busy)
                     .gap_2()
                     .child(heading(l.text(if self.library.busy {
                         "Reading folder…"
@@ -71,8 +68,7 @@ impl Viewer {
                 .into()
         });
         canvas.child(
-            EmptyState::new()
-                .when(busy, |d| d.child(Spinner::new()))
+            empty_state(busy)
                 .gap_3()
                 .px_5()
                 .when(!busy, |d| {

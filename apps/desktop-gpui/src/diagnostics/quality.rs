@@ -331,6 +331,15 @@ fn hif_pair() -> Result<(RgbaImage, RgbaImage), String> {
 }
 
 pub fn run() -> Result<(), String> {
+    if let (Some(baseline), Some(output)) = (
+        std::env::var_os("OXY_GPUI_BASELINE"),
+        std::env::var_os("OXY_GPUI_SNAPSHOTS"),
+    ) {
+        let resolve = |dir| std::fs::canonicalize(dir).map_err(|e| e.to_string());
+        if resolve(baseline)? == resolve(output)? {
+            return Err("Use separate directories for GPUI baselines and snapshots".into());
+        }
+    }
     tile_coverage()?;
     gpu(RgbaImage::from_fn(1027, 829, sample))?;
     workspace()?;
@@ -437,8 +446,67 @@ fn video_overlay(cx: &mut HeadlessAppContext) -> Result<(), String> {
     Ok(())
 }
 
+// Compare deterministic workspace states on the same host and font set.
+// Runtime diagnostics, temporary paths and asynchronous media are excluded.
+fn check_style_baseline(stage: &str, image: &RgbaImage) -> Result<(), String> {
+    let Some(dir) = std::env::var_os("OXY_GPUI_BASELINE") else {
+        return Ok(());
+    };
+    if !matches!(
+        stage,
+        "start"
+            | "general"
+            | "large-settings"
+            | "settings"
+            | "keys"
+            | "about"
+            | "chinese"
+            | "narrow"
+            | "compact"
+            | "portrait"
+            | "grid"
+            | "folders-compact"
+            | "folders"
+            | "tags"
+            | "tokens"
+    ) {
+        return Ok(());
+    }
+    let file = std::path::PathBuf::from(dir).join(format!("gpui-{stage}.png"));
+    let expected = image::open(&file)
+        .map_err(|e| format!("{}: {e}", file.display()))?
+        .into_rgba8();
+    if expected.dimensions() != image.dimensions() {
+        return Err(format!(
+            "{stage}: expected {:?}, got {:?}",
+            expected.dimensions(),
+            image.dimensions()
+        ));
+    }
+    let changed = expected
+        .enumerate_pixels()
+        .zip(image.pixels())
+        .filter(|&((x, y, a), b)| {
+            // At 560 × 400 @2x, the filter bar's overlay scrollbar fades
+            // in real time. Still compare the entire search popup above it.
+            let fading_track = stage == "tokens"
+                && (176..192).contains(&y)
+                && ((400..516).contains(&x) || (996..1078).contains(&x));
+            !fading_track && a != b
+        })
+        .count();
+    if changed > 0 {
+        return Err(format!(
+            "{stage}: {changed} pixels differ from {}",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
 fn workspace() -> Result<(), String> {
     use crate::settings::Section;
+    use crate::ui::tokens::Density;
     let profile = Profile::new(true)?;
     let data = profile.paths().data_dir;
     std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
@@ -557,8 +625,11 @@ b = ["marking.rating5", "marking.colorGreen"]
     if !composed {
         return Err("IME composition changed the wrong range".into());
     }
+    let mut standard_center = None;
     for (stage, width, height, scale) in [
         ("start", 1040., 640., 1.),
+        ("density-compact", 1040., 640., 1.),
+        ("density-comfortable", 1040., 640., 1.),
         ("general", 1200., 720., 1.),
         ("large-settings", 560., 400., 1.),
         ("settings", 560., 400., 2.),
@@ -617,7 +688,19 @@ b = ["marking.rating5", "marking.colorGreen"]
                     "about" => Section::About,
                     _ => Section::General,
                 };
-                view.layout.chinese = !matches!(stage, "start" | "compact" | "large-settings");
+                view.layout.density = match stage {
+                    "density-compact" => Density::Compact,
+                    "density-comfortable" => Density::Comfortable,
+                    _ => Density::Standard,
+                };
+                view.layout.chinese = !matches!(
+                    stage,
+                    "start"
+                        | "density-compact"
+                        | "density-comfortable"
+                        | "compact"
+                        | "large-settings"
+                );
                 view.layout.font_percent = match stage {
                     "folders-compact" => 175,
                     "narrow" | "compact" | "large-settings" => 125,
@@ -668,6 +751,8 @@ b = ["marking.rating5", "marking.colorGreen"]
                 view.grid.shown = matches!(
                     stage,
                     "start"
+                        | "density-compact"
+                        | "density-comfortable"
                         | "chinese"
                         | "folders-compact"
                         | "folders"
@@ -838,6 +923,35 @@ b = ["marking.rating5", "marking.colorGreen"]
             image
                 .save(std::path::PathBuf::from(dir).join(format!("gpui-{stage}.png")))
                 .map_err(|e| e.to_string())?;
+        }
+        check_style_baseline(stage, &image)?;
+        // Measure the selected sidebar row away from text, badges and rounded ends.
+        let selected = match stage {
+            "start" => Some(8..38),
+            "density-compact" => Some(6..32),
+            "density-comfortable" => Some(10..44),
+            _ => None,
+        };
+        if let Some(rows) = selected {
+            // At 1040 × 640 the center lies between the 240 px sidebar and
+            // 266 px inspector. Only the surrounding panels can change density.
+            let center = image::imageops::crop_imm(&image, 240, 0, 534, 640).to_image();
+            if stage == "start" {
+                standard_center = Some(center);
+            } else {
+                assert!(
+                    standard_center.as_ref() == Some(&center),
+                    "{stage} changed the toolbar, canvas or status bar"
+                );
+            }
+            let background = image.get_pixel(130, 0);
+            for y in 0..50 {
+                assert_eq!(
+                    image.get_pixel(130, y) != background,
+                    rows.contains(&y),
+                    "{stage} sidebar at y={y}"
+                );
+            }
         }
         if stage == "settings" || stage == "actions" {
             for key in ["tab", "tab", "shift-tab", "shift-tab", "shift-tab"] {
@@ -2100,7 +2214,7 @@ b = ["marking.rating5", "marking.colorGreen"]
             let x = f32::from(viewport.origin.x) as u32;
             let y = f32::from(viewport.origin.y) as u32;
             // Sample the blank leading inset, away from glyphs and antialiased edges.
-            let height = crate::ui::theme::SIDEBAR_ROW as u32;
+            let height = f32::from(Density::Standard.sidebar_row()) as u32;
             let center = y + height / 2;
             let selected = image.get_pixel(x + 4, center);
             let rest = image.get_pixel(x + 4, center + height);

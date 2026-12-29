@@ -7,7 +7,7 @@ use crate::{
         button, icon, nav_count, option_menu, row, search_input, tree_button, tree_disclosure,
         tree_row,
     },
-    ui::theme::{BODY, CAPTION, TAG_COUNT},
+    ui::theme::{BODY, CAPTION, ROW_GAP, TAG_COUNT, space},
     workspace::name,
 };
 use gpui::{Context, Div, div, prelude::*, px};
@@ -600,19 +600,25 @@ impl Viewer {
             !state.busy,
         )
         .toggled(on);
-        tree_row(tag.key.matches('|').count(), on, !state.busy, cx.theme())
-            .child(tree_disclosure(disclosure, expanded, cx.theme()))
-            .child(
-                tree_button(
-                    control,
-                    on,
-                    IconName::Tag,
-                    div().truncate().child(tag.name.clone()),
-                    cx.theme(),
-                )
-                .child(nav_count(tag.count, cx.theme()).text_size(TAG_COUNT)),
+        tree_row(
+            self.layout.density,
+            tag.key.matches('|').count(),
+            on,
+            !state.busy,
+            cx.theme(),
+        )
+        .child(tree_disclosure(disclosure, expanded, cx.theme()))
+        .child(
+            tree_button(
+                control,
+                on,
+                IconName::Tag,
+                div().truncate().child(tag.name.clone()),
+                cx.theme(),
             )
-            .into_any_element()
+            .child(nav_count(tag.count, cx.theme()).text_size(TAG_COUNT)),
+        )
+        .into_any_element()
     }
 
     pub(crate) fn tag_pathbar(&self, cx: &gpui::App) -> Div {
@@ -760,16 +766,21 @@ impl Viewer {
             .px(px(3.))
             .when_some(state.input.as_ref(), |d, input| {
                 d.child(
-                    div().flex_none().mt(px(6.)).mx(px(4.)).mb(px(9.)).child(
-                        search_input(Input::new(input).small(), 28.)
-                            .px(px(8.))
-                            .aria_label(l.text("Search tags…")),
-                    ),
+                    div()
+                        .flex_none()
+                        .mt(ROW_GAP)
+                        .mx(space().xs)
+                        .mb(px(9.))
+                        .child(
+                            search_input(Input::new(input).small(), 28.)
+                                .px(space().sm)
+                                .aria_label(l.text("Search tags…")),
+                        ),
                 )
             })
             .child(
-                tree_row(0, all, !state.busy, cx.theme())
-                    .px(px(8.))
+                tree_row(self.layout.density, 0, all, !state.busy, cx.theme())
+                    .px(space().sm)
                     .child(tree_disclosure(None, false, cx.theme()))
                     .child(
                         tree_button(
@@ -810,11 +821,11 @@ impl Viewer {
             .border_color(cx.theme().border)
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(ROW_GAP)
             .text_size(CAPTION)
-            .mt(px(8.))
-            .mx(px(4.))
-            .py(px(8.));
+            .mt(space().sm)
+            .mx(space().xs)
+            .py(space().sm);
         if let Some(error) = &state.scan_error {
             panel = panel.child(div().text_color(cx.theme().danger).child(error.clone()));
         }
@@ -834,8 +845,8 @@ impl Viewer {
             panel = panel.child(
                 row()
                     .flex_wrap()
-                    .gap_x(px(8.))
-                    .gap_y(px(2.))
+                    .gap_x(space().sm)
+                    .gap_y(space().xxs)
                     .child(stage)
                     .child(progress),
             );
@@ -844,7 +855,7 @@ impl Viewer {
             button(id, l.text(key), Command::Catalog(op), enabled)
                 .h(px(32.))
                 .border_1()
-                .px(px(8.))
+                .px(space().sm)
                 .child(
                     row()
                         .text_size(BODY)

@@ -9,8 +9,6 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{
     ActiveTheme, Selectable, Theme,
     button::{ButtonCustomVariant, ButtonGroup, ButtonVariants},
-    empty::Empty,
-    spinner::Spinner,
 };
 use oxy_core::{
     OxyApp,
@@ -24,6 +22,18 @@ use std::{
     sync::Arc,
     time::Instant,
 };
+
+// Virtual rows, folder cards, thumbnails and empty slots must agree on
+// the space reserved for the caption, metadata and surrounding padding.
+const CELL_EXTRA_HEIGHT: f32 = 60.;
+
+fn grid_cell(w: f32, h: f32) -> Div {
+    div()
+        .w(px(w))
+        .h(px(h + CELL_EXTRA_HEIGHT))
+        .px(space().xs)
+        .pt(px(10.))
+}
 
 #[derive(Clone)]
 pub struct Thumbnail {
@@ -474,7 +484,7 @@ impl Viewer {
         let mut area = div()
             .flex_1()
             .min_h_0()
-            .px(px(8.))
+            .px(space().sm)
             .bg(cx.theme().background);
         if rows == 0
             && self.session.len() == 0
@@ -486,7 +496,7 @@ impl Viewer {
         if rows == 0 {
             if let Some(error) = self.catalog.error() {
                 return area.flex().child(
-                    Empty::new().child(error.to_owned()).child(
+                    empty_state(false).child(error.to_owned()).child(
                         button(
                             "retry-tag-query",
                             self.layout.text("Retry"),
@@ -509,11 +519,7 @@ impl Viewer {
             } else {
                 "No matching photos"
             });
-            return area.flex().child(
-                Empty::new()
-                    .when(loading, |d| d.child(Spinner::new()))
-                    .child(message),
-            );
+            return area.flex().child(empty_state(loading).child(message));
         }
         area = area.child(
             uniform_list(
@@ -552,16 +558,20 @@ impl Viewer {
                             let row = div()
                                 .flex()
                                 .when_some(report.take(), Div::on_children_prepainted);
-                            row.h(px(h + 60.))
-                                .children((start..(start + cols).min(slots)).map(|slot| {
+                            row.h(px(h + CELL_EXTRA_HEIGHT)).children(
+                                (start..(start + cols).min(slots)).map(|slot| {
                                     if slot < folders {
                                         view.folder_tile(slot, w, h, cx).into_any_element()
                                     } else if let Some(index) = view.grid_photo(slot - folders) {
                                         view.tile(index, w, h, cx).into_any_element()
                                     } else {
-                                        div().w(px(w)).h(px(h + 60.)).into_any_element()
+                                        div()
+                                            .w(px(w))
+                                            .h(px(h + CELL_EXTRA_HEIGHT))
+                                            .into_any_element()
                                     }
-                                }))
+                                }),
+                            )
                         })
                         .collect::<Vec<_>>()
                 }),
@@ -592,11 +602,7 @@ impl Viewer {
         };
         let label = format!("{} · {count}", folder.path.display());
         let theme = cx.theme();
-        div()
-            .w(px(w))
-            .h(px(h + 60.))
-            .px(px(4.))
-            .pt(px(10.))
+        grid_cell(w, h)
             .child(
                 button(
                     gpui::SharedString::from(format!("tag-folder:{}", folder.path.display())),
@@ -716,15 +722,11 @@ impl Viewer {
         let selected = self.grid.selected.contains(&index);
         let viewer = cx.entity().downgrade();
         let caption = file.clone();
-        let tile = div()
+        let tile = grid_cell(w, h)
             .id(("tile", index))
             .role(gpui::Role::Button)
             .aria_label(file.clone())
             .aria_selected(selected)
-            .w(px(w))
-            .h(px(h + 60.))
-            .px(px(4.))
-            .pt(px(10.))
             .cursor_pointer()
             .on_mouse_down(
                 gpui::MouseButton::Left,
@@ -776,7 +778,7 @@ impl Viewer {
         let content = div()
             .rounded(cx.theme().radius_lg)
             .h_full()
-            .p(px(4.))
+            .p(space().xs)
             .border_1()
             .border_color(if !selected {
                 cx.theme().transparent
@@ -877,9 +879,9 @@ impl Viewer {
                 .child(
                     div()
                         .mt(px(gap))
-                        .mb(px(2.))
+                        .mb(space().xxs)
                         .line_height(px(name_height))
-                        .mx(px(2.))
+                        .mx(space().xxs)
                         .truncate()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_size(CAPTION)
@@ -888,7 +890,7 @@ impl Viewer {
                 .when(self.layout.grid_metadata, |d| {
                     d.child(
                         row()
-                            .mx(px(2.))
+                            .mx(space().xxs)
                             .gap(px(5.))
                             .line_height(px(meta_height))
                             .text_size(CAPTION)

@@ -56,22 +56,8 @@ impl Viewer {
         let l = &self.layout;
         let query = &self.session.query;
         let tags = self.session.filters.tags.len();
-        let search = row()
+        let search = search_field(theme, self.finding, suggestions.is_some())
             .w(px(cols.search_width()))
-            .gap(px(7.))
-            .pl(px(10.))
-            .pr(px(7.))
-            .h(px(FIELD))
-            .flex_none()
-            .rounded(theme.radius)
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
-            .when(
-                self.finding && !self.settings.open && !self.operations.open,
-                |d| control_focus(d, theme),
-            )
-            .when(!self.finding, |d| d.hover(|s| s.border_color(theme.input)))
             .child(icon(FIND, 15.).text_color(theme.muted_foreground))
             .when_some(self.session.filters.tags.first(), |d, &id| {
                 let path = self.search_tag_path(id);
@@ -95,7 +81,7 @@ impl Viewer {
                     .min_w_0()
                     .max_w(px(width))
                     .h(px(24.))
-                    .px(px(2.))
+                    .px(space().xxs)
                     .bg(theme.sidebar)
                     .border_1()
                     .border_color(if pending == Some(id) {
@@ -106,7 +92,7 @@ impl Viewer {
                     .accessibility_label(format!("{} {path}", l.text("Remove search tag")))
                     .child(
                         row()
-                            .gap(px(4.))
+                            .gap(space().xs)
                             .max_w(px(width - 6.))
                             .text_size(CAPTION)
                             .child(div().min_w_0().truncate().child(path))
@@ -176,7 +162,7 @@ impl Viewer {
             });
         let views = ButtonGroup::new("photo-views")
             .compact()
-            .p(px(2.))
+            .p(space().xxs)
             .rounded(theme.radius)
             .bg(theme.tab_bar_segmented)
             .children(
@@ -215,29 +201,12 @@ impl Viewer {
             .border_color(theme.title_bar_border)
             .px(px(cols.toolbar_inset()))
             .justify_between()
-            .content(
-                row().w(px(cols.toolbar_side())).child(
-                    button(
-                        "sidebar",
-                        l.text("Toggle sidebar"),
-                        Command::Toggle(Panel::Sidebar),
-                        true,
-                    )
-                    .size(px(29.))
-                    .aria_expanded(cols.left > 0.)
-                    .child(
-                        icon(
-                            if cols.left > 0. {
-                                IconName::PanelLeftClose
-                            } else {
-                                IconName::PanelLeftOpen
-                            },
-                            16.,
-                        )
-                        .text_color(theme.muted_foreground),
-                    ),
-                ),
-            )
+            .content(row().w(px(cols.toolbar_side())).child(panel_toggle(
+                Panel::Sidebar,
+                l.text("Toggle sidebar"),
+                cols.left > 0.,
+                theme,
+            )))
             .content(
                 Popup::new("search-popup", search)
                     .anchor(Anchor::TopCenter)
@@ -248,31 +217,16 @@ impl Viewer {
             .content(
                 row()
                     .w(px(cols.toolbar_side()))
-                    .gap(px(8.))
+                    .gap(space().sm)
                     .justify_end()
                     .child(views)
                     .when(wide, |d| {
-                        d.child(
-                            button(
-                                "info",
-                                l.text("Toggle inspector"),
-                                Command::Toggle(Panel::Inspector),
-                                true,
-                            )
-                            .size(px(29.))
-                            .aria_expanded(cols.right > 0.)
-                            .child(
-                                icon(
-                                    if cols.right > 0. {
-                                        IconName::PanelRightClose
-                                    } else {
-                                        IconName::PanelRightOpen
-                                    },
-                                    16.,
-                                )
-                                .text_color(theme.muted_foreground),
-                            ),
-                        )
+                        d.child(panel_toggle(
+                            Panel::Inspector,
+                            l.text("Toggle inspector"),
+                            cols.right > 0.,
+                            theme,
+                        ))
                     }),
             )
     }
@@ -315,6 +269,7 @@ impl Viewer {
     }
     pub(super) fn filterbar(&self, cols: Columns, theme: &Theme) -> impl IntoElement + use<> {
         let compact = cols.compact_sort(self.layout.font_percent);
+        let inset = if compact { space().sm } else { space().md };
         let ascending = matches!(self.layout.direction, SortDirection::Ascending);
         let arrow = match (self.layout.sort, ascending) {
             (AssetSort::Name, true) => IconName::ArrowDownAZ,
@@ -327,7 +282,11 @@ impl Viewer {
             .id("filterbar")
             .flex_none()
             .h(px(FILTERBAR))
-            .px(px(if compact { 8. } else { 13. }))
+            .px(if compact {
+                space().sm
+            } else {
+                Density::Standard.bordered_inset()
+            })
             .gap_0()
             .bg(theme.background)
             .border_b_1()
@@ -338,8 +297,8 @@ impl Viewer {
                 row()
                     .gap_1()
                     .flex_none()
-                    .ml(px(if compact { 8. } else { 12. }))
-                    .pl(px(if compact { 8. } else { 12. }))
+                    .ml(inset)
+                    .pl(inset)
                     .border_l_1()
                     .border_color(theme.border)
                     .when(!compact, |r| {

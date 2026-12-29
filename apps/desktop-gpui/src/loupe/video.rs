@@ -7,7 +7,7 @@ use crate::{
     shell::actions::Command,
     ui::{
         components::{button, icon, row},
-        theme::{BODY, CAPTION, MONO},
+        theme::{BODY, CAPTION, MONO, ROW_GAP, space},
     },
     workspace::Layout,
 };
@@ -684,7 +684,7 @@ impl Render for Player {
         };
         let transport = row()
             .flex_none()
-            .gap(px(if compact { 2. } else { 8. }))
+            .gap(if compact { space().xxs } else { space().sm })
             .when_some(self.gallery.as_ref(), |d, g| {
                 d.child(
                     button(
@@ -722,7 +722,7 @@ impl Render for Player {
             .flex_1()
             .min_w_0()
             .justify_end()
-            .gap(px(if compact { 2. } else { 6. }))
+            .gap(if compact { space().xxs } else { ROW_GAP })
             .child(self.lut_button(ready, width, cx))
             .child(
                 button(
@@ -777,7 +777,7 @@ impl Render for Player {
             .flex_none()
             .rounded(px(oxy_media::video::VIDEO_CONTROL_RADIUS as f32))
             .bg(theme.popover)
-            .px(px(16.))
+            .px(space().lg)
             .pt(px(5.))
             .pb(px(10.))
             .when(painted, |d| {

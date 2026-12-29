@@ -3,11 +3,11 @@
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, popup, row},
+    ui::components::{button, heading, popup, row},
     ui::theme::*,
     workspace::Columns,
 };
-use gpui::{Div, FontWeight, div, prelude::*, px};
+use gpui::{Div, div, prelude::*, px};
 use gpui_kit::component::{Theme, button::ButtonVariants};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -122,20 +122,12 @@ impl Viewer {
                         .bg(theme.primary),
                 )
                 .child(
-                    row()
-                        .child(
-                            div()
-                                .flex_1()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_size(HEADING)
-                                .child(l.text(title)),
-                        )
-                        .child(
-                            div()
-                                .text_color(theme.muted_foreground)
-                                .text_size(CAPTION)
-                                .child(format!("{n} / 4")),
-                        ),
+                    row().child(heading(l.text(title)).flex_1()).child(
+                        div()
+                            .text_color(theme.muted_foreground)
+                            .text_size(CAPTION)
+                            .child(format!("{n} / 4")),
+                    ),
                 )
                 .child(
                     div()

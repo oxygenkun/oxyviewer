@@ -5,10 +5,10 @@ use crate::{
     shell::actions::Command,
     ui::{
         components::{
-            button, control_focus, form_input, icon, option_menu, row, scrollable_list,
+            button, control_focus, form_input, heading, icon, option_menu, row, scrollable_list,
             search_input,
         },
-        theme::{BODY, CAPTION, FORM_CONTROL, HEADING},
+        theme::{BODY, CAPTION, FORM_CONTROL, space},
     },
 };
 use gpui::{Anchor, App, Context, Div, SharedString, div, prelude::*, px, rems};
@@ -28,6 +28,11 @@ use gpui_kit::{
 };
 use oxy_core::contracts::CustomTag;
 
+// Keep the add button aligned with assigned and embedded tags.
+fn chip_size<S: Styled>(chip: S) -> S {
+    chip.min_h(px(20.)).px(px(7.)).py(space().xxs)
+}
+
 impl Viewer {
     pub(in crate::inspector) fn tag_editor(&self, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
@@ -40,7 +45,7 @@ impl Viewer {
             .iter()
             .filter(|t| marks.assigned(t.id) || marks.partial(t.id))
             .collect();
-        let mut chips = row().flex_1().flex_wrap().gap(px(4.)).pl(px(3.));
+        let mut chips = row().flex_1().flex_wrap().gap(space().xs).pl(px(3.));
         for tag in &assigned {
             if self.removing_tag(tag.id, None)
                 || (marks.count == 1 && self.removing_tag(tag.id, self.session.current()))
@@ -80,16 +85,14 @@ impl Viewer {
             .border_dashed()
             .border_color(theme.input)
             .bg(theme.group_box)
-            .px(px(7.))
-            .min_h(px(20.))
+            .map(chip_size)
             .h_auto()
-            .py(px(2.))
             .accessibility_label(label)
             .aria_expanded(open)
             .when(!open, |b| reveal(b, "tag-editor"))
             .child(
                 row()
-                    .gap(px(4.))
+                    .gap(space().xs)
                     .text_size(CAPTION)
                     .line_height(gpui::relative(1.25))
                     .child(icon(IconName::Plus, 10.))
@@ -117,13 +120,13 @@ impl Viewer {
         row()
             .group("tag-editor")
             .items_start()
-            .pt(px(2.))
+            .pt(space().xxs)
             .min_h(px(24.))
             .child(
                 div()
                     .flex_none()
                     .w(rems(2.5))
-                    .pt(px(4.))
+                    .pt(space().xs)
                     .text_size(CAPTION)
                     .line_height(gpui::relative(1.))
                     .text_color(theme.muted_foreground)
@@ -173,11 +176,9 @@ impl Viewer {
         .small()
         .rounded_full()
         .text_size(CAPTION)
-        .min_h(px(20.))
+        .map(chip_size)
         .min_w_0()
         .max_w_full()
-        .px(px(7.))
-        .py(px(2.))
         .when(mixed, Styled::border_dashed)
         .child(div().min_w_0().truncate().child(label.clone()));
         div()
@@ -234,37 +235,23 @@ impl Viewer {
             .gap_2();
         match form {
             Form::Rename(_, input) => {
-                panel = panel
-                    .child(
-                        div()
-                            .text_size(HEADING)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(l.text("Rename tag")),
-                    )
-                    .child(
-                        form_input(Input::new(input))
-                            .aria_label(l.text("Tag name"))
-                            .disabled(!enabled),
-                    );
+                panel = panel.child(heading(l.text("Rename tag"))).child(
+                    form_input(Input::new(input))
+                        .aria_label(l.text("Tag name"))
+                        .disabled(!enabled),
+                );
             }
             Form::Move(_, select) => {
-                panel = panel
-                    .child(
-                        div()
-                            .text_size(HEADING)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(l.text("Move to…")),
-                    )
-                    .child(
-                        Select::new(select)
-                            .small()
-                            .h(px(FORM_CONTROL))
-                            .text_size(BODY)
-                            .px(px(8.))
-                            .w_full()
-                            .accessibility_label(l.text("Move to…"))
-                            .disabled(!enabled),
-                    );
+                panel = panel.child(heading(l.text("Move to…"))).child(
+                    Select::new(select)
+                        .small()
+                        .h(px(FORM_CONTROL))
+                        .text_size(BODY)
+                        .px(space().sm)
+                        .w_full()
+                        .accessibility_label(l.text("Move to…"))
+                        .disabled(!enabled),
+                );
             }
         }
         panel
@@ -335,8 +322,8 @@ impl Viewer {
             });
         let create = self.can_create_tag();
         let header = row()
-            .p(px(8.))
-            .gap(px(4.))
+            .p(space().sm)
+            .gap(space().xs)
             .border_b_1()
             .border_color(theme.border)
             .child(icon(IconName::Search, 14.).text_color(theme.muted_foreground))
@@ -429,7 +416,7 @@ impl Viewer {
         });
         panel = panel.child(
             div()
-                .p(px(4.))
+                .p(space().xs)
                 .min_h(px(80.))
                 .child(list.w_full().h(px((count.min(8) * 32) as f32))),
         );
@@ -497,7 +484,7 @@ impl Viewer {
                 s.cursor_pointer().active(|s| s.bg(theme.button_active))
             })
             .when(!enabled, |s| s.opacity(0.5))
-            .child(div().flex_none().pl(px(4.)).w(px(24.)).child(indicator))
+            .child(div().flex_none().pl(space().xs).w(px(24.)).child(indicator))
             .child(
                 div()
                     .flex_1()

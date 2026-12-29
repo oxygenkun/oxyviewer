@@ -183,6 +183,8 @@ mod tests {
         assert!(!layout.sidebar);
         assert_eq!(layout.prefetch, 20);
         assert_eq!(layout.font_percent, 80);
+        assert_eq!(layout.density, crate::ui::tokens::Density::Standard);
+        layout.density = crate::ui::tokens::Density::Comfortable;
         assert!(layout.chinese);
         layout.chinese = false;
         layout.portrait = true;
@@ -199,6 +201,7 @@ mod tests {
                 .unwrap()
                 .contains("\"drag\"")
         );
+        assert_eq!(saved.density, crate::ui::tokens::Density::Comfortable);
         assert!(!saved.inspector);
         assert!(!saved.chinese);
         assert!(saved.portrait);

@@ -47,7 +47,7 @@ impl Viewer {
                 .min_w_0()
         };
         let flags = group("flags", "Flag", "Filter by flag");
-        let flags = flags.gap(px(2.)).children(
+        let flags = flags.gap(space().xxs).children(
             [
                 (PickLabel::Accepted, "Pick", "✓", COLORS[2].1),
                 (PickLabel::Pending, "Hold", "−", COLORS[1].1),
@@ -229,7 +229,7 @@ impl Viewer {
                                 .tooltip(path.clone())
                                 .flex_1()
                                 .min_w_0()
-                                .py(px(4.))
+                                .py(space().xs)
                                 .rounded(theme.radius)
                                 .hover(|s| s.bg(theme.list_hover))
                                 .child(div().min_w_0().text_size(BODY).truncate().child(path))

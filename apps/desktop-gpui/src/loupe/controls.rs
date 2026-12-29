@@ -116,7 +116,7 @@ fn tool(button: Button, active: bool, cx: &gpui::App) -> Button {
         )
         .min_w(px(25.))
         .h(px(24.))
-        .px(px(6.))
+        .px(ROW_GAP)
         .rounded(theme.radius_tokens().sm)
 }
 
@@ -230,7 +230,7 @@ impl Viewer {
             popover = popover
                 .child(
                     div()
-                        .px(px(2.))
+                        .px(space().xxs)
                         .pb(px(9.))
                         .border_b_1()
                         .border_color(theme.border)
@@ -262,13 +262,13 @@ impl Viewer {
                 )
                 .child(
                     div()
-                        .px(px(2.))
+                        .px(space().xxs)
                         .mt(px(3.))
-                        .mb(px(6.))
+                        .mb(ROW_GAP)
                         .child(layout.text("Position")),
                 )
                 .child(
-                    row().gap(px(4.)).children(
+                    row().gap(space().xs).children(
                         [
                             (Corner::TopLeft, "Top left"),
                             (Corner::TopRight, "Top right"),
@@ -295,7 +295,7 @@ impl Viewer {
         let focus = l.focus_boxes != window.modifiers().alt;
         let command = |id, label, action| button(id, l.text(label), action, true);
         let tools = row()
-            .gap(px(2.))
+            .gap(space().xxs)
             .h(px(32.))
             .px(px(3.))
             .rounded(cx.theme().radius_tokens().sm)
@@ -334,7 +334,13 @@ impl Viewer {
                 tool(command("zoom-in", "Zoom in", Command::Step(1)), false, cx)
                     .child(icon(IconName::Plus, 14.)),
             )
-            .child(div().mx(px(2.)).w(px(1.)).h(px(15.)).bg(cx.theme().border))
+            .child(
+                div()
+                    .mx(space().xxs)
+                    .w(px(1.))
+                    .h(px(15.))
+                    .bg(cx.theme().border),
+            )
             .child(
                 tool(
                     command(
@@ -356,7 +362,7 @@ impl Viewer {
                 .track_focus(&state.focus)
                 .tab_stop(false)
                 .pb(px(TOOLBAR_BOTTOM))
-                .when(l.auto_hide, |d| d.pt(px(24.)).px(px(32.)))
+                .when(l.auto_hide, |d| d.pt(space().xl).px(space().xxl))
                 .when(hide, |d| d.opacity(0.).hover(|s| s.opacity(1.)))
                 .child(tools),
         )
@@ -460,7 +466,7 @@ impl Viewer {
                 .child(
                     row()
                         .w_full()
-                        .gap(px(4.))
+                        .gap(space().xs)
                         .font_family(MONO)
                         .text_size(CAPTION)
                         .text_color(theme.muted_foreground)
@@ -528,7 +534,7 @@ impl Viewer {
                 button(("strip", i), label, Command::Select(i), true)
                     .w(px(width))
                     .h(px(height - STRIP_CHROME))
-                    .p(px(2.))
+                    .p(space().xxs)
                     .text_color(if selected {
                         cx.theme().foreground
                     } else {

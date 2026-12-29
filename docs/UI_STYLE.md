@@ -7,6 +7,25 @@ At the user's request, OxyViewer uses a bright yellow-green accent within these
 macOS vibrancy materials, with a vivid auxiliary tint instead of muted olive.
 Shared controls and menus also retain the original compact sizing.
 
+## Reviewing visual hierarchy
+
+Compare the same folder and selection before and after a change. Start with
+the task a photographer is trying to complete.
+
+- **Find the active photo.** At a glance, the image and its selection outline
+  should stand out ahead of panel titles, counters and toolbar backgrounds.
+  Check with both a dark frame and a bright one.
+- **Scan the sidebar.** Align icons and labels at each tree depth. Keep
+  counts quiet and right-aligned. Try a long folder name beside a four-digit
+  count and check that the number and disclosure control stay in place.
+- **Compare two exposures.** Step between photos and check that aperture,
+  shutter speed, focal length and ISO stay in the same positions, even when
+  one value is missing. Give the values more weight than their labels.
+- **Check grouping.** Use tighter spacing within a group and a larger gap
+  between groups. Before adding a card, badge or divider, identify the
+  boundary or state it would clarify. Check that selection, keyboard focus
+  and errors remain distinct when the pointer moves away.
+
 ## GPUI workspace
 
 Follow the [GPUI Kit design guide](https://gpui-kit.com/docs/design-guides/)

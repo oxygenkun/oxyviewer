@@ -15,7 +15,6 @@ use gpui_kit::component::{
     Sizable, Theme,
     clipboard::Clipboard,
     description_list::{DescriptionItem, DescriptionList},
-    empty::Empty,
     scroll::ScrollableElement,
     separator::Separator,
     spinner::Spinner,
@@ -100,7 +99,7 @@ impl Viewer {
             .border_l_1()
             .border_color(theme.border)
             .bg(theme.sidebar)
-            .px(px(13.))
+            .px(l.density.bordered_inset())
             .pb_3();
         // A short XMP drain must never insert a row above the inspector.
         let sync = self.management.sync.as_ref().and_then(|status| {
@@ -137,7 +136,7 @@ impl Viewer {
                     d.child(div().text_color(theme.primary).child(msg))
                 })
                 .child(
-                    Empty::new()
+                    empty_state(false)
                         .h_full()
                         .justify_center()
                         .gap_2()

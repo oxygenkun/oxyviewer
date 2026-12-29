@@ -1,28 +1,10 @@
 //! Opaque desktop surfaces. Kit and custom photo controls share the same roles.
-use gpui::{App, Rems, px, rems, rgb, rgba};
+pub use super::tokens::*;
+use gpui::{App, px, rgb, rgba};
 use gpui_kit::component::{Theme, ThemeMode};
 
-const BASE: f32 = 16.;
-pub const CAPTION: Rems = rems(11. / BASE);
-pub const BODY: Rems = rems(12. / BASE);
-pub const HEADING: Rems = rems(13. / BASE);
-// Tauri uses <small> inside an 11px tag label.
-pub const TAG_COUNT: Rems = rems(11. * 5. / 6. / BASE);
-pub const TITLE: Rems = rems(16. / BASE);
-pub const PAGE_TITLE: Rems = rems(20. / BASE);
-pub const BADGE: Rems = rems(10. / BASE);
-
-pub const CONTROL: f32 = 26.;
-pub const FIELD: f32 = 30.;
-pub const FORM_CONTROL: f32 = 32.;
-pub const SETTING_ROW: f32 = 44.;
 const RADIUS: f32 = 8.;
 const RADIUS_GROUP: f32 = 10.;
-
-// Match the desktop CSS. Text scales with preferences, row geometry stays fixed.
-pub const SIDEBAR_ROW: f32 = 30.;
-pub const TREE_INDENT: f32 = 13.;
-pub const TREE_ACTION: f32 = 21.;
 
 const GROUP_FILL: u32 = 0xffffff0f;
 const SELECTION_BORDER: u32 = (ACCENT << 8) | 0x61;
@@ -43,19 +25,7 @@ const TEXT: u32 = 0xfafafa;
 const MUTED: u32 = 0xa1a1a1;
 const ACCENT: u32 = 0xd6ff58;
 const LINE: u32 = 0xffffff1a;
-pub const TOOLBAR: f32 = 52.;
-pub const FILTERBAR: f32 = 44.;
-pub const HEADER: f32 = TOOLBAR + FILTERBAR;
-pub const FILMSTRIP: f32 = 116.;
 pub const RATING: u32 = 0xff9f0a;
-pub const STATUS: f32 = 28.;
-pub const MONO: &str = if cfg!(target_os = "macos") {
-    "Menlo"
-} else if cfg!(target_os = "windows") {
-    "Consolas"
-} else {
-    "monospace"
-};
 
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);

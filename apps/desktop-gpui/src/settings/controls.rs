@@ -13,12 +13,12 @@ use gpui_kit::{
     component::{ActiveTheme, ThemeStyled, slider::SliderState},
 };
 
-pub(super) fn preference_row<S: Styled>(row: S) -> S {
+pub(super) fn preference_row<S: Styled>(row: S, density: Density) -> S {
     row.flex()
         .items_center()
         .w_full()
-        .min_h(px(SETTING_ROW))
-        .px(px(8.))
+        .min_h(density.setting_row())
+        .px(density.panel_spacing().sm)
         .gap(px(10.))
 }
 
@@ -105,6 +105,7 @@ impl RenderOnce for RangeField {
 #[derive(IntoElement)]
 pub(crate) struct SwitchRow {
     compact: bool,
+    density: Density,
     id: &'static str,
     label: &'static str,
     checked: bool,
@@ -119,6 +120,7 @@ pub(crate) fn switch_row(
 ) -> SwitchRow {
     SwitchRow {
         compact: false,
+        density: Density::Standard,
         id,
         label,
         checked,
@@ -127,6 +129,11 @@ pub(crate) fn switch_row(
 }
 
 impl SwitchRow {
+    pub(super) fn density(mut self, density: Density) -> Self {
+        self.density = density;
+        self
+    }
+
     pub(crate) fn compact(mut self) -> Self {
         self.compact = true;
         self
@@ -182,9 +189,12 @@ impl RenderOnce for SwitchRow {
             .track_focus(&focus)
             .checked(self.checked)
             .accessibility_label(self.label)
-            .map(preference_row)
+            .map(|row| preference_row(row, self.density))
             .when(self.compact, |row| {
-                row.min_h(px(34.)).px(px(2.)).gap_1().text_size(CAPTION)
+                row.min_h(px(34.))
+                    .px(space().xxs)
+                    .gap_1()
+                    .text_size(CAPTION)
             })
             .rounded(theme.radius)
             .cursor_pointer()

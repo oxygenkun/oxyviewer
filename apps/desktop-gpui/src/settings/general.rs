@@ -12,7 +12,7 @@ use gpui_kit::component::{Disableable, Sizable, Theme};
 impl Viewer {
     pub(super) fn general_settings(&self, ready: bool, theme: &Theme) -> Div {
         let l = &self.layout;
-        let group = |id, title| settings_group(id).mt(px(12.)).title(heading(title));
+        let group = |id| settings_group(id, l.density).mt(l.density.panel_spacing().md);
         let languages = RadioGroup::new("language")
             .axis(gpui::Axis::Horizontal)
             .aria_label(l.text("Language"))
@@ -36,24 +36,14 @@ impl Viewer {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .gap(px(4.))
+                                .gap(space().xs)
                                 .flex_1()
-                                .h(px(SETTING_ROW - 4.))
-                                .rounded(theme.radius)
-                                .border_1()
-                                .border_color(theme.transparent)
-                                .cursor_pointer()
-                                .focus_visible(|s| control_focus(s, theme))
+                                .h(l.density.setting_row() - space().xs)
+                                .map(|b| choice_surface(b, theme, active, theme.tab_active))
                                 .when(!active, |b| {
                                     b.text_color(theme.muted_foreground).hover(|s| {
                                         s.bg(theme.secondary_hover).text_color(theme.foreground)
                                     })
-                                })
-                                .active(|s| s.bg(theme.button_active))
-                                .when(active, |b| {
-                                    b.bg(theme.tab_active)
-                                        .border_color(theme.border)
-                                        .shadow_sm()
                                 })
                                 .child(label)
                                 .when(active, |b| {
@@ -63,7 +53,7 @@ impl Viewer {
                 ),
             );
         let font = row()
-            .min_h(px(SETTING_ROW))
+            .min_h(l.density.setting_row())
             .child(div().flex_1().child(l.text("Text size")))
             .when_some(self.settings.font_input.as_ref(), |d, input| {
                 d.child(
@@ -79,7 +69,7 @@ impl Viewer {
                 )
             });
         let appearance = row()
-            .min_h(px(SETTING_ROW))
+            .min_h(l.density.setting_row())
             .border_t_1()
             .border_color(theme.border)
             .child(div().flex_1().child(l.text("Theme")))
@@ -100,27 +90,29 @@ impl Viewer {
                     .text_color(theme.muted_foreground)
                     .child(l.text("Language, text size and appearance")),
             )
-            .child(group("language-group", l.text("Language")).child(languages))
             .child(
-                group("appearance-group", l.text("Appearance"))
+                group("language-group")
+                    .title(heading(l.text("Language")))
+                    .child(languages),
+            )
+            .child(
+                group("appearance-group")
+                    .title(heading(l.text("Appearance")))
                     .child(font)
                     .child(appearance),
             )
             .child(
-                settings_group("guide-group").mt(px(12.)).child(
-                    row()
-                        .justify_between()
-                        .child(heading(l.text("Folder guide")))
-                        .child(
-                            button(
-                                "guide-reset",
-                                l.text("Restart guide"),
-                                Command::Settings(Setting::ResetGuide),
-                                true,
-                            )
-                            .map(form_button)
-                            .child(l.text("Restart guide")),
-                        ),
+                group("guide-group").child(
+                    panel_header(l.text("Folder guide")).child(
+                        button(
+                            "guide-reset",
+                            l.text("Restart guide"),
+                            Command::Settings(Setting::ResetGuide),
+                            true,
+                        )
+                        .map(form_button)
+                        .child(l.text("Restart guide")),
+                    ),
                 ),
             )
     }

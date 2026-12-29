@@ -1,6 +1,13 @@
 //! Folder commands share the same menu, focus path and Core tree as the sidebar.
 use super::library::Operation;
-use crate::{Viewer, shell::actions::Command, ui::components::*};
+use crate::{
+    Viewer,
+    shell::actions::Command,
+    ui::{
+        components::*,
+        theme::{ROW_GAP, space},
+    },
+};
 use gpui::Focusable;
 use gpui::{Context, Div, Window, div, prelude::*, px};
 use gpui_kit::component::{
@@ -185,25 +192,30 @@ impl Viewer {
     pub fn folder_input(&self) -> Option<Div> {
         let input = self.folder_search.input.as_ref()?;
         Some(
-            div().flex_none().mt(px(2.)).mx(px(4.)).mb(px(7.)).child(
-                search_input(Input::new(input).small(), 29.)
-                    .pl(px(8.))
-                    .pr(px(6.))
-                    .gap(px(6.))
-                    .aria_label(self.layout.text("Search folders…"))
-                    .prefix(icon(FIND, 13.))
-                    .suffix(
-                        button(
-                            "close-folder-search",
-                            self.layout.text("Close"),
-                            Command::Folder(Folder::Search),
-                            true,
-                        )
-                        .min_w_0()
-                        .size(px(17.))
-                        .child(icon(CLEAR, 13.)),
-                    ),
-            ),
+            div()
+                .flex_none()
+                .mt(space().xxs)
+                .mx(space().xs)
+                .mb(px(7.))
+                .child(
+                    search_input(Input::new(input).small(), 29.)
+                        .pl(space().sm)
+                        .pr(ROW_GAP)
+                        .gap(ROW_GAP)
+                        .aria_label(self.layout.text("Search folders…"))
+                        .prefix(icon(FIND, 13.))
+                        .suffix(
+                            button(
+                                "close-folder-search",
+                                self.layout.text("Close"),
+                                Command::Folder(Folder::Search),
+                                true,
+                            )
+                            .min_w_0()
+                            .size(px(17.))
+                            .child(icon(CLEAR, 13.)),
+                        ),
+                ),
         )
     }
 
@@ -246,21 +258,25 @@ impl Viewer {
                                     .selected_directory()
                                     .is_some_and(|selected| selected == path);
                                 Some(
-                                    tree_row(depth, selected, enabled, cx.theme())
-                                        .id(id)
-                                        .child(tree_disclosure(None, false, cx.theme()))
-                                        .child(tree_button(
-                                            control,
-                                            selected,
-                                            gpui_kit::assets::IconName::Folder,
-                                            label,
-                                            cx.theme(),
-                                        ))
-                                        .context_menu(view.directory_menu(
-                                            root.to_owned(),
-                                            path.to_owned(),
-                                            cx,
-                                        )),
+                                    tree_row(
+                                        view.layout.density,
+                                        depth,
+                                        selected,
+                                        enabled,
+                                        cx.theme(),
+                                    )
+                                    .id(id)
+                                    .child(tree_disclosure(None, false, cx.theme()))
+                                    .child(tree_button(
+                                        control,
+                                        selected,
+                                        gpui_kit::assets::IconName::Folder,
+                                        label,
+                                        cx.theme(),
+                                    ))
+                                    .context_menu(
+                                        view.directory_menu(root.to_owned(), path.to_owned(), cx),
+                                    ),
                                 )
                             })
                             .collect::<Vec<_>>()

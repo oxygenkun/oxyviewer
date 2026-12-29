@@ -1,6 +1,7 @@
 //! The Base slider uses milliseconds, including during a drag. Keep the
 //! pointer target taller than the painted rail without shifting its endpoints.
 use super::{Player, clock};
+use crate::ui::theme::space;
 use gpui::{Context, Window, div, prelude::*, px, relative};
 use gpui_kit::{
     base::{LogicalStyledExt, Slider, SliderIndicator, SliderThumb, SliderTrack},
@@ -53,7 +54,7 @@ impl Player {
                 s.track_focus(&focus.clone().tab_stop(enabled))
             })
             .w_full()
-            .px(px(2.))
+            .px(space().xxs)
             .when(enabled, Styled::cursor_pointer)
             .when(!enabled, |s| s.opacity(0.5))
             .child(

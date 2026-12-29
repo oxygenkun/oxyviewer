@@ -23,6 +23,7 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) -> Div {
         let l = &self.layout;
+        let spacing = l.density.panel_spacing();
         let tags = self.catalog.active;
         let failed_root = self.library.failed_root.as_ref().and_then(|root| {
             self.roots
@@ -38,7 +39,7 @@ impl Viewer {
         use gpui_kit::component::sidebar::{SidebarItem, SidebarMenu, SidebarMenuItem};
         let compact = window.viewport_size().width <= px(700.);
         let nav = SidebarMenu::new()
-            .gap(px(2.))
+            .gap(space().xxs)
             .children(
                 [
                     (
@@ -68,10 +69,10 @@ impl Viewer {
                     SidebarMenuItem::new(l.text(label))
                         .id(id)
                         // Kit applies its rem height after custom styles.
-                        .min_h(px(SIDEBAR_ROW))
-                        .max_h(px(SIDEBAR_ROW))
+                        .min_h(l.density.sidebar_row())
+                        .max_h(l.density.sidebar_row())
                         .py_0()
-                        .px(px(8.))
+                        .px(space().sm)
                         .gap_x(px(9.))
                         .text_size(HEADING)
                         .line_height(gpui::relative(1.4))
@@ -95,10 +96,10 @@ impl Viewer {
             .bg(cx.theme().sidebar)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
-            .pt(px(8.))
-            .pb(px(12.))
-            .px(px(if compact { 8. } else { 12. }))
-            .child(div().mx(px(3.)).mb(px(12.)).flex_none().child(nav));
+            .pt(spacing.sm)
+            .pb(spacing.md)
+            .px(if compact { spacing.sm } else { spacing.md })
+            .child(div().mx(px(3.)).mb(spacing.md).flex_none().child(nav));
         if tags {
             panel = panel.child(self.tag_sidebar(cx));
         } else {
@@ -208,14 +209,14 @@ impl Viewer {
                             )
                             .h(px(40.))
                             .my(px(7.))
-                            .mx(px(4.))
+                            .mx(space().xs)
                             .px(px(if compact { 4. } else { 9. }))
                             .justify_start()
                             .border_color(cx.theme().border)
                             .child(
                                 row()
                                     .w_full()
-                                    .gap(px(8.))
+                                    .gap(space().sm)
                                     .text_color(cx.theme().muted_foreground)
                                     .child(icon(ADD_FOLDER, 15.))
                                     .child(
@@ -283,15 +284,21 @@ impl Viewer {
                                         Command::Select(index),
                                         view.can_load(),
                                     );
-                                    tree_row(0, selected, view.can_load(), cx.theme())
-                                        .pl(px(8.))
-                                        .child(tree_button(
-                                            control,
-                                            selected,
-                                            PHOTO,
-                                            div().truncate().child(name(path)),
-                                            cx.theme(),
-                                        ))
+                                    tree_row(
+                                        view.layout.density,
+                                        0,
+                                        selected,
+                                        view.can_load(),
+                                        cx.theme(),
+                                    )
+                                    .pl(space().sm)
+                                    .child(tree_button(
+                                        control,
+                                        selected,
+                                        PHOTO,
+                                        div().truncate().child(name(path)),
+                                        cx.theme(),
+                                    ))
                                 })
                                 .collect::<Vec<_>>()
                         }),

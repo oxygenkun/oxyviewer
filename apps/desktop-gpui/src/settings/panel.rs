@@ -5,7 +5,7 @@ use super::{
 use crate::{
     Viewer,
     shell::actions::Command,
-    ui::components::{button, form_button, form_input, heading, icon, row},
+    ui::components::{button, form_action, form_input, heading, icon, row},
     ui::theme::*,
 };
 use gpui::{Div, div, prelude::*, px};
@@ -14,19 +14,20 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::{Sizable, Theme};
 use gpui_kit::component::{
     alert::Alert,
-    button::ButtonVariants,
+    button::ButtonVariant,
     clipboard::Clipboard,
     group_box::{GroupBox, GroupBoxVariants},
     separator::Separator,
     spinner::Spinner,
 };
 use oxy_core::contracts::{AboutLink, AssetKind};
-pub(super) fn settings_group(id: impl Into<gpui::ElementId>) -> GroupBox {
+pub(super) fn settings_group(id: impl Into<gpui::ElementId>, density: Density) -> GroupBox {
+    let spacing = density.panel_spacing();
     GroupBox::new().id(id).fill().content_style(
         gpui::StyleRefinement::default()
-            .px(px(12.))
-            .py(px(8.))
-            .gap(px(4.)),
+            .px(spacing.md)
+            .py(spacing.sm)
+            .gap(spacing.xs),
     )
 }
 
@@ -48,9 +49,12 @@ impl Viewer {
             .child(if self.settings.page == Section::General {
                 content.into_any_element()
             } else {
-                settings_group(("settings-group", self.settings.page as usize))
-                    .child(content)
-                    .into_any_element()
+                settings_group(
+                    ("settings-group", self.settings.page as usize),
+                    self.layout.density,
+                )
+                .child(content)
+                .into_any_element()
             })
     }
     pub(super) fn page_content(&self, theme: &Theme) -> Div {
@@ -65,11 +69,16 @@ impl Viewer {
                 Command::Settings(op),
                 enabled,
             )
-            .map(|b| match op {
-                ApplyLimit | SaveApp if enabled => b.primary().px(px(8.)),
-                RemoveApp(_) | Clear if enabled => b.danger().outline().px(px(8.)),
-                Link(_) => b.link().px(px(8.)),
-                _ => form_button(b),
+            .map(|b| {
+                form_action(
+                    b,
+                    match op {
+                        ApplyLimit | SaveApp if enabled => ButtonVariant::Primary,
+                        RemoveApp(_) | Clear if enabled => ButtonVariant::Danger,
+                        Link(_) => ButtonVariant::Link,
+                        _ => ButtonVariant::Default,
+                    },
+                )
             })
             .child(div().text_size(BODY).child(label.to_owned()))
         };
@@ -80,7 +89,7 @@ impl Viewer {
 
         let range = |slider: &super::Slider, key, value: String| {
             let label = layout.text(key);
-            preference_row(div())
+            preference_row(div(), layout.density)
                 .child(div().min_w_0().child(label))
                 .child(range_field(slider, label))
                 .child(
@@ -124,7 +133,9 @@ impl Viewer {
                             VideoControlsAutoHide,
                         ),
                     ]
-                    .map(|(key, on, op)| switch_row(key, layout.text(key), on, op)),
+                    .map(|(key, on, op)| {
+                        switch_row(key, layout.text(key), on, op).density(layout.density)
+                    }),
                 )
                 .when_some(state.sliders.as_ref(), |p, sliders| {
                     p.child(range(
@@ -151,12 +162,15 @@ impl Viewer {
                         .child(item(91, t("License"), Link(AboutLink::License), true))
                         .child(item(92, t("Releases"), Link(AboutLink::Releases), true)),
                 )
-                .child(switch_row(
-                    "auto-updates",
-                    t("Check once one minute after startup"),
-                    layout.auto_updates,
-                    Updates,
-                ))
+                .child(
+                    switch_row(
+                        "auto-updates",
+                        t("Check once one minute after startup"),
+                        layout.auto_updates,
+                        Updates,
+                    )
+                    .density(layout.density),
+                )
                 .child(
                     item(
                         94,
