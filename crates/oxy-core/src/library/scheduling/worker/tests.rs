@@ -311,7 +311,7 @@ fn fill_directory(root: &Path, count: usize) {
 fn single_root_yields_to_foreground_between_commits() {
     let temp = tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let count = INDEX_WRITE_BATCH_SIZE + 1;
+    let count = INDEX_WRITE_BATCH_SIZE * 2 + 1;
     fill_directory(&root, count);
     let queue = manual_queue(&[&root]);
     let (app, events) = CoreRuntime::channel();
@@ -347,12 +347,30 @@ fn single_root_yields_to_foreground_between_commits() {
     let written = plan.progress().asset_count;
     assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&written));
     assert_eq!(committed_assets(&queue, scan_id), written);
+    // A held foreground guard must not permanently pin the same prefix.
+    // The deadline cancels a broken implementation rather than hanging CI.
+    fs::File::create(root.join("arrived-late.jpg")).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let step = queue
+        .library
+        .index_asset_directory(
+            &gate,
+            &mut plan,
+            |progress| queue.update_progress(progress),
+            || panic!("do not start another root under foreground pressure"),
+            &|| std::time::Instant::now() >= deadline,
+        )
+        .unwrap();
+    assert!(matches!(step, AssetStep::More));
+    assert!(plan.has_buffered_directory());
+    let resumed = plan.progress().asset_count;
+    assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&(resumed - written)));
+    assert_eq!(committed_assets(&queue, scan_id), resumed);
     worker.finish(turn, Ok(Outcome::Ready(plan)));
     drop(gate);
     drop(foreground);
 
     // Resume the original listing without pulling in a later arrival.
-    fs::File::create(root.join("arrived-late.jpg")).unwrap();
     worker.run_turn(queue.next().unwrap());
     assert!(queue.next().is_none());
     assert_eq!(committed_assets(&queue, scan_id), count);

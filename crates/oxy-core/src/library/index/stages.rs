@@ -2,6 +2,7 @@
 //! order to the asset stage. A reservation survives turns, while the migration
 //! lock covers only the discovery pass or the current asset directory.
 use super::*;
+use crate::jobs::ForegroundGate;
 use std::collections::VecDeque;
 
 pub(in crate::library) struct IndexReservation<'a> {
@@ -231,8 +232,16 @@ impl Library {
         let Some(directory) = plan.directories.pop_front() else {
             return Ok(AssetStep::Cancelled);
         };
+        let resumed = plan.buffered.is_some();
         let assets = if let Some(buffered) = plan.buffered.take() {
-            self.foreground.wait_for_background_or_cancel(&cancelled);
+            // A stream of previews can keep extending the quiet period.
+            // Admit one already enumerated slice without starting a new read.
+            if !self
+                .foreground
+                .admit_background(ForegroundGate::QUIET_PERIOD, &cancelled)
+            {
+                return Ok(AssetStep::Cancelled);
+            }
             Ok(buffered)
         } else {
             report_progress(progress.clone());
@@ -268,6 +277,7 @@ impl Library {
                 if stopped() {
                     return Ok(AssetStep::Cancelled);
                 }
+                let one_slice = resumed && self.foreground.is_busy();
                 let Some(written) = self.write_asset_slices(
                     root,
                     &directory,
@@ -276,7 +286,7 @@ impl Library {
                     &stopped,
                     // Reuse the committed prefix on the next turn if browsing
                     // resumed during this slice, even with only one root.
-                    || checkpoint() || self.foreground.is_busy(),
+                    || one_slice || checkpoint() || self.foreground.is_busy(),
                 )?
                 else {
                     return Ok(AssetStep::Cancelled);
@@ -314,6 +324,10 @@ impl Library {
         }
         if let Some(error) = plan.first_error.take() {
             return Err(error);
+        }
+        if resumed {
+            // Final reconciliation is not limited to the size of one slice.
+            self.foreground.wait_for_background_or_cancel(&cancelled);
         }
         if !self.finish_index(
             root,
