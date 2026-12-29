@@ -504,6 +504,102 @@ fn check_style_baseline(stage: &str, image: &RgbaImage) -> Result<(), String> {
     Ok(())
 }
 
+fn wait_for_view(
+    cx: &mut HeadlessAppContext,
+    win: gpui::AnyWindowHandle,
+    model: &gpui::Entity<crate::Viewer>,
+    label: &str,
+    ready: fn(&crate::Viewer) -> bool,
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        cx.run_until_parked();
+        cx.update_window(win, |_, w, cx| w.draw(cx).clear(cx))
+            .map_err(|e| e.to_string())?;
+        if cx.update(|cx| ready(model.read(cx))) {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!("Workspace check timeout during {label}"));
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+// Both quality and short offscreen runs use the WebView folder-switch
+// fixture. Alternate leaving early with draining the current folder.
+// Each directory has a distinct red channel. Track only weak references.
+pub(super) fn switch_folders(
+    cx: &mut HeadlessAppContext,
+    win: gpui::AnyWindowHandle,
+    model: &gpui::Entity<crate::Viewer>,
+    root: &std::path::Path,
+) -> Result<usize, String> {
+    use crate::browsing::library::Operation;
+    const SWITCHES: u8 = 20;
+    let mut retired = Vec::new();
+    for step in 0..=SWITCHES {
+        let folder = if step == 0 {
+            root.to_owned()
+        } else {
+            root.join(step.to_string())
+        };
+        if !folder.is_dir() {
+            return Err(format!(
+                "Missing folder-switch fixture {}",
+                folder.display()
+            ));
+        }
+        let started = std::time::Instant::now();
+        cx.update(|cx| {
+            model.update(cx, |v, cx| {
+                retired.extend(
+                    v.grid
+                        .images
+                        .values()
+                        .flatten()
+                        .map(|t| Arc::downgrade(&t.image)),
+                );
+                v.browse(Operation::Open(folder.clone()), cx);
+            });
+        });
+        wait_for_view(cx, win, model, "switched folder thumbnail", |v| {
+            !v.library.busy
+                && v.session.len() == 96
+                && v.grid.images.get(&0).is_some_and(Option::is_some)
+        })?;
+        let first = started.elapsed();
+        if step % 2 == 0 {
+            wait_for_view(cx, win, model, "switched folder drain", |v| {
+                v.grid.images.len() == 96
+            })?;
+        }
+        cx.update(|cx| {
+            let v = model.read(cx);
+            assert_eq!(v.library.directory.as_ref(), Some(&folder));
+            for (&index, thumbnail) in &v.grid.images {
+                assert_eq!(v.session.path(index).parent(), Some(folder.as_path()));
+                let pixels = thumbnail.as_ref().unwrap().image.as_bytes(0).unwrap();
+                assert_eq!(pixels[2], step * 10, "stale thumbnail in folder {step}");
+            }
+            retired.retain(|image| image.strong_count() > 0);
+            println!(
+                "folder_step={step} first_ms={:.2} elapsed_ms={:.2} loaded={} retired={}",
+                first.as_secs_f64() * 1000.,
+                started.elapsed().as_secs_f64() * 1000.,
+                v.grid.images.len(),
+                retired.len()
+            );
+        });
+    }
+    wait_for_view(cx, win, model, "folder leases", |v| {
+        let stats = v.services.core.media_resources.stats();
+        stats.ui_leased == 0 && stats.read_leased == 0
+    })?;
+    assert!(retired.iter().all(|image| image.strong_count() == 0));
+    Ok(usize::from(SWITCHES))
+}
+
 fn workspace() -> Result<(), String> {
     use crate::settings::Section;
     use crate::ui::tokens::Density;
@@ -1152,23 +1248,8 @@ b = ["marking.rating5", "marking.colorGreen"]
             press(&mut cx, "escape")?;
             cx.update(|cx| assert!(!model.read(cx).dashboard.open));
         }
-        let wait = |cx: &mut HeadlessAppContext,
-                    label: &str,
-                    ready: fn(&crate::Viewer) -> bool|
-         -> Result<(), String> {
-            let deadline = std::time::Instant::now() + Duration::from_secs(12);
-            loop {
-                cx.run_until_parked();
-                cx.update_window(win.into(), |_, w, cx| w.draw(cx).clear(cx))
-                    .map_err(|e| e.to_string())?;
-                if cx.update(|cx| ready(model.read(cx))) {
-                    return Ok(());
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(format!("Workspace check timeout during {label}"));
-                }
-                std::thread::sleep(Duration::from_millis(15));
-            }
+        let wait = |cx: &mut HeadlessAppContext, label: &str, ready: fn(&crate::Viewer) -> bool| {
+            wait_for_view(cx, win.into(), &model, label, ready)
         };
         if stage == "removals" {
             use crate::operations::deferred::Removal;
@@ -1947,65 +2028,9 @@ b = ["marking.rating5", "marking.colorGreen"]
             }
             press(&mut cx, "escape")?;
 
-            // The WebView folder-switch fixture gives each directory a
-            // distinct red channel. Alternate leaving early with draining
-            // the current folder, retaining only weak references to old images.
             if let Some(root) = std::env::var_os("OXY_GPUI_SWITCH_FIXTURE") {
                 let root = std::fs::canonicalize(root).map_err(|e| e.to_string())?;
-                let mut retired = Vec::new();
-                for step in 0..=20 {
-                    let folder = if step == 0 {
-                        root.clone()
-                    } else {
-                        root.join(step.to_string())
-                    };
-                    let started = std::time::Instant::now();
-                    cx.update(|cx| {
-                        model.update(cx, |v, cx| {
-                            retired.extend(
-                                v.grid
-                                    .images
-                                    .values()
-                                    .flatten()
-                                    .map(|t| Arc::downgrade(&t.image)),
-                            );
-                            v.browse(Operation::Open(folder.clone()), cx);
-                        });
-                    });
-                    wait(&mut cx, "switched folder thumbnail", |v| {
-                        !v.library.busy
-                            && v.session.len() == 96
-                            && v.grid.images.get(&0).is_some_and(Option::is_some)
-                    })?;
-                    let first = started.elapsed();
-                    if step % 2 == 0 {
-                        wait(&mut cx, "switched folder drain", |v| {
-                            v.grid.images.len() == 96
-                        })?;
-                    }
-                    cx.update(|cx| {
-                        let v = model.read(cx);
-                        assert_eq!(v.library.directory.as_ref(), Some(&folder));
-                        for (&index, thumbnail) in &v.grid.images {
-                            assert_eq!(v.session.path(index).parent(), Some(folder.as_path()));
-                            let pixels = thumbnail.as_ref().unwrap().image.as_bytes(0).unwrap();
-                            assert_eq!(pixels[2], step * 10, "stale thumbnail in folder {step}");
-                        }
-                        retired.retain(|image| image.strong_count() > 0);
-                        println!(
-                            "folder_step={step} first_ms={:.2} elapsed_ms={:.2} loaded={} retired={}",
-                            first.as_secs_f64() * 1000.,
-                            started.elapsed().as_secs_f64() * 1000.,
-                            v.grid.images.len(),
-                            retired.len()
-                        );
-                    });
-                }
-                wait(&mut cx, "folder leases", |v| {
-                    let stats = v.services.core.media_resources.stats();
-                    stats.ui_leased == 0 && stats.read_leased == 0
-                })?;
-                assert!(retired.iter().all(|image| image.strong_count() == 0));
+                switch_folders(&mut cx, win.into(), &model, &root)?;
             }
         }
         if stage == "tag-filter" {

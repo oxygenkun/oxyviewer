@@ -330,7 +330,9 @@ fn replay(mode: Replay) -> Result<(), String> {
         );
         cx.update(crate::ui::theme::init);
         cx.update(crate::shell::actions::install);
-        let mut setup = match std::env::var("OXY_GPUI_JUMP").as_deref() {
+        let jump = std::env::var("OXY_GPUI_JUMP");
+        let switch = jump.as_deref() == Ok("switch");
+        let mut setup = match jump.as_deref() {
             Ok("folders") => ScrollSetup::Folders,
             Ok("filtered") => ScrollSetup::Refresh,
             Ok("interrupted") => ScrollSetup::Interrupt,
@@ -346,6 +348,7 @@ fn replay(mode: Replay) -> Result<(), String> {
                     let mut v = Viewer::new(services, Default::default(), focus, cx);
                     match &mode {
                         Replay::Zoom { .. } => v.grid.shown = false,
+                        Replay::Scroll(_) if switch => {}
                         Replay::Scroll(root) => {
                             let mut probe = super::perf::GridProbe::offscreen();
                             probe.scroll = !matches!(setup, ScrollSetup::Jump);
@@ -364,6 +367,9 @@ fn replay(mode: Replay) -> Result<(), String> {
             return Err("Atlas measurement requires a headless renderer".into());
         }
         let model = model.unwrap();
+        if switch && let Replay::Scroll(root) = &mode {
+            return super::quality::switch_folders(&mut cx, win.into(), &model, root);
+        }
         let period = Duration::from_secs_f64(1. / 60.);
         let mut first = true;
         let began = Instant::now();

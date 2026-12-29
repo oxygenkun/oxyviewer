@@ -207,3 +207,22 @@ builds missed both neighbors. Last response across five pairs was
 135/125/150/133/133 → 151/141/140/124/114 ms. The first two increases
 did not repeat in the following three pairs. All 16 offscreen sessions
 returned both lease counts to zero. No zoom speedup is claimed.
+
+## A short folder switch check
+
+Set `OXY_GPUI_JUMP=switch` and run
+[`--perf-scroll --offscreen`](../PERF_E2E.md) with the generated
+`folder-switch` root. Share the entire switch loop and the existing
+per-condition deadline with `--quality`. Open the root, visit directories
+1 through 20, drain even visits, verify pixels and paths, check retired
+images and wait for both lease counts to return to zero.
+
+With the same Release binary, the short path took 12.26 s, then
+`--quality` with the fixture took 14.20 s, then another short path took
+9.78 s. CPU user time was 3.97, 7.76 and 3.70 s respectively.
+All three logged 21 checkpoints, zero retired drawables and the
+expected 96 images on drained visits. The short path starts in a clean
+headless viewer and skips the rest of the workspace, GPU calibration
+and HIF comparison. Compare equivalent setups for latency. For daily
+changes start with `pnpm test:gpui:browse`, which took 2.22 s with
+compiled tests, 176 passes and 9 ignored cases.
