@@ -795,3 +795,101 @@ used the eight JPEG order above. Both runs had 2/8 ready and hit on D3500
 (49.83 and 49.84 ms to focus). With a base the response P95 was 16.62
 and 16.67 ms. First focus was 440.42 and 359.23 ms. Last focus was 16.59
 and 16.56 ms. Both stopped with zero UI and read leases.
+
+## Directional predecode with real zoom input
+
+The [earlier comparison](2026-12-28-browse-zoom.md#directional-predecode-experiments)
+measured service delivery. Here each session ran the GPUI Release window
+on the same M1, local SSD, 60 Hz display and a fresh profile. The OS
+cache was uncontrolled. A single temporary build from `59d5fccc` ran
+control/A/AB/ABC, then reverse order, then AB/control/ABC/A. The default
+two positions, 256 MiB pool, thumbnail policy and foreground Full path
+were unchanged. The tests issued Actual and Fit in the window. Times
+below are application frame callbacks in ms.
+
+A restricted new work after a successful Full to one forward position.
+It withdrew unfinished speculation on Actual and skipped reversals.
+JPEG uses the existing direct path because there is no independent
+inexpensive Fit here. HEIF kept its matching artifact requirement.
+AB protected the next foreground request with the existing Full
+priority. From a second consecutive Actual it could continue one
+neighbor. The recent cache already protects the last pair. C applied
+only to an expensive HEIF miss while rapidly advancing without zoom.
+It has no branch on JPEG, so the two columns using B also give a
+repeatability check. Neither arm used a known last selection.
+
+**JPEG zoom.** Each round opened Z50, R6, D3500, Z6 III, 250D, 200D,
+D7500, D780, D6 and Z5 in that order. Requested input delays cycled
+through 0, 50, 150 and 500 ms. Each arm had 30 zooms, 27 with a base.
+Each triplet below is P50, P95 and maximum over its stated population.
+
+| Arm | Full ready | Response with base | Focus | Viewport | Late conversions / handed off |
+|---|---:|---:|---:|---:|---:|
+| Control | 4/30 | 16.62 / 16.65 / 16.65 | 166.62 / 483.26 / 499.97 | 166.62 / 483.26 / 499.97 | 11 / 7 |
+| A | 6/30 | 16.61 / 16.64 / 16.65 | 266.59 / 483.30 / 499.84 | 266.59 / 499.92 / 516.51 | 2 / 0 |
+| AB | 5/30 | 16.62 / 16.67 / 16.67 | 199.97 / 433.31 / 499.95 | 216.63 / 433.31 / 499.95 | 9 / 6 |
+| ABC | 3/30 | 16.61 / 16.64 / 16.64 | 249.99 / 483.25 / 499.99 | 249.99 / 483.25 / 499.99 | 10 / 3 |
+
+| Arm | First response without a base | First focus | Last focus |
+|---|---|---|---|
+| Control | 142, 116, 129 | 342, 305, 363 | 417, 433, 417 |
+| A | 134, 114, 141 | 340, 321, 341 | 400, 417, 417 |
+| AB | 177, 131, 115 | 377, 347, 305 | 417, 400, 433 |
+| ABC | 131, 134, 126 | 365, 318, 326 | 417, 417, 417 |
+
+A cut superseded decode and conversion time from 1415 to 313 ms, but the
+fifth focus went from 133/166/166 to 466/366/366 ms. AB and its repeat
+had 1564 and 1395 ms of superseded work. They did not reliably cut
+waste or maintain focus. Keep the original JPEG scheduling.
+
+**Two-photo comparison.** Each arm repeated Z50, R6, Z50, R6 in three
+separate sessions. All four arms reused 6/6 fitted previews on return.
+None used a predecoded Full or joined an in-flight conversion on those
+returns. All 150 ms returns had Full pending and all 500 ms returns
+were ready. Returning focus ranged from 16.40 to 16.63 ms. At the ends
+of this two-photo list the forward direction has no further candidate.
+
+**Rapid HIF.** Each session selected the following ten HIF stems at a
+requested 80 ms interval and zoomed the last one. The order was
+`20240525_162308_IMG_0009`, `20241120-214155-cam0-000-000004-0`,
+`7M405992`, `AJKL0637`, `AJKL0638`, `DSC01419`, `DSC03385`,
+`DSC04673`, `DSCF7629`, `DSCF9627`. Only C could delay an uncached
+native Full, after validation and before enqueue. Three consecutive
+adjacent moves in the same direction, each under 120 ms, and no zoom
+in those steps made it eligible. The deadline was selection time plus
+80 ms. The worker could wake for a selection change or Actual without
+holding any queue lock. The governor did not see the replay length.
+A and AB do not otherwise change this path because no neighbor can
+start on the skipped photos.
+
+| Arm | Native attempts | CPU seconds | Last focus after immediate zoom | Last viewport |
+|---|---|---|---|---|
+| Control | 8, 5, 8 | 3.96, 4.79, 3.95 | 250, 233, 183 | 250, 233, 183 |
+| A | 9, 9, 8 | 2.09, 1.95, 3.71 | 150, 183, 200 | 150, 183, 200 |
+| AB | 5, 8, 8 | 4.85, 1.92, 3.69 | 283, 133, 183 | 283, 150, 183 |
+| ABC | 4, 4, 5 | 1.49, 3.23, 1.51 | 150, 133, 150 | 150, 133, 150 |
+
+All twelve sessions had a base, Full pending and response within 16.59 ms.
+In the three C runs, 13 of 15 waits saw a superseding selection. The last
+Actual always reached the viewer before that selection could wait. This
+alone cannot test the cost of stopping on an image before zooming.
+
+To test that case the replay issued the final Actual at 50 and 150 ms
+in AB/ABC, ABC/AB, AB/ABC order. These are all observations, in ms.
+The viewport and focus coincided. Every response was within 16.64 ms.
+
+| Requested | Arm | Actual input | Full ready | Last focus | Native attempts |
+|---:|---|---|---:|---|---|
+| 50 | AB | 50, 67, 50 | 0/3 | 117, 183, 133 | 8, 5, 8 |
+| 50 | ABC | 50, 67, 67 | 0/3 | 150, 150, 133 | 3, 3, 4 |
+| 150 | AB | 167, 167, 150 | 1/3 | 117, 17, 17 | 10, 9, 8 |
+| 150 | ABC | 150, 167, 150 | 0/3 | 83, 67, 83 | 3, 4, 4 |
+
+At 50 ms, Actual woke all three waits after 49–66 ms. At 150 ms the
+timed waits actually lasted 89–90 ms, beyond the requested deadline.
+The last focus lost three to four frames in two pairs. Reject C even
+though it cut native starts. All 48 windows stopped with zero UI and
+read leases. No failures, missing final frames or dropped trace rows.
+The policy and timer were removed. These comparisons settle the
+tested JPEG and HEIF variants only. They did not introduce a separate
+RAW camera preview producer or validate a different host.

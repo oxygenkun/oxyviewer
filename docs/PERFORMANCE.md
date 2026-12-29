@@ -366,6 +366,13 @@ selected Full keeps its original budget. Once pressure returns to normal,
 the first nonempty batch admits one position and subsequent batches add
 one each up to the configured count. There is no background refill.
 
+Under ordinary conditions GPUI keeps its two-position default and starts
+the selected Full without waiting for a pause in navigation. A
+[window comparison](research/2026-12-29-gpui-window.md#directional-predecode-with-real-zoom-input)
+found that withholding JPEG predecode on zoom lost useful handoffs.
+Delaying a new HEIF decode during rapid navigation reduced native starts
+but also delayed focus when zooming 150 ms after stopping.
+
 Hits move to the front. When the budget is exhausted, a new preview normally
 replaces the fourth most recently used item, keeping the latest four together
 while older entries survive a long forward scan. Every 32nd eviction instead
