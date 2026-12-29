@@ -310,3 +310,23 @@ tracing retained job 19 on selection 2. All six ordinary 30-photo window
 reports were byte-identical before and after the parser change. The three
 Node test files above ran 80 tests in 0.08 s. No new window runs were
 needed for this check.
+
+## Replacing a file under critical pressure
+
+When comparing A and B, the worker initially knows only the selected
+path. It can retain both fitted previews under critical pressure. If A
+has been replaced at the same path, a lookup rejects its old pixels but
+critical pressure also prevents the usual replacement on write. The
+old A could therefore stay in the pair across repeated visits.
+
+Use the selected projection's media revision to retire the old A on
+lookup. The check uses the existing lock and generation. Only a change
+in source revision under critical pressure qualifies. Drop the entry
+outside the lock and leave B and any borrowed preview intact.
+
+`critical_pressure_releases_only_the_replaced_source_in_a_pair` used
+8 × 6 opaque pixels. The old A had two strong references after a miss,
+then one with the fix. The remaining reader could still access it.
+Warning pressure, a stale selection and a policy-only change all
+retained A. B stayed available. This verifies cache ownership with
+synthetic pressure. It does not measure process footprint or GPU memory.

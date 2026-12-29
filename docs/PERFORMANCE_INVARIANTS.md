@@ -239,6 +239,8 @@ macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.m
 严重时新邻图还须满足 128 MiB 的保留上限，暂停打包和写回近期预览。
 下次适屏或 HEIF Full 工作线程按选择代次移出未用邻图及旧预览，在锁外释放。
 保留选中图，若它在最近两张内且两张共计不超过 128 MiB，保留这对已有预览。
+严重压力下，当前选择拿到[同路径的新文件版本](research/2026-12-29-native-browse.md#replacing-a-file-under-critical-pressure)后，
+查找适屏预览时移出旧版本并在锁外释放。已经借出的像素仍有效。仅缓存策略改变时不驱逐。
 当前 Full 已接管的解码或转换仍按前台预算完成。恢复正常后，每个非空预读批次多放行
 一个槽位，首批一张。保留用户设置，不主动补跑。
 严重压力下，[已被完整瓦片覆盖的适屏纹理](research/2026-12-29-gpui-handoff.md#releasing-a-hidden-fit-texture)

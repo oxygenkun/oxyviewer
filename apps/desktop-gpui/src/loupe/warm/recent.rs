@@ -220,11 +220,26 @@ impl Selection {
 
     pub fn get(&self, key: &Identity) -> Option<Arc<Preview>> {
         let mut state = self.cache.0.lock().unwrap();
+        let critical = state.pressure.is_critical();
         let recent = &mut state.recent;
         if self.generation != recent.generation {
             return None;
         }
-        let index = recent.entries.iter().position(|(k, _)| k == key)?;
+        let index = recent
+            .entries
+            .iter()
+            .position(|(k, _)| k.path == key.path)?;
+        let old = &recent.entries[index].0;
+        if old != key {
+            // Critical pressure disables replacement on write. Retire the old
+            // pixels only when the file itself changed, even within a pair.
+            if critical && old.facts.source.revision_id != key.facts.source.revision_id {
+                let retired = recent.entries.remove(index);
+                drop(state);
+                drop(retired);
+            }
+            return None;
+        }
         let entry = recent.entries.remove(index)?;
         let preview = Arc::clone(&entry.1);
         recent.entries.push_front(entry);
@@ -842,6 +857,43 @@ mod tests {
         assert!(next.current());
         next.remember(key(2), &frame, 202);
         assert_eq!(next.get(&key(2)).unwrap().source_bytes, 202);
+    }
+
+    #[test]
+    fn critical_pressure_releases_only_the_replaced_source_in_a_pair() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+
+        let cache = Warm::default();
+        let frame = opaque(8, 6);
+        let path = key(1).path;
+        let first = cache.select_for(Some(&path));
+        first.remember(key(1), &frame, 101);
+        let borrowed = first.get(&key(1)).unwrap();
+        cache
+            .select_for(Some(&key(2).path))
+            .remember(key(2), &frame, 102);
+
+        let mut replaced = key(1);
+        replaced.facts.source.revision_id = "replaced".into();
+        let previous = cache.select_for(Some(&path));
+        cache.pressure_changed(MemoryPressure::Warning);
+        assert!(previous.get(&replaced).is_none());
+        assert_eq!(Arc::strong_count(&borrowed), 2);
+
+        cache.pressure_changed(MemoryPressure::Critical);
+        let current = cache.select_for(Some(&path));
+        current.prepare_load(&path);
+        assert!(previous.get(&replaced).is_none());
+        let mut policy = key(1);
+        policy.revision = "new-policy".into();
+        assert!(current.get(&policy).is_none());
+        assert_eq!(current.get(&key(1)).unwrap().source_bytes, 101);
+
+        assert!(current.get(&replaced).is_none());
+        assert_eq!(Arc::strong_count(&borrowed), 1);
+        assert_eq!(borrowed.source_bytes, 101);
+        assert!(current.get(&key(1)).is_none());
+        assert_eq!(current.get(&key(2)).unwrap().source_bytes, 102);
     }
 
     #[test]
