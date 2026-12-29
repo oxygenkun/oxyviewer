@@ -529,6 +529,13 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 没有明确命中或旧日志缺少编号时为 `null`。每轮 `first` 和 `last` 单列 `predecodedHit`，
 与适屏预览复用 `preview`、输入时已就绪 `fullReady` 分开。取用像素不保证已显示。
 
+`neighborWork` 按发起预读的选择统计。只计有 `decode_us` 的返回记录，分别报告
+当时仍选中原图的 `current` 和已切图的 `superseded`。没有记录时为 `null`。
+`elapsedMs` 是这些解码和转换的经过时间之和，包含取消前已运行的部分。
+不能当作 CPU 时间或阻塞下一张的时间。`sourceBytes` 是送入解码器的压缩数据量，
+不能推断物理磁盘读取量。`pixelBytes` 是返回缓冲总量，不能推断缓存峰值。
+旧记录缺少某一字节字段时，该组对应总量为 `null`。
+
 每轮 `resources` 分开列出进程峰值 RSS、耗时和离屏像素。macOS 可用
 `/usr/bin/time -l` 包住离屏命令。分别捕获标准输出与错误输出，进程退出后再拼接。
 直接重定向到同一文件可能把诊断行插进选择事件。

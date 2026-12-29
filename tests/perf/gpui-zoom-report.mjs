@@ -92,6 +92,38 @@ function loupeRequests(trace) {
   return requests;
 }
 
+// Attribute conversion to the selection that requested it, even when the
+// worker finishes after leave. A returned buffer is not evidence of a hit.
+function neighborDecodes(measurements, count) {
+  const grouped = new Map();
+  for (const row of measurements) {
+    if (!("neighbor" in row && "decode_us" in row)) continue;
+    const { selection, neighbor: rank, decode_us: us, current } = row;
+    if (![selection, rank, us].every(Number.isSafeInteger) || selection < 1 || selection > count ||
+        rank < 0 || us < 0 || !["true", "false"].includes(current)) throw new Error("Invalid neighbor decode");
+    const entries = grouped.get(selection) ?? [];
+    if (entries.some(entry => entry.rank === rank)) throw new Error("Duplicate neighbor decode");
+    for (const key of ["source_bytes", "pixel_bytes"]) {
+      if (key in row && (!Number.isSafeInteger(row[key]) || row[key] < 0)) throw new Error("Invalid neighbor bytes");
+    }
+    entries.push({ rank, decodeUs: us, current: current === "true",
+      sourceBytes: row.source_bytes ?? null, pixelBytes: row.pixel_bytes ?? null });
+    grouped.set(selection, entries);
+  }
+  return grouped;
+}
+
+function neighborWork(rows) {
+  const decodes = rows.flatMap(row => row.neighborDecodes);
+  if (!decodes.length) return null;
+  function work(entries) {
+    const sum = key => entries.every(e => e[key] !== null) ? entries.reduce((n, e) => n + e[key], 0) : null;
+    return { count: entries.length, elapsedMs: sum("decodeUs") / 1000, sourceBytes: sum("sourceBytes"),
+      pixelBytes: sum("pixelBytes"), decodeMs: distribution(entries.map(e => e.decodeUs / 1000)) };
+  }
+  return { current: work(decodes.filter(e => e.current)), superseded: work(decodes.filter(e => !e.current)) };
+}
+
 function selections(measurements, expected, run, trace = []) {
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
@@ -107,6 +139,7 @@ function selections(measurements, expected, run, trace = []) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
   const requests = loupeRequests(trace);
+  const neighbors = neighborDecodes(measurements, count);
   const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
   // Only a selected Full consuming the pixels is a hit. Older markers had no selection ID.
   const predecoded = new Set(measurements.filter(row => row.predecoded === "hit").map(row => row.selection));
@@ -141,6 +174,7 @@ function selections(measurements, expected, run, trace = []) {
       zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
       originalShared: shared.has(selection) ? true : null,
       predecodedHit: predecoded.has(selection) ? true : null,
+      neighborDecodes: neighbors.get(selection) ?? [],
       preview: reused === "true" ? "reused" : reused === "false" ? "notReused" : "unknown",
       input, response, focus, viewport, leave };
   });
@@ -152,6 +186,7 @@ function summarize(rows) {
     ...zoomResponses(rows),
     originalSharedCount: rows.filter(row => row.originalShared).length || null,
     predecodedHitCount: rows.filter(row => row.predecodedHit).length || null,
+    neighborWork: neighborWork(rows),
     ...Object.fromEntries(["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
       "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"].map(key =>
       [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))])) };

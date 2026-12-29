@@ -132,6 +132,34 @@ test("keeps artifact hits distinct from decoded preview reuse for each selection
   assert.equal(report.byLoupeRequest.hit.count, 1);
 });
 
+test("attributes late neighbor conversions to the originating input without inferring a hit", () => {
+  const decode = "selection=1 neighbor=0 decode_us=141225 source_bytes=123 pixel_bytes=0 current=false";
+  const second = "selection=1 neighbor=1 decode_us=375 source_bytes=27 pixel_bytes=48 current=true";
+  const recorded = [log, "selection=2 neighbor=0 plan=Full", decode, second].join("\n");
+  const report = gpuiZoomReport([recorded, log]);
+  assert.deepEqual(report.byDelay[0].neighborWork.superseded, {
+    count: 1, elapsedMs: 141.225, sourceBytes: 123, pixelBytes: 0,
+    decodeMs: { count: 1, p50: 141.225, p95: 141.225, max: 141.225 },
+  });
+  assert.equal(report.total.neighborWork.current.pixelBytes, 48);
+  assert.equal(report.total.predecodedHitCount, null);
+  assert.equal(report.byDelay[50].neighborWork, null);
+  assert.equal(report.sessions[0].first.neighborDecodes.length, 2);
+  assert.equal(report.sessions[1].first.neighborDecodes.length, 0);
+  const legacy = gpuiZoomReport([recorded.replace("source_bytes=123 ", "")]);
+  assert.equal(legacy.total.neighborWork.superseded.sourceBytes, null);
+  assert.throws(() => gpuiZoomReport([recorded + "\n" + decode]), /Duplicate neighbor/);
+  assert.throws(() => gpuiZoomReport([recorded.replace("source_bytes=123", "source_bytes=-7")]), /bytes/);
+  assert.throws(() => gpuiZoomReport([recorded.replace("current=true", "current=?")]), /Invalid neighbor/);
+  const window = JSON.parse(windowReport);
+  for (const sample of window.samples) sample.measurements.unshift({
+    selection: 1, neighbor: 0, decode_us: 123, source_bytes: 50, pixel_bytes: 0, current: "false",
+  });
+  const work = gpuiZoomReport([JSON.stringify(window)]).total.neighborWork;
+  assert.equal(work.superseded.elapsedMs, 0.246);
+  assert.equal(work.superseded.sourceBytes, 100);
+});
+
 test("counts consumed predecoded Full pixels once per selection, independently of preview reuse", () => {
   const recorded = [
     "selection=1 neighbor=0 decode_us=500 current=true", "sample=1 preview_reused=true",
