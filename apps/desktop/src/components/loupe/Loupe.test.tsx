@@ -45,11 +45,11 @@ const press = (key = " ") => act(async () => {
   window.dispatchEvent(event);
   expect(event.defaultPrevented).toBe(true);
 });
-const details = (id: string, width = 6000) => act(async () => {
+const details = (id: string, width = 6000, focusX = 0.6) => act(async () => {
   const height = width * 2 / 3;
   client.setQueryData(["asset-details", id], {
     width, height, focusInfo: { coordinateWidth: width, coordinateHeight: height,
-      regions: [{ centerX: width * 0.6, centerY: height / 2 }] },
+      regions: [{ centerX: width * focusX, centerY: height / 2 }] },
   });
   await new Promise(resolve => setTimeout(resolve, 0));
 });
@@ -203,6 +203,100 @@ it("applies Space at the shooting focus after layout and source dimensions arriv
   await press();
   expect(label()).toBe("13%");
 });
+
+const heifPhoto: AssetSummary = { ...assets[0], path: "/a.hif", kind: "heif", extension: "hif" };
+const translateX = () => parseFloat(host.querySelector<HTMLElement>(".loupe__image")!.style.transform.split("(")[1]);
+
+async function showHeifBeforeDetails() {
+  await render([heifPhoto, assets[1]]);
+  await act(async () => {
+    layout();
+    readers.heif.mock.calls.at(-1)![0].onImageSize({ width: 6000, height: 4000 });
+  });
+}
+
+it.each(["jpeg", "heif"])("applies Space immediately on %s and centers once when focus arrives", async kind => {
+  if (kind === "heif") {
+    await showHeifBeforeDetails();
+    await press();
+  } else {
+    await press();
+    await act(async () => {
+      layout();
+      acceptImageProjection({
+        path: assets[0].path, sourceRevision: "same", stateRevision: 1, validAt: 1,
+        level: "full", status: "ready", result: {
+          kind: "original", renderLevel: "full", path: assets[0].path, width: 6000, height: 4000,
+          resource: { resourceId: "full", url: "blob:full", mediaType: "image/jpeg" },
+        },
+      });
+    });
+    const photo = host.querySelector<HTMLImageElement>(".loupe__render .thumbnail__pending-image")!;
+    Object.defineProperties(photo, { naturalWidth: { value: 6000 }, naturalHeight: { value: 4000 } });
+    await act(async () => photo.dispatchEvent(new Event("load")));
+  }
+  expect(label()).toBe("20%");
+  expect(translateX()).toBe(0);
+  await act(async () => layout(700));
+  await details("a");
+  expect(label()).toBe("20%");
+  expect(translateX()).toBeCloseTo(-120);
+  await details("a", 6000, 0.4);
+  expect(translateX()).toBeCloseTo(-120);
+});
+
+it("centers late focus using the HEIF canvas that replaced a differently cropped thumbnail", async () => {
+  markBrowserImageReady("blob:thumb", { width: 120, height: 120 });
+  acceptImageProjection({
+    path: heifPhoto.path, sourceRevision: "source", stateRevision: 1, validAt: 1,
+    level: "thumbnail", status: "ready", result: {
+      kind: "embedded", renderLevel: "thumbnail", path: "blob:thumb", width: 120, height: 120,
+      geometry: { displaySize: { width: 4000, height: 4000 }, contentRect: { x: 0, y: 0, width: 120, height: 120 } },
+    },
+  });
+  await showHeifBeforeDetails();
+  await act(async () => readers.heif.mock.calls.at(-1)![0].onPresentationReady());
+  await press();
+  await details("a");
+  expect(translateX()).toBeCloseTo(-120);
+});
+
+it.each(["drag", "navigator", "pan", "wheel", "actual", "fit", "switch", "replace"])(
+  "lets %s supersede the delayed Space focus", async action => {
+    await showHeifBeforeDetails();
+    await press();
+    const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+    if (action === "drag" || action === "navigator") {
+      await act(async () => useWorkspaceStore.setState({ navigatorVisible: true }));
+      const target = action === "drag" ? stage : host.querySelector<HTMLElement>(".loupe__navigator-image")!;
+      target.setPointerCapture = vi.fn();
+      if (target !== stage) target.getBoundingClientRect = () => new DOMRect(0, 0, 150, 100);
+      await act(async () => {
+        target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1 }));
+        target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: 10 }));
+      });
+      expect(translateX()).toBeCloseTo(action === "drag" ? 10 : -80);
+    } else if (action === "pan") {
+      await act(async () => stage.dispatchEvent(new WheelEvent("wheel", { deltaX: -50 })));
+      expect(translateX()).toBe(50);
+    } else if (action === "wheel") {
+      await wheelZoom();
+      expect(translateX()).toBeCloseTo(-100);
+    } else if (action === "replace") {
+      await render([{ ...heifPhoto, sizeBytes: 2 }, assets[1]]);
+    } else if (action === "switch") {
+      await press("ArrowRight");
+    } else {
+      bindPixelZoom();
+      await press();
+      await press(action === "fit" ? "0" : "1");
+    }
+    const before = translateX();
+    await details("a");
+    await details("b");
+    expect(translateX()).toBeCloseTo(before);
+  },
+);
 
 it("resolves multiple early presses against the actual list of useful steps", async () => {
   await act(async () => layout());

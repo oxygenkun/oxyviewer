@@ -93,6 +93,10 @@ const rawStatusLabels = {
   fullFailed: "rawFullFailed",
 } satisfies Record<Exclude<RawPreviewStatus["state"], "fullReady">, MessageKey>;
 
+function cancelPendingFocus(view: LoupeView): LoupeView {
+  return view.pendingFocus ? { ...view, pendingFocus: undefined } : view;
+}
+
 export function Loupe(props: LoupeProps | VideoLoupeProps) {
   return "videoId" in props ? <VideoLoupe key={props.videoId} {...props} /> : <GalleryLoupe {...props} />;
 }
@@ -333,8 +337,8 @@ function PhotoLoupe({
   // fractions of the content the loupe paints, so the preview has to be the
   // display size with preview padding removed — never the padded raster.
   // `previewGeometry.test.ts` locks that rule down.
-  const focusPreviewSize = currentNaturalSize?.geometry?.displaySize
-    ?? currentHeifSize
+  const focusPreviewSize = currentHeifSize
+    ?? currentNaturalSize?.geometry?.displaySize
     ?? currentNaturalSize
     ?? metadataSize;
   // `mapFocusRegions` decides whether that preview is the whole frame or an
@@ -357,6 +361,17 @@ function PhotoLoupe({
     || (active.kind === "heif" && currentNaturalSize?.geometry)
     || (currentNaturalSize && presentation.full));
   const imageBounds = fittedImageSize.width > 0 && (scaleReady || currentNaturalSize) ? fittedImageSize : undefined;
+  const centerCycle = (current: LoupeView): LoupeView => {
+    // Full pixels can establish the scale before camera metadata arrives.
+    // Keep only the focus pending, including through an intervening resize.
+    if (!scaleReady || details.isPending) return current.pendingFocus ? current : { ...current, pendingFocus: true };
+    const anchor = focusRegionAnchor(mappedFocusRegions);
+    return {
+      ...current,
+      pendingFocus: undefined,
+      offset: anchor ? panFromNavigatorPoint(anchor, current.zoom, stageSize, fittedImageSize) : current.offset,
+    };
+  };
   const applyCycle = (current: LoupeView, steps: number): LoupeView => {
     if (!scaleReady) return current.pendingCycles === steps ? current : { ...current, pendingCycles: steps };
     const maxZoom = zoomForPixelPercent(fittedImageSize, sourceSize, MAX_PIXEL_ZOOM_PERCENT);
@@ -364,17 +379,14 @@ function PhotoLoupe({
     const next = nextCycleZoom(start.zoom, fittedImageSize, sourceSize, maxZoom, steps);
     if (next <= 1) return FITTED_VIEW;
     const percent = pixelZoomPercent(fittedImageSize, sourceSize, next);
-    const anchor = focusRegionAnchor(mappedFocusRegions) ?? { x: 0.5, y: 0.5 };
-    return {
-      ...pixelView(FITTED_VIEW, percent, fittedImageSize, sourceSize),
-      offset: panFromNavigatorPoint(anchor, next, stageSize, fittedImageSize),
-    };
+    return centerCycle(pixelView(FITTED_VIEW, percent, fittedImageSize, sourceSize));
   };
   const frame = currentNaturalSize
     ? { display: displaySize, content: layout.content, full: presentation.full } : undefined;
-  const resolvedView = view.pendingCycles
+  const scaledView = view.pendingCycles
     ? applyCycle(view, view.pendingCycles)
     : resolveLoupeView(view, stageSize, imageBounds, scaleReady ? sourceSize : undefined, frame);
+  const resolvedView = view.pendingFocus && !view.pendingCycles ? centerCycle(scaledView) : scaledView;
   if (resolvedView !== view) setView(resolvedView);
   const { zoom, offset } = imageBounds ? resolvedView : FITTED_VIEW;
 
@@ -415,7 +427,7 @@ function PhotoLoupe({
   const setPixelZoom = (percent: number) => {
     setView(current => {
       const next = pixelView(current, percent, fittedImageSize, sourceSize);
-      return { ...next, offset: clampPan(next.offset, next.zoom, stageSize, fittedImageSize) };
+      return { ...next, pendingFocus: undefined, offset: clampPan(next.offset, next.zoom, stageSize, fittedImageSize) };
     });
   };
 
@@ -513,7 +525,9 @@ function PhotoLoupe({
     // after its cache-hit layout effect and overwrite "complete" with loading.
     const moved = navigation.id !== active.id;
     if (moved) setView(FITTED_VIEW);
-    else if (view.preview) setView({ ...view, preview: undefined, anchor: undefined });
+    else if (view.preview || view.pendingFocus) {
+      setView({ ...view, preview: undefined, anchor: undefined, pendingFocus: undefined });
+    }
     setRawPreviewStatus({ state: "loadingPreview" });
     setHeifStatus("probing");
     setNaturalSize(undefined);
@@ -536,8 +550,8 @@ function PhotoLoupe({
         x: current.offset.x + delta.x,
         y: current.offset.y + delta.y,
       }, current.zoom, stageSize, fittedImageSize);
-      if (offset.x === current.offset.x && offset.y === current.offset.y) return current;
-      return { ...current, offset, anchor: undefined };
+      if (!current.pendingFocus && offset.x === current.offset.x && offset.y === current.offset.y) return current;
+      return { ...current, offset, anchor: undefined, pendingFocus: undefined };
     });
   });
   useEffect(() => {
@@ -556,6 +570,7 @@ function PhotoLoupe({
       .closest(".loupe__controls, .loupe__navigator, .loupe__settings");
     if (zoom <= 1 || event.button !== 0 || overlay) return;
     event.currentTarget.setPointerCapture(event.pointerId);
+    setView(cancelPendingFocus);
     dragRef.current = {
       pointerId: event.pointerId,
       start: { x: event.clientX, y: event.clientY },
@@ -573,7 +588,10 @@ function PhotoLoupe({
       x: drag.offset.x + event.clientX - drag.start.x,
       y: drag.offset.y + event.clientY - drag.start.y,
     };
-    setView((current) => ({ ...current, anchor: undefined, offset: clampPan(nextOffset, current.zoom, stageSize, fittedImageSize) }));
+    setView((current) => ({
+      ...current, anchor: undefined, pendingFocus: undefined,
+      offset: clampPan(nextOffset, current.zoom, stageSize, fittedImageSize),
+    }));
   }, [stageSize, fittedImageSize]);
 
   const finishDrag = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
@@ -594,6 +612,7 @@ function PhotoLoupe({
     setView((current) => ({
       ...current,
       anchor: undefined,
+      pendingFocus: undefined,
       offset: panByNavigatorDelta(
         current.offset,
         pointerDelta,
@@ -730,6 +749,7 @@ function PhotoLoupe({
               onPointerDown={(event) => {
                 if (event.button !== 0) return;
                 event.currentTarget.setPointerCapture(event.pointerId);
+                setView(cancelPendingFocus);
                 navigatorDragRef.current = {
                   pointerId: event.pointerId,
                   last: { x: event.clientX, y: event.clientY },

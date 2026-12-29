@@ -247,6 +247,10 @@ display dimensions. A late preview with conflicting dimensions hides those
 tiles before paint unless an aligned native base already covers the frame.
 When replacing a stale cached image, keep its dimensions until the replacement
 can cover the frame. See the [late-preview checks](research/2026-12-29-loupe-pan.md#late-heif-preview).
+When a WebView Space command can use the image dimensions before metadata
+arrives, it sets the scale immediately and [centers the shooting focus once](research/2026-12-29-loupe-pan.md#webview-space-with-late-metadata)
+when available. Panning, choosing another zoom or changing the source
+supersedes the pending focus adjustment.
 
 On Windows, GPUI uses its preview worker to decode a matching HEIF
 medium item alongside Full. A missing or unusable item or failed Full triggers

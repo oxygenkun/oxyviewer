@@ -260,6 +260,7 @@ export interface LoupeView {
   pixels?: { percent: number; width: number; height: number };
   pendingPixels?: { percent: number; factor: number; offset: Point };
   pendingCycles?: number;
+  pendingFocus?: boolean;
   anchor?: Point;
   preview?: Size;
 }
