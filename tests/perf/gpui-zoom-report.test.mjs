@@ -132,9 +132,21 @@ test("rapid and tour verify all steps, matching repeats and manifest order", () 
     rapidLog.replace("selection=3 leave_ms=80 cancelled=false", "selection=3 leave_ms=80 cancelled=true")]) {
     assert.throws(() => gpuiZoomReport([invalid], "rapid"));
   }
-  assert.throws(() => gpuiZoomReport([rapidLog, "reselect=1 after_ms=81\n" + rapidLog], "rapid"));
-  assert.throws(() => gpuiZoomReport(["reselect=1 after_ms=81\n" + rapidLog,
-    rapidLog.replace("selection=2", "reselect=2 after_ms=82\nselection=2")], "rapid"));
+});
+
+test("offscreen completion counts clicks and the window footer counts selections", () => {
+  const repeat = "reselect=1 after_ms=81\n";
+  const four = rapidLog.replace("offscreen_finished=3", "offscreen_finished=4");
+  const window = rapidLog.replace("offscreen_finished=3 ", "") + "\nsmoke complete: 3 previews\ncore stopped";
+  const offscreen = gpuiZoomReport([repeat + four], "rapid");
+  const live = gpuiZoomReport([repeat + window], "rapid");
+  assert.equal(offscreen.sessions[0].last.selection, 3);
+  assert.deepEqual(offscreen.sessions[0].navigation, live.sessions[0].navigation);
+  assert.throws(() => gpuiZoomReport([repeat + rapidLog], "rapid"));
+  assert.throws(() => gpuiZoomReport([repeat + window.replace("3 previews", "4 previews")], "rapid"));
+  assert.throws(() => gpuiZoomReport([rapidLog, repeat + four], "rapid"), /sequences/);
+  const other = four.replace("selection=2", "reselect=2 after_ms=82\nselection=2");
+  assert.throws(() => gpuiZoomReport([repeat + four, other], "rapid"), /sequences/);
 });
 
 const stepRows = [
@@ -536,6 +548,62 @@ test("does not pair across window processes or turn absent markers into zeros", 
 function stage(selection, us, name) {
   return `preview_trace us=${us} event=loupe_stage id=full-${selection} stage=${name}`;
 }
+
+test("separates Full file reads, selected host decoding, tile delivery and work after leaving", () => {
+  const trace = [
+    stage(1, 1000, "Selected"), stage(1, 1100, "FullReadStarted"), stage(1, 2100, "FullBytesReady"),
+    stage(1, 2200, "FullDecodeStarted"), stage(1, 5200, "FullPixelsReady storage=Rgb input_bytes=123 pixel_bytes=456"),
+    stage(1, 5400, "FirstTileSent"), stage(1, 5500, "FirstTileMerged"),
+    stage(1, 6400, "FullTilesSent"), stage(1, 6600, "FullMerged"), stage(1, 6500, "FullWorkerEnded"),
+    stage(1, 7000, "SelectionEnded"),
+    stage(2, 8000, "Selected"), stage(2, 8200, "FullValidationStarted"), stage(2, 8210, "FullBytesReady"),
+    stage(2, 8700, "FullPixelsReady storage=Tiles input_bytes=300 pixel_bytes=400"),
+    stage(2, 9000, "SelectionEnded"), stage(2, 12000, "FullWorkerEnded"),
+    stage(3, 13000, "Selected"), stage(3, 15000, "FullWorkerEnded"),
+  ];
+  const [selected, cached, other] = gpuiZoomReport([[log, ...trace, "preview_trace dropped=0"].join("\n")])
+    .sessions[0].timeline;
+  assert.equal(selected.stagesMs.selectionEnded, 6);
+  assert.equal(selected.stagesMs.fullWorkerEnded, 5.5);
+  assert.equal(selected.fullWorkerAfterLeaveMs, 0);
+  assert.deepEqual(selected.artifact, {
+    input: "read", inputAtMs: 0.1, inputMs: 1, bytesReadyAtMs: 1.1, decodeAtMs: 1.2,
+    decodeMs: 3, bytesToPixelsMs: 3.1, pixelsAtMs: 4.2, storage: "Rgb", inputBytes: 123, pixelBytes: 456,
+    firstTileSentAtMs: 4.4, firstTileHandoffMs: 0.1, allTilesSentAtMs: 5.4, tileDeliveryMs: 1.2,
+    finalHandoffMs: 0.2,
+  });
+  assert.equal(cached.artifact.input, "shared");
+  assert.equal(cached.artifact.inputMs, 0.01);
+  assert.equal(cached.artifact.storage, "Tiles");
+  assert.equal(cached.artifact.decodeMs, null);
+  assert.equal(cached.artifact.bytesToPixelsMs, 0.49);
+  assert.equal(cached.artifact.tileDeliveryMs, null);
+  assert.equal(cached.fullWorkerAfterLeaveMs, 3);
+  assert.equal(other.artifact, undefined);
+  assert.equal(other.fullWorkerAfterLeaveMs, null);
+});
+
+test("never infers artifact memory or durations from duplicate, incomplete or conflicting stages", () => {
+  const ready = "FullPixelsReady storage=Transposed input_bytes=123 pixel_bytes=456";
+  const report = (extra, pixels = ready) => gpuiZoomReport([[log, stage(1, 10, "Selected"),
+    stage(1, 50, "FullReadStarted"), stage(1, 100, "FullBytesReady"), stage(1, 200, "FullDecodeStarted"),
+    stage(1, 300, pixels), stage(1, 430, "FirstTileSent"), stage(1, 400, "FirstTileMerged"),
+    ...extra, "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0].artifact;
+  const valid = report([]);
+  assert.equal(valid.storage, "Transposed");
+  assert.equal(valid.firstTileHandoffMs, null);
+  assert.equal(valid.finalHandoffMs, null);
+  assert.equal(report([stage(1, 70, "FullValidationStarted")]).inputMs, null);
+  assert.equal(report([stage(1, 240, "FullDecodeStarted")]).decodeMs, null);
+  assert.equal(report([stage(1, 310, ready)]).pixelBytes, null);
+  assert.equal(report([stage(1, 310, ready)]).decodeMs, null);
+  assert.equal(report([stage(1, 299, "FullTilesSent")]).tileDeliveryMs, null);
+  for (const bad of [ready.replace("123", "0"), ready.replace("456", "-1"),
+    ready.replace("123", "1.5"), ready.replace("456", "9007199254740992"),
+    ready.replace("Transposed", "unknown"), ready + " input_bytes=9"]) {
+    assert.equal(report([], bad).pixelBytes, null);
+  }
+});
 
 test("joins GPUI requests to the right producer and follows both addresses of a RAW upgrade", () => {
   const event = (us, fields) => `preview_trace us=${us} event=${fields}`;

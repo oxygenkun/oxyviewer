@@ -6,6 +6,7 @@ use oxy_core::{
     OxyApp,
     contracts::{HeifDecodeStatus, HeifFullPresentation, ImageProjection, RenderLevel},
     events::CoreEvent,
+    resources::diagnostics::LoupeStage,
 };
 use std::{
     sync::{Arc, mpsc},
@@ -108,6 +109,7 @@ impl Job {
         let result = delivery.and_then(|value| self.load(app, selected, value));
         let usable = result.is_ok();
         let _ = self.send(app, selected, Update::Finished(result));
+        LoupeStage::FullWorkerEnded.record(self.request.id);
         usable
     }
 
@@ -279,20 +281,24 @@ impl Job {
             return Err("Cancelled".into());
         }
         let lease = lease.ok_or("Expired full resource")?;
+        let id = self.request.id;
         // Always transfer the new descriptor's lease before rejecting a
         // changed source or reusing a still-live compressed input.
         let bytes = if let Some(bytes) = shared? {
+            LoupeStage::FullValidationStarted.record(id);
             lease.validate_current().map_err(|e| e.to_string())?;
             #[cfg(feature = "quality-check")]
             println!("selection={} original=shared", self.request.id);
             bytes
         } else {
+            LoupeStage::FullReadStarted.record(id);
             Arc::new(
                 registry
                     .materialize_cancellable(&lease, cancelled)
                     .map_err(|e| e.to_string())?,
             )
         };
+        LoupeStage::FullBytesReady.record(id);
         drop(lease);
         if cancelled() {
             return Err("Cancelled".into());
@@ -319,11 +325,13 @@ impl Job {
                 }
                 super::warm::Pixels::Source(source)
             } else {
+                LoupeStage::FullDecodeStarted.record(id);
                 super::warm::Pixels::Source(
                     oxy_media::full_artifact_source(&bytes, &result, cancelled)
                         .map_err(|e| e.to_string())?,
                 )
             };
+        pixels.record_storage(id, bytes.capacity());
         drop(bytes);
         let (width, height) = pixels.dimensions();
         checked(width, height)?;
@@ -341,7 +349,11 @@ impl Job {
             }
             let image = Arc::new(RenderImage::new([tile]));
             self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
+            if x == 0 && y == 0 {
+                LoupeStage::FirstTileSent.record(id);
+            }
         }
+        LoupeStage::FullTilesSent.record(id);
         Ok(())
     }
 }

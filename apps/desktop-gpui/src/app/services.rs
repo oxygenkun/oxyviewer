@@ -12,6 +12,7 @@ use oxy_core::{
         PreviewPriority, RenderLevel,
     },
     events::CoreEvent,
+    resources::diagnostics::LoupeStage,
     resources::neighbors::{Admission, admission},
     resources::service::{LoupeOptions, LoupePreviews},
     resources::thumbnails::THUMBNAIL_SLOTS,
@@ -41,6 +42,24 @@ struct Active {
     full: Option<mpsc::Sender<CoreEvent>>,
     neighbor: Option<(PathBuf, String)>,
     detail_revision: u64,
+}
+
+impl Active {
+    // Remove the selection under the lock before retiring its subscriptions.
+    // Dropping the senders also wakes a pending interim-upgrade wait.
+    fn retire(self, app: &OxyApp) {
+        LoupeStage::SelectionEnded.record(self.request.id);
+        if let Some((path, key)) = self.neighbor {
+            app.resource_service
+                .cancel_preview(path, RenderLevel::Full, &key);
+        }
+        if self.full.is_some() {
+            self.request.cancel_full(&app.resource_service);
+        }
+        if self.images.is_some() {
+            self.request.cancel(&app.resource_service);
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -166,17 +185,7 @@ impl Selection {
             detail_revision: 0,
         });
         if let Some(old) = old {
-            if let Some((path, key)) = old.neighbor {
-                app.resource_service
-                    .cancel_preview(path, RenderLevel::Full, &key);
-            }
-            if old.full.is_some() {
-                old.request.cancel_full(&app.resource_service);
-            }
-            // Dropping the old sender also wakes a pending interim-upgrade wait.
-            if old.images.is_some() {
-                old.request.cancel(&app.resource_service);
-            }
+            old.retire(app);
         }
     }
 
@@ -749,18 +758,7 @@ impl Services {
         self.warm.clear();
         let previous = self.selected.0.lock().unwrap().take();
         if let Some(active) = previous {
-            if let Some((path, key)) = active.neighbor {
-                self.core
-                    .resource_service
-                    .cancel_preview(path, RenderLevel::Full, &key);
-            }
-            if active.full.is_some() {
-                active.request.cancel_full(&self.core.resource_service);
-            }
-            if active.images.is_none() {
-                return;
-            }
-            active.request.cancel(&self.core.resource_service);
+            active.retire(&self.core);
         }
     }
 

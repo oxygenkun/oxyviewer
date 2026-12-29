@@ -736,6 +736,15 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   两者的归还时间均从本次请求起算。共享地址按最后观察到的释放计时。
 - `heif` 单列原生会话。会话可能在完成显示后随切图取消。
   同一编号既有原生会话又有普通回退请求时，不把其中一种归给最终画面。
+- `artifact` 拆分[普通 Full 在 GPUI 中的交付](research/2026-12-29-gpui-stages.md#timing-the-selected-full)。
+  `inputMs` 区分读取资源（`read`）和复核共享原图（`shared`）。`bytesToPixelsMs` 包含缓存复核、
+  等待邻图或自行解码，只有当前工作线程进入解码时才有 `decodeMs`。RAW 显影时间另见 Core 生产记录。
+  `inputBytes` 和 `pixelBytes` 是释放输入前观测到的两份缓冲容量。共享输入和预制瓦片不要重复计入。
+  `tileDeliveryMs` 从像素可用到最后一块发送成功，包含转换与队列等待。`firstTileHandoffMs`、
+  `finalHandoffMs` 分别从首块和末块发送返回到首块合入和 Full 完成合入，端点逆序时为空。
+- `stagesMs.selectionEnded` 标记宿主撤下旧选择，`fullWorkerEnded` 是 Full 工作线程完成本次交付尝试。
+  `fullWorkerAfterLeaveMs` 只统计选择结束后仍未返回的这段时间。提前返回计零，缺端点留空。
+  它不代表 CPU 时间或底层原生调用的取消时间。
 
 离屏放大现在先打开空窗口，再在同一次更新内选中首张并执行立即放大。
 新日志标记 `offscreen_zoom_start=after_open`，旧日志按 `legacy` 单独复算。
@@ -965,7 +974,8 @@ node tests/perf/gpui-zoom-report.mjs --tour window1.log window2.log
 
 `total` 和各组放大统计每轮只计一次末张输入。`sessions[].navigation` 保留此前各步
 实际间隔、分布 `dwellMs` 和途中选图发起的邻图转换。重复点击同图只重计间隔，
-不增加选择编号。`cancelled` 统计离开时尚未完成的选择，不能据此推断原生解码已取消。
+不增加选择编号。[离屏结束计数](research/2026-12-29-gpui-stages.md#repeated-input-counts)包含重复输入，
+窗口结束计数只含实际选择。`cancelled` 统计离开时尚未完成的选择，不能据此推断原生解码已取消。
 有可用选择追踪时，`timeline` 保留全部选择。无场景标记的记录须至少切换或重复点击一次。
 所有间隔都达到 500 ms 时，先核对原始命令，避免把慢速巡检混入快速切图。
 

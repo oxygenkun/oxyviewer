@@ -16,6 +16,7 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub enum LoupeStage {
     Selected,
+    SelectionEnded,
     BaseReadStarted,
     BaseBytesReady,
     PageSourceReady,
@@ -27,10 +28,37 @@ pub enum LoupeStage {
     FirstFullLayer,
     ZoomInput,
     ResponseProxy,
+    FullReadStarted,
+    FullValidationStarted,
+    FullBytesReady,
+    FullDecodeStarted,
+    FirstTileSent,
+    FullTilesSent,
+    FullWorkerEnded,
     FirstTileMerged,
     FullMerged,
     FocusProxy,
     ViewportProxy,
+}
+
+/// Storage owned or borrowed by the selected host immediately before it
+/// releases the compressed input. Prepared tiles move into the UI unchanged.
+#[derive(Clone, Copy, Debug)]
+pub enum LoupePixelStorage {
+    Rgb,
+    Transposed,
+    Rgba,
+    Tiles,
+}
+
+impl LoupePixelStorage {
+    pub fn record(self, selection: usize, input_bytes: usize, pixel_bytes: usize) {
+        super::preview::trace::record(|| {
+            format!(
+                "event=loupe_stage id=full-{selection} stage=FullPixelsReady storage={self:?} input_bytes={input_bytes} pixel_bytes={pixel_bytes}"
+            )
+        });
+    }
 }
 
 /// The same photo can request several native windows. Use the receiver's

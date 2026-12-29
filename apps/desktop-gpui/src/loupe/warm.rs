@@ -176,6 +176,18 @@ impl Pixels {
         }
     }
 
+    pub(super) fn record_storage(&self, selection: usize, input_bytes: usize) {
+        use oxy_core::resources::diagnostics::LoupePixelStorage;
+
+        let storage = match self {
+            Self::Source(NativePixels::Rgb(_)) => LoupePixelStorage::Rgb,
+            Self::Source(NativePixels::Transposed(..)) => LoupePixelStorage::Transposed,
+            Self::Source(NativePixels::Rgba(_)) => LoupePixelStorage::Rgba,
+            Self::Tiles { .. } => LoupePixelStorage::Tiles,
+        };
+        storage.record(selection, input_bytes, self.storage_bytes());
+    }
+
     pub(crate) fn dimensions(&self) -> (u32, u32) {
         match self {
             Self::Source(p) => p.dimensions(),

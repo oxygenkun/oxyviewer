@@ -136,6 +136,17 @@ function firstRegion(pair) {
     [metric, valid ? elapsedMs(times[i], times[i + 1]) : null]));
 }
 
+const artifactStages = ["FullReadStarted", "FullValidationStarted", "FullBytesReady", "FullDecodeStarted",
+  "FullPixelsReady", "FirstTileSent", "FullTilesSent"];
+
+// Capacity is sampled once, while the input and returned pixels coexist.
+// A prepared tile is moved into the viewer, so never add its bytes twice.
+function artifactStorage(line) {
+  const match = / stage=FullPixelsReady storage=(Rgb|Rgba|Transposed|Tiles) input_bytes=([1-9]\d*) pixel_bytes=([1-9]\d*)$/.exec(line);
+  if (!match || ![+match[2], +match[3]].every(Number.isSafeInteger)) return null;
+  return { storage: match[1], inputBytes: +match[2], pixelBytes: +match[3] };
+}
+
 // Join only by the selection ID local to this process. The Core request
 // reports an artifact, independently of GPUI reusing decoded preview pixels.
 function loupeRequests(trace) {
@@ -152,14 +163,16 @@ function loupeRequests(trace) {
     if (kind === "full" && event === "loupe_stage") {
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
-      if (!layer && !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
-        "FirstTileMerged", "FullMerged",
+      if (!layer && !artifactStages.includes(stage) &&
+        !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
+        "FirstTileMerged", "FullMerged", "SelectionEnded", "FullWorkerEnded",
         "BaseReadStarted", "BaseBytesReady", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
       // These layers are mutually exclusive. Even two different types
       // invalidate the sample, regardless of the order of the trace lines.
       const key = layer ? "FirstLayer" : stage;
       pair[key] = key in pair ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       if (layer) pair.firstLayer = layer.toLowerCase();
+      if (stage === "FullPixelsReady") pair.storage = artifactStorage(line);
     } else if (kind === "full" && event === "loupe_region") {
       const revision = Number(/ revision=(\d+)(?: |$)/.exec(line)?.[1]);
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
@@ -182,6 +195,26 @@ function loupeRequests(trace) {
   return requests;
 }
 
+function artifactDelivery(pair, at) {
+  if (!artifactStages.some(key => key in pair)) return undefined;
+  // Validation of an existing buffer and reading another one are exclusive.
+  const inputs = ["FullReadStarted", "FullValidationStarted"].filter(key => key in pair);
+  const start = inputs.length === 1 ? inputs[0] : null;
+  const between = (from, to) => at(from) === null ? null : elapsedMs(pair[from], pair[to]);
+  const storage = at("FullPixelsReady") === null ? null : pair.storage;
+  return {
+    input: at(start) === null ? null : start === "FullReadStarted" ? "read" : "shared",
+    inputAtMs: at(start), inputMs: between(start, "FullBytesReady"),
+    bytesReadyAtMs: at("FullBytesReady"), decodeAtMs: at("FullDecodeStarted"),
+    decodeMs: between("FullDecodeStarted", "FullPixelsReady"),
+    bytesToPixelsMs: between("FullBytesReady", "FullPixelsReady"), pixelsAtMs: at("FullPixelsReady"),
+    ...(storage ?? { storage: null, inputBytes: null, pixelBytes: null }),
+    firstTileSentAtMs: at("FirstTileSent"), firstTileHandoffMs: between("FirstTileSent", "FirstTileMerged"),
+    allTilesSentAtMs: at("FullTilesSent"), tileDeliveryMs: between("FullPixelsReady", "FullTilesSent"),
+    finalHandoffMs: between("FullTilesSent", "FullMerged"),
+  };
+}
+
 // Use the trace clock throughout. Keep one entry per selection, including
 // the middle of a run, without repeating it in every slowest-sample group.
 function timeline(results, requests, trace) {
@@ -190,7 +223,7 @@ function timeline(results, requests, trace) {
   return results.map(({ selection, firstLayer }) => {
     const pair = requests.get(String(selection));
     if (!Number.isSafeInteger(pair?.Selected)) return { selection, stagesMs: null };
-    const at = key => elapsedMs(pair.Selected, pair[key]);
+    const at = key => key === null ? null : elapsedMs(pair.Selected, pair[key]);
     const request = kind => {
       const atMs = at(kind);
       if (atMs === null) return null;
@@ -204,6 +237,10 @@ function timeline(results, requests, trace) {
       return null;
     };
     const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
+    const artifact = artifactDelivery(pair, at);
+    const ended = at("SelectionEnded");
+    const worker = at("FullWorkerEnded");
+    const tracked = "SelectionEnded" in pair || "FullWorkerEnded" in pair;
     return {
       selection, firstLayer,
       stagesMs: {
@@ -211,7 +248,11 @@ function timeline(results, requests, trace) {
         input: at("ZoomInput"), firstLayer: at("FirstLayer"), baseReady: at("BaseReady"),
         response: at("ResponseProxy"), firstTile: at("FirstTileMerged"), focus: at("FocusProxy"),
         viewport: at("ViewportProxy"), fullMerged: at("FullMerged"),
+        ...(tracked && { selectionEnded: ended, fullWorkerEnded: worker }),
       },
+      ...(tracked && { fullWorkerAfterLeaveMs: ended === null || worker === null ? null :
+        elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
+      ...(artifact && { artifact }),
       loupe: request("loupe"), full: request("full"),
       heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,
         requestToCancelMs: elapsedMs(pair.heif, heif.cancelledUs), ...heif.timings } : null,
@@ -357,7 +398,12 @@ function selections(measurements, run, scenario, { files, windowCount = files?.l
       ("offscreen_finished" in end) !== (windowCount === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
-  const count = windowCount ?? end.offscreen_finished;
+  // Offscreen completion counts input paths. The window footer already
+  // counts media selections, so only subtract repeated clicks offscreen.
+  let count = windowCount ?? end.offscreen_finished;
+  if (interval && windowCount === undefined && Number.isSafeInteger(count)) {
+    count -= events.filter(row => "reselect" in row).length;
+  }
   const minimum = interval ? count - 1 + stages.length : count * stages.length;
   if (!Number.isSafeInteger(count) || count < 1 || events.length < minimum) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
