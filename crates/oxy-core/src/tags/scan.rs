@@ -33,6 +33,7 @@ pub struct TagScanService {
 pub(crate) struct ManualScan {
     status: TagScanStatus,
     cancel: CancellationToken,
+    admitted_until: Option<Instant>,
 }
 
 type WarmRequest = (PathBuf, PathBuf, u64);
@@ -67,6 +68,7 @@ impl TagScanService {
                 return;
             }
             state.status.paused = paused;
+            state.admitted_until = None;
             self.manual_changed.notify_all();
         }
         self.publish();
@@ -83,14 +85,31 @@ impl TagScanService {
     }
 
     fn manual_checkpoint(&self, cancelled: &impl Fn() -> bool) {
+        // Checkpoints range from one directory entry to an entire metadata
+        // read. After a full wait under pressure, share a short time slice
+        // across cheap entries. An in-flight read or commit always finishes.
+        const SLICE: Duration = Duration::from_millis(8);
         loop {
             let mut state = self.manual.lock();
             while state.status.paused && !cancelled() {
                 self.manual_changed.wait(&mut state);
             }
+            if cancelled() || state.admitted_until.is_some_and(|end| Instant::now() < end) {
+                return;
+            }
+            state.admitted_until = None;
             drop(state);
-            self.foreground.wait_for_background_or_cancel(cancelled);
-            if cancelled() || !self.manual.lock().status.paused {
+            if !self.foreground.is_busy()
+                || !self
+                    .foreground
+                    .admit_background(ForegroundGate::QUIET_PERIOD, cancelled)
+            {
+                return;
+            }
+            let busy = self.foreground.is_busy();
+            let mut state = self.manual.lock();
+            if !state.status.paused {
+                state.admitted_until = busy.then(|| Instant::now() + SLICE);
                 return;
             }
         }
@@ -520,6 +539,33 @@ mod tests {
         drop(reader);
         drop(foreground);
         assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn manual_tag_scan_yields_then_progresses_during_continuous_browsing() {
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path().canonicalize().unwrap();
+        let root = base.join("photos");
+        std::fs::create_dir(&root).unwrap();
+        jpeg(&root.join("photo.jpg"), "embedded");
+        // A per-entry wait would consume over 19 s just listing these names.
+        for i in 0..64 {
+            std::fs::write(root.join(format!("{i}.txt")), b"notes").unwrap();
+        }
+        let (app, _) =
+            OxyApp::open(AppPaths::from_roots(base.join("data"), base.join("cache"))).unwrap();
+        app.browse.library.add_root(&root).unwrap();
+        let foreground = app.browse.library.foreground.enter_continuation();
+        let started = Instant::now();
+        app.tag_scan.start(Some(root)).unwrap();
+        wait_until(|| !app.tag_scan.status().running);
+        assert!(started.elapsed() >= ForegroundGate::QUIET_PERIOD);
+        let status = app.tag_scan.status();
+        assert_eq!((status.processed, status.failed), (1, 0));
+        assert!(status.reading_embedded && !status.cancelled);
+        assert_eq!(app.browse.tag_tree().unwrap().count, 1);
+        drop(foreground);
+        assert!(app.shutdown(Duration::from_secs(4)));
     }
 
     #[test]

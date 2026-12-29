@@ -1080,6 +1080,13 @@ OXY_GPUI_SOAK_DIR=/absolute/path/to/photos cargo test --release --locked \
 `indexing` 表示索引队列仍有待处理或活动项。获取不到新快照时跳过该样本。
 最后一次交付后另等最多 60 秒检查扫描和索引排空，应用关闭仍使用 3 秒上限。
 
+只改手动标签扫描让行时，先验证[持续前台读取](research/2026-12-29-grid-work.md#manual-tag-scanning-during-continuous-browsing)、
+暂停、取消、关闭和自动预热。短测在临时目录中保持前台占用，要求两轮扫描都完成。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib -- manual_tag_scan_yields paused_scan_resumes cancelling_a_deferred_warm
+```
+
 ### GPUI 跨页选择与切目录
 
 默认质量检查在 20 项胶片栏里显式启动实拍 ARW 的 Full，先派发纵向滚轮、

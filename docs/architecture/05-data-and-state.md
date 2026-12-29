@@ -117,6 +117,11 @@ CoreRuntime 拥有单路迁移 worker。files 持久记录源、目标和中间�
 等待真实 worker 退出；native 超时不等于 joined。目录快照有独立排空机制。
 ExifTool 安装/配置与人物模型/分析由 core 追踪，等待安装 gate 的动作停止后不开始。
 
+手动标签扫描在目录和照片的检查点先让前台读取。连续选片时最多等待一轮约 300 ms，
+随后相邻的廉价检查点共享 8 ms。时间用尽后在下一个检查点再让行，已开始的读取和提交正常完成。
+暂停会撤销剩余时间，取消和关闭仍会唤醒等待者。自动标签预热继续等待前台空闲。
+目录内的镜像请求仍随变更提交，在本批结束后统一唤醒，避免共享 sidecar 的照片彼此影响。
+
 QueueDiagnostics 非阻塞读取五组队列并保留 busy 样本，不扫描目录、不触发 decode。
 队列锁不包住 filesystem/SQLite I/O。详情见[性能不变量](../PERFORMANCE_INVARIANTS.md)。
 
