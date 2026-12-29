@@ -533,12 +533,12 @@ impl Viewer {
         let _ = self
             .services
             .neighbors
-            .force_send(crate::app::services::NeighborBatch {
+            .force_send(Some(crate::app::services::NeighborBatch {
                 id: self.count,
                 candidates,
                 sharpen: self.layout.sharpen,
                 generation,
-            });
+            }));
     }
 
     fn selected_thumbnail(&self) -> Option<&crate::browsing::grid::Thumbnail> {

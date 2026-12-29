@@ -353,10 +353,26 @@ pub struct Services {
     detail_preloads: Sender<DetailPreloads>,
     pub warm: crate::loupe::warm::Warm,
     regions: Option<Sender<crate::loupe::region::Job>>,
-    pub neighbors: Sender<NeighborBatch>,
+    pub neighbors: Sender<Option<NeighborBatch>>,
 }
 
 impl Services {
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn pressure_handler(
+        &self,
+    ) -> impl Fn(oxy_core::resources::neighbors::MemoryPressure) + Send + Sync + 'static {
+        let warm = self.warm.clone();
+        let neighbors = self.neighbors.clone();
+        move |level| {
+            warm.pressure_changed(level);
+            if level == oxy_core::resources::neighbors::MemoryPressure::Critical {
+                // A queued or replacement batch also checks for the request.
+                // Never overwrite real work to wake the single consumer.
+                let _ = neighbors.try_send(None);
+            }
+        }
+    }
+
     pub fn start(
         core: Arc<OxyApp>,
         events: mpsc::Receiver<CoreEvent>,
@@ -434,13 +450,18 @@ impl Services {
         let neighbors = lane(
             &core,
             "gpui-neighbors",
-            move |NeighborBatch {
-                      id,
-                      candidates,
-                      sharpen,
-                      generation,
-                  }| {
+            move |batch: Option<NeighborBatch>| {
                 use oxy_core::resources::service::PreviewInput;
+                cache.trim_idle();
+                let Some(NeighborBatch {
+                    id,
+                    candidates,
+                    sharpen,
+                    generation,
+                }) = batch
+                else {
+                    return;
+                };
                 for (rank, (path, hint)) in candidates.into_iter().enumerate() {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
@@ -765,7 +786,7 @@ impl Services {
     fn select(&self, request: Request, loupe: bool) -> recent::Selection {
         // Invalidate the old Fit worker before replacing its request. It can
         // still be packing pixels when a grid or video selection skips Fit.
-        let recent = self.warm.select_for(loupe.then_some(&request.path));
+        let recent = self.warm.select_for(&request.path, loupe);
         self.selected.replace(&self.core, request, None);
         recent
     }
@@ -857,7 +878,7 @@ impl Services {
                 move |delivery| {
                     job.is_some_and(|job| {
                         // Native HEIF can deliver Full without ever loading Fit.
-                        full_recent.prepare_load(&job.request.path);
+                        full_recent.prepare_load();
                         job.present(&app, &selected, delivery)
                     })
                 },
@@ -968,6 +989,115 @@ mod tests {
         );
         drop(resume);
         assert!(app.shutdown(timeout));
+    }
+
+    #[test]
+    fn idle_pressure_trims_distant_pixels_without_waiting_for_another_selection() {
+        use crate::loupe::warm::Pixels;
+        use oxy_core::resources::neighbors::MemoryPressure;
+        use std::time::Instant;
+
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let paths =
+            ["near.jpg", "far.jpg", "current.jpg"].map(|name| profile.paths().data_dir.join(name));
+        let warm = &services.warm;
+        let generation = warm.begin(&paths);
+        for (rank, path) in paths.iter().enumerate() {
+            let rgba = oxy_media::NativePixels::Rgba(image::RgbaImage::new(8, 8));
+            warm.publishing(generation, rank, path.clone(), (8, 8), false)
+                .unwrap()
+                .put(b"pixels", None, Pixels::Source(rgba));
+        }
+        // A notification can arrive before Full has taken its prefetched
+        // pixels. Protect that path even when it was the last candidate.
+        services.select(Request::new(1, paths[2].clone()), true);
+        let pressure = services.pressure_handler();
+        pressure(MemoryPressure::Warning);
+        assert!(warm.contains(&paths[1]));
+        pressure(MemoryPressure::Critical);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while warm.contains(&paths[1]) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let retained = paths.each_ref().map(|path| warm.contains(path));
+        assert!(services.core.shutdown(Duration::from_secs(2)));
+        assert_eq!(retained, [true, false, true]);
+    }
+
+    #[test]
+    #[ignore = "requires the local camera JPEGs"]
+    fn idle_pressure_preserves_the_nearest_camera_predecode() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+        use std::time::Instant;
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras")
+            .canonicalize()
+            .unwrap();
+        let paths = [fixture.join("nikon_z50.JPG"), fixture.join("sony_fx3.JPG")];
+        let current = services
+            .preview(Request::new(1, fixture.join("canon_eos_r6.JPG")))
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        let warm = &services.warm;
+        let generation = warm.begin(&paths);
+        services
+            .neighbors
+            .try_send(Some(NeighborBatch {
+                id: 1,
+                candidates: paths.iter().map(|path| (path.clone(), None)).collect(),
+                sharpen: false,
+                generation,
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !warm.contains(&paths[1]) {
+            assert!(
+                Instant::now() < deadline,
+                "second predecode did not complete"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let before = warm.retained_bytes();
+        let pressure = services.pressure_handler();
+        pressure(MemoryPressure::Critical);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while warm.contains(&paths[1]) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let after = warm.retained_bytes();
+        let [near, far] = paths.each_ref().map(|path| {
+            let (w, h) = image::image_dimensions(path).unwrap();
+            w as usize * h as usize * 4
+        });
+        assert_eq!(before.1, near + far);
+        assert!(before.0 > 0);
+        assert_eq!(after, (before.0, near));
+        drop(current);
+        services
+            .preview(Request::new(2, paths[0].clone()))
+            .recv_blocking()
+            .unwrap()
+            .unwrap();
+        let full = services.full();
+        loop {
+            if let crate::loupe::full::Update::Finished(result) = full.recv_blocking().unwrap() {
+                result.unwrap();
+                break;
+            }
+        }
+        assert_eq!(warm.hits(), 1);
+        services.cancel();
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+        let stats = services.core.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        eprintln!("idle pressure, retained (recent, neighbors) in bytes {before:?} -> {after:?}");
     }
 
     #[test]

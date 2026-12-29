@@ -647,10 +647,7 @@ pub fn run() -> Result<(), String> {
         app.shutdown(Duration::from_secs(2));
     })?;
     #[cfg(target_os = "macos")]
-    let _pressure = {
-        let warm = services.warm.clone();
-        memory_pressure::Monitor::start(move |level| warm.pressure_changed(level))
-    };
+    let _pressure = memory_pressure::Monitor::start(services.pressure_handler());
     // libmpv can embed into an XID, including under XWayland. Preserve
     // Wayland-only desktop startup when an X server is unavailable.
     #[cfg(target_os = "linux")]

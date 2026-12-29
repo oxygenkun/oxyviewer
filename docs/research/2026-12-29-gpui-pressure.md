@@ -95,3 +95,41 @@ the final response was 30.56 → 30.57 and viewport coverage was
 dropped trace events. All four pan responses were slightly slower in this
 single pair. This sample cannot establish a latency change or qualify the
 window budget. The session was locked.
+
+## Idle memory pressure
+
+The macOS callback restricted new work, but existing pixels could remain
+until the next selection. A Release service test opened `canon_eos_r6.JPG`
+and waited for the neighbor worker to predecode `nikon_z50.JPG` followed
+by `sony_fx3.JPG`. It invoked the production handler with a simulated
+critical notification, without selecting another file.
+
+| CPU cache bytes | Before notification | Old after 2 s | New after worker wake |
+| --- | ---: | ---: | ---: |
+| Recent Preview | 33,558,528 | 33,558,528 | 33,558,528 |
+| Predecoded neighbors | 130,704,384 | 130,704,384 | 82,673,664 |
+
+The idle worker released the 48,030,720 bytes of the farther Sony. The
+next Nikon Full consumed the retained predecode once. After shutdown both
+read and UI lease counts were zero. This measures retained CPU allocations,
+without inducing system pressure or attributing an RSS change.
+
+The callback tries an empty wake on the existing single-slot channel.
+Real work can replace it and performs the same check before processing
+the batch. A busy native read can delay the check. The worker reads
+pressure, direction and current selection under the cache lock and drops
+retired buffers outside it. A stale foreground worker cannot trim a new
+selection. Grid and video selections update the protected path even when
+they schedule no foreground Preview.
+
+The focused Release run covered ten cases in 1.00 s after compilation,
+including changed direction, switching to the grid, pressure recovery,
+hidden textures, retained readers, early pan and real camera handoffs.
+
+```sh
+cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- \
+  actual_keeps idle_pressure_ idle_trim_rechecks pressure_stops_distant \
+  critical_pressure_releases_only critical_pressure_preserves \
+  next_camera_full_consumes_predecoded_pixels pan_over_a_fitted_thumbnail \
+  --include-ignored --nocapture
+```

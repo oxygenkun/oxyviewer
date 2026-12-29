@@ -80,6 +80,7 @@ impl Pending<'_> {
         {
             state.entries.push(Entry {
                 path: pending.path,
+                nearest: pending.rank == 0,
                 digest,
                 geometry,
                 pixels,
@@ -99,6 +100,7 @@ impl Drop for Pending<'_> {
 
 struct Entry {
     path: PathBuf,
+    nearest: bool,
     geometry: Option<PreviewGeometry>,
     digest: [u8; 32],
     pixels: Pixels,
@@ -261,7 +263,7 @@ impl Warm {
         self.0.try_lock().is_ok_and(|s| s.pressure.is_critical())
     }
 
-    #[cfg(feature = "quality-check")]
+    #[cfg(any(test, feature = "quality-check"))]
     pub(crate) fn retained_bytes(&self) -> (usize, usize) {
         let state = self.0.lock().unwrap();
         let recent = state.recent.bytes();
@@ -291,7 +293,11 @@ impl Warm {
         state.publishing = None;
         let retired: Vec<_> = state
             .entries
-            .extract_if(.., |e| !paths.contains(&e.path))
+            .extract_if(.., |e| {
+                // A retained distant image may have moved into the first slot.
+                e.nearest = paths.first() == Some(&e.path);
+                !e.nearest && !paths.contains(&e.path)
+            })
             .collect();
         let generation = state.generation;
         drop(state);
@@ -327,6 +333,11 @@ impl Warm {
 
     pub fn contains(&self, path: &Path) -> bool {
         self.0.lock().unwrap().contains(path)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hits(&self) -> usize {
+        self.0.lock().unwrap().hits
     }
 
     pub(crate) fn publishing(
@@ -471,6 +482,43 @@ mod tests {
     }
 
     #[test]
+    fn idle_trim_rechecks_selection_pressure_and_the_current_direction() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal};
+
+        let cache = Warm::default();
+        let mut paths = [PathBuf::from("first"), PathBuf::from("second")];
+        let generation = cache.begin(&paths);
+        for (rank, path) in paths.iter().enumerate() {
+            cache
+                .publishing(generation, rank, path.clone(), (2, 1), false)
+                .unwrap()
+                .put(
+                    b"input",
+                    None,
+                    Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(2, 1))),
+                );
+        }
+        let previous = cache.select_for(&paths[0], true);
+        cache.pressure_changed(Critical);
+        // Switch to the grid before the idle wake runs. There is no next
+        // foreground load to correct a stale decision.
+        paths.reverse();
+        cache.begin(&paths);
+        cache.select_for(&paths[1], false);
+        previous.prepare_load();
+        cache.trim_idle();
+        assert!(paths.iter().all(|path| cache.contains(path)));
+        cache.select_for(Path::new("video"), false);
+        cache.pressure_changed(Normal);
+        cache.trim_idle();
+        assert!(paths.iter().all(|path| cache.contains(path)));
+        cache.pressure_changed(Critical);
+        cache.trim_idle();
+        assert!(cache.contains(&paths[0]));
+        assert!(!cache.contains(&paths[1]));
+    }
+
+    #[test]
     fn pressure_check_skips_a_busy_cache_during_draw() {
         use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
 
@@ -503,7 +551,7 @@ mod tests {
         assert!(cache.available_for(batch, 1).is_none());
         pending.put(b"far", None, pixels());
         assert!(!cache.contains(&paths[1]));
-        cache.select_for(Some(&paths[0]));
+        cache.select_for(&paths[0], true);
         cache.pressure_changed(Critical);
         assert_eq!(cache.available_for(batch, 0), Some(LIMIT / 2));
         assert!(cache.take(&paths[0], b"near", None).is_some());
@@ -523,10 +571,10 @@ mod tests {
         let pending = cache
             .publishing(second, 0, paths[0].clone(), (5, 7), true)
             .unwrap();
-        let selected = cache.select_for(Some(&paths[0]));
+        let selected = cache.select_for(&paths[0], true);
         cache.pressure_changed(Critical);
         assert!(cache.contains(&paths[1]));
-        selected.prepare_load(&paths[0]);
+        selected.prepare_load();
         assert!(!cache.contains(&paths[1]));
         assert_eq!(pending.available(false), Some(LIMIT));
         pending.put(b"near", None, pixels());
@@ -549,7 +597,7 @@ mod tests {
             let mut tiles = 0;
             let prepared = Pixels::prepare(rgb(), AssetKind::Jpeg, 0, 0, || {
                 if tiles == 1 {
-                    let selected = cache.select_for(Some(&path));
+                    let selected = cache.select_for(&path, true);
                     assert!(selected.finishing_prefetch(&path));
                     assert!(!selected.has_prefetched(&path));
                 }
@@ -564,12 +612,16 @@ mod tests {
             assert!(cache.take(&path, bytes, None).is_none());
         }
 
-        for next in [None, Some(Path::new("different.jpg")), Some(path.as_path())] {
+        for (next, loupe) in [
+            (path.as_path(), false),
+            (Path::new("different.jpg"), true),
+            (path.as_path(), true),
+        ] {
             let pending = start();
-            cache.select_for(next);
-            if next == Some(path.as_path()) {
+            cache.select_for(next, loupe);
+            if loupe && next == path {
                 assert!(pending.available(false).is_some());
-                cache.select_for(next);
+                cache.select_for(next, loupe);
             }
             assert!(pending.available(false).is_none());
             pending.put(b"same", None, Pixels::Source(rgb()));
@@ -579,12 +631,12 @@ mod tests {
         // If the selected worker arrived first it must not wait for us
         // or leave a completed duplicate in the cache.
         let pending = start();
-        cache.select_for(Some(&path));
+        cache.select_for(&path, true);
         assert!(cache.take(&path, b"same", None).is_none());
         assert!(pending.available(false).is_none());
         drop(pending);
         let pending = start();
-        cache.select_for(Some(&path));
+        cache.select_for(&path, true);
         cache.clear();
         pending.put(b"same", None, Pixels::Source(rgb()));
         assert!(!cache.contains(&path));
@@ -760,12 +812,12 @@ mod tests {
         let generation = services.warm.begin(std::slice::from_ref(&raw));
         services
             .neighbors
-            .try_send(crate::app::services::NeighborBatch {
+            .try_send(Some(crate::app::services::NeighborBatch {
                 id: 1,
                 candidates: vec![(raw.clone(), Some((4672, 7008).into()))],
                 sharpen: false,
                 generation,
-            })
+            }))
             .unwrap();
         let start = Instant::now();
         while !services.warm.contains(&raw) {
@@ -797,7 +849,7 @@ mod tests {
             }
         }
         assert_eq!(count, 4672 * 7008);
-        assert_eq!(services.warm.0.lock().unwrap().hits, 1);
+        assert_eq!(services.warm.hits(), 1);
         assert!(services.core.shutdown(Duration::from_secs(5)));
     }
 

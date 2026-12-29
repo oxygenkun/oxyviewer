@@ -93,6 +93,7 @@ pub(crate) struct Preview {
 #[derive(Default)]
 pub(super) struct Recent {
     generation: u64,
+    selected: PathBuf,
     replacements: usize,
     entries: VecDeque<(Identity, Arc<Preview>)>,
 }
@@ -120,8 +121,12 @@ impl Recent {
 
     // There is at most one retained rendition per path. Keep its original
     // identity and let workers already holding a preview finish using it.
-    fn trim_for_selection(&mut self, path: &std::path::Path) -> VecDeque<(Identity, Arc<Preview>)> {
-        if let Some(index) = self.entries.iter().position(|(key, _)| key.path == path) {
+    fn trim_for_selection(&mut self) -> VecDeque<(Identity, Arc<Preview>)> {
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|(key, _)| key.path == self.selected)
+        {
             self.entries.swap(0, index);
             // When comparing the latest pair, dropping the other Fit
             // forces a new decode on every reversal. Keep an existing
@@ -164,40 +169,57 @@ impl Warm {
     // cache, even when it starts after the clear.
     #[cfg(test)]
     pub(crate) fn select(&self) -> Selection {
-        self.select_for(None)
+        self.select_for(std::path::Path::new(""), false)
     }
 
-    pub(crate) fn select_for(&self, photo: Option<&std::path::Path>) -> Selection {
+    pub(crate) fn select_for(&self, path: &std::path::Path, loupe: bool) -> Selection {
         let mut state = self.0.lock().unwrap();
         if let Some(pending) = state.publishing.as_mut()
             && pending.conversion_bytes.is_some()
         {
-            if !pending.selected && photo == Some(&pending.path) {
+            if !pending.selected && loupe && path == pending.path {
                 pending.selected = true;
             } else {
                 state.publishing = None;
             }
         }
+        // Keep the selection and path under one lock, including grid and
+        // video selections that do not schedule a foreground load.
+        path.clone_into(&mut state.recent.selected);
         state.recent.generation += 1;
         state.recent.selection(self)
+    }
+
+    // The pressure wake can be superseded by a real batch. Either way,
+    // inspect the current selection when the neighbor worker is ready.
+    pub(crate) fn trim_idle(&self) {
+        self.trim(None);
+    }
+
+    fn trim(&self, load: Option<u64>) {
+        let mut guard = self.0.lock().unwrap();
+        let state = &mut *guard;
+        if !state.pressure.is_critical() || load.is_some_and(|id| id != state.recent.generation) {
+            return;
+        }
+        let cap = state.pressure.speculative_bytes(LIMIT, LIMIT);
+        let neighbors: Vec<_> = state
+            .entries
+            .extract_if(.., |entry| {
+                entry.path != state.recent.selected
+                    && !(load.is_none() && entry.nearest && entry.pixels.storage_bytes() <= cap)
+            })
+            .collect();
+        let previews = state.recent.trim_for_selection();
+        drop(guard);
+        drop((neighbors, previews));
     }
 }
 
 impl Selection {
-    // Run only at the start of the next foreground load. Avoid touching
-    // paged-out pixels or dropping large buffers from the UI or callback.
-    pub(crate) fn prepare_load(&self, path: &std::path::Path) {
-        let mut state = self.cache.0.lock().unwrap();
-        if self.generation != state.recent.generation || !state.pressure.is_critical() {
-            return;
-        }
-        let neighbors: Vec<_> = state
-            .entries
-            .extract_if(.., |entry| entry.path != path)
-            .collect();
-        let previews = state.recent.trim_for_selection(path);
-        drop(state);
-        drop((neighbors, previews));
+    // The next selection will plan its own neighbors.
+    pub(crate) fn prepare_load(&self) {
+        self.cache.trim(Some(self.generation));
     }
 
     pub fn available(&self) -> usize {
@@ -601,11 +623,11 @@ mod tests {
         let batch = cache.begin(std::slice::from_ref(&key.path));
         let source = Identity::from_projection(&jpeg_projection()).unwrap();
         let producer = cache.decoding(batch, source, &bytes).unwrap();
-        let selection = cache.select_for(Some(&key.path));
+        let selection = cache.select_for(&key.path, true);
         let received = cache.join(2, &key, &bytes, || {
             if producer.owner() == Some(2) {
                 cache.pressure_changed(MemoryPressure::Critical);
-                selection.prepare_load(&key.path);
+                selection.prepare_load();
                 assert!(cache.available_for(batch, 1).is_none());
                 let (owner, tx) = producer.finish().unwrap();
                 assert_eq!(owner, 2);
@@ -811,14 +833,14 @@ mod tests {
         let frame = opaque(8, 6);
         let path = key(1).path;
         let other = key(2).path;
-        let oldest = cache.select_for(Some(&key(3).path));
+        let oldest = cache.select_for(&key(3).path, true);
         oldest.remember(key(3), &frame, 103);
         let borrowed = oldest.get(&key(3)).unwrap();
-        cache.select_for(Some(&path)).remember(key(1), &frame, 101);
-        let previous = cache.select_for(Some(&other));
+        cache.select_for(&path, true).remember(key(1), &frame, 101);
+        let previous = cache.select_for(&other, true);
         previous.remember(key(2), &frame, 102);
         // Return to the older photo before its worker looks up the preview.
-        let selected = cache.select_for(Some(&path));
+        let selected = cache.select_for(&path, true);
         cache.pressure_changed(MemoryPressure::Warning);
         assert!(selected.get(&key(2)).is_some());
         let packed = Arc::new(Preview {
@@ -828,9 +850,9 @@ mod tests {
         cache.pressure_changed(MemoryPressure::Critical);
         assert!(selected.current());
         assert_eq!(Arc::strong_count(&borrowed), 2);
-        previous.prepare_load(&key(4).path);
+        previous.prepare_load();
         assert_eq!(Arc::strong_count(&borrowed), 2);
-        selected.prepare_load(&path);
+        selected.prepare_load();
         assert!(selected.get(&key(2)).is_some());
         assert!(selected.get(&key(3)).is_none());
         assert_eq!(Arc::strong_count(&borrowed), 1);
@@ -842,12 +864,12 @@ mod tests {
         selected.remember_packed(key(1), packed, LIMIT);
         let active = selected.get(&key(1)).unwrap();
         assert_eq!(active.source_bytes, 101);
-        let compare = cache.select_for(Some(&other));
-        compare.prepare_load(&other);
+        let compare = cache.select_for(&other, true);
+        compare.prepare_load();
         assert_eq!(compare.get(&key(2)).unwrap().source_bytes, 102);
-        let next = cache.select_for(Some(&key(4).path));
+        let next = cache.select_for(&key(4).path, true);
         assert!(!selected.current());
-        next.prepare_load(&key(4).path);
+        next.prepare_load();
         assert!(next.get(&key(1)).is_none());
         assert_eq!(Arc::strong_count(&active), 1);
         next.remember(key(2), &frame, 202);
@@ -866,23 +888,23 @@ mod tests {
         let cache = Warm::default();
         let frame = opaque(8, 6);
         let path = key(1).path;
-        let first = cache.select_for(Some(&path));
+        let first = cache.select_for(&path, true);
         first.remember(key(1), &frame, 101);
         let borrowed = first.get(&key(1)).unwrap();
         cache
-            .select_for(Some(&key(2).path))
+            .select_for(&key(2).path, true)
             .remember(key(2), &frame, 102);
 
         let mut replaced = key(1);
         replaced.facts.source.revision_id = "replaced".into();
-        let previous = cache.select_for(Some(&path));
+        let previous = cache.select_for(&path, true);
         cache.pressure_changed(MemoryPressure::Warning);
         assert!(previous.get(&replaced).is_none());
         assert_eq!(Arc::strong_count(&borrowed), 2);
 
         cache.pressure_changed(MemoryPressure::Critical);
-        let current = cache.select_for(Some(&path));
-        current.prepare_load(&path);
+        let current = cache.select_for(&path, true);
+        current.prepare_load();
         assert!(previous.get(&replaced).is_none());
         let mut policy = key(1);
         policy.revision = "new-policy".into();
@@ -1014,7 +1036,7 @@ mod tests {
         let pending = cache
             .publishing(generation, 0, path.clone(), (128, 96), true)
             .unwrap();
-        let selection = cache.select_for(Some(&path));
+        let selection = cache.select_for(&path, true);
         let frame = opaque(64, 64);
         let exact = 128 * 96 * 4 + 64 * 64 * 3;
         assert!(selection.can_remember(&cache.0.lock().unwrap(), &target, 64 * 64 * 3, exact));
