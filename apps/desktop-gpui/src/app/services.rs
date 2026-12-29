@@ -528,9 +528,11 @@ impl Services {
                                     .is_some_and(|owner| neighbor_selection.current(owner)))
                     });
                     // Stop accepting claims before preparing speculative frames.
+                    let nearest_jpeg = rank == 0 && decoding.is_some() && kind == AssetKind::Jpeg;
                     let consumer = decoding.and_then(|d| d.finish());
                     let claimed = consumer.is_some();
                     let mut handed_to = None;
+                    let mut pending = None;
                     let pixels = source.and_then(|pixels| {
                         if let Some((owner, tx)) = consumer {
                             if !app.runtime.is_stopping()
@@ -541,11 +543,27 @@ impl Services {
                             }
                             return Ok(None);
                         }
+                        if nearest_jpeg && !matches!(pixels, oxy_media::NativePixels::Rgba(_)) {
+                            pending = cache.publishing(
+                                generation,
+                                projection.path.clone(),
+                                pixels.dimensions(),
+                                true,
+                            );
+                            if pending.is_none() {
+                                return Ok(None);
+                            }
+                        }
                         crate::loupe::warm::Pixels::prepare(pixels, || {
-                            if app.runtime.is_stopping() || !neighbor_selection.current(id) {
+                            if app.runtime.is_stopping() {
                                 return None;
                             }
-                            cache.available(generation)
+                            let current = neighbor_selection.current(id);
+                            match &pending {
+                                Some(entry) => entry.available(current),
+                                None if current => cache.available(generation),
+                                None => None,
+                            }
                         })
                     });
                     if let Some(start) = start {
@@ -568,10 +586,17 @@ impl Services {
                         Ok(None) if !claimed => continue,
                         _ => break,
                     };
-                    if !neighbor_selection.current(id) || app.runtime.is_stopping() {
+                    if app.runtime.is_stopping() {
                         break;
                     }
-                    cache.put(generation, projection.path, &bytes, result.geometry, pixels);
+                    let current = neighbor_selection.current(id);
+                    if let Some(entry) = pending {
+                        if entry.available(current).is_some() {
+                            entry.put(&bytes, result.geometry, pixels);
+                        }
+                    } else if current {
+                        cache.put(generation, projection.path, &bytes, result.geometry, pixels);
+                    }
                 }
             },
         )?;
@@ -715,16 +740,16 @@ impl Services {
         }
     }
 
-    fn select(&self, request: Request) -> recent::Selection {
+    fn select(&self, request: Request, loupe: bool) -> recent::Selection {
         // Invalidate the old Fit worker before replacing its request. It can
         // still be packing pixels when a grid or video selection skips Fit.
-        let recent = self.warm.select();
+        let recent = self.warm.select_for(loupe.then_some(&request.path));
         self.selected.replace(&self.core, request, None);
         recent
     }
 
     pub fn select_grid(&self, request: Request) {
-        self.select(request);
+        self.select(request, false);
     }
 
     #[cfg(any(test, feature = "quality-check"))]
@@ -733,7 +758,7 @@ impl Services {
     }
 
     pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
-        let recent = self.select(request.clone());
+        let recent = self.select(request.clone(), true);
         let (result, base) = async_channel::bounded(3);
         let (page_tx, page) = if let Some(options) = options
             && match (AssetKind::from_path(&request.path), request.level) {
@@ -998,7 +1023,7 @@ mod tests {
         };
         assert!(!visit(1).reused);
         let neighbors = services.warm.begin(std::slice::from_ref(&path));
-        let pending = services.select(Request::new(2, path.with_file_name("packing.jpg")));
+        let pending = services.select(Request::new(2, path.with_file_name("packing.jpg")), true);
         assert!(pending.current());
         services.select_grid(Request::new(3, path.with_file_name("other.jpg")));
         assert!(!pending.current());

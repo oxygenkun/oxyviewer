@@ -143,8 +143,22 @@ pub(crate) struct Selection {
 impl Warm {
     // Capture before dispatch. A delayed job must not repopulate a cleared
     // cache, even when it starts after the clear.
+    #[cfg(test)]
     pub(crate) fn select(&self) -> Selection {
+        self.select_for(None)
+    }
+
+    pub(crate) fn select_for(&self, photo: Option<&std::path::Path>) -> Selection {
         let mut state = self.0.lock().unwrap();
+        if let Some(pending) = state.publishing.as_mut()
+            && pending.conversion_bytes.is_some()
+        {
+            if !pending.selected && photo == Some(&pending.path) {
+                pending.selected = true;
+            } else {
+                state.publishing = None;
+            }
+        }
         state.recent.generation += 1;
         state.recent.selection(self)
     }
@@ -166,7 +180,7 @@ impl Selection {
 
     pub fn finishing_prefetch(&self, path: &std::path::Path) -> bool {
         let state = self.cache.0.lock().unwrap();
-        state.publishing.as_deref() == Some(path) || state.contains(path)
+        state.publishing.as_ref().is_some_and(|p| p.path == path) || state.contains(path)
     }
 
     pub fn get(&self, key: &Identity) -> Option<Arc<Preview>> {
@@ -203,6 +217,16 @@ impl Selection {
         // The selected Full may be waiting for the fitted frame before take()
         // validates its bytes and geometry. Keep it and the previous visits
         // ahead of caching a second copy of the frame we are about to display.
+        // A conversion claimed during a switch has no entry to protect
+        // yet. Leave space for it without evicting speculative entries.
+        if let Some(pending) = &state.publishing
+            && pending.selected
+            && pending.path == key.path
+            && let Some(reserved) = pending.conversion_bytes
+            && reserved > (budget - size).saturating_sub(state.used())
+        {
+            return false;
+        }
         let selected: usize = state
             .entries
             .iter()
@@ -750,6 +774,27 @@ mod tests {
         let small = NativePixels::Rgb(image::RgbImage::new(1024, 1));
         assert!(Pixels::prepare(small, free).unwrap().is_some());
         assert!(cache.select().get(&key(0)).is_some());
+    }
+
+    #[test]
+    fn jpeg_conversion_keeps_its_space_only_while_selected() {
+        let cache = Warm::default();
+        let mut target = key(1);
+        target.path = "next.jpg".into();
+        let path = target.path.clone();
+        let generation = cache.begin(std::slice::from_ref(&path));
+        let pending = cache
+            .publishing(generation, path.clone(), (128, 96), true)
+            .unwrap();
+        let selection = cache.select_for(Some(&path));
+        let frame = opaque(64, 64);
+        let exact = 128 * 96 * 4 + 64 * 64 * 3;
+        assert!(selection.can_remember(&cache.0.lock().unwrap(), &target, 64 * 64 * 3, exact));
+        assert!(!selection.can_remember(&cache.0.lock().unwrap(), &target, 64 * 64 * 3, exact - 1));
+        drop(pending);
+        assert!(!selection.finishing_prefetch(&path));
+        selection.remember_with_budget(target, &frame, 100, exact - 1);
+        assert_eq!(cache.0.lock().unwrap().recent.bytes(), 64 * 64 * 3);
     }
 
     #[test]

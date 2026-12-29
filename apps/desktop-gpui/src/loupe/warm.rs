@@ -25,11 +25,64 @@ struct State {
     hits: usize,
     generation: u64,
     entries: Vec<Entry>,
-    // The single neighbor worker has pixels but is still hashing the source.
-    publishing: Option<PathBuf>,
+    // The single neighbor worker is converting pixels or hashing the source.
+    publishing: Option<Publication>,
     decoding: std::sync::Weak<decoding::Decoding>,
     recent: recent::Recent,
 }
+
+struct Publication {
+    path: PathBuf,
+    // Only a nearest JPEG with the native decode already finished can
+    // survive the next selection while converting to BGRA.
+    conversion_bytes: Option<usize>,
+    selected: bool,
+}
+
+pub(crate) struct Pending<'a> {
+    cache: &'a Warm,
+    generation: u64,
+}
+
+impl Pending<'_> {
+    pub(crate) fn available(&self, current: bool) -> Option<usize> {
+        let state = self.cache.0.lock().unwrap();
+        let pending = state.publishing.as_ref()?;
+        (self.generation == state.generation && (current || pending.selected))
+            .then(|| state.remaining())
+    }
+
+    pub(crate) fn put(self, bytes: &[u8], geometry: Option<PreviewGeometry>, pixels: Pixels) {
+        let digest = Sha256::digest(bytes).into();
+        let mut state = self.cache.0.lock().unwrap();
+        if state.generation != self.generation {
+            return;
+        }
+        let Some(pending) = state.publishing.take() else {
+            return;
+        };
+        if state.entries.len() < oxy_core::resources::neighbors::MAX_COUNT
+            && pixels.storage_bytes() <= state.remaining()
+        {
+            state.entries.push(Entry {
+                path: pending.path,
+                digest,
+                geometry,
+                pixels,
+            });
+        }
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        let mut state = self.cache.0.lock().unwrap();
+        if self.generation == state.generation {
+            state.publishing = None;
+        }
+    }
+}
+
 struct Entry {
     path: PathBuf,
     geometry: Option<PreviewGeometry>,
@@ -207,6 +260,28 @@ impl Warm {
         self.0.lock().unwrap().contains(path)
     }
 
+    pub(crate) fn publishing(
+        &self,
+        generation: u64,
+        path: PathBuf,
+        (width, height): (u32, u32),
+        converting: bool,
+    ) -> Option<Pending<'_>> {
+        let mut state = self.0.lock().unwrap();
+        if !state.fits(generation, width, height) || state.publishing.is_some() {
+            return None;
+        }
+        state.publishing = Some(Publication {
+            path,
+            conversion_bytes: converting.then(|| width as usize * height as usize * 4),
+            selected: false,
+        });
+        Some(Pending {
+            cache: self,
+            generation,
+        })
+    }
+
     pub fn put(
         &self,
         generation: u64,
@@ -215,29 +290,8 @@ impl Warm {
         geometry: Option<PreviewGeometry>,
         pixels: Pixels,
     ) {
-        let (width, height) = pixels.dimensions();
-        {
-            let mut state = self.0.lock().unwrap();
-            if !state.fits(generation, width, height) {
-                return;
-            }
-            state.publishing = Some(path.clone());
-        }
-        let digest = Sha256::digest(bytes).into();
-        let mut state = self.0.lock().unwrap();
-        if state.generation != generation {
-            return;
-        }
-        state.publishing = None;
-        if state.entries.len() < oxy_core::resources::neighbors::MAX_COUNT
-            && pixels.storage_bytes() <= state.remaining()
-        {
-            state.entries.push(Entry {
-                path,
-                digest,
-                geometry,
-                pixels,
-            });
+        if let Some(pending) = self.publishing(generation, path, pixels.dimensions(), false) {
+            pending.put(bytes, geometry, pixels);
         }
     }
 
@@ -249,6 +303,15 @@ impl Warm {
     ) -> Option<Pixels> {
         let entry = {
             let mut state = self.0.lock().unwrap();
+            // Selected Full never waits for a tile conversion. If it got
+            // here first, stop the late writer before decoding locally.
+            if state
+                .publishing
+                .as_ref()
+                .is_some_and(|p| p.selected && p.path == path)
+            {
+                state.publishing = None;
+            }
             let index = state.entries.iter().position(|e| e.path == path)?;
             state.entries.swap_remove(index)
         };
@@ -328,6 +391,63 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_conversion_follows_only_the_next_loupe_selection() {
+        let cache = Warm::default();
+        let path = PathBuf::from("next.jpg");
+        let rgb = || NativePixels::Rgb(image::RgbImage::new(1025, 4));
+        let generation = cache.begin(std::slice::from_ref(&path));
+        let start = || {
+            cache
+                .publishing(generation, path.clone(), (1025, 4), true)
+                .unwrap()
+        };
+        for bytes in [b"same", b"edit"] {
+            let pending = start();
+            let mut tiles = 0;
+            let prepared = Pixels::prepare(rgb(), || {
+                if tiles == 1 {
+                    let selected = cache.select_for(Some(&path));
+                    assert!(selected.finishing_prefetch(&path));
+                    assert!(!selected.has_prefetched(&path));
+                }
+                tiles += 1;
+                pending.available(tiles == 1)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(tiles, 2);
+            pending.put(b"same", None, prepared);
+            assert_eq!(cache.take(&path, bytes, None).is_some(), bytes == b"same");
+            assert!(cache.take(&path, bytes, None).is_none());
+        }
+
+        for next in [None, Some(Path::new("different.jpg")), Some(path.as_path())] {
+            let pending = start();
+            cache.select_for(next);
+            if next == Some(path.as_path()) {
+                assert!(pending.available(false).is_some());
+                cache.select_for(next);
+            }
+            assert!(pending.available(false).is_none());
+            pending.put(b"same", None, Pixels::Source(rgb()));
+            assert!(!cache.contains(&path));
+        }
+
+        // If the selected worker arrived first it must not wait for us
+        // or leave a completed duplicate in the cache.
+        let pending = start();
+        cache.select_for(Some(&path));
+        assert!(cache.take(&path, b"same", None).is_none());
+        assert!(pending.available(false).is_none());
+        drop(pending);
+        let pending = start();
+        cache.select_for(Some(&path));
+        cache.clear();
+        pending.put(b"same", None, Pixels::Source(rgb()));
+        assert!(!cache.contains(&path));
+    }
+
+    #[test]
     fn publishing_only_schedules_a_prefetch_recheck() {
         let cache = Warm::default();
         let path = PathBuf::from("next.jpg");
@@ -336,7 +456,9 @@ mod tests {
         let paths = std::slice::from_ref(&path);
         let generation = cache.begin(paths);
         // Pause after conversion but before the digest reaches the cache.
-        cache.0.lock().unwrap().publishing = Some(path.clone());
+        let _pending = cache
+            .publishing(generation, path.clone(), (5, 7), false)
+            .unwrap();
         assert!(selection.finishing_prefetch(&path));
         assert!(!selection.finishing_prefetch(&other));
         assert!(!cache.contains(&path));

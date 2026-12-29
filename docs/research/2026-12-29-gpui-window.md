@@ -393,6 +393,13 @@ splitter and `--offscreen` in two AB/BA pairs. Peak RSS was 1477/1478 →
 each build had response maxima of 25.3 → 25.9 ms. Focus maxima were
 995 → 1031 ms. The simulated callback cannot verify window presentation.
 
+After unlock, run two five-photo window pairs with the final row
+splitter. First focus took 358/331 → 345/331 ms. Sony focus took 933/933
+→ 950/917 ms. Peak RSS varied with predecode hits. The last photo took
+50/50 → 483/50 ms. In the 483 ms run the previous selection's 233 ms
+neighbor conversion returned after the selection changed, with zero
+output bytes. See the [follow-up comparison](#switching-during-jpeg-tile-conversion).
+
 Two other layouts were discarded. With eight narrower strips Sony
 focus medians increased from 917 to 967 ms in the five-file run.
 Processing four strips from the outside of the first half required a
@@ -454,3 +461,72 @@ Run `cargo test --locked --workspace --features oxy-core/contracts --lib
 --bin oxyviewer-gpui -- raw_zoom_ --include-ignored` with the two Canon
 fixtures to cover cache invalidation, all 6000 × 4000 Full pixels, a late
 neighbor, a same-path replacement in temporary storage and lease release.
+
+After unlock, repeat the first three-photo CR2 sequence twice per build
+in real windows. With the final budget and source checks, first response
+took 209/174 → 171/128 ms, first focus 342/324 → 271/261 ms, and second
+focus 300/300 → 267/283 ms. Peak RSS was 578/549 → 571/578 MiB. The four
+inputs with a base per build responded within 16.7 ms. All twelve zooms
+completed, including their fitted frames.
+
+## Switching during JPEG tile conversion
+
+Even after the native decode has finished, a change of selection can
+discard a nearly complete set of BGRA tiles. A Nikon Z 6III JPEG with
+16,845,870 compressed bytes then needs another Full decode. On a miss
+with four recent fitted images, the spare 134,201,344 bytes cannot
+accommodate both Fit and Full plus the encoded input for an early start.
+
+For the nearest JPEG alone, expose the pending conversion to the next
+loupe selection. Only the exact path can let it continue. Check each tile
+and the final publication against the budget and generation. A grid
+selection, another switch or cache reset cancels the conversion. The
+producer still hashes outside the lock. A scheduling hint permits one
+recheck on the first frame. Full never waits for these tiles. It still
+validates the current projection, lease, byte digest and geometry before
+consuming complete pixels. A running native decode has a separate
+[single-consumer handoff](2026-12-29-grid-work.md#selecting-a-jpeg-during-neighbor-decode).
+
+Use the five-photo JPEG window command above, comparing the combined
+build through `bbef45f9` with the addition of the conversion change.
+Use the same M1, isolated state, 60 Hz and AB/BA/AB alternation. All
+three candidate conversions finished after the fourth selection ended,
+returning 97,542,144 bytes apiece. All three had an explicit predecode
+hit on selection five. The control hit once. Focus and viewport on
+that last photo took 483/467/50 → 50/50/50 ms. The fitted callback was
+absent on those four hits because the zoom ended after Full. The 12
+inputs with a base on each version responded within 16.7 ms.
+
+Process CPU seconds were 4.60/4.49/3.73 → 4.14/3.75/4.06. RSS medians
+were 1350 → 1357 MiB. First focus was 373/329/341 → 316/305/330 ms.
+Sony focus was 933/950/933 → 1100/950/933 ms. The outlier took 515 ms
+to Fit, compared to 356–380 ms for the other five. In this sequence the
+Sony precedes the conversion under test. No claim of a shorter overall
+tail follows from the improvement on the fifth photo.
+
+After adding the check for Full arriving ahead of the cache and reserving
+space during Fit insertion, repeat three pairs with all ten files. The
+same control used the final four-strip resize. Each side had 30 zooms
+including three already at Full and three without a base. Times from
+input in ms use nearest rank.
+
+| Metric | Control | Finish the selected conversion |
+| --- | ---: | ---: |
+| Response P50 / P95, 27 with a base | 16.6 / 16.6 | 16.6 / 16.6 |
+| First response, no base | 192 / 131 / 131 | 132 / 131 / 126 |
+| First focus | 425 / 347 / 348 | 365 / 348 / 332 |
+| Third focus, Sony | 950 / 917 / 967 | 933 / 917 / 950 |
+| Fifth focus, Nikon | 483 / 483 / 516 | 50 / 50 / 50 |
+| Last focus | 700 / 700 / 733 | 683 / 700 / 700 |
+| All focus P50 / P95 / max | 425.2 / 950.0 / 966.6 | 316.6 / 933.4 / 950.0 |
+| All viewport P50 / P95 / max | 425.9 / 950.0 / 966.7 | 316.7 / 933.4 / 950.1 |
+| Process peak RSS MiB | 1358 / 1354 / 1330 | 1353 / 1365 / 1362 |
+| Process CPU seconds | 8.28 / 8.15 / 8.07 | 7.65 / 7.67 / 7.69 |
+
+The fifth photo had zero hits on the control and three on the candidate,
+two from conversions ending after the switch. Only the three hits lacked
+a separate fitted callback. All 60 reached focus, viewport and Full.
+There were no dropped trace events, outstanding leases or reads. The
+first control spent 411 ms reaching Fit. The other five took 257–272 ms.
+This sequence supports keeping the handoff for the selected JPEG. It
+does not establish lower peak process memory or a general hit rate.
