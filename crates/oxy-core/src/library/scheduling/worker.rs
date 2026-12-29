@@ -2,7 +2,7 @@
 //! asset plans rotate after each commit, with at most two partially written
 //! directory listings retained across all roots.
 use super::*;
-use crate::library::index::{AssetPlan, AssetStep};
+use crate::library::index::{AssetPlan, AssetStep, ScanAdmission};
 use parking_lot::MutexGuard;
 
 const MAX_BUFFERED_DIRECTORIES: usize = 2;
@@ -121,20 +121,19 @@ impl<'a> Worker<'a> {
         if !library.contains_root(root)? {
             return Ok(Outcome::Cancelled);
         }
-        library.foreground.wait_for_background_or_cancel(&cancelled);
+        let admission = ScanAdmission::Background(library.foreground.admit_scan_slice(&cancelled));
         let Some(reservation) = library.reserve_index(root, &cancelled)? else {
             return Ok(Outcome::Cancelled);
         };
         let Some(plan) = library.discover_directories(
             gate,
             reservation,
+            admission,
             |progress| self.queue.update_progress(progress),
-            |directory| {
-                self.queue.files.scan_index_directories_cached_cancellable(
-                    directory,
-                    || library.foreground.wait_for_background_or_cancel(&cancelled),
-                    || cancelled() || library.foreground.is_stopped(),
-                )
+            |directory, checkpoint, stopped| {
+                self.queue
+                    .files
+                    .scan_index_directories_cached_cancellable(directory, checkpoint, stopped)
             },
             &cancelled,
         )?

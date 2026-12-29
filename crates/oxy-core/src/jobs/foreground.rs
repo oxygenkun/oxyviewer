@@ -37,6 +37,15 @@ impl ForegroundGate {
         !cancelled() && !self.is_stopped()
     }
 
+    /// Only a scan that yielded through continuous pressure earns a short
+    /// slice for adjacent entries. Idle scans recheck on every entry.
+    /// The caller still checks cancellation after each checkpoint.
+    pub(crate) fn admit_scan_slice(&self, cancelled: &impl Fn() -> bool) -> Option<Instant> {
+        const SLICE: Duration = Duration::from_millis(8);
+        (self.is_busy() && self.admit_background(Self::QUIET_PERIOD, cancelled) && self.is_busy())
+            .then(|| Instant::now() + SLICE)
+    }
+
     pub fn enter(&self) -> ForegroundGuard<'_> {
         self.state.lock().active += 1;
         ForegroundGuard {

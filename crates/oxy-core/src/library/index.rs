@@ -18,7 +18,7 @@ use crate::library::{
     MAX_PAGE_SIZE,
 };
 use parking_lot::MutexGuard;
-pub(super) use stages::{AssetPlan, AssetStep};
+pub(super) use stages::{AssetPlan, AssetStep, ScanAdmission};
 use std::{
     cmp::Ordering,
     collections::{BinaryHeap, HashSet, hash_map::Entry},
@@ -234,8 +234,9 @@ impl Library {
         let Some(mut plan) = self.discover_directories(
             &gate,
             reservation,
+            ScanAdmission::UntilIdle,
             &mut report_progress,
-            &mut scan_directories,
+            |directory, _, _| scan_directories(directory),
             &cancelled,
         )?
         else {

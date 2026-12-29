@@ -5,6 +5,24 @@ use super::*;
 use crate::jobs::ForegroundGate;
 use std::collections::VecDeque;
 
+pub(in crate::library) enum ScanAdmission {
+    UntilIdle,
+    Background(Option<Instant>),
+}
+
+impl ScanAdmission {
+    fn checkpoint(&mut self, foreground: &ForegroundGate, cancelled: &impl Fn() -> bool) {
+        match self {
+            Self::UntilIdle => foreground.wait_for_background_or_cancel(cancelled),
+            Self::Background(until) => {
+                if until.is_none_or(|end| Instant::now() >= end) {
+                    *until = foreground.admit_scan_slice(cancelled);
+                }
+            }
+        }
+    }
+}
+
 pub(in crate::library) struct IndexReservation<'a> {
     library: &'a Library,
     root: PathBuf,
@@ -25,6 +43,7 @@ impl Drop for IndexReservation<'_> {
 
 pub(in crate::library) struct AssetPlan<'a> {
     reservation: IndexReservation<'a>,
+    admission: ScanAdmission,
     scan_id: i64,
     index_started: Instant,
     directories: VecDeque<PathBuf>,
@@ -112,13 +131,19 @@ impl Library {
         &'a self,
         _gate: &MutexGuard<'_, ()>,
         reservation: IndexReservation<'a>,
+        mut admission: ScanAdmission,
         mut report_progress: impl FnMut(IndexProgress),
-        mut scan_directories: impl FnMut(&Path) -> Result<Vec<DirectorySummary>, FsError>,
+        mut scan_directories: impl FnMut(
+            &Path,
+            &mut dyn FnMut(),
+            &dyn Fn() -> bool,
+        ) -> Result<Vec<DirectorySummary>, FsError>,
         cancelled: &impl Fn() -> bool,
     ) -> Result<Option<AssetPlan<'a>>, LibraryError> {
         let root = reservation.root.as_path();
         let cancelled = || reservation.invalidated() || cancelled();
         let stopped = || cancelled() || self.foreground.is_stopped();
+        let mut checkpoint = || admission.checkpoint(&self.foreground, &cancelled);
         let index_started = Instant::now();
         let Some(scan_id) = self.begin_scan(root, &stopped)? else {
             return Ok(None);
@@ -143,11 +168,11 @@ impl Library {
                 stage: IndexStage::Directories,
             };
             report_progress(progress.clone());
-            self.foreground.wait_for_background_or_cancel(&cancelled);
+            checkpoint();
             if stopped() || !self.contains_root(root)? {
                 return Ok(None);
             }
-            let directories = match scan_directories(&directory) {
+            let directories = match scan_directories(&directory, &mut checkpoint, &stopped) {
                 Ok(directories) => directories,
                 Err(FsError::Cancelled) => return Ok(None),
                 Err(source) => {
@@ -197,6 +222,7 @@ impl Library {
 
         Ok(Some(AssetPlan {
             reservation,
+            admission,
             scan_id,
             index_started,
             directories: discovered_directories,
@@ -232,7 +258,8 @@ impl Library {
         let Some(directory) = plan.directories.pop_front() else {
             return Ok(AssetStep::Cancelled);
         };
-        let resumed = plan.buffered.is_some();
+        let bounded =
+            plan.buffered.is_some() || matches!(plan.admission, ScanAdmission::Background(_));
         let assets = if let Some(buffered) = plan.buffered.take() {
             // A stream of previews can keep extending the quiet period.
             // Admit one already enumerated slice without starting a new read.
@@ -246,7 +273,7 @@ impl Library {
         } else {
             report_progress(progress.clone());
             checkpoint();
-            self.foreground.wait_for_background_or_cancel(&cancelled);
+            plan.admission.checkpoint(&self.foreground, &cancelled);
             self.snapshots.wait_for_listing(root, &directory, cancelled);
             if stopped() {
                 return Ok(AssetStep::Cancelled);
@@ -261,7 +288,7 @@ impl Library {
                     &directory,
                     |_| {
                         checkpoint();
-                        self.foreground.wait_for_background_or_cancel(&cancelled);
+                        plan.admission.checkpoint(&self.foreground, &cancelled);
                     },
                     stopped,
                 )
@@ -277,7 +304,7 @@ impl Library {
                 if stopped() {
                     return Ok(AssetStep::Cancelled);
                 }
-                let one_slice = resumed && self.foreground.is_busy();
+                let one_slice = bounded && self.foreground.is_busy();
                 let Some(written) = self.write_asset_slices(
                     root,
                     &directory,
@@ -325,7 +352,7 @@ impl Library {
         if let Some(error) = plan.first_error.take() {
             return Err(error);
         }
-        if resumed {
+        if bounded {
             // Final reconciliation is not limited to the size of one slice.
             self.foreground.wait_for_background_or_cancel(&cancelled);
         }

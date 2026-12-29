@@ -103,3 +103,40 @@ closed with zero leases. Warm times in ms were 1318/1178/1087 and
 1156/1097/1125. Offscreen frame P95 was 23.9/23.7/23.6 and
 23.6/23.1/23.9 ms. No frame exceeded 50 ms. This verifies continued
 progress and does not establish a frame rate gain.
+
+## Starting an index during continuous browsing
+
+The Core worker used to wait for an idle interval before reserving a
+new root. Every Full read extended that interval. Share the manual tag
+scan policy across reservation, discovery and the checkpoints for new
+asset listings. If foreground work is still active after 300 ms, admit
+adjacent entries for 8 ms. Check cancellation independently. A pending
+listing shared with browsing still has to complete. A buffered listing
+still yields between write batches. Final cleanup waits for idle.
+
+Compare Release Core from `881a730b` against the worker change, in
+the same build configuration as GPUI. A local driver created a fresh
+database, cache and root, with 18 different real JPEGs at the root and
+18 in one child. Start the index after the first selected Full read.
+Materialize and release 18 Full reads from the original photos at
+80 ms intervals. Record the two library events, sample the index queue
+once at 1440 ms and check all 36 assets at completion. Runs alternated
+AB, BA, AB. All times below are ms from the start of the driver loop.
+
+| Milestone | Original | Shared admission |
+| --- | --- | --- |
+| Directory tree, no foreground | 2, 1, 1 | 1, 1, 1 |
+| Index complete, no foreground | 4, 3, 2 | 3, 3, 3 |
+| Directory tree, browsing | 1670, 1683, 1671 | 326, 331, 332 |
+| Assets at 1440 ms | waiting in all three | 36 in all three |
+| Index complete, browsing | 1676, 1689, 1679 | 1674, 1683, 1674 |
+| Last foreground read finished | 1371, 1375, 1369 | 1376, 1375, 1375 |
+
+Across 54 foreground reads per version the P50 / P95 was
+6.92 / 13.75 → 6.31 / 11.64 ms. The longest read increased from 15.96
+to 23.82 ms. All leases returned and shutdown took under 1 ms. Keep
+the change for earlier directory availability and asset progress.
+It does not speed up final publication. A single long read can exceed
+the slice. The final idle wait can still delay other roots. This check
+does not measure texture upload, a pending fast listing, external drives
+or simultaneous person inference.

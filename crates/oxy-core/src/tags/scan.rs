@@ -85,10 +85,6 @@ impl TagScanService {
     }
 
     fn manual_checkpoint(&self, cancelled: &impl Fn() -> bool) {
-        // Checkpoints range from one directory entry to an entire metadata
-        // read. After a full wait under pressure, share a short time slice
-        // across cheap entries. An in-flight read or commit always finishes.
-        const SLICE: Duration = Duration::from_millis(8);
         loop {
             let mut state = self.manual.lock();
             while state.status.paused && !cancelled() {
@@ -99,17 +95,10 @@ impl TagScanService {
             }
             state.admitted_until = None;
             drop(state);
-            if !self.foreground.is_busy()
-                || !self
-                    .foreground
-                    .admit_background(ForegroundGate::QUIET_PERIOD, cancelled)
-            {
-                return;
-            }
-            let busy = self.foreground.is_busy();
+            let admitted_until = self.foreground.admit_scan_slice(cancelled);
             let mut state = self.manual.lock();
             if !state.status.paused {
-                state.admitted_until = busy.then(|| Instant::now() + SLICE);
+                state.admitted_until = admitted_until;
                 return;
             }
         }

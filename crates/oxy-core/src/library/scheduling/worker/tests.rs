@@ -1,7 +1,10 @@
 use super::*;
 use crate::browse::types::DirectorySearchStatus;
 use crate::library::{INDEX_WRITE_BATCH_SIZE, repo::index::forget_directory_completion};
-use std::{fs, time::Duration};
+use std::{
+    fs,
+    time::{Duration, Instant},
+};
 use tempfile::tempdir;
 
 fn manual_queue(roots: &[&Path]) -> LibraryIndexQueue {
@@ -305,6 +308,48 @@ fn fill_directory(root: &Path, count: usize) {
     for index in 0..count {
         fs::File::create(root.join(format!("{index:05}.jpg"))).unwrap();
     }
+}
+
+#[test]
+fn new_root_yields_then_indexes_during_continuous_browsing() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    // One foreground wait per entry would take over 19 seconds.
+    fill_directory(&root.join("child"), 64);
+    let queue = manual_queue(&[&root]);
+    let (app, events) = CoreRuntime::channel();
+    queue.schedule(app.clone(), root.clone());
+    std::thread::scope(|scope| {
+        let foreground = queue.library.foreground.enter_continuation();
+        let started = Instant::now();
+        scope.spawn(|| queue.run(&app));
+        let directories = events.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(started.elapsed() >= crate::jobs::ForegroundGate::QUIET_PERIOD);
+        assert!(
+            matches!(directories, CoreEvent::LibraryDirectoriesIndexed(update)
+            if update.root_path == root && update.directory_count == 1)
+        );
+        let scan_id = queue.asset_search_state(&root).0.unwrap();
+        while committed_assets(&queue, scan_id) < 64 {
+            assert!(started.elapsed() < Duration::from_secs(3));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Publishing the final generation includes unbounded old-row cleanup.
+        assert!(
+            queue
+                .library
+                .completed_index_stats(&root)
+                .unwrap()
+                .is_none()
+        );
+        assert!(events.try_recv().is_err());
+        drop(foreground);
+    });
+    assert!(
+        matches!(events.try_recv(), Ok(CoreEvent::LibraryIndexed(update))
+        if update.root_path == root && update.asset_count == 64)
+    );
+    assert!(events.try_recv().is_err());
 }
 
 #[test]
