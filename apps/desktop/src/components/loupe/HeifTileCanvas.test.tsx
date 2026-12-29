@@ -256,6 +256,8 @@ describe("HEIF full presentation lifecycle", () => {
       sessionId: "session", generation: mocks.start.mock.lastCall![1],
       url: "tile-0", payload: "rgba", x: 0, y: 0, width: 512, height: 512,
     } }));
+    // A matching native base already covers the late thumbnail.
+    await render(asset, true, { width: 7008, height: 4672 });
     expect(container.querySelectorAll("canvas")[1].style.visibility).toBe("visible");
     expect(imageSize.mock.calls).toEqual([[displaySize], [displaySize]]);
   });
@@ -376,7 +378,7 @@ describe("HEIF full presentation lifecycle", () => {
     }
   });
 
-  it("holds conflicting geometry until a complete canvas replaces the preview exactly once", async () => {
+  it.each([false, true])("holds conflicting geometry until Full replaces the preview (late preview: %s)", async late => {
     mocks.start.mockResolvedValue({ delivery: "tiles", session: {
       id: "session", width: 1024, height: 512, tileSize: 512,
       expectedTiles: 2, status: "decoding",
@@ -386,7 +388,9 @@ describe("HEIF full presentation lifecycle", () => {
     let finish!: (value: { close: () => void }) => void;
     vi.stubGlobal("createImageBitmap", vi.fn().mockResolvedValueOnce({ close: vi.fn() })
       .mockReturnValueOnce(new Promise((resolve) => { finish = resolve; })));
-    await render(asset, true, { width: 4672, height: 7008 });
+    const preview = { width: 4672, height: 7008 };
+    const full = { width: 1024, height: 512 };
+    await render(asset, true, late ? undefined : preview);
     const generation = mocks.start.mock.lastCall![1];
     const tileListener = mocks.listen.mock.calls.find(([name]) => name === "heif-tile-ready")![1];
     const statusListener = mocks.listen.mock.calls.find(([name]) => name === "heif-decode-status")![1];
@@ -394,7 +398,15 @@ describe("HEIF full presentation lifecycle", () => {
       await act(async () => tileListener({ payload: {
         sessionId: "session", generation, url: `tile-${x}`, payload: "jpeg", x, y: 0, width: 512, height: 512,
       } }));
-      expect(imageSize).not.toHaveBeenCalled();
+      if (late && x === 0) {
+        expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
+        await render(asset, true, full);
+        expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
+        expect(imageSize).toHaveBeenCalledExactlyOnceWith(full);
+        await render(asset, true, preview);
+        expect(mocks.start).toHaveBeenCalledOnce();
+      }
+      expect(imageSize.mock.calls).toEqual(late ? [[full], [preview]] : []);
       expect(container.querySelector("canvas")?.style.visibility).toBe("hidden");
     }
     await act(async () => statusListener({ payload: { sessionId: "session", generation, status: "complete" } }));
@@ -403,7 +415,7 @@ describe("HEIF full presentation lifecycle", () => {
     await act(async () => finish({ close: vi.fn() }));
     const paint = vi.mocked(requestAnimationFrame).mock.lastCall![0];
     await act(async () => paint(0));
-    expect(imageSize).toHaveBeenCalledWith({ width: 1024, height: 512 });
+    expect(imageSize).toHaveBeenLastCalledWith(full);
     expect(container.querySelector("canvas")?.style.visibility).toBe("visible");
     const calls = vi.mocked(requestAnimationFrame).mock.calls.length;
     for (const late of ["complete", "cancelled", "failed"]) {
@@ -690,10 +702,13 @@ describe("HEIF full presentation lifecycle", () => {
         sessionId: "replacement", generation, url: "tile", payload: "jpeg",
         x: 0, y: 0, width: 512, height: 512,
       } }));
+      expect(imageSize).toHaveBeenCalledExactlyOnceWith({ width: 6000, height: 4000 });
+      expect(container.querySelector("canvas")?.style.visibility).toBe("hidden");
       await act(async () => statusListener({ payload: { sessionId: "replacement", generation, status: "complete" } }));
       const paint = vi.mocked(requestAnimationFrame).mock.lastCall![0];
       await act(async () => paint(0));
       expect(drawImage).toHaveBeenCalledTimes(1);
+      expect(imageSize).toHaveBeenLastCalledWith({ width: 512, height: 512 });
       expect(container.querySelector("img")).toBeNull();
       expect(mocks.release).toHaveBeenCalledWith("full");
       expect(mocks.mark.mock.calls.some(([name]) => name.startsWith("heif:"))).toBe(false);

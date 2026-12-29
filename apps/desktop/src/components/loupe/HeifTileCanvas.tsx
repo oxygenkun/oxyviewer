@@ -76,8 +76,9 @@ export function HeifTileCanvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const baseHost = useRef<HTMLDivElement>(null);
   const previewSizeRef = useRef(previewDisplaySize);
-  useLayoutEffect(() => { previewSizeRef.current = previewDisplaySize; }, [previewDisplaySize]);
-  const [canvasVisible, setCanvasVisible] = useState(false);
+  // A complete canvas or a matching native base covers the whole frame.
+  // Only exposed partial tiles depend on a thumbnail that may arrive later.
+  const [layer, setLayer] = useState<"hidden" | "partial" | "covered">("hidden");
   const endBase = useRef<(() => void) | undefined>(undefined);
   const memoryHostRef = useRef<HTMLDivElement>(null);
   const memoryKey = heifDisplayKey(asset, displaySharpening);
@@ -121,6 +122,15 @@ export function HeifTileCanvas({
   const [displayedCachedImage, setDisplayedCachedImage] = useState<typeof cachedImage>();
   const visibleCachedImage = displayedCachedImage?.identity === memoryKey
     ? displayedCachedImage.result : undefined;
+  const preview = visibleCachedImage ?? previewDisplaySize;
+  useLayoutEffect(() => {
+    previewSizeRef.current = preview;
+    const canvas = canvasRef.current;
+    if (layer === "partial" && canvas && preview && !fitsCanvas(canvas, preview)) {
+      setLayer("hidden");
+      onImageSize({ width: preview.width, height: preview.height });
+    }
+  }, [preview, layer, onImageSize]);
   const candidateCachedImage = cachedImage?.identity === memoryKey ? cachedImage.result : undefined;
   const pendingCachedImage = candidateCachedImage?.url !== visibleCachedImage?.url
     ? candidateCachedImage : undefined;
@@ -158,7 +168,7 @@ export function HeifTileCanvas({
 
   useEffect(() => {
     if (!isTauri() || restored.current) return;
-    setCanvasVisible(false);
+    setLayer("hidden");
     const generation = ++nextGeneration;
     const debug = __OXY_DEBUG__
       ? beginPreviewDebug({
@@ -210,7 +220,10 @@ export function HeifTileCanvas({
         // same paint. Later resolutions only replace pixels in that rectangle.
         if (!baseSize) {
           baseSize = displaySize;
-          flushSync(() => onImageSize(displaySize));
+          flushSync(() => {
+            setLayer(current => current === "partial" ? "covered" : current);
+            onImageSize(displaySize);
+          });
           if (stale()) return;
         }
         host.replaceChildren(canvas);
@@ -287,7 +300,7 @@ export function HeifTileCanvas({
         const canvas = canvasRef.current;
         if (!canvas || !progress?.covers(canvas)) {
           tileRequests.abort();
-          setCanvasVisible(false);
+          setLayer("hidden");
           onStatus("failed");
           mark?.("heif:incomplete-tiles", detail?.());
           debug?.fail(new Error("HEIF draws did not cover the full canvas"), detail?.());
@@ -297,15 +310,19 @@ export function HeifTileCanvas({
         presented = true;
         // A conflicting geometry cannot be progressively composited over
         // the old preview. Commit that complete canvas and its size together.
-        if (priority !== "preload") flushSync(() => {
-          setCanvasVisible(true);
+        const clearArtifact = () => {
+          setDisplayedCachedImage(undefined);
+          setCachedImage(undefined);
+        };
+        if (priority === "preload") clearArtifact();
+        else flushSync(() => {
+          setLayer("covered");
+          clearArtifact();
           onImageSize({ width: canvas.width, height: canvas.height });
         });
         if (disposed) return;
         markBrowserImageReady(memoryKey, { width: canvas.width, height: canvas.height }, canvas);
         clearBase();
-        setDisplayedCachedImage(undefined);
-        setCachedImage(undefined);
         const completed = detail?.() ?? {};
         mark?.("heif:all-tiles-painted", completed);
         debug?.mark("all-tiles-painted", completed);
@@ -373,7 +390,7 @@ export function HeifTileCanvas({
             // Canvas pixels are written outside React. Commit their visibility
             // and geometry before the next paint, even while other tiles decode.
             flushSync(() => {
-              setCanvasVisible(true);
+              setLayer(baseSize ? "covered" : "partial");
               onImageSize({ width: canvas.width, height: canvas.height });
             });
           }
@@ -452,7 +469,7 @@ export function HeifTileCanvas({
       } else if (event.status === "failed" || event.status === "cancelled") {
         tileQueue.length = 0;
         tileRequests.abort();
-        setCanvasVisible(false);
+        setLayer("hidden");
         if (firstPaintFrame !== undefined) cancelAnimationFrame(firstPaintFrame);
         if (completionPaintFrame !== undefined) cancelAnimationFrame(completionPaintFrame);
         if (__OXY_DEBUG__) {
@@ -608,7 +625,7 @@ export function HeifTileCanvas({
   return <>
     <div ref={baseHost} style={{ display: "contents" }} />
     <canvas key={memoryKey} className="loupe__heif-canvas" ref={canvasRef}
-      style={{ visibility: canvasVisible ? "visible" : "hidden" }} />
+      style={{ visibility: layer === "hidden" ? "hidden" : "visible" }} />
     <div ref={memoryHostRef} style={{ display: "contents" }} />
     {visibleCachedImage ? <img
       key={visibleCachedImage.url}

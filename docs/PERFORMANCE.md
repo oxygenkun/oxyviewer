@@ -237,6 +237,12 @@ embedded decode. After that it requests a missing thumbnail only if the embedded
 read fails. The temporary base never satisfies a 4096 px Preview. Neighbor reads
 only predecode matching HEIF cache entries. The HEIF probe records cold and
 warm selections separately in each run.
+In the WebView, partial HEIF tiles can appear over a preview with matching
+display dimensions. A late preview with conflicting dimensions hides those
+tiles before paint unless an aligned native base already covers the frame.
+When replacing a stale cached image, keep its dimensions until the replacement
+can cover the frame. See the [late-preview checks](research/2026-12-29-loupe-pan.md#late-heif-preview).
+
 On Windows, GPUI uses its preview worker to decode a matching HEIF
 medium item alongside Full. A missing or unusable item or failed Full triggers
 the regular Preview path. Report the base raster size with frame timings
