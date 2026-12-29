@@ -146,10 +146,11 @@ function useLoupeStep({ assets, viewport, active, heldIndex, hasNextPage, isFetc
 
 function GalleryLoupe(props: LoupeProps) {
   const activeId = useWorkspaceStore(state => state.activeId);
-  const active = props.assets.find(asset => asset.id === activeId)
+  const listedIndex = useMemo(() => props.assets.findIndex(asset => asset.id === activeId), [props.assets, activeId]);
+  const active = props.assets[listedIndex]
     ?? (props.heldAsset?.id === activeId ? props.heldAsset : undefined) ?? props.assets[0];
   if (!active) return null;
-  if (active.kind !== "video") return <PhotoLoupe {...props} />;
+  if (active.kind !== "video") return <PhotoLoupe {...props} active={active} listedIndex={listedIndex} />;
   return <GalleryVideo key={`${props.sessionId}:${active.id}:${active.modifiedAtMs}:${active.sizeBytes}`} {...props} active={active} />;
 }
 
@@ -231,6 +232,8 @@ function GalleryVideo(props: LoupeProps & { active: AssetSummary }) {
 }
 
 function PhotoLoupe({
+  active,
+  listedIndex,
   sessionId,
   assets,
   viewport,
@@ -246,7 +249,7 @@ function PhotoLoupe({
   onAssetContextMenu,
   onAssetDrag,
   t,
-}: LoupeProps) {
+}: LoupeProps & { active: AssetSummary; listedIndex: number }) {
   const imageGeneration = useImageProjectionGeneration();
   const fullPredecodeCount = useWorkspaceStore((state) => state.fullPredecodeCount);
   const activeId = useWorkspaceStore((state) => state.activeId);
@@ -261,8 +264,6 @@ function PhotoLoupe({
   const filmstripHeight = useWorkspaceStore((state) => state.filmstripHeight);
   const setNavigatorPosition = useWorkspaceStore((state) => state.setNavigatorPosition);
   const setLoupeControlsAutoHide = useWorkspaceStore((state) => state.setLoupeControlsAutoHide);
-  const listedActive = assets.find((asset) => asset.id === activeId);
-  const active = listedActive ?? (heldAsset?.id === activeId ? heldAsset : undefined) ?? assets[0];
   const stageRef = useRef<HTMLDivElement>(null);
   const [navigatorImage, setNavigatorImage] = useState<HTMLDivElement | null>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
@@ -525,14 +526,14 @@ function PhotoLoupe({
   }, []);
 
   const activeIndex = useMemo(() => {
-    if (!viewport) return assets.indexOf(active);
+    if (!viewport) return active === assets[0] ? 0 : listedIndex;
     // The dense list may span gaps. Only a matching virtual position can
     // anchor speculative work while the result pages are being replaced.
     const index = viewport.indexOf(active.id);
     if (index === undefined || index < 0) return -1;
     const item = viewport.at(index);
     return item === active || (item && imageSourceKey(item) === sourceKey) ? index : -1;
-  }, [active, assets, sourceKey, viewport]);
+  }, [active, assets, listedIndex, sourceKey, viewport]);
   const [navigation, setNavigation] = useState({ id: active.id, sourceKey, index: activeIndex, direction: 1 });
   const getAsset = useCallback((index: number) => viewport ? viewport.at(index) : assets[index], [assets, viewport]);
   if (navigation.sourceKey !== sourceKey) {
@@ -695,7 +696,7 @@ function PhotoLoupe({
         onDragStart={(event) => { if (dragRef.current) event.preventDefault(); }}
       >
         <div className="loupe__caption">
-          {!listedActive && heldAsset?.id === active.id ? <small>{heldIndex === undefined ? "保留当前审阅照片 · 不在当前筛选列表中" : t("tagLoupeHeld")}</small> : null}
+          {listedIndex < 0 && heldAsset?.id === active.id ? <small>{heldIndex === undefined ? "保留当前审阅照片 · 不在当前筛选列表中" : t("tagLoupeHeld")}</small> : null}
           {loupeMetadataVisible ? <AssetMetadataBadges asset={active} /> : null}
         </div>
         <div

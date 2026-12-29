@@ -221,6 +221,24 @@ it("applies Space at the shooting focus after layout and source dimensions arriv
 const heifPhoto: AssetSummary = { ...assets[0], path: "/a.hif", kind: "heif", extension: "hif" };
 const translateX = () => parseFloat(host.querySelector<HTMLElement>(".loupe__image")!.style.transform.split("(")[1]);
 
+it("does not rescan loaded photos when changing zoom or stage size", async () => {
+  let reads = 0;
+  const prefix = Array.from({ length: 10_000 }, (_, index) => ({
+    ...assets[1], get id() { reads++; return String(index); },
+  }));
+  const photos = [...prefix, ...assets];
+  await render(photos);
+  reads = 0;
+  await act(async () => layout());
+  await press();
+  await act(async () => layout(720));
+  expect(reads).toBe(0);
+
+  await press("ArrowRight");
+  expect(useWorkspaceStore.getState().activeId).toBe("b");
+  expect(readers.base.mock.calls.some(([asset]) => asset === assets[1])).toBe(true);
+});
+
 it("keeps a held photo's base in flight without promoting the first remaining result", async () => {
   const [a, b] = assets;
   const c = { ...b, id: "c", path: "/c.jpg" };

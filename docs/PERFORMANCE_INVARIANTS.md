@@ -109,6 +109,8 @@ IPC 错误和本地最后一个读者退出都不能证明原生资源已被淘�
 [筛选后保留的当前照片](research/2026-12-29-loupe-pan.md#keeping-a-photo-open-after-filtering)
 仍占底图请求首位并保留缓存保护。虚拟位置缺失或来源版本不符时暂停按偏移取邻图。
 恢复后使用新的显示位置判断导航方向。
+WebView 画廊只在已加载列表或选择变化时重新定位当前项。[调整视口和放大](research/2026-12-29-loupe-pan.md#reusing-the-displayed-photo-during-zoom)
+沿用已定位的照片，不重复扫描目录。
 快速折返到同一来源时，只有本次查看已挂载的 Full 才能放行邻图预读。
 RAW 机内预览只能证明临时画面已到达。最后一名读者离开后升级若已取消，
 折返时仍只有 Interim 就重新申请 Full。其他读者仍在或已有终态时不重启。
