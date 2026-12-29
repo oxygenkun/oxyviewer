@@ -1,10 +1,13 @@
 import { onPerfMark } from "./perfProbe";
 
 function intervals(gaps: number[]) {
-  if (!gaps.length) return { count: 0, p50Ms: null, p95Ms: null, maxMs: null };
   gaps.sort((a, b) => a - b);
-  const percentile = (fraction: number) => gaps[Math.ceil(fraction * gaps.length) - 1];
-  return { count: gaps.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95), maxMs: gaps.at(-1) };
+  const percentile = (fraction: number) => gaps[Math.ceil(fraction * gaps.length) - 1] ?? null;
+  const over = (ms: number) => gaps.reduce((count, gap) => gap > ms ? count + 1 : count, 0);
+  return {
+    count: gaps.length, p50Ms: percentile(0.5), p95Ms: percentile(0.95), maxMs: gaps.at(-1) ?? null,
+    overTwoFrames60Hz: over(2000 / 60), overTwoFrames120Hz: over(2000 / 120), over50Ms: over(50),
+  };
 }
 
 /** Only for bounded folder replays. Record callback gaps without emitting a mark per frame. */

@@ -34,8 +34,14 @@ it("keeps the first hot stall, independent retirement peaks and the longest slic
   tick(87);
   tick(103);
   expect(probe.report()).toEqual({
-    loading: { count: 1, p50Ms: 17, p95Ms: 17, maxMs: 17 },
-    warm: { count: 2, p50Ms: 16, p95Ms: 50, maxMs: 50 },
+    loading: {
+      count: 1, p50Ms: 17, p95Ms: 17, maxMs: 17,
+      overTwoFrames60Hz: 0, overTwoFrames120Hz: 1, over50Ms: 0,
+    },
+    warm: {
+      count: 2, p50Ms: 16, p95Ms: 50, maxMs: 50,
+      overTwoFrames60Hz: 1, overTwoFrames120Hz: 1, over50Ms: 0,
+    },
     peakRetiringUrls: 10, peakRetiringBytes: 640, longestClearMs: 2, longestRevokeMs: 1,
   });
   expect(tick(200)).toBe(false);
@@ -51,7 +57,19 @@ it("does not report zero latency when callbacks are missing or work was cancelle
   perfMark("thumbnail:retired", { retiringUrls: 1, retiringBytes: 30 });
   expect(tick(7)).toBe(false);
   expect(probe.report()).toMatchObject({
-    loading: { count: 0, maxMs: null }, warm: { count: 0, p95Ms: null },
+    loading: { count: 0, maxMs: null, over50Ms: 0 }, warm: { count: 0, p95Ms: null },
     peakRetiringUrls: 0, longestRevokeMs: null,
+  });
+});
+
+it("counts every gap strictly above each reference budget", () => {
+  const tick = frames();
+  const probe = observeFolderFrames();
+  tick(0);
+  tick(2000 / 60);
+  tick(90);
+  tick(150);
+  expect(probe.report().loading).toMatchObject({
+    count: 3, overTwoFrames60Hz: 2, overTwoFrames120Hz: 3, over50Ms: 2,
   });
 });
