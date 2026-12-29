@@ -66,6 +66,15 @@ function recordInterval(samples, start, end) {
   return null;
 }
 
+// Both media calls share a first-decode timestamp. Only a first reply
+// with no decode of its own can establish this interval.
+function interimToDecodeUs(start, media, end) {
+  if (media?.decode_us !== "None" || media.malformed || end?.malformed) return null;
+  const returned = quantity(media.us), decoded = optional(end?.first_decode_us), finished = quantity(end?.us);
+  return [start, returned, decoded, finished].every(Number.isSafeInteger) &&
+    start >= 0 && start <= returned && returned <= decoded && decoded <= finished ? decoded - returned : null;
+}
+
 // Full sessions and file producers use the same workers. Compute the time
 // all slots spent on cancelled work once, then intersect each selected
 // producer's wait with it. An overlap of individual tails can span many waits.
@@ -386,6 +395,8 @@ function imageRequests(rows) {
       queueUs: elapsed(enqueue.queued_us, start.us),
       startToSourceUs: fromStart(media?.source_us),
       startToDecodeUs: fromStart(media?.decode_us),
+      ...(end?.first_decode_us !== undefined ?
+        { interimToDecodeUs: interimToDecodeUs(Number(start.us), media, end) } : {}),
       mediaUs: elapsed(start.us, media?.us),
       workerUs: elapsed(start.us, end?.us),
       ...(end?.cancelled === "true" && end.cancelled_us !== undefined ?
@@ -453,7 +464,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
       starts: 0, sessions: 0, ends: 0, cancelled: 0, readSamples: 0, readBytes: 0,
       startPriorities: null, mediaOutcomes: null, workerResults: null,
       queueWaitUs: [], mediaCallUs: [], tailsUs: [], workerUs: [],
-      startToSourceUs: [], startToDecodeUs: [], sourceToDecodeUs: [],
+      startToSourceUs: [], startToDecodeUs: [], sourceToDecodeUs: [], interimToDecodeUs: [],
       consumersAtEnd: [], decodeMs: [], decodeGateWaitMs: [] };
   }
   // Enqueue logging happens after unlocking. A worker can log its start first.
@@ -535,6 +546,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
         // An original can be passed through without decoding. A derivative
         // can start from an encoded cache entry without opening the source.
         if (mediaCallUs !== null) {
+          producer.media = producer.media === undefined ? row : null;
           const source = optional(row.source_us);
           const decode = optional(row.decode_us);
           const inside = t => Number.isSafeInteger(t) && t >= producer.started && t <= Number(row.us);
@@ -570,6 +582,8 @@ export function summarizeTrace(lines, thumbnailStarts) {
           else counts.rejected++;
         }
         const workerUs = recordInterval(stats.workerUs, started, Number(row.us));
+        const upgradeWait = interimToDecodeUs(started, producer.media, row);
+        if (upgradeWait !== null) stats.interimToDecodeUs.push(upgradeWait);
         // Waiters remaining after cancellation or restart, not delivered images.
         if (!session && /^\d+$/.test(row.consumers)) stats.consumersAtEnd.push(Number(row.consumers));
         if (row.cancelled === "true") stats.cancelled++;
@@ -587,7 +601,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
   }
   for (const stats of Object.values(groups)) {
     for (const field of ["queueWaitUs", "mediaCallUs", "tailsUs", "workerUs", "consumersAtEnd",
-      "startToSourceUs", "startToDecodeUs", "sourceToDecodeUs", "decodeMs", "decodeGateWaitMs"]) {
+      "startToSourceUs", "startToDecodeUs", "sourceToDecodeUs", "interimToDecodeUs", "decodeMs", "decodeGateWaitMs"]) {
       stats[field] = distribution(stats[field]);
     }
     if (!stats.readSamples) stats.readBytes = null;

@@ -293,6 +293,20 @@ test("source and decoder times stay within one native call without imputing miss
   assert.deepEqual(stats.sourceToDecodeUs, { count: 1, p50: 6, p95: 6, max: 6 });
 });
 
+test("counts the first decode after an interim only inside the same worker", () => {
+  const rows = [
+    ["None", "Some(114)"], ["Some(105)", "Some(105)"], ["None", "Some(109)"],
+    ["None", "Some(125)"], ["None", "None"], ["None", "Some(110)"],
+  ].flatMap(([first, final], job) => [
+    `preview_trace us=100 event=start job=${job} level=Full`,
+    `preview_trace us=110 event=media_return job=${job} decode_us=${first}`,
+    `preview_trace us=120 event=end job=${job} first_decode_us=${final}`,
+  ]);
+  const { startToDecodeUs, interimToDecodeUs } = summarizeTrace(rows).groups.unknown;
+  assert.deepEqual(startToDecodeUs, { count: 1, p50: 5, p95: 5, max: 5 });
+  assert.deepEqual(interimToDecodeUs, { count: 2, p50: 0, p95: 4, max: 4 });
+});
+
 test("ranks completed thumbnail workers by occupancy alone and never echoes request IDs or paths", () => {
   const report = summarizeTrace([
     "preview_trace us=1 event=request id=private-id level=Thumbnail priority=Preload path=/private/photo",

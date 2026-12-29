@@ -324,13 +324,26 @@ impl RenderQueue {
             .expect("preview queue lock poisoned")
             .finish_preview(&key, &request);
         trace::record(|| {
-            format!(
+            let mut line = format!(
                 "event=end job={valid_at} consumers={} accepted={} serial={:?} {}",
                 waiters.len(),
                 final_accepted.is_ok(),
                 trace::serial(final_accepted.as_ref().ok().and_then(|p| p.result.as_ref())),
                 trace::cancellation(&cancellation),
-            )
+            );
+            // An encoded interim can precede the first pixel decode. The
+            // upgrade shares the token, so this is still the job's first
+            // decode, not necessarily the start of a second decoder.
+            if is_interim {
+                use std::fmt::Write;
+                write!(
+                    line,
+                    " first_decode_us={:?}",
+                    trace::timestamp_us(cancellation.decode_started_at())
+                )
+                .expect("write to trace string");
+            }
+            line
         });
         for waiter in waiters {
             if !waiter.interim_delivered {

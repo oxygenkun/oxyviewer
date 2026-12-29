@@ -160,7 +160,23 @@ No viewer launch was needed. In the four-photo offscreen run the
 second Full had releases 7,309 and 929,716 µs after its request.
 It occupied the worker for 923,704 µs. The first media call returned
 in 1,106 µs, before sensor development finished. Its decode timestamp
-was absent. Leave the later decoder start unknown.
+was absent. The later decoder start remains unknown for old traces.
+
+In a fresh two-photo replay, reading the same token again at worker
+exit still gave no decode timestamp. Core Image and ImageIO can render
+a RAW directly to JPEG without using the ordinary pixel adapter. Mark
+entry to these two native calls. After an interim, append the job's
+first decode time to the existing worker end record. This uses no
+extra trace rows. Ignore it if the first media call already decoded.
+
+Replayed the JPEG and 2043.ARW in a fresh offscreen Release process.
+The selected worker reported the interim at 394,560 µs and first
+decode at 397,559 µs. Both reports gave a 2,999 µs interval. The
+cancelled neighbor recorded no decode. The final image was 7952 × 5304,
+with both lease counts zero at exit. Compilation was running during
+this check. The separate 2247.ARW test fell back to LibRaw inside the
+sandbox. With native Metal access it confirmed Core Image, source
+before decode and 4:4:4 sampling. All 11 targeted tests passed there.
 
 ## Grid notifications
 

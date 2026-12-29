@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.47 秒，GPUI 165 项、Core 36 项和媒体层 9 项通过，
+沿用工作区的构建配置。复用编译产物时本机两次用时 2.47 和 1.73 秒，GPUI 165 项、Core 36 项和媒体层 9 项通过，
 11 项外部样片或长测默认跳过。包含[回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
@@ -1123,6 +1123,9 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
 - `media_return` 在同一原生时钟记录首次观测到的来源访问 `source_us` 和解码入口
   `decode_us`。普通预览工作线程开始到两者的间隔分别为 `startToSourceUs` 和
   `startToDecodeUs`。两点均在本次调用内且顺序有效才计入 `sourceToDecodeUs`。
+  若首次调用返回临时图且尚未开始解码，升级结束时再检查同一令牌的 `first_decode_us`。
+  `interimToDecodeUs` 单列首次媒体返回到首次解码入口的间隔。计入切换和等待，
+  不等于显影时间。两次调用都没有解码、首次调用已解码或旧记录无此字段时不计。
   间隔包含头部检查、候选选择和等待许可等工作，不能当作磁盘读取耗时。
   来源访问包括复用映射与读取尺寸。解码入口覆盖缩略图 JPEG 转换、普通栅格转换、
   RAW 显影和 HDR、HEIF 预览与转码，记录的是首次尝试。直接交付原图或机内 JPEG、

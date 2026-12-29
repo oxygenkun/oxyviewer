@@ -663,10 +663,12 @@ fn render_developed(
         let result = match backend {
             #[cfg(target_os = "macos")]
             RawBackend::AppleCoreImage => {
+                cancellation.start_decode();
                 apple_core_image::render_raw_jpeg(path, &destination, max_size, quality)
             }
             #[cfg(target_os = "macos")]
             RawBackend::AppleImageIo => {
+                cancellation.start_decode();
                 apple_image_io::render_jpeg(path, &destination, max_size, quality)
             }
             _ => {
@@ -1141,11 +1143,13 @@ mod tests {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/2247.ARW");
         let cache = tempfile::tempdir().unwrap();
-        let result = full(&path, cache.path(), &CancellationToken::default()).unwrap();
+        let token = CancellationToken::timed();
+        let result = full(&path, cache.path(), &token).unwrap();
         assert_eq!(
             result.diagnostics.unwrap().backend.as_deref(),
             Some("AppleCoreImage")
         );
+        assert!(token.source_started_at().unwrap() <= token.decode_started_at().unwrap());
         let facts = result.image_facts.unwrap();
         assert_eq!(facts.source.origin, ImageOrigin::RawSensor);
         assert!(facts.native_detail());

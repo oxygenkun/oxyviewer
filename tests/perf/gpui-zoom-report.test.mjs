@@ -490,9 +490,9 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
     event(300, "request id=full-2 level=Full priority=Loupe"),
     event(306, "enqueue id=full-2 job=8 queued_us=305"),
     event(310, "start job=8 level=Full"),
-    event(350, "media_return job=8 serial=Some(10)"),
+    event(350, "media_return job=8 serial=Some(10) decode_us=None"),
     event(355, "lease serial=10 action=Released"),
-    event(510, "end job=8 serial=Some(11) cancelled=false"),
+    event(510, "end job=8 serial=Some(11) cancelled=false first_decode_us=Some(410)"),
     event(515, "lease serial=11 action=Released"),
     stage(2, 1400, "FirstTileMerged"), stage(2, 1600, "FocusProxy"), stage(2, 1800, "FullMerged"),
     "preview_trace dropped=0",
@@ -507,6 +507,8 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
   assert.equal(jpeg.full.resource.requestToLastReleaseUs, 40);
   assert.equal(raw.loupe.level, "Preview");
   assert.equal(raw.full.atMs, 0.1);
+  assert.equal(raw.full.producer.startToDecodeUs, null);
+  assert.equal(raw.full.producer.interimToDecodeUs, 60);
   assert.equal(raw.full.firstResource.requestToLastReleaseUs, 55);
   assert.equal(raw.full.resource.requestToLastReleaseUs, 215);
   assert.equal(raw.stagesMs.firstTile, 1.2);
