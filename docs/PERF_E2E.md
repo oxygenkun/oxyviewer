@@ -554,6 +554,15 @@ WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接�
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
 
+仅修改放大期间的目录预热、邻图像素预算或 GPUI 空格补位时，可按宿主单跑对应命令。
+WebView 覆盖在途任务、超时恢复、适屏、RAW 交接、保护像素占满与腾出空间。
+Rust 覆盖首张 JPEG 到达前的空格输入、回到适屏及胶片栏每次只补一个空槽的规则。
+
+```sh
+pnpm --filter @oxyviewer/desktop exec vitest run src/components/loupe/BackgroundPreviewPreloader.test.tsx src/components/loupe/Loupe.test.tsx src/lib/cache/folderThumbnailCache.test.tsx src/lib/cache/browserImageCache.test.ts -t 'waits at dispatch|Fit supersede|RAW point selected|trusted Full dimensions|same live source|declines speculative Full'
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- loupe::tests::space_ filmstrip_can_keep_warming
+```
+
 只改 GPUI 首帧前的缩放输入时，先覆盖相对倍率、显式百分比、适屏和临时缩略图。
 
 ```sh
