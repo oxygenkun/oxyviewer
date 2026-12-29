@@ -604,6 +604,24 @@ describe("filmstrip thumbnail display retention", () => {
     expect(apiMocks.releaseMediaResource).toHaveBeenCalledWith("late");
   });
 
+  it("skips query observers on a warm virtual mount and resumes after invalidation", async () => {
+    apiMocks.tauri = true;
+    apiMocks.folderThumbnail = { url: "blob:warm", width: 160, height: 120 };
+    await render("nearby", asset, false);
+    await render("visible");
+    expect(container.querySelector("img")?.getAttribute("src")).toBe("blob:warm");
+    expect(client.getQueryCache().getAll()).toHaveLength(0);
+    expect(apiMocks.generatedPreview).not.toHaveBeenCalled();
+
+    apiMocks.folderThumbnail = undefined;
+    await render("visible");
+    expect(container.querySelector('img[src="blob:warm"]')).toBeNull();
+    // StrictMode replays the first subscription. Only the live request may survive.
+    const calls = apiMocks.generatedPreview.mock.calls;
+    expect(calls.filter(([, , signal]) => !signal.aborted)).toHaveLength(1);
+    expect(calls.at(-1)?.slice(0, 2)).toEqual([asset, "thumbnail"]);
+  });
+
   it("starts a nearby folder copy before the first load event and keeps its lease on departure", async () => {
     apiMocks.tauri = true;
     let finish!: () => void;

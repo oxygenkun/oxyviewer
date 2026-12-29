@@ -32,7 +32,7 @@ import { previewContentStyles, validPreviewGeometry, type DisplayedPreviewSize }
 import { nextProgressiveStage } from "@/lib/preview/progressiveImage";
 import { rawPreviewStatus, type RawPreviewStatus } from "@/lib/media/rawPreview";
 import {
-  getFolderThumbnail, joinFolderThumbnailLoad, preloadFolderThumbnail, useFolderThumbnail,
+  getFolderThumbnail, joinFolderThumbnailLoad, preloadFolderThumbnail, useFolderThumbnail, type FolderThumbnail,
 } from "@/lib/cache/folderThumbnailCache";
 import type {
   AssetSummary,
@@ -99,7 +99,55 @@ function useImageFailure(assetId: string, source: string | undefined) {
   return [failed, () => setFailure({ assetId, source })] as const;
 }
 
-export function Thumbnail({
+function useReportLoad(asset: AssetSummary, large: boolean, directSource?: string) {
+  const reportedLoads = useRef<Set<string> | null>(null);
+  return (size: { width: number; height: number }, loadedSource: string, loadedLevel: RenderLevel) => {
+    if (!isPerfActive()) return;
+    reportedLoads.current ??= new Set();
+    const reportKey = `${asset.id}\u0000${loadedSource}\u0000${loadedLevel}`;
+    if (reportedLoads.current.has(reportKey)) return;
+    reportedLoads.current.add(reportKey);
+    perfMark("image:loaded", {
+      assetName: asset.name,
+      large,
+      stage: directSource ? "direct" : loadedLevel,
+      renderLevel: loadedLevel,
+      width: size.width,
+      height: size.height,
+    });
+  };
+}
+
+export function Thumbnail(props: ThumbnailProps) {
+  const folderThumbnail = useFolderThumbnail(props.asset);
+  // Only shortcut a warm virtual mount. Keep the original request and lease
+  // effects together when a cold mount finishes copying its native image.
+  const [mountedWarm] = useState(Boolean(folderThumbnail));
+  if (mountedWarm && folderThumbnail && !props.large && !props.crossFolder
+    && !props.onImageLoad && !props.onPreviewError) {
+    return <RetainedThumbnail {...props} folderThumbnail={folderThumbnail} />;
+  }
+  return <ProgressiveThumbnail {...props} folderThumbnail={folderThumbnail} />;
+}
+
+function RetainedThumbnail({
+  asset, folderThumbnail, enabled = true, priority, mirror, onContextMenu,
+}: ThumbnailProps & { folderThumbnail: FolderThumbnail }) {
+  const preview = useImageProjection(asset.path, "thumbnail");
+  useReleaseUnusedProjection(preview?.result, undefined, folderThumbnail, !enabled && priority === "nearby", "");
+  const { width, height, geometry, url } = folderThumbnail;
+  const reportLoad = useReportLoad(asset, false);
+  useLayoutEffect(() => {
+    reportLoad(folderThumbnail, url, "thumbnail");
+  }, [asset.id, folderThumbnail, url]);
+  return (
+    <ThumbnailSurface asset={asset} mirror={mirror} onContextMenu={onContextMenu}
+      visibleImage={{ assetId: asset.id, source: url, size: { width, height, geometry } }} />
+  );
+}
+
+function ProgressiveThumbnail({
+  folderThumbnail,
   crossFolder = false,
   asset,
   enabled = true,
@@ -112,12 +160,10 @@ export function Thumbnail({
   onFullReady,
   onRawPreviewStatus,
   onPreviewError,
-}: ThumbnailProps) {
+}: ThumbnailProps & { folderThumbnail?: FolderThumbnail }) {
   const [loaded, setLoaded] = useState<{ assetId: string; mode: "preview" | "full" }>();
   const [displayedImage, setDisplayedImage] = useState<DisplayedImage>();
-  const folderThumbnail = useFolderThumbnail(asset);
   const imageDebug = useRef<{ source: string; handle: PreviewDebugHandle } | undefined>(undefined);
-  const reportedLoads = useRef(new Set<string>());
   const plan = useMemo(
     () => renderPlan(asset.kind, large ? "loupe" : "thumbnail"),
     [asset.kind, large],
@@ -336,21 +382,9 @@ export function Thumbnail({
   const resourceIds = [visibleImage?.resourceId, pendingSource ? resourceForSource(pendingSource) : undefined, fullId]
     .filter((id): id is string => Boolean(id));
   const resourceIdentity = [...new Set(resourceIds)].sort().join("\u0000");
-  // A warm remount reads the Blob only. The original transfer releases
-  // its own descriptor, but a new, unused projection still needs cleanup.
-  const copied = folderThumbnail && previewSource?.renderLevel === "thumbnail"
-    && folderThumbnail.copiedFrom === previewSource.url;
-  // A deferred overscan mount only observes the folder warmer's result.
-  // It can see publication before the producer takes its transfer lease.
-  const deferred = !enabled && requestPriority === "nearby";
-  const projectionResourceIdentity = deferred ? "" : [copied ? undefined : previewSource, fullSource]
-    .map((result) => result?.resource?.resourceId).filter(Boolean).join("\u0000");
-  const seed = hashSeed(asset.name);
-  const style = {
-    "--thumb-hue": `${seed}`,
-    "--thumb-hue-two": `${(seed + 72) % 360}`,
-  } as React.CSSProperties;
+  useReleaseUnusedProjection(previewSource, fullSource, folderThumbnail, !enabled && requestPriority === "nearby", resourceIdentity);
 
+  const reportLoad = useReportLoad(asset, large, directSource);
   const reportImageLoaded = (
     size: { width: number; height: number },
     result: PreviewResult | undefined,
@@ -359,17 +393,7 @@ export function Thumbnail({
     const loadedLevel = result && result === fullSource && result.satisfaction !== "interim"
       ? fullStep?.level ?? "full"
       : previewStep.level;
-    const reportKey = `${asset.id}\u0000${loadedSource}\u0000${loadedLevel}`;
-    if (reportedLoads.current.has(reportKey)) return;
-    reportedLoads.current.add(reportKey);
-    perfMark("image:loaded", {
-      assetName: asset.name,
-      large,
-      stage: directSource ? "direct" : loadedLevel,
-      renderLevel: loadedLevel,
-      width: size.width,
-      height: size.height,
-    });
+    reportLoad(size, loadedSource, loadedLevel);
   };
 
   // A pending thumbnail can become visible while renewal is in flight.
@@ -415,13 +439,6 @@ export function Thumbnail({
       releases.forEach((release) => release());
     };
   }, [fullId, large, refetchFull, refetchPreview, resourceIdentity, releasedFull]);
-
-  useEffect(() => {
-    const retained = new Set(resourceIdentity.split("\u0000"));
-    for (const id of projectionResourceIdentity.split("\u0000")) {
-      if (id && !retained.has(id)) releaseUnretainedMediaResource(id);
-    }
-  }, [projectionResourceIdentity, resourceIdentity]);
 
   useEffect(() => {
     if (!source) return;
@@ -629,38 +646,9 @@ export function Thumbnail({
     if (source === baseUrl) failBase();
   };
 
-  const visibleSize = visibleImage?.size;
-  const contentStyles = visibleSize?.geometry
-    ? previewContentStyles(visibleSize.geometry, visibleSize) : undefined;
-
-  // Only the committed pixels belong in the navigator. Pending images,
-  // decode callbacks and resource leases stay with the main view.
-  const pixels = !visibleImage ? (
-    <div className="thumbnail__fallback" aria-hidden="true">
-      <span>{asset.extension}</span>
-      <i />
-    </div>
-  ) : contentStyles ? (
-    <div className="thumbnail__content-host">
-      <div className="thumbnail__content" style={contentStyles.frame}>
-        <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
-          style={contentStyles.image} alt="" draggable={false} />
-      </div>
-    </div>
-  ) : (
-    <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
-      alt="" draggable={false} />
-  );
-
   return (
-    <div
-      className={`thumbnail ${large ? "thumbnail--large" : ""}`}
-      style={style}
-      aria-busy={!visibleImage && !failed}
-      onContextMenu={onContextMenu}
-    >
-      {pixels}
-      {mirror && createPortal(pixels, mirror)}
+    <ThumbnailSurface asset={asset} large={large} mirror={mirror} onContextMenu={onContextMenu}
+      visibleImage={visibleImage} failed={failed}>
       {pendingSource && !nearbyCopy && !waitForRefresh && !waitForThumbnail ? (
         <img
           className="thumbnail__pending-image"
@@ -705,6 +693,80 @@ export function Thumbnail({
           }}
         />
       ) : null}
+    </ThumbnailSurface>
+  );
+}
+
+function useReleaseUnusedProjection(
+  previewSource: PreviewResult | undefined,
+  fullSource: PreviewResult | undefined,
+  folderThumbnail: FolderThumbnail | undefined,
+  deferred: boolean,
+  resourceIdentity: string,
+) {
+  // A warm remount reads the Blob only. The original transfer releases
+  // its own descriptor, but a new, unused projection still needs cleanup.
+  const copied = folderThumbnail && previewSource?.renderLevel === "thumbnail"
+    && folderThumbnail.copiedFrom === previewSource.url;
+  // A deferred overscan mount only observes the folder warmer's result.
+  // It can see publication before the producer takes its transfer lease.
+  const projectionResourceIdentity = deferred ? "" : [copied ? undefined : previewSource, fullSource]
+    .map((result) => result?.resource?.resourceId).filter(Boolean).join("\u0000");
+  useEffect(() => {
+    if (!projectionResourceIdentity) return;
+    const retained = new Set(resourceIdentity.split("\u0000"));
+    for (const id of projectionResourceIdentity.split("\u0000")) {
+      if (id && !retained.has(id)) releaseUnretainedMediaResource(id);
+    }
+  }, [projectionResourceIdentity, resourceIdentity]);
+}
+
+function ThumbnailSurface({
+  asset, large, mirror, onContextMenu, visibleImage, failed, children,
+}: Pick<ThumbnailProps, "asset" | "large" | "mirror" | "onContextMenu"> & {
+  visibleImage?: DisplayedImage;
+  failed?: boolean;
+  children?: React.ReactNode;
+}) {
+  const seed = hashSeed(asset.name);
+  const style = {
+    "--thumb-hue": `${seed}`,
+    "--thumb-hue-two": `${(seed + 72) % 360}`,
+  } as React.CSSProperties;
+
+  const visibleSize = visibleImage?.size;
+  const contentStyles = visibleSize?.geometry
+    ? previewContentStyles(visibleSize.geometry, visibleSize) : undefined;
+
+  // Only the committed pixels belong in the navigator. Pending images,
+  // decode callbacks and resource leases stay with the main view.
+  const pixels = !visibleImage ? (
+    <div className="thumbnail__fallback" aria-hidden="true">
+      <span>{asset.extension}</span>
+      <i />
+    </div>
+  ) : contentStyles ? (
+    <div className="thumbnail__content-host">
+      <div className="thumbnail__content" style={contentStyles.frame}>
+        <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
+          style={contentStyles.image} alt="" draggable={false} />
+      </div>
+    </div>
+  ) : (
+    <img key={`${asset.id}:${visibleImage.source}`} src={visibleImage.source} crossOrigin="anonymous" decoding="async"
+      alt="" draggable={false} />
+  );
+
+  return (
+    <div
+      className={`thumbnail ${large ? "thumbnail--large" : ""}`}
+      style={style}
+      aria-busy={!visibleImage && !failed}
+      onContextMenu={onContextMenu}
+    >
+      {pixels}
+      {mirror && createPortal(pixels, mirror)}
+      {children}
       {asset.kind === "video" ? <span className="thumbnail__video"><Play size={11} fill="currentColor" />{asset.extension}</span> : null}
       {asset.kind === "raw" ? <span className="thumbnail__badge">RAW</span> : null}
     </div>
