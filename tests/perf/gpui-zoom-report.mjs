@@ -33,7 +33,7 @@ export function replaySelections(files, measurements) {
   return ids;
 }
 
-function offscreenRows(lines) {
+function logRows(lines) {
   return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
@@ -46,6 +46,18 @@ function offscreenRows(lines) {
     }
     return row;
   });
+}
+
+// Direct --perf-zoom captures have a completion count but no file manifest.
+// Require a single drained window session, including the Core shutdown result.
+function windowLogCount(lines, run) {
+  const markers = lines.filter(line => /^(?:leases=|smoke complete:|core stopped|offscreen[=_])/.test(line) ||
+    /^(?:Preview failed:|Core shutdown timed out|preview_trace event=shutdown_timeout)/.test(line));
+  const count = /^smoke complete: ([1-9]\d*) previews$/.exec(markers[1])?.[1];
+  if (markers.length !== 3 || !markers[0].startsWith("leases=") || !count || markers[2] !== "core stopped") {
+    throw new Error(`Run ${run}: incomplete or mixed GPUI window log`);
+  }
+  return Number(count);
 }
 
 // The headless probe deduplicates image IDs within each frame. Never add
@@ -83,12 +95,14 @@ function retainedBytes(measurements) {
   return peak ? { frames, maxima, peak, atlasPeak: completeAtlas ? atlasPeak : null } : null;
 }
 
-function offscreenResources(text, measurements) {
+function logResources(text, measurements) {
   // Match macOS /usr/bin/time -l only. GNU time reports RSS in KiB.
   const rss = /^\s*(\d+)\s+maximum resident set size\s*$/m.exec(text);
+  const footprint = /^\s*(\d+)\s+peak memory footprint\s*$/m.exec(text);
   const cpu = /^\s*([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys\s*$/m.exec(text);
   return {
     peakRssBytes: rss ? Number(rss[1]) : null,
+    ...(footprint && { peakFootprintBytes: Number(footprint[1]) }),
     seconds: cpu ? { wall: +cpu[1], user: +cpu[2], kernel: +cpu[3] } : null,
     retainedBytes: retainedBytes(measurements),
   };
@@ -249,7 +263,7 @@ function panMeasurements(scenario, take, has, legacy, run, selection) {
   return motion;
 }
 
-function selections(measurements, files, run, scenario, trace = [], legacy = false) {
+function selections(measurements, run, scenario, { files, windowCount = files?.length, trace = [], legacy = false }) {
   if (measurements.some(row => "reselect" in row)) throw new Error("Cannot pool reselections with sequential zooms");
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
@@ -257,10 +271,10 @@ function selections(measurements, files, run, scenario, trace = [], legacy = fal
     clocks.some(stage => stage in row) || "pan_step" in row || "fit_tiles" in row || "offset_px" in row);
   const end = events.pop();
   if (end?.leases !== 0 || end.reads !== 0 || "selection" in end ||
-      ("offscreen_finished" in end) !== (files === undefined)) {
+      ("offscreen_finished" in end) !== (windowCount === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
-  const count = files?.length ?? end.offscreen_finished;
+  const count = windowCount ?? end.offscreen_finished;
   if (!Number.isSafeInteger(count) || count < 1 || events.length < count * stages.length) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
@@ -354,25 +368,35 @@ function summarize(rows) {
 export function gpuiZoomReport(inputs, scenario = "zoom") {
   if (!["zoom", "pan", "pan-step"].includes(scenario)) throw new Error("Invalid GPUI zoom scenario");
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
-  const windowed = inputs[0].trimStart().startsWith("{");
+  let source;
   const runs = [];
   const resources = [];
   let sequence;
   let offscreenZoomStart;
   for (const text of inputs) {
-    if (text.trimStart().startsWith("{") !== windowed) throw new Error("Cannot mix window and offscreen runs");
-    if (!windowed) {
+    const kind = text.trimStart().startsWith("{") ? "window-report" :
+      /^(?:smoke complete:|core stopped)/m.test(text) ? "window-log" : "offscreen";
+    source ??= kind;
+    if (kind !== source) throw new Error("Cannot mix GPUI window reports, window logs or offscreen runs");
+    if (kind !== "window-report") {
       const lines = text.split(/\r?\n/);
-      const markers = lines.filter(line => line.startsWith("offscreen_zoom_start="));
-      if (markers.length > 1 || (markers.length && markers[0] !== "offscreen_zoom_start=after_open")) {
-        throw new Error("Invalid offscreen zoom start");
+      const run = runs.length + 1;
+      const options = { trace: lines };
+      if (kind === "window-log") {
+        options.windowCount = windowLogCount(lines, run);
+      } else {
+        const markers = lines.filter(line => line.startsWith("offscreen_zoom_start="));
+        if (markers.length > 1 || (markers.length && markers[0] !== "offscreen_zoom_start=after_open")) {
+          throw new Error("Invalid offscreen zoom start");
+        }
+        const start = markers.length ? "after_open" : "legacy";
+        offscreenZoomStart ??= start;
+        if (start !== offscreenZoomStart) throw new Error("Cannot mix offscreen zoom starts");
+        options.legacy = start === "legacy";
       }
-      const start = markers.length ? "after_open" : "legacy";
-      offscreenZoomStart ??= start;
-      if (start !== offscreenZoomStart) throw new Error("Cannot mix offscreen zoom starts");
-      const measurements = offscreenRows(lines);
-      runs.push(selections(measurements, undefined, runs.length + 1, scenario, lines, start === "legacy"));
-      resources.push(offscreenResources(text, measurements));
+      const measurements = logRows(lines);
+      runs.push(selections(measurements, run, scenario, options));
+      resources.push(logResources(text, measurements));
       continue;
     }
     const { mode, scenario: recorded, files, samples } = JSON.parse(text);
@@ -384,7 +408,8 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
-      runs.push(selections(sample.measurements, files, runs.length + 1, scenario, sample.trace, recorded === undefined));
+      runs.push(selections(sample.measurements, runs.length + 1, scenario,
+        { files, trace: sample.trace, legacy: recorded === undefined }));
       resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
     }
   }
@@ -397,9 +422,10 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
   const group = key => Object.fromEntries(Array.from(Map.groupBy(rows, key),
     ([name, subset]) => [name, summarize(subset)]));
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
-  return { mode: windowed ? "window" : "offscreen", scenario, offscreenZoomStart, timeUnit: "ms", total: summarize(rows),
+  return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, offscreenZoomStart,
+    timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
-    byFormatAndDelay: windowed ? group(row => row.format + "/" + row.delay) : null,
+    byFormatAndDelay: source === "window-report" ? group(row => row.format + "/" + row.delay) : null,
     byReadiness: group(zoomReadiness),
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),

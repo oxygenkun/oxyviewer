@@ -133,6 +133,49 @@ test("accepts offscreen pan steps, checking the same ordering and shutdown as wi
   assert.throws(() => gpuiZoomReport([text], "pan"));
 });
 
+test("replays raw window pan logs with trace and process costs, without guessing the files", () => {
+  const moves = stepRows.map(row => Object.entries(row).map(([k, v]) => `${k}=${v}`).join(" "));
+  const text = ["preview path=/private/photo.JPG", ...lines.slice(0, 4), ...moves, lines[4],
+    "leases=0 reads=0 peak_encoded=0 drain_ms=0.00", "smoke complete: 1 previews",
+    "preview_trace us=1000 event=loupe_stage id=full-1 stage=Selected",
+    "preview_trace us=4500 event=loupe_stage id=full-1 stage=FirstInterimLayer",
+    "preview_trace dropped=0", "core stopped", " 1.23 real  0.56 user  0.07 sys",
+    " 350012  maximum resident set size", " 297123  peak memory footprint"].join("\r\n");
+  const report = gpuiZoomReport([text, text.replace("focus_proxy_ms=20", "focus_proxy_ms=24")], "pan-step");
+  assert.equal(report.mode, "window");
+  assert.equal(report.source, "window-log");
+  assert.equal(report.byFormatAndDelay, null);
+  assert.equal(report.sessions[0].first.format, "unknown");
+  assert.equal(report.sessions[1].first.focus, 24);
+  assert.equal(report.byFirstLayer.interim.selectedToFirstLayerMs.max, 3.5);
+  assert.equal(report.total.rezoom.count, 2);
+  assert.deepEqual(report.sessions[0].resources, {
+    peakRssBytes: 350012, peakFootprintBytes: 297123, retainedBytes: null,
+    seconds: { wall: 1.23, user: 0.56, kernel: 0.07 },
+  });
+  assert.ok(!JSON.stringify(report).includes("private"));
+  assert.throws(() => gpuiZoomReport([text], "pan"));
+  assert.throws(() => gpuiZoomReport([text.replace(moves.at(-1), "")], "pan-step"));
+});
+
+test("requires one complete, drained window per log and keeps manifests and offscreen runs separate", () => {
+  const raw = [...lines.slice(0, -1), "leases=0 reads=0", "smoke complete: 4 previews", "core stopped"].join("\n");
+  assert.equal(gpuiZoomReport([raw]).total.count, 4);
+  for (const input of [log, windowReport]) {
+    assert.throws(() => gpuiZoomReport([raw, input]), /mix/);
+    assert.throws(() => gpuiZoomReport([input, raw]), /mix/);
+  }
+  for (const invalid of [
+    raw.replace("smoke complete: 4 previews", ""), raw.replace("4 previews", "3 previews"),
+    raw.replace("core stopped", ""), raw.replace("core stopped", "Core shutdown timed out"),
+    raw.replace("reads=0", "reads=1"), raw.replace("leases=0", "leases=1"),
+    raw.replace("cancelled=false", "cancelled=true"), raw.replace("core stopped", "core stopped\ncore stopped"),
+    raw.replace("smoke complete: 4 previews\ncore stopped", "core stopped\nsmoke complete: 4 previews"),
+    "preview_trace event=shutdown_timeout\n" + raw, "Preview failed: test\n" + raw,
+    "offscreen_zoom_start=after_open\n" + raw, "offscreen=1\n" + raw, log + "\n" + raw, raw + "\n" + raw,
+  ]) assert.throws(() => gpuiZoomReport([invalid]));
+});
+
 test("splits the same planned delay by window file extension without guessing offscreen formats", () => {
   const win = JSON.parse(windowReport);
   win.files = ["private/a.Cr2", "C:\\private.folder\\b", "c.HIF", "d.NEF", "e.nef"];

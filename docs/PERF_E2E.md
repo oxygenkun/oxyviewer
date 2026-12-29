@@ -617,11 +617,16 @@ node tests/perf/gpui-zoom-report.mjs tests/perf/.reports/gpui-zoom.json
 node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 ```
 
-窗口报告检查文件顺序，按清单扩展名和计划延迟分组到 `byFormatAndDelay`。
+窗口 JSON 报告检查文件顺序，按清单扩展名和计划延迟分组到 `byFormatAndDelay`。
 实际选择到输入的耗时见 `input`。缺少扩展名时格式为 `unknown`。
-离屏输入是 `--perf-zoom --offscreen` 的完整日志，格式分组为 null，
-只含选择编号和数量，需确保照片和顺序相同。两种输入分开运行，使用同一版本、
-场景和缓存条件，保留对应命令。默认只接收逐张放大，平移需要按下文单独指定场景。
+直接运行 `--perf-zoom` 留下的[原始窗口日志](research/2026-12-29-loupe-pan.md#replaying-raw-window-logs)
+也可逐份传入，每份只含一次运行。合并保留标准输出和错误输出。检查进程退出状态，
+复算时还会核对预览总数、`leases=0 reads=0` 和 `core stopped` 的顺序。
+macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprintBytes`，分别看两者，不能相加。
+离屏输入是 `--perf-zoom --offscreen` 的完整日志。两类原始日志均无照片清单，
+格式分组为 null，需按录制命令确认照片和顺序相同。
+报告的 `source` 区分 `window-report`、`window-log` 和 `offscreen`，三者分开运行。
+同组保持版本、场景和缓存条件一致。默认只接收逐张放大，平移需要按下文单独指定场景。
 快速切换或缺少退出记录的日志不能用作逐张放大。
 报告会拒绝错序、阶段缺失或重复、取消和退出租约未归零的记录。
 当运行时开启 `OXY_PREVIEW_TRACE=1`，`byLoupeRequest` 按同进程
@@ -853,14 +858,15 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 间隔。GPUI 的 `pan` 在每张 100% 视口就绪后，移至左上角再回中心，
 分别记录覆盖目标区域的应用帧回调。可交替传入相同的几张照片检查往返。
 
-已有窗口 JSON 或离屏原始日志可[直接复算平移](research/2026-12-29-loupe-pan.md#reusing-gpui-pan-reports)。
+已有窗口 JSON、窗口或离屏原始日志均可[直接复算平移](research/2026-12-29-loupe-pan.md#reusing-gpui-pan-reports)。
 按实际命令选 `--pan`（左上角往返）或 `--pan-step`（横移 1,024 像素往返）。
-新窗口 JSON 会核对 `scenario`。旧报告和离屏日志没有场景名，需按录制命令区分。
+新窗口 JSON 会核对 `scenario`。旧报告和原始日志没有场景名，需按录制命令区分。
 两种平移与普通放大分开运行，切图时序和邻图准备时间不同。
 
 ```sh
 node tests/perf/gpui-zoom-report.mjs --pan tests/perf/.reports/gpui-pan.json
 node tests/perf/gpui-zoom-report.mjs --pan-step tests/perf/.reports/gpui-pan-step.json
+node tests/perf/gpui-zoom-report.mjs --pan-step window1.log window2.log
 ```
 
 `panOut` 和 `panBack` 分别从移动、折返开始计时。`fit` 与 `fitPreview` 共用缩回时刻，
