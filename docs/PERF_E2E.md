@@ -431,17 +431,34 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.51 秒，GPUI 193 项、Core 38 项和媒体层 20 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 1.91 秒，GPUI 196 项、Core 38 项和媒体层 20 项通过，
 17 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 139 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 142 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+只改[连续缩放与导航器](research/2026-12-29-gpui-pressure.md#dragging-the-navigator-between-zoom-steps)、
+[新视口绘制前的远邻预热](research/2026-12-29-gpui-fit-input.md#distant-reads-before-the-new-viewport-is-drawn)
+或[适屏打包与取消](research/2026-12-29-gpui-pressure.md#packing-fit-while-the-selection-can-change)时，
+第一条命令覆盖 11 项，本机复用构建用时 1.02 秒。只改[人物分组读取让行](research/2026-12-29-browse-admission.md#before-the-initial-feature-query)
+时用第二条，4 项用时 0.84 秒。两组均无需照片或窗口。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  next_space_cycle_cannot_reuse a_finished_page_only_releases filmstrip_holds_only_distant_reads \
+  navigator_drag_uses_the_latest_zoom navigator_frame_tracks_pan panning_after_zoom \
+  preview_pixels::packed:: critical_pressure_preserves_the_selected_preview \
+  fitting_the_current_photo_preserves jpeg_conversion_keeps_its_space
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  cancelling_grouping_during_foreground_reads cached_feature_grouping_yields_then_finishes \
+  retrieval_uses_only_confirmed cancellation_during_grouping_read_admission
+```
 
 只改[选中图取用邻图像素](research/2026-12-29-gpui-pressure.md#a-neighbor-finishing-its-digest-after-full)时，
 保留下面前三个过滤词即可。只改[目录发现让行](research/2026-12-29-browse-admission.md#between-two-commits-for-the-same-parent)时，
