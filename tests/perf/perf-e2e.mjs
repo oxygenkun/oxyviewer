@@ -516,6 +516,7 @@ export function zoomSamples(marks, files, pan = false) {
       throw new Error(`Invalid zoom sample for ${file}`);
     }
     return { file, delay: input.delay, base: input.base, focusReady: input.focusReady, fullReady: input.fullReady,
+      selectedToInputMs: Number.isFinite(input.inputMs) && input.inputMs >= 0 ? input.inputMs : null,
       response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed,
       ...Object.fromEntries(steps.map((step, i) => [panMoves[i], step.elapsed])) };
   });

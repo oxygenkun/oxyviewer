@@ -539,7 +539,9 @@ node tests/perf/gpui-zoom-report.mjs tests/perf/.reports/gpui-zoom.json
 node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 ```
 
-窗口报告检查文件顺序。离屏输入是 `--perf-zoom --offscreen` 的完整日志，
+窗口报告检查文件顺序，按清单扩展名和计划延迟分组到 `byFormatAndDelay`。
+实际选择到输入的耗时见 `input`。缺少扩展名时格式为 `unknown`。
+离屏输入是 `--perf-zoom --offscreen` 的完整日志，格式分组为 null，
 只含选择编号和数量，需确保照片和顺序相同。两种输入分开运行，使用同一版本、
 场景和缓存条件，保留对应命令。不能用快速切换、平移或缺少退出记录的日志。
 报告会拒绝错序、阶段缺失或重复、取消和退出租约未归零的记录。
@@ -638,7 +640,9 @@ node tests/perf/zoom-report.mjs tests/perf/.reports/zoom-pan.run1.json
 标识、选择顺序、时序和完成状态，拒绝重复时间戳。内置快速检查沿用归档清单，自定义场景
 以第一份报告的照片序列为准。版本、介质、负载及实际文件内容需另行核对。
 JSON 保留每轮逐项样本，按输入延迟和扩展名加延迟分别统计次数、P50、P95 和最大值。
-响应区分有无底图，焦点就绪和 Full 就绪分别计数。样本不足时查看原始值。
+实际从选择到输入的耗时见 `selectedToInputMs`，缺失的记录不计入该分布，仍保留在计划延迟组。
+响应区分有无底图，`focusReadyRate` 和 `fullReadyRate` 分别按组内总数统计输入时
+可画焦点和 Full 的比例，不能据此推断磁盘缓存冷热。样本不足时查看原始值。
 离线汇总和带 `expectedZoomFiles` 的窗口检查发现 `image:error`、HEIF 监听或启动失败、
 缓存图片失败、后端失败、瓦片错误或覆盖不全时，即使最终几何正确也以非零状态退出。
 按事件计数，同次交付可能出现多条错误。正常清理和主动取消不算失败。完整轮次的计时仍保留。

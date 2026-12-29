@@ -1,5 +1,6 @@
 // One comparable set of saved GPUI zoom runs. Never pool simulated and window frames.
 import { readFileSync } from "node:fs";
+import { win32 } from "node:path";
 import { distribution, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
@@ -124,17 +125,17 @@ function neighborWork(rows) {
   return { current: work(decodes.filter(e => e.current)), superseded: work(decodes.filter(e => !e.current)) };
 }
 
-function selections(measurements, expected, run, trace = []) {
+function selections(measurements, files, run, trace = []) {
   const events = measurements.filter(row =>
     "leases" in row || "reads" in row || "offscreen_finished" in row ||
     ("selection" in row && !("neighbor" in row) && !("original" in row) && !("predecoded" in row)) ||
     stages.some(stage => stage in row));
   const end = events.pop();
   if (end?.leases !== 0 || end.reads !== 0 || "selection" in end ||
-      ("offscreen_finished" in end) !== (expected === undefined)) {
+      ("offscreen_finished" in end) !== (files === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
-  const count = expected ?? end.offscreen_finished;
+  const count = files?.length ?? end.offscreen_finished;
   if (!Number.isSafeInteger(count) || count < 1 || events.length !== count * stages.length) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
@@ -164,7 +165,10 @@ function selections(measurements, expected, run, trace = []) {
     const pair = requests.get(String(selection)) ?? {};
     // Compare only trace timestamps. Never substitute a rounded probe measurement.
     const selectedToFirstLayerMs = elapsedMs(pair.Selected, pair.FirstLayer);
-    return { run, selection, delay, base: base === "true", fullReady: ready === "true",
+    // A saved window report can come from either OS. Never expose a path
+    // component after a dotted directory, even for extensionless files.
+    const format = win32.extname(files?.[i] ?? "").slice(1).toUpperCase() || "unknown";
+    return { run, selection, format, delay, base: base === "true", fullReady: ready === "true",
       loupeRequest: Number.isSafeInteger(pair.loupe) && pair.outcome ? pair.outcome : "unknown",
       loupeToFullRequestMs: elapsedMs(pair.loupe, pair.full),
       firstLayer: selectedToFirstLayerMs === null ? "unknown" : pair.firstLayer,
@@ -223,7 +227,7 @@ export function gpuiZoomReport(inputs) {
     }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
-      runs.push(selections(sample.measurements, files.length, runs.length + 1, sample.trace));
+      runs.push(selections(sample.measurements, files, runs.length + 1, sample.trace));
       resources.push({ peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null });
     }
   }
@@ -234,6 +238,7 @@ export function gpuiZoomReport(inputs) {
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
   return { mode: windowed ? "window" : "offscreen", offscreenZoomStart, timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
+    byFormatAndDelay: windowed ? group(row => row.format + "/" + row.delay) : null,
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], last: run.at(-1),

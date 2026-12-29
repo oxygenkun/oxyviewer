@@ -47,6 +47,25 @@ test("keeps window samples separate, omits paths and checks the saved sequence",
   assert.throws(() => gpuiZoomReport([windowReport.replace('"reads":0', '"reads":1')]), /leases/);
 });
 
+test("splits the same planned delay by window file extension without guessing offscreen formats", () => {
+  const win = JSON.parse(windowReport);
+  win.files = ["private/a.Cr2", "C:\\private.folder\\b", "c.HIF", "d.NEF", "e.nef"];
+  for (const sample of win.samples) {
+    sample.measurements.splice(-1, 0, ...measurements.slice(0, 5).map(row => ({ ...row, selection: 5 })));
+  }
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  assert.equal(report.byDelay[0].count, 4);
+  assert.equal(report.byFormatAndDelay["CR2/0"].count, 2);
+  assert.equal(report.byFormatAndDelay["NEF/0"].input.max, 1);
+  assert.equal(report.byFormatAndDelay["NEF/500"].fullReadyRate, 1);
+  assert.equal(report.byFormatAndDelay["unknown/50"].count, 2);
+  assert.equal(report.sessions[1].last.format, "NEF");
+  assert.ok(!JSON.stringify(report).includes("private"));
+  const offscreen = gpuiZoomReport([log]);
+  assert.equal(offscreen.sessions[0].first.format, "unknown");
+  assert.equal(offscreen.byFormatAndDelay, null);
+});
+
 test("separates first drawable time from zoom response within the same delay", () => {
   const cold = log.replace("response_proxy_ms=10", "response_proxy_ms=18");
   const warm = log.replace("base=false", "base=true");

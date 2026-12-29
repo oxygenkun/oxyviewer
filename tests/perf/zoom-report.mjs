@@ -8,10 +8,13 @@ import smoke from "./zoom-smoke.json" with { type: "json" };
 function summarize(rows) {
   const metrics = ["focus", "visible", "full"];
   if ("corner" in rows[0]) metrics.push(...panMoves);
+  const focusReady = rows.filter(row => row.focusReady).length;
+  const fullReady = rows.filter(row => row.fullReady).length;
   return {
     count: rows.length,
-    focusReady: rows.filter(row => row.focusReady).length,
-    fullReady: rows.filter(row => row.fullReady).length,
+    focusReady, focusReadyRate: focusReady / rows.length,
+    fullReady, fullReadyRate: fullReady / rows.length,
+    selectedToInputMs: distribution(rows.map(row => row.selectedToInputMs).filter(Number.isFinite)),
     ...zoomResponses(rows),
     ...Object.fromEntries(metrics.map(key => [key, distribution(rows.map(row => row[key]))])),
   };

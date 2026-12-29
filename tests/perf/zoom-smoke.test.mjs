@@ -35,7 +35,7 @@ test("short zoom runs keep same-frame milestones and individual selections", () 
   const marks = [...sample(), { name: "image:loaded" }, ...sample(2, "two.ARW", 50)];
   const rows = zoomSamples(marks, ["one.HIF", "two.ARW"]);
   assert.deepEqual(rows[0], { file: "one.HIF", delay: 0, base: true, focusReady: false, fullReady: false,
-    response: 0, focus: 12, visible: 12, full: 35 });
+    selectedToInputMs: null, response: 0, focus: 12, visible: 12, full: 35 });
   assert.equal(rows[1].file, "two.ARW");
 });
 
@@ -110,11 +110,27 @@ test("offline zoom reports separate missing bases, focus, visible coverage and F
   assert.equal(report.total.visible.p95, 23);
   assert.equal(report.total.full.p95, 35);
   assert.equal(report.byDelay[0].focusReady, 1);
+  assert.equal(report.byDelay[0].focusReadyRate, 0.5);
   assert.equal(report.byDelay[0].fullReady, 0);
   assert.equal(report.byFormatAndDelay["ARW/50"].fullReady, 1);
+  assert.equal(report.byFormatAndDelay["ARW/50"].fullReadyRate, 0.5);
   assert.equal(report.byDelay[50].responseWithoutBase, null);
   assert.equal(report.sessions[1].samples[0].visible, 23);
   assert.equal(JSON.stringify(report).includes("one.HIF"), false);
+});
+
+test("keeps actual WebView input times independent of planned delays and omits unavailable durations", () => {
+  const a = session("a");
+  const b = session("b");
+  a.marks[1].detail.inputMs = 31;
+  b.marks[1].detail.inputMs = 0;
+  b.marks[7].detail.inputMs = -1;
+  const report = zoomReport([a, b]);
+  assert.deepEqual(report.byDelay[0].selectedToInputMs, { count: 2, p50: 0, p95: 31, max: 31 });
+  assert.equal(report.byFormatAndDelay["ARW/50"].selectedToInputMs, null);
+  assert.equal(report.total.selectedToInputMs.count, 2);
+  assert.equal(report.sessions[0].samples[0].selectedToInputMs, 31);
+  assert.equal(report.sessions[1].samples[1].selectedToInputMs, null);
 });
 
 test("offline zoom reports retain timings and flag failed loads even with a correct final frame", () => {
