@@ -1100,14 +1100,14 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
-        let before = warm.retained_bytes();
+        let (before, _) = warm.retained_sample();
         let pressure = services.pressure_handler();
         pressure(MemoryPressure::Critical);
         let deadline = Instant::now() + Duration::from_secs(2);
         while warm.contains(&paths[1]) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
         }
-        let after = warm.retained_bytes();
+        let (after, _) = warm.retained_sample();
         let [near, far] = paths.each_ref().map(|path| {
             let (w, h) = image::image_dimensions(path).unwrap();
             w as usize * h as usize * 4

@@ -40,7 +40,7 @@ function logRows(lines) {
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
       if (!pair || Object.hasOwn(row, pair[1])) throw new Error("Malformed or duplicate GPUI field");
-      if ((atlasFields.includes(pair[1]) || pair[1] === "metal_bytes" || pair[1] === "peak_encoded") &&
+      if ((atlasFields.includes(pair[1]) || ["metal_bytes", "peak_encoded", "trace_us"].includes(pair[1])) &&
           (!/^\d+$/.test(pair[2]) || !Number.isSafeInteger(Number(pair[2])))) {
         throw new Error(`Invalid ${pair[1]} measurement`);
       }
@@ -62,9 +62,22 @@ function windowLogCount(lines, run) {
   return Number(count);
 }
 
+// A worker holds its source through the last send. Prepared frames move
+// into the UI, so their original capacity would count merged tiles twice.
+function liveSource(row, pair) {
+  const buffer = pair?.storage;
+  if (!buffer || buffer.storage === "Tiles") return null;
+  const { Selected, FullPixelsReady, FullTilesSent, SelectionEnded } = pair;
+  if (![Selected, FullPixelsReady, FullTilesSent, SelectionEnded].every(Number.isSafeInteger)) return null;
+  // The events and sample use a truncated microsecond clock. Ties at
+  // either boundary cannot establish that the worker held these pixels.
+  return Selected <= FullPixelsReady && FullPixelsReady < row.trace_us &&
+    row.trace_us < FullTilesSent && row.trace_us < SelectionEnded ? buffer : null;
+}
+
 // The headless probe deduplicates image IDs within each frame. Never add
 // independent maxima, and keep these logical sizes separate from process RSS.
-function retainedBytes(measurements) {
+function retainedBytes(measurements, requests) {
   const owners = ["recent", "neighbors", "grid", "photo", "tiles", "interim"];
   const maxima = Object.fromEntries(owners.map(key => [key, 0]));
   let peak = null;
@@ -74,6 +87,8 @@ function retainedBytes(measurements) {
   let metalPeak = null;
   let completeMetal = true;
   let frames = 0;
+  let timed = 0;
+  let sourceOverlapPeak = null;
   for (const row of measurements) {
     if (!("offscreen" in row)) continue;
     // Earlier captures omitted some owners. A partial sum would be misleading.
@@ -89,6 +104,16 @@ function retainedBytes(measurements) {
     frames++;
     if (!peak || total > peak.total) {
       peak = { selection: row.offscreen, total, ...Object.fromEntries(owners.map(key => [key, row[key]])) };
+    }
+    if ("trace_us" in row) {
+      timed++;
+      const source = liveSource(row, requests.get(String(row.offscreen)));
+      if (source && (!sourceOverlapPeak || total + source.pixelBytes > sourceOverlapPeak.total)) {
+        const combined = total + source.pixelBytes;
+        if (!Number.isSafeInteger(combined)) throw new Error("Invalid source overlap bytes");
+        sourceOverlapPeak = { selection: row.offscreen, traceUs: row.trace_us, storage: source.storage,
+          sourceBytes: source.pixelBytes, logicalBytes: total, tiles: row.tiles, total: combined };
+      }
     }
     // Warm samples both owners under one lock. Their combined usage can
     // peak in a different frame from either owner or all retained pixels.
@@ -109,11 +134,13 @@ function retainedBytes(measurements) {
         atlasBytes: atlasFields.every(key => key in row) ? row.atlas_bytes : null };
     }
   }
-  return peak ? { frames, maxima, peak, warmPeak, atlasPeak: completeAtlas ? atlasPeak : null,
+  return peak ? { frames, maxima, peak, warmPeak,
+    ...(timed > 0 && { sourceOverlapPeak: timed === frames ? sourceOverlapPeak : null }),
+    atlasPeak: completeAtlas ? atlasPeak : null,
     metalPeak: completeMetal ? metalPeak : null } : null;
 }
 
-function logResources(text, measurements) {
+function logResources(text, measurements, requests) {
   // Match macOS /usr/bin/time -l only. GNU time reports RSS in KiB.
   const rss = /^\s*(\d+)\s+maximum resident set size\s*$/m.exec(text);
   const footprint = /^\s*(\d+)\s+peak memory footprint\s*$/m.exec(text);
@@ -122,7 +149,7 @@ function logResources(text, measurements) {
     peakRssBytes: rss ? Number(rss[1]) : null,
     ...(footprint && { peakFootprintBytes: Number(footprint[1]) }),
     seconds: cpu ? { wall: +cpu[1], user: +cpu[2], kernel: +cpu[3] } : null,
-    retainedBytes: retainedBytes(measurements),
+    retainedBytes: retainedBytes(measurements, requests),
   };
 }
 
@@ -479,7 +506,7 @@ function targetAtInput({ focus_ready: focus, viewport_ready: viewport }) {
 }
 
 function selections(measurements, run, scenario, {
-  resources, files, windowCount = files?.length, trace = [], legacy = false,
+  resources, files, windowCount = files?.length, trace = [], legacy = false, text,
 }) {
   const interval = navigationIntervals.get(scenario);
   if (measurements.some(row => ("focus_ready" in row || "viewport_ready" in row) && !("input_ms" in row))) {
@@ -502,6 +529,8 @@ function selections(measurements, run, scenario, {
       ("offscreen_finished" in end) !== (windowCount === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
+  const requests = loupeRequests(trace);
+  if (text !== undefined) resources = logResources(text, measurements, requests);
   // The registry counts encoded payload lengths until the lease report.
   // File-backed entries contribute zero. This peak has no frame or selection.
   if ("peak_encoded" in end) {
@@ -520,7 +549,6 @@ function selections(measurements, run, scenario, {
   if (!Number.isSafeInteger(count) || count < 1 || events.length < minimum) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
-  const requests = loupeRequests(trace);
   const { grouped: neighbors, joined } = neighborDecodes(measurements, count);
   const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
   // Only a selected Full consuming the pixels is a hit. Older markers had no selection ID.
@@ -644,7 +672,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     if (kind !== "window-report") {
       const lines = text.split(/\r?\n/);
       const run = sessions.length + 1;
-      const options = { trace: lines };
+      const options = { trace: lines, text };
       if (kind === "window-log") {
         options.windowCount = windowLogCount(lines, run);
       } else {
@@ -658,7 +686,6 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
         options.legacy = start === "legacy";
       }
       const measurements = logRows(lines);
-      options.resources = logResources(text, measurements);
       sessions.push(selections(measurements, run, scenario, options));
       continue;
     }

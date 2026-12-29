@@ -264,10 +264,11 @@ impl Warm {
     }
 
     #[cfg(any(test, feature = "quality-check"))]
-    pub(crate) fn retained_bytes(&self) -> (usize, usize) {
+    pub(crate) fn retained_sample(&self) -> ((usize, usize), std::time::Instant) {
         let state = self.0.lock().unwrap();
         let recent = state.recent.bytes();
-        (recent, state.used() - recent)
+        // Anchor the sample before a worker can move a neighbor into Full.
+        ((recent, state.used() - recent), std::time::Instant::now())
     }
 
     pub fn clear(&self) {

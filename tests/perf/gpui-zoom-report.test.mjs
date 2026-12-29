@@ -629,6 +629,44 @@ function stage(selection, us, name) {
   return `preview_trace us=${us} event=loupe_stage id=full-${selection} stage=${name}`;
 }
 
+test("adds only the selected worker's live source to pixels held in the same frame", () => {
+  const frame = (id, us, tiles) =>
+    `offscreen=${id} recent=10 neighbors=20 grid=5 photo=25 tiles=${tiles} interim=0 trace_us=${us}`;
+  const source = (id, storage, bytes) => [stage(id, 100, "Selected"),
+    stage(id, 200, `FullPixelsReady storage=${storage} input_bytes=2000 pixel_bytes=${bytes}`),
+    stage(id, 500, "FullTilesSent"), stage(id, 600, "SelectionEnded")];
+  const raw = [...source(1, "Rgb", 150), frame(1, 250, 8), frame(1, 400, 40), frame(1, 550, 200),
+    ...source(2, "Tiles", 300), frame(2, 350, 200),
+    ...source(3, "Rgba", 100), frame(3, 300, 60), "preview_trace dropped=0", log].join("\n");
+  const read = text => gpuiZoomReport([text]).sessions[0].resources.retainedBytes;
+  const report = read(raw);
+  assert.equal(report.peak.total, 260);
+  assert.deepEqual(report.sourceOverlapPeak, {
+    selection: 1, traceUs: 400, storage: "Rgb", sourceBytes: 150, logicalBytes: 100, tiles: 40, total: 250,
+  });
+  assert.equal(read(raw.replace("=Rgb ", "=Transposed ")).sourceOverlapPeak.storage, "Transposed");
+  assert.equal(read(raw.replace("=Rgb ", "=Tiles ")).sourceOverlapPeak.storage, "Rgba");
+  assert.equal(read(raw.replace("dropped=0", "dropped=1")).sourceOverlapPeak, null);
+  assert.equal(read(raw.replace(" trace_us=250", "")).sourceOverlapPeak, null);
+  assert.throws(() => read(raw.replace("trace_us=400", "trace_us=-1")), /trace_us/);
+  assert.throws(() => read(raw.replace("pixel_bytes=150", "pixel_bytes=9007199254740991")), /bytes/);
+});
+
+test("requires the complete source lifetime and excludes ambiguous microsecond boundaries", () => {
+  const ready = stage(1, 20, "FullPixelsReady storage=Rgb input_bytes=12 pixel_bytes=30");
+  const sent = stage(1, 40, "FullTilesSent");
+  const peak = (us, events, id = 1) => gpuiZoomReport([[log, stage(1, 10, "Selected"),
+    ...events, stage(1, 60, "SelectionEnded"), "preview_trace dropped=0",
+    `offscreen=${id} recent=1 neighbors=2 grid=3 photo=4 tiles=5 interim=0 trace_us=${us}`]
+    .join("\n")]).sessions[0].resources.retainedBytes.sourceOverlapPeak;
+  assert.equal(peak(30, [sent, ready]).total, 45);
+  for (const us of [19, 20, 40, 41]) assert.equal(peak(us, [ready, sent]), null);
+  for (const incomplete of [[ready], [sent], [ready, ready, sent], [ready, sent, sent]]) {
+    assert.equal(peak(30, incomplete), null);
+  }
+  assert.equal(peak(30, [ready, sent], 2), null);
+});
+
 test("separates Full file reads, selected host decoding, tile delivery and work after leaving", () => {
   const trace = [
     stage(1, 1000, "Selected"), stage(1, 1100, "FullReadStarted"), stage(1, 2100, "FullBytesReady"),

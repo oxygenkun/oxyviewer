@@ -386,3 +386,54 @@ could still stall. The first viewport in the larger group took
 871.05/853.96/866.20 and 874.60/877.92/871.71 ms. There was no
 consistent improvement across groups. Keep the existing queue limit
 and discard the trial and its per-tile timers.
+
+## Full source pixels during tile delivery
+
+The earlier [frame samples](2026-12-29-gpui-pressure.md#measuring-the-shared-cache)
+account for six owners. During conversion the worker also holds an RGB,
+transposed RGB or RGBA source. Record the instant of the existing warm
+cache snapshot inside its lock, then convert it to the preview clock
+outside the lock. The UI image set is fixed during that sample. Only
+the offscreen diagnostic emits the field when preview tracing is enabled.
+This uses no extra trace slots, timers or polling.
+
+For each selection, require a unique source capacity and both ends of
+the delivery interval. Keep samples strictly between the pixel and
+final-send events, before selection retirement. Match by ID within one
+process. The worker still owns the source at each such sample. Skip
+prepared frames because each transferred frame becomes a UI tile.
+The [report](../PERF_E2E.md#选择后立即放大) keeps the existing logical
+peak and separately reports the largest observed sum during overlap.
+
+Run the diagnostic build from `33ddf5de` plus this measurement on the
+M1 with the trace, atlas and offscreen flags above. Use four separate
+`--perf-zoom` processes and a fifth `--perf-rapid` process with
+`OXY_GPUI_SLOW_TOUR=1`. The table lists the file stems in order and
+MiB at the frame of maximum overlap in each session. Tiles are already
+included in the six owners. RSS is the separate process peak from
+`/usr/bin/time -l`.
+
+| Camera files | Overlap frames / all | Source | Merged tiles | Six owners | Sum at overlap | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| L0104435 then DSCF0187 | 15 / 74 | 172.28 | 217.62 | 293.63 | 465.92 | 1160.86 |
+| 2043.ARW | 6 / 62 | 160.89 | 156.03 | 167.68 | 328.58 | 1017.42 |
+| nikon_z50 | 2 / 11 | 59.13 | 49.00 | 50.67 | 109.80 | 474.64 |
+| DSC01419.HIF | 0 / 27 | — | — | — | — | 1535.02 |
+| sony_fx3 then canon_eos_r6 | 0 / 27 | — | — | — | — | 492.61 |
+
+The first JPEG had nine overlapping frames and the second had six.
+The six-owner peak of 305.72 MiB in that session occurred on a different
+frame. For RAW the 160.89 MiB is the decoded result in GPUI, after
+sensor development. Metal device allocations reached 3174.61 MiB in
+that run, while the image atlas peaked at 23.16 MiB. The native HIF
+delivered its own tiles. FX3's entire conversion ran between samples at
+168.832 and 210.010 ms. R6 moved 79,847,424 bytes of prepared frames.
+A missing overlap cannot establish zero temporary memory.
+
+The five sessions ended with zero trace drops, outstanding reads and
+leases. Recomputing the 201 frame samples independently matched all
+three observed peaks. Six older window logs and six older offscreen
+logs with 240 zooms reproduced byte-identical reports. The 93 reporting
+tests passed, including missing and duplicate events and boundary ties.
+Queued tiles, other workers, allocations inside codecs and between-frame
+peaks remain outside this measurement.

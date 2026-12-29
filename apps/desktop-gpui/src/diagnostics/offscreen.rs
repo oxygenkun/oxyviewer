@@ -82,6 +82,8 @@ fn sample(
     atlas: Option<&dyn PlatformAtlas>,
     metal_bytes: Option<usize>,
 ) -> Result<(), String> {
+    use std::fmt::Write;
+
     let mut seen = HashSet::new();
     let mut bytes = |image: &RenderImage| unique_bytes(&mut seen, image);
     let photo = view.photo.as_ref().map_or(0, |p| bytes(&p.image));
@@ -94,7 +96,7 @@ fn sample(
         .flatten()
         .map(|t| bytes(&t.image))
         .sum();
-    let (recent, neighbors) = view.services.warm.retained_bytes();
+    let ((recent, neighbors), sampled_at) = view.services.warm.retained_sample();
     let mut extra = if let Some(atlas) = atlas {
         let AtlasUsage {
             images,
@@ -106,8 +108,15 @@ fn sample(
         String::new()
     };
     if let Some(bytes) = metal_bytes {
-        use std::fmt::Write;
         write!(extra, " metal_bytes={bytes}").unwrap();
+    }
+    if let Some(us) = view
+        .services
+        .core
+        .queue_diagnostics
+        .preview_trace_timestamp_us(sampled_at)
+    {
+        write!(extra, " trace_us={us}").unwrap();
     }
     println!(
         "offscreen={} recent={recent} neighbors={neighbors} grid={grid} photo={photo} tiles={tiles} interim={interim}{extra}",

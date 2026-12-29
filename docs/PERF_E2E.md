@@ -852,6 +852,14 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 它按同一帧、同一次加锁读取的 `recent` 和 `neighbors` 之和选取峰值，保留两项构成与选择编号。
 缺少离屏像素采样时 `retainedBytes` 为 `null`。
 
+用 `OXY_PREVIEW_TRACE=1` 采集离屏放大时，每帧的 `trace_us` 沿用工作线程的时钟。
+[`retainedBytes.sourceOverlapPeak`](research/2026-12-29-gpui-fit-input.md#full-source-pixels-during-tile-delivery)
+只在同一选择的 `FullPixelsReady` 和 `FullTilesSent` 之间取样，排除端点和选择结束后的样本。
+`total` 是源图容量 `sourceBytes` 与同帧六类逻辑像素 `logicalBytes` 之和。
+其中 `tiles` 已计入逻辑像素。预读成品瓦片转移所有权，不能再计为整图源。
+未观测到重叠、缺少部分帧时钟或追踪丢行时该项为 `null`。旧日志缺少帧时钟时省略该项。
+结果不含未合并的瓦片和解码器内部缓冲，与设备分配、编码缓存和 RSS 分列。
+
 窗口结束记录含 `peak_encoded` 时，`resources.peakEncodedBytes` 表示该会话媒体注册表中
 同时保留的编码数据长度峰值。文件型条目贡献为零。未记录时省略此字段，实测零保留。
 它不包含读取文件时的临时缓冲，也没有对应的帧号。不能与像素峰值或 RSS 相加。

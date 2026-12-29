@@ -132,6 +132,11 @@ pub struct QueueDiagnostics {
 }
 
 impl QueueDiagnostics {
+    /// Match a host sample to preview events without consuming a trace slot.
+    pub fn preview_trace_timestamp_us(&self, sampled_at: Instant) -> Option<u128> {
+        super::preview::trace::timestamp_us(Some(sampled_at))
+    }
+
     /// Snapshot at the end of an isolated replay, outside the timed interval.
     pub fn preview_trace(&self) -> Option<String> {
         super::preview::trace::report()

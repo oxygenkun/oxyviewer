@@ -112,7 +112,7 @@ pub(crate) fn session_id(value: &str) -> Option<String> {
     TRACE.as_ref().map(|_| id(value).to_owned())
 }
 
-pub(super) fn timestamp_us(instant: Option<Instant>) -> Option<u128> {
+pub(in crate::resources) fn timestamp_us(instant: Option<Instant>) -> Option<u128> {
     Some(
         instant?
             .checked_duration_since(TRACE.as_ref()?.start)?
