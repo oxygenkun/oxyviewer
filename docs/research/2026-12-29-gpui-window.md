@@ -668,3 +668,61 @@ eligible replies on this forward path. Focus was 416.5 ms in all six.
 Every run made 12 thumbnail requests and drained leases and reads.
 The between-build difference remains unexplained. Only the controlled
 reversal test demonstrates the saved cancellation.
+
+## Distant thumbnails before the first JPEG tile
+
+Protect the interval between a drawable base and the first zoom tile
+by withholding the speculative prefix. Selection, visible and nearby
+requests can still run. Active calls keep their slots. The filter,
+retry and directory cursors resume after the first tile or on leaving
+zoom. Use the real loaded prefix for snapshot gaps. Leave a missing
+base and other formats on the previous path, including
+[the rejected HIF case](2026-12-29-heif-delivery.md#holding-distant-thumbnails-during-zoom).
+
+On the local M1 SSD use GPUI Release without quality checks. Compare
+one binary with the hold disabled and enabled, alternating AB, BA, AB,
+one fresh profile per window. No OS cache flush. Replay `--perf-zoom`
+at 0/50/150/500 ms in the following order, with preview and lease
+tracing. Count starts first, then check response and focus independently.
+
+```sh
+c=tests/fixtures/cameras
+OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 target/release/oxyviewer-gpui --perf-zoom \
+  "$c/L0104435.JPG" "$c/DSCF0187.JPG" "$c/DSCF1025.JPG" "$c/DSC_0019.JPG" \
+  "$c/DSC_0293.JPG" "$c/P1013828.JPG" "$c/canon_eos_1d_x_mark_iii.JPG" \
+  "$c/canon_eos_2000d.JPG" "$c/canon_eos_200d.JPG" "$c/canon_eos_250d.JPG"
+```
+
+All three pairs moved all four Preload starts past the first
+FirstTileMerged. Every run had ten thumbnail starts, nine bases at
+input and one Full ready. All 60 operations finished. The first
+selection always lacked a base. The hold can only start *after* its
+first image arrives. Times in ms, nearest rank for percentiles.
+
+| Metric | Original | Hold |
+| --- | --- | --- |
+| First response by run | 473, 397, 448 | 498, 415, 400 |
+| First focus by run | 1107, 1014, 1081 | 1098, 1031, 1015 |
+| Last focus by run | 317, 317, 300 | 317, 300, 300 |
+| Response with base P50 / P95 / max | 16.6 / 16.6 / 16.6 | 16.6 / 16.6 / 16.6 |
+| Focus with base P50 / P95 / max | 283.3 / 699.8 / 716.4 | 283.3 / 699.7 / 716.4 |
+| All focus P50 / P95 / max | 300.0 / 1081.0 / 1106.8 | 283.3 / 1031.3 / 1098.3 |
+| All viewport P50 / P95 / max | 300.0 / 1081.1 / 1106.8 | 283.4 / 1031.8 / 1098.3 |
+| CPU seconds by run | 7.459, 7.115, 7.442 | 7.252, 7.358, 7.347 |
+
+The result supports moving work, with no reduction in total starts.
+Initial response and focus have too few observations to claim a gain.
+With the trial switch removed the same order still started zero distant
+reads before detail, then four. First response was 415 ms and focus
+1065 ms. Last response was 16.62 ms and focus 299.94 ms. The three
+[rapid checks](#a-completed-thumbnail-before-selection) on this final
+build all reached focus in 416.5 ms. Zoom and rapid checks drained all
+leases. No dropped events.
+
+One separate 36-photo window reached all three cold viewports in
+482/166/398 ms and finished warming in 1232 ms. Hot scroll P50/P95/max
+was 16.67/16.69/16.70 ms, with zero repeat requests, errors or intervals
+over 50 ms. The six-camera service check passed for the first three
+JPEGs, Canon R6, Nikon Z50 and DSC01419.HIF. First and repeat preview
+P95 were 408.46 and 5.30 ms, under the 800 and 150 ms service limits.
+They exclude presentation. The GPUI quality run also passed.

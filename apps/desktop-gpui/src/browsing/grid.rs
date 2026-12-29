@@ -494,9 +494,10 @@ impl Viewer {
         if let Some(first) = self.session.matches_changed_from.take() {
             self.grid.thumbnails.matches_changed(first);
         }
+        let has_base = !self.grid.shown && self.loupe_base().is_some();
         let waiting_for = if !self.grid.shown
             && self.error.is_none()
-            && (self.loupe_base().is_none() || self.loupe.waiting_for_detail(self.zoom))
+            && (!has_base || self.loupe.waiting_for_detail(self.zoom))
         {
             self.session
                 .current()
@@ -513,6 +514,13 @@ impl Viewer {
         // page, one warm reader may progress and selection can always advance.
         let awaiting_viewport = (self.video.is_none() || self.gallery_video)
             && self.grid.awaiting_viewport(self.session.visible.len());
+        let prefix = self.session.prefix();
+        let gaps = snapshot && self.grid.order_for_thumbnails(&self.session).len() > prefix;
+        let warm_prefix = ThumbnailSchedule::warm_prefix(
+            prefix,
+            waiting_for,
+            has_base && self.loupe.tiles.is_empty(),
+        );
         // Reorder outstanding work even when all four slots are occupied or
         // the loupe is holding back further background requests.
         self.reorder_thumbnails(snapshot);
@@ -522,9 +530,9 @@ impl Viewer {
             .defer_background(waiting_for, missing_page || awaiting_viewport)
             && let Some((index, priority)) = self.grid.next(
                 self.grid.order_for_thumbnails(&self.session),
-                self.session.prefix(),
+                warm_prefix,
                 self.session.filtered().then_some(&self.session.visible),
-                snapshot,
+                gaps,
             )
         {
             let priority = thumbnail_priority(priority, self.video.is_some(), self.gallery_video);

@@ -440,6 +440,14 @@ Decoder scratch, active tiles and textures still have independent costs.
 A normal selection, a smaller image, an unverified original or insufficient
 headroom keeps the previous start time.
 
+Once a JPEG base can be drawn, explicit zoom also [holds new distant
+thumbnail reads](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+until the first detail tile. The visible filmstrip and nearby requests
+stay eligible. An M1 window comparison moved four reads per session out
+of that interval with no change in total thumbnail starts. The slowest
+initial response increased from 473 to 498 ms. Keep initial response
+separate from the 16.6 ms P95 once a base is ready.
+
 Both requests retain their own admission and lease checks. Only a matching
 selection, projection, source and geometry can share the fitted worker's
 still-live compressed input. The selection holds a weak reference. When

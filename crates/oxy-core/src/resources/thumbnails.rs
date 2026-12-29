@@ -220,9 +220,20 @@ impl ThumbnailSchedule {
         self.preferred = self.preferred.min(first);
     }
 
+    /// Hold speculative reads between a drawable JPEG base and the first
+    /// zoom tile. A zero prefix leaves selection, visible and nearby work
+    /// eligible without consuming a filtered index, retry or warm cursor.
+    pub fn warm_prefix(loaded: usize, waiting_for: Option<AssetKind>, base_only: bool) -> usize {
+        if waiting_for == Some(AssetKind::Jpeg) && base_only {
+            0
+        } else {
+            loaded
+        }
+    }
+
     /// Leave capacity for a missing viewport page or the JPEG loupe's
-    /// first frame and zoom detail. Keep one reader making progress and
-    /// always let a new selection take a free slot.
+    /// first frame and zoom detail. Admit at most one background reader
+    /// and always let a new selection take a free slot.
     pub fn defer_background(&self, waiting_for: Option<AssetKind>, missing_page: bool) -> bool {
         (missing_page || waiting_for == Some(AssetKind::Jpeg))
             && !self.pending.is_empty()
@@ -578,6 +589,44 @@ mod tests {
             );
             schedule.clear(service);
         });
+    }
+
+    #[test]
+    fn filmstrip_holds_only_distant_reads_between_jpeg_base_and_first_detail() {
+        use PreviewPriority::{Nearby, Preload, Visible};
+        let jpeg = Some(AssetKind::Jpeg);
+        let order = [0, 1, 2, 3, 4, 5, 6];
+        let held = ThumbnailSchedule::warm_prefix(order.len(), jpeg, true);
+        let mut schedule = ThumbnailSchedule {
+            warm: 1,
+            preferred: 2,
+            retries: BTreeSet::from([0]),
+            ..Default::default()
+        };
+        let matches = Some(&order[2..]);
+        for (missing, expected) in [(5, Some(Visible)), (4, Some(Nearby)), (2, None), (0, None)] {
+            assert_eq!(
+                schedule.next(&order, 5..6, 1, held, matches, |i| i != missing),
+                expected.map(|priority| (missing, priority))
+            );
+        }
+        assert_eq!((schedule.warm, schedule.preferred), (1, 2));
+        assert!(schedule.retries.contains(&0));
+        // The first tile, a return to Fit or a different format restores
+        // the previous prefix. A missing base never put it on hold.
+        let loaded = order.len();
+        assert_eq!(ThumbnailSchedule::warm_prefix(loaded, jpeg, false), loaded);
+        assert_eq!(ThumbnailSchedule::warm_prefix(loaded, None, true), loaded);
+        assert_eq!(
+            ThumbnailSchedule::warm_prefix(loaded, Some(AssetKind::Heif), true),
+            loaded
+        );
+        for expected in [2, 0, 1] {
+            assert_eq!(
+                schedule.next(&order, 5..6, 1, loaded, matches, |i| i > 2),
+                Some((expected, Preload))
+            );
+        }
     }
 
     #[test]
