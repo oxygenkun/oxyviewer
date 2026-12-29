@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import zlib from "node:zlib";
+import { checkWindowDisplay } from "./window-display.mjs";
 
 const PERF_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(PERF_DIR, "..", "..");
@@ -563,6 +564,13 @@ export function slowPanSteps(marks) {
   return steps;
 }
 
+// Preserve previous reports when macOS cannot deliver the required frames.
+export function checkReplayDisplay(scenario, check = checkWindowDisplay) {
+  const mode = scenario.resourceStress;
+  if (mode?.startsWith("loupe-") || mode === "mixed-browse" || mode === "mixed-control"
+    || mode === "grid-scroll" || mode === "filmstrip-scroll") check();
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (args.gridScroll && (!args.folder || args.scrollEnd || args.selectName)) {
@@ -631,6 +639,7 @@ async function main() {
       failures.push(`${name}: unknown scenario`);
       continue;
     }
+    checkReplayDisplay(scenario);
     let folder;
     try {
       folder = prepareFixture(name, scenario.fixture);

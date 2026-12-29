@@ -756,7 +756,9 @@ cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui \
 若窗口提前关闭，后续采样不会执行。游标表示已派发范围，检查
 `reading` 才能判断最后一批是否已返回。
 
-在 macOS 上，`gpui:perf` 和 `gpui:smoke` 启动窗口前检查当前控制台的锁屏状态。
+在 macOS 上，`gpui:perf`、`gpui:smoke` 和 WebView 放大、混合浏览及网格或胶片栏滚动场景
+会在启动前检查当前控制台的锁屏状态。WebView 性能回放首次显示测试窗口时会请求焦点，
+避免[窗口已显示但收不到帧回调](research/2026-12-29-loupe-pan.md#webkit-frame-delivery-on-an-unlocked-console)。
 确认锁屏时直接报错，保留已有报告。无法确认时照常运行。运行中锁屏仍可能导致超时。
 用 `quality-check` 构建可以在无窗口时复查同一组选择、倍率、覆盖和租约断言。
 保持照片顺序，按需重复路径。两条命令分别跑逐张放大往返和 80 ms 连续切图。

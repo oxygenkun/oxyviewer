@@ -23,13 +23,13 @@ pub fn run() {
         // SAFETY: before GTK initialization, with a static C string.
         unsafe { gdk_set_allowed_backends(c"x11,wayland".as_ptr()) };
     }
-    let measure_media_protocol = std::env::var_os("OXY_PERF_SCENARIO").is_some();
+    let perf_harness = std::env::var_os("OXY_PERF_SCENARIO").is_some();
     let show_main = std::sync::Once::new();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol(
             "oxy-media",
             move |context, request, responder| {
-                let dispatched = measure_media_protocol.then(std::time::Instant::now);
+                let dispatched = perf_harness.then(std::time::Instant::now);
                 let registry = context
                     .app_handle()
                     .state::<AppState>()
@@ -165,6 +165,13 @@ pub fn run() {
                     if let Err(error) = window.show() {
                         eprintln!("failed to show the main window: {error}");
                         window.app_handle().exit(1);
+                        return;
+                    }
+                    // A CLI launch can show an inactive window with suspended
+                    // WebKit frame callbacks. Only activate isolated replays.
+                    #[cfg(target_os = "macos")]
+                    if perf_harness && let Err(error) = window.set_focus() {
+                        eprintln!("failed to focus the performance window: {error}");
                     }
                 });
             }
@@ -192,7 +199,6 @@ pub fn run() {
             }
         })
         .setup(move |app| {
-            let perf_harness = std::env::var_os("OXY_PERF_SCENARIO").is_some();
             let data_dir = if perf_harness {
                 std::env::var_os("OXY_PERF_DATA_DIR")
                     .map(std::path::PathBuf::from)

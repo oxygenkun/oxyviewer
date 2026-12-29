@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
-import { checkWindowDisplay } from "./gpui-display.mjs";
+import { checkWindowDisplay } from "./window-display.mjs";
 
 const [scenario, count, ...files] = process.argv.slice(2);
 const mode = ({ jump: "scroll", pan: "zoom", "pan-step": "zoom", tour: "rapid" })[scenario] ?? scenario;

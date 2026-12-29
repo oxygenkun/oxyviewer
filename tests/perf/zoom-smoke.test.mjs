@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
+import { checkReplayDisplay, slowPanSteps, zoomSamples } from "./perf-e2e.mjs";
 import { zoomReport } from "./zoom-report.mjs";
-import { checkWindowDisplay } from "./gpui-display.mjs";
+import { checkWindowDisplay } from "./window-display.mjs";
 
-test("GPUI only stops for a confirmed lock on the active macOS console", () => {
+test("Window checks only stop for a confirmed lock on the active macOS console", () => {
   const locked = { kCGSSessionOnConsoleKey: true, CGSSessionScreenIsLocked: true };
   const read = users => () => JSON.stringify(users);
   assert.throws(() => checkWindowDisplay("darwin", read([null, locked])), /display locked/);
@@ -17,6 +17,16 @@ test("GPUI only stops for a confirmed lock on the active macOS console", () => {
   let calls = 0;
   checkWindowDisplay("linux", () => { calls++; });
   assert.equal(calls, 0);
+});
+
+test("WebView checks for a locked console before zoom, mixed browsing and scroll replays", () => {
+  const locked = () => { throw new Error("display locked"); };
+  for (const resourceStress of ["loupe-early", "loupe-tour", "loupe-rapid", "loupe-pan", "loupe-zoom",
+    "mixed-control", "mixed-browse", "filmstrip-scroll", "grid-scroll"]) {
+    assert.throws(() => checkReplayDisplay({ resourceStress }, locked), /display locked/);
+  }
+  checkReplayDisplay({}, locked);
+  checkReplayDisplay({ resourceStress: "folder-thumbnails" }, locked);
 });
 
 function sample(selection = 1, file = "one.HIF", delay = 0) {

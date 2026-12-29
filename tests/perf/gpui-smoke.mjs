@@ -2,7 +2,7 @@
 // completion explicitly. Some native event loops exit with status 0 on quit.
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { checkWindowDisplay } from "./gpui-display.mjs";
+import { checkWindowDisplay } from "./window-display.mjs";
 
 const photos = process.argv.slice(2);
 if (!photos.length) throw new Error("Usage: pnpm gpui:smoke <photo> [photo ...]");
