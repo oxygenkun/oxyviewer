@@ -127,7 +127,7 @@ prepaint skips motion sampling and thumbnail scheduling. It still
 reports the viewport, requests more pages and updates metadata.
 See the [rapid selection measurements](research/2026-12-15-gpui-navigation.md#快速切换未加载的缩略图).
 
-The WebView ranks the mounted grid or filmstrip before removing retained
+The WebView ranks eligible mounted cards before removing retained
 thumbnail paths from the schedule. This preserves order around a cached
 selection and the loupe's own priority. A single invalidation restores
 the missing path. When scrolling reverses before dispatch, an identical
@@ -145,9 +145,27 @@ new leading side immediately and stopping enables every mounted row.
 Deferred cards can show retained images without taking ownership of the
 folder warmer's transfer.
 
+During [filmstrip jumps](research/2026-12-29-grid-work.md#filmstrip-jumps-and-reversals)
+of four or more viewports, the WebView defers the two farthest new
+leading cards and keeps all twelve trailing cards available for a reversal.
+GPUI samples horizontal motion for nearby scheduling and resets direction
+on automatic centering and transitions between the grid and filmstrip.
+
 The sequential folder warmer submits its own background requests. A shared
 foreground thumbnail with only a background subscriber left gets a temporary
 preload priority until it finishes, is cancelled or regains a foreground reader.
+When tag presence restricts metadata batches, the WebView completes the
+matching list before warming other files from unfiltered pages. Distant
+viewport pages and sequential pages retain separate identities. Both
+thumbnail and sidecar warming [resume at the first changed page](research/2026-12-29-grid-work.md#keeping-the-sequential-prefix-across-jumps)
+if already visited.
+
+On a folder change, the WebView detaches the old images immediately.
+Only encoded Blob URLs can wait for retirement, up to 4,096 URLs and
+32 MiB total. Excess URLs are revoked synchronously. Hidden pages and
+cache pressure drain the queue. For memory comparisons, keep [process
+RSS and decoded image counts](research/2026-12-29-grid-work.md#web-content-memory-over-twenty-switches)
+separate.
 
 GPUI reads filmstrip labels from the same tag summaries as the inspector.
 [Each batch](research/2026-12-29-grid-work.md#one-tag-snapshot-per-gpui-batch)
