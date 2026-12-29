@@ -410,7 +410,7 @@ impl Library {
         scan_id: i64,
         directories: &[DirectorySummary],
         cancelled: &impl Fn() -> bool,
-        mut committed: impl FnMut(usize),
+        mut continue_after_commit: impl FnMut(usize) -> bool,
     ) -> Result<bool, LibraryError> {
         // Correct the optimistic child status from the parent's initial listing.
         let Some(()) = self.write_index_transaction(root, cancelled, |tx| {
@@ -420,7 +420,7 @@ impl Library {
             return Ok(false);
         };
         if directories.is_empty() {
-            committed(0);
+            return Ok(continue_after_commit(0));
         }
         let mut offset = 0;
         while offset < directories.len() {
@@ -441,7 +441,9 @@ impl Library {
             else {
                 return Ok(false);
             };
-            committed(offset);
+            if !continue_after_commit(offset) {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -573,6 +575,56 @@ impl Library {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn background_directory_batches_yield_before_reacquiring_the_writer() {
+        use std::cell::Cell;
+
+        let temp = tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        for i in 0..=INDEX_WRITE_BATCH_SIZE {
+            std::fs::create_dir(root.join(format!("child-{i}"))).unwrap();
+        }
+        let library = Library::in_memory().unwrap();
+        library.add_root(&root).unwrap();
+        let reservation = library.reserve_index(&root, &|| false).unwrap().unwrap();
+        let writer = MutexGuard::mutex(&library.write());
+        let committed = Cell::new(None);
+        let mut foreground = None;
+        let plan = library
+            .discover_directories(
+                &library.index_gate.lock(),
+                reservation,
+                ScanAdmission::Background(None),
+                |progress| {
+                    if progress.directory_count > 0 {
+                        assert!(foreground.is_none());
+                        foreground = Some(library.foreground.enter_continuation());
+                        committed.set(Some((progress.scan_id, progress.directory_count)));
+                    }
+                },
+                |path, _, _| crate::files::scan_index_directories(path),
+                &|| {
+                    // Cancel at the first foreground checkpoint after commit.
+                    // A cancellation check inside the next transaction is too late.
+                    if committed.get().is_none() {
+                        return false;
+                    }
+                    assert!(!writer.is_locked());
+                    true
+                },
+            )
+            .unwrap();
+        assert!(plan.is_none());
+        let (scan, count) = committed.get().unwrap();
+        assert!((1..=INDEX_WRITE_BATCH_SIZE).contains(&count));
+        let matches = library
+            .search_directory_batch(&root, "child-", Some(scan))
+            .unwrap()
+            .unwrap();
+        assert_eq!(matches.len(), count);
+        assert!(library.list_directories(&root, &root).unwrap().is_none());
+    }
 
     #[test]
     fn rebuilding_does_not_reuse_a_listing_from_before_this_generation() {

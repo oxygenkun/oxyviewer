@@ -22,6 +22,9 @@ resource ID、lease 和 HEIF session 是进程资源，不能在重启后复用�
 单个 SQLite 使用共享 writer、独立 browsing WAL reader 和 projection WAL reader。
 读者不获取 writer 锁；相关计数、完成标记和结果使用同一读取事务。内存测试库使用单连接。
 索引每批最多 256 项/8ms 软时间片，提交后公平交接；单条 SQL/commit 不能中途抢占。
+同一父目录还有子目录待写时，后台发现先释放 writer 并报告已提交进度，再按
+[前台压力检查下一批](../research/2026-12-29-browse-admission.md#between-two-commits-for-the-same-parent)。
+沿用扫描的 300 ms 等待预算和 8 ms 时间片。迁移锁仍覆盖发现过程，多次让行会累积。
 持续浏览时，目录列表尚未写完的批次可在提交后给[新根一次发现机会](../research/2026-12-29-native-browse.md#a-root-arriving-between-index-commits)。
 同时保留至多两个未写完的列表。已有三个可推进的计划时暂停新发现，等待空闲收尾的根不占名额。
 发现取消或失败也消耗该次机会，随后继续原有队列。

@@ -156,6 +156,7 @@ impl Library {
         let root = reservation.root.as_path();
         let cancelled = || reservation.invalidated() || cancelled();
         let stopped = || cancelled() || self.foreground.is_stopped();
+        let background = matches!(admission, ScanAdmission::Background(_));
         let mut checkpoint = || admission.checkpoint(&self.foreground, &cancelled);
         let index_started = Instant::now();
         let Some(scan_id) = self.begin_scan(root, &stopped)? else {
@@ -214,6 +215,13 @@ impl Library {
                             directory_count: directory_count + committed,
                             ..progress.clone()
                         });
+                        // The writer is free, but discovery still holds the
+                        // migration gate. Only use bounded admission here.
+                        if background && committed < children.len() {
+                            checkpoint();
+                            return !stopped();
+                        }
+                        true
                     },
                 )?
             {

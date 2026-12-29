@@ -293,3 +293,34 @@ Process totals include staging and teardown. A3 also copied 2,097,152
 bytes on a cancelled registry read. Registry counts exclude direct decoder
 and scan reads and do not estimate physical I/O. These intervals are
 simulated. Sustained background work and window timing remain unverified.
+
+## Between two commits for the same parent
+
+During discovery a single parent can have more children than one
+transaction can insert. After a partial commit, release the writer and
+report the prefix before checking foreground pressure. Only background
+discovery uses this checkpoint. It reuses the existing 300 ms admission
+budget and 8 ms slice. The migration gate still spans discovery, so
+several waits can accumulate. An empty or complete list adds no wait.
+
+The regression starts foreground work when the first batch commits and
+requests cancellation on the next check. Previously the writer had
+already been reacquired. Now cancellation is observed with the writer
+free. Searching this scan returns the committed prefix and the parent
+is never exposed as a finished listing.
+
+A temporary debug probe used 257 empty directories on APFS and a fresh
+in-memory library per run. It started foreground work only after entry
+256 and kept it active until entry 257. The control used the synchronous
+discovery path with no checkpoint between these commits. The rest of
+the tree was cancelled after the second callback.
+
+| Foreground | Control gap | Background scan gap |
+| --- | --- | --- |
+| Idle | 25, 22 µs | 22, 19 µs |
+| Active | 21, 21 µs | 315.82, 304.20 ms |
+
+The deadline bounds the intended wait. The observed gap also includes
+scheduler wakeup and the next transaction. Both busy runs committed the
+last child before foreground work ended. This isolates writer admission
+and says nothing about frame latency or total index time.
