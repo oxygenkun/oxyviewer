@@ -35,6 +35,17 @@ fn next_zoom(fit: f32, current: f32) -> Option<f32> {
         .into_iter()
         .find(|&target| target > current.max(fit) + fit * 0.001)
 }
+
+fn resolve_relative_scale(requested: f32, fit: f32, offset: &mut (f32, f32)) -> f32 {
+    let applied = requested.min((4. / fit).max(1.));
+    if applied < requested {
+        let correction = (applied - 1.) / (requested - 1.);
+        offset.0 *= correction;
+        offset.1 *= correction;
+    }
+    applied
+}
+
 pub(crate) mod focus;
 pub(crate) mod full;
 mod geometry;
@@ -83,6 +94,9 @@ pub struct Loupe {
     pub factor: f32,
     // Steps from Fit can precede both the first frame and the source dimensions.
     pub(super) pending_scale: Option<f32>,
+    // An absolute zoom can follow those steps before the true Fit is known.
+    // Keep their multiplier and offset separate from subsequent drag deltas.
+    pub(super) pending_fit_center: Option<(f32, (f32, f32))>,
     pub(crate) pending_cycles: usize,
     pub(super) pending_focus: bool,
     pub(super) scale_size: Option<(u32, u32)>,
@@ -260,6 +274,7 @@ impl Loupe {
     pub fn reset(&mut self) {
         self.factor = 1.;
         self.pending_scale = None;
+        self.pending_fit_center = None;
         self.pending_cycles = 0;
         self.pending_focus = false;
         self.pending_factor = None;
@@ -274,9 +289,17 @@ impl Loupe {
     fn set_factor(&mut self, factor: f32, zoom: bool) {
         let previous = self.factor;
         let offset = self.offset;
+        let relative = self.pending_scale;
+        let center = self.pending_fit_center;
         self.reset();
         self.factor = factor;
-        if zoom && previous > 0. {
+        if !zoom {
+            return;
+        }
+        if let Some(scale) = relative {
+            self.pending_fit_center = Some((scale, offset));
+        } else if previous > 0. {
+            self.pending_fit_center = center;
             self.offset = (offset.0 * factor / previous, offset.1 * factor / previous);
         }
     }
@@ -367,14 +390,13 @@ impl Loupe {
             self.offset.1 = y + (self.offset.1 - y) * size.1 as f32 / old.1 as f32;
         }
         if let Some(requested) = self.pending_scale.take() {
-            let applied = requested.min((4. / fit).max(1.));
-            if applied < requested {
-                let correction = (applied - 1.) / (requested - 1.);
-                self.offset.0 *= correction;
-                self.offset.1 *= correction;
-            }
+            let applied = resolve_relative_scale(requested, fit, &mut self.offset);
             self.factor = fit * applied;
             *zoom = applied > 1.;
+        } else if let Some((requested, mut offset)) = self.pending_fit_center.take() {
+            let previous = fit * resolve_relative_scale(requested, fit, &mut offset);
+            self.offset.0 += offset.0 * self.factor / previous;
+            self.offset.1 += offset.1 * self.factor / previous;
         }
         let at_fit = match self.pending_factor.take() {
             Some(PendingFactor::Step) => self.factor <= fit.next_up(),
@@ -1277,6 +1299,72 @@ mod tests {
         assert_eq!(state.offset, (-240., 180.));
         assert!(!state.step(0.25, zoom, anchor));
         assert_eq!(state.offset, (0., 0.));
+    }
+
+    #[test]
+    fn switching_from_relative_to_pixel_zoom_waits_for_the_source_fit() {
+        let viewport = (888., 656.);
+        // Include a relative step capped at 400% and a source smaller than Fit.
+        for (size, step) in [((8000, 6000), 2.), ((1600, 1200), 16.), ((400, 300), 2.)] {
+            let fit = fitted_scale(viewport, size, 1.);
+            for percent in [None, Some(0.75)] {
+                let run = |ready: bool, draw: bool| {
+                    let mut state = Loupe::default();
+                    let mut zoom = false;
+                    if ready {
+                        state.resolve_input(fit, Some(size), &mut zoom);
+                    }
+                    zoom = state.step(step, zoom, (80., -60.));
+                    let (image, scale) = if ready { (size, fit) } else { ((80, 60), 10.) };
+                    if draw {
+                        state.layer(None, image, zoom, viewport, 1., scale);
+                    }
+                    if let Some(percent) = percent {
+                        state.set_percent(percent, &mut zoom);
+                    } else {
+                        state.set_actual(zoom);
+                        zoom = true;
+                    }
+                    if draw {
+                        let (_, dims) =
+                            state.layer(None, image, ready && zoom, viewport, 1., scale);
+                        state.pan(8., -4., dims);
+                    }
+                    state.resolve_input(fit, Some(size), &mut zoom);
+                    state.layer(None, size, zoom, viewport, 1., fit);
+                    (zoom, state.factor, state.offset)
+                };
+                for draw in [false, true] {
+                    assert_eq!(
+                        run(false, draw),
+                        run(true, draw),
+                        "{size:?} {percent:?} {draw}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_from_relative_to_pixel_zoom_keeps_later_input_until_fit() {
+        for reset in [false, true] {
+            let mut state = Loupe::default();
+            let mut zoom = state.step(2., false, (80., -60.));
+            state.set_actual(zoom);
+            state.pan(8., -4., (800., 600.));
+            zoom = state.step(0.5, zoom, (60., -40.));
+            state.set_percent(0.75, &mut zoom);
+            if reset {
+                state.reset();
+                zoom = false;
+            }
+            // At 100% the offset was (-400, 300) before the drag.
+            let expected = if reset { (0., 0.) } else { (-249., 192.) };
+            for _ in 0..2 {
+                state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+                assert_eq!(state.offset, expected);
+            }
+        }
     }
 
     #[test]

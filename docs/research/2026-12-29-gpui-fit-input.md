@@ -35,3 +35,24 @@ cargo test --locked --release -p oxy-media --lib -- source_lock_handoff \
   waiting_for_source_lock file_lock_ cancelled_embedded_lookup \
   --include-ignored --nocapture --test-threads=1
 ```
+
+## Changing the zoom mode before layout
+
+With a source of 8000 × 6000 at 10% Fit, zoom by 2 around a point
+(80, −60) logical pixels from the center and switch to Actual. When
+the size arrived after the input, the previous implementation produced
+(0, 0). The same input after layout produced (−400, 300).
+
+Preserve the first offset in Fit units through the change of mode.
+Apply the 400% limit using the source dimensions, then resolve later pan
+and step deltas once. Both orders now agree for Actual and 75%, including
+an intervening thumbnail, a capped step, and a source smaller than Fit.
+Resetting before layout discards the pending transform. A separate
+gesture test keeps a pending Space action and its 20% focus target
+through zero, rounded-to-one and cancelled pinch events. Nonzero gesture
+start and end deltas still apply at the configured sensitivity.
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  switching_from_relative_to_pixel_zoom loupe::scroll::tests::
+```

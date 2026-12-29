@@ -1,8 +1,8 @@
 //! Route Loupe scroll input independently of the photo being loaded.
 use crate::{Viewer, shell::actions::Command};
 use gpui::{
-    Context, Div, MouseButton, NavigationDirection, ScrollEvent, ScrollSource, TouchPhase,
-    prelude::*, px,
+    Context, Div, MouseButton, NavigationDirection, PinchEvent, ScrollEvent, ScrollSource,
+    TouchPhase, prelude::*, px,
 };
 
 #[derive(Debug, PartialEq)]
@@ -28,6 +28,16 @@ fn motion(event: &ScrollEvent, wheel_zoom: bool) -> Option<Motion> {
     (y != 0.).then_some(Motion::Zoom(y * 0.002))
 }
 
+fn pinch_factor(event: &PinchEvent, sensitivity: u16) -> Option<f32> {
+    // Some platforms bracket a pinch with zero deltas. Passing 1x to step
+    // would cancel Space or its focus target while the photo is loading.
+    if event.phase == TouchPhase::Cancelled || event.delta == 0. || event.delta <= -1. {
+        return None;
+    }
+    let factor = (1. + event.delta).powf(f32::from(sensitivity) / 100.);
+    (factor.is_finite() && factor > 0. && factor != 1.).then_some(factor)
+}
+
 impl Viewer {
     pub(super) fn loupe_scroll_events(
         &self,
@@ -36,10 +46,11 @@ impl Viewer {
         cx: &Context<Self>,
     ) -> Div {
         canvas
-            .on_pinch(cx.listener(|view, e: &gpui::PinchEvent, window, cx| {
-                let factor = (1. + e.delta).powf(f32::from(view.layout.sensitivity) / 100.);
-                view.zoom_at(factor, e.position, window);
-                cx.notify();
+            .on_pinch(cx.listener(|view, e: &PinchEvent, window, cx| {
+                if let Some(factor) = pinch_factor(e, view.layout.sensitivity) {
+                    view.zoom_at(factor, e.position, window);
+                    cx.notify();
+                }
             }))
             .on_scroll(cx.listener(move |view, event: &ScrollEvent, window, cx| {
                 match motion(event, view.layout.wheel_zoom) {
@@ -84,6 +95,47 @@ mod tests {
             delta: ScrollDelta::Pixels(point(px(x), px(y))),
             touch_phase,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn empty_or_cancelled_pinches_preserve_space_before_the_first_frame() {
+        let mut loupe = crate::loupe::Loupe {
+            pending_cycles: 1,
+            ..Default::default()
+        };
+        let mut zoom = false;
+        for (phase, delta) in [
+            (Started, 0.),
+            (Moved, f32::EPSILON / 4.),
+            (Ended, 0.),
+            (Cancelled, 0.5),
+        ] {
+            let event = PinchEvent {
+                phase,
+                delta,
+                ..Default::default()
+            };
+            if let Some(factor) = pinch_factor(&event, 100) {
+                zoom = loupe.step(factor, zoom, (80., -60.));
+            }
+        }
+        loupe.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+        assert!(zoom);
+        assert_eq!(loupe.take_focus_target(true), Some(0.2));
+    }
+
+    #[test]
+    fn pinch_keeps_nonzero_deltas_at_gesture_boundaries() {
+        for phase in [Started, Moved, Ended] {
+            let mut event = PinchEvent {
+                phase,
+                delta: 0.5,
+                ..Default::default()
+            };
+            assert_eq!(pinch_factor(&event, 200), Some(2.25));
+            event.delta = -0.5;
+            assert_eq!(pinch_factor(&event, 100), Some(0.5));
         }
     }
 

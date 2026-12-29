@@ -180,6 +180,9 @@ HEIF 会话取消或失败后，停止排队与在途瓦片读取，隐藏部分
 
 GPUI 单图在首帧前按舞台中心记录滚轮和捏合的缩放点，按适屏倍率累计相对缩放。
 只知道缩略图像素时不能据此跳过空格键档位或限制用户输入的百分比。
+系统取消捏合或增量无效时，保留原先的空格键和焦点请求。
+[相对缩放后切到显式倍率](research/2026-12-29-gpui-fit-input.md#changing-the-zoom-mode-before-layout)时，
+保留相对缩放产生的偏移，等原图适屏倍率确定后换算，再叠加显式倍率下的平移和缩放。
 从原始尺寸或显式百分比继续缩放时，[临时缩略图居中绘制](research/2026-12-29-grid-work.md#an-intervening-fit-frame)，
 不能用它的适屏边界清掉原图的待处理偏移。
 直接切到 100%、输入百分比或从这些倍率继续缩放后，[在临时图上平移](research/2026-12-29-gpui-pressure.md#dragging-before-the-source-size-arrives)
