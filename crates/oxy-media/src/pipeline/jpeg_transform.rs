@@ -183,6 +183,7 @@ pub(super) fn decode_frame(
     drop(decoder);
     let metadata_elapsed = started.elapsed();
     let started = std::time::Instant::now();
+    cancellation.start_decode();
     let image = crate::backends::libjpeg::decode_scaled(bytes, plan, cancellation)?;
     let decode_elapsed = started.elapsed();
     let started = std::time::Instant::now();

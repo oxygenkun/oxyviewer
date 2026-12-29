@@ -146,6 +146,7 @@ pub(crate) fn preview(
                 ArtifactPreparation::Cached(result) => return Ok(*result),
                 ArtifactPreparation::Generate { cache_generation } => cache_generation,
             };
+        cancellation.start_source();
         if let Ok(inspection) = sony::inspect(path, None)
             && let Some(image) = inspection.embedded_jpeg
             && image.matches_frame()
@@ -212,6 +213,7 @@ pub(crate) fn preview(
             )?;
             let queue_wait_ms = duration_ms(queue_started);
             let decode_started = Instant::now();
+            cancellation.start_decode();
             let decoded = decode_frame(
                 path,
                 crate::request::MediaRequest {
@@ -459,6 +461,7 @@ pub(crate) fn full(
                 return Err(MediaError::Cancelled);
             }
             let destination = artifacts.temporary_jpeg()?;
+            cancellation.start_decode();
             let (backend, fallback_reason, presentation) =
                 transcode_heif_source(path, &destination, FULL_JPEG_QUALITY, || {
                     cancellation.is_cancelled()

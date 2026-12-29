@@ -124,11 +124,14 @@ fn execute(
         (AssetKind::Png | AssetKind::Webp, RenderLevel::Thumbnail | RenderLevel::Preview) => {
             super::raster::thumbnail(path, cache_dir, level, priority, cancellation)
         }
-        (AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp, _) => register_original_resource(
-            path,
-            preview_result(path.to_owned(), PreviewKind::Original, level)?,
-            cancellation,
-        ),
+        (AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp, _) => {
+            cancellation.start_source();
+            register_original_resource(
+                path,
+                preview_result(path.to_owned(), PreviewKind::Original, level)?,
+                cancellation,
+            )
+        }
         (AssetKind::Raw, _) => raw::preview(
             path,
             cache_dir,

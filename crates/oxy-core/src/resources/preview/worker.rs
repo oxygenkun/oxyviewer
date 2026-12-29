@@ -195,11 +195,13 @@ impl RenderQueue {
                 Err(error) => (trace::media_failure(error), None),
             };
             format!(
-                "event=media_return job={valid_at} outcome={outcome} serial={:?} read_bytes={:?} decode_ms={:?} wait_ms={:?}",
+                "event=media_return job={valid_at} outcome={outcome} serial={:?} read_bytes={:?} decode_ms={:?} wait_ms={:?} source_us={:?} decode_us={:?}",
                 trace::serial(preview.as_ref().ok().map(|p| &p.result)),
                 diag.and_then(|d| d.source_read_bytes),
                 diag.and_then(|d| d.decode_ms),
-                diag.and_then(|d| d.queue_wait_ms)
+                diag.and_then(|d| d.queue_wait_ms),
+                trace::timestamp_us(cancellation.source_started_at()),
+                trace::timestamp_us(cancellation.decode_started_at()),
             )
         });
         let (result, completions) = match preview {

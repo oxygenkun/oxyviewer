@@ -149,6 +149,7 @@ impl<'a> Candidate<'a> {
     ) -> Result<PreviewResult, MediaError> {
         check_cancelled(cancellation)?;
         let data = self.input.bytes();
+        cancellation.start_decode();
         let decoded = self.picture.decode(data, || cancellation.is_cancelled());
         check_cancelled(cancellation)?;
         let mut image = match decoded {

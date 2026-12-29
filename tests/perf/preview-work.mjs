@@ -275,6 +275,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
       starts: 0, sessions: 0, ends: 0, cancelled: 0, readSamples: 0, readBytes: 0,
       startPriorities: null, mediaOutcomes: null, workerResults: null,
       queueWaitUs: [], mediaCallUs: [], tailsUs: [], workerUs: [],
+      startToSourceUs: [], startToDecodeUs: [], sourceToDecodeUs: [],
       consumersAtEnd: [], decodeMs: [], decodeGateWaitMs: [] };
   }
   // Enqueue logging happens after unlocking. A worker can log its start first.
@@ -352,6 +353,16 @@ export function summarizeTrace(lines, thumbnailStarts) {
         }
         const producer = active.get(key);
         const mediaCallUs = recordInterval(stats.mediaCallUs, producer?.started, Number(row.us));
+        // An original can be passed through without decoding. A derivative
+        // can start from an encoded cache entry without opening the source.
+        if (mediaCallUs !== null) {
+          const source = optional(row.source_us);
+          const decode = optional(row.decode_us);
+          const inside = t => Number.isSafeInteger(t) && t >= producer.started && t <= Number(row.us);
+          if (inside(source)) stats.startToSourceUs.push(source - producer.started);
+          if (inside(decode)) stats.startToDecodeUs.push(decode - producer.started);
+          if (inside(source) && inside(decode)) recordInterval(stats.sourceToDecodeUs, source, decode);
+        }
         const bytes = optional(row.read_bytes);
         const decode = optional(row.decode_ms);
         const wait = optional(row.wait_ms);
@@ -396,7 +407,8 @@ export function summarizeTrace(lines, thumbnailStarts) {
     }
   }
   for (const stats of Object.values(groups)) {
-    for (const field of ["queueWaitUs", "mediaCallUs", "tailsUs", "workerUs", "consumersAtEnd", "decodeMs", "decodeGateWaitMs"]) {
+    for (const field of ["queueWaitUs", "mediaCallUs", "tailsUs", "workerUs", "consumersAtEnd",
+      "startToSourceUs", "startToDecodeUs", "sourceToDecodeUs", "decodeMs", "decodeGateWaitMs"]) {
       stats[field] = distribution(stats[field]);
     }
     if (!stats.readSamples) stats.readBytes = null;

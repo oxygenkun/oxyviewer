@@ -19,11 +19,18 @@ pub const fn loupe_worker_count() -> usize {
     2
 }
 
+#[derive(Debug, Default)]
+struct Timings {
+    cancel: OnceLock<Instant>,
+    source: OnceLock<Instant>,
+    decode: OnceLock<Instant>,
+}
+
 /// Cloneable cooperative cancellation shared by queues and blocking workers.
 #[derive(Debug, Clone, Default)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
-    first_cancel: Option<Arc<OnceLock<Instant>>>,
+    timings: Option<Arc<Timings>>,
 }
 
 impl CancellationToken {
@@ -31,18 +38,40 @@ impl CancellationToken {
     /// sampling a worker or changing its native cancellation flag.
     pub fn timed() -> Self {
         Self {
-            first_cancel: Some(Arc::default()),
+            timings: Some(Arc::default()),
             ..Self::default()
         }
     }
 
     pub fn cancelled_at(&self) -> Option<Instant> {
-        self.first_cancel.as_ref()?.get().copied()
+        self.timings.as_ref()?.cancel.get().copied()
+    }
+
+    /// First instrumented source access, including a reused mapping.
+    pub fn source_started_at(&self) -> Option<Instant> {
+        self.timings.as_ref()?.source.get().copied()
+    }
+
+    /// First instrumented native pixel decode. Encoded delivery may skip it.
+    pub fn decode_started_at(&self) -> Option<Instant> {
+        self.timings.as_ref()?.decode.get().copied()
+    }
+
+    pub(crate) fn start_source(&self) {
+        if let Some(timings) = &self.timings {
+            timings.source.get_or_init(Instant::now);
+        }
+    }
+
+    pub(crate) fn start_decode(&self) {
+        if let Some(timings) = &self.timings {
+            timings.decode.get_or_init(Instant::now);
+        }
     }
 
     pub fn cancel(&self) {
-        if let Some(first) = &self.first_cancel {
-            first.get_or_init(Instant::now);
+        if let Some(timings) = &self.timings {
+            timings.cancel.get_or_init(Instant::now);
         }
         self.cancelled.store(true, Ordering::Release);
     }
@@ -60,6 +89,29 @@ impl CancellationToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_media_attempt_is_shared_only_by_timed_tokens() {
+        let plain = CancellationToken::default();
+        plain.start_source();
+        plain.start_decode();
+        assert_eq!(plain.source_started_at(), None);
+        assert_eq!(plain.decode_started_at(), None);
+
+        let token = CancellationToken::timed();
+        let worker = token.clone();
+        worker.start_source();
+        let source = token.source_started_at().unwrap();
+        assert!(token.decode_started_at().is_none());
+        worker.start_decode();
+        let decode = token.decode_started_at().unwrap();
+        assert!(source <= decode);
+        worker.start_source();
+        worker.start_decode();
+        assert_eq!(token.source_started_at(), Some(source));
+        assert_eq!(token.decode_started_at(), Some(decode));
+        assert!(!token.is_cancelled());
+    }
 
     #[test]
     fn only_timed_tokens_share_the_first_cancellation_instant() {

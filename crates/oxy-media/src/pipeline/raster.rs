@@ -48,6 +48,7 @@ pub(crate) fn thumbnail(
         || cancellation.is_cancelled(),
         |generation| {
             let length = std::fs::metadata(path)?.len();
+            cancellation.start_source();
             let dimensions = crate::media_source::raster_dimensions(path)?;
             if THUMBNAIL_LIMITS.classify(dimensions, length) == Delivery::Direct {
                 return register_original_resource(
@@ -74,6 +75,7 @@ pub(crate) fn thumbnail(
             let _permit = decode_control::acquire_conversion(priority, cost, &|| {
                 cancellation.is_cancelled()
             })?;
+            cancellation.start_decode();
             let frame = pixels::decode_with_limit(
                 path,
                 &crate::SourceRevision::observe(path)?,

@@ -42,6 +42,7 @@ pub(crate) fn thumbnail(
         |generation| {
             super::input::check_cancelled(cancellation)?;
             let started = Instant::now();
+            cancellation.start_source();
             let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
             let mut reader = BufReader::with_capacity(
                 jpeg::HEADER_BUFFER,
@@ -500,7 +501,7 @@ mod tests {
         DynamicImage::new_rgb8(1200, 800).save(&path).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert!(jpeg_interim_base(&bytes, (1200, 800), || false).is_none());
-        let cancellation = CancellationToken::default();
+        let cancellation = CancellationToken::timed();
         let first = thumbnail(
             &path,
             directory.path(),
@@ -511,6 +512,10 @@ mod tests {
         .unwrap();
         assert_eq!((first.width, first.height), (512, 341));
         assert_ne!(first.path, path);
+        assert!(
+            cancellation.source_started_at().unwrap() <= cancellation.decode_started_at().unwrap()
+        );
+        let cancellation = CancellationToken::timed();
         let second = thumbnail(
             &path,
             directory.path(),
@@ -520,6 +525,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(first.path, second.path);
+        assert!(cancellation.source_started_at().is_none());
+        assert!(cancellation.decode_started_at().is_none());
         let full = super::super::dispatcher::preview(
             &path,
             directory.path(),
@@ -531,6 +538,8 @@ mod tests {
         .unwrap();
         assert_eq!(full.path, path);
         assert_eq!((full.width, full.height), (1200, 800));
+        assert!(cancellation.source_started_at().is_some());
+        assert!(cancellation.decode_started_at().is_none());
     }
 
     #[test]

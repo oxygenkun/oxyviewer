@@ -175,6 +175,7 @@ pub(crate) fn full_with_interim(
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
     let artifacts = ArtifactCache::new(path, cache_dir)?;
+    cancellation.start_source();
     let source = dimensions(path);
     #[cfg(target_os = "windows")]
     let source = source.or_else(|_| crate::backends::windows_wic::raw::dimensions(path));
@@ -371,6 +372,7 @@ fn produce_embedded_with_request(
             "embedded RAW extraction previously failed for this source revision".into(),
         ));
     }
+    cancellation.start_source();
     let extracted = extract_embedded(path, max_size);
     let (extracted, reference) = match extracted {
         Ok(extracted) => extracted,
@@ -520,6 +522,7 @@ fn decode_backend(
     max_size: Option<u32>,
     cancellation: &CancellationToken,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
+    cancellation.start_decode();
     match backend {
         #[cfg(target_os = "windows")]
         RawBackend::WindowsWic => crate::raw_support::decode(path, cancellation),

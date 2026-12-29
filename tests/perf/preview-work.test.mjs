@@ -170,6 +170,27 @@ test("keeps a promoted thumbnail's queue, media and gate waits with its original
   });
 });
 
+test("source and decoder times stay within one native call without imputing missing phases", () => {
+  const calls = [
+    "source_us=Some(101) decode_us=Some(107)",
+    "source_us=Some(102) decode_us=None",
+    "source_us=None decode_us=Some(105)",
+    "source_us=Some(99) decode_us=Some(111)",
+    "source_us=Some(109) decode_us=Some(100)",
+    "",
+  ];
+  const rows = calls.flatMap((fields, job) => [
+    `preview_trace us=100 event=start job=${job} level=Thumbnail priority=Visible`,
+    `preview_trace us=110 event=media_return job=${job} ${fields}`,
+    `preview_trace us=112 event=end job=${job}`,
+  ]);
+  const stats = summarizeTrace(rows).groups.unknown;
+  assert.equal(stats.mediaCallUs.count, 6);
+  assert.deepEqual(stats.startToSourceUs, { count: 3, p50: 2, p95: 9, max: 9 });
+  assert.deepEqual(stats.startToDecodeUs, { count: 3, p50: 5, p95: 7, max: 7 });
+  assert.deepEqual(stats.sourceToDecodeUs, { count: 1, p50: 6, p95: 6, max: 6 });
+});
+
 test("ranks completed thumbnail workers by occupancy alone and never echoes request IDs or paths", () => {
   const report = summarizeTrace([
     "preview_trace us=1 event=request id=private-id level=Thumbnail priority=Preload path=/private/photo",

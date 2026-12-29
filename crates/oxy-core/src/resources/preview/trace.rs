@@ -94,15 +94,19 @@ pub(crate) fn session_id(value: &str) -> Option<String> {
     TRACE.as_ref().map(|_| id(value).to_owned())
 }
 
+pub(super) fn timestamp_us(instant: Option<Instant>) -> Option<u128> {
+    Some(
+        instant?
+            .checked_duration_since(TRACE.as_ref()?.start)?
+            .as_micros(),
+    )
+}
+
 // Use a single cancellation snapshot for both the tail and its start.
 pub(super) fn cancellation(token: &CancellationToken) -> String {
     let at = token.cancelled_at();
     let tail = at.map(|instant| instant.elapsed().as_micros());
-    let cancelled = at.and_then(|instant| {
-        instant
-            .checked_duration_since(TRACE.as_ref()?.start)
-            .map(|d| d.as_micros())
-    });
+    let cancelled = timestamp_us(at);
     format!(
         "cancelled={} tail_us={tail:?} cancelled_us={cancelled:?}",
         at.is_some()
