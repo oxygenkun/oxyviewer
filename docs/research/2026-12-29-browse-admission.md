@@ -242,3 +242,54 @@ after deletion. The maintenance and store checks cover active leases,
 concurrent clear, manifest repair, follow-up requests and progress.
 This experiment measures one avoided inventory on a warm filesystem.
 It does not measure physical reads or end-to-end zoom speed.
+
+## Zoom with an index and a tag scan
+
+Use the [30-photo order](2026-12-29-native-browse.md#mixed-window-milestone)
+on a warm local SSD. Run the [offscreen scan replay](../PERF_E2E.md#放大时并行索引和标签扫描)
+in Release on the M1 with atlas, preview and lease traces enabled, HIF
+sharpening off and `/usr/bin/time -l`. Run BA, AB, BA. Both arms stage the
+same numbered copies before the replay. Only B registers that temporary
+directory and starts a manual tag scan at the first selection. The original
+four-file pilot failed because the temporary path had an alias. Reusing
+Core's registered root fixed it. Neither pilot is in the table.
+
+| Per 90 zooms, ms, P50 / P95 / max | A · Control | B · Scan |
+| --- | --- | --- |
+| Response with a base, 87 | 22.59 / 27.36 / 37.17 | 22.54 / 26.76 / 36.87 |
+| Focus and viewport | 340.83 / 765.86 / 1044.19 | 343.65 / 779.33 / 1147.56 |
+| Immediate, 24 | 332.70 / 659.36 / 669.17 | 331.59 / 669.39 / 674.45 |
+| 50 ms, 24 | 423.06 / 765.86 / 783.83 | 447.74 / 779.33 / 780.17 |
+| 150 ms, 21 | 431.00 / 1029.70 / 1044.19 | 428.63 / 1060.13 / 1147.56 |
+| 500 ms, 21 | 21.33 / 191.80 / 217.98 | 21.78 / 212.05 / 220.93 |
+| Already ready | 13 | 12 |
+
+| In session order | A | B |
+| --- | --- | --- |
+| First response, ms | 104.22, 106.13, 108.51 | 104.71, 106.13, 104.25 |
+| First viewport, ms | 434.86, 428.97, 428.77 | 431.59, 438.20, 425.16 |
+| Simulated intervals over 50 ms | 2, 3, 2 | 2, 3, 2 |
+| Peak RSS, MiB | 3224, 3223, 3228 | 2789, 3227, 3249 |
+| Peak footprint, MiB | 3885, 3888, 3914 | 3850, 3884, 3915 |
+| Process CPU, s | 24.15, 24.07, 23.99 | 24.51, 24.27, 24.34 |
+| Completed registry reads, MB | 569.89, 560.74, 560.74 | 569.89, 569.89, 569.89 |
+| P95 registry read, ms | 3.70, 3.79, 3.59 | 4.24, 4.18, 3.55 |
+
+B observed the directory tree after 311, 312 and 328 ms. All 30 files
+were indexed by 673, 669 and 689 ms. Embedded tag reads started at 318,
+647 and 643 ms and all 30 finished by 1161, 1132 and 1170 ms. These are
+event receipt times. No extra drain was needed after 18.10–18.63 s of
+zoom. No traces were dropped and UI and reader lease counts ended at zero.
+
+Only the start of the run overlaps the jobs. The longest simulated
+interval in the first three seconds was 37.43 ms in A and 39.24 ms in B.
+All intervals over 50 ms came later. The slowest viewport in each session
+was photo 27, `2043.ARW`. For photo 2, the Sony A7R IIIA, A joined the
+neighbor once (423.06 ms) and decoded afresh twice (377.59, 377.31 ms).
+B joined three times (433.40, 445.47, 447.74 ms). That difference warrants
+checking the selected JPEG handoff before changing background admission.
+
+Process totals include staging and teardown. A3 also copied 2,097,152
+bytes on a cancelled registry read. Registry counts exclude direct decoder
+and scan reads and do not estimate physical I/O. These intervals are
+simulated. Sustained background work and window timing remain unverified.

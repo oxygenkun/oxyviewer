@@ -223,7 +223,7 @@ impl Selection {
 
     fn forward(
         &self,
-        events: mpsc::Receiver<CoreEvent>,
+        events: impl IntoIterator<Item = CoreEvent>,
         updates: Sender<(usize, MetadataProjection)>,
         inbox: crate::inspector::management::Inbox,
     ) {
@@ -407,7 +407,7 @@ impl Services {
 
     pub fn start(
         core: Arc<OxyApp>,
-        events: mpsc::Receiver<CoreEvent>,
+        events: impl IntoIterator<Item = CoreEvent> + Send + 'static,
         updates: Sender<(usize, MetadataProjection)>,
     ) -> Result<Self, String> {
         let app = Arc::clone(&core);

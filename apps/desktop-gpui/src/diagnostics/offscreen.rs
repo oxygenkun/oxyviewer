@@ -1,5 +1,7 @@
 //! Exercise real browsing and Loupe workers without a display.
 //! Synthetic frame delivery must never be mixed with window budgets.
+mod scan;
+
 use crate::{
     Viewer,
     app::{profile::Profile, services::Services},
@@ -345,9 +347,16 @@ impl ScrollSetup {
 
 fn replay(mode: Replay) -> Result<(), String> {
     let profile = Profile::new(true)?;
+    let workload = scan::Workload::prepare(&mode, &profile)?;
     let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
     let app = Arc::new(app);
     let result: Result<usize, String> = (|| {
+        let progress = workload.as_ref().map(|w| Arc::clone(&w.events));
+        let events = events.into_iter().inspect(move |event| {
+            if let Some(progress) = &progress {
+                progress.observe(event);
+            }
+        });
         let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
         let track_atlas = std::env::var_os("OXY_GPUI_ATLAS").as_deref() == Some("1".as_ref());
         let atlas = Rc::new(OnceCell::new());
@@ -409,6 +418,10 @@ fn replay(mode: Replay) -> Result<(), String> {
         let period = Duration::from_secs_f64(1. / 60.);
         let mut first = true;
         let began = Instant::now();
+        let mut left = None;
+        if let Some(workload) = &workload {
+            workload.start(&app)?;
+        }
         let mut checked = false;
         let mut count = 0;
         let mut selections = 0;
@@ -423,6 +436,11 @@ fn replay(mode: Replay) -> Result<(), String> {
                     if !first {
                         window.draw(cx).clear(cx);
                         window.simulate_next_frame(cx);
+                    }
+                    // Keep dispatching events during the drain without selecting
+                    // another photo or adding frames to the zoom measurements.
+                    if left.is_some() {
+                        return Ok(true);
                     }
                     model.update(cx, |v, cx| match &mode {
                         Replay::Scroll(root) => {
@@ -492,6 +510,13 @@ fn replay(mode: Replay) -> Result<(), String> {
                 })
                 .map_err(|e| e.to_string())??;
             if done {
+                left.get_or_insert_with(Instant::now);
+            }
+            let finished = match &workload {
+                Some(workload) => workload.finished(began, left)?,
+                None => done,
+            };
+            if finished {
                 break Ok(count);
             }
             first = false;

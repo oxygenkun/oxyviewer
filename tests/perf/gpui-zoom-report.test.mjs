@@ -50,6 +50,31 @@ test("keeps window samples separate, omits paths and checks the saved sequence",
   assert.throws(() => gpuiZoomReport([windowReport.replace('"reads":0', '"reads":1')]), /leases/);
 });
 
+test("compares offscreen scans only with the same workload and reports the drain separately", () => {
+  const withScan = summary => log.replace("offscreen_finished", summary + "\noffscreen_finished");
+  const start = "offscreen_zoom_start=after_open\n";
+  const loaded = withScan("zoom_scan=scan files=4 zoom_us=1200000 directories_us=250000 index_us=1510000 embedded_us=400000 tags_us=1100000");
+  const control = withScan("zoom_scan=control files=4 zoom_us=1200000");
+  const frames = [0, 50000, 102000].map(us => `offscreen=1 trace_us=${us}\n`).join("");
+  const report = gpuiZoomReport([start + frames + loaded, start + loaded]);
+  const scan = report.sessions[0].scan;
+  assert.equal(scan.mode, "scan");
+  assert.equal(scan.zoomMs, 1200);
+  assert.equal(scan.indexMs, 1510);
+  assert.equal(scan.tagsMs, 1100);
+  assert.equal(scan.drainMs, 310);
+  assert.equal(scan.intervalsOver50Ms, 1);
+  assert.equal(report.sessions[1].scan.frameIntervalsMs, null);
+  assert.equal(gpuiZoomReport([start + control]).sessions[0].scan.mode, "control");
+  assert.throws(() => gpuiZoomReport([start + control, start + loaded]), /mix.*scan/);
+  assert.throws(() => gpuiZoomReport([start + log, start + control]), /mix.*scan/);
+  for (const malformed of [loaded.replace("files=4", "files=3"), loaded.replace("tags_us=1100000", "tags_us=1"),
+    loaded.replace(" index_us=1510000", ""), loaded.replace("zoom_scan=scan", "zoom_scan=control"),
+    loaded.replace("zoom_scan=", "zoom_scan=scan\nzoom_scan=")]) {
+    assert.throws(() => gpuiZoomReport([start + malformed]), /scan/);
+  }
+});
+
 test("counts consecutive repeat inputs without inventing a second media selection", () => {
   const files = ["a", "a", "b", "b", "a"];
   const steps = [

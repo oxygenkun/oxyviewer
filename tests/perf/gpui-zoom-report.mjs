@@ -35,7 +35,7 @@ export function replaySelections(files, measurements) {
 }
 
 function logRows(lines) {
-  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|leases|reads)=/.test(line)).map(line => {
+  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|leases|reads)=/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
@@ -48,6 +48,32 @@ function logRows(lines) {
     }
     return row;
   });
+}
+
+// The copy step runs before the first selection in both arms. Keep time
+// spent draining the index and tag scan out of the foreground frame gaps.
+function scanSummary(rows, count) {
+  const reports = rows.filter(row => "zoom_scan" in row);
+  if (!reports.length) return;
+  const [summary] = reports;
+  const { zoom_scan: mode, files, zoom_us: zoom, directories_us: directories,
+    index_us: index, embedded_us: embedded, tags_us: tags } = summary;
+  const loaded = mode === "scan";
+  const times = loaded ? [zoom, directories, index, embedded, tags] : [zoom];
+  if (reports.length !== 1 || summary !== rows.at(-2) || files !== count || !Number.isSafeInteger(files) ||
+      (!loaded && mode !== "control") || Object.keys(summary).length !== times.length + 2 ||
+      times.some(time => !Number.isSafeInteger(time) || time < 0) ||
+      (loaded && (index < directories || tags < embedded))) {
+    throw new Error("Invalid GPUI offscreen scan summary");
+  }
+  const frames = rows.filter(row => "offscreen" in row);
+  const gaps = frames.slice(1).map((row, i) => elapsedMs(frames[i].trace_us, row.trace_us));
+  const timed = gaps.length > 0 && gaps.every(Number.isFinite);
+  return { mode, files, zoomMs: zoom / 1000,
+    ...(loaded && { directoriesMs: directories / 1000, indexMs: index / 1000, embeddedMs: embedded / 1000,
+      tagsMs: tags / 1000, drainMs: (Math.max(index, tags, zoom) - zoom) / 1000 }),
+    frameIntervalsMs: timed ? distribution(gaps) : null,
+    intervalsOver50Ms: timed ? gaps.filter(ms => ms > 50).length : null };
 }
 
 // Direct --perf-zoom captures have a completion count but no file manifest.
@@ -623,7 +649,8 @@ function selections(measurements, run, scenario, {
   });
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
   if (navigation) navigation.neighborWork = neighborWork(all.slice(0, -1));
-  return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace), resources };
+  const scan = scanSummary(measurements, end.offscreen_finished);
+  return { results: navigation ? all.slice(-1) : all, navigation, timeline: timeline(all, requests, trace), resources, scan };
 }
 
 // A legacy capture or an unknown target cannot be counted as a miss or
@@ -705,6 +732,9 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     }
   }
   const runs = sessions.map(session => session.results);
+  if (sessions.some(session => session.scan?.mode !== sessions[0].scan?.mode)) {
+    throw new Error("Cannot mix GPUI scan, control and ordinary zoom runs");
+  }
   if (rapid) {
     // Leaves are sequential. Only the position of repeated clicks can vary.
     const schedules = sessions.map(({ navigation }) =>
@@ -728,6 +758,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: sessions[i].resources, timeline: sessions[i].timeline,
+      ...(sessions[i].scan && { scan: sessions[i].scan }),
       ...(rapid && { navigation: sessions[i].navigation }),
       first: run[0], last: run.at(-1),
       slowestResponse: slowest(run, "response"),

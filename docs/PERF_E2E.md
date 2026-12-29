@@ -1143,6 +1143,29 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 若窗口提前关闭，后续采样不会执行。游标表示已派发范围，检查
 `reading` 才能判断最后一批是否已返回。
 
+#### 放大时并行索引和标签扫描
+
+仅用于 `quality-check` 构建的 `--perf-zoom --offscreen`。两组均在计时前按顺序复制输入
+到临时配置，每个位置各一份，保留扩展名，不复制旁车。请预留全部输入大小的本地空间。
+前台仍从原路径读图。`control` 不注册目录，`scan` 在首次选片前派发临时目录索引和手动标签扫描。
+用同一组照片分别运行两组，按需扩展下方两张短测。原目录不会注册到资料库。
+
+```sh
+cargo build --release --locked -p oxyviewer-gpui --features quality-check
+for mode in control scan; do
+  OXY_GPUI_ZOOM_SCAN="$mode" OXY_GPUI_ATLAS=1 OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
+    OXY_GPUI_HIF_SHARPEN=0 target/release/oxyviewer-gpui --perf-zoom --offscreen \
+    "$PWD/tests/fixtures/cameras/canon_eos_800d.JPG" "$PWD/tests/fixtures/cameras/sony_a7r_iiia.JPG" \
+    > "target/zoom-$mode.log" 2>&1 || exit 1
+  node tests/perf/gpui-zoom-report.mjs "target/zoom-$mode.log" > "target/zoom-$mode.json" || exit 1
+done
+```
+
+报告按组复算，禁止混入无扫描标识的日志。`sessions[].scan` 从同一起点记录目录树、索引、
+内嵌标签读取、扫描完成事件和前台结束时间。前台结束后最多再等 60 秒，额外时间计入
+`drainMs`，排除在模拟帧间隔外。任务失败、撤销或计数不符均报错。
+参见[30 张混合实测](research/2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)。
+
 #### 实窗锁屏与离屏复测
 
 在 macOS 上，`gpui:perf`、`gpui:smoke` 和 WebView 放大、混合浏览及网格或胶片栏滚动场景
