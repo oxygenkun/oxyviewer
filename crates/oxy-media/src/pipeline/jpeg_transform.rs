@@ -1,4 +1,6 @@
 //! Shared JPEG thumbnail encoding for camera previews and cached representations.
+mod thumbnail;
+
 use crate::control::CancellationToken;
 use crate::{
     MediaError,
@@ -191,7 +193,7 @@ pub(super) fn decode_frame(
     let mut image = if target > THUMBNAIL_EDGE {
         super::resize::rgb_frame(image, target)?
     } else {
-        image.resize(target, target, image::imageops::FilterType::Triangle)
+        thumbnail::resize(image, target, cancellation)?
     };
     let resize_elapsed = started.elapsed();
     let started = std::time::Instant::now();

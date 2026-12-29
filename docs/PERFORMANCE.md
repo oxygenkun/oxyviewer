@@ -215,6 +215,11 @@ cache files, WIC and external FFmpeg processes. One mapping can fault in
 multiple pages over SMB. See the [RAW inspector measurements](research/2026-12-15-gpui-raw-inspector.md)
 and [mixed-format checks](research/2026-12-15-media-selection.md).
 
+JPEG thumbnails up to 512 px from libjpeg use a [single RGB float scanline](research/2026-12-29-grid-work.md#scanline-jpeg-thumbnails)
+for the intermediate Triangle pass. The worker checks for cancellation
+on each output row. Conversion reservations and the larger analysis
+resize path are unchanged.
+
 After selected details arrive, a single background reader preloads up to two
 more photos in browsing order, respecting filters, collapsed grid bursts and the
 predecode setting (zero disables it). Selection changes replace queued work.
