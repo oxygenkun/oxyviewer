@@ -6291,6 +6291,7 @@ dependencies = [
  "libc",
  "libheif-rs",
  "libloading 0.8.9",
+ "memchr",
  "oxy-metadata-parser",
  "png",
  "raw-window-handle",

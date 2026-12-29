@@ -49,6 +49,7 @@ image = { workspace = true, features = ["tiff"] }
 lcms2.workspace = true
 libc.workspace = true
 libheif-rs.workspace = true
+memchr = "2"
 oxy-metadata-parser = { path = "../oxy-metadata-parser" }
 png = "=0.18.1"
 roxmltree = "=0.21.3"

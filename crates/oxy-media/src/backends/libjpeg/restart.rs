@@ -125,23 +125,27 @@ impl RestartRows {
             intervals.push(0);
         }
         let mut count = 0;
-        let mut marker = false;
         let mut start = 0;
-        let mut pos = 0;
-        for chunk in data.chunks(256 * 1024) {
+        const CHUNK: usize = 256 * 1024;
+        for (block, chunk) in data.chunks(CHUNK).enumerate() {
             if cancelled() {
                 return Err(MediaError::Cancelled);
             }
-            for &byte in chunk {
-                pos += 1;
-                if !marker {
-                    marker = byte == 0xff;
-                    continue;
-                }
-                marker = false;
+            // Fit and the first page can race to index the same source. Once
+            // either publishes, strip() will use that result, even on fallback.
+            if self.offsets.get().is_some() {
+                return Ok(None);
+            }
+            for offset in memchr::memchr_iter(0xff, chunk) {
+                // The second byte may fall in the next cancellation chunk.
+                let code = block * CHUNK + offset + 1;
+                let Some(&byte) = data.get(code) else {
+                    return Ok(None);
+                };
                 if byte == 0 {
                     continue; // stuffed 0xff data byte
                 }
+                let pos = code + 1;
                 if count >= expected || byte != 0xd0 + (count % 8) as u8 || pos <= start + 2 {
                     return Ok(None);
                 }
@@ -158,7 +162,7 @@ impl RestartRows {
         if !intervals.is_empty() {
             intervals.push(entropy.len() as u32);
         }
-        Ok((!marker && count == expected && start < pos).then_some(Index { strips, intervals }))
+        Ok((count == expected && start < data.len()).then_some(Index { strips, intervals }))
     }
 
     #[cfg(test)]
@@ -419,6 +423,37 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn concurrent_first_windows_reuse_the_first_published_index_or_fallback() {
+        for valid in [true, false] {
+            let mut bytes = sample();
+            // The first restart code straddles a cancellation boundary.
+            bytes.splice(2..2, vec![0; 3 * 256 * 1024 - 3]);
+            if !valid {
+                // An incomplete marker immediately before EOI.
+                bytes.insert(bytes.len() - 2, 0xff);
+            }
+            let layout = layout();
+            let polls = std::cell::Cell::new(0);
+            let strip = layout
+                .strip(&bytes, 64, &|| {
+                    polls.set(polls.get() + 1);
+                    if polls.get() == 2 {
+                        // Fit finishes while the first page is still scanning.
+                        let fit = layout.strip(&bytes, 70, &|| false).unwrap();
+                        assert_eq!(fit.is_some(), valid);
+                    }
+                    false
+                })
+                .unwrap();
+            assert_eq!(polls.get(), 2);
+            assert_eq!(strip.is_some(), valid);
+            if let Some(strip) = strip {
+                assert_eq!(strip.entropy, &[1, 2, 3, 0xff, 0xd9]);
+            }
+        }
     }
 
     #[test]

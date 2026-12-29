@@ -899,6 +899,12 @@ entropy outside the required restart intervals. The optional index is
 capped at 1 MiB and temporary compressed data at 8 MiB. Wide views retain
 the full strip path.
 
+The [restart scan](research/2026-12-29-loupe-pan.md#seeking-jpeg-restart-markers)
+searches each 256 KiB chunk for marker prefixes. Fit and the first native
+page can start concurrently. At the next chunk either can reuse an index
+or a fallback already published by the other. Cancellation leaves an
+unfinished index available for retry.
+
 For a [paged JPEG without a color transform](research/2026-12-29-loupe-pan.md#rgb-pages-for-oversized-jpegs),
 GPUI builds the missing BGRA tiles from the decoded RGB window. EXIF 5–8
 transpose only the requested tiles. The 4096² threshold for ordinary
