@@ -220,11 +220,11 @@ impl ThumbnailSchedule {
         self.preferred = self.preferred.min(first);
     }
 
-    /// Hold speculative reads between a drawable JPEG base and the first
-    /// zoom tile. A zero prefix leaves selection, visible and nearby work
-    /// eligible without consuming a filtered index, retry or warm cursor.
+    /// New distant reads can occupy the decoder or conversion budget before
+    /// the selected Full arrives. A zero prefix keeps selection, visible and
+    /// nearby work eligible without consuming a filter, retry or warm cursor.
     pub fn warm_prefix(loaded: usize, waiting_for: Option<AssetKind>, base_only: bool) -> usize {
-        if waiting_for == Some(AssetKind::Jpeg) && base_only {
+        if base_only && matches!(waiting_for, Some(AssetKind::Jpeg | AssetKind::Tiff)) {
             0
         } else {
             loaded
@@ -592,11 +592,16 @@ mod tests {
     }
 
     #[test]
-    fn filmstrip_holds_only_distant_reads_between_jpeg_base_and_first_detail() {
+    fn filmstrip_holds_only_distant_reads_between_base_and_first_detail() {
+        for kind in [AssetKind::Jpeg, AssetKind::Tiff] {
+            check_first_detail(kind);
+        }
+    }
+
+    fn check_first_detail(kind: AssetKind) {
         use PreviewPriority::{Nearby, Preload, Visible};
-        let jpeg = Some(AssetKind::Jpeg);
         let order = [0, 1, 2, 3, 4, 5, 6];
-        let held = ThumbnailSchedule::warm_prefix(order.len(), jpeg, true);
+        let held = ThumbnailSchedule::warm_prefix(order.len(), Some(kind), true);
         let mut schedule = ThumbnailSchedule {
             warm: 1,
             preferred: 2,
@@ -615,7 +620,10 @@ mod tests {
         // The first tile, a return to Fit or a different format restores
         // the previous prefix. A missing base never put it on hold.
         let loaded = order.len();
-        assert_eq!(ThumbnailSchedule::warm_prefix(loaded, jpeg, false), loaded);
+        assert_eq!(
+            ThumbnailSchedule::warm_prefix(loaded, Some(kind), false),
+            loaded
+        );
         assert_eq!(ThumbnailSchedule::warm_prefix(loaded, None, true), loaded);
         assert_eq!(
             ThumbnailSchedule::warm_prefix(loaded, Some(AssetKind::Heif), true),

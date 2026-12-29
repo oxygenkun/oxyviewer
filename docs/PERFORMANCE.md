@@ -510,7 +510,8 @@ Decoder scratch, active tiles and textures still have independent costs.
 A normal selection, a smaller image, an unverified original or insufficient
 headroom keeps the previous start time.
 
-Once a JPEG base can be drawn, explicit zoom also [holds new distant
+Once a JPEG, [TIFF or HSP](research/2026-12-30-gpui-neighbors.md#distant-thumbnails-during-zoom)
+base can be drawn, explicit zoom also [holds new distant
 thumbnail reads](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
 until a detail tile [enters the zoom layer](research/2026-12-29-gpui-fit-input.md#the-first-visible-jpeg-tile).
 The tile must intersect the viewport and pass the crop check. A completed

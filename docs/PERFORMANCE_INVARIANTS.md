@@ -41,7 +41,8 @@
   不回退整目录游标，取消尚未返回的请求仍占用四个槽位之一。
   选中图既未保留也未在途且四槽已满时，可先[领取一个已返回结果](research/2026-12-29-gpui-window.md#a-completed-thumbnail-before-selection)。
   同步领取不等待或补普通请求。原回调必须核对同一通道，不能结算复用下标的新请求。
-  [显式放大 JPEG](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)时，若已有可画底图，
+  显式放大 [JPEG](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+  或 [TIFF 和 HSP](research/2026-12-30-gpui-neighbors.md#distant-thumbnails-during-zoom) 时，若已有可画底图，
   [首块细节进入放大图层](research/2026-12-29-gpui-fit-input.md#the-first-visible-jpeg-tile)前暂停新增远处预热。
   屏外、仅已接收或被不同裁幅遮住的瓦片不算可见。保留选中、可见和邻近请求，不撤销在途读取。
   平移或缩放改变视口时，下一次绘制前不能凭上个视口的瓦片恢复远处预热。
