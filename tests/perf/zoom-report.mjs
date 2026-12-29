@@ -2,11 +2,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { panMoves, zoomImageErrors, zoomSamples } from "./perf-e2e.mjs";
-import { distribution, nativeHeifSessions, zoomResponses } from "./preview-work.mjs";
+import { distribution, nativeHeifSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 import smoke from "./zoom-smoke.json" with { type: "json" };
 
 function summarize(rows) {
-  const metrics = ["focus", "visible", "full"];
+  const metrics = ["selectedToInputMs", "dispatchMs", "firstFrameMs", "afterFirstFrameMs", "focus", "visible", "full"];
   if ("corner" in rows[0]) metrics.push(...panMoves);
   const focusReady = rows.filter(row => row.focusReady).length;
   const fullReady = rows.filter(row => row.fullReady).length;
@@ -14,9 +14,8 @@ function summarize(rows) {
     count: rows.length,
     focusReady, focusReadyRate: focusReady / rows.length,
     fullReady, fullReadyRate: fullReady / rows.length,
-    selectedToInputMs: distribution(rows.map(row => row.selectedToInputMs).filter(Number.isFinite)),
     ...zoomResponses(rows),
-    ...Object.fromEntries(metrics.map(key => [key, distribution(rows.map(row => row[key]))])),
+    ...Object.fromEntries(metrics.map(key => [key, distribution(rows.map(row => row[key]).filter(Number.isFinite))])),
   };
 }
 
@@ -170,6 +169,7 @@ export function zoomReport(reports) {
     Array.from(Map.groupBy(rows, key), ([name, subset]) => [name, summarize(subset)]));
   const errorCount = sessions.reduce((count, session) => count + session.errors.length, 0);
   return { scenario, mode, errorCount, sessions, total: summarize(rows), byDelay: group(row => row.delay),
+    byReadiness: group(zoomReadiness),
     byFormatAndDelay: group(row => row.format + "/" + row.delay) };
 }
 

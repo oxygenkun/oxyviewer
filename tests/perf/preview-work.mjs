@@ -8,6 +8,12 @@ export function distribution(values) {
   return { count: values.length, p50: percentile(.5), p95: percentile(.95), max: values.at(-1) };
 }
 
+// Describe what the host could draw at input, independently of cache hits.
+export function zoomReadiness(row) {
+  if (!row.base) return "withoutBase";
+  return row.fullReady ? "full" : "baseBeforeFull";
+}
+
 // The two-frame target applies only if the host could draw at input.
 export function zoomResponses(rows) {
   return {

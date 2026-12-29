@@ -31,6 +31,9 @@ test("summarizes comparable runs, grouping by requested delay, not actual input 
   assert.equal(report.byBase.withBase.count, 6);
   assert.deepEqual(report.byDelay[50].viewport, { count: 2, p50: 70, p95: 90, max: 90 });
   assert.equal(report.byDelay[500].fullReadyRate, 1);
+  assert.equal(report.byReadiness.full.count, 2);
+  assert.equal(report.byReadiness.baseBeforeFull.count, 4);
+  assert.equal(report.byReadiness.withoutBase.count, 2);
   assert.equal(report.sessions[1].first.input, 1);
   assert.equal(report.sessions[1].slowestViewport.selection, 2);
   assert.equal(report.sessions[1].slowestViewport.run, 2);

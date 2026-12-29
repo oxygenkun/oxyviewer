@@ -657,6 +657,11 @@ JSON 保留每轮逐项样本，按输入延迟和扩展名加延迟分别统计
 实际从选择到输入的耗时见 `selectedToInputMs`，缺失的记录不计入该分布，仍保留在计划延迟组。
 响应区分有无底图，`focusReadyRate` 和 `fullReadyRate` 分别按组内总数统计输入时
 可画焦点和 Full 的比例，不能据此推断磁盘缓存冷热。样本不足时查看原始值。
+两端的 `byReadiness` 按输入时的可画内容分为无底图 `withoutBase`、已有底图但整张尚未就绪
+`baseBeforeFull` 和整图就绪 `full`。WebView 另列按键同步调用耗时 `dispatchMs`、
+输入到首个帧回调 `firstFrameMs`、此后到倍率和可画内容都满足的耗时 `afterFirstFrameMs`。
+首个回调前已经包含按键调用，不能重复相加。逐项 `frames` 是观察到响应时的回调次数。
+缺失或时间顺序异常时只排除回调细分，保留完整响应。参见[旧记录复算](research/2026-12-29-loupe-pan.md#slow-responses-with-full-at-input)。
 离线汇总和带 `expectedZoomFiles` 的窗口检查发现 `image:error`、HEIF 监听或启动失败、
 缓存图片失败、后端失败、瓦片错误或覆盖不全时，即使最终几何正确也以非零状态退出。
 按事件计数，同次交付可能出现多条错误。正常清理和主动取消不算失败。完整轮次的计时仍保留。

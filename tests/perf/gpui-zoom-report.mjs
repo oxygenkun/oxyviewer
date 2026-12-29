@@ -1,7 +1,7 @@
 // One comparable set of saved GPUI zoom runs. Never pool simulated and window frames.
 import { readFileSync } from "node:fs";
 import { win32 } from "node:path";
-import { distribution, zoomResponses } from "./preview-work.mjs";
+import { distribution, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const delays = [0, 50, 150, 500];
@@ -239,6 +239,7 @@ export function gpuiZoomReport(inputs) {
   return { mode: windowed ? "window" : "offscreen", offscreenZoomStart, timeUnit: "ms", total: summarize(rows),
     byBase: group(row => row.base ? "withBase" : "withoutBase"), byDelay: group(row => row.delay),
     byFormatAndDelay: windowed ? group(row => row.format + "/" + row.delay) : null,
+    byReadiness: group(zoomReadiness),
     byLoupeRequest: group(row => row.loupeRequest), byPreview: group(row => row.preview),
     byFirstLayer: group(row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: resources[i], first: run[0], last: run.at(-1),

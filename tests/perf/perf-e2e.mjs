@@ -537,7 +537,14 @@ export function zoomSamples(marks, files, pan = false) {
       || times.some((ms, j) => !Number.isFinite(ms) || ms < (times[j - 1] ?? 0))) {
       throw new Error(`Invalid zoom sample for ${file}`);
     }
+    // Old logs have elapsed only. Invalid callback details cannot be used
+    // to split a valid response into stages.
+    const { dispatchMs, firstFrameMs, frames } = response;
+    const timed = Number.isSafeInteger(frames) && frames > 0 && Number.isFinite(dispatchMs) &&
+      Number.isFinite(firstFrameMs) && dispatchMs >= 0 && dispatchMs <= firstFrameMs &&
+      firstFrameMs <= response.elapsed && (frames > 1 || firstFrameMs === response.elapsed);
     return { file, delay: input.delay, base: input.base, focusReady: input.focusReady, fullReady: input.fullReady,
+      ...(timed && { dispatchMs, firstFrameMs, frames, afterFirstFrameMs: response.elapsed - firstFrameMs }),
       selectedToInputMs: Number.isFinite(input.inputMs) && input.inputMs >= 0 ? input.inputMs : null,
       response: response.elapsed, focus: focus.elapsed, visible: visible.elapsed, full: viewport.elapsed,
       ...Object.fromEntries(steps.map((step, i) => [panMoves[i], step.elapsed])) };

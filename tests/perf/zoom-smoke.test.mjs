@@ -133,6 +133,25 @@ test("keeps actual WebView input times independent of planned delays and omits u
   assert.equal(report.sessions[1].samples[1].selectedToInputMs, null);
 });
 
+test("distinguishes a slow first callback at Full from later frames waiting for pixels", () => {
+  const a = session("a");
+  const b = session("b");
+  for (const [i, full, firstFrameMs, frames] of [[0, true, 155, 1], [6, false, 21, 3]]) {
+    Object.assign(a.marks[i + 1].detail, { base: full, fullReady: full, focusReady: full });
+    Object.assign(a.marks[i + 2].detail, { firstFrameMs, frames, dispatchMs: 0 });
+    for (let j = 2; j <= 5; j++) a.marks[i + j].detail.elapsed = 155;
+  }
+  Object.assign(b.marks[2].detail, { firstFrameMs: 9, frames: 1, dispatchMs: 1 });
+  const report = zoomReport([a, b]);
+  assert.equal(report.byReadiness.full.firstFrameMs.max, 155);
+  assert.equal(report.byReadiness.full.afterFirstFrameMs.max, 0);
+  assert.equal(report.byReadiness.withoutBase.afterFirstFrameMs.max, 134);
+  assert.equal(report.byReadiness.baseBeforeFull.firstFrameMs, null);
+  assert.equal(report.total.dispatchMs.count, 2);
+  assert.equal(report.sessions[0].samples[1].frames, 3);
+  assert.equal(report.total.responseWithBase.count, 3);
+});
+
 test("offline zoom reports retain timings and flag failed loads even with a correct final frame", () => {
   const a = session("a");
   a.marks.splice(2, 0,
