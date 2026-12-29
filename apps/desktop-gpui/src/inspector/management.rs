@@ -162,6 +162,7 @@ pub struct Management {
 }
 impl Management {
     const SUMMARY_BATCH: usize = 32;
+    const TAG_BATCH: usize = 64;
 
     // Offscreen thumbnail completions do not trigger a paint. Once there
     // is a batch (or the end of a page), resume the idle summary cursor.
@@ -291,9 +292,21 @@ impl Management {
         (requests, priority)
     }
 
-    fn tag_batch(&mut self, requests: &BTreeSet<usize>) -> BTreeSet<usize> {
+    fn tag_batch(
+        &mut self,
+        requests: &BTreeSet<usize>,
+        selected: Option<usize>,
+    ) -> BTreeSet<usize> {
         let mut indices = requests.clone();
-        while indices.len() < 64
+        // After the warm pass the current photo may only have a pending
+        // tag read. Claim it before older edits, without displacing retries.
+        if indices.len() < Self::TAG_BATCH
+            && let Some(i) = selected
+            && self.dirty.remove(&i)
+        {
+            indices.insert(i);
+        }
+        while indices.len() < Self::TAG_BATCH
             && let Some(i) = self.dirty.pop_first()
         {
             indices.insert(i);
@@ -649,17 +662,26 @@ impl Viewer {
             self.grid.images.len().min(self.session.prefix())
         };
         let (mut requests, priority) = state.summary_batch(visible, limit, filtering);
-        while requests.len() < 64
+        while requests.len() < Management::TAG_BATCH
             && let Some(i) = state.retry.pop_first()
         {
             requests.insert(i);
         }
-        let mut indices = state.tag_batch(&requests);
         // Video posters and playback use the media service. Photo summary
         // requests would parse an unrelated same-stem sidecar.
-        indices.retain(|&i| {
+        let photo = |i| {
             !self.session.retired(i) && !oxy_media::video::is_video_candidate(self.session.path(i))
+        };
+        // The loupe remains on screen even if its filmstrip cell scrolls away.
+        let on_screen = if self.grid.shown { visible } else { order };
+        let selected = self.session.selected.filter(|&i| {
+            requests.len() + state.dirty.len() > Management::TAG_BATCH
+                && self.video.is_none()
+                && on_screen.binary_search(&i).is_ok()
+                && photo(i)
         });
+        let mut indices = state.tag_batch(&requests, selected);
+        indices.retain(|&i| photo(i));
         // The vocabulary can be searched even when the active folder has no photos.
         if indices.is_empty()
             && !state.refresh_vocabulary

@@ -230,3 +230,19 @@ in 15.26 s during a parallel build. All 40 coverage and scale checks
 reported zero mismatches. The HIF reference per-channel mean absolute
 errors were 0.90, 0.77 and 0.99. The display remained locked. The
 separate window latency and camera RAW reference gates remain open.
+
+## Rereading tags on the current photo
+
+After the metadata pass, a GPUI edit can leave a tag-only backlog. With
+4,096 dirty entries and the last one selected, the read for the current
+photo arrived in batch 64 at `83b881dc`. Give that entry the first
+available tag-only slot. In the grid it must be on screen. In Loupe it
+can remain visible even with its filmstrip cell outside the viewport.
+Skip retired entries, videos and a photo obscured by a player.
+
+The deterministic test now finds the selection in batch 1. The same
+64 batches of 64 cover the complete set once. Existing summary and
+retry requests retain their places. A full retry batch defers the tag
+work, including the selected row. A new edit during the read still
+queues another check. This measures scheduling order on synthetic
+indices, without timing storage or a visible frame.

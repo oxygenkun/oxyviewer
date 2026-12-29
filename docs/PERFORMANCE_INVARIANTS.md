@@ -73,6 +73,8 @@
 - GPUI 批量标签写入成功后，对操作时确定的目标[一次更新可见集合](research/2026-12-29-gpui-window.md#updating-a-filtered-selection)。
   每项仍须向 Core 复核，手动移除标签不能抹去其他来源。同批元数据与标签按最终状态筛选，
   标签代次过期时仍应用有效元数据，重新请求受影响的标签。
+  [仅标签待读的行积压](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，
+  在每批 64 项内优先核对可见的选中照片，保留已安排的摘要和重试。
 
 ## 2. 快路径中不得遍历整个缓存
 

@@ -92,13 +92,38 @@ fn tag_batch_does_not_repeat_visible_rows_after_a_bulk_edit() {
     let (requests, priority) = state.summary_batch(visible, 64, false);
     assert_eq!(priority, MetadataRequestPriority::Visible);
     assert_eq!(requests, (32..64).collect());
-    assert_eq!(state.tag_batch(&requests), (0..64).collect());
+    assert_eq!(state.tag_batch(&requests, Some(63)), (0..64).collect());
 
     // The sequential pass skips the same visible rows. No tag-only read
     // should remain after the first batch covered the whole edit.
     let (next, _) = state.summary_batch(visible, 64, false);
     assert!(next.is_empty());
-    assert!(state.tag_batch(&next).is_empty());
+    assert!(state.tag_batch(&next, Some(63)).is_empty());
+}
+
+#[test]
+fn tag_batch_refreshes_the_selected_photo_before_the_bulk_backlog() {
+    let mut state = Management {
+        cursor: 4096,
+        dirty: (0..4096).collect(),
+        ..Default::default()
+    };
+    let selected = 4095;
+    let mut refreshed = None;
+    let mut seen = BTreeSet::new();
+    for batch in 1..=64 {
+        let (requests, _) = state.summary_batch(&[selected], 4096, false);
+        assert!(requests.is_empty());
+        let indices = state.tag_batch(&requests, Some(selected));
+        if indices.contains(&selected) {
+            refreshed = Some(batch);
+        }
+        assert_eq!(indices.len(), 64);
+        assert!(seen.is_disjoint(&indices));
+        seen.extend(indices);
+    }
+    assert!(state.dirty.is_empty());
+    assert_eq!(refreshed, Some(1));
 }
 
 #[test]
@@ -109,11 +134,11 @@ fn tag_batch_keeps_overflow_and_changes_during_the_read() {
     };
     // Metadata retries can fill all 64 slots before tag-only work.
     let requests = (1..65).collect();
-    let batch = state.tag_batch(&requests);
+    let batch = state.tag_batch(&requests, Some(65));
     assert_eq!(batch, requests);
     state.dirty.insert(42);
     assert!(state.apply_summary_rows(&mut Session::default(), batch, 0, vec![], vec![]));
-    assert_eq!(state.tag_batch(&BTreeSet::new()), [0, 42, 65].into());
+    assert_eq!(state.tag_batch(&BTreeSet::new(), None), [0, 42, 65].into());
 }
 
 #[test]
