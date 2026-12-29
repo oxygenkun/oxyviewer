@@ -334,3 +334,136 @@ A region spans up to 512 × 384 pixels. Some references share the
 underlying decoder. Passing the rendering check cannot establish
 pixel equality across the entire image, a match to in-camera color or
 a correct transition on the display.
+
+## Concurrent HDR draws during rapid HIF selection
+
+On the same M1 Mac on 2026-12-29, selection 6 in a rapid GPUI replay
+waited 376 ms for a Full worker. Both earlier requests were already
+cancelled. Session 4 returned 459 ms after cancellation and session 5
+took 1,314 ms. The latter two files were Canon PQ captures. The ImageIO
+wrapper already had a process-local limit of one parallel ColorSync draw.
+A second eligible HDR draw could fall through to one uninterrupted
+whole-image conversion.
+
+### Reproduction and comparison
+
+Use Release GPUI with quality-check, `OXY_PREVIEW_TRACE=1`,
+`--perf-rapid --offscreen` and one fresh profile per process. Leave the OS
+cache in place. Start from 893fa8b1 with the same local interface edits
+on both sides. These are 60 Hz simulated frames, with the first selection
+after opening the window. The rapid target is 80 ms, Actual on the final
+selection only. Retain the first no-base input separately in ordinary
+`--perf-zoom --offscreen` runs with delays 0/50/150/500 ms.
+
+Use the following six files in order from the local camera corpus.
+For the second sequence change only the last file to DSC_0090.HIF
+(Nikon HLG). The ordinary zoom sequence uses the last three of the first
+list followed by DSC03385.HIF.
+
+1. 20240525_162308_IMG_0009.HIF
+2. 20241120-214155-cam0-000-000004-0.HIF
+3. 7M405992.HIF
+4. AJKL0637.HIF
+5. AJKL0638.HIF
+6. DSC01419.HIF
+
+### Rejected variants
+
+- Serial quarters on contention stopped after one band in all six short
+  Sony-ending replays. Final queue waits were still 291–349 ms.
+- Sixteen serial bands reduced these waits to 75–83 ms in three replays.
+  The final **Nikon** could now enter while another draw still owned the
+  parallel permit. With no handoff, its focus wait rose from
+  1286/1264/1268 ms to 2754/2747/2764 ms.
+- Rechecking the permit after each serial band let the Nikon switch
+  to parallel work for the remaining rows. The instrumented build did so
+  after one band in all three runs. After removing logging, six alternating
+  pairs reached final focus faster. However, response was slower in all
+  six pairs, 19/25/21/25/24/24 → 24/29/24/33/26/27 ms. The 30-photo
+  rapid sequence also had inconsistent CPU and cancellation results.
+  In one ordinary replay, the first no-base response took 494 ms and
+  used tiles before a stable Photo. Keep that sample in the record.
+
+### Cancellation between parallel batches
+
+Split eligible HDR frames of at least 8 Mi pixels into 16 bands.
+Dispatch at most four together. When the permit is busy, work on one
+band locally and try again. Check cancellation on the caller after the
+batch has joined, before doing more work or falling back. A standalone
+native check forced local draws, cancellation and handoffs at the first
+and penultimate bands. It compared all bytes at 4096 × 2730 against a
+nonblack whole-frame conversion for both HLG and PQ, verified that the
+borrowed callback stayed on its caller thread and checked that cancellation
+transferred no pixels. Both files passed.
+
+Six interleaved pairs per rapid sequence, milliseconds in run order.
+Focus and viewport were first covered together. No input had Full ready.
+All processes released the UI and read leases and reported zero trace loss.
+
+| Last photo | Measure | Control | 16 bands |
+| --- | --- | --- | --- |
+| Sony | Full queue | 326/270/330/290/346/308 | <1/<1/<1/<1/<1/5 |
+| Sony | Response | 23/25/29/34/21/32 | 36/31/32/35/37/37 |
+| Sony | Focus | 710/632/705/661/715/666 | 366/364/366/351/356/361 |
+| Nikon | Full queue | 303/324/341/319/280/309 | <1/<1/<1/<1/10/<1 |
+| Nikon | Response | 27/30/24/26/30/34 | 29/31/31/31/26/31 |
+| Nikon | Focus | 1279/1272/1332/1320/1256/1295 | 847/844/853/845/859/857 |
+| 30 distinct HIFs | Longest cancelled tail | 463/507/514/571/555/734 | 148/167/158/156/141/148 |
+| 30 distinct HIFs | Process CPU (s) | 8.77/10.48/8.90/10.00/12.51/10.45 | 7.52/7.77/7.93/8.24/7.56/7.48 |
+| 30 distinct HIFs | Response | 36/36/37/36/18/35 | 34/38/36/33/36/36 |
+| 30 distinct HIFs | Focus | 306/327/318/315/365/345 | 331/328/326/325/340/318 |
+
+Sony response slowed in all six pairs. In three controls the Photo arrived
+after the response. In all six candidates it arrived before. GPUI 0.3 test
+mode draws each dirty window when effects flush. The replay also draws
+before advancing the simulated frame. An earlier delivery may therefore
+add an extra draw before the proxy. The first thumbnail layer was built
+within 1 ms of input in all twelve Sony runs. Neither event measures
+screen presentation. Keep the original proxy and the two-frame target.
+
+Increasing to 64 bands still gave Sony responses of 36/33/34 ms
+(30/33/36 ms control). Nikon focus took 913/935/864 ms compared to
+2694/1405/1270 ms. The 2694 ms control began immediately, while another
+session still held a slot. One normal no-base input took 499 ms. Dropped this variant.
+
+A separate GPUI experiment kept the 16-band conversion fixed. Suppressing
+a Full dimensions notification when it matched the already zoomed
+thumbnail canvas gave Sony responses of 33/34/65 ms against 36/36/34 ms,
+Nikon 28/29/25 ms against 31/28/31 ms. The single mixed run reached focus
+at 496 ms against 360 ms. No consistent benefit. Reverted the UI change.
+
+### Two batches and decision
+
+Eight bands reduced dispatches to two when uncontended. Same measurement
+and exit checks as above. Runs in order, rounded to milliseconds.
+
+| Last photo | Measure | Control | 8 bands |
+| --- | --- | --- | --- |
+| Sony | Response | 25/35/46/30/27/16 | 30/26/25/27/30/43 |
+| Sony | Focus and viewport | 699/728/460/649/774/809 | 480/453/448/470/541/461 |
+| Nikon | Response | 28/21/30/21/26/30 | 34/27/29/28/32/26 |
+| Nikon | Focus and viewport | 2701/1282/1258/1299/2666/1282 | 1012/961/1084/950/961/942 |
+| 30 distinct HIFs | Longest cancelled tail | 1411/510/498 | 250/331/311 |
+| 30 distinct HIFs | Process CPU (s) | 10.50/10.63/10.45 | 7.20/8.02/8.59 |
+| 30 distinct HIFs | Response | 19.07/35.68/34.81 | 32.92/37.92/36.48 |
+| 30 distinct HIFs | Focus and viewport | 364/324/329 | 364/347/323 |
+
+Ordinary four-photo replay, response and focus in ms per input.
+Viewport matched focus. Only immediate input lacked a base.
+Full was never ready at input.
+
+| Trial | 0 ms | 50 ms | 150 ms | 500 ms |
+| --- | --- | --- | --- | --- |
+| Control for 16 | 157/651, 120/486, 121/492 | 20/353, 18/343, 22/347 | 23/189, 23/187, 23/209 | 16/173, 20/170, 22/168 |
+| 16 bands | 141/516, 134/504, 123/492 | 17/370, 25/351, 24/357 | 23/185, 23/214, 23/211 | 18/214, 19/229, 18/152 |
+| Control for 8 | 141/582, 130/495, 127/490 | 25/422, 17/338, 20/346 | 23/227, 18/224, 23/188 | 21/177, 25/164, 21/176 |
+| 8 bands | 129/511, 125/509, 121/561 | 26/416, 25/365, 14/374 | 23/191, 23/209, 23/191 | 25/155, 26/160, 24/162 |
+
+The mixed response slowed in all three two-batch pairs, twice exceeding
+two simulated frames. Those controls also crossed the limit twice.
+The small samples cannot establish a display regression or P95.
+The console remained locked. The repeated response concern prevents
+acceptance despite reduced CPU time and much earlier detail on the two
+short sequences. Removed all experimental native changes and the
+temporary native harness. Production still checks cancellation before
+the current draw and rejects stale results on return.
