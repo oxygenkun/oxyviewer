@@ -419,6 +419,13 @@ The worker checks selection and shutdown before each tile and preserves
 the upload order and bounds. See the
 [rotated tile comparison](research/2026-12-29-grid-work.md#rotating-rgb-directly-into-native-tiles).
 
+For an upright, uncropped Full JPEG larger than 4096 on the long edge,
+the exact [generated Adobe RGB profile](research/2026-12-29-native-browse.md#camera-jpegs-in-adobe-rgb)
+also permits a packed RGB source when no resize is needed. Little CMS
+converts in place and checks cancellation every 262,144 pixels. The
+portable decoder, pixel limit and four-byte tile budget stay the same.
+Other ICC profiles still follow the existing RGBA path.
+
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits
 for Full and metadata before advancing. Most JPEG and RAW Full timers begin

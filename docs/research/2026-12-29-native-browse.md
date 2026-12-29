@@ -49,3 +49,53 @@ and check that a file added after enumeration stays out of the snapshot.
 cargo test --locked --workspace --features oxy-core/contracts --lib -- \
   new_root_gets_a_turn discovery_turns_are_bounded
 ```
+
+## Camera JPEGs in Adobe RGB
+
+19 of 271 local camera JPEGs declared DCF R03. All 19 were upright.
+The primary metric was live source bytes during Full tile conversion.
+For an uncropped, unscaled RGB8 JPEG over 4096 on its long edge, use
+three bytes per pixel through the exact generated Adobe RGB transform.
+The 8256 × 5504 Z7 source saves 43.34 MiB. The last partial band and
+the rightmost tile have independent bounds. Ordinary ICC, rotation,
+grayscale and the fitted pipeline keep their previous behavior.
+
+An optimized local comparison used the workspace's Little CMS and
+generated profile. For all 16,777,216 possible RGB8 inputs the converted
+values matched the previous RGBA path byte for byte, including opaque
+alpha after expansion. The two RGBA passes including expansion took
+160.8 and 146.6 ms. Packed conversion took 104.4 and 107.1 ms. The
+permanent test uses a 4097 × 65 JPEG and compares the full output and
+the last BGRA column against the RGBA transform.
+
+Run `--perf-zoom` on `canon_eos_800d.JPG`, `nikon_z7.JPG`,
+`sony_a7r_iiia.JPG`, `fujifilm_x_t4.JPG` and
+`panasonic_lumix_dc_gx800.JPG` in order. Use production optimizations
+with GPUI quality probes, preview and lease tracing, a local SSD and
+the same 60 Hz display. The window results below are app frame
+callbacks. Physical presentation was not measured. These five
+`tests/cameras/check.py --full --pinned` cases all passed.
+
+| Image, scheduled input delay | Baseline window focus and viewport | Packed window focus and viewport |
+| --- | --- | --- |
+| 800D, 0 | 711.65, 600.89, 607.35 | 551.71, 539.35, 514.89 |
+| Z7, 50 | 1049.98, 1033.34, 1050.00 | 933.35, 950.00, 914.82 |
+| A7R IIIA, 150 | 700.02, 716.71, 700.00 | 616.65, 583.31, 600.00 |
+| X-T4, 500 | 216.59, 199.96, 199.97 | 149.97, 149.95, 149.95 |
+| GX800, 0 | 216.50, 216.50, 216.51 | 183.15, 183.18, 199.61 |
+
+Window pairs ran BA, AB, BA. Response without a base was 161.60,
+134.21, 140.64 versus 135.03, 139.32, 131.55. With a base, the
+slowest responses were 16.64 and 16.63. CPU seconds per process were
+6.03, 5.73, 5.52 versus 5.55, 5.52, 4.95. Peak footprint in MiB was
+1257.6, 1260.5, 1119.9 versus 979.0, 1018.2, 928.8. Peak RSS was
+1334.6, 1337.6, 1197.0 versus 1059.2, 1095.6, 1006.1. Do not add
+the two process measures or attribute their entire difference to a
+single buffer.
+
+The separate offscreen pairs ran AB, BA, AB. Median viewport proxy
+by image changed from 545, 1136, 737, 248, 262 to 466, 1007, 632,
+189, 206. Peak footprints in MiB were 1242, 1283, 1134 versus 989,
+961, 947. First wall time increased from 3.99 to 4.60 seconds.
+The next two changed from 4.09 and 3.96 to 3.52 and 3.63. All 12
+processes ended with zero leases, zero reads and no dropped events.

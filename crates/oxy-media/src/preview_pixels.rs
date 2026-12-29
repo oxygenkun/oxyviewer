@@ -285,22 +285,34 @@ fn pixels(
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        // An untagged upright JPEG needs no further color or geometry
-        // operations. Defer alpha expansion to the consumer.
+        let longest_edge = image.width().max(image.height());
+        // An upright JPEG has no alpha. For a large DCF image convert the
+        // decoder's samples in place before expanding individual tiles.
         if uncropped_jpeg
             && orientation == image::metadata::Orientation::NoTransforms
-            && profile.is_none()
-            && image.width().max(image.height()) <= edge
-            && let DynamicImage::ImageRgb8(rgb) = image
+            && longest_edge <= edge
+            && profile
+                .as_deref()
+                .is_none_or(|bytes| longest_edge > PREVIEW_EDGE && is_generated_adobe_rgb(bytes))
+            && let DynamicImage::ImageRgb8(mut rgb) = image
         {
             check_pixel_count(rgb.width(), rgb.height())?;
+            if let Some(bytes) = profile {
+                let transform = srgb_transform(&bytes, PixelFormat::RGB_8)?;
+                for band in rgb.as_mut().chunks_mut(3 * 256 * 1024) {
+                    transform.transform_in_place(band);
+                    if cancelled() {
+                        return Err(MediaError::Cancelled);
+                    }
+                }
+            }
             return Ok(NativePixels::Rgb(rgb));
         }
         // Full retains the portable decoder's native samples. With no crop
         // or resize, transpose directly into the final opaque RGBA buffer.
         if uncropped_jpeg
             && matches!(orientation.to_exif(), 5..=8)
-            && image.width().max(image.height()) <= edge
+            && longest_edge <= edge
             && let DynamicImage::ImageRgb8(rgb) = image
         {
             check_pixel_count(rgb.width(), rgb.height())?;
@@ -340,6 +352,10 @@ fn finish_pixels(
     Ok(pixels)
 }
 
+fn is_generated_adobe_rgb(bytes: &[u8]) -> bool {
+    crate::formats::jpeg::color::adobe_rgb().ok() == Some(bytes)
+}
+
 fn apply_profile(pixels: &mut RgbaImage, bytes: &[u8]) -> Result<(), MediaError> {
     if is_generated_srgb(bytes) {
         return Ok(());
@@ -347,7 +363,7 @@ fn apply_profile(pixels: &mut RgbaImage, bytes: &[u8]) -> Result<(), MediaError>
     // Compiling the matrix and transfer tables costs more than converting
     // a grid thumbnail. Keep one transform per worker for our exact DCF
     // profile. Never retain arbitrary camera profiles or share LCMS state.
-    if crate::formats::jpeg::color::adobe_rgb().ok() == Some(bytes) {
+    if is_generated_adobe_rgb(bytes) {
         thread_local! {
             static DCF: std::cell::OnceCell<Transform<u8, u8>> = const { std::cell::OnceCell::new() };
         }
@@ -355,27 +371,27 @@ fn apply_profile(pixels: &mut RgbaImage, bytes: &[u8]) -> Result<(), MediaError>
             if let Some(transform) = slot.get() {
                 transform.transform_in_place(pixels.as_mut());
             } else {
-                let transform = srgb_transform(bytes)?;
+                let transform = srgb_transform(bytes, PixelFormat::RGBA_8)?;
                 transform.transform_in_place(pixels.as_mut());
                 let _ = slot.set(transform);
             }
             Ok(())
         });
     }
-    srgb_transform(bytes)?.transform_in_place(pixels.as_mut());
+    srgb_transform(bytes, PixelFormat::RGBA_8)?.transform_in_place(pixels.as_mut());
     Ok(())
 }
 
-fn srgb_transform(bytes: &[u8]) -> Result<Transform<u8, u8>, MediaError> {
+fn srgb_transform(bytes: &[u8], layout: PixelFormat) -> Result<Transform<u8, u8>, MediaError> {
     let profile = Profile::new_icc(bytes).map_err(|e| MediaError::Color(e.to_string()))?;
     if profile.color_space() != lcms2::ColorSpaceSignature::RgbData {
         return Err(MediaError::Color("expected an RGB preview profile".into()));
     }
     Transform::new_flags(
         &profile,
-        PixelFormat::RGBA_8,
+        layout,
         &Profile::new_srgb(),
-        PixelFormat::RGBA_8,
+        layout,
         Intent::RelativeColorimetric,
         Flags::COPY_ALPHA,
     )
@@ -713,6 +729,34 @@ mod tests {
             pixels(&bytes, None, 16_384, || false),
             Ok(NativePixels::Rgba(_))
         ));
+    }
+
+    #[test]
+    fn full_tile_source_converts_large_dcf_in_place_across_bands() {
+        use image::ImageEncoder;
+        // Odd width cuts through both the conversion band and the final tile.
+        let w = PREVIEW_EDGE + 1;
+        let source = image::RgbImage::from_fn(w, 65, |x, y| {
+            image::Rgb([x as u8, (y * 11) as u8, (x ^ y) as u8])
+        });
+        let dcf = crate::formats::jpeg::color::adobe_rgb().unwrap();
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder.set_icc_profile(dcf.to_vec()).unwrap();
+        encoder.encode_image(&source).unwrap();
+
+        let mut expected = image::load_from_memory(&bytes).unwrap().into_rgba8();
+        apply_profile(&mut expected, dcf).unwrap();
+        let native = pixels(&bytes, None, 16_384, || false).unwrap();
+        assert!(matches!(native, NativePixels::Rgb(_)));
+        let edge = native.bgra_frame(w - 1, 0, 1, 65).unwrap();
+        assert_eq!(
+            edge.buffer(),
+            copy_bgra_frame(&expected, w - 1, 0, 1, 65)
+                .unwrap()
+                .buffer()
+        );
+        assert!(native.into_rgba(|| false).unwrap() == expected);
     }
 
     #[test]
@@ -1068,7 +1112,7 @@ mod tests {
                 image::Rgba([red, x as u8, y as u8, (x ^ y) as u8])
             });
             let mut expected = source.clone();
-            srgb_transform(dcf)
+            srgb_transform(dcf, PixelFormat::RGBA_8)
                 .unwrap()
                 .transform_in_place(expected.as_mut());
             let mut actual = source;
