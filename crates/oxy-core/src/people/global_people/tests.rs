@@ -489,14 +489,14 @@ fn retrieval_uses_only_confirmed_explicit_references_and_preserves_rejections() 
         people.folder_people_workspace(&two).unwrap().revision,
         repeated.revision
     );
-    // One valid reference is read before discovery. Change it at the first
-    // directory checkpoint, after it has been accepted for matching.
+    // Folder, catalog and one valid reference precede discovery. Change the
+    // reference at the first directory checkpoint after it was accepted.
     let reads = std::cell::Cell::new(0);
     let changed = people.run_people_grouping_with_admission(
         &run(&two, Some(vec![a.id.clone()])),
         &CancellationToken::default(),
         &|| {
-            if reads.replace(reads.get() + 1) == 1 {
+            if reads.replace(reads.get() + 1) == 3 {
                 std::fs::write(&first.groups[0].members[0].asset_path, b"changed reference")
                     .unwrap();
             }

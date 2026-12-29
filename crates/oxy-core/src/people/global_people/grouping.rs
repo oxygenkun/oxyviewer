@@ -30,8 +30,13 @@ impl People {
         {
             return Err(failure("请选择人物并使用 0–1 范围的候选相似度"));
         }
+        // Feature extraction may have consumed the previous admission slice.
+        before_read();
+        check(token)?;
         let folder = input.folder_path.canonicalize()?;
         let (_, encoder, space) = crate::people::clusters::parameters()?;
+        before_read();
+        check(token)?;
         let (people, refs) = {
             let c = self.store.read();
             (

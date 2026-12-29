@@ -304,9 +304,21 @@ impl PersonService {
         let root = self.person_model_dir.clone();
         let preview_dir = self.cache.preview_dir();
         PersonOperations::launch(&self.runtime, operation, move || {
+            // Resolving a session can itself block on a remote folder. Reuse
+            // the same slice for the feature query and subsequent grouping.
+            let before_read = work.grouping_read_admission();
+            let admit = || {
+                before_read();
+                if work.is_cancelled() {
+                    return Err(String::from("已取消"));
+                }
+                Ok(())
+            };
+            admit()?;
             let folder = files
                 .session_directory(&session_id, Some(&input.folder_path))
                 .map_err(|e| e.to_string())?;
+            admit()?;
             if refresh_features
                 || !people
                     .has_current_person_features(&folder)
@@ -383,7 +395,7 @@ impl PersonService {
                         ..input
                     },
                     work.cancellation(),
-                    &work.grouping_read_admission(),
+                    &before_read,
                 )
                 .map_err(|e| e.to_string())?;
             work.update(|s| {
@@ -741,6 +753,44 @@ mod tests {
             app.person_service.operation().unwrap().unwrap().state,
             PersonOperationState::Cancelled
         );
+    }
+
+    #[test]
+    fn cancelling_grouping_during_foreground_reads_does_not_wait_for_the_feature_query() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let app = host(&root);
+        let session = app.files.open_folder(&root).unwrap();
+        let reading = app.browse.library.foreground.enter_continuation();
+        let reader = app.person_service.people.store.read();
+        app.person_service
+            .start_grouping(
+                session.id,
+                RunPeopleGrouping {
+                    folder_path: root,
+                    person_ids: None,
+                    similarity: 0.5,
+                    request_id: "cancel-before-features".into(),
+                },
+                false,
+            )
+            .unwrap();
+        app.person_service
+            .cancel_operation("cancel-before-features")
+            .unwrap();
+        // The terminal state is set only after the worker has returned.
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let state = loop {
+            let state = app.person_service.operation().unwrap().unwrap().state;
+            if state == PersonOperationState::Cancelled || std::time::Instant::now() >= deadline {
+                break state;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        drop(reader);
+        drop(reading);
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert_eq!(state, PersonOperationState::Cancelled);
     }
 
     #[test]

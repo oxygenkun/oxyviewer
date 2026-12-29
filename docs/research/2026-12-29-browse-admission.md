@@ -211,6 +211,24 @@ final validation and preserved the previous workspace revision. These
 tests cover the actual grouping service and SQLite on macOS. They do not
 measure Windows DirectML inference or combined load during a GPUI tour.
 
+### Before the initial feature query
+
+The operation could still resolve a session directory, query cached
+features and take the first catalog snapshot before reaching the first
+reference. Share the same bounded admission slice from session resolution
+through grouping. Recheck before resolving the folder and reading the
+catalog after optional analysis. A cancelled worker can exit before
+waiting for the connection. The final checks and transaction remain
+uninterrupted.
+
+Hold the in-memory library's reader and a foreground guard, launch
+grouping without a feature refresh, then cancel. With `46207d27` the
+operation was still in Clustering after one second. The updated worker
+reported Cancelled with both guards still held. This checks admission
+before the read. It cannot interrupt a query already in progress.
+The continuous browsing, reference replacement and cancelled discovery
+tests also passed.
+
 ## Background eviction without a second inventory
 
 After a write, Core used to discard the usage report returned by
