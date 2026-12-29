@@ -2328,7 +2328,19 @@ b = ["marking.rating5", "marking.colorGreen"]
         }
         if stage == "filmstrip" {
             use gpui::{PlatformInput, ScrollDelta, ScrollEvent, point};
-            let zoom = cx.update(|cx| model.read(cx).loupe.factor);
+            // Start an actual ARW Full before dispatching the wheel events.
+            // Keep the receiver pending until the headless executor runs.
+            let (active, started, zoom) = cx.update(|cx| {
+                model.update(cx, |view, cx| {
+                    assert_eq!(view.session.current(), Some(file.as_path()));
+                    view.load(1, cx);
+                    let started = std::time::Instant::now();
+                    let updates = view.services.full_with(view.loupe_options());
+                    view.receive_full(started, updates, cx);
+                    assert!(!view.loupe.done);
+                    (view.count, started, view.loupe.factor)
+                })
+            });
             let mut scroll = |delta| -> Result<_, String> {
                 send(
                     &mut cx,
@@ -2341,6 +2353,8 @@ b = ["marking.rating5", "marking.colorGreen"]
                 Ok(cx.update(|cx| {
                     let view = model.read(cx);
                     assert_eq!(view.session.selected, Some(1));
+                    assert_eq!(view.count, active);
+                    assert_eq!(view.loupe.started, Some(started));
                     assert_eq!(view.loupe.factor, zoom);
                     view.grid.visible.clone()
                 }))
@@ -2358,6 +2372,15 @@ b = ["marking.rating5", "marking.colorGreen"]
             );
             let end = scroll(ScrollDelta::Lines(point(0., -300.)))?;
             assert_eq!(end.end, 20);
+            wait(&mut cx, "Full during independent filmstrip scroll", |v| {
+                v.loupe.done
+            })?;
+            cx.update(|cx| {
+                let view = model.read(cx);
+                assert_eq!(view.count, active);
+                assert_eq!(view.loupe.started, Some(started));
+                assert!(view.loupe.error.is_none() && !view.loupe.tiles.is_empty());
+            });
             // The former next-button area now belongs to the last thumbnail.
             click(&mut cx, 745., 554.)?;
             cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(19)));

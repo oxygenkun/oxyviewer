@@ -1073,6 +1073,11 @@ OXY_GPUI_SOAK_DIR=/absolute/path/to/photos cargo test --release --locked \
 
 ### GPUI 跨页选择与切目录
 
+默认质量检查在 20 项胶片栏里显式启动实拍 ARW 的 Full，先派发纵向滚轮、
+横向像素滚动和折返，再等待接收完成。核对选择、倍率、Full 起始时间和最终瓦片。
+这一项无需额外目录夹具。只改最后缺页定位时，可单独运行
+`cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- pinned_last_page_does_not_finish`。
+
 先用上面的 WebView runner 生成 `folder-open-100k` 和 `folder-switch` 两个场景的夹具，再运行
 
 ```sh
