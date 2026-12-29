@@ -192,23 +192,26 @@ export function Thumbnail({
       ? fullKey!
       : ["asset-render", asset.id, asset.modifiedAtMs, "no-full-image"],
     queryFn: async ({ signal }) => {
-      await generatedPreview(
+      const requestSignal = previewRequestSignal(fullLifetimeKey!, signal);
+      const result = await generatedPreview(
         asset,
         distinctFullLevel ?? "full",
-        previewRequestSignal(fullLifetimeKey!, signal),
+        requestSignal,
         "loupe",
         rank,
         crossFolder,
       );
-      // The projection store owns image data; null records successful query
-      // completion without React Query treating undefined as a failed request.
-      return null;
+      // An Interim reply settles the query before the native upgrade ends.
+      // Its shared signal aborts only after the last subscriber leaves.
+      return asset.kind === "raw" && result?.satisfaction === "interim" ? requestSignal : null;
     },
     enabled: enabled
       && isTauri()
       && large
       && Boolean(distinctFullLevel),
-    staleTime: Infinity,
+    // A late terminal projection may already have completed the upgrade.
+    staleTime: query => query.state.data?.aborted && fullProjection?.status === "ready"
+      && fullProjection.result?.satisfaction === "interim" ? 0 : Infinity,
     retry: 0,
   });
   const refetchPreview = previewQuery.refetch;

@@ -658,6 +658,50 @@ describe("filmstrip thumbnail display retention", () => {
     } finally { vi.useRealTimers(); apiMocks.renewMediaResource.mockResolvedValue(true); }
   });
 
+  it.each(["cancelled", "satisfied", "error"] as const)(
+    "resumes only an abandoned RAW Full upgrade on return (%s)", async outcome => {
+      apiMocks.tauri = true;
+      const full = vi.fn();
+      const projection = { path: rawFirst.path, sourceRevision: "raw", validAt: 1, level: "full" } as const;
+      const publish = (stateRevision: number, satisfaction: "interim" | "satisfied") => {
+        const resource = { resourceId: satisfaction, url: `https://media/${satisfaction}`, mediaType: "image/jpeg" };
+        const result = { path: "", width: 800, height: 600, kind: "embedded", renderLevel: "full", resource, satisfaction } as const;
+        acceptImageProjection({ ...projection, stateRevision, status: "ready", result });
+        return { ...result, url: resource.url };
+      };
+      apiMocks.generatedPreview.mockImplementationOnce(async () => publish(1, "interim"))
+        .mockImplementationOnce(async () => publish(2, "satisfied"));
+      const show = (...keys: string[]) => act(async () => root.render(
+        <QueryClientProvider client={client}>
+          {keys.map(key => <Thumbnail key={key} asset={rawFirst} large onFullReady={full} />)}
+        </QueryClientProvider>,
+      ));
+      const loadPending = () => act(async () => {
+        container.querySelector(".thumbnail__pending-image")!.dispatchEvent(new Event("load"));
+      });
+      const visible = () => container.querySelector("img:not(.thumbnail__pending-image)")?.getAttribute("src");
+      await show("one");
+      const signal: AbortSignal = apiMocks.generatedPreview.mock.calls[0][2];
+      await loadPending();
+      expect(visible()).toBe("https://media/interim");
+      await show("one", "two");
+      await show("two");
+      expect(signal.aborted).toBe(false);
+      expect(apiMocks.generatedPreview).toHaveBeenCalledOnce();
+      expect(full).not.toHaveBeenCalled();
+      await show();
+      expect(signal.aborted).toBe(true);
+      if (outcome === "satisfied") publish(2, "satisfied");
+      if (outcome === "error") acceptImageProjection({ ...projection, stateRevision: 2, status: "error", error: "failed" });
+      await show("return");
+      expect(apiMocks.generatedPreview).toHaveBeenCalledTimes(outcome === "cancelled" ? 2 : 1);
+      if (outcome === "cancelled") expect(visible()).toBe("https://media/interim");
+      if (outcome !== "error") await loadPending();
+      expect(visible()).toBe(outcome === "error" ? "https://media/interim" : "https://media/satisfied");
+      expect(full).toHaveBeenCalledTimes(outcome === "error" ? 0 : 1);
+    },
+  );
+
   it("aborts a pending Interim upgrade when its TanStack subscriber unmounts", async () => {
     apiMocks.tauri = true;
     const signals: AbortSignal[] = [];

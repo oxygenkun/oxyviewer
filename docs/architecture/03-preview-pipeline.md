@@ -291,8 +291,11 @@ HEIF canvas 节点；返回缓存中的图片直接绘制，HEIF 也不再重新
 
 恢复一个已淘汰资源会产生新 ID，必须通过 Library 的既有 projection sequence 增加 revision，
 不能让前端因旧 revision 拒收新 descriptor。恢复与普通 transition 共用 projection 锁和 validAt
-围栏（文件验证在锁外，提交时复查 revision）；React Query 返回 null 表示成功完成，图片事实仍由
-projection store 提供。HEIF artifact 的 Full 请求使用 UUID 订阅，同组件 AbortSignal 接入既有
+围栏（文件验证在锁外，提交时复查 revision）。图片事实仍由 projection store 提供。
+React Query 用 null 表示一般请求完成。RAW Full 先返回 Interim 时，查询只记录该次升级的
+共享 AbortSignal。最后一个读者离开并取消升级后，如果折返时投影仍是 Ready 的 Interim，
+立即重新请求 Full，继续显示临时画面。还有读者或已收到最终成功或失败时不重启。
+HEIF artifact 的 Full 请求使用 UUID 订阅，同组件 AbortSignal 接入既有
 cancel_preview_request，切图会取消等待，迟到 artifact/session 分别释放或取消；已运行 native 调用仍
 不能抢占。取消先于请求进入队列的短窗口由最多 1024 项、120 秒过期的 admission tombstone 覆盖。
 HEIF 完整文件 onLoad 后卸载下层 preview 组件；原有 tile 底图与传输策略保留。
