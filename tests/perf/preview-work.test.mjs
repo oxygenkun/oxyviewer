@@ -55,6 +55,29 @@ test("keeps read volumes and modes independent of sources, counts repeated reads
   ]);
 });
 
+test("reports only known cancelled copy totals per volume and mode, apart from successful bytes", () => {
+  const attempt = "file_read serial=1 token=2 volume=Some(3) mapped=true bytes=1048593 elapsed_us=12 outcome=";
+  const legacy = attempt + "Cancelled";
+  const small = legacy + " copied_bytes=17";
+  const full = legacy + " copied_bytes=1048593";
+  const read = (...events) => summarizeTrace([...trace(...events), "preview_trace dropped=0"]).storage;
+  const { mapped, stream } = read(attempt + "Complete", small, full,
+    legacy.replace("mapped=true", "mapped=false") + " copied_bytes=0").volumes[0];
+  assert.equal(mapped.cancelledBytes, 1048610);
+  assert.equal(mapped.cancelled, 2);
+  assert.equal(mapped.bytes, 1048593);
+  assert.equal(stream.cancelledBytes, 0);
+  assert.equal(stream.bytes, null);
+  for (const events of [[legacy], [legacy, small], [full, legacy, small]]) {
+    assert.ok(!("cancelledBytes" in read(...events).volumes[0].mapped));
+  }
+  for (const invalid of ["-1", "1.5", "1048594", "1 copied_bytes=1", "9007199254740992"]) {
+    assert.equal(read(legacy + " copied_bytes=" + invalid), null);
+  }
+  for (const outcome of ["Complete", "Failed"]) assert.equal(read(attempt + outcome + " copied_bytes=1"), null);
+  assert.equal(read(full.replaceAll("1048593", "9007199254740991"), small), null);
+});
+
 test("withholds storage on old, incomplete, ambiguous or malformed traces and never emits unchecked labels", () => {
   const [enqueue, start, read] = trace(
     "enqueue id=grid-1 job=1 queued_us=0",

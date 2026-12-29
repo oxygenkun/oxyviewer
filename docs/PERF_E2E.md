@@ -431,17 +431,28 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 1.83 秒，GPUI 183 项、Core 38 项和媒体层 19 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 1.93 秒，GPUI 185 项、Core 38 项和媒体层 19 项通过，
 16 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
 [邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
-按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 131 项 GPUI 测试。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 133 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+只改[邻图压力复核](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)、
+[缩放后立即平移](research/2026-12-29-gpui-pressure.md#zoom-and-pan-before-the-next-draw)
+或取消时的复制量，可用下面的 7 项定向检查。复用构建时用时 0.45 秒。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  pressure_during_a_neighbor_read pressure_preserves_an_in_flight_decode \
+  panning_after_zoom filmstrip_waits_for_a_visible_zoom_tile file_read_trace_covers \
+  file_reads_keep_the_pin superseded_reads_stop_after_one_block
+```
 
 涉及 [JPEG 交付顺序](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)时，
 可单独比对 `tests/fixtures/cameras` 下 `nikon_z50.JPG` 和 `canon_eos_r6.JPG` 的每块瓦片。
@@ -902,6 +913,7 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 已有缩略图、适屏预览复用、换源和租约。第二条只传一个路径，检查首次 100% 缩放。
 离屏日志中 `interim` 从 0 升至 1749600 字节，适屏预览接手后回到 0。
 已有 Release 质量构建时可直接使用最后一条命令，检查回到适屏后再次放大。
+原图足够宽时，在下一次绘制前横滑 8 个逻辑像素，复查偏移和原图瓦片复用。
 此项需要有合格机内预览且满足提前申请预算的照片。普通 JPEG 应保留原瓦片。
 
 ```sh
@@ -1206,7 +1218,10 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   同时开启租约跟踪时，`file_read` 按实际提供文件的卷归组，本地缓存可能另占一行。
   `mapped` 和 `stream` 分列映射与流式路径，`elapsedUs` 计容量预留后打开并复制完整文件的时间，
   不含最后的来源复核。每次读取单独计数，`bytes` 只累加完整复制的逻辑长度。
-  取消和错误各列次数。内存编码、内部直接缓存读取及解码器自己的文件访问不在此列。
+  取消和错误各列次数。[取消前的复制量](research/2026-12-29-gpui-handoff.md#cancelled-file-reads)
+  用 `copied_bytes` 记录，原始行的 `bytes` 仍是预约长度。只有同卷同模式的取消记录都提供复制量，
+  才另列 `cancelledBytes`。这两项都不能推算物理磁盘读取量。
+  内存编码、内部直接缓存读取及解码器自己的文件访问不在此列。
   旧日志、丢事件或配对异常时不要推断卷级积压。可单跑 `node --test tests/perf/preview-work.test.mjs`。
 - `heifSessions` 按请求标识关联已启动的 HEIF 瓦片会话。可用
   `node --test tests/perf/preview-work.test.mjs` 单独验证复算。原生端记录每次

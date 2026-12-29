@@ -135,7 +135,10 @@ pub struct ResourceRegistry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileReadOutcome {
     Complete,
-    Cancelled,
+    /// Includes the last successfully copied block, even a short final one.
+    Cancelled {
+        copied_bytes: u64,
+    },
     Failed,
 }
 
@@ -549,21 +552,23 @@ impl ResourceRegistry {
         } else {
             usize::MAX
         };
-        let check = || {
+        let mut copied_bytes = 0;
+        let mut check = |copied: usize| {
             if cancelled.is_some_and(|is_cancelled| is_cancelled()) {
+                copied_bytes = copied as u64;
                 return Err(MediaError::Cancelled);
             }
             Ok(())
         };
-        check()?;
-        let copy = |input: &[u8]| -> Result<Vec<u8>, MediaError> {
+        check(0)?;
+        let mut copy = |input: &[u8]| -> Result<Vec<u8>, MediaError> {
             if cancelled.is_none() {
                 return Ok(input.to_vec());
             }
             let mut bytes = Vec::with_capacity(input.len());
             for part in input.chunks(block) {
                 bytes.extend_from_slice(part);
-                check()?;
+                check(bytes.len())?;
             }
             Ok(bytes)
         };
@@ -588,7 +593,7 @@ impl ResourceRegistry {
                         u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
                     let outcome = match &result {
                         Ok(_) => FileReadOutcome::Complete,
-                        Err(MediaError::Cancelled) => FileReadOutcome::Cancelled,
+                        Err(MediaError::Cancelled) => FileReadOutcome::Cancelled { copied_bytes },
                         Err(_) => FileReadOutcome::Failed,
                     };
                     (resource.observer)(
@@ -921,11 +926,11 @@ fn read_file_exact(
     path: &Path,
     byte_size: usize,
     block: usize,
-    check: impl Fn() -> Result<(), MediaError>,
+    mut check: impl FnMut(usize) -> Result<(), MediaError>,
 ) -> Result<Vec<u8>, MediaError> {
     let mut file = fs::File::open(path)?;
     let mut bytes = vec![0; byte_size];
-    for part in bytes.chunks_mut(block) {
+    for (index, part) in bytes.chunks_mut(block).enumerate() {
         if let Err(error) = file.read_exact(part) {
             return Err(if error.kind() == std::io::ErrorKind::UnexpectedEof {
                 MediaError::StaleSourceRevision
@@ -933,7 +938,7 @@ fn read_file_exact(
                 error.into()
             });
         }
-        check()?;
+        check(index * block + part.len())?;
     }
     if file.read(&mut [0])? != 0 {
         return Err(MediaError::StaleSourceRevision);
@@ -1899,6 +1904,7 @@ mod tests {
     #[test]
     fn file_read_trace_covers_copy_attempts_on_the_same_pin() {
         use FileReadOutcome::{Cancelled, Complete, Failed};
+        const BLOCK: u64 = 1024 * 1024;
         static EVENTS: Mutex<Vec<(u64, ResourceLeaseEvent)>> = Mutex::new(Vec::new());
         let registry = ResourceRegistry::new(ResourceRegistryLimits::new(2, 1024));
         assert!(registry.observe_leases(|serial, event| {
@@ -1907,7 +1913,12 @@ mod tests {
             }
         }));
         let directory = tempfile::tempdir().unwrap();
-        let source = source(directory.path());
+        let path = directory.path().join("source.jpg");
+        fs::File::create(&path)
+            .unwrap()
+            .set_len(2 * BLOCK + 17)
+            .unwrap();
+        let source = SourceRevision::observe(&path).unwrap();
         let path = &source.canonical_path;
         let handle = registry
             .register_file(
@@ -1928,12 +1939,18 @@ mod tests {
         assert!(EVENTS.lock().unwrap().is_empty());
 
         assert_eq!(registry.materialize_protocol(&read).unwrap(), data);
-        let checked = std::cell::Cell::new(false);
-        assert!(matches!(
-            registry.materialize_cancellable(&read, || checked.replace(true)),
-            Err(MediaError::Cancelled)
-        ));
+        let cancel_after = |blocks| {
+            // The initial check runs before the first block.
+            let checks = std::cell::Cell::new(0);
+            let result = registry
+                .materialize_cancellable(&read, || checks.replace(checks.get() + 1) == blocks);
+            assert!(matches!(result, Err(MediaError::Cancelled)));
+        };
+        cancel_after(2);
+        cancel_after(3);
         let scope = crate::MediaReadScope::for_path(path).unwrap();
+        cancel_after(1);
+        cancel_after(3);
         assert_eq!(registry.materialize(&read).unwrap(), data);
         assert_eq!(scope.content_opens(), 1);
         drop(scope);
@@ -1951,9 +1968,13 @@ mod tests {
         ));
         let volume = source.diagnostic_volume().unwrap();
         let events = EVENTS.lock().unwrap();
+        let cancelled = |copied_bytes| Cancelled { copied_bytes };
         let expected = [
             (false, Complete),
-            (false, Cancelled),
+            (false, cancelled(2 * BLOCK)),
+            (false, cancelled(source.size_bytes)),
+            (true, cancelled(BLOCK)),
+            (true, cancelled(source.size_bytes)),
             (true, Complete),
             (false, Complete),
             (false, Failed),

@@ -239,9 +239,21 @@ function storageSummary(rows, admissions) {
         !["true", "false"].includes(row.mapped)) return null;
     const reads = stats[row.mapped === "true" ? "mapped" : "stream"] ??=
       { completed: 0, bytes: null, elapsedUs: [], failed: 0, cancelled: 0 };
+    if (row.copied_bytes !== undefined && row.outcome !== "Cancelled") return null;
     if (row.outcome === "Failed") reads.failed++;
-    else if (row.outcome === "Cancelled") reads.cancelled++;
-    else if (row.outcome === "Complete") {
+    else if (row.outcome === "Cancelled") {
+      // A legacy cancellation leaves the total unknown for this mode.
+      if (row.copied_bytes === undefined) delete reads.cancelledBytes;
+      else {
+        const copied = quantity(row.copied_bytes);
+        if (copied === undefined || copied > bytes) return null;
+        if (!reads.cancelled || reads.cancelledBytes !== undefined) {
+          reads.cancelledBytes = (reads.cancelledBytes ?? 0) + copied;
+          if (!Number.isSafeInteger(reads.cancelledBytes)) return null;
+        }
+      }
+      reads.cancelled++;
+    } else if (row.outcome === "Complete") {
       reads.completed++;
       reads.bytes = (reads.bytes ?? 0) + bytes;
       if (!Number.isSafeInteger(reads.bytes)) return null;

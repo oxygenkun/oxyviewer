@@ -35,9 +35,17 @@ fn resource_event(serial: u64, action: oxy_media::ResourceLeaseEvent) -> String 
             bytes,
             elapsed_us,
             outcome,
-        } => format!(
-            "event=file_read serial={serial} token={token} volume={volume:?} mapped={mapped} bytes={bytes} elapsed_us={elapsed_us} outcome={outcome:?}"
-        ),
+        } => {
+            let outcome = std::fmt::from_fn(|f| match outcome {
+                oxy_media::FileReadOutcome::Cancelled { copied_bytes } => {
+                    write!(f, "Cancelled copied_bytes={copied_bytes}")
+                }
+                _ => write!(f, "{outcome:?}"),
+            });
+            format!(
+                "event=file_read serial={serial} token={token} volume={volume:?} mapped={mapped} bytes={bytes} elapsed_us={elapsed_us} outcome={outcome}"
+            )
+        }
         _ => format!("event=lease serial={serial} action={action:?}"),
     }
 }
@@ -197,18 +205,29 @@ mod tests {
             resource_event(8, ResourceLeaseEvent::Read(2)),
             "event=lease serial=8 action=Read(2)"
         );
-        let read = ResourceLeaseEvent::FileRead {
+        let read = |outcome| ResourceLeaseEvent::FileRead {
             volume: Some(u64::MAX),
             token: 2,
             mapped: true,
             bytes: 123,
             elapsed_us: 54,
-            outcome: FileReadOutcome::Cancelled,
+            outcome,
         };
-        assert_eq!(
-            resource_event(8, read),
-            "event=file_read serial=8 token=2 volume=Some(18446744073709551615) mapped=true bytes=123 elapsed_us=54 outcome=Cancelled"
-        );
+        for (outcome, expected) in [
+            (FileReadOutcome::Complete, "Complete"),
+            (FileReadOutcome::Failed, "Failed"),
+            (
+                FileReadOutcome::Cancelled { copied_bytes: 42 },
+                "Cancelled copied_bytes=42",
+            ),
+        ] {
+            assert_eq!(
+                resource_event(8, read(outcome)),
+                format!(
+                    "event=file_read serial=8 token=2 volume=Some(18446744073709551615) mapped=true bytes=123 elapsed_us=54 outcome={expected}"
+                )
+            );
+        }
     }
 
     #[test]

@@ -340,3 +340,28 @@ The fifth selection joined or hit in all twelve runs, so these pairs
 do not establish a repair for that earlier miss. All 120 selections
 finished and the windows drained. Keep the original timing of the
 reservation. The trial switch and counters are absent from production.
+
+## Cancelled file reads
+
+With preview and lease tracing enabled, a cancelled `file_read` now
+reports `copied_bytes` alongside the requested `bytes`. Both mapped and
+stream paths use the existing cancellation checkpoints, including the
+last short block. Cancellation before the copy begins emits no file
+attempt. Completed and failed rows keep their previous format.
+
+One additional pair repeated the [first-block pressure experiment](2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)
+with the new trace. The old guard completed a 24,226,941-byte stream
+copy in 4,675 µs. With the new guard the same length was reserved, but
+the read stopped after 1,048,576 bytes in 842 µs. The three completed
+mapped reads totalled 29,337,335 bytes on each side. Both sessions
+drained without dropped events. These are logical copies, independent
+of OS page residency, read-ahead and native decoder traffic.
+
+Run `node tests/perf/preview-work.mjs <log>` to see `storage.volumes`.
+For each volume and mode, successful bytes and times exclude cancelled
+attempts. The report omits `cancelledBytes` if there were no cancellations
+or any cancellation omitted the field. A known zero remains zero.
+The reader rejects a copied count above the requested length, duplicate
+fields and unsafe integers. Replaying six window traces, six offscreen
+zoom traces and six older pressure traces gave byte-identical summaries
+with both the previous and current readers.
