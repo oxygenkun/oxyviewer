@@ -240,6 +240,7 @@ fn display_row<'a>(frame: &'a Frame<'_>, y: usize, row: &'a mut [u8]) -> &'a [u8
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::decode_control::{DecodePriority, LAST_CONVERSION_PRIORITY};
     use image::ImageDecoder;
 
     #[test]
@@ -283,6 +284,44 @@ mod tests {
     }
 
     #[test]
+    fn tiff_conversion_preserves_the_dispatched_priority() {
+        use crate::types::{
+            AssetKind,
+            PreviewPriority::{Loupe, Nearby, Preload, Visible},
+        };
+
+        for (level, priority, expected) in [
+            (RenderLevel::Full, Preload, DecodePriority::Background),
+            (RenderLevel::Thumbnail, Nearby, DecodePriority::Background),
+            (RenderLevel::Thumbnail, Visible, DecodePriority::Visible),
+            (RenderLevel::Full, Loupe, DecodePriority::Foreground),
+        ] {
+            let scratch = tempfile::tempdir().unwrap();
+            let path = scratch.path().join("small.tif");
+            let cache = scratch.path().join("cache");
+            image::RgbImage::new(16, 8).save(&path).unwrap();
+            LAST_CONVERSION_PRIORITY.set(None);
+            for admission in [Some(expected), None] {
+                let result = crate::preview(
+                    &path,
+                    &cache,
+                    level,
+                    priority,
+                    AssetKind::Tiff,
+                    &CancellationToken::default(),
+                )
+                .unwrap();
+                assert_eq!((result.width, result.height), (16, 8));
+                assert_eq!(
+                    LAST_CONVERSION_PRIORITY.take(),
+                    admission,
+                    "{level:?} {priority:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "requires Nikon camera TIFF fixtures"]
     fn camera_tiff_full_never_substitutes_for_a_bounded_preview() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
@@ -294,8 +333,15 @@ mod tests {
             let scratch = tempfile::tempdir().unwrap();
             let token = CancellationToken::default();
             let load = |level| {
-                let result =
-                    super::super::preview(&path, scratch.path(), level, false, &token).unwrap();
+                let result = super::super::preview(
+                    &path,
+                    scratch.path(),
+                    level,
+                    DecodePriority::Foreground,
+                    false,
+                    &token,
+                )
+                .unwrap();
                 let facts = result.image_facts.unwrap();
                 assert!(facts.is_consistent());
                 assert_eq!(facts.detail.reference_dimensions.0, size.into());

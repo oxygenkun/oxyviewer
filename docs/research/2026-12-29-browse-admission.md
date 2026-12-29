@@ -342,3 +342,36 @@ The deadline bounds the intended wait. The observed gap also includes
 scheduler wakeup and the next transaction. Both busy runs committed the
 last child before foreground work ended. This isolates writer admission
 and says nothing about frame latency or total index time.
+
+## TIFF and HSP conversion priority
+
+On the M1 at `83b881dc`, a GPUI neighbor arriving as Preload acquired
+a Foreground conversion permit. Both a generated 16 × 8 TIFF and
+`_PAN0301.HSP` failed a check at the shared gate. Preserve the incoming
+priority through the system decoder and the macOS HSP Full writer.
+The TIFF checks observe Background for Preload and Nearby, Visible for
+a visible thumbnail and Foreground for the selected Full. Repeat hits
+take no new permit. The HSP check also requests the embedded SDR preview
+after producing Full. The gate's existing priority, cancellation and
+capacity checks passed. This fixes queue order when a slot opens.
+An executing native call still occupies its reservation until it returns.
+
+HEIF and HSP transcodes on macOS still serialize with JPEG writes.
+While waiting, reuse the cancellable file lock helper with 25 ms waits.
+Cancel between the first check and handoff and the output stays empty.
+A separate test checks cancellation while a lock is held. A valid
+orientation-sensitive HEIF still yields applied pixels.
+
+On December 30 the Release camera check used `--full --enforce-budgets`
+and `--pinned nikon_z_6.tif nikon_d850.tif _PAN0301.HSP DSC_0090.HIF`.
+These four local files had first preview times up to 415.38 ms and repeat
+times up to 4.56 ms, inside the command's 800 / 150 ms guard.
+First / repeat maxima were 1.803 / 0.260 ms for metadata and
+147.383 / 5.421 ms for thumbnails. The slowest repeat exceeds the
+[fixed-mix P95 target](../PERFORMANCE.md#camera-service-budgets) of
+4 ms. This four-file sample cannot evaluate that percentile.
+Both TIFFs and the HIF passed the camera command.
+The HSP failed the RGB error gate of 3 at the same 4.36 native and 5.07
+Full as the [earlier check](2026-12-28-browse-zoom.md). No change to
+transfer functions, the oracle or the gate. Four files cannot certify a
+camera population or concurrent neighbor latency.

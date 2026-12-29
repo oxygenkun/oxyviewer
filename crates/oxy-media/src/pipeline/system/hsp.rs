@@ -4,6 +4,7 @@ use crate::{
     MediaError, SourceRevision,
     backends::libjpeg,
     control::CancellationToken,
+    decode_control::DecodePriority,
     formats::{hsp, jpeg},
     media_input::MediaInput,
     pipeline::{input::MediaPixels, jpeg_transform, pixels},
@@ -58,6 +59,7 @@ pub(super) fn decode(
 pub(super) fn full(
     _path: &Path,
     _cache_dir: &Path,
+    _priority: DecodePriority,
     _cancellation: &CancellationToken,
 ) -> Result<crate::types::PreviewResult, MediaError> {
     Err(MediaError::NativeDecoderUnavailable)
@@ -67,6 +69,7 @@ pub(super) fn full(
 pub(super) fn full(
     path: &Path,
     cache_dir: &Path,
+    priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<crate::types::PreviewResult, MediaError> {
     use crate::{
@@ -103,16 +106,16 @@ pub(super) fn full(
             // Reserve the encoded copy, decoded surface and sRGB raster. Full
             // ImageIO transcodes also share the native HEIF serialization lock.
             let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
-            let _permit = crate::decode_control::acquire_conversion(
-                crate::decode_control::DecodePriority::Foreground,
-                cost,
-                &|| cancellation.is_cancelled(),
-            )?;
+            let _permit = crate::decode_control::acquire_conversion(priority, cost, &|| {
+                cancellation.is_cancelled()
+            })?;
             let destination = artifacts.temporary_jpeg()?;
             let wrapped =
                 hsp::heif::wrap(&frame).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
             check_cancelled(cancellation)?;
-            apple_image_io::transcode_jpeg_bytes(&wrapped, &destination, 95)?;
+            apple_image_io::transcode_jpeg_bytes(&wrapped, &destination, 95, &|| {
+                cancellation.is_cancelled()
+            })?;
             drop(wrapped);
             check_cancelled(cancellation)?;
             if image::image_dimensions(&destination)? != (display.0.width, display.0.height) {
@@ -158,7 +161,8 @@ pub(super) fn full(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
-    use crate::types::{ImageOrigin, RenderLevel};
+    use crate::decode_control::LAST_CONVERSION_PRIORITY;
+    use crate::types::{AssetKind, ImageOrigin, PreviewPriority, RenderLevel};
 
     #[test]
     #[ignore = "requires the Panasonic S5 HSP fixture"]
@@ -167,25 +171,35 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/_PAN0301.HSP");
         let cache = tempfile::tempdir().unwrap();
         let token = CancellationToken::default();
-        let load = |level| {
-            let result = super::super::preview(&path, cache.path(), level, false, &token).unwrap();
+        let load = |level, admission| {
+            LAST_CONVERSION_PRIORITY.set(None);
+            let result = crate::preview(
+                &path,
+                cache.path(),
+                level,
+                PreviewPriority::Preload,
+                AssetKind::Tiff,
+                &token,
+            )
+            .unwrap();
+            assert_eq!(LAST_CONVERSION_PRIORITY.take(), admission, "{level:?}");
             let facts = result.image_facts.unwrap();
             assert!(facts.is_consistent());
             assert_eq!(facts.detail.reference_dimensions.0, (5984, 4000).into());
             assert_eq!(facts.native_detail(), level == RenderLevel::Full);
             (facts.source.origin, result.width, result.height)
         };
-        for _ in 0..2 {
+        for admission in [Some(DecodePriority::Background), None] {
             assert_eq!(
-                load(RenderLevel::Full),
+                load(RenderLevel::Full, admission),
                 (ImageOrigin::PrimaryImage, 5984, 4000)
             );
             assert_eq!(
-                load(RenderLevel::Preview),
+                load(RenderLevel::Preview, admission),
                 (ImageOrigin::EmbeddedPreview, 1620, 1080)
             );
             assert_eq!(
-                load(RenderLevel::Thumbnail),
+                load(RenderLevel::Thumbnail, admission),
                 (ImageOrigin::EmbeddedPreview, 512, 341)
             );
         }

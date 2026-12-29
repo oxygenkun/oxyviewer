@@ -1,5 +1,6 @@
 use crate::MediaError;
 use image::{DynamicImage, ImageBuffer, Rgba, RgbaImage};
+use parking_lot::Mutex;
 use std::{
     ffi::c_void,
     fs::File,
@@ -7,7 +8,6 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::Path,
     ptr, slice,
-    sync::Mutex,
 };
 
 // ImageIO can report a successful JPEG finalize while concurrent operations on
@@ -15,12 +15,6 @@ use std::{
 // transcodes, but keep thumbnail decode independent so a background cache
 // write cannot block the selected image.
 static HEIF_TRANSCODE_LOCK: Mutex<()> = Mutex::new(());
-
-fn lock_heif_transcode() -> std::sync::MutexGuard<'static, ()> {
-    HEIF_TRANSCODE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
 
 unsafe extern "C" {
     fn oxy_heif_metal_sharpen(
@@ -349,7 +343,7 @@ pub fn render_jpeg(
 }
 
 pub fn write_jpeg(image: &DynamicImage, path: &Path, quality: u8) -> Result<(), MediaError> {
-    let _guard = lock_heif_transcode();
+    let _guard = HEIF_TRANSCODE_LOCK.lock();
     let converted;
     let rgba = if let Some(rgba) = image.as_rgba8() {
         rgba
@@ -381,17 +375,25 @@ pub fn write_jpeg(image: &DynamicImage, path: &Path, quality: u8) -> Result<(), 
     }
 }
 
-pub fn transcode_jpeg(source: &Path, destination: &Path, quality: u8) -> Result<(), MediaError> {
+pub fn transcode_jpeg(
+    source: &Path,
+    destination: &Path,
+    quality: u8,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), MediaError> {
     let input = crate::media_input::MediaInput::open(source)?;
-    transcode_jpeg_bytes(input.bytes(), destination, quality)
+    transcode_jpeg_bytes(input.bytes(), destination, quality, cancelled)
 }
 
 pub(crate) fn transcode_jpeg_bytes(
     source_bytes: &[u8],
     destination: &Path,
     quality: u8,
+    cancelled: &impl Fn() -> bool,
 ) -> Result<(), MediaError> {
-    let _guard = lock_heif_transcode();
+    // The previous writer may outlast the selection. Recheck on handoff
+    // before committing to a synchronous ImageIO call.
+    let _guard = crate::decode_control::acquire_file_lock(&HEIF_TRANSCODE_LOCK, cancelled)?;
     let destination_bytes = destination.as_os_str().as_bytes();
     let status = unsafe {
         oxy_apple_image_io_transcode_jpeg(
@@ -551,6 +553,21 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_transcode_stops_at_the_shared_writer_handoff() {
+        let output = tempfile::NamedTempFile::new().unwrap();
+        let token = crate::control::CancellationToken::default();
+        let result = transcode_jpeg_bytes(&[], output.path(), 95, &|| {
+            // The initial check admits the waiter. It loses its owner
+            // before the next check, even when the lock was immediately free.
+            let cancelled = token.is_cancelled();
+            token.cancel();
+            cancelled
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(output.as_file().metadata().unwrap().len(), 0);
+    }
+
+    #[test]
     fn transcodes_orientation_sensitive_heif_to_applied_display_pixels() {
         let Some(fixture) = crate::sony_hif_fixture() else {
             eprintln!("skipping: Sony HIF fixture unavailable (set OXY_HIF_FIXTURE)");
@@ -560,7 +577,7 @@ mod tests {
             return;
         }
         let output = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
-        transcode_jpeg(&fixture, output.path(), 95).unwrap();
+        transcode_jpeg(&fixture, output.path(), 95, &|| false).unwrap();
         let decoded = image::ImageReader::open(output.path())
             .unwrap()
             .decode()

@@ -24,6 +24,7 @@ pub(crate) fn preview(
     path: &Path,
     cache_dir: &Path,
     level: RenderLevel,
+    priority: DecodePriority,
     allow_interim: bool,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
@@ -31,7 +32,7 @@ pub(crate) fn preview(
         match level {
             RenderLevel::Thumbnail => 512,
             RenderLevel::Preview => hsp::EDGE,
-            RenderLevel::Full => return hsp::full(path, cache_dir, cancellation),
+            RenderLevel::Full => return hsp::full(path, cache_dir, priority, cancellation),
         }
     } else if level == RenderLevel::Full {
         let size = source_dimensions(path)?;
@@ -46,6 +47,7 @@ pub(crate) fn preview(
         cache_dir,
         max_size,
         level,
+        priority,
         allow_interim,
         cancellation,
     )
@@ -56,6 +58,7 @@ pub(crate) fn preview_with_size(
     cache_dir: &Path,
     max_size: u32,
     level: RenderLevel,
+    priority: DecodePriority,
     allow_interim: bool,
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
@@ -100,11 +103,9 @@ pub(crate) fn preview_with_size(
             } else {
                 cost
             };
-            let _permit = decode_control::acquire_conversion(
-                DecodePriority::Foreground,
-                reservation,
-                &|| cancellation.is_cancelled(),
-            )?;
+            let _permit = decode_control::acquire_conversion(priority, reservation, &|| {
+                cancellation.is_cancelled()
+            })?;
             let frame = if large {
                 let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
                 let strip = crate::formats::tiff::probe(input.bytes()).ok_or(

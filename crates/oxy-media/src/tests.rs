@@ -851,6 +851,7 @@ fn generates_large_image_io_fallback_for_heif_fixture() {
         directory.path(),
         original.width.max(original.height).min(8_192),
         RenderLevel::Full,
+        DecodePriority::Foreground,
         true,
         &crate::control::CancellationToken::default(),
     )
@@ -906,6 +907,7 @@ fn fixture_preview_performance_budgets() {
                     cache.path(),
                     size,
                     level,
+                    DecodePriority::Foreground,
                     true,
                     &crate::control::CancellationToken::default(),
                 )

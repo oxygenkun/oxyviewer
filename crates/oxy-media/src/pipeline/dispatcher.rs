@@ -148,9 +148,14 @@ fn execute(
             allow_interim,
             cancellation,
         ),
-        (AssetKind::Tiff, _) => {
-            system::preview(path, cache_dir, level, allow_interim, cancellation)
-        }
+        (AssetKind::Tiff, _) => system::preview(
+            path,
+            cache_dir,
+            level,
+            priority,
+            allow_interim,
+            cancellation,
+        ),
     }?;
     let result =
         if level == RenderLevel::Thumbnail && matches!(kind, AssetKind::Heif | AssetKind::Tiff) {

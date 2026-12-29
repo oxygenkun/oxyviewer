@@ -676,7 +676,7 @@ fn transcode_heif_source(
             PlannedHeifBackend::CachedArtifact => Err(MediaError::NativeDecoderUnavailable),
             #[cfg(target_os = "macos")]
             PlannedHeifBackend::Platform(_) => {
-                apple_image_io::transcode_jpeg(source, destination, quality)
+                apple_image_io::transcode_jpeg(source, destination, quality, &cancelled)
             }
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             PlannedHeifBackend::Platform(_) => Err(MediaError::NativeDecoderUnavailable),

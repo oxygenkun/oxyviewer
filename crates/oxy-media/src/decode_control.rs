@@ -203,6 +203,13 @@ impl Drop for DecodePermit<'_> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    // Observe the calling worker's admission without saturating the shared gate.
+    pub(crate) static LAST_CONVERSION_PRIORITY: std::cell::Cell<Option<DecodePriority>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Shared admission for thumbnail pixel conversions. Estimated temporary bytes
 /// include input, decoder working set and output; retained browser images are
 /// intentionally outside this transient budget.
@@ -211,6 +218,8 @@ pub(crate) fn acquire_conversion(
     bytes: usize,
     cancelled: &impl Fn() -> bool,
 ) -> Result<DecodePermit<'static>, crate::MediaError> {
+    #[cfg(test)]
+    LAST_CONVERSION_PRIORITY.set(Some(priority));
     CONVERSION_GATE.acquire_bytes(priority, bytes, cancelled)
 }
 
