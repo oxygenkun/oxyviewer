@@ -690,6 +690,9 @@ function selections(measurements, run, scenario, {
       selectedToFirstLayerMs,
       selectedToBaseReadyMs: elapsedMs(pair.Selected, pair.BaseReady),
       zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
+      selectedToFullMergedMs: elapsedMs(pair.Selected, pair.FullMerged),
+      // A Full already present at input has no post-input merge to time.
+      zoomInputToFullMergedMs: ready === "true" ? null : elapsedMs(pair.ZoomInput, pair.FullMerged),
       baseReadMs: elapsedMs(pair.BaseReadStarted, pair.BaseBytesReady),
       baseBytesToPageSourceMs: elapsedMs(pair.BaseBytesReady, pair.PageSourceReady),
       pageSourceHandoffMs: elapsedMs(pair.PageSourceReady, pair.PageSourceMerged),
@@ -729,7 +732,8 @@ function zoomSummary(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
     ...targetRates(rows), ...zoomResponses(rows),
-    ...distributions(rows, ["input", "response", "focus", "viewport"]) };
+    ...distributions(rows, ["input", "response", "focus", "viewport",
+      "selectedToFullMergedMs", "zoomInputToFullMergedMs"]) };
 }
 
 function summarize(rows) {
@@ -751,10 +755,18 @@ function group(rows, key, summarizeGroup = summarize) {
     ([name, subset]) => [name, summarizeGroup(subset)]));
 }
 
-// Compare Fit reuse at the same planned delay. Keep missing observations
-// in their own group, even when Core reported an artifact hit.
+// A prepared Full and a live handoff can both arrive after zoom input.
+// Neither can be inferred from the Fit cache or compressed input sharing.
+function predecodeSource(row) {
+  if (row.predecodedHit) return "hit";
+  if (row.predecodedJoin === "confirmed") return "joined";
+  return row.predecodedJoin ? "unconfirmedJoin" : "unknown";
+}
+
 function summarizeDelay(rows) {
-  return { ...summarize(rows), byPreview: group(rows, row => row.preview, zoomSummary) };
+  const observed = rows.some(row => row.predecodedHit || row.predecodedJoin);
+  return { ...summarize(rows), byPreview: group(rows, row => row.preview, zoomSummary),
+    byPredecode: observed ? group(rows, predecodeSource, zoomSummary) : null };
 }
 
 export function gpuiZoomReport(inputs, scenario = "zoom") {

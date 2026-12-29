@@ -554,6 +554,54 @@ test("splits raw zoom delays without treating duplicate or missing samples as mi
   assert.equal(report.byDelay[50].byPreview.unknown.count, 1);
 });
 
+test("compares prepared and in-flight Full delivery within a format and delay", () => {
+  const win = JSON.parse(windowReport);
+  win.files[1] = "b.jpg";
+  const [hit, join] = win.samples;
+  hit.measurements.push({ selection: 2, predecoded: "hit" }, { selection: 2, original: "shared" });
+  join.measurements.push({ selection: 1, neighbor: 0, decode_us: 40000, current: "false", handed_to: 2 },
+    { selection: 2, predecoded: "joined" });
+  for (const sample of win.samples) {
+    sample.trace = [stage(2, 100, "Selected"), stage(2, 51100, "ZoomInput"),
+      stage(2, sample === hit ? 121200 : 124300, "FullMerged"), "preview_trace dropped=0"];
+  }
+  const report = gpuiZoomReport([JSON.stringify(win)]);
+  const bySource = report.byFormatAndDelay["JPG/50"].byPredecode;
+  assert.deepEqual(report.byDelay[50].byPredecode, bySource);
+  assert.equal(bySource.hit.count, 1);
+  assert.equal(bySource.hit.selectedToFullMergedMs.p50, 121.1);
+  assert.equal(bySource.hit.zoomInputToFullMergedMs.p50, 70.1);
+  assert.equal(bySource.joined.zoomInputToFullMergedMs.p50, 73.2);
+  assert.equal(bySource.joined.viewport.p50, 70);
+  assert.equal(report.total.zoomInputToFullMergedMs.count, 2);
+  assert.equal(report.byDelay[0].byPredecode, null);
+});
+
+test("preserves unknown predecode status and never imputes time to a missing or earlier merge", () => {
+  const hit = "selection=4 predecoded=hit";
+  const trace = [stage(4, 100, "Selected"), stage(4, 500100, "ZoomInput"), stage(4, 200100, "FullMerged")];
+  const footer = "preview_trace dropped=0";
+  const report = gpuiZoomReport([[log, hit, ...trace, footer].join("\n"), log,
+    [log, "selection=4 predecoded=joined"].join("\n")]);
+  const groups = report.byDelay[500].byPredecode;
+  assert.equal(groups.unknown.count, 1);
+  assert.equal(groups.unconfirmedJoin.count, 1);
+  assert.equal(groups.hit.fullReadyRate, 1);
+  assert.equal(groups.hit.selectedToFullMergedMs.p50, 200);
+  assert.equal(report.total.zoomInputToFullMergedMs, null);
+  for (const extra of [[trace[2], footer], ["preview_trace dropped=1"], []]) {
+    const partial = gpuiZoomReport([[log, hit, ...trace, ...extra].join("\n")]);
+    assert.equal(partial.total.selectedToFullMergedMs, null);
+    assert.equal(partial.byDelay[500].byPredecode.hit.count, 1);
+  }
+  const early = [stage(2, 100, "Selected"), stage(2, 51100, "ZoomInput"), stage(2, 50000, "FullMerged")];
+  const late = stage(2, 121200, "FullMerged");
+  for (const events of [early, [...early, late], [late], [early[1], late, early[1]]]) {
+    const partial = gpuiZoomReport([[log, ...events, footer].join("\n")]);
+    assert.equal(partial.total.zoomInputToFullMergedMs, null);
+  }
+});
+
 test("attributes late neighbor conversions to the originating input without inferring a hit", () => {
   const decode = "selection=1 neighbor=0 decode_us=141225 source_bytes=123 pixel_bytes=0 current=false";
   const second = "selection=1 neighbor=1 decode_us=375 source_bytes=27 pixel_bytes=48 current=true";

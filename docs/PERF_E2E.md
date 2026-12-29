@@ -973,6 +973,15 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 没有明确命中或旧日志缺少编号时为 `null`。每轮 `first` 和 `last` 单列 `predecodedHit`，
 与适屏预览复用 `preview`、输入时已就绪 `fullReady` 分开。取用像素不保证已显示。
 
+复查[预读放大和整图合并](research/2026-12-30-gpui-tiles.md#recomputing-full-merge-times)时，
+读取 `byDelay["0"].byPredecode`，窗口清单还可用 `byFormatAndDelay["JPG/0"].byPredecode`。
+其中 `hit` 为取用已解码像素，`joined` 为有双向记录的接管，`unconfirmedJoin` 只有接收端记录。
+同组其他选择记为 `unknown`，整组缺少证据时 `byPredecode` 为 `null`。
+比较组内的响应、焦点、视口和就绪率。另看 `selectedToFullMergedMs` 和
+`zoomInputToFullMergedMs`，分别从选中和放大输入算到同一选择的 `FullMerged`。
+后者不计输入前已完成的 Full。缺失、重复、逆序或丢行都不补零，核对分布中的 `count`。
+复用现有日志并按录制场景指定参数，例如 `node tests/perf/gpui-zoom-report.mjs --tour run1.log run2.log run3.log`。
+
 JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `selection=N predecoded=joined`。`predecodedJoinedCount` 计入接收方，
 与已完成的预解码命中分开。只有接收端记录时单列为 `unconfirmedJoinCount`。

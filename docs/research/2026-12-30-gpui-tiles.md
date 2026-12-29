@@ -109,3 +109,24 @@ In a separate smoke run with five mixed photos and 750 temporary scan
 paths, 439 embedded tag reads had been reported at the last zoom at
 3.392 s. All 750 completed at 4.055 s. For the larger background workload,
 see the [separate scan comparison](2026-12-29-browse-admission.md#scanning-through-the-last-zoom).
+
+## Recomputing Full merge times
+
+Use the [zoom report](../PERF_E2E.md#选择后立即放大) with the saved
+captures. At each planned delay, separate Full pixel hits, confirmed
+joins, receiver-only evidence and unknowns. Inspect both selection to
+Full merge and input to Full merge. Already-ready images contribute to
+readiness and can have a selection interval. They have no new merge to
+time after zoom. Paged delivery has its own coverage events.
+
+Replaying all ten three-run groups above reproduced the merge medians.
+The report reads viewport timings directly from the probe. The table
+uses the stage trace for all four intervals, so the last decimal can
+differ. Compare each saved window JSON independently against the parser
+at `3d00ffa2`, including legacy pan and pan-step captures with the
+corresponding option. Both rejected two incomplete mock reports.
+All existing JSON fields agreed on 176 accepted files including archival
+copies, representing 3,193 zooms. There were seven explicit hits, 27
+confirmed joins and 3,159 unknowns. Selection to merge had 544 valid
+pairs and input to merge had 498. These counts check compatibility.
+Recomputing after file reads took 158 ms on this Mac.
