@@ -382,3 +382,18 @@ input and ordering it retained zero. This is a forced ordering. It
 measures neither how often it occurs nor the process peak. The permanent
 small tests also cover a cache hit, an unrelated path and a stale Full
 arriving both before and after publication.
+
+## Dragging the navigator between zoom steps
+
+The navigator converted a drag using the dimensions captured by its
+last draw. A keyboard step could already have changed the main view.
+Use the latest magnification with the displayed source size and device
+scale, just as the main canvas does. A drag with no active starting
+point cannot restart after Fit or a reset.
+
+For an 8000 × 6000 frame in an 888 × 656 logical viewport at 1×, start
+at 20%, increase to 25%, then move the navigator 12 logical pixels left.
+Without an intervening draw the previous conversion shifted the image
+146.94 logical pixels instead of 183.67. The regression now gets 183.67
+in both orders. This exercises the conversion and pan bounds in memory.
+The real window was locked, so pointer delivery remains unmeasured.

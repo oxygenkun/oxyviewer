@@ -31,6 +31,28 @@ fn thumb_width(height: f32, portrait: bool) -> f32 {
 
 struct NavigatorDrag(usize);
 
+fn navigator_unit(dims: (f32, f32)) -> f32 {
+    (156. / dims.0).min(98. / dims.1)
+}
+
+impl super::Loupe {
+    fn drag_navigator(&mut self, position: gpui::Point<gpui::Pixels>) -> bool {
+        let Some(old) = self.navigator_drag else {
+            return false;
+        };
+        let Some((w, h, scale)) = self.drawn_image else {
+            return false;
+        };
+        // A keyboard zoom may have changed the scale since the last draw.
+        let (_, dims) = self.scaled_size((w, h), true, scale);
+        let unit = navigator_unit(dims);
+        let delta = old - position;
+        self.navigator_drag = Some(position);
+        self.pan(f32::from(delta.x) / unit, f32::from(delta.y) / unit, dims);
+        true
+    }
+}
+
 fn navigator_axis(edge: f32, view: f32, offset: f32, unit: f32) -> (f32, f32) {
     // Keep even the minimum-size frame inside the thumbnail at either pan limit.
     let extent = (view * unit).max(8.).min(edge);
@@ -394,7 +416,7 @@ impl Viewer {
         }
         // Use the actual layer dimensions in logical pixels for both the
         // viewport and pointer deltas, including during progressive loading.
-        let unit = (156. / dims.0).min(98. / dims.1);
+        let unit = navigator_unit(dims);
         let (nw, nh) = (dims.0 * unit, dims.1 * unit);
         let (x, cw) = navigator_axis(nw, vw, self.loupe.offset.0, unit);
         let (y, ch) = navigator_axis(nh, vh, self.loupe.offset.1, unit);
@@ -436,16 +458,10 @@ impl Viewer {
                     })
                     .on_drag_move(cx.listener(
                         move |view, e: &gpui::DragMoveEvent<NavigatorDrag>, _, cx| {
-                            if e.drag(cx).0 != view.count {
-                                return;
-                            }
-                            if let Some(old) = view.loupe.navigator_drag.replace(e.event.position) {
-                                let delta = old - e.event.position;
-                                view.loupe.pan(
-                                    f32::from(delta.x) / unit,
-                                    f32::from(delta.y) / unit,
-                                    dims,
-                                );
+                            if e.drag(cx).0 == view.count
+                                && view.zoom
+                                && view.loupe.drag_navigator(e.event.position)
+                            {
                                 cx.notify();
                             }
                         },
@@ -768,6 +784,34 @@ mod tests {
         assert_eq!(center + f32::from(strip.scroll.offset().x), 210.);
         assert_eq!(strip.layout(resized, 0, len).mounted.start, 0);
         assert_eq!(strip.scroll.offset().x, px(0.));
+    }
+
+    #[test]
+    fn navigator_drag_uses_the_latest_zoom_even_before_the_next_draw() {
+        let size = (8000, 6000);
+        let viewport = (888., 656.);
+        let drag = |draw: bool| {
+            let mut loupe = crate::loupe::Loupe {
+                scale_size: Some(size),
+                factor: 0.2,
+                ..Default::default()
+            };
+            loupe.layer(None, size, true, viewport, 1., 0.1);
+            loupe.navigator_drag = Some(point(px(80.), px(55.)));
+            assert!(loupe.step(1.25, true, (0., 0.)));
+            if draw {
+                loupe.layer(None, size, true, viewport, 1., 0.1);
+            }
+            assert!(loupe.drag_navigator(point(px(68.), px(55.))));
+            let offset = loupe.offset;
+            loupe.reset();
+            assert!(!loupe.drag_navigator(point(px(60.), px(55.))));
+            assert!(loupe.navigator_drag.is_none());
+            offset
+        };
+        let after_draw = drag(true);
+        assert_eq!(after_draw, (12. / (98. / 1500.), 0.));
+        assert_eq!(drag(false), after_draw);
     }
 
     #[test]
