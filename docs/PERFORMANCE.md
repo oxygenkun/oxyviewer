@@ -431,6 +431,11 @@ The worker checks selection and shutdown before each tile. Rotation keeps
 the same tile bounds. See the
 [rotated tile comparison](research/2026-12-29-grid-work.md#rotating-rgb-directly-into-native-tiles).
 
+GPUI also builds [Full tiles from opaque RGB8 PNGs](research/2026-12-30-gpui-cancel.md#packing-the-z6-full)
+when their long edge exceeds 4096 px and no orientation, geometry,
+resize or ICC conversion is required. A tagged PNG or alpha channel
+keeps the existing RGBA path.
+
 For a [centered JPEG at Full submission](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-full-submission)
 at 100%, the worker delivers tiles intersecting the center first, then
 the rest of the visible area, then the remainder. Each group keeps row

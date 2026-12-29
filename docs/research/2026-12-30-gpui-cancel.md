@@ -136,3 +136,27 @@ and all 40 edge comparisons. The frame comparisons reported no mismatched
 pixels. The first invocation stopped before rendering because the
 snapshot output directory did not exist. Creating the empty output
 directory allowed the same check to finish in 9.75 s.
+
+## Packing the Z6 Full
+
+Six alternating pairs of local GPUI zooms showed a slower Z6 viewport
+in the first candidate (C). The median rose from 190.60 to 211.08 ms.
+The input arrived earlier on some runs and the display pipeline still
+expanded all 24,337,152 samples into RGBA before sending any tile.
+The Z6 artifact has no ICC profile. GPUI can expand RGB to opaque BGRA
+directly during tile creation using the existing native tile operation.
+
+For the candidate with this additional change (D), the Z6 decoder held
+73,011,456 bytes instead of 97,348,608. The same 26,960,927 input bytes
+and the original admission limits still apply. The tagged D850 retained
+181,764,096 RGBA bytes. Every Z6 tile, including the edges, matched the
+whole-image reference byte for byte. The Sigma JPEG control also matched.
+Small frames, fit, crops, alpha, ICC and orientation stay on their previous
+paths.
+
+Over four complete pairs the Z6 decode median fell from 101.54 to
+97.03 ms and the viewport median from 209.05 to 197.77 ms. Whole-process
+peak medians were 1,415.5 and 1,414 MiB. D850 focus was slower in three
+of the four pairs. A fifth D run failed the lease check on exit. Stop
+the replay there and keep its timings separate until the cancellation
+path is fixed.

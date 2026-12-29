@@ -338,9 +338,14 @@ fn pixels(
             return Err(MediaError::Cancelled);
         }
         let longest_edge = image.width().max(image.height());
-        // An upright JPEG has no alpha. For a large DCF image convert the
-        // decoder's samples in place before expanding individual tiles.
-        if uncropped_jpeg
+        // A single-strip TIFF Full can arrive as an upright RGB PNG.
+        // Expand its opaque samples directly into each BGRA tile. Tagged
+        // PNGs still use the ordinary RGBA color conversion below.
+        let packed_png = geometry.is_none()
+            && longest_edge > PREVIEW_EDGE
+            && profile.is_none()
+            && bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+        if (uncropped_jpeg || packed_png)
             && orientation == image::metadata::Orientation::NoTransforms
             && longest_edge <= edge
             && profile
@@ -839,6 +844,88 @@ mod tests {
     }
 
     #[test]
+    fn full_tile_source_keeps_only_large_uncropped_untagged_rgb_png_packed() {
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+        let w = PREVIEW_EDGE + 1;
+        let rgb = image::RgbImage::from_fn(w, 5, |x, y| {
+            image::Rgb([x as u8, (y * 41) as u8, (x ^ y) as u8])
+        });
+        let encode = |width, profile: Option<Vec<u8>>| {
+            let mut bytes = Vec::new();
+            let mut encoder = PngEncoder::new(&mut bytes);
+            if let Some(profile) = profile {
+                encoder.set_icc_profile(profile).unwrap();
+            }
+            let crop = image::imageops::crop_imm(&rgb, 0, 0, width, 5).to_image();
+            encoder
+                .write_image(&crop, width, 5, ExtendedColorType::Rgb8)
+                .unwrap();
+            bytes
+        };
+        let bytes = encode(w, None);
+        assert_rgb_tiles(&bytes);
+        let read = DecodeCheck::Single(&|| false);
+        let crop = PreviewGeometry {
+            display_size: PreviewDisplaySize {
+                width: 3,
+                height: 5,
+            },
+            content_rect: PreviewContentRect {
+                x: 7,
+                y: 0,
+                width: 3,
+                height: 5,
+            },
+        };
+        let small = encode(PREVIEW_EDGE, None);
+        let tagged = encode(w, Some(Profile::new_srgb().icc().unwrap()));
+        for (input, geometry, edge) in [
+            (&bytes, Some(crop), 16_384),
+            (&bytes, None, PREVIEW_EDGE),
+            (&small, None, 16_384),
+            (&tagged, None, 16_384),
+        ] {
+            assert!(matches!(
+                pixels(input, geometry, edge, read),
+                Ok(NativePixels::Rgba(_))
+            ));
+        }
+        let alpha = RgbaImage::from_pixel(w, 5, image::Rgba([31, 12, 3, 17]));
+        let mut bytes = Vec::new();
+        PngEncoder::new(&mut bytes)
+            .write_image(&alpha, w, 5, ExtendedColorType::Rgba8)
+            .unwrap();
+        assert!(matches!(
+            pixels(&bytes, None, 16_384, read),
+            Ok(NativePixels::Rgba(image)) if image == alpha
+        ));
+    }
+
+    #[test]
+    #[ignore = "requires the Nikon Z6 camera TIFF"]
+    fn full_tile_source_matches_every_nikon_z6_png_pixel() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_z_6.tif");
+        let scratch = tempfile::tempdir().unwrap();
+        let full = crate::pipeline::system::preview(
+            &path,
+            scratch.path(),
+            crate::types::RenderLevel::Full,
+            crate::decode_control::DecodePriority::Foreground,
+            false,
+            &crate::control::CancellationToken::default(),
+        )
+        .unwrap();
+        assert!(full.geometry.is_none());
+        let bytes = std::fs::read(full.path).unwrap();
+        assert_eq!(
+            image::guess_format(&bytes).unwrap(),
+            image::ImageFormat::Png
+        );
+        assert_rgb_tiles(&bytes);
+    }
+
+    #[test]
     #[ignore = "requires the local 60 MP camera fixture"]
     fn full_tile_source_matches_every_sigma_pixel() {
         let bytes = std::fs::read(
@@ -846,9 +933,13 @@ mod tests {
                 .join("../../tests/fixtures/cameras/sigma_fp_l.JPG"),
         )
         .unwrap();
-        let native = pixels(&bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
+        assert_rgb_tiles(&bytes);
+    }
+
+    fn assert_rgb_tiles(bytes: &[u8]) {
+        let native = pixels(bytes, None, 16_384, DecodeCheck::Single(&|| false)).unwrap();
         assert!(matches!(native, NativePixels::Rgb(_)));
-        let expected = into_bgra_frame(image::load_from_memory(&bytes).unwrap().into_rgba8());
+        let expected = into_bgra_frame(image::load_from_memory(bytes).unwrap().into_rgba8());
         let (w, h) = expected.buffer().dimensions();
         assert_eq!(native.dimensions(), (w, h));
         for y in (0..h).step_by(1024) {
