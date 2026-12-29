@@ -67,6 +67,18 @@ impl Default for LoupeOptions {
     }
 }
 
+// The fitted frame and each full-size surface need four bytes per pixel.
+fn overlap_bytes(width: u32, height: u32, copies: u64) -> Option<usize> {
+    let long = width.max(height);
+    let short = width.min(height);
+    if !(4096..=16_384).contains(&long) || short == 0 {
+        return None;
+    }
+    let fitted = (4096 * short).div_ceil(long);
+    let native = u64::from(long) * u64::from(short);
+    usize::try_from(4 * (copies * native + 4096 * u64::from(fitted))).ok()
+}
+
 impl LoupeRequest {
     /// Estimate the extra overlap against unused recent/neighbor capacity.
     /// Current Full still starts normally after Fit when there is no headroom.
@@ -78,22 +90,54 @@ impl LoupeRequest {
         interim: usize,
         free: usize,
     ) -> bool {
-        let long = width.max(height);
-        let short = width.min(height);
-        if AssetKind::from_path(&self.path) != Some(AssetKind::Jpeg)
-            || !(4096..=16_384).contains(&long)
-            || short == 0
-        {
-            return false;
-        }
-        // Fit and the native tiles both use four bytes per pixel. For a
-        // standalone embedded base, also allow the native decoder's RGBA
-        // source to coexist with its tiles and the temporary display image.
-        let fitted = (4096 * short).div_ceil(long);
-        let native = u64::from(long) * u64::from(short);
+        // A standalone temporary base can coexist with the native source
+        // and its tiles. A filmstrip JPEG uses the original admission rule.
         let copies = if interim == 0 { 1 } else { 2 };
-        let pixels = copies * native + 4096 * u64::from(fitted);
-        pixels <= (free.saturating_sub(encoded).saturating_sub(interim) / 4) as u64
+        AssetKind::from_path(&self.path) == Some(AssetKind::Jpeg)
+            && overlap_bytes(width, height, copies)
+                .and_then(|size| size.checked_add(encoded)?.checked_add(interim))
+                .is_some_and(|size| size <= free)
+    }
+
+    /// A resolved embedded Preview can predict the cost of starting Full
+    /// during an explicit zoom. It does not establish native detail or
+    /// authorize reusing the preview as the Full rendition.
+    pub fn raw_zoom_bytes(
+        &self,
+        result: &oxy_media::types::PreviewResult,
+        encoded: usize,
+    ) -> Option<usize> {
+        use oxy_media::types::{ImageOrigin, PreviewKind, Sampling};
+        let facts = result.image_facts.as_ref()?;
+        let size = facts.display_dimensions.0;
+        let reference = facts.detail.reference_dimensions.0;
+        // Allow small camera margins only. Leave cropped, reduced and
+        // developed renditions on the usual path after Fit.
+        if self.level != RenderLevel::Preview
+            || AssetKind::from_path(&self.path) != Some(AssetKind::Raw)
+            || result.render_level != self.level
+            || result.kind != PreviewKind::Embedded
+            || result.satisfaction != Some(MediaSatisfaction::Satisfied)
+            || result.geometry.is_some()
+            || facts.source.origin != ImageOrigin::EmbeddedPreview
+            || !facts.processing.is_empty()
+            || !facts.detail.covers_reference()
+            || facts.detail.sampled_dimensions != facts.display_dimensions
+            || facts.detail.sampling != Sampling::Native
+            || size.width.abs_diff(reference.width) > size.width / 100
+            || size.height.abs_diff(reference.height) > size.height / 100
+            || oxy_media::raw_retry_revision(&facts.source.revision_id).is_some()
+        {
+            return None;
+        }
+        // Charge the larger extent plus both inputs and the portable
+        // decoder's private compressed copy. Full still validates its lease.
+        overlap_bytes(
+            size.width.max(reference.width),
+            size.height.max(reference.height),
+            2,
+        )?
+        .checked_add(encoded.checked_mul(3)?)
     }
 
     pub fn parallel_full(&self) -> bool {

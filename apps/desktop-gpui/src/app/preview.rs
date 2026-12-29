@@ -30,6 +30,14 @@ pub struct PageRequest {
     pub standalone: bool,
 }
 
+// This only advances the ordinary Full request. The camera preview and
+// Full may be different renditions, so never send pixels or a lease here.
+pub struct RawZoom {
+    pub(super) source: recent::Identity,
+    pub(super) recent: recent::Selection,
+    pub(super) bytes: usize,
+}
+
 pub enum EarlyPage {
     Interim {
         image: Arc<RenderImage>,
@@ -42,6 +50,7 @@ pub enum EarlyPage {
     },
     Prefetched,
     Original,
+    Raw(Box<RawZoom>),
 }
 
 pub fn load(
@@ -130,9 +139,25 @@ pub fn load(
     let source_bytes = source_bytes.unwrap_or(bytes.len() as u64);
     let began = Instant::now();
     let bytes = Arc::new(bytes);
-    // The base request already owns the original. Let native detail use it
-    // while the fitted frame is converting, without a second materialization.
+    // A cold RAW with a validated camera preview can offer a timing hint
+    // while Fit is converting. A JPEG original can also share its bytes.
     let reduced = if let Some(page) = &page
+        && request.level == oxy_media::types::RenderLevel::Preview
+    {
+        if bytes.starts_with(&[0xff, 0xd8, 0xff])
+            && !recent.has_prefetched(&request.path)
+            && let Some(bytes) = request.raw_zoom_bytes(result, bytes.capacity())
+            && bytes <= recent.available()
+            && let Some(source) = recent::Identity::from_projection(&projection)
+        {
+            let _ = page.tx.try_send(EarlyPage::Raw(Box::new(RawZoom {
+                source,
+                recent: recent.clone(),
+                bytes,
+            })));
+        }
+        None
+    } else if let Some(page) = &page
         && result.kind == oxy_media::types::PreviewKind::Original
         && oxy_media::LargeJpeg::needed(&bytes)
         && let Ok(source) = oxy_media::LargeJpeg::open_shared(Arc::clone(&bytes), result.geometry)
@@ -177,8 +202,7 @@ pub fn load(
                 let Some(key) = recent::Identity::from_projection(&projection) else {
                     return false;
                 };
-                selection.share_original(request.id, key, &bytes);
-                true
+                selection.prepare_zoom(request.id, key, Some(&bytes))
             };
             if page.standalone
                 && page.needs_base
@@ -368,6 +392,95 @@ mod tests {
             let stats = services.core.media_resources.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         }
+        assert!(services.core.shutdown(Duration::from_secs(5)));
+    }
+
+    #[test]
+    #[ignore = "requires the Canon 1332.CR2 and 1382.CR2 fixtures"]
+    fn raw_zoom_requires_a_missing_base_and_a_live_fit_generation() {
+        use crate::loupe::full::Update;
+        use oxy_core::resources::service::LoupeOptions;
+        let _registry = crate::app::services::isolate_preview_registry();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/1332.CR2")
+            .canonicalize()
+            .unwrap();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        for id in 1..=4 {
+            let display = services.open(
+                Request::new(id, path.clone()),
+                Some(LoupeOptions {
+                    has_thumbnail: id == 3,
+                    standalone: id == 4,
+                    ..Default::default()
+                }),
+            );
+            if id < 3 {
+                let EarlyPage::Raw(hint) = display.page.unwrap().recv_blocking().unwrap() else {
+                    panic!("expected camera preview hint");
+                };
+                if id == 1 {
+                    services.warm.clear();
+                    assert!(!services.prepare_raw_zoom(id, *hint));
+                } else {
+                    assert!(services.prepare_raw_zoom(id, *hint));
+                    let full = services.full();
+                    assert!(matches!(
+                        full.recv_blocking().unwrap(),
+                        Update::Begin(6000, 4000)
+                    ));
+                    let mut area = 0;
+                    loop {
+                        match full.recv_blocking().unwrap() {
+                            Update::Pixels(tile) => area += tile.w * tile.h,
+                            Update::Finished(Ok(())) => break,
+                            _ => panic!("unexpected Full update"),
+                        }
+                    }
+                    assert_eq!(area, 6000 * 4000);
+                }
+            } else {
+                assert!(display.page.is_none());
+            }
+            let photo = display.base.recv_blocking().unwrap().unwrap();
+            assert_eq!(photo.size, (4096, 2731));
+            let stats = services.core.media_resources.stats();
+            assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        }
+        // A neighbor may finish while the first thumbnail is being drawn.
+        // Its path alone must not authorize Full from a replacement file.
+        services.warm.clear();
+        let dir = tempfile::tempdir().unwrap();
+        let selected = dir.path().join("selected.CR2");
+        std::fs::copy(&path, &selected).unwrap();
+        let display = services.open(Request::new(5, selected.clone()), Some(Default::default()));
+        let EarlyPage::Raw(hint) = display.page.unwrap().recv_blocking().unwrap() else {
+            panic!("expected a hint for the original file");
+        };
+        let generation = services.warm.begin(std::slice::from_ref(&selected));
+        services.warm.put(
+            generation,
+            selected.clone(),
+            b"earlier rendition",
+            None,
+            crate::loupe::warm::Pixels::Source(oxy_media::NativePixels::Rgba(
+                image::RgbaImage::new(8, 6),
+            )),
+        );
+        assert!(services.warm.contains(&selected));
+        assert!(services.prepare_raw_zoom(5, *hint));
+        let replacement = dir.path().join("replacement.CR2");
+        std::fs::copy(path.with_file_name("1382.CR2"), &replacement).unwrap();
+        std::fs::rename(replacement, selected).unwrap();
+        assert!(matches!(
+            services.full().recv_blocking().unwrap(),
+            Update::Finished(Err(_))
+        ));
+        drop(display.base.recv_blocking().unwrap());
+        let stats = services.core.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         assert!(services.core.shutdown(Duration::from_secs(5)));
     }
 

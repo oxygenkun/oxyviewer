@@ -288,6 +288,14 @@ impl Viewer {
                                 viewer.image_changed(cx);
                             }
                         }
+                        preview::EarlyPage::Raw(hint) => {
+                            viewer.loupe.raw_zoom = Some(hint);
+                            if viewer.loupe.waiting_for_detail(viewer.zoom)
+                                && viewer.loupe_base().is_some()
+                            {
+                                viewer.image_changed(cx);
+                            }
+                        }
                         preview::EarlyPage::Prefetched => {
                             // No pixels changed. Let the next normal draw
                             // consume the hint without forcing a second draw.
@@ -306,6 +314,7 @@ impl Viewer {
                     if viewer.count != id {
                         return false;
                     }
+                    viewer.loupe.raw_zoom = None;
                     match result {
                         Ok(photo) => {
                             // Full tiles stay on top. An earlier base can finish

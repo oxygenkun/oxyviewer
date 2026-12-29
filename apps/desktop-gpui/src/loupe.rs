@@ -68,6 +68,7 @@ pub struct Loupe {
     pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
     pub(crate) prefetched: bool,
+    pub(crate) raw_zoom: Option<Box<crate::app::preview::RawZoom>>,
     pub(crate) deferred_neighbors: bool,
     pub(crate) deferred_details: bool,
     pub(crate) original: bool,
@@ -122,7 +123,8 @@ impl Loupe {
         has_thumbnail
             && self.zoom_requested(zoom)
             && current.is_some_and(|path| {
-                AssetKind::from_path(path) == Some(AssetKind::Raw) && warm.contains(path)
+                AssetKind::from_path(path) == Some(AssetKind::Raw)
+                    && (self.raw_zoom.is_some() || warm.contains(path))
             })
     }
 
@@ -528,19 +530,31 @@ impl Viewer {
             if needs_zoom || self.loupe.take_prefetch_hint(has_thumbnail) {
                 let id = self.count;
                 cx.on_next_frame(window, move |view, _, cx| {
-                    if view.count == id
-                        && (!needs_zoom || view.zoom)
-                        && !view.grid.shown
-                        && view.error.is_none()
-                        && view.loupe.started.is_none()
-                        && (view.selected_thumbnail().is_some()
-                            || (zoom_original && view.loupe.interim.is_some()))
-                        && (zoom_original
+                    let can_draw = view.selected_thumbnail().is_some()
+                        || (zoom_original && view.loupe.interim.is_some());
+                    if view.count != id
+                        || (needs_zoom && !view.zoom)
+                        || view.grid.shown
+                        || view.error.is_some()
+                        || view.loupe.started.is_some()
+                        || !can_draw
+                    {
+                        return;
+                    }
+                    // A neighbor can finish between this draw and its callback.
+                    // A previously issued RAW hint still owns its source check.
+                    let ready = if let Some(hint) = view.loupe.raw_zoom.take() {
+                        zoom_raw
+                            && view.photo.is_none()
+                            && view.services.prepare_raw_zoom(id, *hint)
+                    } else {
+                        zoom_original
                             || view
                                 .session
                                 .current()
-                                .is_some_and(|path| view.services.warm.contains(path)))
-                    {
+                                .is_some_and(|path| view.services.warm.contains(path))
+                    };
+                    if ready {
                         view.request_full(cx);
                     }
                 });

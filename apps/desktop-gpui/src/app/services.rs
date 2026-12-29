@@ -37,7 +37,7 @@ struct Active {
     request: Request,
     images: Option<mpsc::Sender<Box<ImageProjection>>>,
     revision: Option<u64>,
-    original: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
+    overlap: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
     full: Option<mpsc::Sender<CoreEvent>>,
     neighbor: Option<(PathBuf, String)>,
     detail_revision: u64,
@@ -98,13 +98,20 @@ impl Selection {
         result
     }
 
-    // The fitted worker owns this input. A zoom can borrow it until
-    // conversion ends, but the selection never keeps a second byte cache.
-    pub fn share_original(&self, id: usize, key: recent::Identity, bytes: &Arc<Vec<u8>>) {
+    // Both routes must agree on the selected file. Only an original JPEG
+    // may lend its still-live bytes to Full. RAW gets a source check only.
+    pub fn prepare_zoom(
+        &self,
+        id: usize,
+        key: recent::Identity,
+        original: Option<&Arc<Vec<u8>>>,
+    ) -> bool {
         let mut slot = self.0.lock().unwrap();
-        if let Some(active) = slot.as_mut().filter(|a| a.request.id == id) {
-            active.original = Some((key, Arc::downgrade(bytes)));
-        }
+        let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
+            return false;
+        };
+        active.overlap = Some((key, original.map_or_default(Arc::downgrade)));
+        true
     }
 
     pub fn take_original(
@@ -118,14 +125,14 @@ impl Selection {
             .unwrap()
             .as_mut()
             .filter(|a| a.request.id == id)
-            .and_then(|a| a.original.take());
+            .and_then(|a| a.overlap.take());
         let Some((key, bytes)) = pending else {
             return Ok(None);
         };
         // A replacement at the same path cannot supply tiles over the
         // pending fitted image, even if both photos have the same aspect.
         if !key.same_source(projection) {
-            return Err("JPEG source changed during zoom".into());
+            return Err("Image source changed during zoom".into());
         }
         Ok(bytes
             .upgrade()
@@ -144,7 +151,7 @@ impl Selection {
             request,
             images,
             revision: None,
-            original: None,
+            overlap: None,
             full: None,
             neighbor: None,
             detail_revision: 0,
@@ -630,6 +637,10 @@ impl Services {
         self.full_with(LoupeOptions::default())
     }
 
+    pub(crate) fn prepare_raw_zoom(&self, id: usize, hint: preview::RawZoom) -> bool {
+        hint.bytes <= hint.recent.available() && self.selected.prepare_zoom(id, hint.source, None)
+    }
+
     pub fn full_with(
         &self,
         options: LoupeOptions,
@@ -725,9 +736,13 @@ impl Services {
         let recent = self.select(request.clone());
         let (result, base) = async_channel::bounded(3);
         let (page_tx, page) = if let Some(options) = options
-            && request.level == RenderLevel::Full
-            && AssetKind::from_path(&request.path) == Some(AssetKind::Jpeg)
-        {
+            && match (AssetKind::from_path(&request.path), request.level) {
+                (Some(AssetKind::Jpeg), RenderLevel::Full) => true,
+                (Some(AssetKind::Raw), RenderLevel::Preview) => {
+                    !options.has_thumbnail && !options.standalone
+                }
+                _ => false,
+            } {
             let (tx, rx) = async_channel::bounded(1);
             (
                 Some(preview::PageRequest {

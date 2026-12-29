@@ -331,6 +331,45 @@ mod tests {
     }
 
     #[test]
+    fn raw_zoom_charges_both_decodes_and_requires_full_camera_coverage() {
+        let mut p = projection();
+        let request = oxy_core::resources::service::LoupeRequest::new(1, p.path.clone());
+        let result = p.result.as_mut().unwrap();
+        assert_eq!(request.raw_zoom_bytes(result, 80), None);
+        let facts = result.image_facts.as_mut().unwrap();
+        let size = DisplayDimensions((6000, 4000).into());
+        result.width = size.0.width;
+        result.height = size.0.height;
+        facts.display_dimensions = size;
+        facts.encoded_dimensions = EncodedDimensions(size.0);
+        facts.source.display_dimensions = size;
+        facts.source.encoded_dimensions = Some(facts.encoded_dimensions);
+        facts.detail.sampled_dimensions = size;
+        facts.detail.reference_dimensions = DisplayDimensions((6024, 4020).into());
+        facts.detail.region.width = 6024;
+        facts.detail.region.height = 4020;
+        let required = 4 * (2 * 6024 * 4020 + 4096 * (4096_u32 * 4020).div_ceil(6024) as usize)
+            + 3 * 2_503_756;
+        assert_eq!(request.raw_zoom_bytes(result, 2_503_756), Some(required));
+        assert_eq!(request.raw_zoom_bytes(result, usize::MAX), None);
+        result.satisfaction = Some(MediaSatisfaction::Interim);
+        assert_eq!(request.raw_zoom_bytes(result, 80), None);
+        result.satisfaction = Some(MediaSatisfaction::Satisfied);
+        let facts = result.image_facts.as_mut().unwrap();
+        facts.detail.reference_dimensions = DisplayDimensions((6024, 4500).into());
+        facts.detail.region.height = 4500;
+        assert_eq!(request.raw_zoom_bytes(result, 80), None);
+        let facts = result.image_facts.as_mut().unwrap();
+        facts.detail.reference_dimensions = DisplayDimensions((6024, 4020).into());
+        facts.detail.region.height = 4000;
+        assert_eq!(request.raw_zoom_bytes(result, 80), None);
+        let facts = result.image_facts.as_mut().unwrap();
+        facts.detail.region.height = 4020;
+        facts.source.origin = ImageOrigin::RawSensor;
+        assert_eq!(request.raw_zoom_bytes(result, 80), None);
+    }
+
+    #[test]
     fn heif_requires_a_satisfied_primary_preview_covering_the_frame() {
         let mut p = projection();
         p.path = "test.HIF".into();

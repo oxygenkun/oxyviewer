@@ -398,3 +398,59 @@ focus medians increased from 917 to 967 ms in the five-file run.
 Processing four strips from the outside of the first half required a
 larger live filter allocation on all five big photos. In three ten-file
 pairs the final Canon focus took 700/683/683 → 733/733/717 ms.
+
+## Zoom during a cold RAW preview
+
+On a folder selection with no thumbnail at entry, a thumbnail can arrive
+while GPUI is still fitting the camera JPEG. The first explicit zoom can
+start Full after drawing that thumbnail. Recheck zoom, view, selection,
+fitted generation and free space first. Keep the old start time for an
+ordinary selection. A ready predecode has its own existing path.
+
+The camera preview must be stable, native, uncropped and unprocessed.
+It must cover the reference, with both extents within 1% of the camera
+dimensions. This tolerance allows small camera margins for scheduling.
+Full still resolves the actual detail and checks the file revision.
+Budget two four-byte surfaces at native size, one 4096-edge fitted frame
+and three compressed input buffers against the free portion of 256 MiB.
+The estimate does not bound process RSS or decoder scratch.
+
+Use the same setup as the JPEG window run, with that four-strip change
+in both builds. Run three fresh pairs in AB/BA/AB order for each sequence
+with `--perf-zoom`. Only the first input lacked a drawable base. The first
+trial estimated the native surfaces from the camera dimensions alone.
+The first sequence was 1332, 1382, 1575 and the second 1382, 1332, 2428,
+all CR2. Times are from input in ms.
+
+| Sequence | First response | First focus and viewport | Second focus median | Peak RSS median MiB |
+| --- | --- | --- | ---: | ---: |
+| 1332 first | 191/202/170 → 167/169/185 | 341/335/303 → 284/269/302 | 283 → 300 | 558 → 598 |
+| 1382 first | 179/162/151 → 179/169/137 | 429/378/385 → 329/319/337 | 183 → 183 | 567 → 562 |
+
+All 36 selections completed Fit, focus and viewport. Neither initial
+response nor memory improved consistently. Core now uses the larger
+camera or reference extent on each axis. The screen was locked for the
+following comparisons, so use simulated callbacks only.
+
+Append `--offscreen` after `--perf-zoom` and pass CR2 files 1332, 1382,
+1575, 1599, 1623, 1624, 1625, 2062, 2428, then NEF files 1531, 1532,
+1533. Three pairs gave first focus and viewport of 392/331/311 →
+207/248/266 ms. Each build had nine Full hits at input. Among the 33
+inputs with a base, response P95 was 33.1 → 33.5 ms and focus P50/P95
+was 151/314 → 184/298 ms. Peak RSS medians were 981 → 982 MiB and CPU
+seconds 5.51 → 5.65. Three control and four candidate selections reached
+Full without recording a stable Fit before advancing. No missing focus
+or viewport callbacks.
+
+Repeat two pairs after guarding against a neighbor arriving between draw
+and callback, and rejecting an interim result from a replacement source
+before waiting for its upgrade. First focus was 309/355 → 263/252 ms.
+The 22 inputs with a base had focus medians of 151 ms on both versions
+and response maxima of 33.4 → 33.5 ms. All sessions closed with no
+outstanding leases. The evidence supports the earlier first focus on
+these two CR2 inputs. A wider window comparison is still needed.
+
+Run `cargo test --locked --workspace --features oxy-core/contracts --lib
+--bin oxyviewer-gpui -- raw_zoom_ --include-ignored` with the two Canon
+fixtures to cover cache invalidation, all 6000 × 4000 Full pixels, a late
+neighbor, a same-path replacement in temporary storage and lease release.

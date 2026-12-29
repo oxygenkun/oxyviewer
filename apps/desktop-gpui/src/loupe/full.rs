@@ -215,6 +215,12 @@ impl Job {
             if let Some(key) = result.resource.take() {
                 app.media_resources.release(&key.resource_id);
             }
+            if let Err(error) = shared {
+                // The interim belongs to a replacement source. No upgrade
+                // for this subscription can supply the selected image.
+                self.request.cancel_full(&app.resource_service);
+                return Err(error);
+            }
             let deadline = Instant::now() + Duration::from_secs(45);
             loop {
                 let event = self

@@ -436,6 +436,16 @@ source cannot supply new tiles over the old base. Without a drawable base,
 the viewer waits for a base or complete detail before replacing the loading
 indicator. See the [bounded JPEG measurements](research/2026-12-29-grid-work.md#explicit-zoom-during-jpeg-fit).
 
+GPUI can also advance [Full on a cold RAW zoom](research/2026-12-29-gpui-window.md#zoom-during-a-cold-raw-preview).
+For a folder selection that lacked a thumbnail, the fitted worker can
+report a stable, uncropped camera JPEG. After drawing the thumbnail,
+recheck the explicit zoom, selection, preview generation and spare
+capacity. Allow for two native surfaces at the larger of the camera
+and reference dimensions, the fitted pixels and three encoded buffers.
+The hint carries no pixels. Full still resolves its own projection,
+checks the source revision and acquires its own lease. Developed, reduced
+and interim previews do not enable this overlap.
+
 For sensor development,
 `full_decode_ms` and `full_encode_ms` measure the successful backend.
 `backend_total_ms` also includes preceding failed attempts and publication.
