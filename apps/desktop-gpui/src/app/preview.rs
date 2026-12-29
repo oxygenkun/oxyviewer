@@ -136,6 +136,9 @@ pub fn load(
             && result.geometry.is_none()
         {
             let size = (result.width, result.height);
+            // The filmstrip can deliver the selected thumbnail after selection.
+            // The viewer checks for pixels again before consuming the hint.
+            let can_show_thumbnail = !page.needs_base || !page.standalone;
             if page.standalone
                 && page.needs_base
                 && let Some(pixels) = oxy_media::jpeg_interim_base(&bytes, size, cancelled)
@@ -146,7 +149,7 @@ pub fn load(
                     size,
                 });
             } else if recent.has_prefetched(&request.path) {
-                if !page.needs_base {
+                if can_show_thumbnail {
                     let _ = page.tx.try_send(EarlyPage::Prefetched);
                 }
             } else if request.can_overlap_jpeg(
@@ -158,7 +161,7 @@ pub fn load(
             {
                 selection.share_original(request.id, key, &bytes);
                 let _ = page.tx.try_send(EarlyPage::Original);
-            } else if !page.needs_base && recent.finishing_prefetch(&request.path) {
+            } else if can_show_thumbnail && recent.finishing_prefetch(&request.path) {
                 // Hashing can finish during the thumbnail draw. Check again
                 // at its frame callback without delaying Fit or explicit zoom.
                 let _ = page.tx.try_send(EarlyPage::Prefetched);

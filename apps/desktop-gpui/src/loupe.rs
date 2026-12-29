@@ -92,6 +92,11 @@ pub struct Loupe {
 }
 
 impl Loupe {
+    // Wait for a drawable thumbnail even when the hint arrived first.
+    fn take_prefetch_hint(&mut self, has_thumbnail: bool) -> bool {
+        has_thumbnail && std::mem::take(&mut self.prefetched)
+    }
+
     // At 1:1 keep a base under partial pages only when both crops align.
     fn draws_base(&self, preview: &Arc<gpui::RenderImage>, size: (u32, u32), zoom: bool) -> bool {
         !self.done
@@ -468,9 +473,9 @@ impl Viewer {
         let Some(photo) = &self.photo else {
             // Give the thumbnail its first frame before starting a second
             // decode or uploading prefetched tiles. Fit can still win.
-            let zoom_original =
-                self.loupe.original && self.zoom && self.selected_thumbnail().is_some();
-            if zoom_original || std::mem::take(&mut self.loupe.prefetched) {
+            let has_thumbnail = self.selected_thumbnail().is_some();
+            let zoom_original = self.loupe.original && self.zoom && has_thumbnail;
+            if zoom_original || self.loupe.take_prefetch_hint(has_thumbnail) {
                 let id = self.count;
                 cx.on_next_frame(window, move |view, _, cx| {
                     if view.count == id

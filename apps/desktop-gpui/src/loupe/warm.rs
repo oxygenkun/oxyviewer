@@ -366,8 +366,17 @@ mod tests {
                 }),
             );
             let detail = display.page.unwrap().recv_blocking();
-            if width >= 4096 && base {
+            if width >= 4096 {
                 assert!(matches!(detail, Ok(EarlyPage::Prefetched)));
+                let mut loupe = crate::loupe::Loupe {
+                    prefetched: true,
+                    ..Default::default()
+                };
+                if !base {
+                    assert!(!loupe.take_prefetch_hint(false));
+                }
+                assert!(loupe.take_prefetch_hint(true));
+                assert!(!loupe.take_prefetch_hint(true));
                 let rx = services.full();
                 let mut area = 0;
                 loop {
@@ -392,7 +401,7 @@ mod tests {
             let stats = services.core.media_resources.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
         }
-        assert_eq!(services.warm.0.lock().unwrap().hits, 1);
+        assert_eq!(services.warm.0.lock().unwrap().hits, 2);
         assert!(services.core.shutdown(std::time::Duration::from_secs(3)));
     }
 
