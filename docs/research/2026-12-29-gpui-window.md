@@ -530,3 +530,23 @@ There were no dropped trace events, outstanding leases or reads. The
 first control spent 411 ms reaching Fit. The other five took 257–272 ms.
 This sequence supports keeping the handoff for the selected JPEG. It
 does not establish lower peak process memory or a general hit rate.
+
+## Focused checks for the camera changes
+
+Use `tests/cameras/check.py --full --enforce-budgets --pinned` with the
+first five JPEGs, 1332.CR2, 1382.CR2, DSC01419.HIF, DSC03385.HIF and
+DSC04673.HIF. Before the final neighbor change all ten passed, with
+no missing samples. ExifTool warned about CanonCustom2 data on 1382.CR2.
+First metadata, thumbnail, preview and Full service maxima were 7.16,
+135.46, 527.23 and 715.21 ms. The separate GPUI quality run included
+the standalone Z 50 and reported no tile or scaling mismatches. Camera
+service timings exclude user interaction.
+
+The workspace run at this milestone passed 1,368 tests with 89 ignored.
+The final neighbor change passed the full GPUI binary's 186 default
+tests, the explicit Canon replacement check and the JPEG selection
+checks. The two [focused Rust commands](../PERF_E2E.md#网格与胶片栏快速检查)
+reuse the compiled workspace. The GPUI command covered all 109 default
+GPUI tests selected by the two separate browse and zoom Rust filters.
+The five WebView files covered HEIF canvas and progress, media leases,
+RAW preview and Full predecode. All 54 tests passed in 1.62 seconds.

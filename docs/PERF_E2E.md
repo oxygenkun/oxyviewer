@@ -431,10 +431,11 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.22 秒，GPUI 151 项和 Core 25 项通过，
-9 项外部样片或长测默认跳过。包含[绘制时领取缩略图及批量刷新筛选](research/2026-12-29-gpui-window.md)。
-其中 GPUI 用例覆盖下面两个 Rust 入口在同一构建上运行的全部 102 项 GPUI 测试。
-测试名按宿主分别核对。该命令不运行 WebView、媒体后端专项和窗口验收。
+沿用工作区的构建配置。复用编译产物时本机用时 2.55 秒，GPUI 154 项、Core 25 项和媒体层 3 项通过，
+10 项外部样片或长测默认跳过。包含[邻图转换交接、RAW 调度和 JPEG 接缝](research/2026-12-29-gpui-window.md)，
+以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
+按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上运行的全部 109 项 GPUI 测试。
+只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 
 运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选
 `pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
@@ -589,9 +590,22 @@ WebView 同一轮保存了 `OXY_PREVIEW_TRACE=1` 的原生日志时，可直接�
 总入口并行运行两组。前者检查追踪与报告、快捷键、平移、邻图、RAW 中间图折返、资源恢复、目录缩略图和 HEIF 瓦片，
 后者检查 GPUI 单图、JPEG 适屏回退、区域解码、边缘颜色与 FPXR 段边界、Full 选择与取消、邻图、缩略图租约和索引让行。
 包括[被拒绝的 RAW 内嵌 Full 交接](research/2026-12-29-gpui-window.md#rejected-raw-full-handoffs)、
-共享地址保护和持续浏览期间的新根索引。复用构建时本机用时 2.32 秒，120 项通过，12 项默认跳过。
+共享地址保护和持续浏览期间的新根索引。复用构建时本机用时 1.59 秒，126 项通过，14 项默认跳过。
 Rust 复用工作区测试的构建配置，
 首次编译或源码变化仍有编译成本。这组测试不依赖相机样本，不测实际帧时延。
+
+只改邻图的 BGRA 转换交接，使用第一条命令。涉及 RAW 换源或 Metal 共享整帧时，
+按需加跑后两条。第二条需要相机目录的 1332.CR2 和 1382.CR2，第三条需要 macOS、Metal 和 Sony HIF。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  jpeg_conversion_ publishing_only_schedules jpeg_decode_handoff prefetched_jpeg \
+  pending_full_and_recent resetting_prefetch prepared_frames
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
+  raw_zoom_ jpeg_overlap_rejects --include-ignored
+OXY_HIF_FIXTURE="$PWD/tests/fixtures/DSC00449.HIF" cargo test --locked --workspace \
+  --features oxy-core/contracts --lib --bin oxyviewer-gpui -- native_display_ --include-ignored
+```
 
 仅修改放大期间的目录预热、邻图像素预算或 GPUI 空格补位时，可按宿主单跑对应命令。
 WebView 覆盖在途任务、超时恢复、适屏、RAW 交接、保护像素占满与腾出空间。
@@ -694,6 +708,9 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 仍选中原图的 `current`、已切图的 `superseded`、已确认接管的 `handedOff` 和
 无法配对的 `unconfirmed`。没有记录时为 `null`。直接交给 Full 的原始像素没有
 生成邻图缓存帧，此时 `pixelBytes=0` 不代表未解码。
+若[切到正在转换的 JPEG](research/2026-12-29-gpui-window.md#switching-during-jpeg-tile-conversion)，
+`current=false` 仍指发起预读的旧选择已结束。完整瓦片可以入缓存供新选择校验和领取。
+同时查看新选择的 `predecoded=hit`，不要把所有 `superseded` 视为无效工作。
 `elapsedMs` 是这些解码和转换的经过时间之和，包含取消前已运行的部分。
 不能当作 CPU 时间或阻塞下一张的时间。`sourceBytes` 是送入解码器的压缩数据量，
 不能推断物理磁盘读取量。`pixelBytes` 是返回缓冲总量，不能推断缓存峰值。
