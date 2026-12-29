@@ -78,6 +78,7 @@ pub struct Loupe {
     // Steps from Fit can precede both the first frame and the source dimensions.
     pub(super) pending_scale: Option<f32>,
     pub(crate) pending_cycles: usize,
+    pub(super) pending_focus: bool,
     pub(super) scale_size: Option<(u32, u32)>,
     pub(super) zoom_anchor: (f32, f32),
     pub(super) pending_factor: Option<PendingFactor>,
@@ -116,6 +117,7 @@ impl Loupe {
     }
     fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
         if x != 0. || y != 0. {
+            self.pending_focus = false;
             self.zoom_anchor = (0., 0.);
         }
         let axis = |offset: f32, delta: f32, edge: f32, view: f32| {
@@ -172,6 +174,7 @@ impl Loupe {
         self.factor = 1.;
         self.pending_scale = None;
         self.pending_cycles = 0;
+        self.pending_focus = false;
         self.pending_factor = None;
         self.offset = (0., 0.);
         self.zoom_anchor = (0., 0.);
@@ -200,6 +203,7 @@ impl Loupe {
 
     fn step(&mut self, ratio: f32, zoom: bool, anchor: (f32, f32)) -> bool {
         self.pending_cycles = 0;
+        self.pending_focus = false;
         // Until a frame exists, use units of Fit for both sides of the
         // transform. Even the first gesture has a meaningful stage anchor.
         let relative = self.scale_size.is_none() && (!zoom || self.pending_scale.is_some());
@@ -254,16 +258,10 @@ impl Loupe {
     }
 
     // Resolve before drawing so a thumbnail alone cannot choose pixel steps.
-    // Return a cycle target only when it needs a shooting-focus anchor.
-    fn resolve_input(
-        &mut self,
-        fit: f32,
-        size: Option<(u32, u32)>,
-        zoom: &mut bool,
-    ) -> Option<f32> {
+    fn resolve_input(&mut self, fit: f32, size: Option<(u32, u32)>, zoom: &mut bool) {
         self.fit = fit;
         let previous = std::mem::replace(&mut self.scale_size, size);
-        let size = size?;
+        let Some(size) = size else { return };
         // A camera preview and Full can cover the same upright crop at
         // different pixel dimensions. Keep the normalized point under the
         // last gesture (or the center after panning) until layer clamps it.
@@ -298,7 +296,7 @@ impl Loupe {
             *zoom = false;
         }
         if self.pending_cycles == 0 {
-            return None;
+            return;
         }
         let current = if *zoom { self.factor } else { fit };
         let mut target = next_zoom(fit, current);
@@ -307,8 +305,20 @@ impl Loupe {
         }
         self.reset();
         *zoom = target.is_some();
-        self.factor = target?;
-        target
+        if let Some(target) = target {
+            self.factor = target;
+            self.pending_focus = true;
+        }
+    }
+
+    // A Full session can establish the scale before an aligned frame or
+    // camera metadata arrives. Apply the cycle's focus once both are ready.
+    fn take_focus_target(&mut self, ready: bool) -> Option<f32> {
+        if !ready || self.scale_size.is_none() || !self.pending_focus {
+            return None;
+        }
+        self.pending_focus = false;
+        Some(self.factor)
     }
 }
 
@@ -606,8 +616,10 @@ impl Viewer {
         self.zoom = self.loupe.step(ratio, self.zoom, anchor);
     }
 
-    fn center_focus(&mut self, frame: &Frame, target: f32, scale: f32) {
-        if frame.can_focus
+    fn center_focus(&mut self, frame: &Frame, scale: f32) {
+        if let Some(target) = self
+            .loupe
+            .take_focus_target(frame.can_focus && self.details.is_some())
             && let Some(Ok(details)) = &self.details
             && let Some(info) = &details.focus_info
         {
@@ -765,12 +777,9 @@ impl Viewer {
             let (w, h) = frame.size;
             let fit = fitted_scale(self.loupe.viewport, frame.size, scale);
             let ready = self.photo.is_some() || frame.has_source_size;
-            if let Some(target) =
-                self.loupe
-                    .resolve_input(fit, ready.then_some(frame.size), &mut self.zoom)
-            {
-                self.center_focus(frame, target, scale);
-            }
+            self.loupe
+                .resolve_input(fit, ready.then_some(frame.size), &mut self.zoom);
+            self.center_focus(frame, scale);
             let zoom = self.zoom && (ready || self.loupe.pending_scale.is_some());
             let (layer, dims) = self.loupe.layer(
                 frame.image.as_ref(),
@@ -998,10 +1007,8 @@ mod tests {
         assert!(!zoom);
         assert_eq!(state.pending_scale, None);
         state.pending_cycles = 1;
-        assert_eq!(
-            state.resolve_input(0.1, Some((8000, 6000)), &mut zoom),
-            Some(0.2)
-        );
+        state.resolve_input(0.1, Some((8000, 6000)), &mut zoom);
+        assert_eq!(state.take_focus_target(true), Some(0.2));
 
         let anchor = (80., -60.);
         for (percent, ratio) in [(None, 0.5), (None, 2.), (Some(0.75), 0.5)] {
@@ -1077,23 +1084,98 @@ mod tests {
             let frame = Frame::resolve(Some((&thumbnail, None)), &state, None, None).unwrap();
             let mut zoom = false;
             let fit = fitted_scale(viewport, frame.size, scale);
-            assert_eq!(
-                state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom),
-                None
-            );
+            state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom);
+            assert_eq!(state.take_focus_target(frame.can_focus), None);
             assert_eq!(state.pending_cycles, presses);
             let frame =
                 Frame::resolve(Some((&thumbnail, None)), &state, Some((8000, 6000)), None).unwrap();
             let fit = fitted_scale(viewport, frame.size, scale);
-            assert_eq!(
-                state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom),
-                expected
-            );
+            state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom);
+            assert_eq!(state.take_focus_target(frame.can_focus), expected);
             assert_eq!(zoom, expected.is_some());
             assert_eq!(state.pending_cycles, 0);
-            assert_eq!(state.resolve_input(fit, Some(frame.size), &mut zoom), None);
+            state.resolve_input(fit, Some(frame.size), &mut zoom);
+            assert_eq!(state.take_focus_target(frame.can_focus), None);
             assert_eq!(zoom, expected.is_some());
         }
+    }
+
+    #[test]
+    fn cycle_focus_survives_a_session_size_before_drawable_pixels() {
+        let thumb = crate::app::preview::drawable(image::RgbaImage::new(80, 60));
+        let padded = crate::app::preview::drawable(image::RgbaImage::new(60, 80));
+        let viewport = (888., 656.);
+        let point = focus::Region {
+            x: 0.6,
+            y: 0.2,
+            w: 0.05,
+            h: 0.1,
+            synthetic: false,
+        };
+        for (initial, known) in [(None, true), (Some(&padded), true), (Some(&thumb), false)] {
+            let mut state = Loupe {
+                size: Some((8000, 6000)),
+                pending_cycles: 2,
+                viewport,
+                ..Default::default()
+            };
+            let mut zoom = false;
+            for (base, details, expected) in [
+                (initial, known, None),
+                (Some(&thumb), true, Some(1.)),
+                (Some(&thumb), true, None),
+            ] {
+                let frame = Frame::resolve(
+                    base.map(|image| (image, None)),
+                    &state,
+                    None,
+                    Some(AssetKind::Heif),
+                )
+                .unwrap();
+                let fit = fitted_scale(viewport, frame.size, 1.);
+                state.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom);
+                let target = state.take_focus_target(frame.can_focus && details);
+                assert!(zoom);
+                assert_eq!(state.factor, 1.);
+                assert_eq!(target, expected);
+                if let Some(target) = target {
+                    state.center_region(&point, frame.size, target);
+                }
+                state.layer(frame.image.as_ref(), frame.size, zoom, viewport, 1., fit);
+            }
+            assert!((state.offset.0 + 1000.).abs() < 0.001);
+            assert!((state.offset.1 - 1500.).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn manual_input_supersedes_a_delayed_cycle_focus() {
+        let size = Some((8000, 6000));
+        let waiting = || {
+            let mut state = Loupe {
+                pending_cycles: 2,
+                ..Default::default()
+            };
+            let mut zoom = false;
+            state.resolve_input(0.1, size, &mut zoom);
+            assert!(zoom && state.pending_focus);
+            state
+        };
+        let mut pan = waiting();
+        pan.pan(12., 0., (8000., 6000.));
+        assert_eq!(pan.take_focus_target(true), None);
+        let mut step = waiting();
+        step.step(1.25, true, (100., 50.));
+        assert_eq!(step.take_focus_target(true), None);
+        let mut actual = waiting();
+        actual.set_factor(1., true);
+        assert_eq!(actual.take_focus_target(true), None);
+        let mut cycle = waiting();
+        cycle.pending_cycles = 1;
+        let mut zoom = true;
+        cycle.resolve_input(0.1, size, &mut zoom);
+        assert!(!zoom);
+        assert_eq!(cycle.take_focus_target(true), None);
     }
 
     #[test]

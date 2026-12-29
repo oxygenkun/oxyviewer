@@ -318,9 +318,8 @@ mod tests {
             let regions = crate::loupe::focus::regions(&focus, frame.size, metadata);
             let r = &regions[0];
             let point = (r.x + r.w / 2., r.y + r.h / 2.);
-            if let Some(target) =
-                loupe.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom)
-            {
+            loupe.resolve_input(fit, frame.has_source_size.then_some(frame.size), &mut zoom);
+            if let Some(target) = loupe.take_focus_target(frame.can_focus) {
                 loupe.center_region(r, frame.size, target / scale);
             }
             let (_, dims) = loupe.layer(Some(&preview), frame.size, zoom, viewport, scale, fit);

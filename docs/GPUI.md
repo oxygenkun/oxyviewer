@@ -52,7 +52,9 @@ zoom up to 400%. F toggles camera focus areas and Alt temporarily inverts them.
 You can scroll, pinch, enter a percentage or press Space while a photo loads.
 Scroll and pinch keep the point under the pointer within the photo bounds.
 Space uses the first available photo dimensions to skip unreachable levels.
-It centers on the shooting focus if available, or on the photo center.
+It applies the zoom level immediately once those dimensions are known.
+If the camera focus point or matching pixels arrive later, it centers on
+the focus point once. Panning or setting a new zoom cancels that adjustment.
 Choosing Fit or switching photos clears pending input.
 
 ## Play a video
