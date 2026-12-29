@@ -447,8 +447,8 @@ impl Services {
                     let Some(free) = cache.available(generation) else {
                         break;
                     };
-                    let size = Some((result.width, result.height).into());
-                    if admission(kind, rank, size, free, 0) == Admission::Skip {
+                    let size = (result.width, result.height).into();
+                    if admission(kind, rank, Some(size), free, 0) == Admission::Skip {
                         continue;
                     }
                     let Some(lease) = lease else { break };
@@ -459,15 +459,8 @@ impl Services {
                     if !neighbor_selection.current(id) || app.runtime.is_stopping() {
                         break;
                     }
-                    // Only now is the input capacity known. Fit may also have
-                    // entered the shared cache during the read.
-                    if rank > 0 {
-                        let Some(free) = cache.available(generation) else {
-                            break;
-                        };
-                        if admission(kind, rank, size, free, bytes.capacity()) == Admission::Skip {
-                            continue;
-                        }
+                    if !cache.can_decode_neighbor(generation, kind, rank, size, bytes.capacity()) {
+                        continue;
                     }
                     let start = trace.then(std::time::Instant::now);
                     let stale =
@@ -640,8 +633,16 @@ impl Services {
         }
     }
 
-    pub fn select_grid(&self, request: Request) {
+    fn select(&self, request: Request) -> recent::Selection {
+        // Invalidate the old Fit worker before replacing its request. It can
+        // still be packing pixels when a grid or video selection skips Fit.
+        let recent = self.warm.select();
         self.selected.replace(&self.core, request, None);
+        recent
+    }
+
+    pub fn select_grid(&self, request: Request) {
+        self.select(request);
     }
 
     #[cfg(any(test, feature = "quality-check"))]
@@ -650,9 +651,8 @@ impl Services {
     }
 
     pub fn open(&self, request: Request, options: Option<LoupeOptions>) -> Display {
-        self.selected.replace(&self.core, request.clone(), None);
+        let recent = self.select(request.clone());
         let (result, base) = async_channel::bounded(3);
-        let recent = self.warm.select();
         let (page_tx, page) = if let Some(options) = options
             && request.level == RenderLevel::Full
             && AssetKind::from_path(&request.path) == Some(AssetKind::Jpeg)
@@ -820,6 +820,33 @@ mod tests {
         );
         drop(resume);
         assert!(app.shutdown(timeout));
+    }
+
+    #[test]
+    fn grid_selection_invalidates_pending_fit_and_keeps_cached_visits() {
+        let _registry = isolate_preview_registry();
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let (tx, _updates) = async_channel::bounded(1);
+        let services = Services::start(Arc::new(app), events, tx).unwrap();
+        let path = profile.paths().data_dir.join("visited.jpg");
+        image::RgbImage::new(80, 60).save(&path).unwrap();
+        let visit = |id| {
+            services
+                .preview(Request::new(id, path.clone()))
+                .recv_blocking()
+                .unwrap()
+                .unwrap()
+        };
+        assert!(!visit(1).reused);
+        let neighbors = services.warm.begin(std::slice::from_ref(&path));
+        let pending = services.select(Request::new(2, path.with_file_name("packing.jpg")));
+        assert!(pending.current());
+        services.select_grid(Request::new(3, path.with_file_name("other.jpg")));
+        assert!(!pending.current());
+        assert!(services.warm.available(neighbors).is_some());
+        assert!(visit(4).reused);
+        assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

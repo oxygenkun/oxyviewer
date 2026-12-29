@@ -584,6 +584,27 @@ mod tests {
     }
 
     #[test]
+    fn nearest_jpeg_rechecks_shared_space_after_reading_the_original() {
+        // Forecast the full image without allocating it. The two fitted
+        // previews use exactly the remaining 32 KiB and one byte more.
+        let size = (8192, 8191).into();
+        for (fit, extra) in [
+            (Frame::new(RgbaImage::new(64, 128)), 0),
+            (opaque(3, 3641), 1),
+        ] {
+            let cache = Warm::default();
+            let generation = cache.begin(&["next.jpg".into()]);
+            let allowed = || cache.can_decode_neighbor(generation, AssetKind::Jpeg, 0, size, 4096);
+            assert!(allowed());
+            cache.select().remember(key(0), &fit, 100);
+            assert_eq!(cache.available(generation), Some(8192 * 8191 * 4 - extra));
+            assert_eq!(allowed(), extra == 0);
+            cache.clear();
+            assert!(!allowed());
+        }
+    }
+
+    #[test]
     fn fitting_the_current_photo_preserves_its_pending_full_and_recent_visits() {
         let cache = Warm::default();
         let frame = opaque(64, 64);

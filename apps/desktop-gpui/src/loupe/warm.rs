@@ -3,7 +3,10 @@
 mod decoding;
 pub(crate) mod recent;
 use image::Frame;
-use oxy_core::contracts::PreviewGeometry;
+use oxy_core::{
+    contracts::{AssetKind, PreviewGeometry},
+    resources::neighbors::{Admission, admission},
+};
 use oxy_media::NativePixels;
 use sha2::{Digest, Sha256};
 use std::{
@@ -178,6 +181,24 @@ impl Warm {
     pub fn available(&self, generation: u64) -> Option<usize> {
         let state = self.0.lock().unwrap();
         (state.generation == generation).then(|| state.remaining())
+    }
+
+    // Fit can enter the shared cache while the original is being read.
+    // Recheck even the nearest JPEG at its normal retained-pixel cost.
+    pub(crate) fn can_decode_neighbor(
+        &self,
+        generation: u64,
+        kind: AssetKind,
+        rank: usize,
+        size: oxy_media::ImageDimensions,
+        encoded_capacity: usize,
+    ) -> bool {
+        if rank == 0 && kind != AssetKind::Jpeg {
+            return true;
+        }
+        self.available(generation).is_some_and(|free| {
+            admission(kind, rank, Some(size), free, encoded_capacity) != Admission::Skip
+        })
     }
 
     pub fn contains(&self, path: &Path) -> bool {
