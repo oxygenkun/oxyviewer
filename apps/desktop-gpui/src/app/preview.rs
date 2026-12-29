@@ -2,7 +2,11 @@ use crate::app::services::{Request, Selection};
 use crate::loupe::warm::recent;
 use gpui::RenderImage;
 use image::RgbaImage;
-use oxy_core::{OxyApp, contracts::ImageProjection, resources::service::PreparedPreview};
+use oxy_core::{
+    OxyApp,
+    contracts::ImageProjection,
+    resources::{diagnostics::LoupeStage, service::PreparedPreview},
+};
 use std::{
     sync::{Arc, mpsc::Receiver},
     time::{Duration, Instant},
@@ -100,7 +104,9 @@ pub fn load(
         .get_asset(&request.path)
         .map_err(|e| e.to_string())?;
     check()?;
+    LoupeStage::BaseReadStarted.record(request.id);
     let bytes = registry.materialize(&lease).map_err(|e| e.to_string())?;
+    LoupeStage::BaseBytesReady.record(request.id);
     drop(lease);
     check()?;
     let began = Instant::now();
@@ -121,6 +127,7 @@ pub fn load(
         };
         check()?;
         let source = Arc::new(source);
+        LoupeStage::PageSourceReady.record(request.id);
         let _ = page.tx.try_send(EarlyPage::Paged {
             source: Arc::clone(&source),
             interim,

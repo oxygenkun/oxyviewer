@@ -16,6 +16,10 @@ use std::{
 #[derive(Clone, Copy, Debug)]
 pub enum LoupeStage {
     Selected,
+    BaseReadStarted,
+    BaseBytesReady,
+    PageSourceReady,
+    PageSourceMerged,
     BaseReady,
     FirstThumbnailLayer,
     FirstInterimLayer,
@@ -27,6 +31,27 @@ pub enum LoupeStage {
     FullMerged,
     FocusProxy,
     ViewportProxy,
+}
+
+/// The same photo can request several native windows. Use the receiver's
+/// revision so a late result cannot be timed against a subsequent pan.
+#[derive(Clone, Copy, Debug)]
+pub enum LoupeRegionStage {
+    Requested,
+    Started,
+    Decoded,
+    Prepared,
+    Merged,
+    Cancelled,
+    Failed,
+}
+
+impl LoupeRegionStage {
+    pub fn record(self, selection: usize, revision: u64) {
+        super::preview::trace::record(|| {
+            format!("event=loupe_region id=full-{selection} revision={revision} stage={self:?}")
+        });
+    }
 }
 
 impl LoupeStage {

@@ -411,6 +411,65 @@ function stage(selection, us, name) {
   return `preview_trace us=${us} event=loupe_stage id=full-${selection} stage=${name}`;
 }
 
+function regionStage(revision, us, name, selection = 1) {
+  return `preview_trace us=${us} event=loupe_region id=full-${selection} revision=${revision} stage=${name}`;
+}
+
+const firstPage = [
+  regionStage(2, 1200, "Requested"), regionStage(2, 1300, "Started"),
+  regionStage(2, 4300, "Decoded"), regionStage(2, 4800, "Prepared"), regionStage(2, 5000, "Merged"),
+];
+
+test("times the first accepted JPEG window without including a replaced job or later pan", () => {
+  const trace = [
+    stage(1, 100, "BaseReadStarted"), stage(1, 800, "BaseBytesReady"),
+    stage(1, 900, "PageSourceReady"), stage(1, 950, "PageSourceMerged"),
+    stage(1, 1000, "ZoomInput"), regionStage(1, 1050, "Requested"),
+    ...firstPage.toReversed(), regionStage(1, 4600, "Cancelled"), stage(1, 7100, "FocusProxy"),
+    ...firstPage.map(line => line.replace("revision=2", "revision=3").replace("us=", "us=1")),
+    "preview_trace dropped=0",
+  ];
+  const report = gpuiZoomReport([[log, ...trace].join("\n")]);
+  const { first, last } = report.sessions[0];
+  assert.equal(first.baseReadMs, 0.7);
+  assert.equal(first.baseBytesToPageSourceMs, 0.1);
+  assert.equal(first.pageSourceHandoffMs, 0.05);
+  assert.equal(first.inputToRegionRequestMs, 0.2);
+  assert.equal(first.regionQueueMs, 0.1);
+  assert.equal(first.regionDecodeMs, 3);
+  assert.equal(first.regionTileMs, 0.5);
+  assert.equal(first.regionMergeMs, 0.2);
+  assert.equal(first.regionToFocusMs, 2.1);
+  assert.equal(last.regionDecodeMs, null);
+  assert.equal(report.total.regionDecodeMs.count, 1);
+  assert.equal(report.byDelay[0].regionMergeMs.max, 0.2);
+  assert.equal(gpuiZoomReport([[log, ...trace.slice(0, -1), "preview_trace dropped=1"].join("\n")])
+    .total.regionDecodeMs, null);
+});
+
+test("leaves incomplete or ambiguous JPEG revisions out of the breakdown only", () => {
+  const partial = firstPage.slice(0, -1);
+  for (const rows of [
+    partial, [...partial, regionStage(3, 5000, "Merged")], [...partial, regionStage(2, 5000, "Merged", 2)],
+    [...partial, regionStage(2, 4600, "Merged")], [...partial, regionStage(2, 8000, "Merged")],
+    [...partial, regionStage(2, 2 ** 53, "Merged")], [...firstPage, regionStage(2, 1400, "Started")],
+    [...firstPage, regionStage(2, 5200, "Failed")], [...firstPage, regionStage(2, 5200, "Cancelled")],
+    [...firstPage, regionStage(3, 5200, "Merged")], [...firstPage, stage(1, 1200, "ZoomInput")],
+    firstPage.map(line => line.replace("revision=2", "revision=0")),
+    firstPage.map(line => line.replace("us=1200", "us=900")),
+  ]) {
+    const trace = [stage(1, 1000, "ZoomInput"), ...rows, stage(1, 7100, "FocusProxy"),
+      stage(1, 400, "BaseReadStarted"), stage(1, 800, "BaseBytesReady"),
+      stage(1, 900, "PageSourceReady"), stage(1, 910, "PageSourceReady"), "preview_trace dropped=0"];
+    const report = gpuiZoomReport([[log, ...trace].join("\n")]);
+    assert.equal(report.total.regionDecodeMs, null);
+    assert.equal(report.total.regionToFocusMs, null);
+    assert.equal(report.total.baseReadMs.max, 0.4);
+    assert.equal(report.total.baseBytesToPageSourceMs, null);
+    assert.equal(report.total.response.count, 4);
+  }
+});
+
 test("separates first submitted layer, base readiness and trace response from probe timings", () => {
   const trace = ["Photo", "Thumbnail", "Interim", "Full"].flatMap((type, i) => [
     stage(i + 1, 100, "Selected"), stage(i + 1, 100 + i * 1250, `First${type}Layer`),

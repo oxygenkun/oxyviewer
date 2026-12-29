@@ -270,6 +270,7 @@ impl Viewer {
                             if viewer.loupe_base().is_none() {
                                 viewer.loupe.interim = interim;
                             }
+                            LoupeStage::PageSourceMerged.record(id);
                             viewer.image_changed(cx);
                         }
                         preview::EarlyPage::Original => {

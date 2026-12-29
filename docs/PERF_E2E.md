@@ -640,6 +640,18 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 `zoomInputToResponseProxyMs` 从放大指令算到首次有效响应回调。
 以上区间只用同一次选择的唯一追踪端点，不能代表屏幕实际呈现。
 
+同一报告可[分解 GPUI 首次请求原尺寸区域的等待](research/2026-12-29-loupe-pan.md#timing-the-first-native-window)。
+`baseReadMs` 包含主图资源的物化与来源复核，可能命中内存。
+`baseBytesToPageSourceMs` 包含分页来源准备和可选的机内临时预览。
+`pageSourceHandoffMs` 从工作线程发出分页来源算到主线程接收。
+三项可能与输入和窗口启动重叠，不能再加到响应时间上。
+
+`inputToRegionRequestMs`、`regionQueueMs`、`regionDecodeMs`、`regionTileMs`、
+`regionMergeMs`、`regionToFocusMs` 依次统计放大输入至请求、排队、原生区域解码、
+构造瓦片、交付并合入视口、等待焦点帧回调。仅配对同一选择下同一 `revision` 的
+`loupe_region`，首次输入到焦点之间必须有且仅有一次有效合入。缺项、重复、逆序、
+取消、失败或丢行时细分字段为空。后续平移和再次放大单列。旧报告仍可复算。
+
 `loupeToFullRequestMs` 统计同轮同次选择从 `loupe-N` 到 `full-N` 的 Core 请求启动间隔。
 只使用同一时钟下唯一、顺序有效且追踪无丢行的普通请求。HEIF 独立启动和回退不参与。
 `originalSharedCount` 按选择去重统计明确记录 `original=shared` 的原始压缩字节复用。

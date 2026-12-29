@@ -4,6 +4,7 @@ use super::{Loupe, Tile};
 use crate::Viewer;
 use async_channel::Sender;
 use gpui::{Context, Task};
+use oxy_core::resources::diagnostics::LoupeRegionStage;
 use oxy_media::{LargeJpeg, NativePixels};
 use std::sync::Arc;
 
@@ -165,6 +166,7 @@ impl Region {
 
 pub(crate) struct Job {
     pub id: usize,
+    revision: u64,
     source: Arc<LargeJpeg>,
     missing: Vec<Region>,
     reply: Sender<Result<Vec<Tile>, String>>,
@@ -172,8 +174,10 @@ pub(crate) struct Job {
 
 impl Job {
     pub(crate) fn run(self, stale: impl Fn() -> bool) {
+        let record = |stage: LoupeRegionStage| stage.record(self.id, self.revision);
         let cancelled = || self.reply.is_closed() || stale();
         if cancelled() {
+            record(LoupeRegionStage::Cancelled);
             return;
         }
         // One decode even for diagonal pans. The bounding rectangle can
@@ -182,13 +186,26 @@ impl Job {
             return;
         };
         let Region { x, y, w, h } = region;
+        record(LoupeRegionStage::Started);
         let result = self
             .source
             .native_region(x, y, w, h, cancelled)
             .map_err(|e| e.to_string())
-            .and_then(|pixels| region.tiles(&pixels, self.missing, cancelled));
-        if !cancelled() {
-            let _ = self.reply.try_send(result);
+            .and_then(|pixels| {
+                record(LoupeRegionStage::Decoded);
+                region.tiles(&pixels, self.missing, cancelled)
+            });
+        if cancelled() {
+            record(LoupeRegionStage::Cancelled);
+            return;
+        }
+        record(if result.is_ok() {
+            LoupeRegionStage::Prepared
+        } else {
+            LoupeRegionStage::Failed
+        });
+        if self.reply.try_send(result).is_err() {
+            record(LoupeRegionStage::Cancelled);
         }
     }
 }
@@ -288,11 +305,14 @@ impl Viewer {
         let (reply, response) = async_channel::bounded(1);
         let job = Job {
             id,
+            revision,
             source: Arc::clone(&page.source),
             missing,
             reply,
         };
+        LoupeRegionStage::Requested.record(id, revision);
         if let Err(error) = self.services.request_region(job) {
+            LoupeRegionStage::Failed.record(id, revision);
             self.loupe.done = true;
             self.loupe.error = Some(error);
             return;
@@ -319,6 +339,7 @@ impl Viewer {
                         region.install(&mut view.loupe.tiles, tiles, |tile| {
                             cx.drop_image(tile.image, None);
                         });
+                        LoupeRegionStage::Merged.record(id, revision);
                     }
                     Err(error) => {
                         eprintln!("Full region unavailable: {error}");
@@ -546,6 +567,7 @@ mod tests {
                 let start = std::time::Instant::now();
                 Job {
                     id: 1,
+                    revision: 1,
                     source: Arc::clone(&source),
                     missing,
                     reply,

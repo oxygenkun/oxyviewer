@@ -94,6 +94,24 @@ function offscreenResources(text, measurements) {
   };
 }
 
+const regionStages = ["Requested", "Started", "Decoded", "Prepared", "Merged"];
+const regionMetrics = ["inputToRegionRequestMs", "regionQueueMs", "regionDecodeMs",
+  "regionTileMs", "regionMergeMs", "regionToFocusMs"];
+
+// Never splice stages from superseded requests or include a later pan.
+// Require one accepted revision between the original input and focus.
+function firstRegion(pair) {
+  const merged = [...(pair.regions?.values() ?? [])].filter(row =>
+    "Merged" in row && (!Number.isSafeInteger(row.Merged) ||
+      (pair.ZoomInput <= row.Merged && row.Merged <= pair.FocusProxy)));
+  const row = merged.length === 1 ? merged[0] : undefined;
+  const times = [pair.ZoomInput, ...regionStages.map(stage => row?.[stage]), pair.FocusProxy];
+  const valid = row && !("Failed" in row || "Cancelled" in row) &&
+    times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us));
+  return Object.fromEntries(regionMetrics.map((metric, i) =>
+    [metric, valid ? elapsedMs(times[i], times[i + 1]) : null]));
+}
+
 // Join only by the selection ID local to this process. The Core request
 // reports an artifact, independently of GPUI reusing decoded preview pixels.
 function loupeRequests(trace) {
@@ -110,12 +128,22 @@ function loupeRequests(trace) {
     if (kind === "full" && event === "loupe_stage") {
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
-      if (!layer && !["Selected", "BaseReady", "ZoomInput", "ResponseProxy"].includes(stage)) continue;
+      if (!layer && !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy",
+        "BaseReadStarted", "BaseBytesReady", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
       // These layers are mutually exclusive. Even two different types
       // invalidate the sample, regardless of the order of the trace lines.
       const key = layer ? "FirstLayer" : stage;
       pair[key] = key in pair ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       if (layer) pair.firstLayer = layer.toLowerCase();
+    } else if (kind === "full" && event === "loupe_region") {
+      const revision = Number(/ revision=(\d+)(?: |$)/.exec(line)?.[1]);
+      const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
+      if (!Number.isSafeInteger(revision) || revision < 1 ||
+          !(regionStages.includes(stage) || stage === "Cancelled" || stage === "Failed")) continue;
+      pair.regions ??= new Map();
+      const row = pair.regions.get(revision) ?? {};
+      row[stage] = stage in row ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
+      pair.regions.set(revision, row);
     } else if (event === "request" || event === "heif_request") {
       // A HEIF fallback can submit a second request with the same ID.
       const us = Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
@@ -291,6 +319,10 @@ function selections(measurements, files, run, scenario, trace = [], legacy = fal
       selectedToFirstLayerMs,
       selectedToBaseReadyMs: elapsedMs(pair.Selected, pair.BaseReady),
       zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
+      baseReadMs: elapsedMs(pair.BaseReadStarted, pair.BaseBytesReady),
+      baseBytesToPageSourceMs: elapsedMs(pair.BaseBytesReady, pair.PageSourceReady),
+      pageSourceHandoffMs: elapsedMs(pair.PageSourceReady, pair.PageSourceMerged),
+      ...firstRegion(pair),
       originalShared: shared.has(selection) ? true : null,
       predecodedHit: predecoded.has(selection) ? true : null,
       predecodedJoin: joined.get(selection) ?? null,
@@ -305,7 +337,8 @@ function selections(measurements, files, run, scenario, trace = [], legacy = fal
 function summarize(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   const metrics = ["loupeToFullRequestMs", "selectedToInputMs", "selectedToFirstLayerMs", "selectedToBaseReadyMs",
-    "zoomInputToResponseProxyMs", "input", "response", "focus", "viewport", "leave"];
+    "zoomInputToResponseProxyMs", "baseReadMs", "baseBytesToPageSourceMs", "pageSourceHandoffMs",
+    ...regionMetrics, "input", "response", "focus", "viewport", "leave"];
   if ("panOut" in rows[0]) metrics.push("panOut", "panBack", "fit", "fitPreview", "rezoom");
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
     ...zoomResponses(rows),
