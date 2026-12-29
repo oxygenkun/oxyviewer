@@ -70,7 +70,7 @@ struct Viewer {
     photo: Option<Photo>,
     error: Option<String>,
     measure: Option<Instant>,
-    image_refresh: app::ImageRefresh,
+    delivery_refresh: app::DeliveryRefresh,
     zoom: bool,
     previous: std::sync::Weak<gpui::RenderImage>,
 }

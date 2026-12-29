@@ -71,3 +71,46 @@ be interrupted or a sensor slot reused before that call returns.
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
   switching_after_raw_neighbor_interim --ignored --test-threads=1
 ```
+
+## Grid notifications
+
+Use one instrumented Release executable on an M1 Mac at 60 Hz, local
+SSD, default window, fresh app state and uncontrolled OS caches. The
+control already coalesced image delivery. The other branch extended
+that gate to metadata, progress and inspector summaries. Count only
+calls to notify from those delivery paths, plus viewer renders. All
+state updates run as before. Counters and the branch switch were removed.
+
+Three AB, BA, AB pairs ran `--perf-scroll` with `OXY_GPUI_JUMP=1` and
+`OXY_GPUI_SCROLL_TRACE=1` over the same 36 real JPEGs. Notifications
+were 69/69/68 → 35/32/29. Viewer renders were 157/145/146 → 146/144/141.
+Longest loading intervals in ms were 21.18/21.22/20.02 → 20.50/20.52/20.48.
+Hot intervals had P50 16.67, P95 16.69 and max 16.70 ms in every window.
+Every run retained 36, with no repeat requests, errors or remaining leases.
+Keep the grid change for fewer redundant notifications. These runs show
+no measurable frame rate gain.
+
+### Rejected extension to the loupe
+
+Five alternating pairs of ten real JPEGs used the same executable and
+the 0/50/150/500 ms input cycle. Order was Nikon Z50, Canon R6, D3500,
+Z6 III, 250D, 200D, 77D, D7500, 6D Mark II and D850. The first three
+pairs had similar focus P50 and P95. A slow ninth selection and small
+eighth-selection differences prompted two more pairs.
+
+| Measure across five launches | Control | Extended gate |
+| --- | --- | --- |
+| Delivery notifications | 79/77/78/76/76 | 43/45/46/47/49 |
+| Response with base, 45 inputs, P50 / P95 ms | 16.62 / 16.65 | 16.62 / 16.64 |
+| Without base, five inputs, median / max ms | 122.37 / 143.85 | 126.29 / 126.79 |
+| Focus and viewport, 50 inputs, P50 / P95 / max ms | 150.00 / 733.23 / 749.89 | 166.62 / 733.21 / 799.83 |
+| Full ready at input | 4/50 | 4/50 |
+| Fifth focus after immediate zoom, ms | 150/166/150/166/133 | 133/133/133/367/367 |
+
+The fifth selection missed the in-flight JPEG handoff in both extra
+candidate runs. The sixth also took 250 and 233 ms there. All 100
+selections completed and all ten exits drained. The change in handoff
+frequency could be timing noise. Keep the independent loupe metadata
+notifications and the existing image gate. A quality-check regression
+observes the selected projection and the separate management inbox
+before a render, the next progress wake and the return to the loupe.

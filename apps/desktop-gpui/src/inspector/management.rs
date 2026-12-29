@@ -608,7 +608,7 @@ impl Viewer {
                 self.management.dirty.insert(i);
             }
         }
-        cx.notify();
+        self.notify_metadata(cx);
     }
 
     // One small batch at a time. Visible photos do not wait for their thumbnails.
@@ -728,7 +728,7 @@ impl Viewer {
                             projections,
                             summary.assets,
                         ) {
-                            cx.notify();
+                            view.notify_metadata(cx);
                             return;
                         }
                         let parents = all
@@ -776,7 +776,7 @@ impl Viewer {
                         view.management.notice = view.management.tag_error.clone();
                     }
                 }
-                cx.notify();
+                view.notify_metadata(cx);
             });
         }));
     }

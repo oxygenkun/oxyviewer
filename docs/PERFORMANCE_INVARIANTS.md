@@ -221,7 +221,8 @@ macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-t
 延迟写盘仍核对来源、代次和取消，仅写入 Display 变体。WebView 保留按地址重复读取的能力。
 
 异步图像结果仍立即合并。首次可见变化立即通知 GPUI，下一次 Viewer 渲染开始前的
-后续图像变化共用该次通知。输入和选择变化独立通知。
+后续图像变化共用该次通知。[网格中的摘要、详情和进度](research/2026-12-29-gpui-handoff.md#grid-notifications)
+也共用这次通知，各通道仍立即处理有效数据。单图的元数据、输入和选择变化独立通知。
 单图尚无底图时，已有的绘制机会可[直接领取选中缩略图](research/2026-12-29-gpui-window.md#drawing-a-ready-selection)。
 只尝试一次非阻塞接收，保留原异步唤醒。每个请求只归还一次槽位，
 同一目录、同一下标的重试也必须按回复通道区分，不能被旧回调提前结束。

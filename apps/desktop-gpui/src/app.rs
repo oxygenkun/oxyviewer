@@ -35,15 +35,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Image delivery can run several channel batches before the next draw.
-// The first change must wake the window immediately. The same draw sees
-// all later changes, even when they come from a different image layer.
+// Image layers share one wakeup until render starts. In the grid, metadata
+// and progress can share it too. Results themselves are applied immediately.
 #[derive(Default)]
-pub(crate) struct ImageRefresh {
+pub(crate) struct DeliveryRefresh {
     pending: bool,
 }
 
-impl ImageRefresh {
+impl DeliveryRefresh {
     pub(crate) fn begin_frame(&mut self) {
         self.pending = false;
     }
@@ -54,8 +53,17 @@ impl ImageRefresh {
 }
 
 impl Viewer {
-    pub(crate) fn image_changed(&mut self, cx: &mut Context<Self>) {
-        if self.image_refresh.request() {
+    pub(crate) fn notify_delivery(&mut self, cx: &mut Context<Self>) {
+        if self.delivery_refresh.request() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn notify_metadata(&mut self, cx: &mut Context<Self>) {
+        if self.grid.shown {
+            self.notify_delivery(cx);
+        } else {
+            // Keep loupe wakeups independent while Full can claim a neighbor.
             cx.notify();
         }
     }
@@ -119,7 +127,7 @@ impl Viewer {
             photo: None,
             error: None,
             measure: None,
-            image_refresh: Default::default(),
+            delivery_refresh: Default::default(),
             zoom: false,
             previous: std::sync::Weak::new(),
         }
@@ -271,7 +279,7 @@ impl Viewer {
                                 viewer.loupe.interim = Some(image);
                                 viewer.loupe.original = original;
                                 parallel = original;
-                                viewer.image_changed(cx);
+                                viewer.notify_delivery(cx);
                             }
                         }
                         preview::EarlyPage::Paged { source, interim } => {
@@ -281,7 +289,7 @@ impl Viewer {
                                 viewer.loupe.interim = interim;
                             }
                             LoupeStage::PageSourceMerged.record(id);
-                            viewer.image_changed(cx);
+                            viewer.notify_delivery(cx);
                         }
                         preview::EarlyPage::Original => {
                             viewer.loupe.original = true;
@@ -289,7 +297,7 @@ impl Viewer {
                             // Input may have arrived before validation. Wake
                             // the stage only when it can paint the thumbnail.
                             if viewer.zoom && viewer.loupe_base().is_some() {
-                                viewer.image_changed(cx);
+                                viewer.notify_delivery(cx);
                             }
                         }
                         preview::EarlyPage::Raw(hint) => {
@@ -297,7 +305,7 @@ impl Viewer {
                             if viewer.loupe.waiting_for_detail(viewer.zoom)
                                 && viewer.loupe_base().is_some()
                             {
-                                viewer.image_changed(cx);
+                                viewer.notify_delivery(cx);
                             }
                         }
                         preview::EarlyPage::Prefetched => {
@@ -343,7 +351,7 @@ impl Viewer {
                             }
                             viewer.error = None;
                             viewer.loupe.base_error = None;
-                            viewer.image_changed(cx);
+                            viewer.notify_delivery(cx);
                         }
                         Err(error)
                             if viewer.loupe.started.is_some()
@@ -359,7 +367,7 @@ impl Viewer {
                                     viewer.error = viewer.loupe.base_error.take();
                                 }
                             }
-                            viewer.image_changed(cx);
+                            viewer.notify_delivery(cx);
                         }
                         Err(error) => {
                             if viewer.loupe.paged.is_some() || viewer.loupe.interim.is_some() {
@@ -398,7 +406,7 @@ impl Viewer {
                     let _ = this.update(cx, |viewer, cx| {
                         if viewer.count == id && viewer.details.is_none() {
                             viewer.management.slow_details = true;
-                            cx.notify();
+                            viewer.notify_metadata(cx);
                         }
                     });
                     reply.await
@@ -424,7 +432,7 @@ impl Viewer {
                     viewer.preload_neighbor_details();
                     result.details
                 }));
-                cx.notify();
+                viewer.notify_metadata(cx);
             });
         }));
     }
@@ -441,6 +449,27 @@ impl Viewer {
             self.session
                 .detail_neighbors(self.grid.shown, self.backward, self.layout.prefetch);
         self.services.preload_details(self.count, paths);
+    }
+
+    fn receive_metadata(
+        rx: async_channel::Receiver<(usize, MetadataProjection)>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            while let Ok((id, value)) = rx.recv().await {
+                if this
+                    .update(cx, |viewer, cx| {
+                        if viewer.project(id, value) {
+                            viewer.notify_metadata(cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(crate) fn project(&mut self, id: usize, value: MetadataProjection) -> bool {
@@ -743,21 +772,7 @@ pub fn run() -> Result<(), String> {
                         } else {
                             view.paths.drain(..).collect()
                         };
-                        cx.spawn(async move |this, cx| {
-                            while let Ok((id, value)) = rx.recv().await {
-                                if this
-                                    .update(cx, |viewer, cx| {
-                                        if viewer.project(id, value) {
-                                            cx.notify();
-                                        }
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
+                        Viewer::receive_metadata(rx, cx);
                         if !smoke && !perf {
                             view.run_worker(
                                 "gpui-tag-status",
@@ -828,11 +843,11 @@ pub fn run() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::ImageRefresh;
+    use super::DeliveryRefresh;
 
     #[test]
-    fn image_batches_wake_once_until_render_starts() {
-        let mut refresh = ImageRefresh::default();
+    fn delivery_batches_wake_once_until_render_starts() {
+        let mut refresh = DeliveryRefresh::default();
         for _ in 0..2 {
             assert!(refresh.request());
             for _ in 0..24 {
@@ -840,5 +855,102 @@ mod tests {
             }
             refresh.begin_frame();
         }
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn selected_metadata_and_inbox_share_one_wakeup_without_delaying_changes() {
+        use super::{MetadataProjection, OxyApp, Profile, Request, Services, Viewer};
+        use gpui::AppContext;
+        use oxy_core::{contracts::ResourceLoadStatus, events::CoreEvent};
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let profile = Profile::new(true).unwrap();
+        let path = profile.paths().data_dir.join("selected.jpg");
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let (tx, updates) = async_channel::bounded(1);
+        let services = Services::start(Arc::clone(&app), events, tx).unwrap();
+        services.select_grid(Request::new(1, path.clone()));
+        let cx = gpui::TestAppContext::single();
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.count = 1;
+                view.grid.shown = true;
+                view.session.selected = view.session.add(vec![path.clone()]);
+                view
+            })
+        });
+        let (wake, notifications) = async_channel::unbounded();
+        let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
+
+        // The event worker sends the same Ready projection to the inbox
+        // and to the selected photo. Run the UI callbacks in separate updates
+        // so GPUI itself cannot fold both notifications into one.
+        app.runtime
+            .publish(CoreEvent::AssetTagsUpdated(path.clone()))
+            .unwrap();
+        app.runtime
+            .publish(CoreEvent::MetadataProjectionUpdated(MetadataProjection {
+                path,
+                source_revision: "source".into(),
+                state_revision: 2,
+                valid_at: 1,
+                status: ResourceLoadStatus::Ready,
+                rating: Some(4),
+                color_label: None,
+                pick_label: None,
+                error: None,
+            }))
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while updates.is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let apply_inbox = || {
+            cx.update(|cx| {
+                model.update(cx, |view, cx| {
+                    view.services.changes.try_recv().unwrap();
+                    view.apply_changes(cx);
+                });
+            });
+        };
+        apply_inbox();
+        cx.read(|cx| {
+            let view = model.read(cx);
+            assert!(view.metadata.is_none());
+            assert_eq!(view.session.marks[0].rating, 4);
+            assert!(view.management.dirty.contains(&0));
+        });
+        assert_eq!(notifications.len(), 1);
+        cx.update(|cx| model.update(cx, |_, cx| Viewer::receive_metadata(updates, cx)));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(model.read(cx).metadata.as_ref().unwrap().state_revision, 2));
+        assert_eq!(notifications.len(), 1);
+
+        cx.update(|cx| {
+            model.update(cx, |view, _| {
+                view.delivery_refresh.begin_frame();
+                view.services.inbox.progress();
+            });
+        });
+        apply_inbox();
+        assert_eq!(notifications.len(), 2);
+        cx.update(|cx| model.update(cx, Viewer::notify_delivery));
+        assert_eq!(notifications.len(), 2);
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.grid.shown = false;
+                view.notify_metadata(cx);
+            });
+        });
+        assert_eq!(notifications.len(), 3);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 }

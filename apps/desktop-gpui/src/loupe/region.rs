@@ -346,7 +346,7 @@ impl Viewer {
                         view.loupe.error = Some(error);
                     }
                 }
-                view.image_changed(cx);
+                view.notify_delivery(cx);
             });
         }));
     }

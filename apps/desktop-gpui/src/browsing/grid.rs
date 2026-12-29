@@ -636,7 +636,7 @@ impl Viewer {
                         .binary_search(&index)
                         .is_ok_and(|i| view.grid.thumbnail_range().contains(&i))
                 {
-                    view.image_changed(cx);
+                    view.notify_delivery(cx);
                 } else if view
                     .management
                     .summaries_due(view.grid.images.len(), view.session.prefix())
