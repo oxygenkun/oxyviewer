@@ -425,6 +425,39 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_decode_handoff_rechecks_selection_while_the_producer_is_alive() {
+        for deliver_before_cancel in [false, true] {
+            let cache = Warm::default();
+            let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+            let bytes = Arc::new(vec![1, 2, 3]);
+            let generation = cache.begin(&["test.jpg".into()]);
+            let producer = cache.decoding(generation, key(), &bytes).unwrap();
+            let delivered = std::cell::Cell::new(false);
+            let pixels = || NativePixels::Rgba(RgbaImage::new(8, 6));
+            let result = cache.join(2, &key(), &bytes, || {
+                let Some((_, tx)) = producer.consumer.get() else {
+                    return false;
+                };
+                // Change selection either at claim or between sending and
+                // consuming the native result. Keep the sender alive in both.
+                if deliver_before_cancel && !delivered.replace(true) {
+                    tx.try_send(pixels()).unwrap();
+                    return false;
+                }
+                true
+            });
+            assert!(result.is_none());
+            assert_eq!(delivered.get(), deliver_before_cancel);
+            let (owner, tx) = producer.consumer.get().unwrap();
+            assert_eq!(*owner, 2);
+            assert!(matches!(
+                tx.try_send(pixels()),
+                Err(std::sync::mpsc::TrySendError::Disconnected(_))
+            ));
+        }
+    }
+
+    #[test]
     fn jpeg_decode_handoff_moves_pixels_once_and_wakes_on_failure_or_clear() {
         use std::time::{Duration, Instant};
         for outcome in ["success", "failed", "cleared"] {
