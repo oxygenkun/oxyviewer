@@ -531,3 +531,28 @@ The four JPEG tile comparisons passed in 7.64 s. GPUI passed its
 readback attempt could not open Metal. With device access, the Z7
 and A7R IIIA passed both native detail and service budgets. The slowest
 first and repeat previews took 379.94 and 5.19 ms.
+
+## Returning the Canon HDR slot before geometry
+
+Canon HDR PQ previews and full grids now release their decode permit
+when JPEG encoding consumes the last pixels. The source revision,
+geometry and cache generation still apply. Check cancellation again
+after the potentially blocking geometry lookup.
+
+With AJKC0638.CR3 and a fresh cache, hold the shared mapping for the
+revision check once the background grid starts decoding. A one-shot
+foreground RAW acquisition must fail during decoding and succeed while
+the grid waits for the mapping. It used to fail both times. Cancel
+before releasing the mapping. The retry must decode a fresh
+`canon-pq-grid`. This regression and the preview versus grid identity
+check passed in 1.94 s after compilation. The mapping delay is injected
+and does not predict how long a normal camera read will wait.
+
+The Release Metal check with `--pinned AJKC0638.CR3 7881.CR3 --full
+--enforce-budgets` passed for both embedded PQ grids. AJKC0638 also
+matched the paired HIF. Times are in ms and include one run per file.
+
+| File | Native grid | First preview | Repeat preview | Full |
+| --- | --- | --- | --- | --- |
+| AJKC0638.CR3 | 5472 × 3648 | 90.20 | 0.42 | 607.85 |
+| 7881.CR3 | 8192 × 5464 | 91.93 | 0.39 | 1709.25 |

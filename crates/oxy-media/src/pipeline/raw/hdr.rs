@@ -6,7 +6,7 @@ use crate::{
     backends::libjpeg::stitch::encode_cache_rgb_with_profile,
     cache::{ArtifactPresentation, ArtifactRequirement, CacheRequest, ImageOrigin},
     control::CancellationToken,
-    decode_control::{DecodePriority, acquire_decode, acquire_raw_full_decode},
+    decode_control::{DecodePermit, DecodePriority, acquire_decode, acquire_raw_full_decode},
     formats::raw::hdr::Picture,
     media_input::MediaInput,
     pipeline::{
@@ -67,8 +67,8 @@ pub(super) fn full(
         GRID,
         || cancellation.is_cancelled(),
         |generation| {
-            let _permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
-            candidate.publish(artifacts, &request, generation, cancellation)
+            let permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
+            candidate.publish(artifacts, &request, generation, permit, cancellation)
         },
     ))
 }
@@ -137,8 +137,8 @@ impl<'a> Candidate<'a> {
         priority: DecodePriority,
         cancellation: &CancellationToken,
     ) -> Result<Option<PreviewResult>, MediaError> {
-        let _permit = acquire_decode(self.level, priority, &|| cancellation.is_cancelled())?;
-        optional(self.publish(artifacts, request, generation, cancellation))
+        let permit = acquire_decode(self.level, priority, &|| cancellation.is_cancelled())?;
+        optional(self.publish(artifacts, request, generation, permit, cancellation))
     }
 
     fn publish(
@@ -146,6 +146,7 @@ impl<'a> Candidate<'a> {
         artifacts: &ArtifactCache,
         request: &CacheRequest,
         generation: u64,
+        permit: DecodePermit<'_>,
         cancellation: &CancellationToken,
     ) -> Result<PreviewResult, MediaError> {
         check_cancelled(cancellation)?;
@@ -193,6 +194,9 @@ impl<'a> Candidate<'a> {
             &|| cancellation.is_cancelled(),
             &profile,
         )?;
+        // The encoder consumed the last pixels. Geometry can wait for the
+        // source mapping without blocking the next foreground decode.
+        drop(permit);
         check_cancelled(cancellation)?;
         facts.exif_orientation = 1;
         facts.encoded_dimensions = EncodedDimensions(facts.display_dimensions.0);
@@ -201,6 +205,7 @@ impl<'a> Candidate<'a> {
             format: "jpeg".into(),
         });
         let geometry = super::camera_geometry(self.path, request, &facts)?;
+        check_cancelled(cancellation)?;
         artifacts.publish(
             bytes.into(),
             facts,

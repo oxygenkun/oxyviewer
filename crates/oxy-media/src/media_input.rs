@@ -179,6 +179,76 @@ mod tests {
     use crate::types::AssetKind;
     use std::{fs, sync::Barrier, thread};
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires AJKC0638.CR3 and exclusive RAW admission (--test-threads=1)"]
+    fn hdr_grid_releases_the_raw_slot_before_geometry() {
+        use crate::{
+            control::CancellationToken,
+            decode_control::{DecodePriority, acquire_raw_full_decode},
+            pipeline::raw::full_with_interim,
+        };
+        use std::{
+            cell::Cell,
+            time::{Duration, Instant},
+        };
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/AJKC0638.CR3")
+            .canonicalize()
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let selected = MediaReadScope::for_path(&path).unwrap();
+        let load = |token: &CancellationToken| {
+            full_with_interim(&path, cache.path(), DecodePriority::Background, true, token)
+        };
+        let foreground_admitted = || {
+            // Try once. A later wakeup must not make a blocked attempt pass.
+            let tried = Cell::new(false);
+            acquire_raw_full_decode(DecodePriority::Foreground, &|| tried.replace(true)).is_ok()
+        };
+        let token = CancellationToken::timed();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| load(&token));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while token.decode_started_at().is_none() {
+                assert!(
+                    !worker.is_finished() && Instant::now() < deadline,
+                    "no HDR decode"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            // Decode uses the candidate's existing mapping. Geometry needs a
+            // third owner (selection, candidate, revision check) before locking.
+            let lock = selected.0.mapping.lock().unwrap();
+            let during_decode = foreground_admitted();
+            while Arc::strong_count(&selected.0) < 3
+                && !worker.is_finished()
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            let checking_geometry = Arc::strong_count(&selected.0) == 3 && !worker.is_finished();
+            let during_geometry = foreground_admitted();
+            token.cancel();
+            drop(lock);
+            let result = worker.join().unwrap();
+            assert!(!during_decode, "grid decoded without the RAW slot");
+            assert!(checking_geometry, "missed the blocked CR3 geometry check");
+            assert!(during_geometry, "CR3 geometry held the RAW slot");
+            assert!(matches!(result, Err(crate::MediaError::Cancelled)));
+        });
+
+        // Cancellation during the revision check must leave no cached grid.
+        let retry = CancellationToken::timed();
+        let grid = load(&retry).unwrap();
+        assert!(retry.decode_started_at().is_some());
+        assert_eq!(
+            grid.image_facts.unwrap().source.candidate_id,
+            "canon-pq-grid"
+        );
+    }
+
     #[test]
     fn a_selection_shares_one_mapping_and_releases_it_on_last_drop() {
         let dir = tempfile::tempdir().unwrap();
