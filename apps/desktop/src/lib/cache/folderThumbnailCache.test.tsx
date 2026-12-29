@@ -304,6 +304,40 @@ it("invalidates a folder copy when the browser replaces a mutable URL", async ()
   clearImageProjections();
 });
 
+it.each(["jpeg", "raw"] as const)("uses only trusted Full dimensions before requesting a %s neighbor", async kind => {
+  const file = { ...asset("large"), kind, path: `/photos/large.${kind}`, name: `large.${kind}`, extension: kind };
+  const displaySize = { width: 8192, height: 6144 };
+  await retainFolderThumbnail(file, input(), { displaySize, contentRect: { x: 0, y: 0, width: 512, height: 384 } });
+  const result = { path: "/full", ...(kind === "jpeg" ? displaySize : { width: 512, height: 384 }),
+    kind: kind === "jpeg" ? "original" : "embedded", renderLevel: "full",
+    resource: { resourceId: "large", url: "https://media/large", mediaType: "image/jpeg" } } as const;
+  const publish = () => {
+    acceptImageProjection({ path: file.path, level: "full", status: "ready", sourceRevision: "one",
+      validAt: 1, stateRevision: 1, result });
+    return getImageProjection(file.path, "full")!.result;
+  };
+  native.request.mockImplementation(publish);
+  native.renew.mockResolvedValue(true);
+  markBrowserImageReady("selected", { width: 12288, height: 8192 });
+  protectBrowserImages(["selected"]);
+  try {
+    await predecodeFullImage(file, new AbortController().signal);
+    const skipped = kind === "jpeg";
+    expect(native.request).toHaveBeenCalledTimes(skipped ? 0 : 1);
+    expect(native.renew).toHaveBeenCalledTimes(skipped ? 0 : 1);
+    expect(isBrowserImageReady("selected")).toBe(true);
+    expect(isBrowserImageReady(result.resource.url)).toBe(!skipped);
+    protectBrowserImages([]);
+    await predecodeFullImage(file, new AbortController().signal);
+    expect(native.request).toHaveBeenCalledTimes(1);
+    expect(isBrowserImageReady(result.resource.url)).toBe(true);
+  } finally {
+    protectBrowserImages([]);
+    clearImageProjections();
+    native.request.mockReset();
+  }
+});
+
 it.each(["retained", "persisted", "evicted", "pending-renewal", "stale-reply", "changed-during-decode", "new-summary"])(
   "checks a previously selected Full before preloading it as a neighbor (%s)", async state => {
     const file = { ...asset("selected"), kind: "raw" as const };
@@ -381,8 +415,13 @@ it.each(["retained", "size", "revision", "validity", "interim", "loading", "evic
       await predecodeFullImage(file, new AbortController().signal);
       if (state === "skipped") {
         expect(isBrowserImageReady(url)).toBe(false);
-        protectBrowserImages([]);
+        expect(native.renew).not.toHaveBeenCalled();
+        // The same resident image needs no additional space even when it
+        // and another protected entry fill the cache exactly.
+        const remaining = BROWSER_IMAGE_RESOURCE_LIMITS.maxDecodedBytes / 4 - result.width * result.height;
+        markBrowserImageReady("selected", { width: 16384, height: remaining / 16384 });
         markBrowserImageReady(url, result, input(), "repeat");
+        protectBrowserImages([url, "selected"]);
       }
       expect(isBrowserImageReady(url)).toBe(true);
       // Persistence can issue a newer mirror without changing the source.
@@ -404,8 +443,9 @@ it.each(["retained", "size", "revision", "validity", "interim", "loading", "evic
       await predecodeFullImage(next, new AbortController().signal);
       const calls = state === "retained" ? 1 : 2;
       expect(native.request).toHaveBeenCalledTimes(calls);
-      expect(native.renew).toHaveBeenCalledTimes(calls);
+      expect(native.renew).toHaveBeenCalledTimes(state === "skipped" ? 1 : calls);
     } finally {
+      protectBrowserImages([]);
       release?.();
       clearImageProjections();
       native.request.mockReset();
@@ -435,6 +475,7 @@ it.each(["live", "expired", "replaced", "evicted", "shared", "retained"])("valid
   native.renew.mockResolvedValue(true);
   await predecodeFullImage(file, new AbortController().signal);
   expect(isBrowserImageReady("https://media/neighbor")).toBe(preloadFits);
+  expect(native.renew).toHaveBeenCalledTimes(preloadFits ? 1 : 0);
   const otherReader = state === "shared" ? retainMediaResource("neighbor") : undefined;
   if (state === "evicted" || state === "shared") {
     publish("neighbor", 2); // Persistence before eviction must keep the same lease history.

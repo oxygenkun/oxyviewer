@@ -1,5 +1,6 @@
 import { generatedPreview, previewUrl, renewMediaResource } from "@/lib/api";
-import { isBrowserImagePreloading, preloadBrowserImage } from "@/lib/cache/browserImageCache";
+import { canPreloadBrowserImage, isBrowserImagePreloading, isBrowserImageReady, preloadBrowserImage } from "@/lib/cache/browserImageCache";
+import { getFolderThumbnail } from "@/lib/cache/folderThumbnailCache";
 import { retainMediaResource } from "@/lib/cache/mediaResourceLease";
 import { getImageProjection, noteFullPreload, reuseFullPreload, subscribeImagePath } from "@/lib/projection/imageProjection";
 import { imageSourceKey } from "./preview";
@@ -44,6 +45,10 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   if (direct) return preloadBrowserImage(direct, signal);
   const sourceKey = imageSourceKey(asset);
   if (reuseFullPreload(asset.path, sourceKey)) return;
+  // JPEG thumbnails describe the upright original. A RAW camera rendition
+  // can be smaller than its display geometry, so use the delivered size.
+  const original = asset.kind === "jpeg" ? getFolderThumbnail(asset)?.geometry?.displaySize : undefined;
+  if (original && !canPreloadBrowserImage(original)) return;
   let result = await generatedPreview(asset, "full", signal, "preload");
   if (result?.satisfaction === "interim") result = await waitForFull(asset, signal);
   signal.throwIfAborted();
@@ -52,6 +57,9 @@ export async function predecodeFullImage(asset: AssetSummary, signal: AbortSigna
   const release = id ? retainMediaResource(id) : undefined;
   let completed = false;
   try {
+    // Keep the normal release history even when we can skip renewal. A
+    // resident image takes no additional space and may itself be protected.
+    if (!isBrowserImageReady(result.url) && !canPreloadBrowserImage(result)) return;
     if (id && !await renewMediaResource(id)) throw new Error("Full image resource expired");
     signal.throwIfAborted();
     const current = getImageProjection(asset.path, "full");
