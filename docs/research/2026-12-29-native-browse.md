@@ -122,3 +122,52 @@ One window pair on `DSC00449.HIF`, `DSC01419.HIF` and `7M405992.HIF`
 reported focus and viewport at 377, 317, 67 versus 360, 317, 67.
 Both exited normally with zero leases. The controlled interleaving
 establishes the fix. The pair alone cannot measure the race frequency.
+
+## Selecting a RAW during development
+
+Use a 500 ms interval to let the neighbor reach Core Image before
+switching to `2043.ARW`. The embedded 1616 × 1080 preview is interim.
+The selection still cancels the preload and creates a new Full request.
+In the old path the first system call finished but discarded its JPEG.
+The foreground waiter acquired the sensor slot and developed it again.
+
+Only a foreground app waiter on the same terminal request, source,
+cache root and generation can receive the unpublished file. The running
+record holds a weak reference to that waiter's slot. The old request
+returns cancelled. The new one rechecks the cache, marker completeness,
+dimensions, detail, generation, cancellation and source before publishing.
+No address or selection transfers. Absent or departed waiters leave no
+file behind. A fallback backend still needs the normal permit.
+
+```sh
+OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 OXY_GPUI_SLOW_TOUR=1 \
+  target/release/oxyviewer-gpui --perf-rapid \
+  tests/fixtures/cameras/sony_fx3.JPG tests/fixtures/cameras/2043.ARW
+```
+
+Count actual `first_decode_us=Some` entries for the two RAW jobs. In
+the 60 Hz window the FX3 file gave the neighbor enough time to start
+in all six runs. Input was Actual on the final image. Run AB, BA, AB.
+
+| Metric | Baseline | Reuse |
+| --- | --- | --- |
+| Native RAW starts | 2, 2, 2 | 1, 1, 1 |
+| Window response | 16.49, 16.55, 16.50 | 16.52, 16.55, 16.54 |
+| Window focus and viewport | 1599.91, 1549.95, 1583.27 | 916.57, 916.58, 916.58 |
+| CPU seconds | 1.94, 1.94, 2.00 | 1.52, 1.53, 1.54 |
+
+The first window pair with `nikon_z50.JPG` gave 1296.30 and 1133.19.
+Only one decode started in each. The old preload had yet to enter
+Core Image when cancelled. With that Nikon file offscreen, all three
+pairs hit the overlap. Focus was 1826, 1684, 1720 versus 1069, 1015,
+1080. The first cancelled system call still occupied 847 ms after
+cancellation on the baseline and 760 ms on the new path. All 14
+processes reported zero final leases and reads. The timing change
+comes from eliminating the second decode. It does not make the first
+call preemptible.
+
+The macOS fixture test cancels only after actual decoder entry. It
+requires a cancelled old result and a satisfied 7952 × 5304 sensor
+result from the same revision without a second decode. The test failed
+on the old path. A separate temporary-cache test covers clear,
+incompatible requests, a replaced source, departed readers and cleanup.

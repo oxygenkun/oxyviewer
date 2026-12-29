@@ -34,6 +34,8 @@ struct RunningWork {
     cache_root: std::path::PathBuf,
     promise: CacheRequest,
     cache_generation: u64,
+    #[cfg(target_os = "macos")]
+    staged_waiter: Mutex<std::sync::Weak<StagedWaiter>>,
     state: Mutex<RunningWorkState>,
     ready: Condvar,
 }
@@ -48,6 +50,80 @@ enum WorkRole {
     Producer(Arc<RunningWork>),
     Waiter(Arc<RunningWork>),
     Uncoordinated,
+}
+
+// A failed record can outlive both calls. Only a waiting foreground
+// request owns this slot, never the running-work table.
+#[cfg(target_os = "macos")]
+type StagedWaiter = Mutex<Option<(u64, BackendOutput)>>;
+
+#[cfg(target_os = "macos")]
+pub(super) struct NativeStage {
+    priority: crate::decode_control::DecodePriority,
+    producer: std::cell::OnceCell<Arc<RunningWork>>,
+    receiver: std::cell::OnceCell<Arc<StagedWaiter>>,
+}
+
+#[cfg(target_os = "macos")]
+impl NativeStage {
+    pub(super) fn new(priority: crate::decode_control::DecodePriority) -> Self {
+        Self {
+            priority,
+            producer: Default::default(),
+            receiver: Default::default(),
+        }
+    }
+
+    fn register(&self, role: &WorkRole, request: &CacheRequest, root: &Path) {
+        use crate::decode_control::DecodePriority;
+        match (self.priority, role) {
+            (DecodePriority::Background, WorkRole::Producer(work)) => {
+                self.producer.get_or_init(|| Arc::clone(work));
+            }
+            (DecodePriority::Foreground, WorkRole::Waiter(work))
+                if work.cache_root == root && work.promise == *request =>
+            {
+                let mut waiter = work
+                    .staged_waiter
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if waiter.strong_count() == 0 {
+                    *waiter = Arc::downgrade(self.receiver.get_or_init(Default::default));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn offer(&self, generation: u64, output: BackendOutput) {
+        let Some(work) = self
+            .producer
+            .get()
+            .filter(|work| work.cache_generation == generation)
+        else {
+            return;
+        };
+        let slot = work
+            .staged_waiter
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .upgrade();
+        if let Some(slot) = slot {
+            *slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((generation, output));
+        }
+    }
+
+    pub(super) fn take(&self, generation: u64) -> Option<BackendOutput> {
+        let (expected, output) = self
+            .receiver
+            .get()?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()?;
+        (expected == generation).then_some(output)
+    }
 }
 
 struct RunningWorkProducerGuard {
@@ -311,6 +387,14 @@ impl ArtifactCache {
         self.async_publication
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn check_generation(&self, expected: u64) -> Result<(), MediaError> {
+        if self.cache.generation()? != expected {
+            return Err(MediaError::StaleCacheGeneration);
+        }
+        Ok(())
+    }
+
     pub(crate) fn source_lock_key(&self, lane: &str) -> String {
         format!("{}:{lane}", self.source.revision_id)
     }
@@ -325,6 +409,26 @@ impl ArtifactCache {
         cancelled: impl Fn() -> bool,
         produce: impl FnOnce(u64) -> Result<PreviewResult, MediaError>,
     ) -> Result<PreviewResult, MediaError> {
+        self.coordinate_staged_work(
+            request,
+            level,
+            lane,
+            cancelled,
+            #[cfg(target_os = "macos")]
+            None,
+            produce,
+        )
+    }
+
+    pub(super) fn coordinate_staged_work(
+        &self,
+        request: &CacheRequest,
+        level: RenderLevel,
+        lane: &str,
+        cancelled: impl Fn() -> bool,
+        #[cfg(target_os = "macos")] stage: Option<&NativeStage>,
+        produce: impl FnOnce(u64) -> Result<PreviewResult, MediaError>,
+    ) -> Result<PreviewResult, MediaError> {
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
@@ -334,7 +438,12 @@ impl ArtifactCache {
         };
         let lock_key = self.source_lock_key(lane);
         let work_key = format!("{}:{}", lock_key, self.cache.root().display());
-        match running_work_role(&work_key, self.cache.root(), request, cache_generation) {
+        let role = running_work_role(&work_key, self.cache.root(), request, cache_generation);
+        #[cfg(target_os = "macos")]
+        if let Some(stage) = stage {
+            stage.register(&role, request, self.cache.root());
+        }
+        match role {
             WorkRole::Waiter(work) => {
                 let mut state = work
                     .state
@@ -952,6 +1061,8 @@ fn running_work_role(
         cache_root: cache_root.to_owned(),
         promise: request.clone(),
         cache_generation,
+        #[cfg(target_os = "macos")]
+        staged_waiter: Mutex::default(),
         state: Mutex::new(RunningWorkState::Pending),
         ready: Condvar::new(),
     });
@@ -1237,6 +1348,82 @@ mod tests {
             .write_to(&mut bytes, ImageFormat::Jpeg)
             .unwrap();
         Arc::from(bytes.into_inner())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn cancelled_native_stage_requires_a_live_exact_waiter() {
+        use crate::decode_control::DecodePriority::{Background, Foreground};
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.arw");
+        std::fs::write(&source, b"source revision").unwrap();
+        let artifacts = ArtifactCache::new(&source, directory.path()).unwrap();
+        let request = crate::pipeline::raw::planner::full_developed_request(&artifacts);
+        let root = artifacts.cache.root();
+        let generation = artifacts.cache.generation().unwrap();
+        let role = running_work_role(
+            &artifacts.source_lock_key("stage"),
+            root,
+            &request,
+            generation,
+        );
+        let WorkRole::Producer(work) = &role else {
+            panic!("isolated cache must start with a producer");
+        };
+        let mut guard = RunningWorkProducerGuard::new(Arc::clone(work));
+        let owner = NativeStage::new(Background);
+        owner.register(&role, &request, root);
+        let offer = |generation| {
+            let output = artifacts.temporary_jpeg().unwrap();
+            std::fs::write(&*output, jpeg()).unwrap();
+            let path = output.to_path_buf();
+            owner.offer(generation, output);
+            path
+        };
+        let wait = |priority, request: &CacheRequest, root: &Path| {
+            let waiter = NativeStage::new(priority);
+            waiter.register(&WorkRole::Waiter(Arc::clone(work)), request, root);
+            waiter
+        };
+        assert!(!offer(generation).exists());
+        let mut changed = request.clone();
+        changed.source_revision.revision_id.push('x');
+        let stale = wait(Foreground, &changed, root);
+        let elsewhere = wait(Foreground, &request, directory.path());
+        let background = wait(Background, &request, root);
+        changed = request.clone();
+        changed.artifact = ArtifactRequirement::AnyDisplay;
+        let preview = wait(Foreground, &changed, root);
+        assert!(!offer(generation).exists());
+        for rejected in [stale, elsewhere, background, preview] {
+            assert!(rejected.take(generation).is_none());
+        }
+
+        let first = wait(Foreground, &request, root);
+        let duplicate = wait(Foreground, &request, root);
+        let staged = offer(generation);
+        assert!(staged.is_file());
+        assert!(duplicate.take(generation).is_none());
+        drop(first);
+        assert!(!staged.exists());
+
+        let current = wait(Foreground, &request, root);
+        assert!(!offer(generation + 1).exists());
+        let staged = offer(generation);
+        guard.finish(&Err(MediaError::Cancelled));
+        artifacts.cache.clear().unwrap();
+        assert!(matches!(
+            artifacts.check_generation(generation),
+            Err(MediaError::StaleCacheGeneration)
+        ));
+        assert!(
+            current
+                .take(artifacts.cache.generation().unwrap())
+                .is_none()
+        );
+        drop(current);
+        assert!(!staged.exists(), "a failed record retained its staged file");
     }
 
     #[test]

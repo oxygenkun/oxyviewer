@@ -156,6 +156,8 @@ pub(crate) fn preview_with_priority(
                 generation,
                 &request,
                 cancellation,
+                #[cfg(target_os = "macos")]
+                None,
             )
         },
     )
@@ -251,12 +253,20 @@ pub(crate) fn full_with_interim(
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
-    artifacts.coordinate_work(
+    // An uninterruptible Core Image call may finish after the user
+    // selects this RAW. Only matching terminal app requests participate.
+    #[cfg(target_os = "macos")]
+    let stage = (!allow_interim && artifacts.publishes_to_app())
+        .then(|| super::artifact::NativeStage::new(priority));
+    artifacts.coordinate_staged_work(
         &plan.developed,
         RenderLevel::Full,
         "raw-compatible-development",
         || cancellation.is_cancelled(),
+        #[cfg(target_os = "macos")]
+        stage.as_ref(),
         |generation| {
+            #[cfg(not(target_os = "macos"))]
             let _decode_guard = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
             render_developed(
                 path,
@@ -268,6 +278,8 @@ pub(crate) fn full_with_interim(
                 generation,
                 &plan.developed,
                 cancellation,
+                #[cfg(target_os = "macos")]
+                stage.as_ref(),
             )
         },
     )
@@ -648,19 +660,45 @@ fn render_developed(
     generation: u64,
     request: &crate::cache::CacheRequest,
     cancellation: &CancellationToken,
+    #[cfg(target_os = "macos")] stage: Option<&super::artifact::NativeStage>,
 ) -> Result<PreviewResult, MediaError> {
     let mut errors = initial_error.into_iter().collect::<Vec<_>>();
+    #[cfg(not(target_os = "macos"))]
     let started = std::time::Instant::now();
+    #[cfg(target_os = "macos")]
+    let (mut sensor, mut started) = (None, None);
     for backend in plan_backends(level) {
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
         let quality = developed_jpeg_quality(backend, level);
+        #[cfg(not(target_os = "macos"))]
         let destination = artifacts.temporary_jpeg()?;
+        #[cfg(target_os = "macos")]
+        let (started, destination, reused) = {
+            let staged = stage
+                .filter(|_| backend == RawBackend::AppleCoreImage)
+                .and_then(|stage| stage.take(generation));
+            let reused = staged.is_some();
+            // Reuse needs no sensor slot. A fallback still has to acquire
+            // one, and permit wait is not part of the first backend's time.
+            if level == RenderLevel::Full && sensor.is_none() && !reused {
+                sensor = Some(acquire_raw_full_decode(priority, &|| {
+                    cancellation.is_cancelled()
+                })?);
+            }
+            let started = started.get_or_insert_with(std::time::Instant::now);
+            let destination = staged.map_or_else(|| artifacts.temporary_jpeg(), Ok)?;
+            // Both the sensor queue and staging lock can outlast a selection.
+            super::input::check_cancelled(cancellation)?;
+            (started, destination, reused)
+        };
         let mut completed_facts = None;
         let mut decode_ms = None;
         let mut encode_ms = None;
         let result = match backend {
+            #[cfg(target_os = "macos")]
+            RawBackend::AppleCoreImage if reused => Ok(()),
             #[cfg(target_os = "macos")]
             RawBackend::AppleCoreImage => {
                 cancellation.start_decode();
@@ -690,6 +728,15 @@ fn render_developed(
             }
         };
         if cancellation.is_cancelled() {
+            // The producer publishes nothing. Its waiter validates the
+            // private file under its own generation, revision and lease.
+            #[cfg(target_os = "macos")]
+            if backend == RawBackend::AppleCoreImage
+                && result.is_ok()
+                && let Some(stage) = stage
+            {
+                stage.offer(generation, destination);
+            }
             return Err(MediaError::Cancelled);
         }
         match result {
@@ -758,6 +805,13 @@ fn render_developed(
                     format!("{RAW_PREVIEW}:{backend:?}:{}", max_size.unwrap_or_default())
                 };
                 let geometry = camera_geometry(path, request, &facts)?;
+                #[cfg(target_os = "macos")]
+                if reused {
+                    artifacts.check_generation(generation)?;
+                    if cancellation.is_cancelled() {
+                        return Err(MediaError::Cancelled);
+                    }
+                }
                 let mut result = artifacts.publish_staged(
                     destination,
                     facts,
@@ -857,6 +911,91 @@ pub(crate) fn covers_source(candidate: ImageDimensions, source: ImageDimensions)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    fn selecting_a_raw_during_neighbor_development_avoids_a_second_decode() {
+        use crate::types::{AssetKind, MediaSatisfaction, PreviewPriority};
+        use std::{
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/2043.ARW")
+            .canonicalize()
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let settle = |preview: crate::AppPreview| {
+            let registry = crate::shared_resource_registry();
+            let id = &preview.result.resource.as_ref().unwrap().resource_id;
+            let lease = registry.resolve(id).unwrap();
+            registry.release(id);
+            lease.validate_current().unwrap();
+            drop(lease);
+            for completion in preview.completions {
+                assert!(matches!(
+                    completion.recv_timeout(Duration::from_secs(10)).unwrap(),
+                    crate::PersistenceCompletion::Persisted { .. }
+                ));
+            }
+            preview.result
+        };
+        let interim = settle(
+            crate::preview_for_app_with_completion(
+                &path,
+                cache.path(),
+                RenderLevel::Full,
+                PreviewPriority::Preload,
+                AssetKind::Raw,
+                &CancellationToken::default(),
+            )
+            .unwrap(),
+        );
+        assert_eq!(interim.satisfaction, Some(MediaSatisfaction::Interim));
+
+        let upgrade = |priority, token: &CancellationToken| {
+            crate::preview_for_app_upgrade(
+                &path,
+                cache.path(),
+                RenderLevel::Full,
+                priority,
+                AssetKind::Raw,
+                token,
+            )
+        };
+        let neighbor = CancellationToken::timed();
+        let selected = CancellationToken::timed();
+        let (old, current) = thread::scope(|scope| {
+            let worker = scope.spawn(|| upgrade(PreviewPriority::Preload, &neighbor));
+            // Switch on actual native entry. Queued jobs can be cancelled
+            // without ever occupying the sensor slot.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while neighbor.decode_started_at().is_none() {
+                assert!(!worker.is_finished() && Instant::now() < deadline);
+                thread::sleep(Duration::from_millis(1));
+            }
+            neighbor.cancel();
+            let current = upgrade(PreviewPriority::Loupe, &selected);
+            (worker.join().unwrap(), current)
+        });
+        let old = old.map(settle);
+        let full = settle(current.unwrap());
+        assert!(matches!(old, Err(MediaError::Cancelled)));
+        assert_eq!(full.satisfaction, Some(MediaSatisfaction::Satisfied));
+        assert_eq!((full.width, full.height), (7952, 5304));
+        let source = full.image_facts.unwrap().source;
+        assert_eq!(source.origin, ImageOrigin::RawSensor);
+        assert_eq!(
+            source.revision_id,
+            interim.image_facts.unwrap().source.revision_id
+        );
+        assert!(
+            selected.decode_started_at().is_none(),
+            "selected Full started a second sensor decode"
+        );
+    }
 
     #[test]
     #[ignore = "requires OXY_RW2_SQUARE pointing to the Lumix FZ80 2713.RW2 fixture"]
