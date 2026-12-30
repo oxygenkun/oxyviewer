@@ -784,8 +784,8 @@ test("loupe work clips crossing producers at three seconds and includes a late r
   ];
   const work = parts => summarizeTrace(parts.map(row => "preview_trace " + row)).loupeWork;
   assert.deepEqual(work(rows), {
-    first3s: { spanUs: 3000000, workerUs: 280, cancelledWorkerUs: 180, completed: 2, inFlight: 1 },
-    throughDrain: { spanUs: 3000160, workerUs: 440, cancelledWorkerUs: 340, completed: 3, inFlight: 0 },
+    first3s: { spanUs: 3000000, workerUs: 280, busyUs: 200, parallelUs: 80, cancelledWorkerUs: 180, completed: 2, inFlight: 1 },
+    throughDrain: { spanUs: 3000160, workerUs: 440, busyUs: 360, parallelUs: 80, cancelledWorkerUs: 340, completed: 3, inFlight: 0 },
   });
   for (const index of [0, 1, 3, 4, 6, 7, 8, 9]) {
     assert.equal(work(rows.toSpliced(index, 1)), undefined);
@@ -797,4 +797,30 @@ test("loupe work clips crossing producers at three seconds and includes a late r
     assert.equal(work(rows.with(index, rows[index].replace(/^us=\d+/, bad))), undefined);
   }
   assert.equal(work(rows.with(-1, "dropped=1")), undefined);
+});
+
+test("loupe wall time counts triple overlap once and skips gaps and zero-length work", () => {
+  const rows = [
+    "us=50 event=start job=1",
+    "us=100 event=loupe_stage id=full-1 stage=Selected",
+    "us=120 event=end job=1 cancelled=false",
+    "us=120 event=start job=2",
+    "us=130 event=end job=2 cancelled=false",
+    "us=200 event=start job=3",
+    "us=200 event=end job=3 cancelled=false",
+    "us=3000050 event=start job=4",
+    "us=3000060 event=start job=5",
+    "us=3000080 event=session_start id=full-1",
+    "us=3000110 event=end job=5 cancelled=true",
+    "us=3000120 event=loupe_stage id=full-1 stage=SelectionEnded",
+    "us=3000130 event=session_end id=full-1 cancelled=false",
+    "us=3000140 event=end job=4 cancelled=false",
+    "dropped=0",
+  ];
+  const { first3s, throughDrain } = summarizeTrace(rows.map(row => "preview_trace " + row)).loupeWork;
+  assert.equal(first3s.busyUs, 80);
+  assert.equal(first3s.parallelUs, 40);
+  assert.equal(throughDrain.busyUs, 120);
+  assert.equal(throughDrain.parallelUs, 70);
+  assert.equal(throughDrain.workerUs, 220);
 });

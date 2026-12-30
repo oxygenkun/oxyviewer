@@ -1679,6 +1679,9 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   [同一份追踪的前段和全程](research/2026-12-30-browse-pressure.md#work-in-the-first-three-seconds)。
   `spanUs` 从首次选中算到区间结束，全程延伸到末次离开和最后一个已启动生产者返回两者中较晚者。
   `workerUs` 累加区间内各工作线程的占用，包含等待。并行时可超过墙钟时间。
+  [`busyUs` 和 `parallelUs`](research/2026-12-30-gpui-warm.md#overlapping-workers-during-the-last-zoom)分别累计至少一个、
+  至少两个生产者在途的经过时间。后者包含在前者内，三个线程同时工作一毫秒各项也只计一毫秒。
+  二者包含等待，不能当作 CPU 时间。旧窗口报告可直接复算。
   `cancelledWorkerUs` 是其中最终取消的任务在区间内的占用，含取消前的工作。
   `completed` 是返回数，`inFlight` 是区间结束时仍在工作的数量，不含排队任务。
   这不等于 3 秒切目录或关闭的成本。丢行、缺失起止、重复编号、关闭超时和未排空时省略。

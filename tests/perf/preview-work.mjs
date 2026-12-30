@@ -642,8 +642,12 @@ function loupeWork(rows, spans) {
   for (const [id, selected] of entries) {
     if (!leaves.has(id) || leaves.get(id) < selected) return;
   }
-  const first3s = { spanUs: cut - begin, workerUs: 0, cancelledWorkerUs: 0, completed: 0, inFlight: 0 };
+  const first3s = {
+    spanUs: cut - begin, workerUs: 0, busyUs: 0, parallelUs: 0,
+    cancelledWorkerUs: 0, completed: 0, inFlight: 0,
+  };
   const throughDrain = { ...first3s };
+  const edges = [];
   const seen = new Set();
   for (const [start, end] of spans) {
     const key = producerKey(start), a = quantity(start.us), b = quantity(end.us);
@@ -654,6 +658,7 @@ function loupeWork(rows, spans) {
     if (b < begin) continue;
     finish = Math.max(finish, b);
     const from = Math.max(begin, a);
+    if (from < b) edges.push({ us: from, delta: 1 }, { us: b, delta: -1 });
     const elapsed = b - from, clipped = Math.max(0, Math.min(b, cut) - from);
     throughDrain.workerUs += elapsed;
     first3s.workerUs += clipped;
@@ -666,6 +671,23 @@ function loupeWork(rows, spans) {
     else if (a <= cut) first3s.inFlight++;
   }
   if (!Number.isSafeInteger(throughDrain.workerUs)) return;
+  // Integrate wall time once per interval. Three workers sharing the same
+  // millisecond contribute one busy and one parallel millisecond.
+  let active = 0, previous = begin;
+  for (const { us, delta } of edges.sort((a, b) => a.us - b.us)) {
+    if (active > 0) {
+      const elapsed = us - previous;
+      const clipped = Math.max(0, Math.min(us, cut) - previous);
+      throughDrain.busyUs += elapsed;
+      first3s.busyUs += clipped;
+      if (active > 1) {
+        throughDrain.parallelUs += elapsed;
+        first3s.parallelUs += clipped;
+      }
+    }
+    active += delta;
+    previous = us;
+  }
   throughDrain.spanUs = finish - begin;
   return { first3s, throughDrain };
 }
