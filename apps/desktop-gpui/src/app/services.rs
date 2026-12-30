@@ -197,11 +197,11 @@ impl Selection {
         result
     }
 
-    // Called between batches on the single neighbor worker. Only an
-    // Interim reply can leave a Core subscription here. Never cancel the
-    // nearest slot or another consumer of the same RAW development.
-    fn apply_neighbor_pressure(&self, app: &OxyApp, cache: &crate::loupe::warm::Warm) {
-        if cache.trim_idle() != MemoryPressure::Normal {
+    // Between batches only an Interim reply can leave a subscription.
+    // Pressure can recover while the worker drops pixels outside the cache
+    // lock. Check the current level even if new admissions are still limited.
+    fn withdraw_idle_interim(&self, app: &OxyApp, cache: &crate::loupe::warm::Warm) {
+        if cache.pressure_level() != MemoryPressure::Normal {
             self.withdraw_distant(app, NeighborLookup::Interim);
         }
     }
@@ -605,7 +605,8 @@ impl Services {
             "gpui-neighbors",
             move |batch: Option<NeighborBatch>| {
                 use oxy_core::resources::service::PreviewInput;
-                neighbor_selection.apply_neighbor_pressure(&app, &cache);
+                cache.trim_idle();
+                neighbor_selection.withdraw_idle_interim(&app, &cache);
                 let Some(NeighborBatch {
                     id,
                     candidates,
@@ -1307,7 +1308,8 @@ mod tests {
         services.select(Request::new(1, paths[2].clone()), true);
         let pressure = services.pressure_handler();
         pressure(MemoryPressure::Warning);
-        assert_eq!(warm.trim_idle(), MemoryPressure::Warning);
+        warm.trim_idle();
+        assert_eq!(warm.pressure_level(), MemoryPressure::Warning);
         assert!(warm.contains(&paths[1]));
         pressure(MemoryPressure::Critical);
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1691,33 +1693,57 @@ mod tests {
             upgrade
         };
         let other = prepare("still-wanted".into(), projection.path.clone(), 1);
-        let apply_pressure = || selection.apply_neighbor_pressure(&services.core, &services.warm);
+        let warm = &services.warm;
+        let withdraw = || selection.withdraw_idle_interim(&services.core, warm);
         let pending_rank = || {
             let slot = selection.0.lock().unwrap();
             slot.as_ref().unwrap().neighbor.as_ref().map(|n| n.rank)
         };
-        for (level, generation) in [(Warning, 2), (Critical, 3)] {
-            let far = simulate(1, generation);
+        let cached = selected.with_file_name("cached.jpg");
+        let generation = warm.begin(&[
+            selected.with_file_name("near.jpg"),
+            projection.path.clone(),
+            cached.clone(),
+        ]);
+        let pixels = oxy_media::NativePixels::Rgba(image::RgbaImage::new(8, 8));
+        warm.publishing(generation, 2, cached.clone(), (8, 8), false)
+            .unwrap()
+            .put(b"pixels", None, crate::loupe::warm::Pixels::Source(pixels));
+        assert!(warm.contains(&cached));
+        for (level, batch) in [(Warning, generation), (Critical, generation + 1)] {
+            let far = simulate(1, batch);
             // A delayed wake must use current pressure. Admission during
             // recovery still allows only the first slot.
-            services.warm.pressure_changed(level);
-            services.warm.pressure_changed(Normal);
-            apply_pressure();
+            warm.pressure_changed(level);
+            warm.pressure_changed(Normal);
+            warm.trim_idle();
+            withdraw();
             assert_eq!(pending_rank(), Some(1));
 
-            services.warm.pressure_changed(level);
-            apply_pressure();
+            // Recovery can also arrive after the trim has taken its snapshot
+            // and released the cache lock, before withdrawing the Core ID.
+            warm.pressure_changed(level);
+            warm.trim_idle();
+            assert_eq!(warm.contains(&cached), level == Warning);
+            warm.pressure_changed(Normal);
+            withdraw();
+            assert_eq!(pending_rank(), Some(1));
+
+            warm.pressure_changed(level);
+            warm.trim_idle();
+            withdraw();
             let error = service.resolve_preview(far).unwrap_err();
             assert!(error.contains("cancelled before admission"));
-            services.warm.pressure_changed(Normal);
+            warm.pressure_changed(Normal);
         }
-        let near = simulate(0, 4);
+        let near = simulate(0, generation + 2);
         for level in [Warning, Critical] {
-            services.warm.pressure_changed(level);
-            apply_pressure();
+            warm.pressure_changed(level);
+            warm.trim_idle();
+            withdraw();
             assert_eq!(pending_rank(), Some(0));
         }
-        services.warm.pressure_changed(Normal);
+        warm.pressure_changed(Normal);
         services.reset_prefetch();
         let error = service.resolve_preview(near).unwrap_err();
         assert!(error.contains("cancelled before admission"));

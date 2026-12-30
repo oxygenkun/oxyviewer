@@ -571,7 +571,8 @@ GPUI 普通邻图收到[临时 Full](research/2026-12-29-gpui-handoff.md#an-inte
 内存警告或严重压力下，若邻图线程[正在等 Core 返回 Full](research/2026-12-30-gpui-neighbors.md#pressure-while-waiting-for-core)，
 回调在选片锁外直接撤销这一条远邻订阅。缓存探测与最近邻不受影响。若已收到临时图，
 邻图线程在批次之间[单独撤销远邻的升级订阅](research/2026-12-29-gpui-pressure.md#withdrawing-a-distant-upgrade-at-warning)。
-执行前复核最新压力。警告保留已有像素，恢复正常后迟到的唤醒不能因新批次仍限流而误撤订阅。
+在[锁外释放像素后](research/2026-12-30-gpui-warm.md#recovery-while-releasing-neighbor-pixels)重新读取压力级别，再检查选片和订阅。
+警告保留已有像素，恢复正常后迟到的唤醒不能因新批次仍限流而误撤订阅。
 最近邻和当前 Full 不受此撤销影响。原生调用未返回前仍占用许可。
 Full 探测未命中时，不能为保留的临时图注册或续租。重放只可沿用仍有 UI 租约的地址，
 原生读者持有的地址可能已经归还。RAW 升级发现最大嵌入图仍不够清晰时，

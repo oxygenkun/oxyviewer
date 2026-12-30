@@ -251,19 +251,19 @@ impl Warm {
 
     // The pressure wake can be superseded by a real batch. Either way,
     // inspect the current selection when the neighbor worker is ready.
-    // Return the observed level even when no pixels were reclaimed. A
-    // warning can still require withdrawing a distant Interim upgrade.
-    pub(crate) fn trim_idle(&self) -> MemoryPressure {
-        self.trim(None)
+    pub(crate) fn trim_idle(&self) {
+        self.trim(None);
     }
 
-    fn trim(&self, load: Option<u64>) -> MemoryPressure {
+    pub(crate) fn pressure_level(&self) -> MemoryPressure {
+        self.0.lock().unwrap().pressure.level()
+    }
+
+    fn trim(&self, load: Option<u64>) {
         let mut guard = self.0.lock().unwrap();
         let state = &mut *guard;
-        let level = state.pressure.level();
-        if level != MemoryPressure::Critical || load.is_some_and(|id| id != state.recent.generation)
-        {
-            return level;
+        if !state.pressure.is_critical() || load.is_some_and(|id| id != state.recent.generation) {
+            return;
         }
         let cap = state.pressure.speculative_bytes(LIMIT, LIMIT);
         let neighbors: Vec<_> = state
@@ -276,7 +276,6 @@ impl Warm {
         let previews = state.recent.trim_for_selection();
         drop(guard);
         drop((neighbors, previews));
-        level
     }
 }
 

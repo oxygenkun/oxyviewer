@@ -832,6 +832,9 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 两项都要检查时，把两个测试名放在同一条命令的 `--ignored` 前。此次用时分别为 0.06 和 0.95 秒，编译另计。
 只在涉及[机内图之后的 RAW 升级订阅](research/2026-12-29-gpui-pressure.md#an-outstanding-raw-upgrade)时，
 另选 `pressure_after_raw_neighbor_interim`。同时检查切图可缩短为 `after_raw_neighbor_interim`。
+只改[释放像素期间的压力恢复](research/2026-12-30-gpui-warm.md#recovery-while-releasing-neighbor-pixels)时，
+单跑 `resetting_prefetch_withdraws_only_the_speculative_requests`，无需相机照片。
+另测警告和严重压力下的真实显影时，加 `after_raw_neighbor_interim --include-ignored --test-threads=1`。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
