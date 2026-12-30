@@ -1718,6 +1718,10 @@ done
 旧日志缺少此值时不补零。参见[30 张混合实测](research/2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)
 与[持续扫描 7,680 条路径](research/2026-12-29-browse-admission.md#scanning-through-the-last-zoom)。
 复查 [RAW 折返](research/2026-12-30-gpui-return.md#zoom-with-indexing-and-a-tag-scan)可按顺序传入五个位置，设置每个位置 220 条路径。
+复查[前台 SSD 或 SMB 与本地扫描并行](research/2026-12-30-gpui-delivery.md#a-local-scan-during-ssd-and-smb-zooms)时，依次打开三张 HIF 和一张本地 JPEG。
+四个位置各 200 条后台路径。若 `zoomMs - embeddedMs` 不足 200 ms，首次定期进度可能尚未发布。
+保持 800 条路径，把同一序列传入两次，每个位置改为 100 条，单独成对核对。
+`embeddedMs` 记录开始读取内嵌标签时收到的首次事件。不要由 `embeddedAtExit=0` 推断扫描一直没有进展。
 
 #### 实窗锁屏与离屏复测
 

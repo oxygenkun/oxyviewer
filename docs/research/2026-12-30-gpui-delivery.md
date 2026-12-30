@@ -431,3 +431,71 @@ The three pinned Sony cameras passed with enforced budgets. First
 preview took at most 365.96 ms, Full at most 347.72 ms. Workspace
 baseline checks and 40 GPU readback cases passed. Repeat full window
 latency qualification separately from this memory result.
+
+## A local scan during SSD and SMB zooms
+
+Use the [offscreen scan replay](../PERF_E2E.md#放大时并行索引和标签扫描)
+on the Mac with the final buffer change. Read the same three HIF
+files from SMB or verified local APFS copies, followed by a local
+DSCF0075.JPG. Total source length was 37,937,972 bytes. The copies
+and the replay's staging step warmed the source. OS and NAS caches
+were uncontrolled. Only temporary copies on SSD were indexed and
+scanned. Use independent profiles and stage the same files in control
+and scan. Hard links to the private copies increase the path count.
+They do not simulate independent files or a tag scan on the NAS.
+
+For four selections and 200 repeats per background input, run in
+the order below. Viewport lists all four ms from input, in order.
+The last number in each row is also the last JPEG's response and
+focus. Intervals refer to simulated frames.
+
+| Source | Load | Viewport callbacks (ms) | P95 interval (ms) | Over 50 ms | Peak RSS (MiB) | Drain after zoom (ms) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| SSD | control | 408.92, 165.15, 44.53, 17.45 | 24.2 | 1 | 1,242.81 | — |
+| SSD | scan | 401.66, 162.54, 43.27, 19.94 | 23.7 | 0 | 1,249.80 | 330.75 |
+| SMB | scan | 388.24, 239.04, 148.64, 18.12 | 24.0 | 0 | 1,228.98 | 327.40 |
+| SMB | control | 394.48, 230.41, 137.66, 19.24 | 23.2 | 0 | 1,223.53 | — |
+| SMB | control | 427.20, 235.86, 136.26, 15.18 | 23.9 | 0 | 1,222.08 | — |
+| SMB | scan | 418.64, 247.55, 149.76, 19.86 | 23.8 | 0 | 1,229.52 | 334.44 |
+| SSD | scan | 387.24, 159.66, 42.29, 20.52 | 23.4 | 0 | 1,253.47 | 624.38 |
+| SSD | control | 389.76, 163.55, 49.84, 17.31 | 23.8 | 0 | 1,243.00 | — |
+
+In all four scans, the cursor at exit reported zero embedded reads.
+The index had finished, but the first embedded stage notification
+preceded the end of zoom by only 26–95 ms. Reducing the background
+load to 600 paths in a separate pair per volume still gave only
+109 ms. Their drain times were 192.55 and 183.00 ms respectively.
+The [tag reader](../../crates/oxy-core/src/tags/scan.rs) resets its
+count on entry, then publishes periodically at 200 ms intervals or
+on completion. A zero before then cannot distinguish a wait from
+unreported work.
+
+Keep 800 background paths but pass the four photos twice in the
+same order with 100 repeats per position. This includes a return to
+each photo in the foreground. The following is a separate short check,
+one pair per source. Control came first on SSD and last on SMB.
+
+| Source | Load | Zoom sequence (ms) | Last viewport (ms) | P95 interval (ms) | Over 50 ms | Peak RSS (MiB) | Embedded count at exit | Tags complete (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| SSD | control | 3,151.5 | 21.73 | 24.2 | 0 | 1,667.27 | — | — |
+| SSD | scan | 3,065.7 | 19.84 | 24.4 | 0 | 1,668.72 | 514 | 3,178.2 |
+| SMB | scan | 3,487.6 | 19.80 | 23.4 | 0 | 1,648.17 | 576 | 3,572.5 |
+| SMB | control | 3,841.4 | 18.43 | 23.6 | 1 | 1,660.89 | — | — |
+
+The SSD and SMB foreground runs saw the local index complete at
+1,410.5 and 1,579.0 ms. Both reported embedded reads while zooms
+continued and finished all 800 paths within 112.55 and 84.85 ms
+of the last view. Across the three checks all 80 views in 16 fresh
+processes were ordered. No open job, unmatched end, lost trace,
+read or lease remained at shutdown.
+
+For the four-photo 800-path runs the second and third HIF viewport
+callbacks on SMB were 8.63–13.50 ms later with a scan in both orders.
+Ordinary preview jobs on that source queued at most 51 µs, with
+peak observed overlap one. That measurement excludes the native
+HEIF decoder. The lease trace counted the local 418,612-byte JPEG
+and 128,325 bytes of streamed files. It cannot measure physical reads
+by ImageIO. In the longer SMB control a native decode alone took
+456 ms. There is no consistent evidence for lowering background
+concurrency. Repeat with independently stored files, separate
+foreground and scan volumes and an actual removable drive.
