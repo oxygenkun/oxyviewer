@@ -36,13 +36,14 @@ export function replaySelections(files, measurements) {
 }
 
 function logRows(lines) {
-  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|zoom_stall|leases|reads)=/.test(line)
+  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|zoom_video|zoom_stall|leases|reads)=/.test(line)
     || /^delivery=\w+ id=full-\d+$/.test(line)).map(line => {
     const row = {};
+    const video = line.startsWith("zoom_video=");
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
       if (!pair || Object.hasOwn(row, pair[1])) throw new Error("Malformed or duplicate GPUI field");
-      if ((atlasFields.includes(pair[1]) || ["metal_bytes", "peak_encoded", "trace_us"].includes(pair[1])) &&
+      if ((video || atlasFields.includes(pair[1]) || ["metal_bytes", "peak_encoded", "trace_us"].includes(pair[1])) &&
           (!/^\d+$/.test(pair[2]) || !Number.isSafeInteger(Number(pair[2])))) {
         throw new Error(`Invalid ${pair[1]} measurement`);
       }
@@ -52,12 +53,40 @@ function logRows(lines) {
   });
 }
 
+// Video observations and the scan share an origin. The viewport and leave
+// clocks are selection-relative, so only their log order can bracket playback.
+function scanVideo(rows, zoom) {
+  const videos = rows.filter(row => "zoom_video" in row);
+  if (!videos.length) return;
+  const [video] = videos;
+  const { opened_us: opened, first_us: first, seek_us: seek, advanced_us: advanced,
+    closed_us: closed, position_ms: positionMs } = video;
+  const times = [opened, first, seek, advanced, closed, zoom];
+  const at = rows.indexOf(video);
+  const viewport = rows.findIndex(row => row.selection === 1 && "viewport_proxy_ms" in row);
+  const leave = rows.findIndex(row => row.selection === 1 && "leave_ms" in row);
+  // The offscreen footer also counts repeated clicks without another zoom.
+  const resumed = rows.some(row => row.selection === 2 && "viewport_proxy_ms" in row);
+  if (videos.length !== 1 || video.zoom_video !== 1 || Object.keys(video).length !== 7 ||
+      !resumed || viewport < 0 || at <= viewport || at >= leave ||
+      !Number.isSafeInteger(positionMs) || positionMs <= 2500 ||
+      times.some((us, i) => !Number.isSafeInteger(us) || us < 0 || (i && us < times[i - 1]))) {
+    throw new Error("Invalid GPUI offscreen scan video");
+  }
+  // First means observed dimensions, advance means position past the seek.
+  return { openedMs: opened / 1000, firstMs: first / 1000, seekMs: seek / 1000,
+    advancedMs: advanced / 1000, closedMs: closed / 1000, positionMs,
+    openToFirstMs: elapsedMs(opened, first), seekToAdvanceMs: elapsedMs(seek, advanced),
+    openToCloseMs: elapsedMs(opened, closed) };
+}
+
 // The copy step runs before the first selection in both arms. Keep time
 // spent draining the index and tag scan out of the foreground frame gaps.
 function scanSummary(rows, count) {
   const reports = rows.filter(row => "zoom_scan" in row);
-  if (!reports.length) return;
   const [summary] = reports;
+  const video = scanVideo(rows, summary?.zoom_us);
+  if (!summary) return;
   const { zoom_scan: mode, files, repeats = 1, embedded_at_exit: embeddedAtExit, zoom_us: zoom, directories_us: directories,
     index_us: index, embedded_us: embedded, tags_us: tags } = summary;
   const withTags = mode === "scan";
@@ -81,6 +110,7 @@ function scanSummary(rows, count) {
   const gaps = frames.slice(1).map((row, i) => elapsedMs(frames[i].trace_us, row.trace_us));
   const timed = gaps.length > 0 && gaps.every(Number.isFinite);
   return { mode, files, repeats, zoomMs: zoom / 1000,
+    ...(video && { video }),
     ...(extended && withTags && { embeddedAtExit }),
     ...(indexing && { directoriesMs: directories / 1000, indexMs: index / 1000 }),
     ...(withTags && { embeddedMs: embedded / 1000, tagsMs: tags / 1000 }),
@@ -1188,8 +1218,10 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
   if (sessions.some(session => session.proxy !== proxy)) {
     throw new Error("Cannot mix GPUI state and layer proxies");
   }
-  if (sessions.some(({ scan }) => scan?.mode !== sessions[0].scan?.mode || scan?.repeats !== sessions[0].scan?.repeats)) {
-    throw new Error("Cannot mix GPUI scan workloads, control and ordinary zoom runs");
+  const workload = sessions[0].scan;
+  if (sessions.some(({ scan }) => scan?.mode !== workload?.mode || scan?.repeats !== workload?.repeats ||
+      Boolean(scan?.video) !== Boolean(workload?.video))) {
+    throw new Error("Cannot mix GPUI scan workloads, video, control and ordinary zoom runs");
   }
   if (rapid) {
     // Leaves are sequential. Only the position of repeated clicks can vary.

@@ -1738,6 +1738,20 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 按改动范围只跑需要对照的组。[首张 HIF 复核](research/2026-12-30-gpui-delivery.md#separating-indexing-from-tag-reads)
 保留八张不同照片并交换顺序，记录运行前后的压力、磁盘和系统负载。以下两张只用于检查流程。
 
+只查[两次放大之间的播放和定位](research/2026-12-30-gpui-delivery.md#playback-between-two-zooms)时，
+给下面的回放命令另设 `OXY_GPUI_ZOOM_VIDEO`，指向时长至少 3.5 秒的本地可定位短片。
+可执行文件旁的 `video` 目录须含项目准备的运行时。前两张照片须不同，关闭平移。
+这个离屏步骤已在 macOS 验证。每组都等第一张视口清晰且 Full 完成，再打开独立播放器。
+第一次看到尺寸并取得时长后定位至 2500 ms。等播放进度严格越过目标且打开至少 350 ms，
+通过 Esc 返回同一张照片，接着才选择第二张。单独复核报告可用
+`node --test --test-name-pattern='playback and seek' tests/perf/gpui-zoom-report.test.mjs`。
+
+`sessions[].scan.video` 的 `openedMs`、`firstMs`、`seekMs`、`advancedMs`、`closedMs` 与
+`zoomMs` 共用起点，可对照目录、索引和标签的事件时间。`zoomMs` 包含播放停留。
+`positionMs` 为播放器的媒体时间。`openToFirstMs` 只到首次观测尺寸，
+`seekToAdvanceMs` 只到首次观测播放进度超过目标，两者都不能证明画面呈现时间。
+带视频和不带视频的报告分开汇总。
+
 扫描较早结束时，可在运行各组前设置 `export OXY_GPUI_ZOOM_SCAN_REPEATS=150`。
 默认 1，每张输入可设 1～1024 条后台路径。多出的路径只硬链接到临时副本，
 各组的前台照片、操作次数和计时起点保持不变。重复时要求临时卷支持硬链接。

@@ -95,6 +95,9 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   不把源文件所在卷当成缓存卷，不将热 SMB 或硬链接推算成独立冷读取。
 - [播放中定位](2026-12-29-grid-work.md#skipped-frames-during-a-playing-seek)的跳帧逻辑共享，
   macOS [视频表面](../../crates/oxy-media/src/video/apple.rs)的读回和计时仅适用于本机。
+  [放大之间插入视频](2026-12-30-gpui-delivery.md#playback-between-two-zooms)在 macOS 离屏检查中须处理系统主队列，
+  否则三个 IOSurface 都会滞留。此项**半完成**。Windows 需在可用的嵌入窗口上调度原生消息，
+  复查首次尺寸、定位后进度严格越过目标、Esc 返回原图、下一张视口和后台排空。播放器进度不能替代呈现时间。
   Windows 从 [Win32 嵌入](../../crates/oxy-media/src/video/embedded/win32.rs)与
   [D3D11](../../crates/oxy-media/src/video/d3d11.rs)查首帧、连续定位、音量、切回图片和退出释放。
 - [索引与标签扫描](2026-12-30-gpui-return.md#zoom-with-indexing-and-a-tag-scan)已有独立对照。

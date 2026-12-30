@@ -6,7 +6,7 @@ use crate::{
     Viewer,
     app::{profile::Profile, services::Services},
     browsing::library::Operation,
-    loupe::probe::ZoomProbe,
+    loupe::{probe::ZoomProbe, video::replay::Playback},
 };
 use gpui::{
     HeadlessAppContext, ImageId, PlatformAtlas, RenderImage, RenderImageParams, prelude::*, px,
@@ -356,9 +356,30 @@ impl ScrollSetup {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn dispatch_video_surfaces() {
+    use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+    // The headless GPUI clock does not dispatch native presentations. After
+    // three queued IOSurfaces the renderer would have no slot for the seek.
+    // SAFETY: The default mode is a process-lifetime Core Foundation constant.
+    let mode = unsafe { kCFRunLoopDefaultMode };
+    CFRunLoop::run_in_mode(mode, 0., false);
+}
+
 fn replay(mode: Replay) -> Result<(), String> {
     let profile = Profile::new(true)?;
     let workload = scan::Workload::prepare(&mode, &profile)?;
+    let mut clip = std::env::var_os("OXY_GPUI_ZOOM_VIDEO");
+    #[cfg(target_os = "macos")]
+    let plays_video = clip.is_some();
+    if clip.is_some()
+        && (workload.is_none()
+            || std::env::var_os("OXY_GPUI_PAN").is_some()
+            || !matches!(&mode, Replay::Zoom { paths, .. }
+                if paths.len() >= 2 && paths[0] != paths[1]))
+    {
+        return Err("OXY_GPUI_ZOOM_VIDEO needs OXY_GPUI_ZOOM_SCAN and two distinct initial photos without pan".into());
+    }
     let (app, events) = oxy_core::OxyApp::open(profile.paths())?;
     let app = Arc::new(app);
     let result: Result<usize, String> = (|| {
@@ -442,6 +463,10 @@ fn replay(mode: Replay) -> Result<(), String> {
         let mut selections = 0;
         loop {
             let start = Instant::now();
+            #[cfg(target_os = "macos")]
+            if plays_video {
+                dispatch_video_surfaces();
+            }
             if !first {
                 cx.advance_clock(period);
                 cx.run_until_parked();
@@ -499,7 +524,9 @@ fn replay(mode: Replay) -> Result<(), String> {
                             if first {
                                 println!("offscreen_zoom_start=after_open");
                                 v.paths = paths.iter().skip(1).cloned().collect();
-                                v.zoom_probe = Some(ZoomProbe::new(*rapid));
+                                let mut probe = ZoomProbe::new(*rapid);
+                                probe.playback = clip.take().map(|path| Playback::new(path.into(), began));
+                                v.zoom_probe = Some(probe);
                                 v.add(paths.clone(), cx);
                             }
                             // Consecutive clicks on one photo advance the replay
@@ -539,6 +566,10 @@ fn replay(mode: Replay) -> Result<(), String> {
         }
     })();
     let joined = app.shutdown(Duration::from_secs(3));
+    #[cfg(target_os = "macos")]
+    if plays_video {
+        dispatch_video_surfaces();
+    }
     if let Some(trace) = app.queue_diagnostics.preview_trace() {
         eprint!("{trace}");
     }

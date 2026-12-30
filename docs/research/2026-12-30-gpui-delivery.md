@@ -1129,6 +1129,102 @@ as in the [previous run](2026-12-30-gpui-return.md#camera-guard).
 Do not relax the threshold or treat these individual timings as format
 P95s.
 
+## Playback between two zooms
+
+The [optional video step](../../apps/desktop-gpui/src/loupe/video/replay.rs)
+uses a standalone GPUI player during the existing
+[isolated scan replay](../PERF_E2E.md#放大时并行索引和标签扫描).
+Wait for the first viewport and Full, play a silent six-second
+320 × 180 Y4M at 24 fps, seek to 2500 ms, return through Escape and
+zoom the next photo. The session echoes an accepted seek immediately.
+Only a later playing status beyond 2500 ms counts. This is a player
+observation. Screen presentation and audio remain unmeasured.
+
+The first copy of the executable could not locate its private libmpv.
+Launch beside the prepared `video` directory. The next attempt timed out
+at 10 s with just three packets. The [macOS presenter](../../crates/oxy-media/src/video/apple.m)
+hands off its three IOSurfaces on the main queue, which a simulated
+GPUI frame alone does not dispatch. In video runs the offscreen driver
+now gives the system run loop a nonblocking turn outside GPUI updates
+and again after shutdown. This uses the existing pinned Core Foundation
+binding only in the macOS quality build. Native windows are unchanged.
+
+### Separating playback from background work
+
+Release GPUI on an M1, local SSD, 60 Hz simulated frames. Use the Canon
+EOS 800D and Sony A7R IIIA JPEGs in that order. Stage 400 names per
+private copy before opening. Each session has 800 paths and **two**
+different files. Keep atlas, preview and lease tracing on. The table
+records milliseconds. Scan progress is the most recent event before
+leaving the second photo. Drain time covers the remaining background work.
+
+| Run | First viewport | Open to dimensions | Seek to progress | Second response | Second viewport | Gaps over 50 ms | Tag progress | Drain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A scan with compilation | 723.11 | 219.91 | 28.40 | 18.38 | 685.77 | 3 | 485 | 780.71 |
+| B control | 445.26 | 87.83 | 136.10 | 21.96 | 360.97 | 0 | – | 0 |
+| B index | 439.46 | 87.41 | 127.92 | 22.55 | 371.66 | 0 | – | 0 |
+| B scan | 536.16 | 118.66 | 20.70 | 20.19 | 543.52 | 1 | 338 | 1196.34 |
+| C scan | 446.40 | 98.69 | 80.80 | 22.11 | 437.25 | 0 | 351 | 842.85 |
+| C index | 469.25 | 72.51 | 160.62 | 21.63 | 403.86 | 2 | – | 0 |
+| C control | 467.32 | 91.01 | 139.48 | 20.78 | 385.71 | 1 | – | 0 |
+| C scan without video | 735.90 | – | – | 25.89 | 761.99 | 1 | 411 | 1027.46 |
+
+In B the index ended at 509 ms during playback. With tags it ended
+at 544 ms, before playback started at 598 ms. Embedded reading was
+observed at 791 ms, before Escape at 970 ms. In C the scan overlapped
+both playback and the following zoom. The system pressure level was
+1 before B and 2 before C. A compiler was active in A and at the end of
+C. All sessions drained, every observed seek reached 2542 ms, and all
+four scans completed 800 paths. Repeating scan then index at level 1
+gave second viewports of 486.70 and 340.27 ms. The extra wait occurred
+with a cached projection. The raw numbers motivate checking the work
+after that hit. These different loads cannot establish a release regression.
+
+### Foreground protection after a direct original hit
+
+An experiment held Core's existing continuation guard for the selected
+direct original inside the active base worker. Pending requests had
+no guard. Returning from the callback added no quiet period. The aim
+was to shorten the second zoom's wait for detail while the scan could
+still advance. Both builds used the preceding playback replay, 800
+staged paths and the same two JPEGs. The second projection was a hit
+in every run. Materializing the bytes took 0.91–1.71 ms across the six
+pairs below. Other concurrent development included Windows and RAW
+backend edits. These are local diagnostics with pinned executables.
+
+The left entry of each pair uses ordinary admission, the right entry
+uses the extended protection. Times are milliseconds. Progress uses
+the last reported embedded count before the second zoom ended.
+
+| Pair and order | Second response | Second viewport | Progress | Scan complete |
+| --- | ---: | ---: | ---: | ---: |
+| 1 ordinary first | 18.95 / 18.30 | 476.29 / 358.07 | 313 / 108 | 2531.68 / 2612.85 |
+| 2 protected first | 18.01 / 19.85 | 416.02 / 434.27 | 264 / 153 | 2247.11 / 2629.15 |
+| 3 protected first | 20.14 / 20.18 | 427.24 / 357.90 | 252 / 175 | 2579.18 / 2684.21 |
+| 4 ordinary first | 20.03 / 19.97 | 376.43 / 362.72 | 288 / 183 | 2208.52 / 2526.51 |
+| 5 protected first | 19.71 / 19.47 | 359.08 / 358.36 | 294 / 169 | 2189.04 / 2437.01 |
+| 6 ordinary first | 19.75 / 17.96 | 393.49 / 341.81 | 287 / 173 | 2224.84 / 2631.87 |
+
+The first original run had a slow first viewport of 693.65 ms. Keeping
+it, the second viewport median fell from 404.75 to 358.22 ms. The
+full scan median rose from 2235.97 to 2621.00 ms, and remaining work
+after leaving rose from 760.09 to 1167.90 ms. Process CPU medians
+were 4.75 and 4.70 s and peak footprint medians 960 and 958 MiB.
+With the staged files and no scan, second viewports were 340.20 and
+343.48 ms. Two additional scan pairs during Clippy had second
+viewports of 497.40 / 539.79 and 763.95 / 419.31 ms. In the latter
+protected run embedded reads began at 2007 ms, after leaving at
+1528 ms. The concurrent control pair was 447.18 / 361.12 ms.
+Keep that overlap separate. All runs finished with no trace drops,
+open producers or UI and read leases.
+
+**Removed the experiment.** All six pairs delayed scan completion
+and reported less progress at exit. The full callback covers much
+more than the direct read. Revisit only if a trace can isolate
+contention during the actual conversion or a tag read on the same
+volume. Compare zoom, progress and drain together before adopting
+a narrower change.
+
 ## Memory pressure during a replay
 
 The ordinary macOS window created a dispatch source in its bootstrap.

@@ -1,6 +1,8 @@
 //! Video occupies the Loupe stage exclusively. Do not route player keys to
 //! the previously selected photo's rating or file commands.
 mod luts;
+#[cfg(feature = "quality-check")]
+pub(crate) mod replay;
 mod timeline;
 use crate::{
     Viewer,

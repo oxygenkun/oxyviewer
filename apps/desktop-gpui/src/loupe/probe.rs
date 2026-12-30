@@ -30,6 +30,8 @@ pub(crate) struct ZoomProbe {
     response: bool,
     focus: bool,
     viewport: bool,
+    #[cfg(feature = "quality-check")]
+    pub(crate) playback: Option<super::video::replay::Playback>,
 }
 
 impl ZoomProbe {
@@ -53,6 +55,8 @@ impl ZoomProbe {
             response: false,
             focus: false,
             viewport: false,
+            #[cfg(feature = "quality-check")]
+            playback: None,
         }
     }
 
@@ -434,6 +438,15 @@ impl Viewer {
             self.run(&Command::Actual, window, cx);
         }
         if advance {
+            // The first viewport is complete. Keep the next selection and its
+            // input clock together, after the player returns to this photo.
+            #[cfg(feature = "quality-check")]
+            if let Some(playback) = &mut probe.playback
+                && !playback.step(self, window, cx)?
+            {
+                self.zoom_probe = Some(probe);
+                return Ok(false);
+            }
             let ms = elapsed.as_secs_f64() * 1000.;
             let cancelled = !self.loupe.done;
             if !skipping {

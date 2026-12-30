@@ -118,6 +118,45 @@ test("keeps index-only zoom timing separate from tag scans and controls", () => 
   }
 });
 
+test("times one playback and seek between the first zoom and the next photo of a scan", () => {
+  const video = "zoom_video=1 opened_us=620000 first_us=750000 seek_us=750010 advanced_us=805000 closed_us=980000 position_ms=2542";
+  const timing = "files=4 repeats=1 zoom_us=2200000";
+  const control = `zoom_scan=control ${timing}`;
+  const index = `zoom_scan=index ${timing} directories_us=300000 index_us=2000000`;
+  const scan = index.replace("=index", "=scan") + " embedded_at_exit=3 embedded_us=500000 tags_us=2300000";
+  const capture = (summary, record = video, at = 4) => {
+    const rows = lines.slice(0, -1);
+    rows[4] = rows[4].replace("leave_ms=80", "leave_ms=1000");
+    rows.splice(at, 0, record);
+    return ["offscreen_zoom_start=after_open", ...rows, summary, lines.at(-1)].join("\n");
+  };
+  const read = text => gpuiZoomReport([text]).sessions[0].scan.video;
+  for (const summary of [control, index, scan]) {
+    assert.deepEqual(read(capture(summary)), {
+      openedMs: 620, firstMs: 750, seekMs: 750.01, advancedMs: 805, closedMs: 980, positionMs: 2542,
+      openToFirstMs: 130, seekToAdvanceMs: 54.99, openToCloseMs: 360,
+    });
+  }
+  const tied = video.replace("750010", "750000").replace("980000", "2200000");
+  assert.equal(read(capture(control, tied)).seekToAdvanceMs, 55);
+  assert.equal(gpuiZoomReport([capture(control), capture(control, tied)]).sessions.length, 2);
+  assert.throws(() => gpuiZoomReport([capture(scan), capture(scan, "")]), /mix.*video/);
+  const repeated = ["reselect=1 after_ms=81", ...lines.slice(0, 4), video, lines[4],
+    control.replace("files=4", "files=2"), "offscreen_finished=2 leases=0 reads=0"].join("\n");
+  assert.throws(() => gpuiZoomReport([repeated], "rapid"), /scan video/);
+  assert.throws(() => read(capture(scan).replace(lines.at(-1), "")), /completion/);
+  assert.throws(() => read(capture(scan) + "\n" + lines.at(-1)), /zoom events/);
+  for (const invalid of [
+    capture(""), capture(scan, video, 3), capture(scan, video, 5), capture(scan, video + "\n" + video),
+    capture(scan, video.replace("video=1", "video=2")), capture(scan, video.replace("2542", "2500")),
+    capture(scan, video.replace(" first_us=750000", "")), capture(scan, video + " extra=1"),
+    capture(scan, video.replace("805000", "750009")), capture(scan, video.replace("980000", "2200001")),
+    ["offscreen_zoom_start=after_open", ...lines.slice(0, 4), video, lines[4],
+      control.replace("files=4", "files=1"), "offscreen_finished=1 leases=0 reads=0"].join("\n"),
+  ]) assert.throws(() => read(invalid), /scan video/);
+  assert.throws(() => read(capture(scan, video.replace("620000", "1.5"))), /opened_us/);
+});
+
 test("counts consecutive repeat inputs without inventing a second media selection", () => {
   const files = ["a", "a", "b", "b", "a"];
   const steps = [
