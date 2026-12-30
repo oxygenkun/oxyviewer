@@ -1410,6 +1410,34 @@ test("tracks a shared neighbor resource through a later hit without repeating th
   assert.equal(next.neighborProducers, undefined);
   assert.equal(next.full.job, 19);
   assert.equal(next.full.resource.requestToLastUnpinUs, 50);
+
+  // The producer succeeded. Only its first consumer's file copy was
+  // cancelled. The next selection reused the serial under a different pin.
+  const cancelled = (...leave) => {
+    const events = rows.filter(row => !row.includes("stage=SelectionEnded") && !row.includes("serial=4"))
+      .map(row => row.replace("media_return job=19 serial=Some(4)", "media_return job=19 serial=Some(5) outcome=ok")
+        .replace("end job=19", "end job=19 consumers=1 accepted=true"));
+    return gpuiZoomReport([[log, ...events, ...leave,
+      "preview_trace us=45 event=lease serial=5 action=Published(9)",
+      "preview_trace us=46 event=lease serial=5 action=Unpinned(9)",
+      "preview_trace us=64 event=lease serial=5 action=Read(1)",
+      "preview_trace us=82 event=file_read serial=5 token=1 volume=None mapped=false bytes=120 elapsed_us=15 outcome=Cancelled copied_bytes=80",
+      "preview_trace us=85 event=lease serial=5 action=Unpinned(1)",
+      "preview_trace us=120 event=lease serial=5 action=Released",
+      "preview_trace us=140 event=lease serial=5 action=Unpinned(2)",
+      "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0].neighborProducers[0];
+  };
+  const left = stage(1, 70, "SelectionEnded");
+  const producer = cancelled(left);
+  assert.equal(producer.cancelled, false);
+  assert.equal(producer.resource.lastUnpinAtMs, 0.13);
+  assert.deepEqual(producer.resource.cancelledRead, {
+    bytes: 120, copiedBytes: 80, readAtMs: 0.054, cancelledAtMs: 0.072, unpinnedAtMs: 0.075,
+    cancelToUnpinUs: 3, leaveToUnpinUs: 15,
+  });
+  for (const leave of [[], [left, left], [stage(1, 63, "SelectionEnded")], [stage(1, 83, "SelectionEnded")]]) {
+    assert.equal(cancelled(...leave).resource.cancelledRead.leaveToUnpinUs, null);
+  }
 });
 
 test("a new neighbor reports the previous RAW producer only on a confirmed handoff", () => {

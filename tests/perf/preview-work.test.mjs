@@ -842,6 +842,50 @@ test("keeps withdrawals with unique consumers independently of producer cancella
   }
 });
 
+test("matches a cancelled neighbor copy to its own pin only on an unshared first read", () => {
+  const token = "18446744073709551615";
+  const copy = `100 event=file_read serial=8 token=${token} volume=None mapped=false bytes=300 elapsed_us=20 outcome=Cancelled`;
+  const events = [
+    "1 event=lease_begin",
+    "10 event=request id=neighbor-3-1-8 level=Full priority=Preload",
+    "20 event=enqueue id=neighbor-3-1-8 job=5 queued_us=20",
+    "30 event=start job=5 level=Full",
+    "40 event=lease serial=8 action=Published(14)",
+    "41 event=lease serial=8 action=Unpinned(14)",
+    "45 event=media_return job=5 serial=Some(8) outcome=ok",
+    "60 event=end job=5 consumers=1 accepted=true serial=Some(8) cancelled=false",
+    `70 event=lease serial=8 action=Read(${token})`,
+    "71 event=lease serial=8 action=Released",
+    copy,
+    `110 event=lease serial=8 action=Unpinned(${token})`,
+  ];
+  const read = rows => nativeZoomSessions(nativeTrace(...rows.toReversed()))
+    .neighborProducers?.get(3)?.[0]?.cancelledRead;
+  const expected = { started: 70, observed: 100, unpinned: 110, bytes: 300, copiedBytes: null };
+  assert.deepEqual(read(events), expected);
+  const replace = (from, to) => read(events.map(row => row.replace(from, to)));
+  assert.deepEqual(replace(copy, copy + " copied_bytes=0"), { ...expected, copiedBytes: 0 });
+  assert.deepEqual(replace("110 event=", "100 event="), { ...expected, unpinned: 100 });
+  assert.equal(read(events.slice(0, -1)), undefined);
+  for (const [from, to] of [
+    ["lease_begin", "untracked"], ["outcome=ok", "outcome=cancelled"],
+    ["consumers=1", "consumers=2"], ["cancelled=false", "cancelled=true"],
+    ["accepted=true", "accepted=false"], ["media_return job=5 serial=Some(8)", "media_return job=5 serial=Some(7)"],
+    ["40 event=", "29 event="], ["70 event=", "58 event="], ["110 event=", "99 event="],
+    [`token=${token}`, "token=14"], ["file_read serial=8", "file_read serial=9"],
+    ["elapsed_us=20", "elapsed_us=31"], ["bytes=300", "bytes=9007199254740993"],
+    ["outcome=Cancelled", "outcome=Complete"], [copy, copy + " copied_bytes=301"],
+  ]) assert.equal(replace(from, to), undefined, from);
+  for (const extra of [
+    copy, copy.replace("Cancelled", "Complete"), copy.replace("serial=8", "serial=7"),
+    "55 event=join_pending id=full-4 job=5", "56 event=join_active id=full-4 job=5",
+    "69 event=hit id=full-4 job=5", "69 event=hit id=full-4 job=6 serial=Some(8)",
+    "63 event=lease serial=8 action=Read(16)", "65 event=lease serial=8 action=Renewed",
+    "80 event=lease serial=8 action=Read(16)", "105 event=lease serial=8 action=Refreshed",
+    "67 event=lease serial=8 action=Published(16)",
+  ]) assert.equal(read([...events, extra]), undefined, extra);
+});
+
 test("decode budgets distinguish reservations, separate peaks and a busy report", () => {
   const conversion = "preview_trace event=decode_budget pool=conversion slot_limit=2 byte_limit=100 active=1 active_bytes=3 peak_active=2 peak_bytes=98 active_at_peak_bytes=1";
   const analysis = "preview_trace event=decode_budget pool=pixel_input slot_limit=1 byte_limit=200 active=0 active_bytes=0 peak_active=0 peak_bytes=0 active_at_peak_bytes=0";

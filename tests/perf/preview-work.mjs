@@ -601,6 +601,54 @@ function neighborHandoffs(producers, jobs) {
   }
 }
 
+// Only the first, unshared read of a freshly published terminal descriptor
+// identifies this producer's consumer. A subsequent hit can use the same
+// serial with a different pin. FileRead timestamps the observed cancellation.
+function cancelledNeighborReads(rows, byJob) {
+  const result = new Map();
+  const files = rows.filter(row => row.event === "file_read");
+  const cancelled = files.filter(row => row.outcome === "Cancelled");
+  if (!cancelled.length) return result;
+  const byToken = Map.groupBy(files, row => row.token);
+  const bySerial = Map.groupBy(rows.filter(row => row.serial),
+    row => /^Some\((\d+)\)$/.exec(row.serial)?.[1] ?? row.serial);
+  for (const file of cancelled) {
+    const { serial, token } = file;
+    if (!isU64(serial) || !isU64(token) || byToken.get(token).length !== 1) continue;
+    const events = bySerial.get(serial);
+    const only = match => {
+      const found = events.filter(match);
+      return found.length === 1 ? found[0] : undefined;
+    };
+    const media = only(row => row.event === "media_return");
+    const end = only(row => row.event === "end");
+    if (!end || end.accepted !== "true" || end.cancelled !== "false" || end.consumers !== "1" ||
+        end.serial !== `Some(${serial})` || media?.outcome !== "ok" ||
+        media.job !== end.job || media.serial !== end.serial) continue;
+    const job = byJob.get(end.job);
+    if (!job) continue;
+    const worker = job.find(row => row.event === "start");
+    const pins = events.filter(row => row.event === "lease");
+    const published = only(row => row.event === "lease" && row.action.startsWith("Published("));
+    const read = pins.find(row => row.action === `Read(${token})`);
+    const returned = pins.find(row => row.action === `Unpinned(${token})`);
+    const times = [worker, published, media, end, read, file, returned].map(row => quantity(row?.us));
+    if (!times.every((us, i) => us !== undefined && (!i || times[i - 1] <= us))) continue;
+    const [started, observed, unpinned] = times.slice(-3);
+    const bytes = quantity(file.bytes), elapsed = quantity(file.elapsed_us);
+    const copiedBytes = file.copied_bytes === undefined ? null : quantity(file.copied_bytes);
+    if (!(elapsed <= observed - started) || bytes === undefined || (copiedBytes !== null && !(copiedBytes <= bytes))) continue;
+    const later = row => quantity(row.us) > unpinned;
+    if (pins.some(row => row !== read && (row.action.startsWith("Read(") ||
+        row.action === "Refreshed" || row.action === "Renewed") && !later(row)) ||
+        events.some(row => row.event === "hit" && !later(row)) ||
+        job.some(row => row.event === "join_pending" || row.event === "join_active" ||
+          (row.event === "hit" && !later(row)))) continue;
+    result.set(end, { started, observed, unpinned, bytes, copiedBytes });
+  }
+  return result;
+}
+
 // Correlate an ordinary image consumer with its producer, which may have
 // started on behalf of an earlier selection. Never charge that producer's
 // queue or decode time to a cache hit or to the joining consumer.
@@ -610,6 +658,7 @@ function imageRequests(rows) {
   const leaseStats = leaseSummary(rows, leases);
   const writesTracked = leaseStats !== null;
   const byJob = Map.groupBy(rows.filter(row => row.job), row => row.job);
+  const cancelledReads = leaseStats?.unmatchedEnds === 0 ? cancelledNeighborReads(rows, byJob) : undefined;
   const byId = Map.groupBy(rows.filter(row => row.id && row.id !== "other"), row => row.id);
   const one = entries => entries?.length === 1 ? entries[0] : undefined;
   const request = id => one(byId.get(id)?.filter(row => row.event === "request"));
@@ -675,8 +724,10 @@ function imageRequests(rows) {
           !(requested <= queued && queued <= started) || (end && !(started <= finished))) continue;
       const cancelled = producer.cancelled ? optional(end.cancelled_us) : undefined;
       const firstResource = media?.serial !== end?.serial && neighborLease(media);
+      const cancelledRead = cancelledReads?.get(end);
       const entries = neighborProducers.get(selection) ?? [];
       entries.push({ job: Number(job), rank, generation, requested, queued, started, finished,
+        ...(cancelledRead && { cancelledRead }),
         ...(producer.rawPermit && { rawPermit: producer.rawPermit }),
         ...consumerWithdrawal(byId.get(enqueue.id)),
         cancelled: producer.cancelled, cancelledUs: requested <= cancelled && cancelled <= finished ? cancelled : null,

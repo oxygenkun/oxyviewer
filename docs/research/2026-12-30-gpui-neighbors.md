@@ -1330,3 +1330,33 @@ The cancellation populations changed. The selected tail P95 was
 improvement in cancellation latency. Both traces ended with zero lost
 events, reads and leases. This is one pair, with one final zoom each.
 There is no measurement here of physical writes or display presentation.
+
+## Returning a cancelled read pin
+
+A neighbor can finish producing the Full resource before its caller
+abandons the file copy. In a mixed offscreen replay, job 47 produced
+serial 8. The first reader stopped after copying 2,097,152 of 9,142,272
+bytes. Its pin ended 79 µs after selection exit and 9 µs after the copy
+reported cancellation. Subsequent reads of serial 8 moved the last
+observed unpin to 72,627 µs after exit.
+
+The [report](../PERF_E2E.md#选择后立即放大) keeps both endpoints.
+For the first read it requires a successful, single-consumer producer,
+the same serial and a unique file operation on the same read pin.
+An intervening hit, join, renewal or second read prevents assignment.
+The parser keeps 64-bit IDs as strings and omits pin tokens from output.
+No new probes run in the viewer.
+
+Of 54 cancelled file operations in 51 archived GPUI logs, 46 could be
+assigned. The eight ambiguous operations stay unattributed. The original
+timeline fields matched on all 51 logs. These are probe observations
+from different scenarios, unsuitable for pooling as a release sample.
+
+| Evidence | Assigned | Observed cancellation to unpin | Selection exit to unpin |
+|---|---:|---:|---|
+| Older window logs | 13 | 1–25 µs | Exit marker absent |
+| Offscreen, including injected pressure | 33 | 2–48 µs | 14–156 µs in 29 cases, no intervening exit for 4 |
+
+Only ten assigned copies had a recorded byte count for the partial copy.
+An unpin says nothing about the completion of a GPU command or the last
+owner of decoded pixels.

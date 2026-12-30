@@ -1386,6 +1386,10 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   仅复算交接时用 `node --test --test-name-pattern="a new neighbor reports|attributes reused RAW" tests/perf/gpui-zoom-report.test.mjs`。
   `rank` 和 `generation` 来自原请求。各 `AtMs` 字段从选中起算，`cancelToEndUs` 表示
   取消至生产结束的微秒数。资源的最后释放和解除读取按 `serial` 统计，可能包含后续选择的复用。
+  成功生产后若[首笔读取被取消](research/2026-12-30-gpui-neighbors.md#returning-a-cancelled-read-pin)，
+  `resource.cancelledRead` 按同一资源及读取令牌匹配。共享或归属不明时省略。
+  `cancelToUnpinUs` 从复制报告取消时起算。仅当该次读取期间明确离开原选择，才给出
+  `leaveToUnpinUs`。旧记录中 `copiedBytes` 可为 null，不能当成零。
 - `artifact` 拆分[普通 Full 在 GPUI 中的交付](research/2026-12-29-gpui-stages.md#timing-the-selected-full)。
   `inputMs` 区分读取资源（`read`）和复核共享原图（`shared`）。`bytesToPixelsMs` 包含缓存复核、
   等待邻图或自行解码，只有当前工作线程进入解码时才有 `decodeMs`。RAW 显影时间另见 Core 生产记录。

@@ -705,15 +705,22 @@ function artifactDelivery(pair, at) {
 
 // A later hit can renew a serial and acquire a new pin. These are the last
 // observed resource events, not the time the originating selection held it.
-function neighborTimeline(entries, selected) {
+function neighborTimeline(entries, selected, left) {
   const producers = [];
   for (const entry of entries ?? []) {
     const { job, rank, generation, requested, started, finished, cancelled, cancelledUs } = entry;
     if (requested < selected) continue;
     const at = us => us >= requested ? elapsedMs(selected, us) : null;
-    const resource = lease => lease ? {
+    const resource = (lease, read) => lease ? {
       serial: lease.serial, openPins: lease.openPins,
       lastReleaseAtMs: at(lease.released), lastUnpinAtMs: at(lease.unpinned),
+      ...(read && { cancelledRead: {
+        bytes: read.bytes, copiedBytes: read.copiedBytes,
+        readAtMs: at(read.started), cancelledAtMs: at(read.observed), unpinnedAtMs: at(read.unpinned),
+        cancelToUnpinUs: read.unpinned - read.observed,
+        leaveToUnpinUs: Number.isSafeInteger(left) && read.started <= left && left <= read.observed ?
+          read.unpinned - left : null,
+      } }),
     } : null;
     producers.push({ job, rank, generation, requestAtMs: at(requested), queuedAtMs: at(entry.queued), startAtMs: at(started),
       ...(entry.rawPermit && { rawPermit: entry.rawPermit }),
@@ -721,7 +728,7 @@ function neighborTimeline(entries, selected) {
       ...(entry.withdrawal && { withdrawal: entry.withdrawal }),
       endAtMs: at(finished), cancelled, cancelledAtMs: at(cancelledUs),
       cancelToEndUs: cancelledUs === null ? null : finished - cancelledUs,
-      resource: resource(entry.resource),
+      resource: resource(entry.resource, entry.cancelledRead),
       ...(entry.firstResource && { firstResource: resource(entry.firstResource) }),
     });
   }
@@ -755,7 +762,7 @@ function timeline(results, requests, trace, senders) {
       return null;
     };
     const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
-    const neighbors = neighborTimeline(native.neighborProducers?.get(selection), pair.Selected);
+    const neighbors = neighborTimeline(native.neighborProducers?.get(selection), pair.Selected, pair.SelectionEnded);
     const cancelled = cancelledRegions(pair);
     const artifact = "strip" in pair ? undefined : artifactDelivery(pair, at);
     const tiffStrip = tiffStripDelivery(pair, at);
