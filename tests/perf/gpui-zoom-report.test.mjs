@@ -679,12 +679,15 @@ test("reports simultaneous neighbor preparation capacities even on cancellation"
     rgbBytes: 40, bgraBytes: 48, totalBytes: 120 };
   assert.deepEqual(read(ready), sample);
   assert.deepEqual(read(ready, "rapid"), sample);
+  const released = ready.replace("encoded_bytes=32", "encoded_bytes=0");
+  assert.deepEqual(read(released), { ...sample, encodedBytes: 0, totalBytes: 88 });
+  assert.throws(() => read(released.replace("neighbor=0", "neighbor=1")), /Invalid neighbor preparation/);
   for (const status of ["cancelled", "skipped", "error"]) {
     assert.deepEqual(read(partial.replace("cancelled", status)), { ...sample, status });
   }
   assert.throws(() => read(ready + " handed_to=2"), /Invalid neighbor preparation/);
   assert.throws(() => read(ready.replace("complete", "unknown")), /Invalid neighbor preparation/);
-  for (const [from, to] of [["32", "26"], ["40", "0"], ["=40", "=9007199254740991"],
+  for (const [from, to] of [["32", "26"], ["32", "-1"], ["40", "0"], ["=40", "=9007199254740991"],
     ["prepare_bgra_bytes=48 ", ""], ["pixel_bytes=48", "pixel_bytes=44"], ["complete", "skipped"]]) {
     assert.throws(() => read(ready.replace(from, to)), /Invalid neighbor preparation/);
   }

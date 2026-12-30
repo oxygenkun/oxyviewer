@@ -723,6 +723,8 @@ impl Services {
                     // Stop accepting claims before preparing speculative frames.
                     let nearest_jpeg = rank == 0 && decoding.is_some() && kind == AssetKind::Jpeg;
                     let consumer = decoding.and_then(|d| d.finish());
+                    let source_len = bytes.len();
+                    let mut bytes = bytes;
                     let claimed = consumer.is_some();
                     let mut handed_to = None;
                     let mut pending = None;
@@ -738,16 +740,22 @@ impl Services {
                             return Ok(None);
                         }
                         if nearest_jpeg && !matches!(pixels, oxy_media::NativePixels::Rgba(_)) {
-                            pending = cache.publishing(
+                            let (w, h) = pixels.dimensions();
+                            let Some(mut entry) = cache.publishing(
                                 generation,
                                 rank,
                                 projection.path.clone(),
-                                pixels.dimensions(),
+                                (w, h),
                                 true,
-                            );
-                            if pending.is_none() {
+                            ) else {
+                                return Ok(None);
+                            };
+                            if !entry.release_input(&mut bytes, w as usize * h as usize * 4, || {
+                                (!app.runtime.is_stopping()).then(|| neighbor_selection.current(id))
+                            }) {
                                 return Ok(None);
                             }
+                            pending = Some(entry);
                         }
                         crate::loupe::warm::Pixels::prepare_with_trace(
                             pixels,
@@ -775,7 +783,7 @@ impl Services {
                         let prepared = preparation.map_or_else(String::new, |p| p.fields(&pixels));
                         println!(
                             "selection={id} neighbor={rank} decode_us={decode_us} source_bytes={} pixel_bytes={} current={}{handoff}{prepared}",
-                            bytes.len(),
+                            source_len,
                             pixels
                                 .as_ref()
                                 .ok()

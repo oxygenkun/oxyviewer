@@ -58,6 +58,7 @@ impl Publication {
 pub(crate) struct Pending<'a> {
     cache: &'a Warm,
     generation: u64,
+    digest: Option<[u8; 32]>,
 }
 
 impl Pending<'_> {
@@ -73,6 +74,46 @@ impl Pending<'_> {
         self.publish(bytes, geometry, pixels, || false);
     }
 
+    // A late Full may still be comparing the input. Only release an
+    // exclusive buffer, after the decoder has sealed the handoff. A new
+    // selection can adopt this conversion. Shutdown (None) always stops it.
+    pub(crate) fn release_input(
+        &mut self,
+        bytes: &mut Arc<Vec<u8>>,
+        size: usize,
+        mut current: impl FnMut() -> Option<bool>,
+    ) -> bool {
+        if self.digest.is_some() {
+            return true;
+        }
+        let Some(bytes) = Arc::get_mut(bytes) else {
+            return true;
+        };
+        let Some(digest) = Self::fingerprint(bytes, size, || self.available(current()?)) else {
+            return false;
+        };
+        self.digest = Some(digest);
+        drop(std::mem::take(bytes));
+        true
+    }
+
+    fn fingerprint(
+        bytes: &[u8],
+        size: usize,
+        mut available: impl FnMut() -> Option<usize>,
+    ) -> Option<[u8; 32]> {
+        // The only neighbor worker can still be verifying a large input
+        // when Full consumes this path. Never hash under the cache lock.
+        let mut digest = Sha256::new();
+        for chunk in bytes.chunks(1024 * 1024) {
+            if size > available()? {
+                return None;
+            }
+            digest.update(chunk);
+        }
+        Some(digest.finalize().into())
+    }
+
     pub(crate) fn publish(
         self,
         bytes: &[u8],
@@ -80,17 +121,23 @@ impl Pending<'_> {
         pixels: Pixels,
         mut stopping: impl FnMut() -> bool,
     ) {
-        // The only neighbor worker can still be verifying a large input
-        // when Full consumes this path. Never hash under the cache lock.
         let size = pixels.storage_bytes();
-        let mut digest = Sha256::new();
-        for chunk in bytes.chunks(1024 * 1024) {
-            if stopping() || self.available(true).is_none_or(|free| size > free) {
-                return;
+        let digest = match self.digest {
+            Some(_) if stopping() => return,
+            Some(digest) => digest,
+            None => {
+                let Some(digest) = Self::fingerprint(bytes, size, || {
+                    if stopping() {
+                        None
+                    } else {
+                        self.available(true)
+                    }
+                }) else {
+                    return;
+                };
+                digest
             }
-            digest.update(chunk);
-        }
-        let digest = digest.finalize().into();
+        };
         let mut state = self.cache.0.lock().unwrap();
         if state.generation != self.generation {
             return;
@@ -484,6 +531,7 @@ impl Warm {
         Some(Pending {
             cache: self,
             generation,
+            digest: None,
         })
     }
 
@@ -853,7 +901,10 @@ mod tests {
                 .unwrap()
         };
         for bytes in [b"same", b"edit"] {
-            let pending = start();
+            let mut pending = start();
+            let mut input = Arc::new(b"same".to_vec());
+            assert!(pending.release_input(&mut input, 1025 * 4 * 4, || Some(true)));
+            assert_eq!(input.capacity(), 0);
             let mut tiles = 0;
             let prepared = Pixels::prepare(rgb(), AssetKind::Jpeg, 0, 0, || {
                 if tiles == 1 {
@@ -867,7 +918,7 @@ mod tests {
             .unwrap()
             .unwrap();
             assert_eq!(tiles, 2);
-            pending.put(b"same", None, prepared);
+            pending.put(&input, None, prepared);
             assert_eq!(cache.take(&path, bytes, None).is_some(), bytes == b"same");
             assert!(cache.take(&path, bytes, None).is_none());
         }
@@ -900,6 +951,53 @@ mod tests {
         cache.clear();
         pending.put(b"same", None, Pixels::Source(rgb()));
         assert!(!cache.contains(&path));
+    }
+
+    #[test]
+    fn nearest_jpeg_keeps_shared_input_and_rechecks_pressure_and_selection_while_hashing() {
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal};
+        let cache = Warm::default();
+        let path = PathBuf::from("near.jpg");
+        let generation = cache.begin(std::slice::from_ref(&path));
+        // Fits the normal budget but exceeds the critical-pressure ceiling.
+        let dimensions = (8192, 4097);
+        let required = dimensions.0 as usize * dimensions.1 as usize * 4;
+        let start = || {
+            cache
+                .publishing(generation, 0, path.clone(), dimensions, true)
+                .unwrap()
+        };
+        let mut input = Arc::new(vec![42; 2 * 1024 * 1024 + 1]);
+        let comparing = Arc::clone(&input);
+        let mut pending = start();
+        assert!(pending.release_input(&mut input, required, || panic!("shared")));
+        assert!(Arc::ptr_eq(&comparing, &input));
+        assert!(pending.digest.is_none());
+        drop(comparing);
+        drop(pending);
+        for stop in ["shutdown", "pressure", "consumed"] {
+            let mut pending = start();
+            let mut checks = 0;
+            let released = pending.release_input(&mut input, required, || {
+                checks += 1;
+                if checks == 2 {
+                    match stop {
+                        "shutdown" => return None,
+                        "pressure" => cache.pressure_changed(Critical),
+                        _ => {
+                            cache.select_for(&path, true);
+                            assert!(cache.take(&path, b"new", None).is_none());
+                        }
+                    }
+                }
+                Some(true)
+            });
+            assert!(!released);
+            assert_eq!(checks, 2);
+            assert!(pending.digest.is_none());
+            assert_eq!(input.len(), 2 * 1024 * 1024 + 1);
+            cache.pressure_changed(Normal);
+        }
     }
 
     #[test]

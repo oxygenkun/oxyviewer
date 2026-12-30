@@ -644,9 +644,10 @@ function neighborPreparation(row) {
     prepare_bgra_bytes: bgraBytes, prepare_status: status } = row;
   if ([encodedBytes, rgbBytes, bgraBytes, status].every(v => v === undefined)) return;
   const totalBytes = encodedBytes + rgbBytes + bgraBytes;
-  if (![encodedBytes, rgbBytes, bgraBytes, totalBytes].every(v => Number.isSafeInteger(v) && v > 0) ||
+  if (![rgbBytes, bgraBytes, totalBytes].every(v => Number.isSafeInteger(v) && v > 0) ||
+      !Number.isSafeInteger(encodedBytes) || encodedBytes < 0 ||
       !["complete", "cancelled", "skipped", "error"].includes(status) || "handed_to" in row ||
-      !Number.isSafeInteger(row.source_bytes) || encodedBytes < row.source_bytes ||
+      !Number.isSafeInteger(row.source_bytes) || (encodedBytes ? encodedBytes < row.source_bytes : row.neighbor !== 0) ||
       row.pixel_bytes !== (status === "complete" ? bgraBytes : 0)) {
     throw new Error("Invalid neighbor preparation");
   }

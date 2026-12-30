@@ -1287,6 +1287,8 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `encodedBytes`、`rgbBytes` 和 `bgraBytes` 均为同一时刻的缓冲容量，`totalBytes` 只加这三项。
 `complete` 表示预制完成，是否入缓存或被接手另查。`cancelled`、`skipped`、`error` 可保留中止前的部分。
 未完成首块、原位交接或旧日志没有该项。勿与 `neighborWork`、缓存、发送队列或不同转换的峰值累加。
+最近邻 JPEG 的 `encodedBytes=0` 表示[在转换前已经释放输入](research/2026-12-30-gpui-return.md#releasing-the-nearest-jpeg-input-before-conversion)，
+仍以 `sourceBytes` 记录送入解码的长度。此时 `decodeUs` 包括提前做的缓存校验，不能直接对比纯解码耗时。
 
 启用 `OXY_PREVIEW_TRACE=1` 后，GPUI 实窗和离屏的 `resources.decodeBudgets` 与
 `preview-work.mjs` 的 `decodeBudgets` 读取同一份[进程预算快照](research/2026-12-30-browse-pressure.md#overlapping-conversion-reservations)。

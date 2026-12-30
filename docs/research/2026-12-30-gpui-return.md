@@ -557,3 +557,46 @@ drops. Another build was running on the host, so use the buffer counts
 only. Six saved reports using the previous queue format reproduced
 without changes. The measurements exclude temporary buffers private to
 the decoder, allocator overhead and physical residency.
+
+### Releasing the nearest JPEG input before conversion
+
+For a nearest JPEG already registered for conversion, finish the existing
+input digest before building BGRA frames. This is after native decode and
+after closing the handoff to a waiting Full. Release only a uniquely held
+input. A reader comparing the original bytes can keep them, in which case
+publication still verifies the digest after conversion. Recheck every MiB
+and publish under the original generation, budget and geometry rules.
+The selected Full still checks the original contents and never waits for
+tile conversion.
+
+Replay DSCF0075.JPG then nikon_z50.JPG at 500 ms using the same offscreen
+flags. A is `cd8ccf340f63a9c3` and B is `74966d917274dfaf`. Run A once
+before five alternating pairs. These are callback intervals in ms for
+the second photo. Focus and viewport arrived together each time.
+
+| Order | A response | B response | A viewport | B viewport |
+|---|---:|---:|---:|---:|
+| A repeat | 24.97 | | 61.39 | |
+| AB | 28.70 | 26.02 | 54.09 | 61.51 |
+| BA | 28.07 | 26.11 | 63.61 | 61.33 |
+| AB | 26.69 | 25.69 | 64.88 | 75.38 |
+| BA | 26.51 | 27.38 | 58.60 | 62.71 |
+| AB | 26.82 | 23.00 | 62.80 | 59.24 |
+
+All eleven accepted the prepared tiles, read the same 8,975,811 encoded
+bytes and finished without leases, reads or trace drops. Conversion
+capacity fell from 153,654,723 to 144,678,912 bytes in every pair.
+The digest still overlaps the RGB source, before the final frames exist.
+The traced decode interval now includes this earlier verification.
+Do not compare that field as isolated decoder time. Both builds reached
+350–351 MiB peak RSS. Viewport medians were 62.80 and 61.51 ms. The slowest
+B took 10.50 ms longer than its A. No consistent zoom or process-memory
+improvement was established.
+
+In a separate service check, inject Critical after both neighbors finish.
+The retained 130,704,384 bytes fell to 82,673,664. Z50 still supplied
+the selected Full. The conversion total of 138.0 MiB is still greater
+than the 128 MiB retained-pixel ceiling under Critical. The test did
+not induce system pressure or turn that ceiling into a temporary-memory
+budget. Unit checks cover loss of admission, shutdown and a Full consuming
+the same path during the digest, plus a second reference to the input.

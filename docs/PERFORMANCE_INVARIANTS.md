@@ -478,6 +478,8 @@ macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.m
 当前 Full 取用时也撤销[同路径仍在计算摘要的邻图写入](research/2026-12-29-gpui-pressure.md#a-neighbor-finishing-its-digest-after-full)，
 命中和未命中都要检查。先核对选片代次，旧 Full 不能撤销或取走重新选中同一张图后的结果。
 邻图在线程锁外按 1 MiB 分段计算完整摘要，段间复核停机、写入资格和预算，入缓存前再次核对。
+[最近邻 JPEG](research/2026-12-30-gpui-return.md#releasing-the-nearest-jpeg-input-before-conversion)在解码交接关闭且登记转换后，若独占压缩输入，先完成摘要并释放输入，再扩展 RGB。
+其他读者仍持有输入时沿用后验校验。转换中被选中时仍可按原规则完成，已被 Full 消费的登记不能再次发布。
 路径相同只允许首帧复查，不能省略完整像素的来源校验，也不能让 Full 等待转换。
 已命中或即将发布的 JPEG 提示也绑定适屏图的来源。压缩输入只保留弱引用，
 独立取得 Full 租约后才可复用。输入已释放时仍须核对版本，再读取自己的资源。
