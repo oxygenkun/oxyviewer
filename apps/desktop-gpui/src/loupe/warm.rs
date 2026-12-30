@@ -61,6 +61,19 @@ pub(crate) struct Pending<'a> {
     digest: Option<[u8; 32]>,
 }
 
+// Publication and the selected Full can both lose their consumer while
+// checking a large input. Hash outside the cache lock in either direction.
+fn fingerprint(bytes: &[u8], mut permitted: impl FnMut() -> bool) -> Option<[u8; 32]> {
+    let mut digest = Sha256::new();
+    for chunk in bytes.chunks(1024 * 1024) {
+        if !permitted() {
+            return None;
+        }
+        digest.update(chunk);
+    }
+    Some(digest.finalize().into())
+}
+
 impl Pending<'_> {
     pub(crate) fn available(&self, current: bool) -> Option<usize> {
         let state = self.cache.0.lock().unwrap();
@@ -89,29 +102,16 @@ impl Pending<'_> {
         let Some(bytes) = Arc::get_mut(bytes) else {
             return true;
         };
-        let Some(digest) = Self::fingerprint(bytes, size, || self.available(current()?)) else {
+        let Some(digest) = fingerprint(bytes, || {
+            current()
+                .and_then(|valid| self.available(valid))
+                .is_some_and(|free| size <= free)
+        }) else {
             return false;
         };
         self.digest = Some(digest);
         drop(std::mem::take(bytes));
         true
-    }
-
-    fn fingerprint(
-        bytes: &[u8],
-        size: usize,
-        mut available: impl FnMut() -> Option<usize>,
-    ) -> Option<[u8; 32]> {
-        // The only neighbor worker can still be verifying a large input
-        // when Full consumes this path. Never hash under the cache lock.
-        let mut digest = Sha256::new();
-        for chunk in bytes.chunks(1024 * 1024) {
-            if size > available()? {
-                return None;
-            }
-            digest.update(chunk);
-        }
-        Some(digest.finalize().into())
     }
 
     pub(crate) fn publish(
@@ -126,12 +126,8 @@ impl Pending<'_> {
             Some(_) if stopping() => return,
             Some(digest) => digest,
             None => {
-                let Some(digest) = Self::fingerprint(bytes, size, || {
-                    if stopping() {
-                        None
-                    } else {
-                        self.available(true)
-                    }
+                let Some(digest) = fingerprint(bytes, || {
+                    !stopping() && self.available(true).is_some_and(|free| size <= free)
                 }) else {
                     return;
                 };
@@ -560,7 +556,8 @@ impl Warm {
         bytes: &[u8],
         geometry: Option<PreviewGeometry>,
     ) -> Option<Pixels> {
-        self.take_for(self.selection_generation(), path, bytes, geometry)
+        self.take_for(self.selection_generation(), path, bytes, geometry, || false)
+            .unwrap()
     }
 
     pub(crate) fn take_for(
@@ -569,30 +566,41 @@ impl Warm {
         path: &Path,
         bytes: &[u8],
         geometry: Option<PreviewGeometry>,
-    ) -> Option<Pixels> {
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Pixels>, oxy_media::MediaError> {
         let entry = {
             let mut state = self.0.lock().unwrap();
             // A late Full from the first visit to A must leave the second
             // visit's pending and completed neighbors alone after A → B → A.
             if state.recent.generation != selection_generation {
-                return None;
+                return Ok(None);
             }
             // Full never waits for tile conversion or a source digest.
             // Either way the late writer would retain a duplicate.
             if state.publishing.as_ref().is_some_and(|p| p.path == path) {
                 state.publishing = None;
             }
-            let index = state.entries.iter().position(|e| e.path == path)?;
+            let Some(index) = state.entries.iter().position(|e| e.path == path) else {
+                return Ok(None);
+            };
             state.entries.swap_remove(index)
         };
-        if entry.geometry != geometry || Sha256::digest(bytes).as_slice() != entry.digest {
-            return None;
+        if entry.geometry != geometry {
+            return Ok(None);
+        }
+        // The entry is now owned by Full. A cancellation during the last
+        // chunk must also release it without starting a fallback decode.
+        let digest = fingerprint(bytes, || !cancelled())
+            .filter(|_| !cancelled())
+            .ok_or(oxy_media::MediaError::Cancelled)?;
+        if digest != entry.digest {
+            return Ok(None);
         }
         #[cfg(test)]
         {
             self.0.lock().unwrap().hits += 1;
         }
-        Some(entry.pixels)
+        Ok(Some(entry.pixels))
     }
 }
 
@@ -682,7 +690,12 @@ mod tests {
             .unwrap();
             let original = std::fs::read(&artifact.path).unwrap();
             let mut reference = None;
-            for (pressure_at, selected_at) in [(None, None), (Some(0), None), (Some(1), Some(2))] {
+            for (pressure_at, selected_at, leave) in [
+                (None, None, false),
+                (Some(0), None, false),
+                (Some(1), Some(2), false),
+                (Some(1), Some(2), true),
+            ] {
                 let cache = Warm::default();
                 let generation = cache.begin(std::slice::from_ref(&path));
                 let mut encoded = Arc::new(original.clone());
@@ -726,6 +739,28 @@ mod tests {
                 let pixels = result.unwrap().unwrap();
                 assert_eq!(pixels.storage_bytes(), total);
                 pending.put(&encoded, artifact.geometry, pixels);
+                if leave {
+                    // This selected photo gained the conversion under pressure,
+                    // but the viewer moved on after validating the first MiB.
+                    assert!(original.len() > 2 * 1024 * 1024);
+                    let visit = cache.selection_generation();
+                    let mut checks = 0;
+                    let result = cache.take_for(visit, &path, &original, artifact.geometry, || {
+                        checks += 1;
+                        if checks == 2 {
+                            cache.select_for(Path::new("other.jpg"), true);
+                        }
+                        visit != cache.selection_generation()
+                    });
+                    assert!(matches!(result, Err(oxy_media::MediaError::Cancelled)));
+                    assert_eq!((checks, cache.hits()), (2, 0));
+                    assert!(!cache.contains(&path));
+                    eprintln!(
+                        "{name} left after first MiB of {} bytes, discarded {total} prepared bytes",
+                        original.len()
+                    );
+                    continue;
+                }
                 let mut hit = cache.take(&path, &original, artifact.geometry).unwrap();
                 let mut digest = Sha256::new();
                 for (x, y, w, h) in tile_rects(size) {
@@ -1125,9 +1160,62 @@ mod tests {
         assert_eq!(checks, 2);
         assert!(!cache.contains(&path));
 
-        // A fresh publication must still match the one-shot digest at take.
+        // A fresh publication must still match an independent one-shot digest.
         cache.put(batch, path.clone(), &bytes, None, pixels());
+        let expected: [u8; 32] = Sha256::digest(&bytes).into();
+        assert_eq!(cache.0.lock().unwrap().entries[0].digest, expected);
         assert!(cache.take(&path, &bytes, None).is_some());
+    }
+
+    #[test]
+    fn selected_full_digest_stops_on_replacement_even_after_the_last_chunk() {
+        let path = PathBuf::from("first.arw");
+        let pixels = || Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        let bytes = vec![42; 2 * 1024 * 1024 + 1];
+        for leave_at in [2, 4] {
+            let cache = Warm::default();
+            let generation = cache.begin(std::slice::from_ref(&path));
+            cache.put(generation, path.clone(), &bytes, None, pixels());
+            let first = cache.select_for(&path, true);
+            let mut checks = 0;
+            let result = cache.take_for(first.generation, &path, &bytes, None, || {
+                checks += 1;
+                assert!(cache.0.try_lock().is_ok());
+                if checks == leave_at {
+                    cache.select_for(Path::new("other.jpg"), true);
+                    let next = cache.begin(std::slice::from_ref(&path));
+                    cache.put(next, path.clone(), b"new", None, pixels());
+                    cache.select_for(&path, true);
+                }
+                !first.current()
+            });
+            assert!(matches!(result, Err(oxy_media::MediaError::Cancelled)));
+            assert_eq!((checks, cache.hits()), (leave_at, 0));
+            assert!(cache.take(&path, b"new", None).is_some());
+        }
+    }
+
+    #[test]
+    fn selected_full_digest_checks_the_last_byte_and_keeps_active_hits_under_pressure() {
+        use oxy_core::resources::neighbors::MemoryPressure::Critical;
+
+        let cache = Warm::default();
+        let path = PathBuf::from("next.jpg");
+        let batch = cache.begin(std::slice::from_ref(&path));
+        let pixels = || Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
+        let mut bytes = vec![42; 1024 * 1024 + 1];
+        cache.put(batch, path.clone(), &bytes, None, pixels());
+        *bytes.last_mut().unwrap() ^= 1;
+        assert!(cache.take(&path, &bytes, None).is_none());
+
+        cache.put(batch, path.clone(), &bytes, None, pixels());
+        let visit = cache.select_for(&path, true);
+        let result = cache.take_for(visit.generation, &path, &bytes, None, || {
+            cache.pressure_changed(Critical);
+            !visit.current()
+        });
+        assert!(matches!(result, Ok(Some(_))));
+        assert_eq!(cache.hits(), 1);
     }
 
     #[test]
@@ -1143,7 +1231,11 @@ mod tests {
             .unwrap();
         assert!(cache.take(other, b"same", None).is_none());
         cache.select_for(&path, true);
-        let stale = || cache.take_for(first.generation, &path, b"same", None);
+        let stale = || {
+            cache
+                .take_for(first.generation, &path, b"same", None, || false)
+                .unwrap()
+        };
         assert!(stale().is_none());
         let pixels = Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(5, 7)));
         pending.put(b"same", None, pixels);

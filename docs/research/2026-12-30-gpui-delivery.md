@@ -577,3 +577,51 @@ The test forces the provisional state without creating thousands of
 files. Production uses a directory size hint on non-Windows systems,
 including APFS. Windows skips this entry point. Its enumeration and
 continuous indexing need a separate machine check.
+
+## Cancelling verification of a prepared photo
+
+After [Warm](../../apps/desktop-gpui/src/loupe/warm.rs) transfers an
+entry to the selected [Full](../../apps/desktop-gpui/src/loupe/full.rs),
+the cached byte counter falls. The worker still holds the pixels and
+encoded input while checking the full fingerprint. Previously a change
+of selection during that check left the worker reading the entire file.
+
+Both producer and consumer now check between 1 MiB chunks outside
+the cache lock. The consumer also checks after the final chunk and
+returns cancellation directly when the selection or output is gone.
+A live selection still verifies every byte. A digest mismatch falls
+back to normal decoding. Memory pressure alone cannot withdraw an
+active selection.
+
+The fixture test injected a selection change at the second checkpoint.
+The reported bytes are live buffers released by this worker, irrespective
+of whether the allocator returns pages to the OS.
+
+| Photo | Previous bytes checked | New bytes checked | Prepared bytes discarded |
+| --- | ---: | ---: | ---: |
+| Nikon Z50 | 8,975,811 | 1,048,576 | 82,673,664 |
+| Canon EOS 200D | 6,163,133 | 1,048,576 | 96,000,000 |
+
+For a short Release check, use `OXY_GPUI_SLOW_TOUR=1` and
+`OXY_PREVIEW_TRACE=1` with `--perf-rapid --offscreen` on
+`DSCF0075.JPG` followed by `nikon_z50.JPG` from the camera fixtures.
+A is the preceding ImageIO build and B includes cancellation, the new
+mark batches and listing fix. All 12 visits hit the prepared Z50,
+completed with zero reads and leases in flight and reported zero trace
+loss. Each row preserves the run order. Values are ms.
+
+| Order | Input to viewport A | Input to viewport B | Full bytes to pixels A | Full bytes to pixels B |
+| --- | ---: | ---: | ---: | ---: |
+| AB | 44.19 | 79.49 | 5.697 | 7.068 |
+| BA | 63.46 | 45.68 | 6.842 | 5.611 |
+| BA | 62.34 | 45.76 | 8.047 | 6.260 |
+| AB | 63.69 | 44.78 | 6.743 | 5.583 |
+| AB | 60.80 | 60.47 | 7.889 | 8.287 |
+| BA | 63.09 | 62.27 | 7.549 | 7.027 |
+
+On the first B visit the first tile spent 15.077 ms between send
+and merge and another 19.989 ms before its layer. The latter interval
+was 2.350–2.934 ms in the five later B visits. Both happen after
+verification. Keep the outlier and the small sample separate from
+formal zoom acceptance. The measured improvement here is less work
+after cancellation.

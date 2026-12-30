@@ -460,7 +460,8 @@ impl Job {
         let lease = registry.resolve(&key);
         registry.release(&key);
         let id = self.request.id;
-        let cancelled = || !selected.current(id) || app.runtime.is_stopping();
+        let output = &self.output;
+        let cancelled = || output.is_closed() || !selected.current(id) || app.runtime.is_stopping();
         if cancelled() {
             return Err("Cancelled".into());
         }
@@ -494,12 +495,17 @@ impl Job {
             return self.send(app, selected, Update::Paged(Arc::new(source)));
         }
         let centered = self.initial.is_some();
-        let mut pixels = if let Some(warm) = self.warm.take_for(
-            self.selection_generation,
-            &self.request.path,
-            &bytes,
-            result.geometry,
-        ) {
+        let prepared = self
+            .warm
+            .take_for(
+                self.selection_generation,
+                &self.request.path,
+                &bytes,
+                result.geometry,
+                cancelled,
+            )
+            .map_err(|e| e.to_string())?;
+        let mut pixels = if let Some(warm) = prepared {
             if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
                 println!("selection={} predecoded=hit", self.request.id);
             }
