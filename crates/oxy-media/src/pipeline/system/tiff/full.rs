@@ -322,8 +322,7 @@ mod tests {
     #[test]
     #[ignore = "requires Nikon TIFF fixtures and exclusive conversion slots (--test-threads=1)"]
     fn publishing_a_d850_thumbnail_leaves_room_for_a_z6_strip() {
-        use crate::ResourceLeaseEvent;
-        use std::{cell::Cell, time::Duration};
+        use std::time::Duration;
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
         let selected = root.join("nikon_z_6.tif");
@@ -337,28 +336,19 @@ mod tests {
         let peak = reservation(&source, RenderLevel::Thumbnail).unwrap();
         assert!(peak + full.cost > decode_control::CONVERSION_BYTES);
 
-        // Observe the actual handoff on this worker without blocking the registry.
-        thread_local! {
-            static AT_PUBLICATION: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-        }
-        let registry = crate::shared_resource_registry();
-        assert!(registry.observe_leases(|_, event| {
-            if matches!(event, ResourceLeaseEvent::Published(_)) && AT_PUBLICATION.get().is_some() {
-                AT_PUBLICATION.set(decode_control::conversion_usage());
-            }
-        }));
         let cache = tempfile::tempdir().unwrap();
-        AT_PUBLICATION.set(Some((0, 0)));
-        let preview = crate::preview_for_app_with_completion(
-            &neighbor,
-            cache.path(),
-            RenderLevel::Thumbnail,
-            PreviewPriority::Preload,
-            AssetKind::Tiff,
-            &token,
-        )
-        .unwrap();
-        let (slots, retained) = AT_PUBLICATION.take().unwrap();
+        let (preview, (slots, retained)) = decode_control::conversion_at_publication(|| {
+            crate::preview_for_app_with_completion(
+                &neighbor,
+                cache.path(),
+                RenderLevel::Thumbnail,
+                PreviewPriority::Preload,
+                AssetKind::Tiff,
+                &token,
+            )
+            .unwrap()
+        });
+        let registry = crate::shared_resource_registry();
         let id = preview.result.resource.unwrap().resource_id;
         let lease = registry.resolve(&id).unwrap();
         registry.release(&id);

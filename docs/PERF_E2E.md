@@ -464,11 +464,13 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 ```
 
 只改[缩略图发布时的转换额度](research/2026-12-30-gpui-neighbors.md#conversion-space-while-publishing-a-thumbnail)时，
-日常入口已覆盖额度缩减、保留槽位及最终归还。以下单项在 D850 缩略图交给注册表时核对
-实际保留字节和 Z6 下一块所需的空间。测试独占转换额度并监听注册表。
+日常入口已覆盖额度缩减、保留槽位及最终归还。以下两项在缩略图交给注册表时核对
+实际保留字节和下一块主图所需的空间。D850 缩略图配 Z6，另用
+[富士 DSCF1025.JPG 主图生成的缩略图](research/2026-12-30-browse-pressure.md#releasing-jpeg-decode-space-before-publication)配 D850。
+两项测试独占转换额度并共用一个注册表观察器，须串行运行。
 
 ```sh
-cargo test --locked --workspace --features oxy-core/contracts --lib -- publishing_a_d850_thumbnail --ignored --test-threads=1
+cargo test --locked --workspace --features oxy-core/contracts --lib -- publishing_a_d850_thumbnail publishing_a_primary_jpeg_thumbnail --ignored --test-threads=1
 ```
 
 只改[尼康 TIFF 适屏预览](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg)时，

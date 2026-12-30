@@ -6,6 +6,8 @@ use crate::types::{
 use crate::{CacheColorState, MediaError, SourceRevision};
 use image::{DynamicImage, metadata::Orientation};
 
+pub(super) const WORKSPACE_BYTES: usize = 16 * 1024 * 1024;
+
 pub(super) fn orient(
     image: &mut DynamicImage,
     facts: &mut ArtifactFacts,
@@ -93,7 +95,7 @@ pub(super) fn estimate(
 ) -> Result<usize, MediaError> {
     pixel_bytes(dimensions, bytes_per_pixel)?
         .checked_add(encoded_bytes)
-        .and_then(|n| n.checked_add(16 * 1024 * 1024))
+        .and_then(|n| n.checked_add(WORKSPACE_BYTES as u64))
         .and_then(|n| usize::try_from(n).ok())
         .ok_or(MediaError::InvalidMediaRequest)
 }

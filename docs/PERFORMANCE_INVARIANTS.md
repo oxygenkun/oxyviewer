@@ -127,6 +127,8 @@
   [大 TIFF 缩略图发布时](research/2026-12-30-gpui-neighbors.md#conversion-space-while-publishing-a-thumbnail)
   只有在缩放和编码缓冲区释放、PNG 已移入最终的共享缓冲区后才缩减预约。保留原文件映射和 PNG 的
   字节额度及原有槽位，等发布返回再归还。不得提前放行仍在使用的内存。
+  [JPEG 主图生成缩略图](research/2026-12-30-browse-pressure.md#releasing-jpeg-decode-space-before-publication)也只在编码完成后缩减预约，
+  仍保留整个源映射、成品、原 16 MiB 余量及转换槽位。内嵌候选的准入和回退保持不变。
   [大幅 TIFF 的 Full](research/2026-12-30-gpui-cancel.md#staging-a-large-tiff) 先确认预算上限并取得临时文件租约，
   再按原优先级申请转换额度。源映射和 PNG 编码完成后归还额度，再发布缓存。
   [分段计时](research/2026-12-30-gpui-neighbors.md#timing-the-tiff-upgrade)限已启用诊断的生产者，

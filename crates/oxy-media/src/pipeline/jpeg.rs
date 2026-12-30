@@ -130,15 +130,15 @@ pub(crate) fn thumbnail(
                     Err(error) => return Err(error),
                 }
             }
+            let reads = reader.into_inner();
             let conversion = plan_conversion(&primary, input.bytes(), cancellation)?;
             let queued = Instant::now();
-            let _permit = decode_control::acquire_conversion(priority, conversion.cost, &|| {
-                cancellation.is_cancelled()
-            })?;
+            let mut permit =
+                decode_control::acquire_conversion(priority, conversion.cost, &|| {
+                    cancellation.is_cancelled()
+                })?;
             queue_wait += queued.elapsed();
             check_source(path, source, cancellation)?;
-            reader.get_mut().bytes += length;
-            reader.get_mut().calls += 1;
             let EncodedJpegThumbnail {
                 mut facts,
                 bytes,
@@ -152,10 +152,21 @@ pub(crate) fn thumbnail(
                 cancellation,
             )?;
             facts.source.candidate_id = "primary".into();
+            let presentation = thumbnail_presentation(&primary, output_dimensions, presentation);
+            drop(primary);
+            // The decoder, pixels and encoder are gone. Keep the slot, source
+            // mapping, final shared JPEG and workspace allowance until publication.
+            permit.shrink_bytes_to(
+                input
+                    .bytes()
+                    .len()
+                    .saturating_add(bytes.len())
+                    .saturating_add(super::pixels::WORKSPACE_BYTES),
+            );
             let mut result = artifacts.publish(
                 bytes,
                 facts,
-                thumbnail_presentation(&primary, output_dimensions, presentation),
+                presentation,
                 JPEG_THUMBNAIL.into(),
                 level,
                 generation,
@@ -163,8 +174,8 @@ pub(crate) fn thumbnail(
             )?;
             result.diagnostics = Some(crate::types::PreviewDiagnostics {
                 backend: Some("jpeg-primary-thumbnail".into()),
-                source_read_bytes: Some(reader.get_ref().bytes),
-                source_read_calls: Some(reader.get_ref().calls),
+                source_read_bytes: Some(reads.bytes + length),
+                source_read_calls: Some(reads.calls + 1),
                 probe_ms: Some(probe_ms),
                 queue_wait_ms: Some(queue_wait.as_millis() as u64),
                 total_ms: Some(started.elapsed().as_millis() as u64),
@@ -460,6 +471,67 @@ pub(crate) fn decode_pixels(
 mod tests {
     use super::*;
     use image::DynamicImage;
+
+    #[test]
+    #[ignore = "requires DSCF1025.JPG, Nikon D850 TIFF and exclusive conversion slots (--test-threads=1)"]
+    fn publishing_a_primary_jpeg_thumbnail_leaves_room_for_a_d850_strip() {
+        use crate::types::{AssetKind, PreviewPriority};
+        use std::{cell::Cell, time::Duration};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let selected = root.join("nikon_d850.tif");
+        let neighbor = root.join("DSCF1025.JPG");
+        let token = CancellationToken::default();
+        let revision = SourceRevision::observe(&selected).unwrap();
+        let full = crate::TiffFull::open(&selected, &revision, &token)
+            .unwrap()
+            .unwrap();
+        // Sample the real reservation from inside a strip, independently of
+        // the JPEG run. Never wait on a second permit while holding the first.
+        let strip = Cell::new(None);
+        full.bgra_frame(0, 0, 1024, 1024, || {
+            if let Some((1, bytes)) = decode_control::conversion_usage() {
+                strip.set(Some(bytes));
+            }
+            false
+        })
+        .unwrap();
+        let strip = strip.get().unwrap();
+
+        let source = std::fs::read(&neighbor).unwrap();
+        let mapped = source.len();
+        let header = jpeg::probe(&mut Cursor::new(&source), mapped as u64, || false).unwrap();
+        assert!(header.previews.is_empty());
+        let peak = plan_conversion(&header, &source, &token).unwrap().cost;
+        drop(source);
+        assert!(peak + strip > decode_control::CONVERSION_BYTES);
+
+        let cache = tempfile::tempdir().unwrap();
+        let (preview, (slots, retained)) = decode_control::conversion_at_publication(|| {
+            crate::preview_for_app_with_completion(
+                &neighbor,
+                cache.path(),
+                RenderLevel::Thumbnail,
+                PreviewPriority::Preload,
+                AssetKind::Jpeg,
+                &token,
+            )
+            .unwrap()
+        });
+        assert_eq!(decode_control::conversion_usage(), Some((0, 0)));
+        let registry = crate::shared_resource_registry();
+        let id = preview.result.resource.unwrap().resource_id;
+        let lease = registry.resolve(&id).unwrap();
+        registry.release(&id);
+        let output = registry.materialize(&lease).unwrap().len();
+        drop(lease);
+        for completion in preview.completions {
+            completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        assert_eq!((preview.result.width, preview.result.height), (512, 384));
+        assert_eq!((slots, retained), (1, mapped + output + 16 * 1024 * 1024));
+        assert!(retained + strip <= decode_control::CONVERSION_BYTES);
+    }
 
     #[test]
     fn thumbnail_keeps_primary_display_geometry_separate_from_rounded_mpf_pixels() {

@@ -173,3 +173,67 @@ test does not load images or measure frame rate. The small regression
 originally observed nine scans where one sufficed. It now also checks
 tag aggregation, changing filters, a rating update, an equal-size
 selection replacement and returning from the loupe.
+
+## Releasing JPEG decode space before publication
+
+The primary JPEG thumbnail path held the entire conversion estimate
+while publishing the finished JPEG. At that point normalization has
+already returned its shared output, and the coefficient, resize and
+encoder buffers are gone. Discard the header reader's buffer after
+the embedded candidates, keep its read counters and release the
+parsed header after computing presentation. Shrink the permit once.
+Retain the whole mapped source, the encoded output, the existing
+16 MiB allowance and the slot until publication returns. Leave MPF
+candidates, fallback order and quality settings unchanged.
+
+The two [single-threaded camera tests](../PERF_E2E.md#网格与胶片栏快速检查)
+share a registry observer. In the new test measure the D850 strip
+permit in the native tile read, then independently sample publication
+of a 512 × 384 thumbnail from DSCF1025.JPG. That JPEG has no embedded
+preview candidate. The old build held 117,293,802 bytes at publication.
+The new build held **20,216,856 bytes** in the same one slot, including
+a 3,397,566-byte source and 42,074-byte result.
+
+| Concurrent demand | Before (bytes) | After (bytes) |
+|---|---:|---:|
+| Selected D850 1024 × 1024 strip | 163,030,528 | 163,030,528 |
+| Strip plus JPEG publication | 280,324,330 | 183,247,384 |
+| Remaining from 256 MiB | −11,888,874 | 85,188,072 |
+
+Both camera tests passed along with the five other JPEG checks
+including stale MPF recovery and progressive decoding. This removes
+a byte-limit conflict during thumbnail publication only. Both slots
+can still be busy during conversion. The calculation does not show
+how often these operations overlap in the viewer or how long a user
+waits for the next Full.
+
+### Window and camera cross-check
+
+Run GPUI Release with fresh local profiles, the preview trace and the
+lease trace. Use the same 60 Hz M1 and the Z50 JPEG, D850 TIFF and Fuji
+DSCF1025.JPG in that order. Request 100% after 0, 50 and 150 ms. A
+retains the full estimate and B releases the unused portion. The first
+JPEG had no base. The other two inputs had a base but no completed Full.
+In each case focus and viewport were observed on the same callback.
+
+| Run order | Response (ms) | Focus and viewport (ms) | Peak RSS (MiB) |
+|---|---|---|---:|
+| A1 | 131.36, 16.66, 16.69 | 314.70, 200.03, 100.01 | 657.4 |
+| B1 | 130.82, 16.64, 16.66 | 314.19, 49.96, 66.65 | 657.1 |
+| B2 | 120.93, 16.65, 16.66 | 304.26, 33.35, 66.66 | 657.4 |
+| A2 | 131.09, 16.67, 16.65 | 314.41, 33.34, 66.63 | 654.5 |
+
+The reverse pair nearly matched on both later images. There was no
+overlap between conversion permits in any of these four windows.
+OS cache was uncontrolled. No producer, lease or read was outstanding
+at exit. Keep the measured admission benefit separate from zoom latency.
+
+The sandboxed camera check could not access Metal. With device access,
+all three passed thumbnail, preview and Full readback and the individual
+800/150 ms preview budgets. The Fuji thumbnail took 37.12 ms and
+1.12 ms on repeat, the Z50 15.08 and 1.15 ms. The D850 took 17.71
+and 5.44 ms. Its repeat exceeds the [4 ms mixed-suite P95 reference](../PERFORMANCE.md#camera-service-budgets).
+These three single-file checks cannot establish a suite percentile.
+The grid and tags snapshots were identical to the earlier Release
+baseline. Eight pixels in the filter screenshot differed at the
+right edge scrollbar. All 40 tile and Metal edge checks passed.

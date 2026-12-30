@@ -315,6 +315,32 @@ pub(crate) fn conversion_usage() -> Option<(usize, usize)> {
     Some((state.active, state.active_bytes))
 }
 
+/// Observe a producer's actual handoff without waiting inside the registry.
+/// Fixture tests sharing the process-wide observer run one at a time.
+#[cfg(test)]
+pub(crate) fn conversion_at_publication<T>(publish: impl FnOnce() -> T) -> (T, (usize, usize)) {
+    use std::{cell::Cell, sync::Once};
+
+    thread_local! {
+        static AT_PUBLICATION: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    }
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        assert!(
+            crate::shared_resource_registry().observe_leases(|_, event| {
+                if matches!(event, crate::ResourceLeaseEvent::Published(_))
+                    && AT_PUBLICATION.get().is_some()
+                {
+                    AT_PUBLICATION.set(conversion_usage());
+                }
+            })
+        );
+    });
+    AT_PUBLICATION.set(Some((0, 0)));
+    let result = publish();
+    (result, AT_PUBLICATION.take().unwrap())
+}
+
 /// Shared admission for thumbnail pixel conversions. Estimated temporary bytes
 /// include input, decoder working set and output; retained browser images are
 /// intentionally outside this transient budget.
