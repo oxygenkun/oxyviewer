@@ -1,0 +1,81 @@
+# GPUI browsing with background work in progress
+
+## Reading summaries during a tag scan
+
+The [first cache](2026-12-30-gpui-delivery.md#reusing-a-vocabulary-between-batches)
+recounted every assignment after any database commit. The new regression
+`summary_vocabulary_survives_scans_but_observations_stay_fresh` reproduced
+this with just one embedded observation from another connection.
+
+The [tag schema](../../crates/oxy-core/src/tags/schema.rs) now records
+a single revision for the two tables read by `list_tags`. All inserts,
+updates and deletes advance it in the same transaction, including those
+from a second connection. Rolling back also rolls back the revision.
+The browse tree has a different dependency set. A change to assignment
+time or sibling order must reach the picker even when the tree stays put.
+The [reader](../../crates/oxy-core/src/tags.rs) checks that revision in
+the same snapshot as the assignments and embedded versions for this page.
+Only the ordered vocabulary and its lookup index are shared. The last
+consumer still controls their lifetime.
+
+Run `summary_vocabulary_cost` through the [short checks](../PERF_E2E.md#网格与胶片栏快速检查).
+Each run used a new temporary file on the same M1 Mac, with 1,000 tags
+and 100,000 synthetic assignments. After the first batch and 32 warm
+batches, commit one new nonempty observation before each of 32 more
+batches. Each batch reads 32 distinct photos. Finally update assignment
+times for one tag and verify the changed last use. The table shows ms
+from two ordinary Cargo test binaries in execution order. The scan
+columns time the reads only. Setup includes the bulk insert and commit.
+
+| Revision checked | Setup | First | Stable median | Scan median | Scan P95 | Slowest scan read | Sum of 32 scan reads | After assignment edit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whole database | 542.88 | 62.47 | 0.168 | 60.382 | 60.939 | 61.937 | 1934.30 | 60.23 |
+| Picker inputs | 583.64 | 62.05 | 0.171 | 0.178 | 0.238 | 0.285 | 6.00 | 60.84 |
+| Whole database | 606.54 | 62.30 | 0.172 | 60.599 | 64.792 | 66.414 | 1953.66 | 60.44 |
+| Picker inputs | 551.45 | 61.09 | 0.176 | 0.174 | 0.193 | 0.275 | 5.74 | 60.82 |
+
+This removes repeated aggregation during unrelated writes. The extra
+trigger runs once per changed picker row. Setup was slower in the first
+pair and faster in the second, so its cost is unresolved. A cold read or
+a change to effective assignments still needs a full aggregation. These
+measurements describe worker latency. They do not qualify window timing.
+
+The populated schema-2 fixture reopens twice and checks that the existing
+assignment, root, picker count and pending mirror survive initialization
+and cache clearing. A pinned WAL reader retains its prior vocabulary
+through a concurrent edit. After the snapshot closes it sees the updated
+usage time, order and count. The in-memory store uses the same rule.
+
+In Release the new reader took 28.02 ms for the first batch, 0.066 ms
+and 0.075 ms at the median on stable and interleaved batches and 25.21 ms
+after the assignment edit. The earlier table uses a different build.
+
+### Scanning 200 real JPEG paths
+
+On APFS, stage two directories of 100 different camera JPEGs with the
+same photos repeated in the child directory. Each path has an adjacent
+XMP with the same hierarchical tag. Use independent copies and a new
+profile per run. The ordinary test binaries both timed out at the
+8 s deadline on the first scan, including a repeat. Preserve those
+failures. Run `tag_scan_real_fixture` in Release for the full fixture.
+
+| Release run | Sidecars (ms) | Total first scan (ms) | Rescan (ms) | Tagged | Failed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| First | 207.42 | 6964.96 | 19.01 | 200 | 0 |
+| Same files | 127.23 | 6241.38 | 32.76 | 200 | 0 |
+| Same files, system counters enabled | 107.79 | 2587.91 | 15.17 | 200 | 0 |
+
+All rows use the new revision. OS file caching varied, so they cannot
+establish a change in scan time. The middle run completed the checks but
+the timing wrapper could not read system counters. The final run used
+the native environment and recorded 62,805 page faults. Each rescan
+used its own first scan's committed observations.
+
+A separate Release parser probe read the top-level 100 files (1,195 MiB)
+and produced 18,890 tags. The first pass took 2882 ms including 2824 ms
+locating segments and parsing the documents, with 19 ms extracting tags.
+The same mapping strategy took 317 ms after two further passes. A fresh
+APFS copy per mode gave 2560 ms with a sequential access hint, 2681 ms
+without a hint, 2788 ms requesting the first MiB and 2342 ms combining
+the hints. One pass each is inconclusive. No hint was enabled. Stopping
+at the first scan would miss [metadata between JPEG scans](../../crates/oxy-metadata-parser/src/jpeg.rs).

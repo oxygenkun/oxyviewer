@@ -6,6 +6,7 @@ measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-30 Windows browsing and zoom checks](2026-12-30-windows-browse.md)
 - [2026-12-30 macOS and Windows browsing paths](2026-12-30-browse-platforms.md)
+- [2026-12-30 GPUI browsing with background work in progress](2026-12-30-gpui-foreground.md)
 - [2026-12-30 GPUI zoom callbacks and pending updates](2026-12-30-gpui-delivery.md)
 - [2026-12-30 Returning to a RAW during development in GPUI](2026-12-30-gpui-return.md)
 - [2026-12-30 GPUI thumbnail admission and Full priority](2026-12-30-gpui-admission.md)

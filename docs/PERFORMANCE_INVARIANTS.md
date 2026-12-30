@@ -87,7 +87,8 @@
 - GPUI 批量标签写入成功后，对操作时确定的目标[一次更新可见集合](research/2026-12-29-gpui-window.md#updating-a-filtered-selection)。
   每项仍须向 Core 复核，手动移除标签不能抹去其他来源。同批元数据与标签按最终状态筛选，
   标签代次过期时仍应用有效元数据，重新请求受影响的标签。
-  摘要只在同一固定只读连接的数据库版本不变时[复用词表](research/2026-12-30-gpui-delivery.md#reusing-a-vocabulary-between-batches)。
+  摘要只在同一资料库的[词表修订号](research/2026-12-30-gpui-foreground.md#reading-summaries-during-a-tag-scan)不变且仍有读者时复用词表和索引。
+  标签定义和有效关联的增删改在同一事务内推进修订号，包括单独调整排序或使用时间。索引和内嵌观察值不改变词表。
   路径关联和内嵌版本每批按同一快照读取。换目录后重新同步父子关系，恢复筛选时复核标签 ID。
   可见项与重试重叠时只请求一次。后到的新失败、修改和扫描仍能重新安排读取。
   [仅标签待读的行积压](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，

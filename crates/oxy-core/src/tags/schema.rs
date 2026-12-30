@@ -35,6 +35,8 @@ crate::storage::table::tables! {
         "asset_path TEXT NOT NULL, tag_id INTEGER NOT NULL REFERENCES custom_tags(id) ON DELETE CASCADE,
          source_kind TEXT NOT NULL CHECK(source_kind IN ('manual','sidecar','person')),
          source_id TEXT NOT NULL DEFAULT '', PRIMARY KEY(asset_path,tag_id,source_kind,source_id)";
+    marker create tag_vocabulary_revision =
+        "id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL";
 }
 
 pub(crate) fn initialize(connection: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
@@ -44,5 +46,20 @@ pub(crate) fn initialize(connection: &rusqlite::Connection) -> Result<(), rusqli
         CREATE INDEX IF NOT EXISTS tag_observations_nonempty ON tag_observations(asset_path)
           WHERE keywords != '[]' OR hierarchical != '[]';
         CREATE INDEX IF NOT EXISTS asset_tags_tag ON asset_tags(tag_id,asset_path);
-        CREATE INDEX IF NOT EXISTS asset_tag_sources_tag ON asset_tag_sources(tag_id,source_kind,asset_path);")
+        CREATE INDEX IF NOT EXISTS asset_tag_sources_tag ON asset_tag_sources(tag_id,source_kind,asset_path);
+        INSERT OR IGNORE INTO tag_vocabulary_revision(id,revision) VALUES(1,0);")?;
+
+    // list_tags reads only these two tables. Track all writers, including
+    // cascades and other processes, in the transaction that changed the rows.
+    for table in ["custom_tags", "asset_tags"] {
+        for action in ["INSERT", "UPDATE", "DELETE"] {
+            connection.execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS tag_vocabulary_{table}_{action}
+                 AFTER {action} ON {table} BEGIN
+                 UPDATE tag_vocabulary_revision SET revision=revision+1 WHERE id=1;
+                 END;"
+            ))?;
+        }
+    }
+    Ok(())
 }

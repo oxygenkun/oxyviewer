@@ -930,6 +930,10 @@ requests at admission, before metadata and file caches.
 
 ### Reusing a vocabulary between batches
 
+The first version below used the database-wide version. See the
+[scan comparison](2026-12-30-gpui-foreground.md#reading-summaries-during-a-tag-scan)
+for the replacement and the remaining cost after an assignment edit.
+
 Each group of 32 GPUI summaries formerly called `list_tags`, counting
 every assignment in the database, resolving paths and building the
 ID-to-position index again. [Core](../../crates/oxy-core/src/tags.rs)

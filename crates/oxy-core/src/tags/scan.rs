@@ -1171,7 +1171,7 @@ mod tests {
             let connection = store.write();
             crate::library::repo::insert_root(&connection, &temp.path().to_string_lossy()).unwrap();
             // A populated schema-2 store as it appeared before tag browsing.
-            let triggers = connection.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'tag_browse_%'").unwrap()
+            let triggers = connection.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND (name GLOB 'tag_browse_*' OR name GLOB 'tag_vocabulary_*')").unwrap()
                 .query_map([], |row| row.get::<_, String>("name")).unwrap()
                 .collect::<Result<Vec<_>, _>>().unwrap();
             for trigger in triggers {
@@ -1182,6 +1182,7 @@ mod tests {
             connection
                 .execute_batch(
                     "DROP TABLE tag_observations; DROP TABLE tag_browse_revision;
+                     DROP TABLE tag_vocabulary_revision;
                      DROP TABLE embedded_metadata_cache",
                 )
                 .unwrap();
@@ -1189,6 +1190,9 @@ mod tests {
         for _ in 0..2 {
             let store = Arc::new(Store::open(&db).unwrap());
             let tags = Tags::new(store.clone());
+            let original = tags.summaries(vec![asset.clone()]).unwrap();
+            assert_eq!(original.vocabulary[0].usage_count, Some(1));
+            assert_eq!(original.assets[0].ids, [original.vocabulary[0].id]);
             {
                 let mut connection = store.write();
                 connection.execute("INSERT INTO tag_observations(asset_path,source_size,source_modified,keywords)
@@ -1226,6 +1230,8 @@ mod tests {
                 tags.pending_tag_sync_paths().unwrap(),
                 std::slice::from_ref(&asset)
             );
+            let refreshed = tags.summaries(vec![asset.clone()]).unwrap();
+            assert!(Arc::ptr_eq(&original.vocabulary, &refreshed.vocabulary));
         }
     }
 }

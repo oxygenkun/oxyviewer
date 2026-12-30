@@ -154,13 +154,20 @@ The search-row settings control saves the selected ordering locally across resta
 For a nonempty search without an exact tag name/path match, the search row offers
 one-click creation and assignment (including hierarchical paths); there is no
 separate creation footer. Creation errors preserve the search for retry.
-`CustomTag.usageCount` counts current effective image assignments globally;
+`CustomTag.usageCount` counts current effective image assignments globally.
 `lastUsedAt` is the latest `asset_tags.assigned_at` among those assignments
 (including imported and person-derived assignments). Removing assignments updates
-both projections; they are not a lifetime usage log. Neither projection changes
-the schema or user facts. Tree ordering compares path segments, keeps parents
+both projections. Tree ordering compares path segments, keeps parents
 before descendants, and sorts siblings by name. Search matches full tag paths
 in every mode.
+
+The [picker revision](../research/2026-12-30-gpui-foreground.md#reading-summaries-during-a-tag-scan)
+is a tag-owned marker in schema 2. Opening an existing compatible store adds
+the marker and triggers in the schema transaction without rewriting any
+assignments. Changes to `custom_tags` or `asset_tags` advance it atomically.
+Cache clears preserve it. The revision, current assignments and embedded
+observations are read in one snapshot. A revision match permits reuse of
+the ordered vocabulary alone. Usage totals remain derived from effective rows.
 
 ### Deferred tag deletion
 

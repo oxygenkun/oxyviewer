@@ -242,6 +242,14 @@ pub fn source_kinds(
         .collect::<Result<Vec<_>, _>>()?)
 }
 
+pub(super) fn vocabulary_revision(connection: &Connection) -> Result<i64, StoreError> {
+    Ok(connection.query_row(
+        "SELECT revision FROM tag_vocabulary_revision WHERE id=1",
+        [],
+        |row| row.get("revision"),
+    )?)
+}
+
 /// The whole vocabulary, ordered by parent then position, with each tag's
 /// materialized `parent|parent|name` path filled in.
 pub fn list_tags(connection: &Connection) -> Result<Vec<CustomTag>, StoreError> {

@@ -1173,12 +1173,12 @@ node --test --test-name-pattern='HEIF completion' tests/perf/preview-work.test.m
 
 只改[标签摘要与筛选](research/2026-12-30-gpui-delivery.md#reusing-a-vocabulary-between-batches)时，
 按需选词表、索引筛选或重试用例。第二条仅在修改词表读取时使用，隔离生成十万条关联，
-单列首批、32 个后续批次和另一次写入后的首批。耗时用于同机对照，未设时间断言。
+单列初始化、首批、32 个稳定批次、[每批前写一次观察值](research/2026-12-30-gpui-foreground.md#reading-summaries-during-a-tag-scan)的 32 批及改动有效关联后的首批。耗时用于同机对照，未设时间断言。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --lib --bin oxyviewer-gpui -- \
-  summary_vocabulary_ summaries_preserve_vocabulary indexed_filters_ path_filters_keep summary_retry_ summary_rows_
-cargo test --locked --workspace --features oxy-core/contracts --lib -- --ignored --nocapture summary_vocabulary_cost
+  summary_vocabulary_ summaries_preserve_vocabulary tag_cache_tables_are_added indexed_filters_ path_filters_keep summary_retry_ summary_rows_
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --lib -- --ignored --nocapture summary_vocabulary_cost
 ```
 
 只改[慢读期间的摘要预热](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker)时，第一条复核读取受阻、选中详情和切目录。

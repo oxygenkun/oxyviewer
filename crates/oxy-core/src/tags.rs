@@ -54,7 +54,7 @@ pub struct Tags {
 }
 
 struct CachedVocabulary {
-    version: i64,
+    revision: i64,
     vocabulary: Weak<TagVocabulary>,
 }
 
@@ -129,32 +129,24 @@ impl Tags {
         )?)
     }
 
-    // Store::read uses one fixed WAL reader. data_version is only comparable
-    // on that connection, and misses same-connection writes in memory.
-    // The browse revision alone does not cover sort order or assignment times.
+    // Use the same snapshot as the per-photo rows. Indexing and embedded
+    // observations change the browse view without changing picker statistics.
     fn vocabulary_for_snapshot(
         &self,
         snapshot: &rusqlite::Transaction<'_>,
     ) -> Result<Arc<TagVocabulary>, StoreError> {
-        let version = if snapshot.is_readonly(rusqlite::MAIN_DB)? {
-            Some(snapshot.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))?)
-        } else {
-            None
-        };
-        if let Some(version) = version
-            && let Some(cached) = self.summary_vocabulary.lock().as_ref()
-            && cached.version == version
+        let revision = repo::vocabulary_revision(snapshot)?;
+        if let Some(cached) = self.summary_vocabulary.lock().as_ref()
+            && cached.revision == revision
             && let Some(vocabulary) = cached.vocabulary.upgrade()
         {
             return Ok(vocabulary);
         }
         let vocabulary = Arc::new(TagVocabulary::from(repo::list_tags(snapshot)?));
-        if let Some(version) = version {
-            *self.summary_vocabulary.lock() = Some(CachedVocabulary {
-                version,
-                vocabulary: Arc::downgrade(&vocabulary),
-            });
-        }
+        *self.summary_vocabulary.lock() = Some(CachedVocabulary {
+            revision,
+            vocabulary: Arc::downgrade(&vocabulary),
+        });
         Ok(vocabulary)
     }
 
@@ -1017,6 +1009,51 @@ mod tests {
     }
 
     #[test]
+    fn summary_vocabulary_survives_scans_but_observations_stay_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tags.sqlite");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let tags = Tags::new(Arc::clone(&store));
+        let tag = tags.create_custom_tag(None, "First").unwrap();
+        let photo = PathBuf::from("a.jpg");
+        let one = tags.summaries(vec![photo.clone()]).unwrap();
+        let other = rusqlite::Connection::open(&db).unwrap();
+        other
+            .execute_batch(
+                "INSERT INTO tag_observations(asset_path,source_size,source_modified,keywords)
+                 VALUES('a.jpg',42,1,'[\"camera\"]');
+                 BEGIN;
+                 INSERT INTO asset_tags(asset_path,tag_id) SELECT 'a.jpg',id FROM custom_tags;
+                 ROLLBACK;",
+            )
+            .unwrap();
+        let two = tags.summaries(vec![photo.clone()]).unwrap();
+        assert!(Arc::ptr_eq(&one.vocabulary, &two.vocabulary));
+        assert_eq!(one.assets[0].embedded_version, None);
+        assert_eq!(two.assets[0].embedded_version, Some((42, 1)));
+        assert!(two.assets[0].ids.is_empty());
+
+        tags.set_asset_tag(std::slice::from_ref(&photo), tag.id, true)
+            .unwrap();
+        let assigned = tags.summaries(vec![photo.clone()]).unwrap();
+        assert_eq!(assigned.vocabulary[0].usage_count, Some(1));
+        assert_eq!(assigned.assets[0].ids, [tag.id]);
+        store.clear_rebuildable_cache().unwrap();
+        let cleared = tags.summaries(vec![photo.clone()]).unwrap();
+        assert!(Arc::ptr_eq(&assigned.vocabulary, &cleared.vocabulary));
+        assert_eq!(cleared.assets[0].embedded_version, None);
+        assert_eq!(cleared.assets[0].ids, [tag.id]);
+
+        tags.set_asset_tag(std::slice::from_ref(&photo), tag.id, false)
+            .unwrap();
+        let unassigned = tags.summaries(vec![photo.clone()]).unwrap();
+        assert_eq!(unassigned.vocabulary[0].usage_count, Some(0));
+        assert!(unassigned.assets[0].ids.is_empty());
+        other.execute("DELETE FROM custom_tags", []).unwrap();
+        assert!(tags.summaries(vec![photo]).unwrap().vocabulary.is_empty());
+    }
+
+    #[test]
     #[ignore = "measures repeated grid batches over 100,000 synthetic tag assignments"]
     fn summary_vocabulary_cost() {
         use std::time::Instant;
@@ -1024,6 +1061,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(Store::open(&dir.path().join("tags.sqlite")).unwrap());
         let tags = Tags::new(Arc::clone(&store));
+        let seed = Instant::now();
         store
             .write()
             .execute_batch(
@@ -1037,6 +1075,7 @@ mod tests {
              COMMIT;",
             )
             .unwrap();
+        let seed = seed.elapsed().as_micros();
         let batch = |start| {
             let paths = (start..start + 32)
                 .map(|i| PathBuf::from(format!("photo-{i}.jpg")))
@@ -1059,13 +1098,30 @@ mod tests {
             visible = next;
         }
         assert_eq!(visible[0].usage_count, Some(100));
+        let mut scanning = Vec::new();
+        for i in 33..=64 {
+            store
+                .write()
+                .execute(
+                    "INSERT INTO tag_observations(asset_path,source_size,source_modified,keywords)
+                     VALUES('photo-'||?1||'.jpg',42,1,'[\"camera\"]')",
+                    [i * 32],
+                )
+                .unwrap();
+            let (next, us) = batch(i * 32);
+            scanning.push(us);
+            visible = next;
+        }
+        assert_eq!(visible[0].usage_count, Some(100));
         store
             .write()
             .execute("UPDATE asset_tags SET assigned_at=1 WHERE tag_id=1", [])
             .unwrap();
         let (updated, after_write) = batch(0);
         assert_eq!(updated[0].last_used_at, Some(1));
-        eprintln!("summary vocabulary us first={first} warm={warm:?} after_write={after_write}");
+        eprintln!(
+            "summary vocabulary us seed={seed} first={first} warm={warm:?} scanning={scanning:?} after_write={after_write}"
+        );
     }
 
     #[test]
