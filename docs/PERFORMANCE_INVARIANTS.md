@@ -100,6 +100,7 @@
   [保留多选统计](research/2026-12-29-gpui-stages.md#unchanged-marks-in-newer-summaries)。标签仍单独核对。
   筛选后[状态栏的多选数量](research/2026-12-30-browse-pressure.md#counting-selected-photos-in-a-filtered-grid)和检查器共用失效条件。
   只读数量时不提前汇总标签。检查器须补齐缺失的标记，切换同样大小的选区也要重新核对。
+  汇总时可[从较小集合求交集](research/2026-12-31-gpui-revisions.md#filtered-selections)，不改变批量命令的目标顺序。
 
 - 手动标签扫描核对[缺失分支](research/2026-12-29-browse-admission.md#between-missing-tag-branches)
   时，在逐个复查路径前让行。等待期间不占用读写连接和快照锁。恢复后复核取消和路径，

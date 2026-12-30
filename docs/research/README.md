@@ -4,6 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-31 GPUI filtered selections, last mark delivery and Full tile release](2026-12-31-gpui-revisions.md)
 - [2026-12-30 GPUI burst pages, interrupted comparisons and saved zoom pairs](2026-12-30-gpui-browse-checks.md)
 - [2026-12-30 Windows browsing and zoom checks](2026-12-30-windows-browse.md)
 - [2026-12-30 macOS and Windows browsing paths](2026-12-30-browse-platforms.md)

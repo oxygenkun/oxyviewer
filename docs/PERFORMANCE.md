@@ -202,7 +202,9 @@ versions in one read snapshot. [Rows already in a metadata batch](research/2026-
 leave the tag refresh queue before dispatch. Edits during the read can
 queue them again. The next batch checks usage again. Receiving the
 same Ready projection through both the inbox and batch reply invalidates
-selection statistics only once.
+selection statistics only once. On a cache miss, the status count and
+inspector [intersect the selection with the filtered list](research/2026-12-31-gpui-revisions.md#filtered-selections)
+by iterating the smaller set. Counting alone skips tag aggregation.
 [Scanning another directory](research/2026-12-29-grid-work.md#scanning-a-different-folder)
 refreshes global tag counts without restarting the active non-recursive
 snapshot's metadata pass. Same-directory scans, unknown scope, cross-folder

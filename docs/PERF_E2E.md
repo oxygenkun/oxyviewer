@@ -526,6 +526,8 @@ cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/qua
 日常入口已覆盖选择变化和摘要失效。要测十万条合成路径，可单跑
 `cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- filtered_target_count --include-ignored --nocapture --test-threads=1`。
 核对 `scans=1` 和筛选结果，计时只覆盖查询。
+若关注[连续修订时的重新计数](research/2026-12-31-gpui-revisions.md#filtered-selections)，
+把过滤词换成 `filtered_selection_update_cost`，检查 32 对计数及每次修订后的耗时。
 
 只改 [Full 临时图升级优先级](research/2026-12-30-gpui-neighbors.md#promoting-the-next-full-call)时，
 普通合并、撤回与再次提级已由上面的 `promoted_full_joins` 覆盖。需要实拍时，另跑

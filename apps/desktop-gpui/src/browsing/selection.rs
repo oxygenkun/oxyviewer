@@ -50,6 +50,24 @@ impl Grid {
         )
     }
 
+    // Both summaries are order independent. After a large range selection,
+    // a narrow filter can leave only a handful of rows to check per revision.
+    fn visit_filtered_selection(&self, visible: &[usize], visit: impl FnMut(usize)) {
+        if visible.len() < self.selected.len() {
+            visible
+                .iter()
+                .copied()
+                .filter(|i| self.selected.contains(i))
+                .for_each(visit);
+        } else {
+            self.selected
+                .iter()
+                .copied()
+                .filter(|i| visible.binary_search(i).is_ok())
+                .for_each(visit);
+        }
+    }
+
     pub fn target_count(&self, session: &Session) -> usize {
         if !self.shown {
             return usize::from(session.current().is_some());
@@ -68,11 +86,8 @@ impl Grid {
         // existing selection cache without collecting the inspector's tags.
         #[cfg(test)]
         FILTERED_COUNT_SCANS.set(FILTERED_COUNT_SCANS.get() + 1);
-        let count = self
-            .selected
-            .iter()
-            .filter(|i| session.visible.binary_search(i).is_ok())
-            .count();
+        let mut count = 0;
+        self.visit_filtered_selection(&session.visible, |_| count += 1);
         // A caller can still hold the previous summary across a filter edit.
         if let Ok(mut cached) = self.summary.try_borrow_mut() {
             *cached = Summary {
@@ -96,11 +111,7 @@ impl Grid {
                 key,
                 ..Default::default()
             };
-            let filtered = self.shown && session.filtered();
             let mut add = |i: usize| {
-                if filtered && session.visible.binary_search(&i).is_err() {
-                    return;
-                }
                 let mark = &session.marks[i];
                 result.has_color |= mark.color.as_ref().is_some_and(|c| !c.is_empty());
                 if result.count == 0 {
@@ -130,7 +141,9 @@ impl Grid {
                     *result.tags.entry(tag).or_default() += 1;
                 }
             };
-            if self.shown {
+            if self.shown && session.filtered() {
+                self.visit_filtered_selection(&session.visible, add);
+            } else if self.shown {
                 self.selected.iter().copied().for_each(add);
             } else if let Some(i) = session.selected {
                 add(i);
@@ -143,6 +156,89 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_selection_excludes_unselected_matches_across_mark_updates() {
+        let mut s = Session::default();
+        for i in 0..9 {
+            let ext = if i % 3 == 0 { "jpg" } else { "png" };
+            s.push(format!("{i}.{ext}").into(), Default::default());
+        }
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        grid.select(&s.visible, 0, false, false);
+        grid.select(&s.visible, 5, true, false);
+        s.selected = Some(5);
+        s.marks[0].tags.push(7);
+        s.marks[3].tags.push(7);
+        s.marks[5].rating = 4;
+        s.marks[6].rating = 5;
+        s.filter("jpg".into());
+        assert_eq!(grid.target_count(&s), 2);
+        assert!(grid.summary(&s).assigned(7));
+        assert_eq!(grid.summary(&s).rating, Some(0));
+        s.marks[3].tags.clear();
+        s.marks[3].rating = 2;
+        s.refresh_match(3);
+        assert!(grid.summary(&s).partial(7));
+        assert!(grid.summary(&s).mixed);
+        assert_eq!(grid.target_count(&s), 2);
+        grid.shown = false;
+        assert_eq!(grid.summary(&s).rating, Some(4));
+        assert_eq!(grid.target_count(&s), 1);
+    }
+
+    #[test]
+    #[ignore = "compare filtered counts across 32 mark revisions after selecting 100,000 photos"]
+    fn filtered_selection_update_cost() {
+        use std::time::Instant;
+        let mut s = Session::default();
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        for i in 0..100_000 {
+            let ext = if i % 1_000 == 0 { "jpg" } else { "png" };
+            s.push(format!("{i}.{ext}").into(), Default::default());
+        }
+        grid.select(&s.visible, 0, false, false);
+        grid.select(&s.visible, 99_999, true, false);
+        s.filter("jpg".into());
+        FILTERED_COUNT_SCANS.set(0);
+        for step in 0..32 {
+            s.marks[step].rating = 3;
+            s.refresh_match(step);
+            let full = || {
+                let start = Instant::now();
+                let count = grid
+                    .selected
+                    .iter()
+                    .filter(|i| s.visible.binary_search(i).is_ok())
+                    .count();
+                assert_eq!(count, 100);
+                start.elapsed()
+            };
+            let filtered = || {
+                let start = Instant::now();
+                assert_eq!(grid.target_count(&s), 100);
+                start.elapsed()
+            };
+            let (before, after) = if step % 2 == 0 {
+                (full(), filtered())
+            } else {
+                let after = filtered();
+                (full(), after)
+            };
+            println!(
+                "filtered_selection_update step={step} full_ns={} filtered_ns={}",
+                before.as_nanos(),
+                after.as_nanos()
+            );
+        }
+        assert_eq!(FILTERED_COUNT_SCANS.get(), 32);
+    }
 
     #[test]
     fn filtered_target_count_reuses_the_selection_without_reading_marks() {
