@@ -499,3 +499,49 @@ by ImageIO. In the longer SMB control a native decode alone took
 456 ms. There is no consistent evidence for lowering background
 concurrency. Repeat with independently stored files, separate
 foreground and scan volumes and an actual removable drive.
+
+## Reading the HEIF handoff after native completion
+
+The [GPUI timeline](../../tests/perf/gpui-zoom-report.mjs) adds
+`heif.tileHandoff` when the [native session](../../tests/perf/preview-work.mjs)
+has one matching generation, one release for a fully taken store, and
+a complete queue summary with sent tiles from the same Full. Missing,
+ambiguous or inconsistent evidence leaves the breakdown absent. The
+original total remains independently available.
+
+The first segment runs from native completion to the store release
+notice. The notice can wait for the publication callback to return.
+The second segment is the signed difference between that notice and
+the queue summary. A negative value means the notice arrived later.
+The summary follows the last tile and Complete and precedes sending
+Finished. The third segment ends at the UI merge. It includes delivery
+and scheduling. These clocks cannot identify GPU time, the exact
+last take or physical presentation. In five window samples the Full
+worker ended after the merge.
+
+Reprocessing 132 original logs yielded 408 reconciled totals in integer
+microseconds. All previously reported fields were unchanged. The
+[60 Hz window](#hif-in-a-60-hz-window) and [offscreen](#release-and-pixel-checks)
+groups each contain 180 observations. The other 48 were mixed workloads.
+The two experiments use different A/B pairs. Keep them separate.
+Each row below gives P50/P95 in µs for 30 independent visits.
+
+| Mode | HIF | Build | Complete to notice | Summary minus notice | Summary to merge | Total |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Window | 449 | A | 145/735 | 15/32 | 7/35 | 183/824 |
+| Window | 449 | B | 52/309 | 12/66 | 7/18 | 75/327 |
+| Window | 511 | A | 76/150 | 14/26 | 3/12 | 98/174 |
+| Window | 511 | B | 50/91 | 10/13 | 4/10 | 65/107 |
+| Window | 526 | A | 74/196 | 14/27 | 3/34 | 93/219 |
+| Window | 526 | B | 58/117 | 10/11 | 4/11 | 74/132 |
+| Offscreen | 449 | A | 66115/72246 | 13/15 | 17206/18501 | 83884/90249 |
+| Offscreen | 449 | B | 70631/76283 | 24/29 | 17085/18353 | 87012/94128 |
+| Offscreen | 511 | A | 69183/83532 | 13/15 | 16702/18895 | 85720/100246 |
+| Offscreen | 511 | B | 70131/83903 | 14/15 | 17141/18693 | 88323/101161 |
+| Offscreen | 526 | A | 72580/84300 | 13/15 | 17379/18830 | 89645/101251 |
+| Offscreen | 526 | B | 70080/78678 | 13/16 | 17359/18660 | 87075/96580 |
+
+The final interval has a median of 3–7 µs in these windows and
+16.7–17.4 ms in the offscreen replay. Keep the window measurements
+for frame decisions. A slower offscreen tail alone cannot justify a
+change to how many tiles the live viewer receives per frame.

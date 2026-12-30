@@ -665,6 +665,25 @@ const storeEvents = [
 ];
 const taken = "500 event=heif_store_released session=heif-1 generation=8 reason=taken discarded=0";
 
+test("links the exact HEIF completion clock only to a single matching taken notice", () => {
+  const complete = "400 event=heif_complete id=full-7";
+  const read = (...extra) => nativeZoomSessions(nativeTrace(...storeEvents, ...extra)).heif.get("full-7");
+  const session = read(taken, complete);
+  assert.deepEqual(session.tileCompletion, { completeUs: 400, noticeUs: 500 });
+  assert.ok(!("tileCompletion" in session.timings));
+  assert.deepEqual(read(taken, complete.replace("400", "500")).tileCompletion, { completeUs: 500, noticeUs: 500 });
+  for (const other of [[], [complete, complete], [complete.replace("full-7", "full-8")],
+    [complete.replace("400", "149")], [complete.replace("400", "501")], [complete.replace("400", "4e2")]]) {
+    const invalid = read(taken, ...other);
+    assert.equal(invalid.tileCompletion, undefined);
+    assert.deepEqual(invalid.timings.tileStore, session.timings.tileStore);
+  }
+  for (const end of [taken.replace("generation=8", "generation=9"), taken.replace("heif-1", "heif-2"),
+    taken.replace("taken", "cancelled"), taken.replace("taken", "replaced"), taken.replace("taken", "shutdown")]) {
+    assert.equal(read(end, complete).tileCompletion, undefined);
+  }
+});
+
 test("matches HEIF tile stores across reordered rows without treating worker exit as release", () => {
   const events = [...storeEvents, taken, "540 event=session_end id=full-7 cancelled=false",
     "200 event=heif_request id=private generation=8 purpose=Selected",

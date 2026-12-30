@@ -524,13 +524,28 @@ function observedTileQueue(pair) {
     bytes % 4 === 0 && bytes >= 4 * tiles && bytes <= tileBytes * tiles;
   if (lastBytes > peakBytes || !fits(peakBytes, tilesAtPeak) || !fits(lastBytes, lastTiles)) return;
   const queue = { slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles };
-  if (workerCapacity === undefined) return sent ? queue : undefined;
+  if (workerCapacity === undefined) return sent ? { us, queue } : undefined;
   const totalCapacity = queuedCapacity + workerCapacity;
   if (!Number.isSafeInteger(totalCapacity) || totalCapacity < peakBytes || workerCapacity < 4 ||
       queuedTiles > Math.min(slots, sent) || queuedCapacity < queuedTiles * 4 ||
       (!queuedTiles && queuedCapacity)) return;
   queue.beforeSend = { queuedCapacity, queuedTiles, workerCapacity, totalCapacity };
-  return queue;
+  return { us, queue };
+}
+
+// On success the queue summary follows the last tile send and receipt of
+// Complete. It precedes sending Finished. The store notice can race both
+// the summary and the UI merge, so preserve the sign of that difference.
+function heifTileHandoff(pair, completion, summary) {
+  if (!completion || !summary?.queue.sent || !Number.isSafeInteger(pair.FullMerged)) return;
+  const { completeUs, noticeUs } = completion;
+  if (summary.us < completeUs || summary.us > pair.FullMerged ||
+      ("SelectionEnded" in pair && elapsedMs(pair.FullMerged, pair.SelectionEnded) === null)) return;
+  return {
+    completeToStoreNoticeUs: noticeUs - completeUs,
+    queueSummaryMinusStoreNoticeUs: summary.us - noticeUs,
+    queueSummaryToMergeUs: pair.FullMerged - summary.us,
+  };
 }
 
 // The producer can stop after the focus group. These timestamps describe
@@ -663,7 +678,8 @@ function timeline(results, requests, trace, senders) {
     const cancelled = cancelledRegions(pair);
     const artifact = "strip" in pair ? undefined : artifactDelivery(pair, at);
     const tiffStrip = tiffStripDelivery(pair, at);
-    const tileQueue = observedTileQueue(pair);
+    const summary = observedTileQueue(pair);
+    const tileHandoff = heifTileHandoff(pair, heif?.tileCompletion, summary);
     const ended = at("SelectionEnded");
     const worker = at("FullWorkerEnded");
     const tracked = "SelectionEnded" in pair || "FullWorkerEnded" in pair;
@@ -681,14 +697,15 @@ function timeline(results, requests, trace, senders) {
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
       ...(artifact && { artifact }),
       ...(tiffStrip && { tiffStrip }),
-      ...(tileQueue && { tileQueue }),
+      ...(summary && { tileQueue: summary.queue }),
       ...(neighbors.length && { neighborProducers: neighbors }),
       ...(cancelled.length && { cancelledRegions: cancelled }),
       ...(pair.views && { views: pair.views }),
       loupe: request("loupe"), full: request("full"),
       heif: heif ? { atMs: at("heif"), queueMs: heif.queueMs, workerMs: heif.workerMs,
         requestToCancelMs: heif.requestToCancelMs ?? null,
-        ...(heif.cancelToEndMs !== undefined && { cancelToEndMs: heif.cancelToEndMs }), ...heif.timings } : null,
+        ...(heif.cancelToEndMs !== undefined && { cancelToEndMs: heif.cancelToEndMs }), ...heif.timings,
+        ...(tileHandoff && { tileHandoff }) } : null,
     };
   });
 }

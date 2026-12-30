@@ -240,7 +240,7 @@ function storeSizes(end, discarded) {
 
 // Store release can precede worker exit (Take) or follow it by a later
 // session (Shared). A store binding alone cannot establish a release.
-function tileStoreTiming(request, start, store, stores) {
+function tileStoreTiming(request, start, store, stores, complete) {
   if (!store || store.malformed || request.malformed || start.malformed ||
       !["Take", "Shared"].includes(store.access) || !isU64(/^heif-([1-9]\d*)$/.exec(store.session)?.[1]) ||
       !isU64(store.generation) || store.generation !== request.generation) return;
@@ -249,7 +249,7 @@ function tileStoreTiming(request, start, store, stores) {
   const requested = quantity(request.us), started = quantity(start.us), bound = quantity(store.us);
   if (!(requested <= started && started <= bound)) return;
   const { access } = store;
-  const unknown = { access, requestToReleaseMs: null, reason: null, discarded: null };
+  const unknown = { tileStore: { access, requestToReleaseMs: null, reason: null, discarded: null } };
   const ends = events.filter(row => row.event === "heif_store_released");
   if (ends.length !== 1 || ends[0].malformed || ("id" in ends[0] && ends[0].id !== request.id)) return unknown;
   const [{ reason, discarded, us }] = ends;
@@ -258,8 +258,13 @@ function tileStoreTiming(request, start, store, stores) {
       !["taken", "cancelled", "replaced", "shutdown"].includes(reason) ||
       (access === "Shared" && (reason === "taken" || reason === "cancelled")) ||
       (reason === "taken" && count !== 0)) return unknown;
-  return { access, requestToReleaseMs: (released - requested) / 1000, reason, discarded: count,
+  const tileStore = { access, requestToReleaseMs: (released - requested) / 1000, reason, discarded: count,
     ...storeSizes(ends[0], count) };
+  // The native completion callback holds the observer through publication.
+  // Keep its exact clock for GPUI, even if notification follows the UI merge.
+  const completeUs = quantity(complete?.us);
+  const taken = reason === "taken" && bound <= completeUs && completeUs <= released;
+  return { tileStore, ...(taken && { tileCompletion: { completeUs, noticeUs: released } }) };
 }
 
 // A native HEIF session can stream before decode finishes. Keep producer and
@@ -280,8 +285,8 @@ function heifSessions(rows) {
     const complete = one("heif_complete");
     const duration = key => /^\d+$/.test(complete?.[key]) ? Number(complete[key]) : null;
     const selection = /^full-(\d+)$/.exec(id)?.[1];
-    const tileStore = !byStage.has("request") &&
-      tileStoreTiming(one("heif_request"), one("session_start"), one("heif_store"), stores);
+    const store = !byStage.has("request") &&
+      tileStoreTiming(one("heif_request"), one("session_start"), one("heif_store"), stores, complete);
     const timings = {
       selection: selection ? Number(selection) : null,
       attempts: byStage.get("heif_attempt")?.length ?? null,
@@ -295,7 +300,7 @@ function heifSessions(rows) {
       mergeToFocusMs: ms("FirstTileMerged", "FocusProxy"),
       focusToViewportMs: ms("FocusProxy", "ViewportProxy"),
       completeToFullMergeMs: ms("heif_complete", "FullMerged"),
-      ...(tileStore && { tileStore }),
+      ...(store && { tileStore: store.tileStore }),
       ...consumerWithdrawal(events),
       cancelled: one("session_end")?.cancelled === "true" ? true : one("session_end")?.cancelled === "false" ? false : null,
     };
@@ -304,6 +309,7 @@ function heifSessions(rows) {
     const cancelledUs = requested <= cancelled && cancelled <= ended &&
       quantity(one("session_start").us) <= ended ? cancelled : undefined;
     sessions.set(id, { generation: one("heif_request").generation, timings, cancelledUs,
+      ...(store?.tileCompletion && { tileCompletion: store.tileCompletion }),
       ...(cancelledUs !== undefined && { requestToCancelMs: (cancelledUs - requested) / 1000,
         cancelToEndMs: (ended - cancelledUs) / 1000 }),
       queueMs: ms("session_enqueue", "session_start", "queued_us"),

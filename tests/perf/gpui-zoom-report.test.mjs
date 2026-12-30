@@ -1401,6 +1401,45 @@ test("keeps GPUI HEIF timing within one process and rejects fallback IDs", () =>
   assert.ok(!JSON.stringify(first).includes("private"));
 });
 
+test("splits HEIF completion at the queue summary even when the store notice or worker trails the merge", () => {
+  const summary = "preview_trace us=540 event=loupe_tile_queue id=full-1 slots=24 sent=3 peak_bytes=4800 tiles_at_peak=2 last_bytes=800 last_tiles=1";
+  const merged = stage(1, 600, "FullMerged");
+  const events = [stage(1, 100, "Selected"),
+    "preview_trace us=120 event=heif_request id=full-1 generation=8",
+    "preview_trace us=210 event=session_start id=full-1",
+    "preview_trace us=250 event=heif_store id=full-1 session=heif-7 generation=8 access=Take",
+    "preview_trace us=400 event=heif_complete id=full-1", summary, merged,
+    stage(1, 610, "FullWorkerEnded"), stage(1, 620, "SelectionEnded"),
+    "preview_trace us=630 event=session_end id=full-1 cancelled=true cancelled_us=Some(622)",
+    "preview_trace us=510 event=heif_store_released session=heif-7 generation=8 reason=taken discarded=0"];
+  const read = rows => gpuiZoomReport([[log, ...rows.toReversed(), "preview_trace dropped=0"].join("\n")])
+    .sessions[0].timeline[0].heif;
+  const session = read(events);
+  assert.equal(session.completeToFullMergeMs, 0.2);
+  assert.equal(session.cancelled, true);
+  assert.deepEqual(session.tileHandoff, {
+    completeToStoreNoticeUs: 110, queueSummaryMinusStoreNoticeUs: 30, queueSummaryToMergeUs: 60,
+  });
+  for (const notice of [400, 540, 581, 645]) {
+    const timing = read(events.with(-1, events.at(-1).replace("510", String(notice))));
+    assert.equal(timing.tileHandoff.queueSummaryMinusStoreNoticeUs, 540 - notice);
+    assert.equal(Object.values(timing.tileHandoff).reduce((a, b) => a + b), timing.completeToFullMergeMs * 1000);
+  }
+  for (const replacement of ["", summary.replace("540", "399"), summary.replace("540", "601"),
+    summary.replace("4800", "4801"), summary.replace("full-1", "full-2")]) {
+    const partial = read(events.with(5, replacement));
+    assert.equal(partial.tileHandoff, undefined);
+    assert.equal(partial.completeToFullMergeMs, 0.2);
+  }
+  for (const extra of [summary, merged, events.at(-1), stage(1, 550, "SelectionEnded")]) {
+    assert.equal(read([...events, extra]).tileHandoff, undefined);
+  }
+  assert.equal(read(events.with(6, "")).tileHandoff, undefined);
+  const abandoned = read(events.with(-1, events.at(-1).replace("taken", "cancelled")));
+  assert.equal(abandoned.tileHandoff, undefined);
+  assert.equal(abandoned.tileStore.reason, "cancelled");
+});
+
 const stripMarker = "delivery=tiff_strip id=full-1";
 const stripTrace = [
   stage(1, 100, "Selected"),
