@@ -1743,12 +1743,24 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 #### 放大时并行索引和标签扫描
 
 仅用于 `quality-check` 构建的 `--perf-zoom --offscreen`。各组均在计时前按顺序复制输入
-到临时配置，每个位置各一份，保留扩展名，不复制旁车。请预留全部输入大小的本地空间。
+到独立临时子目录，每个位置各一份，保留扩展名，不复制旁车。请预留全部输入大小的空间。
 前台仍从原路径读图。原目录不会注册到资料库。用相同输入和时序分别对照三种负载。
 
 - `control` 只准备文件，不注册目录。
 - `index` 在首次选片前派发临时目录注册和索引。与 `control` 比较注册和索引的合计开销。
 - `scan` 在同样注册目录后启动手动标签扫描。与 `index` 比较叠加标签扫描的开销。
+
+默认在临时数据目录下准备副本。要[单独改变扫描卷](research/2026-12-30-gpui-foreground.md#placing-the-scan-on-another-volume)，
+同时把 `OXY_GPUI_ZOOM_SCAN_PARENT` 设为已有、可信、允许写入测试照片的目录绝对路径。
+只移动副本，配置、数据库与缓存位置不变。对照组也会复制。正常退出仅清理本次创建的子目录。
+额外的硬链接需要目标卷支持，移动盘初测保留默认的一份即可。
+
+`sessions[].scan.storage.parent` 是 `profile` 或 `custom`。
+`profileVolume` 和按前台输入位置排列的 `foregroundVolumes` 各自相对扫描副本记录
+`shared`（同卷）、`separate`（异卷）或 `unknown`（未能判定），不输出卷标识和路径。
+同一物理设备可以有多个卷，关系相同也不能证明是同一设备。记录介质和挂载条件，分开汇总。
+旧报告缺少 `storage` 时仍可单独读取。不同位置关系、父目录类型及新旧记录不可混组。
+单改报告时运行 `node --test --test-name-pattern='scan storage|playback and seek' tests/perf/gpui-zoom-report.test.mjs`。
 
 按改动范围只跑需要对照的组。[首张 HIF 复核](research/2026-12-30-gpui-delivery.md#separating-indexing-from-tag-reads)
 保留八张不同照片并交换顺序，记录运行前后的压力、磁盘和系统负载。以下两张只用于检查流程。

@@ -132,6 +132,35 @@ test("keeps index-only zoom timing separate from tag scans and controls", () => 
   }
 });
 
+test("keeps offscreen scan storage comparable by parent, profile volume and ordered foreground inputs", () => {
+  const capture = summary => log.replace("offscreen_finished", summary + "\noffscreen_finished");
+  const read = (...runs) => gpuiZoomReport(runs.map(capture)).sessions[0].scan;
+  const control = "zoom_scan=control files=8 repeats=2 zoom_us=1200000";
+  const index = control.replace("=control", "=index") + " directories_us=250000 index_us=1510000";
+  const scan = index.replace("=index", "=scan") + " embedded_at_exit=3 embedded_us=400000 tags_us=1100000";
+  const fields = " scan_parent=custom profile_volume=separate scan_volumes=sdus";
+  for (const summary of [control, index, scan]) {
+    const previous = read(summary);
+    assert.ok(!("storage" in previous));
+    const current = summary + fields;
+    assert.deepEqual(read(current, current.replace("1200000", "1300000")), { ...previous, storage: {
+      parent: "custom", profileVolume: "separate", foregroundVolumes: ["shared", "separate", "unknown", "shared"],
+    } });
+    for (const mismatch of [summary, current.replace("custom", "profile"),
+      current.replace("separate", "shared"), current.replace("sdus", "dsus")]) {
+      assert.throws(() => read(current, mismatch), /mix.*scan/);
+    }
+  }
+  assert.equal(read(control + fields.replace("separate", "unknown")).storage.profileVolume, "unknown");
+  assert.throws(() => read(control.replace("files=8 repeats=2", "files=4") + fields), /scan/);
+  for (const bad of [fields.replace(" scan_parent=custom", ""), fields.replace(" profile_volume=separate", ""),
+    fields.replace(" scan_volumes=sdus", ""), fields.replace("custom", "other"), fields.replace("separate", "other"),
+    fields.replace("sdus", "sdx1"), fields.replace("sdus", "1234"), fields.replace("sdus", "sdu"),
+    fields.replace("sdus", "sduss"), fields + " extra=1"]) {
+    assert.throws(() => read(scan + bad), /scan/);
+  }
+});
+
 test("times one playback and seek between the first zoom and the next photo of a scan", () => {
   const video = "zoom_video=1 opened_us=620000 first_us=750000 seek_us=750010 advanced_us=805000 closed_us=980000 position_ms=2542";
   const timing = "files=4 repeats=1 zoom_us=2200000";
@@ -155,6 +184,11 @@ test("times one playback and seek between the first zoom and the next photo of a
   assert.equal(read(capture(control, tied)).seekToAdvanceMs, 55);
   assert.equal(gpuiZoomReport([capture(control), capture(control, tied)]).sessions.length, 2);
   assert.throws(() => gpuiZoomReport([capture(scan), capture(scan, "")]), /mix.*video/);
+  const local = scan + " scan_parent=profile profile_volume=shared scan_volumes=ssss";
+  assert.deepEqual(read(capture(local)), read(capture(scan)));
+  assert.throws(() => gpuiZoomReport([capture(scan), capture(local)]), /mix.*scan/);
+  assert.throws(() => gpuiZoomReport([capture(local), capture(local.replace("ssss", "sssu"))]), /mix.*scan/);
+  assert.throws(() => gpuiZoomReport([capture(local), capture(local, "")]), /mix.*video/);
   const repeated = ["reselect=1 after_ms=81", ...lines.slice(0, 4), video, lines[4],
     control.replace("files=4", "files=2"), "offscreen_finished=2 leases=0 reads=0"].join("\n");
   assert.throws(() => gpuiZoomReport([repeated], "rapid"), /scan video/);

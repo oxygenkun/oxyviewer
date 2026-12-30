@@ -4,13 +4,14 @@ use super::{Profile, Replay};
 use oxy_core::{OxyApp, events::CoreEvent};
 use std::{
     cell::OnceCell,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
+use tempfile::TempDir;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Load {
@@ -20,7 +21,8 @@ enum Load {
 }
 
 pub(super) struct Workload {
-    root: PathBuf,
+    root: TempDir,
+    storage: String,
     load: Load,
     files: usize,
     repeats: usize,
@@ -71,7 +73,11 @@ impl Progress {
 impl Workload {
     pub fn prepare(mode: &Replay, profile: &Profile) -> Result<Option<Self>, String> {
         let repeats = std::env::var_os("OXY_GPUI_ZOOM_SCAN_REPEATS");
+        let parent = std::env::var_os("OXY_GPUI_ZOOM_SCAN_PARENT").map(PathBuf::from);
         let Some(value) = std::env::var_os("OXY_GPUI_ZOOM_SCAN") else {
+            if parent.is_some() {
+                return Err("OXY_GPUI_ZOOM_SCAN_PARENT requires OXY_GPUI_ZOOM_SCAN".into());
+            }
             if repeats.is_some() {
                 return Err("OXY_GPUI_ZOOM_SCAN_REPEATS requires OXY_GPUI_ZOOM_SCAN".into());
             }
@@ -98,37 +104,79 @@ impl Workload {
                 .filter(|n| (1..=1024).contains(n))
                 .ok_or("Expected OXY_GPUI_ZOOM_SCAN_REPEATS between 1 and 1024")?,
         };
-        Self::stage(paths, profile, load, repeats).map(Some)
+        Self::stage(paths, profile, parent.as_deref(), load, repeats).map(Some)
     }
 
     fn stage(
         paths: &[PathBuf],
         profile: &Profile,
+        parent: Option<&Path>,
         load: Load,
         repeats: usize,
     ) -> Result<Self, String> {
         // Both arms stage identical files before opening the window. Never
         // register the caller's photo directory or write mirrors beside it.
-        let root = profile.paths().data_dir.join("zoom-scan");
+        if parent.is_some_and(|dir| !dir.is_absolute() || !dir.is_dir()) {
+            return Err("OXY_GPUI_ZOOM_SCAN_PARENT must be an existing absolute directory".into());
+        }
         let files = paths
             .len()
             .checked_mul(repeats)
             .ok_or("Too many background photos")?;
-        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let data = profile.paths().data_dir;
+        std::fs::create_dir_all(&data).map_err(|e| e.to_string())?;
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let root = builder
+            .prefix("oxy-gpui-scan-")
+            .tempdir_in(parent.unwrap_or(&data))
+            .map_err(|e| format!("Cannot create scan directory: {}", e.kind()))?;
+        let mut scan_volume = None;
+        let mut foreground = String::with_capacity(paths.len());
         for (i, path) in paths.iter().enumerate() {
             let extension = path.extension().ok_or("Expected photos with extensions")?;
-            let copy = root.join(i.to_string()).with_extension(extension);
+            let copy = root.path().join(i.to_string()).with_extension(extension);
             std::fs::copy(path, &copy).map_err(|e| e.to_string())?;
+            if i == 0 {
+                scan_volume = volume(&copy);
+            }
+            foreground.push(match same_volume(scan_volume, volume(path)) {
+                Some(true) => 's',
+                Some(false) => 'd',
+                None => 'u',
+            });
             // Exercise more paths without duplicating a camera card's bytes.
             // Only link the private copy, never the caller's file.
             for pass in 1..repeats {
                 let name = (pass * paths.len() + i).to_string();
-                std::fs::hard_link(&copy, root.join(name).with_extension(extension))
+                std::fs::hard_link(&copy, root.path().join(name).with_extension(extension))
                     .map_err(|e| e.to_string())?;
             }
         }
+        // Use a regular file so the profile measurement works with Windows
+        // file handles too. All observations precede the timed replay.
+        let profile_volume = tempfile::NamedTempFile::new_in(data)
+            .ok()
+            .and_then(|probe| volume(probe.path()));
+        let relation = match same_volume(scan_volume, profile_volume) {
+            Some(true) => "shared",
+            Some(false) => "separate",
+            None => "unknown",
+        };
+        let location = if parent.is_some() {
+            "custom"
+        } else {
+            "profile"
+        };
         Ok(Self {
             root,
+            storage: format!(
+                "scan_parent={location} profile_volume={relation} scan_volumes={foreground}"
+            ),
             load,
             files,
             repeats,
@@ -141,7 +189,7 @@ impl Workload {
         if self.load == Load::Control {
             return Ok(());
         }
-        let root = self.root.clone();
+        let root = self.root.path().to_owned();
         let scan_tags = self.load == Load::IndexAndTags;
         let core = Arc::clone(app);
         let events = Arc::clone(&self.events);
@@ -174,9 +222,10 @@ impl Workload {
         let elapsed = |at: Instant| at.duration_since(start).as_micros();
         let zoom = elapsed(left);
         let repeats = self.repeats;
+        let storage = &self.storage;
         if self.load == Load::Control {
             println!(
-                "zoom_scan=control files={} repeats={repeats} zoom_us={zoom}",
+                "zoom_scan=control files={} repeats={repeats} zoom_us={zoom} {storage}",
                 self.files
             );
             return Ok(true);
@@ -210,7 +259,7 @@ impl Workload {
                 return Err("Unexpected tag scan during index replay".into());
             }
             println!(
-                "zoom_scan=index files={indexed} repeats={repeats} zoom_us={zoom} directories_us={} index_us={}",
+                "zoom_scan=index files={indexed} repeats={repeats} zoom_us={zoom} directories_us={} index_us={} {storage}",
                 elapsed(directories),
                 elapsed(index),
             );
@@ -227,7 +276,7 @@ impl Workload {
         }
         let embedded = *progress.embedded.get().ok_or("Missing tag stage")?;
         println!(
-            "zoom_scan=scan files={indexed} repeats={repeats} embedded_at_exit={observed} zoom_us={zoom} directories_us={} index_us={} embedded_us={} tags_us={}",
+            "zoom_scan=scan files={indexed} repeats={repeats} embedded_at_exit={observed} zoom_us={zoom} directories_us={} index_us={} embedded_us={} tags_us={} {storage}",
             elapsed(directories),
             elapsed(index),
             elapsed(embedded),
@@ -235,6 +284,67 @@ impl Workload {
         );
         Ok(true)
     }
+
+    pub fn close(self) -> Result<(), String> {
+        self.root
+            .close()
+            .map_err(|e| format!("Cannot remove staged photos: {}", e.kind()))
+    }
+}
+
+fn volume(path: &Path) -> Option<u64> {
+    oxy_media::SourceRevision::observe(path)
+        .ok()?
+        .diagnostic_volume()
+}
+
+fn same_volume(scan: Option<u64>, source: Option<u64>) -> Option<bool> {
+    Some(scan? == source?)
+}
+
+#[test]
+fn zoom_scan_compares_only_observed_volumes() {
+    assert_eq!(same_volume(Some(7), Some(7)), Some(true));
+    assert_eq!(same_volume(Some(7), Some(8)), Some(false));
+    assert_eq!(same_volume(None, None), None);
+    assert_eq!(same_volume(None, Some(7)), None);
+    assert_eq!(same_volume(Some(7), None), None);
+}
+
+#[test]
+fn zoom_scan_custom_parent_keeps_siblings_on_cleanup_and_copy_failure() {
+    let profile = Profile::new(true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let parent = dir.path().join("storage");
+    let source = dir.path().join("input.jpg");
+    let sentinel = parent.join("0.jpg");
+    std::fs::write(&source, b"photo").unwrap();
+    let stage =
+        |paths: &[PathBuf], at: &Path| Workload::stage(paths, &profile, Some(at), Load::Control, 1);
+    let paths = std::slice::from_ref(&source);
+    for invalid in [Path::new(""), Path::new("."), &parent, &source] {
+        assert!(stage(paths, invalid).is_err());
+    }
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::write(&sentinel, b"untouched").unwrap();
+    let a = stage(paths, &parent).unwrap();
+    let b = stage(paths, &parent).unwrap();
+    assert_eq!(
+        a.storage,
+        "scan_parent=custom profile_volume=shared scan_volumes=s"
+    );
+    assert_eq!(a.root.path().parent(), Some(parent.as_path()));
+    assert_ne!(a.root.path(), b.root.path());
+    a.close().unwrap();
+    assert_eq!(
+        std::fs::read(b.root.path().join("0.jpg")).unwrap(),
+        b"photo"
+    );
+    drop(b);
+    assert!(stage(&[source.clone(), dir.path().join("missing.jpg")], &parent).is_err());
+    assert_eq!(std::fs::read(&source).unwrap(), b"photo");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"untouched");
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 1);
 }
 
 #[test]
@@ -253,11 +363,15 @@ fn check_load(load: Load) {
     let path = input.path().join("test.jpg");
     image::RgbImage::new(20, 10).save(&path).unwrap();
     let profile = Profile::new(true).unwrap();
-    let scan = Workload::stage(&[path.clone(), path.clone()], &profile, load, 3).unwrap();
+    let scan = Workload::stage(&[path.clone(), path.clone()], &profile, None, load, 3).unwrap();
     assert_eq!(scan.files, 6);
+    assert_eq!(
+        scan.storage,
+        "scan_parent=profile profile_volume=shared scan_volumes=ss"
+    );
     // Updating a private file must never modify the supplied original.
     let original = std::fs::read(&path).unwrap();
-    let root = &scan.root;
+    let root = scan.root.path();
     std::fs::write(root.join("2.jpg"), b"private").unwrap();
     assert_eq!(std::fs::read(root.join("0.jpg")).unwrap(), b"private");
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -294,7 +408,8 @@ fn check_load(load: Load) {
         (load == Load::IndexAndTags).then_some(&0)
     );
     let registered = app.library_service.roots().unwrap();
-    assert_eq!(registered, [scan.root.canonicalize().unwrap()]);
+    assert_eq!(registered, [root.canonicalize().unwrap()]);
     assert_eq!(std::fs::read_dir(input.path()).unwrap().count(), 1);
     assert!(app.shutdown(Duration::from_secs(3)));
+    scan.close().unwrap();
 }

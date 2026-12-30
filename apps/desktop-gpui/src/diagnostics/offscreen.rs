@@ -577,6 +577,9 @@ fn replay(mode: Replay) -> Result<(), String> {
     if !joined {
         return Err("Offscreen replay shutdown timed out".into());
     }
+    if let Some(workload) = workload {
+        workload.close()?;
+    }
     let stats = app.media_resources.stats();
     if stats.ui_leased != 0 || stats.read_leased != 0 {
         return Err(format!(

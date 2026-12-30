@@ -192,3 +192,38 @@ repeat request, error or remaining UI or read lease. The second build
 also reported additional page and frame timestamps. This pair checks
 completion. It does not measure queue peaks or qualify active 60 Hz
 or 120 Hz scrolling.
+
+## Placing the scan on another volume
+
+Using a different system temporary directory also relocates the
+database and cache. The [offscreen replay](../PERF_E2E.md#放大时并行索引和标签扫描)
+can now place only the scan copies under a chosen parent. Before timing,
+it compares the first staged file with a probe in the profile data
+directory and each foreground file in selection order. Only the
+relationships enter the report. The scan root lives through Core
+shutdown. The completion footer requires successful cleanup.
+
+One macOS Release run per row used the two camera JPEGs from the
+procedure, without hard links. The second volume was an APFS image
+on the same local SSD. In the last row only the second foreground
+file was also on that image. All times are ms. The last two columns
+measure the viewport layer callbacks after inputs scheduled at 0 and
+50 ms.
+
+| Scan parent and mode | Profile | Photos | Index | Tags | Canon | Sony |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Default scan | Shared | ss | 497.31 | 510.02 | 419.61 | 277.31 |
+| Custom control | Shared | ss | — | — | 418.74 | 278.80 |
+| Image control | Separate | dd | — | — | 415.60 | 280.06 |
+| Image index | Separate | dd | 497.50 | — | 436.44 | 278.83 |
+| Image scan | Separate | dd | 490.74 | 332.54 | 424.84 | 278.14 |
+| Image scan, mixed inputs | Separate | ds | 495.00 | 496.77 | 421.25 | 279.08 |
+
+Each `s` means shared with the scan, `d` separate and `u` unknown.
+All 12 selections completed. The first layer on the initial photo took
+92.84–98.46 ms. The longest simulated frame interval was 43.23 ms.
+The three tag scans each reported both files by zoom exit. All six
+processes finished without UI or read leases. The sibling file survived
+and the temporary image was unmounted. These checks establish placement
+and cleanup only. Separate physical devices, removable media, SMB scan
+writes and display latency remain unmeasured.

@@ -94,7 +94,18 @@ function scanSummary(rows, count) {
   // Earlier captures always staged one file per input and only reported
   // completion. An absent progress count cannot be interpreted as zero.
   const extended = "repeats" in summary;
-  const extra = extended ? (withTags ? 2 : 1) : 0;
+  let storage;
+  if ("scan_parent" in summary || "profile_volume" in summary || "scan_volumes" in summary) {
+    const { scan_parent: parent, profile_volume: profileVolume, scan_volumes: volumes } = summary;
+    const relation = { s: "shared", d: "separate", u: "unknown" };
+    // Repeated copies increase the scan size, not the foreground input count.
+    if (!extended || !["profile", "custom"].includes(parent) || !Object.values(relation).includes(profileVolume) ||
+        typeof volumes !== "string" || volumes.length !== count || !/^[sdu]+$/.test(volumes)) {
+      throw new Error("Invalid GPUI offscreen scan storage");
+    }
+    storage = { parent, profileVolume, foregroundVolumes: Array.from(volumes, code => relation[code]) };
+  }
+  const extra = (extended ? (withTags ? 2 : 1) : 0) + (storage ? 3 : 0);
   const times = indexing ? [zoom, directories, index] : [zoom];
   if (withTags) times.push(embedded, tags);
   if (reports.length !== 1 || summary !== rows.at(-2) || !Number.isSafeInteger(files) || files !== count * repeats ||
@@ -110,6 +121,7 @@ function scanSummary(rows, count) {
   const gaps = frames.slice(1).map((row, i) => elapsedMs(frames[i].trace_us, row.trace_us));
   const timed = gaps.length > 0 && gaps.every(Number.isFinite);
   return { mode, files, repeats, zoomMs: zoom / 1000,
+    ...(storage && { storage }),
     ...(video && { video }),
     ...(extended && withTags && { embeddedAtExit }),
     ...(indexing && { directoriesMs: directories / 1000, indexMs: index / 1000 }),
@@ -1232,9 +1244,10 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
     throw new Error("Cannot mix GPUI state and layer proxies");
   }
   const workload = sessions[0].scan;
+  const storage = JSON.stringify(workload?.storage);
   if (sessions.some(({ scan }) => scan?.mode !== workload?.mode || scan?.repeats !== workload?.repeats ||
-      Boolean(scan?.video) !== Boolean(workload?.video))) {
-    throw new Error("Cannot mix GPUI scan workloads, video, control and ordinary zoom runs");
+      Boolean(scan?.video) !== Boolean(workload?.video) || JSON.stringify(scan?.storage) !== storage)) {
+    throw new Error("Cannot mix GPUI scan workloads, storage, video, control and ordinary zoom runs");
   }
   if (rapid) {
     // Leaves are sequential. Only the position of repeated clicks can vary.
