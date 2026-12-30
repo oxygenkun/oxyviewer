@@ -3,12 +3,35 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+#[path = "src/backends/libheif/pq/table.rs"]
+mod pq_table;
+
+#[cfg(windows)]
+fn build_canon_table(root: &Path) {
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let ffmpeg =
+        root.join("../../apps/desktop/src-tauri/binaries/oxy-ffmpeg-x86_64-pc-windows-msvc.exe");
+    println!("cargo:rerun-if-changed=src/backends/libheif/pq/table.rs");
+    println!("cargo:rerun-if-changed={}", ffmpeg.display());
+    // Direct Cargo checks can run before the standalone tools are prepared.
+    // In that configuration the existing runtime FFmpeg route remains available.
+    let rgb = if ffmpeg.is_file() {
+        pq_table::generate(&ffmpeg, &output).expect("generate the Canon PQ display table")
+    } else {
+        Vec::new()
+    };
+    fs::write(output.join("canon-pq.rgb"), rgb).unwrap();
+}
+
 fn main() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let libraw_dir = manifest_dir.join("../../3rdpart/libraw");
     let wrapper = manifest_dir.join("src/backends/libraw/wrapper.cpp");
     let bayer = manifest_dir.join("src/backends/libraw/bayer.cpp");
 
+    #[cfg(windows)]
+    build_canon_table(&manifest_dir);
     track_native_archives(&manifest_dir);
     build_apple_media(&manifest_dir);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {

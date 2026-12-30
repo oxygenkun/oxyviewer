@@ -25,6 +25,31 @@ fn tile_sequence(
     )
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn native_preview(
+    data: &[u8],
+    table: &[u8],
+    cancelled: &impl Fn() -> bool,
+) -> Result<RgbImage, MediaError> {
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let preview = canon_pq::preview(data).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+    // libheif checks ispe against the HEVC surface. The parser has already
+    // verified the padded SPS height, independently of the active crop.
+    let item = Item {
+        coded: (preview.coded.0, preview.coded.1.next_multiple_of(16)),
+        rotation: 0,
+        config: preview.config,
+        color: preview.color,
+        pixels: preview.pixels,
+    };
+    let bytes = item
+        .wrap(preview.payload)
+        .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+    crate::backends::libheif::pq::decode(&bytes, item.coded, preview.active, table, cancelled)
+}
+
 pub(crate) fn decode(
     data: &[u8],
     cancelled: impl Fn() -> bool,
@@ -135,6 +160,72 @@ fn copy_active(output: &mut RgbImage, x: u32, y: u32, tile: &image::RgbaImage) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backends::ffmpeg_heif::hdr;
+    #[test]
+    #[ignore = "requires the Canon AJKL0637 RAW and packaged FFmpeg"]
+    fn native_pq_preview_tracks_the_perceptual_reference() {
+        check(&["AJKL0637.CR3"]);
+    }
+
+    #[test]
+    #[ignore = "requires all ten Canon PQ RAWs and packaged FFmpeg"]
+    fn native_pq_matrix() {
+        check(&[
+            "AJKL0637.CR3",
+            "AJKC0638.CR3",
+            "6585.CR3",
+            "6587.CR3",
+            "6588.CR3",
+            "6589.CR3",
+            "7881.CR3",
+            "7882.CR3",
+            "db-EOS_R50-4.CR3",
+            "db-EOS_R50-5.CR3",
+        ]);
+    }
+
+    fn check(names: &[&str]) {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        #[cfg(target_os = "macos")]
+        let generated = crate::backends::ffmpeg_heif::test_pq_table();
+        #[cfg(target_os = "macos")]
+        let table = generated.as_slice();
+        #[cfg(windows)]
+        let table = crate::backends::libheif::pq::TABLE;
+        for name in names {
+            let data = std::fs::read(root.join(name)).unwrap();
+            let p = oxy_metadata_parser::canon_pq::preview(&data).unwrap();
+            let item = Item {
+                coded: p.coded,
+                rotation: 0,
+                config: p.config,
+                color: p.color,
+                pixels: p.pixels,
+            };
+            let bytes = item.wrap(p.payload).unwrap();
+            let native = native_preview(&data, table, &|| false).unwrap();
+            assert_eq!(native.dimensions(), p.active);
+            let matched = hdr::canon_shared_chroma_reference(&bytes, p.coded).unwrap();
+            compare(name, &native, matched, 1.0);
+            let original = hdr::decode_canon_pq(&bytes, p.coded, &|| false).unwrap();
+            compare(name, &native, original, 3.0);
+        }
+    }
+
+    fn compare(name: &str, native: &RgbImage, reference: DynamicImage, limit: f64) {
+        let reference = reference.into_rgb8();
+        let mut errors = [0u64; 3];
+        for (x, y, pixel) in native.enumerate_pixels() {
+            let expected = reference.get_pixel(x, y);
+            for i in 0..3 {
+                errors[i] += u64::from(pixel[i].abs_diff(expected[i]));
+            }
+        }
+        let mae = errors.map(|e| e as f64 / f64::from(native.width() * native.height()));
+        eprintln!("{name} MAE {mae:?} limit {limit}");
+        assert!(mae.into_iter().all(|v| v < limit), "{name} {mae:?}");
+    }
 
     #[test]
     #[ignore = "requires AJKL0637.CR3 and bundled FFmpeg"]

@@ -59,11 +59,30 @@ impl Picture {
         self,
         data: &[u8],
         cancelled: impl Fn() -> bool,
-    ) -> Result<DynamicImage, MediaError> {
-        match self {
+    ) -> Result<(DynamicImage, &'static str), MediaError> {
+        #[cfg(windows)]
+        if matches!(self, Self::CanonPreview) {
+            let table = crate::backends::libheif::pq::TABLE;
+            if !table.is_empty() {
+                match pq::native_preview(data, table, &cancelled) {
+                    Ok(rgb) => return Ok((DynamicImage::ImageRgb8(rgb), "libheif / Canon PQ")),
+                    Err(MediaError::UnqualifiedFrameRepresentation) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        let backend = "ImageIO / HEVC";
+        #[cfg(windows)]
+        let backend = match self {
+            Self::NikonPreview => "FFmpeg / Nikon HLG",
+            Self::CanonPreview | Self::CanonGrid => "FFmpeg / Canon PQ",
+        };
+        let image = match self {
             Picture::CanonPreview => pq::decode(data, cancelled),
             Picture::CanonGrid => pq::full(data, cancelled),
             Picture::NikonPreview => hlg::decode(data, cancelled),
-        }
+        }?;
+        Ok((image, backend))
     }
 }

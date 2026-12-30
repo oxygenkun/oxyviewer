@@ -8,6 +8,8 @@ use std::io::{Read, Seek, Write};
 enum Signal {
     NikonHlg,
     CanonPq,
+    #[cfg(test)]
+    CanonPqSharedChroma,
     PanasonicHlg,
 }
 
@@ -31,6 +33,14 @@ pub(crate) fn decode_canon_pq(
     cancelled: &impl Fn() -> bool,
 ) -> Result<DynamicImage, MediaError> {
     decode(bytes, coded, Signal::CanonPq, 1, cancelled)
+}
+
+#[cfg(test)]
+pub(crate) fn canon_shared_chroma_reference(
+    bytes: &[u8],
+    coded: (u32, u32),
+) -> Result<DynamicImage, MediaError> {
+    decode(bytes, coded, Signal::CanonPqSharedChroma, 1, &|| false)
 }
 
 pub(crate) fn canon_frames(
@@ -84,6 +94,8 @@ fn convert(
         // canon_pq::configuration verifies this exact SPS alignment. The R8
         // declares 1080 rows in CISZ but FFmpeg returns all 1088 coded rows.
         Signal::CanonPq => ("full", 16, height.next_multiple_of(16)),
+        #[cfg(test)]
+        Signal::CanonPqSharedChroma => ("full", 16, height.next_multiple_of(16)),
     };
     let turn = match orientation {
         1 => "",
@@ -96,6 +108,14 @@ fn convert(
         "scale=in_range={range}:in_color_matrix=bt2020nc:in_primaries=9:in_transfer={transfer}:\
          out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=bgra{turn}"
     );
+    // Isolate the table's error from swscale's horizontal chroma filter.
+    // The native path uses the same Cb and Cr for each adjacent pair.
+    #[cfg(test)]
+    let filter = if matches!(signal, Signal::CanonPqSharedChroma) {
+        format!("scale=flags=neighbor,format=yuv444p10le,{filter}")
+    } else {
+        filter
+    };
     let (status, bmp, errors) = run_to_file(
         media_command(&COMMANDS.0)
             .args([

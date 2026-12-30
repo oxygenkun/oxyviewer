@@ -19,6 +19,8 @@ pub fn dimensions(path: &Path) -> Result<ImageDimensions, MediaError> {
 }
 
 pub(crate) mod embedded;
+#[cfg(any(windows, all(test, target_os = "macos")))]
+pub(crate) mod pq;
 
 pub(crate) fn decode_frame(
     path: &Path,

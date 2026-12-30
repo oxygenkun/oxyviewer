@@ -55,6 +55,15 @@ link metadata. Changes invalidate the cached build. libheif also records the
 FFmpeg prefix digest in its build recipe and verifies the libavcodec and
 libavutil archive paths selected by CMake.
 
+On Windows x64, prepare the sidecars before building `oxy-media`. Its build
+script runs the prepared executable on a synthetic 65 × 65 × 65 lattice of
+full-range BT.2020 PQ samples. It checks the BMP layout and embeds 823,875 RGB
+bytes from `OUT_DIR` in the viewer. The [generator](../crates/oxy-media/src/backends/libheif/pq/table.rs)
+uses the same perceptual conversion as the Canon preview fallback. No camera
+files enter the build. A direct Cargo build without the executable leaves the
+table empty and uses the runtime FFmpeg route. Preparing the executable or
+changing the generator triggers a rebuild.
+
 Prerequisites: Node, Rust, curl, tar with xz support, Bash, GNU Make and a C
 compiler; x86_64 builds also need NASM for SIMD. macOS uses Xcode command-line
 tools. Linux uses the native compiler. Windows uses MSYS2 UCRT64 with

@@ -119,7 +119,17 @@ The padding check additionally needs 6585.CR3 and 7881.CR3. On macOS the
 FFmpeg comparisons exercise the Windows adapter directly, while the cache
 and handoff tests still use ImageIO.
 
+Run `pnpm ffmpeg:prepare` before compiling on Windows to include the Canon
+PQ table. The pipeline check requires a real libheif hit. The single-picture
+test uses AJKL0637.CR3. The matrix needs the ten CR3s in the HDR scope.
+Both compare the active RGB area before JPEG encoding. Per-channel MAE must
+stay below 1 with matching chroma replication and below 3 against the
+original FFmpeg conversion. macOS generates a temporary table for these
+tests only.
+
 ```sh
+cargo test --locked -p oxy-media --lib native_pq_preview -- --ignored --nocapture
+cargo test --locked -p oxy-media --lib native_pq_matrix -- --ignored --nocapture
 cargo test --locked -p oxy-media --lib -- --ignored --test-threads=1 canon_pq_matches canon_pq_sequence hsp_ffmpeg nikon_hlg_ffmpeg canon_pq_preview_and_grid selecting_an_hsp hsp_cached_full
 cargo test --locked -p oxy-media --lib canon_pq_discards_only_the_verified_sps_padding -- --ignored
 ```

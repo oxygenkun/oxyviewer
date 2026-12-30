@@ -161,7 +161,7 @@ impl<'a> Candidate<'a> {
         cancellation.start_decode();
         let decoded = self.picture.decode(data, || cancellation.is_cancelled());
         check_cancelled(cancellation)?;
-        let mut image = match decoded {
+        let (mut image, backend) = match decoded {
             Ok(image) => image,
             Err(err @ (MediaError::Cancelled | MediaError::ResourceBudgetExhausted { .. })) => {
                 return Err(err);
@@ -174,14 +174,7 @@ impl<'a> Candidate<'a> {
         }
         facts.processing.extend([
             ImageOperation::Decode {
-                #[cfg(target_os = "macos")]
-                backend: "ImageIO / HEVC".into(),
-                #[cfg(windows)]
-                backend: match self.picture {
-                    Picture::NikonPreview => "FFmpeg / Nikon HLG",
-                    Picture::CanonPreview | Picture::CanonGrid => "FFmpeg / Canon PQ",
-                }
-                .into(),
+                backend: backend.into(),
             },
             ImageOperation::ColorConvert {
                 target: "sRGB".into(),
@@ -298,6 +291,10 @@ mod tests {
         assert_eq!(facts.byte_integrity, ByteIntegrity::Reencoded);
         assert_eq!(quick.satisfaction, Some(MediaSatisfaction::Satisfied));
         if name.ends_with("CR3") {
+            #[cfg(windows)]
+            assert!(facts.processing.iter().any(|step| matches!(step,
+                ImageOperation::Decode { backend } if backend == "libheif / Canon PQ"
+            )));
             for _ in 0..2 {
                 let grid = load(RenderLevel::Full);
                 assert_eq!((grid.width, grid.height), (5472, 3648));

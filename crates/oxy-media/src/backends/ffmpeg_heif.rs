@@ -463,6 +463,11 @@ pub(crate) fn decode_embedded(
 #[cfg(any(windows, all(test, target_os = "macos")))]
 pub(crate) mod hdr;
 
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn test_pq_table() -> Vec<u8> {
+    super::libheif::pq::table::generate(&COMMANDS.0, tempfile::tempdir().unwrap().path()).unwrap()
+}
+
 #[cfg(all(test, any(windows, target_os = "macos")))]
 pub(crate) fn paired_preview(
     path: &Path,
