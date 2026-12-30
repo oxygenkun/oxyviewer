@@ -1029,7 +1029,8 @@ mod tests {
         let (app, events) = OxyApp::open(profile.paths()).unwrap();
         let app = Arc::new(app);
         let (tx, updates) = async_channel::bounded(1);
-        let services = Services::start(Arc::clone(&app), events, tx).unwrap();
+        let services = Services::start(Arc::clone(&app), events, tx.clone()).unwrap();
+        let inbox = services.inbox.clone();
         services.select_grid(Request::new(1, path.clone()));
         let cx = gpui::TestAppContext::single();
         let model = cx.update(|cx| {
@@ -1102,10 +1103,56 @@ mod tests {
         cx.update(|cx| {
             model.update(cx, |view, cx| {
                 view.grid.shown = false;
+                view.zoom = true;
                 view.notify_metadata(cx);
             });
         });
         assert_eq!(notifications.len(), 3);
+
+        // Reverse the order in the loupe. The selected-photo callback
+        // already applied the marks before the inbox gets a UI turn.
+        let mut value = cx.read(|cx| model.read(cx).metadata.clone().unwrap());
+        let queue = |p: &MetadataProjection| inbox.changed(p.path.clone(), Some(p.clone()));
+        value.state_revision = 3;
+        value.rating = Some(5);
+        queue(&value);
+        tx.try_send((1, value.clone())).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(model.read(cx).session.marks[0].rating, 5));
+        assert_eq!(notifications.len(), 4);
+        apply_inbox();
+        assert_eq!(notifications.len(), 4);
+
+        // No visible marks changed, but a failure and its recovery both
+        // change the retry count. A stale reply must not bring it back.
+        value.state_revision = 4;
+        value.status = ResourceLoadStatus::Error;
+        queue(&value);
+        apply_inbox();
+        cx.read(|cx| assert!(model.read(cx).management.failed.contains(&0)));
+        assert_eq!(notifications.len(), 5);
+        let failed = value.clone();
+        value.state_revision = 5;
+        value.status = ResourceLoadStatus::Ready;
+        queue(&value);
+        apply_inbox();
+        assert_eq!(notifications.len(), 6);
+        queue(&failed);
+        apply_inbox();
+        cx.read(|cx| assert!(model.read(cx).management.failed.is_empty()));
+        assert_eq!(notifications.len(), 6);
+
+        // A projection cannot hide a configuration change or a visible
+        // scan update coalesced on the same one-slot wake channel.
+        inbox.progress();
+        queue(&value);
+        apply_inbox();
+        assert_eq!(notifications.len(), 7);
+        cx.update(|cx| model.update(cx, |view, _| view.settings.open = true));
+        queue(&value);
+        inbox.scan_progress();
+        apply_inbox();
+        assert_eq!(notifications.len(), 8);
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
     }

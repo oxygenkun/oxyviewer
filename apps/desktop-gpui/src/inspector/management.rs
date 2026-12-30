@@ -24,6 +24,9 @@ const SCAN_DIRECTORY_LIMIT: usize = 64;
 
 #[derive(Default)]
 struct Changes {
+    // Only metadata projections can prove at merge time that nothing
+    // visible changed. Preserve every other event sharing the same wake.
+    redraw: bool,
     trees: HashMap<String, oxy_core::contracts::DirectoryTreeSnapshot>,
     tree_failures: BTreeSet<(String, PathBuf)>,
     updated: BTreeSet<(String, PathBuf, u64)>,
@@ -47,9 +50,15 @@ impl Inbox {
             wake,
         }
     }
-    fn enqueue(&self, update: impl FnOnce(&mut Changes)) {
+    fn accumulate(&self, update: impl FnOnce(&mut Changes)) {
         update(self.pending.lock().unwrap().get_or_insert_default());
         let _ = self.wake.try_send(());
+    }
+    fn enqueue(&self, update: impl FnOnce(&mut Changes)) {
+        self.accumulate(|changes| {
+            changes.redraw = true;
+            update(changes);
+        });
     }
     fn take(&self) -> Option<Changes> {
         self.pending.lock().unwrap().take()
@@ -106,8 +115,8 @@ impl Inbox {
         self.enqueue(|changes| changes.sync = Some(value));
     }
     pub fn changed(&self, path: PathBuf, projection: Option<MetadataProjection>) {
-        self.enqueue(|changes| {
-            if let Some(value) = projection {
+        if let Some(value) = projection {
+            self.accumulate(|changes| {
                 if changes
                     .projections
                     .get(&path)
@@ -115,10 +124,12 @@ impl Inbox {
                 {
                     changes.projections.insert(path, value);
                 }
-            } else {
+            });
+        } else {
+            self.enqueue(|changes| {
                 changes.tags.insert(path);
-            }
-        });
+            });
+        }
     }
 }
 
@@ -554,8 +565,10 @@ impl Write {
 
 impl Viewer {
     pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
+        // A scan progress wake carries no payload and can share this batch.
+        let scan_visible = self.catalog.active || self.settings.open;
         let Some(changes) = self.services.inbox.take() else {
-            if self.catalog.active || self.settings.open {
+            if scan_visible {
                 self.notify_metadata(cx);
             }
             return;
@@ -626,26 +639,32 @@ impl Viewer {
             ));
             self.operations.progress = Some(p);
         }
+        // The selected photo can already have applied these same marks.
+        // Keep checking revisions and failure state even on a duplicate.
+        let mut redraw = changes.redraw || scan_visible;
         let mut updated = Vec::new();
         for projection in changes.projections.values() {
             if let Some(i) = self.session.index(&projection.path)
                 && projection.state_revision >= self.session.marks[i].revision
             {
-                if projection.status == ResourceLoadStatus::Error {
-                    self.management.failed.insert(i);
+                redraw |= if projection.status == ResourceLoadStatus::Error {
+                    self.management.failed.insert(i)
                 } else {
-                    self.management.failed.remove(&i);
-                }
+                    self.management.failed.remove(&i)
+                };
             }
             updated.extend(self.session.apply_projection(projection));
         }
+        redraw |= !updated.is_empty();
         self.session.refresh_matches(updated);
         for path in changes.tags {
             if let Some(i) = self.session.index(&path) {
                 self.management.dirty.insert(i);
             }
         }
-        self.notify_metadata(cx);
+        if redraw {
+            self.notify_metadata(cx);
+        }
     }
 
     // One small batch at a time. Visible photos do not wait for their thumbnails.

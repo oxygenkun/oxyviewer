@@ -136,3 +136,26 @@ the verified pass reduction. There are too few visits for release
 percentiles. In a separate D850 and Z6 `pan-step` pair, all eight pan
 and return callbacks took 16.62–16.71 ms. B already had the Z6 viewport
 ready on zoom input. A did not.
+
+## A selected photo receiving the same metadata twice
+
+The worker puts a Ready projection in the batch inbox and can also
+send it directly to the selected photo. The existing grid test drains
+the inbox first. In a zoomed loupe, deliver the selected callback
+first, then process the batch in a separate GPUI update. Target one
+observer notification for a new rating of five.
+
+The selected callback changes the rating and still wakes the view
+immediately. An identical batch now leaves the observer count at four
+after the fourth wake. A failure and recovery each wake once. An older
+failure does nothing. A configuration change or visible scan progress
+merged with an identical projection still wakes the view. If both paths
+have new visible information, each can still notify. A scan counter
+is read on draw when its panel is open, so that case conservatively
+keeps its wake.
+
+The four [focused checks](../PERF_E2E.md#网格与胶片栏快速检查)
+with the quality feature took 0.14 s after compilation. They cover
+grid delivery, the selected callback, visible scan controls and
+standalone playback. This counts requests to redraw. The render
+thread can coalesce them further.
