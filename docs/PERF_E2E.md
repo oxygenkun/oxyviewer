@@ -1821,7 +1821,9 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 `pending` 是尚未领取的缩略图回复通道数。关窗后按正常时限等待工作线程退出，
 `grid_join_ms` 包括调度关闭任务和等待退出，不含保存配置与退出进程的耗时。
 检查首帧、缩略图错误、正常关闭、读取和界面租约。开启预览追踪时另查丢行和未结生产者。
-仅改报告时可运行 `node --test tests/perf/scroll-report.test.mjs`。测试总工作量和热滚动仍用 `scroll`。
+[切目录和关窗时已送达的缩略图](research/2026-12-30-gpui-focus.md#releasing-a-queued-thumbnail-on-folder-exit)通过
+`retiring_a_thumbnail_` 和 `reversing_selection_takes` 检查。关窗时的 `pending` 包含仍在执行的请求，
+不能换算为已缓存的图片数。仅改报告时可运行 `node --test tests/perf/scroll-report.test.mjs`。测试总工作量和热滚动仍用 `scroll`。
 
 只改[直返原图的取消](research/2026-12-30-gpui-delivery.md#closing-a-grid-of-small-originals)时，先跑
 `cargo test --locked --workspace --features oxy-core/contracts --lib -- direct_thumbnail rejected_full_original_ rejected_embedded_full_`。

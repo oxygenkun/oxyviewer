@@ -84,6 +84,9 @@ impl Grid {
         // even when that task has not run yet, and retire its claim.
         for (_, rx) in self.thumbnail_replies.drain() {
             rx.close();
+            // Closing rejects late sends but preserves a queued reply, even
+            // if the worker already dropped its sender. Each slot sends once.
+            drop(rx.try_recv());
         }
     }
 
@@ -1294,6 +1297,47 @@ mod tests {
         )
         .unwrap();
         assert!(app.shutdown(std::time::Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn retiring_a_thumbnail_drops_a_queued_reply_before_the_old_callback() {
+        let mut grid = Grid::default();
+        let (tx, old) = async_channel::bounded(1);
+        grid.thumbnail_replies.insert(0, old.clone());
+        let image = crate::app::preview::drawable(image::RgbaImage::new(4, 4));
+        let retired = Arc::downgrade(&image);
+        tx.try_send(Ok(Thumbnail {
+            image,
+            display_size: None,
+        }))
+        .unwrap();
+        drop(tx);
+        let (late, pending) = async_channel::bounded(1);
+        grid.thumbnail_replies.insert(1, pending.clone());
+
+        // The worker finished, but the detached receiver has not run yet.
+        grid.close_thumbnail_replies();
+        assert_eq!(retired.strong_count(), 0);
+        assert!(matches!(
+            old.try_recv(),
+            Err(async_channel::TryRecvError::Closed)
+        ));
+        assert!(pending.is_closed());
+        assert!(matches!(
+            late.try_send(Err("cancelled".into())),
+            Err(async_channel::TrySendError::Closed(_))
+        ));
+
+        // The next folder can reuse the index before the old callback runs.
+        let (tx, next) = async_channel::bounded(1);
+        grid.thumbnail_replies.insert(0, next);
+        tx.try_send(Ok(Thumbnail {
+            image: crate::app::preview::drawable(image::RgbaImage::new(4, 4)),
+            display_size: None,
+        }))
+        .unwrap();
+        assert!(!grid.claim_reply(0, &old));
+        assert!(grid.take_ready_thumbnail(0).unwrap().is_ok());
     }
 
     #[test]

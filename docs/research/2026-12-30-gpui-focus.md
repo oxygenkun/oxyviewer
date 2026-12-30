@@ -475,3 +475,35 @@ The deadline test covers either owner, both owners, a short remaining
 deadline and a late callback. The timing of edits and other background
 work needs a separate observation. An empty registry at a particular
 instant does not certify that work has completed or cannot publish later.
+
+## Releasing a queued thumbnail on folder exit
+
+Closing the single-reply channel stops late sends. A detached UI callback
+can still own a receiver and keep an already sent image alive. On folder
+change and window close, [the grid](../../apps/desktop-gpui/src/browsing/grid.rs)
+now checks each closed slot once and drops the queued reply. The sender
+may have closed the channel first. No decoder is awaited. A weak image
+reference expires before the old callback runs, a late send fails, and
+reusing the same index in the next folder leaves its new reply intact.
+
+Run `retiring_a_thumbnail_` and `reversing_selection_takes` for the
+immediate drop, in-progress copy and reuse checks. The 24 grid tests took
+0.19 s after compilation. For a real shutdown check, use
+[`grid-exit`](../PERF_E2E.md#gpui-网格首屏与短暂停留). These macOS
+Release windows used fresh profiles and the same 240 different camera
+JPEGs, with preview and lease traces enabled.
+
+| Order | Build | Page ms | First frame ms | Exit ms | Join ms | Received | Pending |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Previous | 104.33 | 147.86 | 3039.16 | 1.06 | 71 | 4 |
+| 2 | Updated | 113.44 | 156.83 | 3090.26 | 1.10 | 73 | 4 |
+| 3 | Updated | 122.37 | 168.95 | 3064.04 | 0.90 | 71 | 4 |
+| 4 | Previous | 116.57 | 161.58 | 3013.84 | 11.98 | 76 | 4 |
+
+All four closed with zero errors, open producers, leases, read pins and
+dropped trace events. The updated first frame was 8.97 and 7.37 ms later
+in these pairs. Most of the difference was present at page receipt,
+before the changed exit path ran. Pending slots include work still in the
+decoder. The window probe cannot identify how many contained a queued
+image. Only the isolated test proves earlier release. These timings do
+not establish a speedup or a process memory saving.
