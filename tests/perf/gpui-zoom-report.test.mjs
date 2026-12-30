@@ -1197,6 +1197,89 @@ test("keeps GPUI HEIF timing within one process and rejects fallback IDs", () =>
   assert.ok(!JSON.stringify(first).includes("private"));
 });
 
+const stripMarker = "delivery=tiff_strip id=full-1";
+const stripTrace = [
+  stage(1, 100, "Selected"),
+  "preview_trace us=120 event=request id=full-1 level=Full priority=Loupe epoch=Some(3)",
+  // The worker can start before the enqueue row is printed.
+  "preview_trace us=250 event=session_start id=full-1 slots=2",
+  "preview_trace us=270 event=session_enqueue id=full-1 queued_us=170",
+  stage(1, 300, "FirstTileSent"), stage(1, 320, "FirstTileMerged"),
+  stage(1, 350, "CenteredFocusSent"), stage(1, 350, "CenteredViewportSent"),
+  stage(1, 550, "FullTilesSent"), stage(1, 570, "FullWorkerEnded"),
+  "preview_trace us=600 event=session_end id=full-1 cancelled=false tail_us=None cancelled_us=None",
+  stage(1, 630, "FullMerged"), stage(1, 650, "SelectionEnded"), "preview_trace dropped=0",
+];
+
+test("joins direct TIFF sends to a single Full session in window reports and raw logs", () => {
+  const win = JSON.parse(windowReport);
+  for (const sample of win.samples) sample.trace = stripTrace;
+  win.samples[0].measurements.push({ delivery: "tiff_strip", id: "full-1" });
+  const [first, next] = gpuiZoomReport([JSON.stringify(win)]).sessions;
+  const [entry] = first.timeline;
+  assert.deepEqual(entry.tiffStrip, {
+    atMs: 0.02, queuedAtMs: 0.07, startAtMs: 0.15, endAtMs: 0.5,
+    admissionMs: 0.05, queueMs: 0.08, workerMs: 0.35,
+    cancelled: false, requestToCancelMs: null, cancelToEndMs: null, tailUs: null,
+    firstTileSentAtMs: 0.2, firstTileHandoffMs: 0.02,
+    centered: { focusSentAtMs: 0.25, viewportSentAtMs: 0.25 },
+    allTilesSentAtMs: 0.45, finalHandoffMs: 0.08,
+  });
+  assert.equal(entry.artifact, undefined);
+  assert.equal(entry.heif, null);
+  assert.equal(entry.full, null);
+  assert.equal(next.timeline[0].tiffStrip, undefined);
+  const raw = [stripMarker, log, ...stripTrace].join("\n");
+  assert.deepEqual(gpuiZoomReport([raw]).sessions[0].timeline[0].tiffStrip, entry.tiffStrip);
+  const early = raw.replace(/^.*stage=Centered.*$/gm, "");
+  const strip = gpuiZoomReport([early]).sessions[0].timeline[0].tiffStrip;
+  assert.equal(strip.centered, undefined);
+  assert.equal(strip.allTilesSentAtMs, 0.45);
+});
+
+test("keeps cancelled TIFF work and its measured tail separate from completed tile delivery", () => {
+  const raw = [log, stripMarker, ...stripTrace.slice(0, 6), stage(1, 355, "SelectionEnded"),
+    stage(1, 570, "FullWorkerEnded"),
+    "preview_trace us=600 event=session_end id=full-1 cancelled=true tail_us=Some(238) cancelled_us=Some(360)",
+    "preview_trace dropped=0"].join("\n");
+  const read = text => gpuiZoomReport([text]).sessions[0].timeline[0].tiffStrip;
+  const strip = read(raw);
+  assert.equal(strip.cancelled, true);
+  assert.equal(strip.requestToCancelMs, 0.24);
+  assert.equal(strip.cancelToEndMs, 0.24);
+  assert.equal(strip.tailUs, 238);
+  assert.equal(strip.firstTileSentAtMs, 0.2);
+  assert.equal(strip.centered, undefined);
+  assert.equal(strip.allTilesSentAtMs, null);
+  assert.equal(read(raw.replace(stripTrace[4], "")), undefined);
+  assert.equal(read(raw.replace(stripTrace[4], "").replace(stripTrace[5], "")).firstTileSentAtMs, null);
+  assert.deepEqual(read(raw + "\n" + stripTrace[6]).centered, { focusSentAtMs: 0.25, viewportSentAtMs: null });
+  for (const change of ["Some(999)", "None", "Some(-1)"]) {
+    assert.equal(read(raw.replace("Some(360)", change)), undefined);
+    assert.equal(read(raw.replace("Some(238)", change)), undefined);
+  }
+});
+
+test("rejects ambiguous, incomplete or out-of-order TIFF sessions without inferring them from HEIF or artifacts", () => {
+  const raw = [log, stripMarker, ...stripTrace].join("\n");
+  const absent = text => assert.equal(gpuiZoomReport([text]).sessions[0].timeline?.[0]?.tiffStrip, undefined);
+  for (const extra of [stripMarker, "delivery=tiff_artifact id=full-1", ...stripTrace.slice(0, 5),
+    stripTrace[6], stripTrace[10], stage(1, 270, "FullPixelsReady"),
+    "preview_trace us=150 event=heif_request id=full-1 purpose=Selected",
+    "preview_trace us=150 event=hit id=full-1 job=9", "preview_trace dropped=1"]) absent(raw + "\n" + extra);
+  for (const row of [stripMarker, ...stripTrace.slice(0, 5), stripTrace[6], stripTrace[7],
+    stripTrace[8], stripTrace[10], stripTrace.at(-1)]) absent(raw.replace(row, ""));
+  for (const [from, to] of [
+    [stripMarker, "delivery=tiff_strip id=full-2"], ["event=request", "event=heif_request"],
+    ["level=Full", "level=Preview"], ["priority=Loupe", "priority=Preload"],
+    ["queued_us=170", "queued_us=251"], ["queued_us=170", "queued_us=119"],
+    ["queued_us=170", "queued_us=170 queued_us=171"], ["us=300 ", "us=300 us=301 "],
+    ["us=300 ", "us=240 "], ["us=350 ", "us=351 "], ["us=550 ", "us=610 "],
+    ["us=600 ", "us=9007199254740992 "], ["session_start id=full-1", "session_start id=full-2"],
+    ["tail_us=None", "tail_us=Some(10)"], ["dropped=0", "dropped=1"],
+  ]) absent(raw.replace(from, to));
+});
+
 function regionStage(revision, us, name, selection = 1) {
   return `preview_trace us=${us} event=loupe_region id=full-${selection} revision=${revision} stage=${name}`;
 }

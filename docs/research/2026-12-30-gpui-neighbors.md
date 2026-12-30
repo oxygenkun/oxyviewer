@@ -1040,3 +1040,18 @@ and the Full workers idle. The harness stopped it after 120 s. The failed
 report contains the partial measurements and no shutdown trace. C3 used
 another pair of clones and completed. Keep C2 as an unresolved failure.
 All six complete runs ended with zero dropped events, leases and reads.
+
+## Identifying a strip session
+
+Use the ordinary or rapid zoom report on a saved trace. Match the single
+`delivery=tiff_strip id=full-N` marker to the same selection's Full request,
+session queue timestamp, worker start and end. HEIF also uses the session
+queue. The file extension alone cannot identify which producer ran.
+Read `timeline[].tiffStrip` for this path. It has no PNG input or whole
+decoded frame. Worker time includes waits for tile delivery.
+
+Reprocessing 14 complete strip reports found all 60 sessions. Six earlier
+reports produced identical summaries. In one rapid offscreen cancellation
+the worker sampled a 510 µs tail just before logging its end. The interval
+between the two trace timestamps was 0.511 ms. Pending work that never
+started has no worker interval.

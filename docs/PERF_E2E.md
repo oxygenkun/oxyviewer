@@ -1058,6 +1058,12 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   `producer.tiffWrites` 单列其中暂存文件接受的 `bytes` 和底层写调用累计的 `us`。
   写入时间已经包含在 `encodeUs` 里。其余时间仍含映射缺页、像素处理和调度等待。
   字节数按写入文件的逻辑长度统计，物理磁盘写入量和持久化时间需另测。
+- GPUI [直接读取 TIFF 条带](research/2026-12-30-gpui-neighbors.md#identifying-a-strip-session)时看
+  `timeline[].tiffStrip`。从请求到入队、排队、工作线程占用依次为 `admissionMs`、`queueMs`、
+  `workerMs`。首块、居中焦点和视口、全部瓦片发出时刻从选中起算。
+  `firstTileHandoffMs` 和 `finalHandoffMs` 分别计发出到 GPUI 合并的间隔。
+  切图取消时保留已发生的阶段，按 `requestToCancelMs`、`cancelToEndMs` 查撤回时机和收尾耗时。
+  会话标识有歧义、追踪丢行或缺少结束记录时省略该组。
 - 同时启用 `OXY_PREVIEW_LEASE_TRACE=1` 后，可核对 `resource`。
   原始入队请求首次返回和结束时地址不同且两者可追踪时，`firstResource` 单列首次返回。
   两者的归还时间均从本次请求起算。共享地址按最后观察到的释放计时。

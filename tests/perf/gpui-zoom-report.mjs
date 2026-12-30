@@ -35,7 +35,8 @@ export function replaySelections(files, measurements) {
 }
 
 function logRows(lines) {
-  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|leases|reads)=/.test(line)).map(line => {
+  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|leases|reads)=/.test(line)
+    || /^delivery=\w+ id=full-\d+$/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
       const pair = /^(\w+)=(\S+)$/.exec(token);
@@ -354,8 +355,9 @@ function viewTimeline(pair) {
   return views;
 }
 
-const artifactStages = ["FullReadStarted", "FullValidationStarted", "FullBytesReady", "FullDecodeStarted",
-  "FullPixelsReady", "FirstTileSent", "CenteredFocusSent", "CenteredViewportSent", "FullTilesSent"];
+const pixelStages = ["FullReadStarted", "FullValidationStarted", "FullBytesReady", "FullDecodeStarted", "FullPixelsReady"];
+const tileStages = ["FirstTileSent", "CenteredFocusSent", "CenteredViewportSent", "FullTilesSent"];
+const artifactStages = [...pixelStages, ...tileStages];
 
 // Capacity is sampled once, while the input and returned pixels coexist.
 // A prepared tile is moved into the viewer, so never add its bytes twice.
@@ -371,19 +373,36 @@ function completeTrace(trace) {
   return footers.length === 1 && footers[0] === "preview_trace dropped=0";
 }
 
-// Join only by the selection ID local to this process. The Core request
-// reports an artifact, independently of GPUI reusing decoded preview pixels.
-function loupeRequests(trace) {
+// Join only by the selection ID local to this process. Core admission
+// is independent of GPUI reusing decoded preview pixels.
+function loupeRequests(trace, measurements) {
   const requests = new Map();
   if (!completeTrace(trace)) return requests;
+  // HEIF uses the same session events. Only the host's delivery marker
+  // identifies a strip reader, including in logs without a file manifest.
+  const deliveries = measurements.filter(row => row.delivery && /^full-\d+$/.test(row.id));
+  for (const [id, rows] of Map.groupBy(deliveries, row => row.id.slice(5))) {
+    if (rows.some(row => row.delivery === "tiff_strip")) requests.set(id, { strip: rows.length === 1 ? {} : null });
+  }
   for (const line of trace) {
     if (!line.startsWith("preview_trace ")) continue;
     const [, kind, id] = / id=(loupe|full)-(\d+)(?: |$)/.exec(line) ?? [];
     if (!id) continue;
     const event = / event=(\w+)(?: |$)/.exec(line)?.[1];
     const pair = requests.get(id) ?? {};
+    if (kind === "full" && pair.strip) {
+      if (event?.startsWith("heif_") || ["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
+        pair.strip = null;
+      } else if (["request", "session_enqueue", "session_start", "session_end"].includes(event)) {
+        const [, us, details = ""] = /^preview_trace us=(\d+) event=\w+ id=full-\d+(?: (.*))?$/.exec(line) ?? [];
+        if (!us || event in pair.strip) pair.strip = null;
+        else pair.strip[event] = { us: Number(us), details };
+      }
+    }
     if (kind === "full" && event === "loupe_stage") {
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
+      if (pair.strip && (stage === "Selected" || tileStages.includes(stage)) &&
+          !/^preview_trace us=\d+ event=loupe_stage id=full-\d+ stage=\w+$/.test(line)) pair.strip = null;
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
       if (!layer && !artifactStages.includes(stage) &&
         !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
@@ -434,14 +453,54 @@ function loupeRequests(trace) {
 
 // The producer can stop after the focus group. These timestamps describe
 // the original target only, independently of any subsequent pan or zoom.
-function centeredDelivery(pair, at) {
+function centeredDelivery(pair, at, start = "FullPixelsReady") {
   if (!("CenteredFocusSent" in pair || "CenteredViewportSent" in pair)) return undefined;
-  const order = ["FullPixelsReady", "FirstTileSent", "CenteredFocusSent"];
+  const order = [start, "FirstTileSent", "CenteredFocusSent"];
   if ("CenteredViewportSent" in pair || "FullTilesSent" in pair) order.push("CenteredViewportSent");
   if ("FullTilesSent" in pair) order.push("FullTilesSent");
   const times = order.map(at);
   if (times.some((ms, i) => ms === null || (i > 0 && ms < times[i - 1]))) return null;
   return { focusSentAtMs: at("CenteredFocusSent"), viewportSentAtMs: at("CenteredViewportSent") };
+}
+
+// The strip worker produces each tile on demand. There is no whole-image
+// pixel handoff or encoded input buffer to attribute to this session.
+function tiffStripDelivery(pair, at) {
+  const { strip, Selected, full } = pair;
+  if (!strip || pixelStages.some(key => key in pair) || pair.regions || "PageSourceReady" in pair ||
+      "PageSourceMerged" in pair || ("SelectionEnded" in pair && elapsedMs(full, pair.SelectionEnded) === null)) return;
+  const { request, session_enqueue: enqueue, session_start: start, session_end: end } = strip;
+  if (!request || !enqueue || !start || !end ||
+      !/^level=Full priority=Loupe(?: epoch=Some\(\d+\))?$/.test(request.details) ||
+      !/^(?:slots=[1-9]\d*)?$/.test(start.details)) return;
+  // queued_us is captured under the queue lock. The enqueue row itself
+  // can appear after session_start once the worker has acquired the lock.
+  const queued = Number(/^queued_us=(\d+)$/.exec(enqueue.details)?.[1]);
+  const sent = [...tileStages, "FullWorkerEnded"].filter(key => key in pair);
+  const times = [Selected, full, queued, start.us, ...sent.map(key => pair[key]), end.us];
+  if (!times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us)) ||
+      elapsedMs(queued, enqueue.us) === null) return;
+  // Core samples the tail just before recording the session_end timestamp.
+  const cancel = /^cancelled=true tail_us=Some\((\d+)\) cancelled_us=Some\((\d+)\)$/.exec(end.details);
+  const tailUs = cancel ? Number(cancel[1]) : null;
+  const cancelledUs = cancel ? Number(cancel[2]) : null;
+  if (cancel) {
+    if (!Number.isSafeInteger(tailUs) || !Number.isSafeInteger(cancelledUs) ||
+        cancelledUs < start.us || tailUs > end.us - cancelledUs) return;
+  } else if (end.details !== "cancelled=false tail_us=None cancelled_us=None" || !("FullTilesSent" in pair)) return;
+  if (("FullTilesSent" in pair || "FirstTileMerged" in pair) && !("FirstTileSent" in pair)) return;
+  const centered = centeredDelivery(pair, at, "full");
+  if (centered === null) return;
+  return {
+    atMs: at("full"), queuedAtMs: elapsedMs(Selected, queued), startAtMs: elapsedMs(Selected, start.us),
+    endAtMs: elapsedMs(Selected, end.us), admissionMs: elapsedMs(full, queued),
+    queueMs: elapsedMs(queued, start.us), workerMs: elapsedMs(start.us, end.us),
+    cancelled: cancel !== null, requestToCancelMs: elapsedMs(full, cancelledUs),
+    cancelToEndMs: elapsedMs(cancelledUs, end.us), tailUs,
+    firstTileSentAtMs: at("FirstTileSent"), firstTileHandoffMs: elapsedMs(pair.FirstTileSent, pair.FirstTileMerged),
+    ...(centered && { centered }),
+    allTilesSentAtMs: at("FullTilesSent"), finalHandoffMs: elapsedMs(pair.FullTilesSent, pair.FullMerged),
+  };
 }
 
 function artifactDelivery(pair, at) {
@@ -517,7 +576,8 @@ function timeline(results, requests, trace, senders) {
     const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
     const neighbors = neighborTimeline(native.neighborProducers?.get(selection), pair.Selected);
     const cancelled = cancelledRegions(pair);
-    const artifact = artifactDelivery(pair, at);
+    const artifact = "strip" in pair ? undefined : artifactDelivery(pair, at);
+    const tiffStrip = tiffStripDelivery(pair, at);
     const ended = at("SelectionEnded");
     const worker = at("FullWorkerEnded");
     const tracked = "SelectionEnded" in pair || "FullWorkerEnded" in pair;
@@ -534,6 +594,7 @@ function timeline(results, requests, trace, senders) {
       ...(tracked && { fullWorkerAfterLeaveMs: ended === null || worker === null ? null :
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
       ...(artifact && { artifact }),
+      ...(tiffStrip && { tiffStrip }),
       ...(neighbors.length && { neighborProducers: neighbors }),
       ...(cancelled.length && { cancelledRegions: cancelled }),
       ...(pair.views && { views: pair.views }),
@@ -699,7 +760,7 @@ function selections(measurements, run, scenario, {
       ("offscreen_finished" in end) !== (windowCount === undefined)) {
     throw new Error(`Run ${run}: missing completion or outstanding leases/reads`);
   }
-  const requests = loupeRequests(trace);
+  const requests = loupeRequests(trace, measurements);
   if (text !== undefined) resources = logResources(text, measurements, requests);
   // The registry counts encoded payload lengths until the lease report.
   // File-backed entries contribute zero. This peak has no frame or selection.
