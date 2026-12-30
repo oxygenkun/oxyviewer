@@ -1397,8 +1397,18 @@ mod tests {
                 view.zoom = true;
                 view.loupe.factor = 1.;
                 view.receive_full(Instant::now(), rx, cx);
-                // An ordinary notification has already scheduled this frame.
-                view.notify_metadata(cx);
+                // Trigger the frame with the first of several tag batches.
+                // The current photo sorts after the other 512 paths.
+                view.management.scan_delivery = Some(Default::default());
+                let inbox = &view.services.inbox;
+                for i in 0..512 {
+                    inbox.tags_changed(format!("other-{i:04}.jpg").into(), None);
+                }
+                inbox.tags_changed("selected.jpg".into(), None);
+                view.services.changes.try_recv().unwrap();
+                view.apply_changes(cx);
+                assert!(view.management.dirty.contains(&0));
+                view.receive_changes(cx).detach();
             });
             assert!(tx.try_send(Update::Begin(1792, 256)).is_ok());
             for column in [3, 0, 1, 2, 4, 5, 6] {
@@ -1419,6 +1429,14 @@ mod tests {
             assert!(loupe.zoom_tile == ZoomTile::Visible);
             assert!(!loupe.done);
             assert_eq!(tx.len(), 2);
+            let view = model.read(cx);
+            assert_eq!(view.management.scan_delivery.unwrap().tags, 256);
+            assert!(!view.services.changes.is_empty());
+            for i in 0..255 {
+                view.services
+                    .inbox
+                    .tags_changed(format!("other-{i:04}.jpg").into(), None);
+            }
         })
         .unwrap();
         assert!(tx.try_send(Update::Finished(Ok(()))).is_ok());
@@ -1427,6 +1445,9 @@ mod tests {
             let loupe = &model.read(cx).loupe;
             assert!(loupe.done);
             assert_eq!(loupe.tiles.len(), 7);
+            let view = model.read(cx);
+            assert_eq!(view.management.scan_delivery.unwrap().tags, 768);
+            assert!(view.services.changes.is_empty());
             assert_eq!(
                 loupe.tiles.iter().map(|t| t.x / 256).collect::<Vec<_>>(),
                 [3, 0, 1, 2, 4, 5, 6]

@@ -113,7 +113,18 @@ function scanSummary(rows, count) {
     }
     storage = { parent, profileVolume, foregroundVolumes: Array.from(volumes, code => relation[code]) };
   }
-  const extra = (extended ? (withTags ? 2 : 1) : 0) + (storage ? 3 : 0);
+  // Older scans observed Core events but never ran the two window receivers.
+  // Missing counts and an active receiver with no work are different workloads.
+  let uiAtZoomEnd;
+  if (Object.keys(summary).some(key => key.startsWith("ui_"))) {
+    const { ui_selected: selected, ui_batches: batches, ui_marks: marks, ui_tags: tags } = summary;
+    if (!storage || [selected, batches, marks, tags].some(n => !Number.isSafeInteger(n) || n < 0) ||
+        (!batches && (marks || tags))) {
+      throw new Error("Invalid GPUI offscreen scan delivery");
+    }
+    uiAtZoomEnd = { selected, batches, marks, tags };
+  }
+  const extra = (extended ? (withTags ? 2 : 1) : 0) + (storage ? 3 : 0) + (uiAtZoomEnd ? 4 : 0);
   const times = indexing ? [zoom, directories, index] : [zoom];
   if (withTags) times.push(embedded, tags);
   if (reports.length !== 1 || summary !== rows.at(-2) || !Number.isSafeInteger(files) || files !== count * repeats ||
@@ -130,6 +141,7 @@ function scanSummary(rows, count) {
   const timed = gaps.length > 0 && gaps.every(Number.isFinite);
   return { mode, files, repeats, zoomMs: zoom / 1000,
     ...(storage && { storage }),
+    ...(uiAtZoomEnd && { uiAtZoomEnd }),
     ...(video && { video }),
     ...(extended && withTags && { embeddedAtExit }),
     ...(indexing && { directoriesMs: directories / 1000, indexMs: index / 1000 }),
@@ -1292,8 +1304,9 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
   const workload = sessions[0].scan;
   const storage = JSON.stringify(workload?.storage);
   if (sessions.some(({ scan }) => scan?.mode !== workload?.mode || scan?.repeats !== workload?.repeats ||
+      Boolean(scan?.uiAtZoomEnd) !== Boolean(workload?.uiAtZoomEnd) ||
       Boolean(scan?.video) !== Boolean(workload?.video) || JSON.stringify(scan?.storage) !== storage)) {
-    throw new Error("Cannot mix GPUI scan workloads, storage, video, control and ordinary zoom runs");
+    throw new Error("Cannot mix GPUI scan workloads, storage, UI delivery, video, control and ordinary zoom runs");
   }
   if (rapid) {
     // Leaves are sequential. Only the position of repeated clicks can vary.

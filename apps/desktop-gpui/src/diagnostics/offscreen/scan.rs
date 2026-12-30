@@ -1,6 +1,7 @@
 //! Optional concurrent work for the isolated zoom replay. Observe the
 //! existing event stream without consuming events or polling queue locks.
 use super::{Profile, Replay};
+use crate::inspector::management::ScanDelivery;
 use oxy_core::{OxyApp, events::CoreEvent};
 use std::{
     cell::OnceCell,
@@ -211,18 +212,25 @@ impl Workload {
             .map_err(|e| e.to_string())
     }
 
-    pub fn finished(&self, start: Instant, left: Option<Instant>) -> Result<bool, String> {
+    pub fn finished(
+        &self,
+        start: Instant,
+        left: Option<(Instant, ScanDelivery)>,
+    ) -> Result<bool, String> {
         let progress = &self.events;
         if let Some(e) = progress.error.get() {
             return Err(e.clone());
         }
-        let Some(left) = left else {
+        let Some((left, ui)) = left else {
             return Ok(false);
         };
         let elapsed = |at: Instant| at.duration_since(start).as_micros();
         let zoom = elapsed(left);
         let repeats = self.repeats;
-        let storage = &self.storage;
+        let storage = format_args!(
+            "{} ui_selected={} ui_batches={} ui_marks={} ui_tags={}",
+            self.storage, ui.selected, ui.batches, ui.marks, ui.tags,
+        );
         if self.load == Load::Control {
             println!(
                 "zoom_scan=control files={} repeats={repeats} zoom_us={zoom} {storage}",
@@ -386,7 +394,9 @@ fn check_load(load: Load) {
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap();
         scan.events.observe(&event);
-        let ready = scan.finished(start, Some(start)).unwrap();
+        let ready = scan
+            .finished(start, Some((start, ScanDelivery::default())))
+            .unwrap();
         assert_eq!(
             ready,
             scan.events.index.get().is_some()

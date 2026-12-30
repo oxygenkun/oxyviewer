@@ -389,7 +389,9 @@ fn replay(mode: Replay) -> Result<(), String> {
                 progress.observe(event);
             }
         });
-        let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
+        let (updates, rx) = async_channel::bounded(1);
+        let metadata = workload.as_ref().map(|_| rx);
+        let services = Services::start(Arc::clone(&app), events, updates)?;
         // Offscreen replay bypasses the native window bootstrap. Keep the
         // system subscription alive for this run, including background work.
         #[cfg(target_os = "macos")]
@@ -426,6 +428,13 @@ fn replay(mode: Replay) -> Result<(), String> {
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
                     let mut v = Viewer::new(services, Default::default(), focus, cx);
+                    // Replay both window receivers for all three scan modes,
+                    // including the control without a background worker.
+                    if let Some(rx) = metadata {
+                        v.management.scan_delivery = Some(Default::default());
+                        Viewer::receive_metadata(rx, cx);
+                        v.receive_changes(cx).detach();
+                    }
                     match &mode {
                         Replay::Zoom { .. } => v.grid.shown = false,
                         Replay::Scroll(_) if switch => {}
@@ -551,14 +560,20 @@ fn replay(mode: Replay) -> Result<(), String> {
                     })
                 })
                 .map_err(|e| e.to_string())??;
-            if done {
-                left.get_or_insert_with(Instant::now);
-            }
-            let finished = match &workload {
-                Some(workload) => workload.finished(began, left)?,
-                None => done,
-            };
-            if finished {
+            if let Some(workload) = &workload {
+                if done && left.is_none() {
+                    // The drain may deliver more changes. Freeze the counts
+                    // once, at the same boundary as foreground time.
+                    let at = Instant::now();
+                    let delivered = cx
+                        .update(|cx| model.read(cx).management.scan_delivery)
+                        .ok_or("Missing scan delivery counters")?;
+                    left = Some((at, delivered));
+                }
+                if workload.finished(began, left)? {
+                    break Ok(count);
+                }
+            } else if done {
                 break Ok(count);
             }
             first = false;

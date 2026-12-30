@@ -161,6 +161,31 @@ test("keeps offscreen scan storage comparable by parent, profile volume and orde
   }
 });
 
+test("separates offscreen scan UI deliveries from historical Core-only observations", () => {
+  const read = (...runs) => gpuiZoomReport(runs.map(summary =>
+    log.replace("offscreen_finished", summary + "\noffscreen_finished"))).sessions[0].scan;
+  const control = "zoom_scan=control files=8 repeats=2 zoom_us=1200000";
+  const index = control.replace("=control", "=index") + " directories_us=250000 index_us=1510000";
+  const scan = index.replace("=index", "=scan") + " embedded_at_exit=3 embedded_us=400000 tags_us=1100000";
+  const storage = " scan_parent=profile profile_volume=shared scan_volumes=ssss";
+  const idle = " ui_selected=0 ui_batches=0 ui_marks=0 ui_tags=0";
+  const active = " ui_selected=2 ui_batches=4 ui_marks=513 ui_tags=1";
+  for (const mode of [control, index, scan]) {
+    const old = mode + storage;
+    assert.ok(!("uiAtZoomEnd" in read(old)));
+    assert.deepEqual(read(old + active, old + idle).uiAtZoomEnd, { selected: 2, batches: 4, marks: 513, tags: 1 });
+    assert.deepEqual(read(old + idle).uiAtZoomEnd, { selected: 0, batches: 0, marks: 0, tags: 0 });
+    assert.throws(() => read(old, old + idle), /mix.*scan/);
+    assert.throws(() => read(old + active, old), /mix.*scan/);
+    assert.throws(() => read(mode + active), /scan/);
+    for (const bad of [active.replace(" ui_marks=513", ""), active.replace("=513", "=-1"),
+      active.replace("=513", "=9007199254740992"), active.replace("=4", "=0"),
+      active.replace("=2", "=0.5"), active.replace("ui_tags", "ui_other")]) {
+      assert.throws(() => read(old + bad), /scan/);
+    }
+  }
+});
+
 test("times one playback and seek between the first zoom and the next photo of a scan", () => {
   const video = "zoom_video=1 opened_us=620000 first_us=750000 seek_us=750010 advanced_us=805000 closed_us=980000 position_ms=2542";
   const timing = "files=4 repeats=1 zoom_us=2200000";

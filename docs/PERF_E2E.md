@@ -1812,6 +1812,14 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 - `index` 在首次选片前派发临时目录注册和索引。与 `control` 比较注册和索引的合计开销。
 - `scan` 在同样注册目录后启动手动标签扫描。与 `index` 比较叠加标签扫描的开销。
 
+三组都启动与实窗相同的选中图元数据和普通更新接收任务。
+[`sessions[].scan.uiAtZoomEnd`](research/2026-12-30-gpui-foreground.md#counting-ui-delivery-during-a-scan)
+在最后一次前台操作结束时记录选中通道接受的修订数 `selected`、取出的更新批次 `batches`，
+以及批内的标记 `marks` 和标签变更 `tags`。同一修订可走两条通道，取出后仍可能因过期或不在当前目录而跳过。
+不要把各项相加。旧记录缺少该对象时只表示观察了 Core 事件，不能与新记录合并。
+`embeddedAtExit` 是扫描进度，不能用它推算界面收到多少变更。验证持续积压用
+`zoom_draw_merges_a_ready_focus_batch`。
+
 默认在临时数据目录下准备副本。要[单独改变扫描卷](research/2026-12-30-gpui-foreground.md#placing-the-scan-on-another-volume)，
 同时把 `OXY_GPUI_ZOOM_SCAN_PARENT` 设为已有、可信、允许写入测试照片的目录绝对路径。
 只移动副本，配置、数据库与缓存位置不变。对照组也会复制。正常退出仅清理本次创建的子目录。
@@ -1822,7 +1830,7 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 `shared`（同卷）、`separate`（异卷）或 `unknown`（未能判定），不输出卷标识和路径。
 同一物理设备可以有多个卷，关系相同也不能证明是同一设备。记录介质和挂载条件，分开汇总。
 旧报告缺少 `storage` 时仍可单独读取。不同位置关系、父目录类型及新旧记录不可混组。
-单改报告时运行 `node --test --test-name-pattern='scan storage|playback and seek' tests/perf/gpui-zoom-report.test.mjs`。
+单改报告时运行 `node --test --test-name-pattern='scan storage|scan UI deliveries|playback and seek' tests/perf/gpui-zoom-report.test.mjs`。
 
 按改动范围只跑需要对照的组。[首张 HIF 复核](research/2026-12-30-gpui-delivery.md#separating-indexing-from-tag-reads)
 保留八张不同照片并交换顺序，记录运行前后的压力、磁盘和系统负载。以下两张只用于检查流程。

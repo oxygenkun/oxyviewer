@@ -491,7 +491,7 @@ impl Viewer {
         self.services.preload_details(self.count, paths);
     }
 
-    fn receive_metadata(
+    pub(crate) fn receive_metadata(
         rx: async_channel::Receiver<(usize, MetadataProjection)>,
         cx: &mut Context<Self>,
     ) {
@@ -500,6 +500,10 @@ impl Viewer {
                 if this
                     .update(cx, |viewer, cx| {
                         if viewer.project(id, value) {
+                            #[cfg(feature = "quality-check")]
+                            if let Some(counts) = &mut viewer.management.scan_delivery {
+                                counts.selected += 1;
+                            }
                             viewer.notify_metadata(cx);
                         }
                     })
@@ -1062,6 +1066,7 @@ mod tests {
         let model = cx.update(|cx| {
             cx.new(|cx| {
                 let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.management.scan_delivery = Some(Default::default());
                 view.count = 1;
                 view.grid.shown = true;
                 view.session.selected = view.session.add(vec![path.clone()]);
@@ -1116,7 +1121,12 @@ mod tests {
         assert_eq!(notifications.len(), 1);
         cx.update(|cx| model.update(cx, |_, cx| Viewer::receive_metadata(updates, cx)));
         cx.run_until_parked();
-        cx.read(|cx| assert_eq!(model.read(cx).metadata.as_ref().unwrap().state_revision, 2));
+        cx.read(|cx| {
+            let view = model.read(cx);
+            assert_eq!(view.metadata.as_ref().unwrap().state_revision, 2);
+            let ui = view.management.scan_delivery.unwrap();
+            assert_eq!((ui.selected, ui.batches, ui.marks, ui.tags), (1, 1, 1, 1));
+        });
         assert_eq!(notifications.len(), 1);
 
         cx.update(|cx| {

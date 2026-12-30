@@ -540,3 +540,47 @@ The first viewport took 720.92 and 805.35 ms, the second 533.32 and
 433.32 ms respectively. This small input does not force a backlog.
 Keep the change for progress in the controlled test. Concurrent
 window latency remains unverified.
+
+As system load fell, repeat the same old probes in BA, AB order.
+The first viewport measured 503.61, 522.71, 432.92 and 430.49 ms,
+with directory events at 4.62, 318.61, 306.06 and 328.17 ms.
+The second viewport still took longer on B in both pairs
+(451.05 vs 316.90 ms, 375.83 vs 301.15 ms). The first B run had
+167 embedded reads reported at exit. The last had zero. The second
+photo variation remains unresolved. All eight replays predate the
+UI receiver change below.
+
+## Counting UI delivery during a scan
+
+The [offscreen replay](../../apps/desktop-gpui/src/diagnostics/offscreen.rs)
+now starts both window receivers for control, index and scan. Capture
+the counters once when the last foreground step finishes, before the
+background drain. Count accepted selected projections separately from
+inbox batches, marks and tag changes taken by the UI. An event may
+reach both paths. A batch can include progress or a path outside the
+current selection. These counts measure delivery, not pixel visibility.
+
+Run each mode once with the same two local JPEGs, 256 paths per input,
+fresh state, atlas, preview and lease tracing. The load had fallen by
+this point. Keep the following runs separate from all earlier replays.
+
+| Work | UI selected / batches / marks / tag changes | First viewport (ms) | Second viewport (ms) | Foreground (ms) | Index (ms) | Tags (ms) | Drain (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Control | 1 / 2 / 2 / 0 | 427.17 | 292.82 | 989.48 | — | — | — |
+| Index | 1 / 4 / 3 / 0 | 434.76 | 279.06 | 988.35 | 510.75 | — | 0 |
+| Index and tags | 1 / 4 / 3 / 0 | 426.78 | 310.36 | 1029.92 | 515.96 | 1679.20 | 649.28 |
+
+At foreground exit, Core reported 175 embedded reads in the scan.
+The UI had received no individual tag changes. The background root
+contained staged copies. A scan of 512 paths does not force 512 UI
+changes. All sessions ended with zero outstanding leases and no
+dropped trace events. The [report](../PERF_E2E.md#放大时并行索引和标签扫描)
+preserved all eight older results and rejected mixing old and new scans.
+
+For a repeatable backlog, the isolated [GPUI window test](2026-12-30-gpui-focus.md#a-focus-tile-queued-before-layout)
+queues 513 tag changes including the selected photo. The first batch
+delivers 256, including that photo. With the other 257 still pending,
+the draw already includes the center tile and four others. Add 255
+more changes and let both tasks finish. The UI has taken all 768
+updates and all seven tiles, with no wake left queued. This checks
+delivery under overlap without making a display timing claim.

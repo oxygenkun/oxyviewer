@@ -382,8 +382,20 @@ pub enum TagOrder {
     Tree,
 }
 
+// Only the offscreen scan compares UI delivery with Core progress.
+#[cfg(feature = "quality-check")]
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ScanDelivery {
+    pub selected: usize,
+    pub batches: usize,
+    pub marks: usize,
+    pub tags: usize,
+}
+
 #[derive(Default)]
 pub struct Management {
+    #[cfg(feature = "quality-check")]
+    pub(crate) scan_delivery: Option<ScanDelivery>,
     pub sync: Option<oxy_core::contracts::TagSyncStatus>,
     pub search: crate::browsing::search::Search,
     pub tags: Arc<TagVocabulary>,
@@ -927,6 +939,12 @@ impl Viewer {
             }
             return;
         };
+        #[cfg(feature = "quality-check")]
+        if let Some(counts) = &mut self.management.scan_delivery {
+            counts.batches += 1;
+            counts.marks += changes.projections.entries.len();
+            counts.tags += changes.tags.entries.len();
+        }
         self.refresh_input_config(cx);
         self.library.updated.extend(changes.updated);
         if let Some(status) = changes.tag_status {
