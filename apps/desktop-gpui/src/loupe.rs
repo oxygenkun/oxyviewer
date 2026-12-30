@@ -314,6 +314,17 @@ impl Loupe {
         self.offset = offset;
     }
 
+    fn clamped_offset(&self, offset: (f32, f32), dimensions: (f32, f32)) -> (f32, f32) {
+        let axis = |offset: f32, edge: f32, view: f32| {
+            let max = ((edge - view) / 2.).max(0.);
+            offset.clamp(-max, max)
+        };
+        (
+            axis(offset.0, dimensions.0, self.viewport.0),
+            axis(offset.1, dimensions.1, self.viewport.1),
+        )
+    }
+
     fn pan(&mut self, x: f32, y: f32, dimensions: (f32, f32)) {
         let previous = self.offset;
         self.translate(x, y);
@@ -322,14 +333,7 @@ impl Loupe {
             // layer can bound their displacement for a pending pixel zoom.
             return;
         }
-        let axis = |offset: f32, edge: f32, view: f32| {
-            let max = ((edge - view) / 2.).max(0.);
-            offset.clamp(-max, max)
-        };
-        self.offset = (
-            axis(self.offset.0, dimensions.0, self.viewport.0),
-            axis(self.offset.1, dimensions.1, self.viewport.1),
-        );
+        self.offset = self.clamped_offset(self.offset, dimensions);
         if self.offset != previous {
             self.zoom_tile = ZoomTile::AwaitingDraw;
         }
@@ -515,7 +519,15 @@ impl Loupe {
             self.factor = fit * applied;
             *zoom = applied > 1.;
         } else if let Some((requested, mut offset)) = self.pending_fit_center.take() {
-            let previous = fit * resolve_relative_scale(requested, fit, &mut offset);
+            let applied = resolve_relative_scale(requested, fit, &mut offset);
+            // A switch before the first draw skipped the relative layer's
+            // pan limits. Clamp in logical pixels before changing zoom modes.
+            if self.viewport.0 > 0. && self.viewport.1 > 0. {
+                let ratio = fitted_scale(self.viewport, size, 1.) * applied;
+                offset =
+                    self.clamped_offset(offset, (size.0 as f32 * ratio, size.1 as f32 * ratio));
+            }
+            let previous = fit * applied;
             self.offset.0 += offset.0 * self.factor / previous;
             self.offset.1 += offset.1 * self.factor / previous;
         }
@@ -1695,6 +1707,49 @@ mod tests {
                         run(false, draw),
                         run(true, draw),
                         "{size:?} {percent:?} {draw}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn switching_from_relative_to_pixel_zoom_clamps_the_center_before_the_first_frame() {
+        let viewport = (888., 656.);
+        let source = (8000, 6000);
+        for scale in [1., 2.] {
+            let fit = fitted_scale(viewport, source, scale);
+            // At 1.25 times Fit, the image is 1000 × 750 logical pixels.
+            // The center can move only 56 × 47 before switching zoom modes.
+            for (percent, (x, y)) in [(None, (-448., 376.)), (Some(0.75), (-336., 282.))] {
+                for frame in [Some(source), Some((80, 60)), None] {
+                    let mut state = Loupe {
+                        viewport,
+                        ..Default::default()
+                    };
+                    let mut zoom = state.step(1.25, false, (320., -250.));
+                    if let Some(size) = frame {
+                        let interim_fit = fitted_scale(viewport, size, scale);
+                        state.resolve_input(
+                            interim_fit,
+                            (size == source).then_some(size),
+                            &mut zoom,
+                        );
+                        state.layer(None, size, zoom, viewport, scale, interim_fit);
+                    }
+                    if let Some(value) = percent {
+                        state.set_percent(value, &mut zoom);
+                    } else {
+                        state.set_actual(zoom);
+                        zoom = true;
+                    }
+                    state.resolve_input(fit, Some(source), &mut zoom);
+                    state.layer(None, source, zoom, viewport, scale, fit);
+                    assert_eq!((zoom, state.factor), (true, percent.unwrap_or(1.)));
+                    assert_eq!(
+                        state.offset,
+                        (x / scale, y / scale),
+                        "{scale} {percent:?} {frame:?}"
                     );
                 }
             }

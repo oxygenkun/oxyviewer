@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.37 秒，GPUI 211 项、Core 42 项和媒体层 31 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.79 秒，GPUI 212 项、Core 42 项和媒体层 32 项通过，
 23 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
@@ -935,9 +935,12 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 ```
 
 只改 GPUI 首帧前的缩放输入时，先覆盖相对倍率、显式百分比、适屏和临时缩略图。
+最后一个过滤条件覆盖[边缘缩放后立即切换倍率](research/2026-12-30-gpui-neighbors.md#switching-zoom-modes-at-the-edge-before-the-first-layer)
+的 1×、2× 屏幕比例，不依赖实拍或窗口。
 
 ```sh
-cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- steps_before_source_size steps_from_actual explicit_commands_replace
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \
+  steps_before_source_size steps_from_actual explicit_commands_replace switching_from_relative_to_pixel_zoom
 ```
 
 仅修改 WebView 单图交接时，可先验证底图加载、解码或续租失败，Full 迟到及已显示底图保留。

@@ -760,3 +760,27 @@ Retain the slow samples without attributing them to a particular cause.
 Limit the conclusion to smaller preview artifacts and lower median
 preview service time on these two real photos. A release gate still
 needs longer window series separated by cache state and load.
+
+## Switching zoom modes at the edge before the first layer
+
+Use an 888 × 656 logical stage and an 8000 × 6000 source. Zoom to 1.25
+times Fit at (320, −250) relative to center, then switch to Actual or
+75%. The intermediate image is 1000 × 750. Its maximum displacement
+is 56 horizontally and 47 vertically. Without an intervening layer
+the old path kept (−80, 62.5) and landed at (−640, 500) for Actual at
+1×. A drawn layer had already limited the first offset to (−56, 47).
+
+Use the same per-axis bounds before converting that pending center.
+Only the saved relative displacement needs these limits. Apply the
+subsequent movements in their own zoom mode. Wait for source size
+and keep the pending center when the stage is unknown.
+
+| Display scale | Actual | 75% |
+| --- | --- | --- |
+| 1× | (−448, 376) | (−336, 282) |
+| 2× | (−224, 188) | (−168, 141) |
+
+The same values now hold with no layer, an 80 × 60 thumbnail without
+source size, or a layer with known source size. The 29 Loupe state tests
+also cover later dragging, changing modes again, and reset. They drive
+the input and layout code directly, independent of display refresh.
