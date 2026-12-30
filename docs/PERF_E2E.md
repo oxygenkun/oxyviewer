@@ -1163,6 +1163,11 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 回调过早的 `earlyCallback`、缺层的 `missing` 和无法关联的 `invalid`。
 新口径窗口配对传入追踪时，每步都须有序。关闭追踪也要等本次输入的图层。
 这些时间只到图层构建及其后的回调，未测量屏幕呈现。
+同一视口的 [`focusMergedAtMs` 和 `focusLayerAtMs`](research/2026-12-30-gpui-focus.md#from-merged-pixels-to-a-layer)
+分别记录焦点区域最后一块 Full 瓦片合入和首次构建能显示完整焦点的图层，都从选中时算起。
+仅在首次 100% 放大输入之后由新瓦片补齐该区域时记录合并时间。已就绪、分页、没有新瓦片时不补值。
+平移、折返和再次放大分别记录焦点图层。适屏只记录目标图层。缺事件时省略对应字段，
+事件重复或先后关系无效时该字段为 `null`。不能用完整视口图层的时间代替焦点图层。
 仅改报告时跑 `node --test --test-name-pattern='retains old GPUI callbacks|separates layer and state' tests/perf/gpui-zoom-report.test.mjs`。
 
 [批量评分积压](research/2026-12-30-gpui-delivery.md#holding-back-post-edit-refreshes)日常使用小容量检查。

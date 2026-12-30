@@ -82,6 +82,17 @@ impl LoupeView {
         self.record(selection, "Input", None);
     }
 
+    /// A newly merged Full tile completed the center of the Actual view.
+    /// The host may still need a base or a complete frame to draw it.
+    pub fn focus_merged(self, selection: usize) {
+        self.record(selection, "FocusMerged", None);
+    }
+
+    /// First layer covering the focus of this zoom or pan.
+    pub fn focus_layer(self, selection: usize) {
+        self.record(selection, "FocusLayer", None);
+    }
+
     /// The host built a layer covering this target. The page revision is
     /// resolved later, after the host retargets the page and checks coverage.
     pub fn target_layer(self, selection: usize) {

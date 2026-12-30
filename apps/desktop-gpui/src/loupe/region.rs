@@ -123,20 +123,19 @@ impl Region {
         (self.x, self.y, self.w, self.h) == (tile.x, tile.y, tile.w, tile.h)
     }
 
+    pub(super) fn overlap(self, t: &Tile) -> u64 {
+        let w = (self.x + self.w)
+            .min(t.x + t.w)
+            .saturating_sub(self.x.max(t.x));
+        let h = (self.y + self.h)
+            .min(t.y + t.h)
+            .saturating_sub(self.y.max(t.y));
+        u64::from(w) * u64::from(h)
+    }
+
     // Delivery tiles are disjoint in source coordinates.
     pub(super) fn covered_by(self, current: &[Tile]) -> bool {
-        let covered: u64 = current
-            .iter()
-            .map(|t| {
-                let w = (self.x + self.w)
-                    .min(t.x + t.w)
-                    .saturating_sub(self.x.max(t.x));
-                let h = (self.y + self.h)
-                    .min(t.y + t.h)
-                    .saturating_sub(self.y.max(t.y));
-                u64::from(w) * u64::from(h)
-            })
-            .sum();
+        let covered: u64 = current.iter().map(|t| self.overlap(t)).sum();
         covered > 0 && covered == u64::from(self.w) * u64::from(self.h)
     }
 

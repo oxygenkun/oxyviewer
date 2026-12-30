@@ -24,6 +24,7 @@ pub(crate) struct ZoomProbe {
     interval: Duration,
     pan: Option<(usize, Instant)>,
     awaiting_layer: Option<LoupeView>,
+    pending_focus_scale: Option<f32>,
     drawn: Drawn,
     first_layer: bool,
     first_zoom_tile: bool,
@@ -50,6 +51,7 @@ impl ZoomProbe {
             },
             pan: std::env::var_os("OXY_GPUI_PAN").map(|_| (0, Instant::now())),
             awaiting_layer: None,
+            pending_focus_scale: None,
             drawn: Drawn::Empty,
             first_layer: false,
             first_zoom_tile: false,
@@ -67,7 +69,27 @@ impl ZoomProbe {
         // even when it reuses all the pixels from the previous viewport.
         view.input(id);
         self.awaiting_layer = Some(view);
+        self.pending_focus_scale = None;
         self.drawn = Drawn::Empty;
+    }
+
+    // Only a new tile intersecting the original target can complete it.
+    // Page merges use their own revision, and a hidden crop can delay drawing.
+    pub(super) fn observe_full_tile(&mut self, id: usize, loupe: &Loupe) {
+        let (Some(scale), Some(size), Some(tile)) =
+            (self.pending_focus_scale, loupe.size, loupe.tiles.last())
+        else {
+            return;
+        };
+        // An immediate zoom can precede the first layout of this selection.
+        let Some(target) = region::CenteredActual::new(loupe.viewport, scale) else {
+            return;
+        };
+        let (focus, _) = target.regions(size);
+        if focus.overlap(tile) > 0 && focus.covered_by(&loupe.tiles) {
+            LoupeView::Actual.focus_merged(id);
+            self.pending_focus_scale = None;
+        }
     }
 
     // Observe the constructed layer before a page retarget can change its state.
@@ -88,7 +110,13 @@ impl ZoomProbe {
             self.first_zoom_tile = true;
         }
         if let Some(view) = self.awaiting_layer {
-            self.drawn = self.drawn.max(drawn_layer(view, loupe, frame, zoom, photo));
+            let drawn = drawn_layer(view, loupe, frame, zoom, photo);
+            if !matches!(view, LoupeView::Fit) && self.drawn < Drawn::Focus && drawn >= Drawn::Focus
+            {
+                view.focus_layer(id);
+                self.pending_focus_scale = None;
+            }
+            self.drawn = self.drawn.max(drawn);
             if matches!(view, LoupeView::Actual)
                 && self.drawn >= Drawn::Base
                 && self.response_layer.is_none()
@@ -449,6 +477,12 @@ impl Viewer {
             probe.input = Some(Instant::now());
             LoupeStage::ZoomInput.record(id);
             probe.begin_view(id, LoupeView::Actual);
+            if !self.loupe.done
+                && self.loupe.paged.is_none()
+                && ready.is_some_and(|(focus, _)| !focus)
+            {
+                probe.pending_focus_scale = Some(window.scale_factor());
+            }
             self.run(&Command::Actual, window, cx);
         }
         if advance {
@@ -547,6 +581,8 @@ mod tests {
         let mut probe = ZoomProbe::new(false);
         probe.input = Some(Instant::now());
         probe.begin_view(1, LoupeView::Actual);
+        assert_eq!(loupe.viewport, (0., 0.));
+        probe.pending_focus_scale = Some(1.);
         let draw = |loupe: &mut Loupe, probe: &mut ZoomProbe, zoom| {
             loupe.layer(frame.image.as_ref(), size, zoom, viewport, 1., 0.5);
             probe.observe_layer(1, loupe, &frame, zoom, false);
@@ -560,7 +596,12 @@ mod tests {
         let response = probe.response_layer.unwrap();
 
         // Simulate replies between a layout and the next frame callback.
-        loupe.tiles.push(tile(256, 0, 256, 256));
+        loupe.tiles.push(tile(256, 0, 128, 256));
+        probe.observe_full_tile(1, &loupe);
+        assert!(probe.pending_focus_scale.is_some());
+        loupe.tiles.push(tile(384, 0, 128, 256));
+        probe.observe_full_tile(1, &loupe);
+        assert!(probe.pending_focus_scale.is_none());
         assert_eq!(coverage(&loupe, None, false, None), Some((true, false)));
         assert_eq!(probe.drawn, Drawn::Base);
         draw(&mut loupe, &mut probe, true);

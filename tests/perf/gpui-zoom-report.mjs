@@ -384,10 +384,10 @@ function layerOrder(input, layer, covered, ended, elapsed) {
   return layer <= covered ? "ordered" : "earlyCallback";
 }
 
-function viewTimeline(pair, tracksLayers) {
+function viewTimeline(pair, tracksLayers, readyAtInput) {
   const views = [];
   const events = [...pair.viewEvents].sort(([a], [b]) => a - b);
-  for (const [view, { Input, TargetLayer, Covered, revision }] of events) {
+  for (const [view, { Input, FocusMerged, FocusLayer, TargetLayer, Covered, revision }] of events) {
     const inputAtMs = elapsedMs(pair.Selected, Input);
     if (inputAtMs === null || Input > pair.SelectionEnded) continue;
     // The replay waits for coverage before issuing the next command.
@@ -399,6 +399,15 @@ function viewTimeline(pair, tracksLayers) {
     // The selection's first visible tile may belong to an earlier step.
     const order = layerOrder(Input, TargetLayer, Covered, pair.SelectionEnded, elapsed);
     const targetLayerAtMs = order === "ordered" ? elapsedMs(pair.Selected, TargetLayer) : null;
+    // Only Actual has a focus callback. It can precede the viewport layer.
+    const hasProxy = view === 1 && elapsedMs(Input, pair.FocusProxy) !== null && pair.FocusProxy <= Covered;
+    const focusLayerAtMs = view !== 4 && order === "ordered" && elapsedMs(Input, FocusLayer) !== null &&
+      FocusLayer <= TargetLayer && (!hasProxy || FocusLayer <= pair.FocusProxy)
+      ? elapsedMs(pair.Selected, FocusLayer) : null;
+    // Only a new, non-paged Actual tile can complete the focus after input.
+    const focusMergedAtMs = view === 1 && !readyAtInput && revision === null && !("OriginalAsFull" in pair) &&
+      focusLayerAtMs !== null && elapsedMs(Input, FocusMerged) !== null && FocusMerged <= FocusLayer
+      ? elapsedMs(pair.Selected, FocusMerged) : null;
     const page = pair.regions?.get(revision);
     const phases = elapsed === null ? null : regionPhases(page, pair.Selected, Covered);
     // A surviving page may cover a return pan without another decode.
@@ -406,6 +415,8 @@ function viewTimeline(pair, tracksLayers) {
       mergedAtMs: elapsedMs(pair.Selected, page.Merged), ...(page.Requested >= Input && phases) } : null;
     views.push({ view, action: viewActions[view - 1], inputAtMs,
       ...(tracksLayers && { layerOrder: order }),
+      ...(FocusMerged !== undefined && { focusMergedAtMs }),
+      ...(FocusLayer !== undefined && { focusLayerAtMs }),
       ...(TargetLayer !== undefined && { targetLayerAtMs }),
       coveredAtMs: elapsed === null ? null : elapsedMs(pair.Selected, Covered), elapsedMs: elapsed, region });
   }
@@ -492,7 +503,7 @@ function loupeRequests(trace, measurements) {
     } else if (kind === "full" && event === "loupe_view") {
       pair.viewEvents ??= new Map();
       const [, us, index, stage, token] =
-        /^preview_trace us=(\S+) event=loupe_view id=full-\d+ view=([1-5]) stage=(Input|TargetLayer|Covered) region=(.*)$/.exec(line) ?? [];
+        /^preview_trace us=(\S+) event=loupe_view id=full-\d+ view=([1-5]) stage=(Input|FocusMerged|FocusLayer|TargetLayer|Covered) region=(.*)$/.exec(line) ?? [];
       if (stage) {
         if (stage === "TargetLayer") tracksLayers = true;
         const view = Number(index), row = pair.viewEvents.get(view) ?? {};
@@ -523,8 +534,10 @@ function loupeRequests(trace, measurements) {
     }
     requests.set(id, pair);
   }
-  for (const pair of requests.values()) {
-    if (pair.viewEvents) pair.views = viewTimeline(pair, tracksLayers);
+  const ready = new Set(measurements.filter(row => row.focus_ready === "true" || row.full_ready === "true")
+    .map(row => String(row.selection)));
+  for (const [id, pair] of requests) {
+    if (pair.viewEvents) pair.views = viewTimeline(pair, tracksLayers, ready.has(id));
   }
   return requests;
 }

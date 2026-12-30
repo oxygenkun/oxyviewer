@@ -1795,6 +1795,56 @@ test("binds the target layer to one viewport and selection, independently of the
   assert.ok(!("targetLayerAtMs" in timeline[2].views[0]));
 });
 
+test("separates the Actual focus merge and each focus layer from viewport coverage", () => {
+  const win = JSON.parse(panWindow(stepRows, "pan-step"));
+  const trace = [stage(1, 100, "Selected"), stage(1, 1250, "FocusProxy")];
+  for (const view of [1, 2, 3, 4, 5]) {
+    const us = view * 1000;
+    trace.push(viewStage(view, us, "Input"), viewStage(view, us + 400, "TargetLayer"), viewStage(view, us + 500, "Covered"));
+  }
+  const read = (...extra) => {
+    win.samples[0].trace = [...trace, ...extra].toReversed().concat("preview_trace dropped=0");
+    return gpuiZoomReport([JSON.stringify(win)], "pan-step").sessions[0].timeline[0].views;
+  };
+  const layers = [1, 2, 3, 5].map(view => viewStage(view, view * 1000 + 200, "FocusLayer"));
+  const old = read();
+  assert.ok(old.every(view => !("focusMergedAtMs" in view) && !("focusLayerAtMs" in view)));
+  const observed = read(...layers, viewStage(1, 1100, "FocusMerged"));
+  assert.deepEqual(observed.map(view => view.focusLayerAtMs), [1.1, 2.1, 3.1, undefined, 5.1]);
+  assert.deepEqual(observed[0], { ...old[0], focusMergedAtMs: 1, focusLayerAtMs: 1.1 });
+  assert.ok(observed.slice(1).every(view => !("focusMergedAtMs" in view)));
+  const invalid = read(...layers, viewStage(4, 4100, "FocusLayer"), viewStage(2, 2100, "FocusMerged"));
+  assert.deepEqual(invalid[3], { ...old[3], focusLayerAtMs: null });
+  assert.deepEqual(invalid[1], { ...old[1], focusLayerAtMs: 2.1, focusMergedAtMs: null });
+  Object.assign(win.samples[0].measurements[0], { focus_ready: "true", viewport_ready: "false" });
+  assert.deepEqual(read(...layers, viewStage(1, 1100, "FocusMerged"))[0],
+    { ...old[0], focusLayerAtMs: 1.1, focusMergedAtMs: null });
+});
+
+test("isolates invalid focus events without changing the target layer or callback", () => {
+  const target = viewStage(1, 500, "TargetLayer"), covered = viewStage(1, 600, "Covered");
+  const layer = viewStage(1, 400, "FocusLayer"), merged = viewStage(1, 300, "FocusMerged");
+  const read = (...events) => gpuiZoomReport([[log, stage(1, 100, "Selected"), viewStage(1, 200, "Input"),
+    ...events, "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0].views[0];
+  const intact = read(target, covered);
+  for (const bad of [[layer, layer], [viewStage(1, 199, "FocusLayer")], [viewStage(1, 501, "FocusLayer")],
+    [viewStage(1, "NaN", "FocusLayer")], [viewStage(1, 400, "FocusLayer", 1)], [layer, stage(1, 399, "FocusProxy")]]) {
+    assert.deepEqual(read(target, covered, ...bad), { ...intact, focusLayerAtMs: null });
+  }
+  for (const bad of [[merged, merged], [viewStage(1, 199, "FocusMerged")], [viewStage(1, 401, "FocusMerged")],
+    [viewStage(1, 300, "FocusMerged", 1)], [viewStage(1, 2 ** 53, "FocusMerged")]]) {
+    assert.deepEqual(read(target, covered, layer, ...bad), { ...intact, focusLayerAtMs: 0.3, focusMergedAtMs: null });
+  }
+  const overlap = read(target, covered, layer, merged, viewStage(2, 550, "Input"));
+  assert.equal(overlap.focusLayerAtMs, null);
+  assert.equal(overlap.focusMergedAtMs, null);
+  assert.equal(read(target, covered, merged).focusMergedAtMs, null);
+  assert.equal(read(target, covered, layer, merged, stage(1, 250, "OriginalAsFull")).focusMergedAtMs, null);
+  assert.equal(read(target, viewStage(1, 600, "Covered", 1), layer, merged).focusMergedAtMs, null);
+  assert.deepEqual(read(target, covered, viewStage(1, 500, "FocusLayer"), viewStage(1, 500, "FocusMerged"),
+    stage(1, 500, "FocusProxy")), { ...intact, focusLayerAtMs: 0.4, focusMergedAtMs: 0.4 });
+});
+
 test("never borrows viewport coverage or page timings from an ambiguous or unrelated event", () => {
   const input = viewStage(1, 1000, "Input"), covered = viewStage(1, 5200, "Covered", 2);
   const run = (...events) => gpuiZoomReport([[log, stage(1, 100, "Selected"), stage(1, 1000, "ZoomInput"),

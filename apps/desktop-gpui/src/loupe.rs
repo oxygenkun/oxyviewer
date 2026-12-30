@@ -939,6 +939,9 @@ impl Viewer {
                                 if view.loupe.tiles.len() == 1 {
                                     LoupeStage::FirstTileMerged.record(id);
                                 }
+                                if let Some(probe) = &mut view.zoom_probe {
+                                    probe.observe_full_tile(id, &view.loupe);
+                                }
                             }
                             Update::Finished(result) => {
                                 finished = true;
