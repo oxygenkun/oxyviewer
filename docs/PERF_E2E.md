@@ -1188,6 +1188,11 @@ node --test --test-name-pattern='HEIF completion' tests/perf/preview-work.test.m
 只改[标签摘要与筛选](research/2026-12-30-gpui-delivery.md#reusing-a-vocabulary-between-batches)时，
 按需选词表、索引筛选或重试用例。第二条仅在修改词表读取时使用，隔离生成十万条关联，
 单列初始化、首批、32 个稳定批次、[每批前写一次观察值](research/2026-12-30-gpui-foreground.md#reading-summaries-during-a-tag-scan)的 32 批及改动有效关联后的首批。耗时用于同机对照，未设时间断言。
+检查[手工加减同一标签](research/2026-12-30-gpui-foreground.md#one-tag-edited-between-grid-batches)时，
+先跑 `summary_vocabulary_rechecks_assignment_edits`。需要 Release 时间再跑
+`cargo test --release --locked -p oxy-core --lib -- --ignored --nocapture summary_vocabulary_cost`。
+每对先读编辑后的 32 张摘要，再清空测试中的弱引用并重读同一批，核对每个标签及每张照片。
+`edited` 与 `full` 使用微秒，不含写入和断言。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --lib --bin oxyviewer-gpui -- \

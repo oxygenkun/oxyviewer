@@ -56,10 +56,13 @@ pub struct Tags {
 struct CachedVocabulary {
     revision: i64,
     vocabulary: Weak<TagVocabulary>,
+    // Only a single assignment transaction starting at this revision can
+    // prove that the tree and every other tag's statistics still match.
+    usage_change: Option<(i64, CustomTagId)>,
 }
 
 /// Picker order and lookup by ID always describe the same snapshot.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct TagVocabulary {
     ordered: Vec<CustomTag>,
     positions: HashMap<CustomTagId, usize>,
@@ -136,16 +139,37 @@ impl Tags {
         snapshot: &rusqlite::Transaction<'_>,
     ) -> Result<Arc<TagVocabulary>, StoreError> {
         let revision = repo::vocabulary_revision(snapshot)?;
-        if let Some(cached) = self.summary_vocabulary.lock().as_ref()
-            && cached.revision == revision
-            && let Some(vocabulary) = cached.vocabulary.upgrade()
+        let refresh = {
+            let cache = self.summary_vocabulary.lock();
+            if let Some(cached) = cache.as_ref()
+                && let Some(vocabulary) = cached.vocabulary.upgrade()
+            {
+                if cached.revision == revision {
+                    return Ok(vocabulary);
+                }
+                cached
+                    .usage_change
+                    .filter(|&(after, _)| after == revision)
+                    .map(|(_, id)| (vocabulary, id))
+            } else {
+                None
+            }
+        };
+        let vocabulary = if let Some((mut vocabulary, id)) = refresh
+            && let Some(&index) = vocabulary.positions.get(&id)
         {
-            return Ok(vocabulary);
-        }
-        let vocabulary = Arc::new(TagVocabulary::from(repo::list_tags(snapshot)?));
+            let (count, last_used) = repo::tag_usage(snapshot, id)?;
+            let tag = &mut Arc::make_mut(&mut vocabulary).ordered[index];
+            tag.usage_count = Some(count);
+            tag.last_used_at = last_used;
+            vocabulary
+        } else {
+            Arc::new(TagVocabulary::from(repo::list_tags(snapshot)?))
+        };
         *self.summary_vocabulary.lock() = Some(CachedVocabulary {
             revision,
             vocabulary: Arc::downgrade(&vocabulary),
+            usage_change: None,
         });
         Ok(vocabulary)
     }
@@ -404,6 +428,15 @@ impl Tags {
         if crate::files::repo::retired_migration_path(&transaction, paths)? {
             return Err(TagError::RetiredMigrationPath);
         }
+        // This transaction can only change effective assignments for tag_id.
+        // Skip both marker reads when no summary consumer retains the tree.
+        let tracking = self
+            .summary_vocabulary
+            .lock()
+            .as_ref()
+            .is_some_and(|cached| cached.vocabulary.strong_count() != 0);
+        let revision = || repo::vocabulary_revision(&transaction);
+        let before = tracking.then(revision).transpose()?;
         let path_strings = selection_paths(paths);
         for path in &path_strings {
             if assigned {
@@ -421,7 +454,15 @@ impl Tags {
             crate::tags::repo::reconcile_effective(&transaction, path, tag_id)?;
         }
         crate::tags::repo::enqueue_sync(&transaction, &path_strings)?;
+        let after = tracking.then(revision).transpose()?;
         transaction.commit().map_err(StoreError::from)?;
+        if let (Some(before), Some(after)) = (before, after)
+            && before != after
+            && let Some(cached) = self.summary_vocabulary.lock().as_mut()
+            && cached.revision == before
+        {
+            cached.usage_change = Some((after, tag_id));
+        }
         Ok(())
     }
 
@@ -1048,9 +1089,82 @@ mod tests {
             .unwrap();
         let unassigned = tags.summaries(vec![photo.clone()]).unwrap();
         assert_eq!(unassigned.vocabulary[0].usage_count, Some(0));
+        assert_eq!(unassigned.vocabulary[0].last_used_at, None);
         assert!(unassigned.assets[0].ids.is_empty());
         other.execute("DELETE FROM custom_tags", []).unwrap();
         assert!(tags.summaries(vec![photo]).unwrap().vocabulary.is_empty());
+    }
+
+    #[test]
+    fn summary_vocabulary_rechecks_assignment_edits_across_wal_commits() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tags.sqlite");
+        let tags = Tags::new(Arc::new(Store::open(&db).unwrap()));
+        let mut other = rusqlite::Connection::open(&db).unwrap();
+        let first = tags.create_custom_tag(None, "First").unwrap().id;
+        let second = tags.create_custom_tag(None, "Second").unwrap().id;
+        let paths = [PathBuf::from("a.jpg"), PathBuf::from("b.jpg")];
+        let read = || {
+            let rows = tags.summaries(paths.to_vec()).unwrap();
+            let expected = tags.custom_tags().unwrap();
+            assert_eq!(&rows.vocabulary[..], expected);
+            for tag in &expected {
+                assert_eq!(rows.vocabulary.by_id(tag.id), Some(tag));
+            }
+            rows
+        };
+        tags.set_asset_tag(&paths[..1], first, true).unwrap();
+        other
+            .execute("UPDATE asset_tags SET assigned_at=5", [])
+            .unwrap();
+        let one = read();
+        {
+            let snapshot = other.transaction().unwrap();
+            let pinned = tags.vocabulary_for_snapshot(&snapshot).unwrap();
+            tags.set_asset_tag(&paths[1..], first, true).unwrap();
+            let still_pinned = tags.vocabulary_for_snapshot(&snapshot).unwrap();
+            assert_eq!(&still_pinned[..], &pinned[..]);
+        }
+        let added = read();
+        assert_eq!(added.vocabulary[0].usage_count, Some(2));
+        assert_eq!(one.vocabulary[0].usage_count, Some(1));
+        assert_eq!(one.vocabulary[0].last_used_at, Some(5));
+        tags.set_asset_tag(&paths, first, true).unwrap();
+        assert!(matches!(
+            tags.set_asset_tag(&paths, -1, true),
+            Err(TagError::MissingTagParent)
+        ));
+        let unchanged = read();
+        assert!(Arc::ptr_eq(&added.vocabulary, &unchanged.vocabulary));
+        tags.set_asset_tag(&paths[1..], first, false).unwrap();
+        let removed = read();
+        assert_eq!(removed.vocabulary[0].last_used_at, Some(5));
+
+        // Two different assignments can commit between consecutive draws.
+        tags.set_asset_tag(&paths[..1], first, false).unwrap();
+        tags.set_asset_tag(&paths[1..], second, true).unwrap();
+        let both = read();
+        assert_eq!(both.vocabulary[0].last_used_at, None);
+        assert!(both.assets[0].ids.is_empty());
+        assert_eq!(both.assets[1].ids, [second]);
+
+        // A second writer can change a different tag on either side of an edit.
+        other
+            .execute("UPDATE custom_tags SET sort_order=-1 WHERE id=?1", [second])
+            .unwrap();
+        tags.set_asset_tag(&paths, first, true).unwrap();
+        let reordered = read();
+        assert_eq!(reordered.assets[1].ids, [second, first]);
+        tags.set_asset_tag(&paths, first, false).unwrap();
+        other
+            .execute(
+                "UPDATE asset_tags SET assigned_at=7 WHERE tag_id=?1",
+                [second],
+            )
+            .unwrap();
+        let latest = read();
+        assert_eq!(latest.vocabulary[0].last_used_at, Some(7));
+        assert_eq!(latest.vocabulary[1].usage_count, Some(0));
     }
 
     #[test]
@@ -1121,6 +1235,56 @@ mod tests {
         assert_eq!(updated[0].last_used_at, Some(1));
         eprintln!(
             "summary vocabulary us seed={seed} first={first} warm={warm:?} scanning={scanning:?} after_write={after_write}"
+        );
+
+        // Reuse the same connection and 32 paths. Only the second read
+        // discards the picker cache, after the write and outside both timers.
+        let paths: Vec<_> = (0..32)
+            .map(|i| PathBuf::from(format!("photo-{i}.jpg")))
+            .collect();
+        let measure = || {
+            let paths = paths.clone();
+            let now = Instant::now();
+            let rows = tags.summaries(paths).unwrap();
+            (rows, now.elapsed().as_micros())
+        };
+        let mut edited = Vec::new();
+        let mut full = Vec::new();
+        visible = updated;
+        for i in 0..12 {
+            let add = i % 2 == 0;
+            // photo-1.jpg already has tag 2. Alternate tag 1's newest use.
+            tags.set_asset_tag(&paths[1..2], 1, add).unwrap();
+            let (next, us) = measure();
+            edited.push(us);
+            *tags.summary_vocabulary.lock() = None;
+            let (control, us) = measure();
+            full.push(us);
+            assert_eq!(&next.vocabulary[..], &control.vocabulary[..]);
+            assert_eq!(next.assets.len(), paths.len());
+            assert_eq!(control.assets.len(), paths.len());
+            for (a, b) in next.assets.iter().zip(&control.assets) {
+                assert_eq!(a.path, b.path);
+                assert_eq!(a.ids, b.ids);
+                assert_eq!(a.embedded_version, b.embedded_version);
+            }
+            assert_eq!(visible[0].usage_count, Some(if add { 100 } else { 101 }));
+            assert_eq!(
+                next.vocabulary[0].usage_count,
+                Some(if add { 101 } else { 100 })
+            );
+            if add {
+                assert_eq!(next.assets[1].ids, [1, 2]);
+            } else {
+                assert_eq!(next.assets[1].ids, [2]);
+                assert_eq!(next.vocabulary[0].last_used_at, Some(1));
+            }
+            visible = control.vocabulary;
+        }
+        eprintln!(
+            "summary vocabulary edits us edited={edited:?} full={full:?} edited_total={} full_total={}",
+            edited.iter().sum::<u128>(),
+            full.iter().sum::<u128>()
         );
     }
 

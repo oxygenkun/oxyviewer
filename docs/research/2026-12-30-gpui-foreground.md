@@ -265,3 +265,55 @@ other workspace scenes. This pair establishes pixel equivalence and a
 shorter lifetime for the writer, with insufficient samples for a peak
 memory or latency claim. Windows needs its own measurement. Tile
 assembly and compressed tile stitching use a separate path.
+
+## One tag edited between grid batches
+
+The GPUI grid keeps a vocabulary while the user adds or removes one
+tag on one or more photos. Each effective assignment changes the picker
+revision. Previously the next batch recomputed statistics for every tag.
+
+The [tag service](../../crates/oxy-core/src/tags.rs) checks both ends
+of that transaction when a reader still holds the vocabulary. Only
+a successful commit can associate the changed tag with the previous
+revision. Only a matching read snapshot may refresh that one tag. Read
+its count and most recent use from the effective assignments, preserving
+independent sources and the old reader's view. A tree edit, an intervening
+assignment transaction, a missing reader or an unrelated revision falls
+back to the original aggregate. No change to the schema or mirror queue.
+
+An alternative was to force a table scan for all statistics. A separate
+SQLite 3.55.0 experiment used two connections in WAL mode, 100,000 rows
+and 1,000 tags. Change the timestamp for one tag before each pair.
+Alternate the query order in ABBA order for 12 pairs in each layout.
+The median fell from 28.764 to 23.328 ms for interleaved assignments.
+It rose from 10.803 to 19.997 ms for contiguous assignments and from
+15.273 to 21.260 ms with 90% concentrated on one tag. The forced scan
+lost all 12 comparisons in each of the latter layouts. Keep the index
+and let SQLite choose the plan.
+
+The [Release check](../PERF_E2E.md#网格与胶片栏快速检查) reused the interleaved
+fixture on local APFS. Alternate adding and removing tag 1 on a photo
+already carrying tag 2. For each of 12 edits, read 32 summaries with
+the live vocabulary first. Then clear only the weak cache in the test
+and repeat the same read. The table includes the Rust work to construct
+and return the summaries. It excludes writes, assertions and UI work.
+
+| Read after the edit | First (ms) | Median (ms) | Slowest (ms) | Total (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| One tag | 0.441 | 0.403 | 0.487 | 4.928 |
+| Full aggregate | 27.683 | 27.339 | 31.808 | 333.195 |
+
+All tag definitions, order, counts, timestamps, per-photo IDs and
+embedded versions matched. The first cold batch took 27.771 ms. A
+direct database edit outside the tracked operation still required
+28.815 ms. The benchmark ran during another build and used a fixed
+order. It establishes a reduction in reader work for a single verified
+edit. Other checks covered a pinned WAL reader, edits by a second
+connection on both sides of a write, duplicate assignments, a missing
+tag and multiple edits before the next batch.
+
+A second invocation of the same Release test binary took 1.21 s.
+System load was higher, with a one-minute load average of 18.19 just
+after the run. Keep it separate. All 12 pairs still matched. The first
+read, median and maximum in ms were 0.538, 0.451 and 1.131 for a
+single tag and 149.368, 35.595 and 149.368 for a full aggregate.

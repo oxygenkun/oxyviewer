@@ -250,6 +250,17 @@ pub(super) fn vocabulary_revision(connection: &Connection) -> Result<i64, StoreE
     )?)
 }
 
+pub(super) fn tag_usage(
+    connection: &Connection,
+    id: CustomTagId,
+) -> Result<(i64, Option<i64>), StoreError> {
+    Ok(connection.query_row(
+        "SELECT COUNT(*), MAX(assigned_at) FROM asset_tags WHERE tag_id=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
 /// The whole vocabulary, ordered by parent then position, with each tag's
 /// materialized `parent|parent|name` path filled in.
 pub fn list_tags(connection: &Connection) -> Result<Vec<CustomTag>, StoreError> {

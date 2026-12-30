@@ -169,6 +169,15 @@ Cache clears preserve it. The revision, current assignments and embedded
 observations are read in one snapshot. A revision match permits reuse of
 the ordered vocabulary alone. Usage totals remain derived from effective rows.
 
+For a [single-tag assignment](../research/2026-12-30-gpui-foreground.md#one-tag-edited-between-grid-batches),
+`set_asset_tag` can record the affected ID and the revisions immediately
+before and after its writes. The hint becomes visible only after commit
+and only on the matching weakly cached vocabulary. When the next read
+snapshot matches the ending revision, recompute that tag's count and
+latest assignment time from `asset_tags` in the same snapshot. A missing
+reader or any unmatched change requires a full rebuild. The hint holds
+no user data beyond the ID and revisions and has no persistent state.
+
 ### Deferred tag deletion
 
 Deleting a vocabulary entry and removing a tag from one photo are both deferred
