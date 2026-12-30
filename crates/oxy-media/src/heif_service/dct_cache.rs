@@ -70,19 +70,42 @@ pub(super) fn write_pixel_fallback(
     presentation: ArtifactPresentation,
     cancel: &AtomicBool,
 ) -> Result<(), MediaError> {
-    if presentation.color == CacheColorState::EmbeddedOrUnknown
-        && let Some(rgb) = image.as_rgb8()
-    {
-        let mut file =
-            tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(Path::new(".")))?;
-        encode_cache_rgb(rgb, &mut file, &|| cancel.load(Ordering::Acquire))?;
-        file.as_file().sync_all()?;
-        file.persist_noclobber(destination).map_err(|e| e.error)?;
-        return Ok(());
+    let cancelled = || cancel.load(Ordering::Acquire);
+    let fallback = || {
+        crate::pipeline::heif::artifact::write_session_jpeg(
+            image,
+            destination,
+            presentation,
+            &cancelled,
+        )
+    };
+    if presentation.color != CacheColorState::EmbeddedOrUnknown {
+        return fallback();
     }
-    crate::pipeline::heif::artifact::write_session_jpeg(image, destination, presentation, &|| {
-        cancel.load(Ordering::Acquire)
-    })
+    let temporary =
+        || tempfile::NamedTempFile::new_in(destination.parent().unwrap_or(Path::new(".")));
+    let file = match image {
+        image::DynamicImage::ImageRgb8(rgb) => {
+            let mut file = temporary()?;
+            encode_cache_rgb(rgb, &mut file, &cancelled)?;
+            file
+        }
+        // Windows CPU sharpening produces RGBA tiles. Feed their assembled
+        // rows directly to the same 4:4:4 encoder, without another RGB frame.
+        #[cfg(windows)]
+        image::DynamicImage::ImageRgba8(rgba) => {
+            let mut file = temporary()?;
+            crate::backends::libjpeg::stitch::encode_cache_rgba(rgba, &mut file, &cancelled)?;
+            file
+        }
+        _ => return fallback(),
+    };
+    file.as_file().sync_all()?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    file.persist_noclobber(destination).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -203,6 +226,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn windows_display_rgba_matches_the_rgb_cache_without_an_invented_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("display.jpg");
+        let mut presentation = crate::pipeline::heif::artifact::backend_presentation(
+            crate::pipeline::heif::planner::HeifBackend::FfmpegRgbaFallback,
+        );
+        presentation.sharpening = crate::cache::SharpeningState::Display;
+        let image = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(73, 39, |x, y| {
+            image::Rgba([x as u8 * 3, y as u8 * 6, 210, (x + y) as u8])
+        }));
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            write_pixel_fallback(&image, &out, presentation, &cancelled),
+            Err(MediaError::Cancelled)
+        ));
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+        cancelled.store(false, Ordering::Release);
+        let mut expected = Vec::new();
+        encode_cache_rgb(&image.to_rgb8(), &mut expected, &|| false).unwrap();
+        write_pixel_fallback(&image, &out, presentation, &cancelled).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), expected);
+        assert!(write_pixel_fallback(&image, &out, presentation, &cancelled).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), expected);
     }
 
     #[test]
