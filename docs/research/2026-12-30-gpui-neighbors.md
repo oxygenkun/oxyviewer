@@ -1055,3 +1055,25 @@ reports produced identical summaries. In one rapid offscreen cancellation
 the worker sampled a 510 µs tail just before logging its end. The interval
 between the two trace timestamps was 0.511 ms. Pending work that never
 started has no worker interval.
+
+## When display callbacks stop
+
+A missing next-frame callback prevents the in-frame deadline check from
+running. Start one independent timer per real zoom replay. After ten
+seconds without a callback, stop if the window is invisible or ordinary
+Full delivery has finished. Give a visible unfinished source or paged
+image the original timeout. The timer never requests a redraw.
+
+The first attempt to hide a child window did not establish that it was
+hidden. The four inputs completed. Running the test launcher with an
+AppKit run loop confirmed its own child was hidden on the D850 selection.
+At 10,000 ms without a callback, all 54 tiles had arrived and all three
+proxy times were present. The viewer cancelled and shut down normally.
+The harness rejected the run and saved 150 trace lines including
+`dropped=0` in the failure report. No later input was counted.
+This demonstrates one failure mode. The earlier C2 cause remains unknown.
+
+A separate visible Release run with fresh file identities completed
+in 2.64 s. D850 and Z6 viewport proxies were 183.31 and 366.69 ms,
+with peak RSS of 647 MiB, no dropped events, active reads or leases.
+Keep this diagnostic check separate from the A/B/C comparisons.

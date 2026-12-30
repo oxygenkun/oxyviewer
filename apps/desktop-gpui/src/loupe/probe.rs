@@ -4,8 +4,11 @@ use gpui::{Context, Window};
 use oxy_core::resources::diagnostics::LoupeView;
 use std::time::{Duration, Instant};
 
+const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) struct ZoomProbe {
     selected: Instant,
+    last_frame: Instant,
     input: Option<Instant>,
     rapid: bool,
     interval: Duration,
@@ -20,8 +23,10 @@ pub(crate) struct ZoomProbe {
 
 impl ZoomProbe {
     pub fn new(rapid: bool) -> Self {
+        let selected = Instant::now();
         Self {
-            selected: Instant::now(),
+            selected,
+            last_frame: selected,
             input: None,
             rapid,
             interval: if std::env::var_os("OXY_GPUI_SLOW_TOUR").is_some() {
@@ -164,10 +169,73 @@ fn covered(view: &Viewer) -> (bool, bool) {
     coverage(&view.loupe, view.loupe_base(), view.photo.is_some(), None).unwrap_or_default()
 }
 
+// A slow source or a pending page can still produce a frame. Keep the
+// ordinary replay deadline while visible work remains outstanding.
+fn next_frame_check(quiet: Duration, visible: bool, loupe: &Loupe) -> Option<Duration> {
+    if quiet < FRAME_TIMEOUT {
+        Some(FRAME_TIMEOUT - quiet)
+    } else if visible && (!loupe.done || loupe.paged.is_some()) {
+        Some(FRAME_TIMEOUT)
+    } else {
+        None
+    }
+}
+
 impl Viewer {
-    pub(crate) fn replay_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_zoom_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Only a real window can stop receiving display callbacks. Use a
+        // single timer for the run without requesting extra frames.
+        cx.spawn_in(window, async move |this, cx| {
+            let mut delay = FRAME_TIMEOUT;
+            loop {
+                cx.background_executor().timer(delay).await;
+                let Ok(Some(next)) = this.update_in(cx, Self::check_zoom_frames) else {
+                    break;
+                };
+                delay = next;
+            }
+        })
+        .detach();
+        self.replay_zoom(window, cx);
+    }
+
+    fn check_zoom_frames(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Duration> {
+        let probe = self.zoom_probe.as_ref()?;
+        let quiet = probe.last_frame.elapsed();
+        let visible = window.is_visible();
+        if let Some(delay) = next_frame_check(quiet, visible, &self.loupe) {
+            return Some(delay);
+        }
+        println!(
+            "zoom_stall={} quiet_ms={} active={} visible={visible} full_done={} tiles={} input_seen={} response_seen={} focus_seen={} viewport_seen={}",
+            self.count,
+            quiet.as_millis(),
+            window.is_window_active(),
+            self.loupe.done,
+            self.loupe.tiles.len(),
+            probe.input.is_some(),
+            probe.response,
+            probe.focus,
+            probe.viewport,
+        );
+        self.zoom_probe = None;
+        self.services.cancel();
+        self.close_window(window, cx);
+        None
+    }
+
+    fn replay_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step_zoom(window, cx) {
-            Ok(false) => cx.on_next_frame(window, Self::replay_zoom),
+            Ok(false) => {
+                if let Some(probe) = &mut self.zoom_probe {
+                    probe.last_frame = Instant::now();
+                    cx.on_next_frame(window, Self::replay_zoom);
+                }
+            }
             Ok(true) => self.finish_smoke(Instant::now(), window, cx),
             Err(error) => {
                 eprintln!("{error}");
@@ -373,6 +441,27 @@ mod tests {
     use super::*;
     use crate::{app::preview::drawable, loupe::full::Tile};
     use image::RgbaImage;
+
+    #[test]
+    fn missing_callbacks_fail_hidden_or_finished_replays_only_after_a_full_quiet_period() {
+        let mut loupe = Loupe::default();
+        let tick = Duration::from_millis(16);
+        assert_eq!(
+            next_frame_check(tick, false, &loupe),
+            Some(FRAME_TIMEOUT - tick)
+        );
+        assert_eq!(next_frame_check(FRAME_TIMEOUT, false, &loupe), None);
+        assert_eq!(
+            next_frame_check(FRAME_TIMEOUT * 2, true, &loupe),
+            Some(FRAME_TIMEOUT)
+        );
+        loupe.done = true;
+        assert_eq!(
+            next_frame_check(FRAME_TIMEOUT - tick, true, &loupe),
+            Some(tick)
+        );
+        assert_eq!(next_frame_check(FRAME_TIMEOUT, true, &loupe), None);
+    }
 
     fn tile(x: u32, y: u32, w: u32, h: u32) -> Tile {
         Tile {

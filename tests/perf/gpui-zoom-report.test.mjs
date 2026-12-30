@@ -39,6 +39,15 @@ test("summarizes comparable runs, grouping by requested delay, not actual input 
   assert.equal(report.sessions[1].slowestViewport.run, 2);
 });
 
+test("a stalled window fails even after all four proxy measurements and a clean shutdown", () => {
+  const saved = JSON.parse(windowReport);
+  const rows = saved.samples[0].measurements;
+  rows.splice(-1, 0, { zoom_stall: 4, quiet_ms: 10000, visible: "false" });
+  assert.equal(replaySelections(saved.files, rows), null);
+  assert.throws(() => gpuiZoomReport([JSON.stringify(saved)]), /stalled/);
+  assert.throws(() => gpuiZoomReport([log + "\nzoom_stall=4 quiet_ms=10000"]), /stalled/);
+});
+
 test("keeps window samples separate, omits paths and checks the saved sequence", () => {
   const report = gpuiZoomReport([windowReport]);
   assert.equal(report.mode, "window");

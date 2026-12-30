@@ -811,7 +811,7 @@ pub fn run() -> Result<(), String> {
                             }
                             view.add(initial, cx);
                             if zoom_probe {
-                                view.replay_zoom(probe_window, cx);
+                                view.start_zoom_replay(probe_window, cx);
                             }
                         }
                         view

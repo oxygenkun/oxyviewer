@@ -16,6 +16,7 @@ function elapsedMs(start, end) {
 // A replay advances once per input. The media counter advances only when
 // the viewer leaves the current selection. Older builds always reloaded.
 export function replaySelections(files, measurements) {
+  if (measurements.some(row => "zoom_stall" in row)) return null;
   const steps = measurements.filter(row => "reselect" in row || "leave_ms" in row);
   if (!steps.length) return files.map((_, i) => i + 1);
   if (steps.length !== files.length) return null;
@@ -35,7 +36,7 @@ export function replaySelections(files, measurements) {
 }
 
 function logRows(lines) {
-  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|leases|reads)=/.test(line)
+  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|zoom_stall|leases|reads)=/.test(line)
     || /^delivery=\w+ id=full-\d+$/.test(line)).map(line => {
     const row = {};
     for (const token of line.trim().split(/\s+/)) {
@@ -740,6 +741,7 @@ function selections(measurements, run, scenario, {
   resources, files, windowCount = files?.length, trace = [], legacy = false, text,
 }) {
   const interval = navigationIntervals.get(scenario);
+  if (measurements.some(row => "zoom_stall" in row)) throw new Error("GPUI window replay stalled");
   if (measurements.some(row => ("focus_ready" in row || "viewport_ready" in row) && !("input_ms" in row))) {
     throw new Error("GPUI target coverage outside zoom input");
   }
