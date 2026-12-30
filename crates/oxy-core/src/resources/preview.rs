@@ -498,6 +498,10 @@ impl PreviewQueue {
         }
     }
 
+    pub(super) fn continue_loupe_read(&self) -> crate::jobs::ForegroundGuard<'_> {
+        self.loupe.library.foreground.enter_continuation()
+    }
+
     pub fn request(
         &self,
         app: &CoreRuntime,

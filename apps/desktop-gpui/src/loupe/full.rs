@@ -509,8 +509,8 @@ impl Job {
         } else {
             LoupeStage::FullReadStarted.record(id);
             Arc::new(
-                registry
-                    .materialize_cancellable(&lease, cancelled)
+                app.resource_service
+                    .materialize_loupe(registry, &lease, cancelled)
                     .map_err(|e| e.to_string())?,
             )
         };

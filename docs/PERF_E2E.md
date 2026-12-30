@@ -1920,6 +1920,17 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 
 #### 放大时并行索引和标签扫描
 
+只改[选中图文件读取保护](research/2026-12-30-gpui-foreground.md#reading-a-selected-file-after-a-projection-hit)时，先跑缓存命中和内存载荷两项。
+检查真实读取时，再按下面的三组命令将输入改为 `tests/fixtures/cameras/` 下的
+`sony_rx0.JPG`、`sony_rx0_ii.JPG`、`canon_eos_800d.JPG`、`fujifilm_gfx_50s_ii.JPG`，
+设置 `OXY_GPUI_ZOOM_SCAN_REPEATS=200`。按 `full-4` 的投影命中、资源编号和读取令牌，
+核对 `FullReadStarted`、`file_read` 和最后的 `Unpinned`。映射复制量不能代表物理读盘量。
+三组各一次只验证进展和退出，其他分组留给里程碑。
+
+```sh
+cargo test --locked -p oxy-core --lib -- cached_loupe_file_read encoded_loupe_read
+```
+
 仅用于 `quality-check` 构建的 `--perf-zoom --offscreen`。各组均在计时前按顺序复制输入
 到独立临时子目录，每个位置各一份，保留扩展名，不复制旁车。请预留全部输入大小的空间。
 前台仍从原路径读图。原目录不会注册到资料库。用相同输入和时序分别对照三种负载。

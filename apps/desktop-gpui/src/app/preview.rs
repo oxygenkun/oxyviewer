@@ -134,8 +134,9 @@ pub fn load(
     check()?;
     let cancelled = || check().is_err();
     LoupeStage::BaseReadStarted.record(request.id);
-    let bytes = registry
-        .materialize_cancellable(&lease, cancelled)
+    let bytes = app
+        .resource_service
+        .materialize_loupe(registry, &lease, cancelled)
         .map_err(|e| e.to_string())?;
     LoupeStage::BaseBytesReady.record(request.id);
     drop(lease);

@@ -54,8 +54,8 @@ impl ForegroundGate {
         }
     }
 
-    /// Protect page reads without restarting the first page's quiet period.
-    /// Automatic paging can otherwise keep background work idle indefinitely.
+    /// Protect follow-up reads without restarting the producer's quiet period.
+    /// Automatic paging and selected file reads can outlive the original work.
     pub(crate) fn enter_continuation(&self) -> ForegroundGuard<'_> {
         self.state.lock().active += 1;
         ForegroundGuard {

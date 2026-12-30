@@ -140,6 +140,10 @@
   validAt，随后错误合并到同一个旧任务。当前按 canonical path/level 使用短生命周期 admission gate。
 - I/O 之后重新校验 selection、目录、generation 和取消状态；取锁前的检查不能代替提交前检查。
   入队期间即使已经释放 scheduling scope，也必须记住取消。
+- GPUI 选中图的底图或 Full [命中投影后仍可能读文件](research/2026-12-30-gpui-foreground.md#reading-a-selected-file-after-a-projection-hit)。
+  Core 只在文件载荷复制和来源复核时继续保护前台。取得保护后再做 I/O，全程不持有准入锁。
+  成功、取消和换源均立即归还，不重新计算 300 ms 静默期。共享输入的独立校验、内存载荷、
+  邻图预读和后续解码沿用原路径。后台只在原有准入点让行。
 - [旧请求迟到取消](research/2026-12-30-gpui-admission.md#a-selected-full-joining-after-dequeue)时，
   无此订阅的同路径排队项保留原序。已出队的 Full 在首次媒体调用前、
   [交付 Interim 时](research/2026-12-30-gpui-neighbors.md#promoting-the-next-full-call)分别在请求锁内核对订阅。

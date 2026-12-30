@@ -394,6 +394,19 @@ impl LoupePreviews {
 }
 
 impl ResourceService {
+    /// A cached projection can still require a file read after the original
+    /// worker's quiet period. Protect only the selected Fit or Full read.
+    pub fn materialize_loupe(
+        &self,
+        registry: &oxy_media::ResourceRegistry,
+        lease: &oxy_media::ResourceReadLease,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<u8>, oxy_media::MediaError> {
+        let _foreground = matches!(lease.payload, oxy_media::ResourcePayload::File(_))
+            .then(|| self.queue.continue_loupe_read());
+        registry.materialize_cancellable(lease, cancelled)
+    }
+
     /// Thumbnail Interim is terminal. Other levels must be upgraded against
     /// the exact same projection before handing the lease to the renderer.
     pub fn resolve_loupe_base(
@@ -455,6 +468,95 @@ mod tests {
     use super::*;
     use crate::{AppPaths, OxyApp};
     use std::sync::mpsc;
+
+    #[test]
+    fn cached_loupe_file_read_protects_only_the_copy_and_source_check() {
+        use oxy_media::MediaError;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("selected.png");
+        image::RgbImage::new(8, 4).save(&path).unwrap();
+        let (app, _events) = OxyApp::open(AppPaths::from_roots(
+            dir.path().join("data"),
+            dir.path().join("cache"),
+        ))
+        .unwrap();
+        let service = &app.resource_service;
+        let load = |id| {
+            let request = LoupeRequest::new(id, path.clone());
+            service
+                .resolve_preview(request.prepare(service).unwrap())
+                .unwrap()
+        };
+        let first = load(1);
+        let gate = &app.browse.library.foreground;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        gate.wait_for_background_or_cancel(&|| Instant::now() >= deadline);
+        let hit = load(2);
+        assert_eq!(hit.valid_at, first.valid_at);
+        let registry = &app.media_resources;
+        let key = hit.result.unwrap().resource.unwrap().resource_id;
+        assert_eq!(key, first.result.unwrap().resource.unwrap().resource_id);
+        let lease = registry.resolve(&key).unwrap();
+        registry.release(&key);
+        assert!(!gate.is_busy());
+
+        let read = || {
+            service.materialize_loupe(registry, &lease, || {
+                assert!(gate.is_busy());
+                false
+            })
+        };
+        assert_eq!(read().unwrap(), std::fs::read(&path).unwrap());
+        assert!(!gate.is_busy());
+        let started = std::cell::Cell::new(false);
+        let cancelled = service.materialize_loupe(registry, &lease, || {
+            assert!(gate.is_busy());
+            started.replace(true)
+        });
+        assert!(matches!(cancelled, Err(MediaError::Cancelled)));
+        assert!(!gate.is_busy());
+        std::fs::write(&path, b"replaced").unwrap();
+        assert!(matches!(read(), Err(MediaError::StaleSourceRevision)));
+        assert!(!gate.is_busy());
+        drop(lease);
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn encoded_loupe_read_leaves_background_work_admitted() {
+        use oxy_media::{ImageOrigin, ResourceRegistry, ResourceRegistryLimits};
+
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _events) = OxyApp::open(AppPaths::from_roots(
+            dir.path().join("data"),
+            dir.path().join("cache"),
+        ))
+        .unwrap();
+        let registry = ResourceRegistry::new(ResourceRegistryLimits::new(2, 1024));
+        let handle = registry
+            .register_encoded(
+                vec![1, 2, 3, 4].into(),
+                "image/jpeg",
+                (1, 1).into(),
+                ImageOrigin::EmbeddedPreview,
+            )
+            .unwrap();
+        let lease = registry.resolve(&handle.descriptor.resource_id).unwrap();
+        registry.release(&handle.descriptor.resource_id);
+        drop(handle);
+        let gate = &app.browse.library.foreground;
+        let bytes = app
+            .resource_service
+            .materialize_loupe(&registry, &lease, || {
+                assert!(!gate.is_busy());
+                false
+            });
+        assert_eq!(bytes.unwrap(), [1, 2, 3, 4]);
+        assert!(!gate.is_busy());
+        drop(lease);
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
 
     #[test]
     fn jpeg_overlap_counts_source_fit_and_native_before_admission() {

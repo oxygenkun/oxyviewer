@@ -597,3 +597,132 @@ the draw already includes the center tile and four others. Add 255
 more changes and let both tasks finish. The UI has taken all 768
 updates and all seven tiles, with no wake left queued. This checks
 delivery under overlap without making a display timing claim.
+
+## Reading a selected file after a projection hit
+
+The ordinary preview worker enters Core's foreground gate, then
+leaves a 300 ms quiet period for nearby work. A projection hit can
+skip the worker. The selected GPUI Fit or Full consumer can still
+need a file read after that quiet period. This is a separate question
+from whether the compressed input is still alive. Keep the existing
+weak-reference and source-validation rules.
+
+Recompute three previous 60 Hz Release windows from the
+[eleven-photo sequence](2026-12-30-gpui-focus.md#waiting-zooms-in-the-eleven-photo-sequence).
+For GFX 50S II at position 11, match the Full hit, read token, file
+read, unpin and last preceding media job end. In the three windows
+the Full reads began 389.411, 390.939 and 401.090 ms after that
+job end. They copied 27,664,613 bytes in 0.986, 1.022 and 1.303 ms
+respectively. In the last window job 143 ended at 3,756,578 µs.
+The hit at 4,157,611 µs led to a new read of resource 26 with token
+64, unpinned by 4,159,001 µs. A mapped read measures bytes copied.
+Physical device traffic and other users of the gate remain unknown.
+
+[Core](../../crates/oxy-core/src/resources/service/loupe.rs) now
+uses the existing foreground gate during cancellable materialization of
+a selected file. Guard acquisition and release do not hold the gate's
+mutex across I/O. Leave the gate after the copy and source check, before
+decoding. This continuation does not start another quiet period.
+Encoded memory, overlap with an already shared input, thumbnails and
+prefetch keep their earlier paths. Background batches already admitted
+continue to completion.
+
+The isolated cache test loads a real PNG, waits for the original quiet
+period and confirms the second request has the same revision and
+resource. Its copy callback sees a busy gate. Success, cancellation
+and source replacement all leave the gate idle immediately. A second
+test checks that copying encoded memory leaves the gate idle throughout.
+Both completed in 0.40 s including the initial quiet period.
+
+### Four photos with and without background work
+
+Use Sony RX0, RX0 II, Canon 800D and GFX 50S II in this order, with
+tracing and lease tracing on, sharpening off and a fresh profile
+per run. For the [offscreen scan](../PERF_E2E.md#放大时并行索引和标签扫描)
+set the repeat count to 200. Prepare 800 temporary paths on the same
+SSD before each run. The last photo has a 500 ms nominal zoom delay.
+In all three runs its Full hit again required a 27,664,613-byte file
+read. All times below are ms.
+
+| Background | Last job end to Full read | Full read | GFX response / viewport callback | Last selection ended | Index done | Tag scan done |
+|---|---:|---:|---|---:|---:|---:|
+| None | 424.013 | 2.961 | 19.89 / 465.99 | 2354.404 | — | — |
+| Index | 480.901 | 2.593 | 20.21 / 498.46 | 2326.674 | 843.516 | — |
+| Index and tags | 415.473 | 2.913 | 19.83 / 419.88 | 2186.264 | 851.899 | 4966.618 |
+
+The latest progress event at the end of the foreground sequence
+reported 149 paths in the embedded metadata phase. It finished after the foreground ended. The index had
+already finished before the final read. All three runs drained UI and
+read leases with no lost trace rows. These measurements check
+continued progress. They cannot attribute a timing change to the
+short guard or establish behavior on a removable disk or a share.
+
+### Four-photo window comparison
+
+Keep the same four foreground photos on a 60 Hz Mac without a manual
+scan. A is the previous Release build and B includes the file guard
+and the [grid change](2026-12-30-gpui-focus.md#scrolling-away-while-a-selected-reply-is-pending).
+Run BA, AB and BA. Each cell shows the viewport callback A → B in
+ms from zoom input. Focus and viewport callbacks coincided.
+
+| Order | RX0 | RX0 II | 800D | GFX 50S II |
+|---|---|---|---|---|
+| BA | 375.67 → 394.72 | 249.98 → 283.33 | 350.02 → 333.34 | 349.99 → 366.67 |
+| AB | 305.36 → 315.95 | 316.67 → 316.69 | 350.01 → 333.31 | 366.67 → 383.35 |
+| BA | 407.17 → 289.36 | 316.65 → 249.99 | 366.67 → 333.32 | 366.67 → 383.35 |
+
+The first photo had no base on input. Its responses were 159.00 →
+178.29, 138.96 → 149.30 and 140.53 → 139.40 ms. The other nine
+pairs had a base and responded in 16.63–16.68 ms. Only the first
+RX0 II pair had confirmed neighbor joins in both arms. Do not pool
+its latencies with the other two.
+
+All GFX pairs lost one refresh. In the first the input was 516.687 →
+500.015 ms after selection. Selection to viewport stayed at 866.692 →
+866.701 ms. In the second, Full decode increased from 396.623 to
+411.499 ms. In the third, Fit became ready at 390.817 → 400.180 ms
+and the Full read started at 400.361 → 417.062 ms. This motivated a
+check of the read guard alone in one executable.
+
+### Switching only the read guard
+
+Use a temporary copy of the GPUI application with the same dependency
+versions. Choose once per process between the original cancellable
+materialization and the new Core method at the two selected read
+sites. Verify each choice in the saved sample. Both arms use the same
+executable, grid and JPEG code. This switch is absent from the viewer.
+Run BA, AB, BA, then AB, BA, AB. Preserve the first three pairs and
+add the reverse ordering after the first three 800D viewports differed
+by one refresh in the opposite direction from the two-build result.
+
+| Order | RX0 first response | RX0 viewport | RX0 II viewport | 800D viewport | GFX viewport |
+|---|---|---|---|---|---|
+| BA | 360.49 → 200.01 | 560.49 → 395.96 | 216.66 → 316.44 | 333.30 → 350.00 | 399.97 → 366.64 |
+| AB | 141.05 → 150.21 | 307.73 → 300.22 | 333.34 → 249.85 | 333.29 → 349.99 | 399.98 → 350.01 |
+| BA | 131.42 → 129.63 | 294.05 → 292.31 | 300.01 → 233.34 | 333.30 → 349.99 | 366.67 → 349.99 |
+| AB | 131.37 → 119.22 | 275.80 → 282.01 | 281.81 → 249.99 | 333.33 → 333.32 | 400.00 → 483.32 |
+| BA | 138.89 → 127.43 | 288.78 → 306.44 | 316.65 → 299.96 | 333.30 → 400.01 | 383.33 → 366.65 |
+| AB | 134.31 → 129.62 | 300.99 → 296.28 | 233.35 → 266.66 | 349.97 → 349.99 | 383.34 → 366.67 |
+
+* The original three GFX slowdowns did not repeat. Five pairs gave
+  earlier callbacks with the guard. In pair 4 the Fit JPEG decode
+  increased from 334.263 to 449.693 ms. The guarded base copy took
+  2.561 ms versus 2.934 ms. The Fit frame arrived after zoom input.
+  Its Full read began just 0.229 ms after Fit, with the original
+  selection still active.
+* All 800D Full requests validated the shared input. There was no
+  second file copy for the new guard to surround. In pair 5, B
+  finished the base copy 1.580 ms after selection. Full decode began
+  at 183.806 ms and took 353.254 ms versus 292.604 ms on A. In
+  pairs 4 and 6 the viewports were within 0.02 ms of one another.
+  Pair 3 had different Fit admission. Keep the other samples and
+  the slow shared decode open for the next JPEG milestone.
+* RX0 II had a confirmed neighbor join in both arms only in pairs
+  3, 4 and 6. The first photo started without a base each time.
+  Responses for the remaining photos ranged from 15.13 to 16.67 ms.
+* All 18 regular and diagnostic windows completed 72 inputs, returned
+  all UI and read leases and reported zero trace drops. Keep the
+  foreground correction for the proven read interval. The traces
+  do not establish a speedup, a release percentile, or an absence of
+  regressions across formats. Revisit the two slow decodes in matched
+  groups at the milestone.
