@@ -280,6 +280,8 @@ macOS 的 HEIF 放大预览以主图的实际长边为请求上限。ImageIO 必
 原子发布。读取带 ICC 的 RGBA8 图像时，先解析并验证 RGB 配置。只有配置与
 Little CMS 生成的 sRGB 逐字节相同（不计创建时间）时才省略恒等变换。
 测试枚举所有 8 位 RGB 组合并校验 alpha。其他配置仍走原有色彩转换。
+每个工作线程可分别复用程序生成的 DCF Adobe RGB 和[已验证的 Nikon Adobe RGB 配置](../research/2026-12-30-gpui-warm.md#reusing-a-nikon-adobe-rgb-transform)
+对应的 RGBA8 转换器。后者核对完整 ICC 的长度、厂商和 SHA-256。每次仍转换像素，不保留其他相机的配置。
 
 ### 3.3 160×120 小图的处理决定
 

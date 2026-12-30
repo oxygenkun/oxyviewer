@@ -937,6 +937,12 @@ metadata, thumbnails and stable previews were 5.49, 163.26 and 386.07 ms.
 The HEIF preview subset measured 618.76 ms, then 465.48 and 494.07 ms in
 two dedicated runs. Keep the 600 ms target and log the mixed-run miss.
 
+A [separate Nikon Adobe RGB check](research/2026-12-30-gpui-warm.md#reusing-a-nikon-adobe-rgb-transform)
+used six D850 sessions per build. The repeat thumbnail median fell
+from 5.47 to 3.59 ms. First preview medians were 48.64 and 49.21 ms.
+A later four-file run had a D850 repeat of 4.93 ms. Keep the mixed
+camera target and evaluate the full distribution separately.
+
 The 19-selection window run peaked at 2,117 and 2,316 MiB RSS in opposite
 orders. Use `window.py --rss-mib 2560` for that scenario, about 10% above
 the larger observation and 16% of host RAM. This whole-process high-water

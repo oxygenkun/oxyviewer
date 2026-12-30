@@ -425,30 +425,45 @@ fn is_generated_adobe_rgb(bytes: &[u8]) -> bool {
     crate::formats::jpeg::color::adobe_rgb().ok() == Some(bytes)
 }
 
+// Identify the complete Nikon Adobe RGB 4.0.0.3000 profile, regardless
+// of the container or camera. The vendor signature alone is insufficient.
+fn is_nikon_adobe_rgb(bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    bytes.len() == 492
+        && &bytes[4..8] == b"NKON"
+        && hex::encode(Sha256::digest(bytes))
+            == "bafcac914b3117df458dcb1e9d86cd36454b78172707509b3ebe5cee8c9f4556"
+}
+
 fn apply_profile(pixels: &mut RgbaImage, bytes: &[u8]) -> Result<(), MediaError> {
     if is_generated_srgb(bytes) {
         return Ok(());
     }
-    // Compiling the matrix and transfer tables costs more than converting
-    // a grid thumbnail. Keep one transform per worker for our exact DCF
-    // profile. Never retain arbitrary camera profiles or share LCMS state.
-    if is_generated_adobe_rgb(bytes) {
-        thread_local! {
-            static DCF: std::cell::OnceCell<Transform<u8, u8>> = const { std::cell::OnceCell::new() };
-        }
-        return DCF.with(|slot| {
-            if let Some(transform) = slot.get() {
-                transform.transform_in_place(pixels.as_mut());
-            } else {
-                let transform = srgb_transform(bytes, PixelFormat::RGBA_8)?;
-                transform.transform_in_place(pixels.as_mut());
-                let _ = slot.set(transform);
-            }
-            Ok(())
-        });
+    // Compiling the tables can cost more than converting a thumbnail.
+    // Keep the two fixed profiles separate. Never cache arbitrary camera
+    // profiles or share Little CMS state across workers.
+    thread_local! {
+        static DCF: std::cell::OnceCell<Transform<u8, u8>> = const { std::cell::OnceCell::new() };
+        static NIKON: std::cell::OnceCell<Transform<u8, u8>> = const { std::cell::OnceCell::new() };
     }
-    srgb_transform(bytes, PixelFormat::RGBA_8)?.transform_in_place(pixels.as_mut());
-    Ok(())
+    let cache = if is_generated_adobe_rgb(bytes) {
+        &DCF
+    } else if is_nikon_adobe_rgb(bytes) {
+        &NIKON
+    } else {
+        srgb_transform(bytes, PixelFormat::RGBA_8)?.transform_in_place(pixels.as_mut());
+        return Ok(());
+    };
+    cache.with(|slot| {
+        if let Some(transform) = slot.get() {
+            transform.transform_in_place(pixels.as_mut());
+        } else {
+            let transform = srgb_transform(bytes, PixelFormat::RGBA_8)?;
+            transform.transform_in_place(pixels.as_mut());
+            let _ = slot.set(transform);
+        }
+        Ok(())
+    })
 }
 
 pub(crate) fn srgb_transform(
@@ -1302,6 +1317,40 @@ mod tests {
             (4096, 16)
         );
         assert!(preview_pixels(b"broken", None).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires the Nikon D850 TIFF profile"]
+    fn nikon_adobe_rgb_reuse_requires_the_complete_profile_and_preserves_alpha() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_d850.tif");
+        let input = crate::media_input::MediaInput::open(&path).unwrap();
+        let nikon = crate::formats::tiff::probe(input.bytes())
+            .unwrap()
+            .icc
+            .unwrap();
+        let dcf = crate::formats::jpeg::color::adobe_rgb().unwrap();
+        assert!(is_nikon_adobe_rgb(nikon));
+        assert!(!is_generated_adobe_rgb(nikon));
+        assert!(!is_nikon_adobe_rgb(dcf));
+        // Same vendor, name and length but a different red transfer curve.
+        let mut edited = nikon.to_vec();
+        assert_eq!(&edited[380..384], b"curv");
+        edited[392..394].copy_from_slice(&256u16.to_be_bytes());
+        assert!(!is_nikon_adobe_rgb(&edited));
+        let source = RgbaImage::from_fn(256, 256, |x, y| {
+            image::Rgba([x as u8, y as u8, (x ^ y) as u8, y as u8])
+        });
+        for profile in [nikon, dcf, &edited, nikon, dcf] {
+            let mut expected = source.clone();
+            srgb_transform(profile, PixelFormat::RGBA_8)
+                .unwrap()
+                .transform_in_place(expected.as_mut());
+            let mut actual = source.clone();
+            apply_profile(&mut actual, profile).unwrap();
+            assert!(actual == expected);
+            assert!(apply_profile(&mut actual, &nikon[..32]).is_err());
+        }
     }
 
     #[test]
