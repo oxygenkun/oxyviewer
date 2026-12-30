@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gpuiNeighborOrder, gpuiZoomReport, replaySelections } from "./gpui-zoom-report.mjs";
+import { gpuiNeighborOrder, gpuiZoomReport, replayOptions, replaySelections } from "./gpui-zoom-report.mjs";
 
 const measurements = [0, 50, 150, 500].flatMap((delay, index) => {
   const selection = index + 1;
@@ -2002,6 +2002,41 @@ function pairedCapture(count, change = 0) {
 }
 
 const compare = (...captures) => gpuiZoomReport(captures.map(c => JSON.stringify(c)), "zoom", { compare: true });
+
+test("only replay modes opt in to HIF sharpening with an explicit 1", () => {
+  for (const mode of ["zoom", "rapid"]) {
+    assert.deepEqual(replayOptions(mode), { hifSharpen: false });
+    assert.deepEqual(replayOptions(mode, "0"), { hifSharpen: false });
+    assert.deepEqual(replayOptions(mode, "1"), { hifSharpen: true });
+    for (const invalid of ["", "true", "false", "2", "01", " 1"]) {
+      assert.throws(() => replayOptions(mode, invalid), /OXY_GPUI_HIF_SHARPEN/);
+    }
+  }
+  for (const mode of ["heif", "loop", "preview", "full", "grid", "grid-exit", "scroll"]) {
+    assert.equal(replayOptions(mode, "1"), undefined);
+    assert.equal(replayOptions(mode, "invalid"), undefined);
+  }
+});
+
+test("keeps HIF sharpening consistent across window summaries and every compared pair", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  const read = (...reports) => gpuiZoomReport(reports.map(report => JSON.stringify(report)));
+  const plain = { ...b, hifSharpen: false };
+  const sharp = { ...b, hifSharpen: true };
+  assert.ok(!("hifSharpen" in read(a)));
+  assert.ok(!("hifSharpen" in compare(a, b)));
+  assert.equal(read(plain, a).hifSharpen, false);
+  assert.equal(compare(a, plain).hifSharpen, false);
+  assert.equal(read(sharp).hifSharpen, true);
+  assert.equal(compare({ ...a, hifSharpen: true }, sharp).hifSharpen, true);
+  for (const other of [a, plain]) {
+    assert.throws(() => read(other, sharp), /mix.*sharpen/i);
+    assert.throws(() => compare(sharp, other), /mix.*sharpen/i);
+  }
+  for (const hifSharpen of [0, 1, "0", "1", null, {}]) {
+    assert.throws(() => read({ ...a, hifSharpen }), /hifSharpen/);
+  }
+});
 
 test("keeps Core preview and Full admission separate before counting comparable zoom pairs", () => {
   const a = pairedCapture(30), b = pairedCapture(30, 1);

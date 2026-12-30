@@ -13,6 +13,14 @@ function elapsedMs(start, end) {
   return Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start ? (end - start) / 1000 : null;
 }
 
+// The runner maps pan to zoom and tour to rapid before choosing options.
+// The separate heif benchmark always runs its own two variants.
+export function replayOptions(mode, sharpen = "0") {
+  if (mode !== "zoom" && mode !== "rapid") return;
+  if (sharpen !== "0" && sharpen !== "1") throw new Error("OXY_GPUI_HIF_SHARPEN must be 0 or 1");
+  return { hifSharpen: sharpen === "1" };
+}
+
 // A replay advances once per input. The media counter advances only when
 // the viewer leaves the current selection. Older builds always reloaded.
 export function replaySelections(files, measurements) {
@@ -1203,6 +1211,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
   const seen = compare && new Set();
   let source;
   const sessions = [];
+  const settings = {};
   let sequence;
   let offscreenZoomStart;
   for (const text of inputs) {
@@ -1231,8 +1240,14 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
       sessions.push(selections(measurements, run, scenario, options));
       continue;
     }
-    const { mode, scenario: recorded, files, samples } = JSON.parse(text);
+    const { mode, scenario: recorded, files, samples, hifSharpen } = JSON.parse(text);
     if ((compare || recorded !== undefined) && recorded !== scenario) throw new Error("Cannot mix GPUI zoom scenarios");
+    // Older window reports always forced sharpening off.
+    if (hifSharpen !== undefined && typeof hifSharpen !== "boolean") throw new Error("Invalid GPUI hifSharpen");
+    if (sessions.length && (settings.hifSharpen ?? false) !== (hifSharpen ?? false)) {
+      throw new Error("Cannot mix GPUI HIF sharpening settings");
+    }
+    if (hifSharpen !== undefined) settings.hifSharpen = hifSharpen;
     sequence ??= JSON.stringify(files);
     if (mode !== (rapid ? "rapid" : "zoom") || !Array.isArray(files) || !files.length ||
         files.some(f => typeof f !== "string" || !f) ||
@@ -1291,10 +1306,10 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
       ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
     throw new Error("Cannot mix different Fit and rezoom sequences");
   }
-  if (compare) return compareWindows(runs, sizes, scenario, proxy);
+  if (compare) return { ...compareWindows(runs, sizes, scenario, proxy), ...settings };
   const rows = runs.flat();
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
-  return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, proxy, offscreenZoomStart,
+  return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, proxy, ...settings, offscreenZoomStart,
     timeUnit: "ms", total: summarize(rows),
     byBase: group(rows, row => row.base ? "withBase" : "withoutBase"),
     byDelay: group(rows, row => row.delay, summarizeDelay),

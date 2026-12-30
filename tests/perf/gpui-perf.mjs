@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
-import { replaySelections } from "./gpui-zoom-report.mjs";
+import { replayOptions, replaySelections } from "./gpui-zoom-report.mjs";
 import { completedGridExit } from "./scroll-report.mjs";
 import { checkWindowDisplay, watchWindowProgress } from "./window-display.mjs";
 import { observeWindows } from "./gpui-windows.mjs";
@@ -18,7 +18,8 @@ const dwellMs = looping ? Number(process.env.OXY_GPUI_LOOP_DWELL_MS ?? 0) : 0;
 if (!Number.isSafeInteger(dwellMs) || dwellMs < 0 || dwellMs > 60000) {
   throw new Error("OXY_GPUI_LOOP_DWELL_MS must be in 0..60000");
 }
-const replay = mode === "rapid" || mode === "zoom";
+const settings = replayOptions(mode, process.env.OXY_GPUI_HIF_SHARPEN);
+const replay = settings !== undefined;
 const flags = { zoom: "--perf-zoom", rapid: "--perf-rapid", loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", "grid-exit": "--perf-grid-exit", scroll: "--perf-scroll" };
 if (!Object.hasOwn(flags, mode) || !Number.isSafeInteger(runs) || runs < 1 || !files.length ||
     (looping && (files.length < 2 || files.length * runs > 1000)) ||
@@ -47,7 +48,7 @@ async function measure(args, variant) {
       ...(scenario === "tour" ? { OXY_GPUI_SLOW_TOUR: "1" } : {}),
       ...(scenario === "jump" ? { OXY_GPUI_JUMP: "1" } : {}),
       OXY_GPUI_SMOKE_DWELL_MS: mode === "heif" ? "2000" : String(dwellMs),
-      OXY_GPUI_HIF_SHARPEN: variant === "sharpened" ? "1" : "0",
+      OXY_GPUI_HIF_SHARPEN: settings?.hifSharpen || variant === "sharpened" ? "1" : "0",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -145,7 +146,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       row.offset_px === (i % 2 ? 0 : 1024) && Number.isFinite(row.pan_proxy_ms));
     if (result.displayLocked || (panning && pans.length !== 2 * expected) || !moved ||
         (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
-      const failed = { run, variant, status: result.status, signal: result.signal,
+      const failed = { run, variant, ...settings, status: result.status, signal: result.signal,
         measurements, resident: result.resident, trace, ...result.windows };
       if (result.displayLocked) failed.displayLocked = true;
       writeFileSync(report + ".failed", JSON.stringify(failed, null, 2));
@@ -167,7 +168,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       sample.sampledPeakRss = result.resident.reduce((max, p) => Math.max(max, p.bytes), 0) || null;
     }
     samples.push(sample);
-    writeFileSync(report, JSON.stringify({ mode, scenario, files, samples }, null, 2));
+    writeFileSync(report, JSON.stringify({ mode, scenario, ...settings, files, samples }, null, 2));
     if (looping) console.log("full deliveries", sequence.length, "RSS samples", sample.resident.length, "sampled peak bytes", sample.sampledPeakRss);
     else console.log(mode, run + 1, variant, lines.filter(l => /_ms=/.test(l)).join(" "));
   }

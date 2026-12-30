@@ -587,7 +587,7 @@ OXY_HIF_FIXTURE="$PWD/tests/fixtures/DSC00449.HIF" \
 ```
 
 只改离线解析时，可直接运行 `node --test tests/perf/{gpui-zoom-report,preview-work,zoom-smoke}.test.mjs`
-或按需选其中一个文件。在 Bash 或 Zsh 下三组共 119 项，无需打开应用或编译。
+或按需选其中一个文件。在 Bash 或 Zsh 下运行，无需打开应用或编译。
 [同帧切图与滚轮](research/2026-12-30-gpui-neighbors.md#a-gesture-between-navigation-and-layout)
 沿用 `pnpm gpui:quality` 的胶片栏场景。
 
@@ -1154,6 +1154,16 @@ node tests/perf/gpui-zoom-report.mjs tests/perf/.reports/gpui-zoom.json
 node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 ```
 
+实窗 `zoom`、`pan`、`pan-step`、`rapid` 和 `tour` 默认关闭 HIF 锐化。
+可用下例开启。显式设置只接受 `0` 或 `1`。`heif` 仍自行依次跑关闭与开启两组。
+
+```sh
+OXY_GPUI_HIF_SHARPEN=1 OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
+  node tests/perf/gpui-perf.mjs zoom 1 tests/fixtures/DSC00449.HIF
+```
+
+窗口报告和失败记录顶层的 `hifSharpen` 为布尔值。旧版窗口脚本固定关闭锐化，
+旧报告缺失字段时按关闭处理。不同开关不能合并统计或配对。纯文本日志未记开关，需分开采集和分析。
 窗口 JSON 报告检查文件顺序，按清单扩展名和计划延迟分组到 `byFormatAndDelay`。
 实际选择到输入的耗时见 `input`。缺少扩展名时格式为 `unknown`。
 
