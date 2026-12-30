@@ -655,7 +655,9 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 
 只改[首图前平移与可见瓦片](research/2026-12-29-gpui-pressure.md#panning-before-any-image)
 或[当前照片的标签顺序](research/2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)时，
-下面 13 项已包含在日常入口中。只跑这组复用构建用时 0.39 秒，无需照片和窗口。
+下面的用例已包含在日常入口中，无需照片和窗口。仅检查[重试和标签同时积压](research/2026-12-30-gpui-foreground.md#the-current-photo-during-metadata-retries)
+时，可把过滤参数换成 `tag_batch summary_retry_`。核对网格和单图的选择范围时，
+额外启用 `oxyviewer-gpui/quality-check` 并追加 `warm_cursor_waits_for_the_latest_reader_wake`。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \

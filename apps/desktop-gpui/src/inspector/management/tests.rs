@@ -401,6 +401,22 @@ fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
             view.grid.epoch += 1;
             view.management.reset();
             assert!(view.management.warm_wait.is_none());
+            // An offscreen grid selection gets no reserved slot. The same
+            // photo in Loupe is visible even with no filmstrip cells.
+            for grid in [true, false] {
+                view.grid.shown = grid;
+                view.session.selected = Some(95);
+                view.management.cursor = 96;
+                view.management.retry.extend(0..64);
+                view.management.dirty.insert(95);
+                view.summaries(cx);
+                assert!(view.management.reading);
+                assert_eq!(view.management.dirty.contains(&95), grid);
+                assert_eq!(view.management.retry.pop_first(), (!grid).then_some(63));
+                assert!(view.management.retry.is_empty());
+                view.grid.epoch += 1;
+                view.management.reset();
+            }
         });
     });
     cx.run_until_parked();
@@ -721,16 +737,16 @@ fn tag_batch_does_not_repeat_visible_rows_after_a_bulk_edit() {
     };
     state.committed_tag(&mut session, (0..64).collect(), 7, true);
     let visible = &session.visible[32..];
-    let (requests, priority) = state.summary_batch(visible, 64, false);
+    let (mut requests, priority) = state.summary_batch(visible, 64, false);
     assert_eq!(priority, MetadataRequestPriority::Visible);
     assert_eq!(requests, (32..64).collect());
-    assert_eq!(state.tag_batch(&requests, Some(63)), (0..64).collect());
+    assert_eq!(state.tag_batch(&mut requests, Some(63)), (0..64).collect());
 
     // The sequential pass skips the same visible rows. No tag-only read
     // should remain after the first batch covered the whole edit.
-    let (next, _) = state.summary_batch(visible, 64, false);
+    let (mut next, _) = state.summary_batch(visible, 64, false);
     assert!(next.is_empty());
-    assert!(state.tag_batch(&next, Some(63)).is_empty());
+    assert!(state.tag_batch(&mut next, Some(63)).is_empty());
 }
 
 #[test]
@@ -744,9 +760,9 @@ fn tag_batch_refreshes_the_selected_photo_before_the_bulk_backlog() {
     let mut refreshed = None;
     let mut seen = BTreeSet::new();
     for batch in 1..=64 {
-        let (requests, _) = state.summary_batch(&[selected], 4096, false);
+        let (mut requests, _) = state.summary_batch(&[selected], 4096, false);
         assert!(requests.is_empty());
-        let indices = state.tag_batch(&requests, Some(selected));
+        let indices = state.tag_batch(&mut requests, Some(selected));
         if indices.contains(&selected) {
             refreshed = Some(batch);
         }
@@ -759,18 +775,55 @@ fn tag_batch_refreshes_the_selected_photo_before_the_bulk_backlog() {
 }
 
 #[test]
+fn tag_batch_admits_the_selected_photo_with_a_full_retry_queue() {
+    const SELECTED: usize = 4095;
+    // The Loupe photo is outside the filmstrip viewport. It may also
+    // need a metadata retry after its tag changed.
+    for retry_selected in [false, true] {
+        let mut state = Management {
+            cursor: SELECTED + 1,
+            retry: (0..SELECTED + usize::from(retry_selected)).collect(),
+            dirty: [SELECTED].into(),
+            ..Default::default()
+        };
+        let mut seen = BTreeSet::new();
+        let mut selection_batch = None;
+        for turn in 1..=64 {
+            let (mut requests, _) = state.summary_batch(&[], state.cursor, false);
+            let tags = state.tag_batch(&mut requests, Some(SELECTED));
+            if tags.contains(&SELECTED) {
+                selection_batch = Some(turn);
+                assert_eq!(requests.contains(&SELECTED), retry_selected);
+            }
+            if turn == 1 {
+                assert_eq!(tags, (0..63).chain([SELECTED]).collect());
+            }
+            assert_eq!(tags.len(), Management::TAG_BATCH);
+            assert!(requests.is_subset(&tags) && seen.is_disjoint(&tags));
+            seen.extend(tags);
+        }
+        assert!(state.retry.is_empty() && state.dirty.is_empty());
+        assert_eq!(seen, (0..=SELECTED).collect());
+        assert_eq!(selection_batch, Some(1), "retry_selected={retry_selected}");
+    }
+}
+
+#[test]
 fn tag_batch_keeps_overflow_and_changes_during_the_read() {
     let mut state = Management {
         dirty: (0..66).collect(),
         ..Default::default()
     };
-    // Metadata retries can fill all 64 slots before tag-only work.
-    let requests = (1..65).collect();
-    let batch = state.tag_batch(&requests, Some(65));
+    // An already admitted batch is never displaced or expanded.
+    let mut requests = (1..65).collect();
+    let batch = state.tag_batch(&mut requests, Some(65));
     assert_eq!(batch, requests);
     state.dirty.insert(42);
     assert!(state.apply_summary_rows(&mut Session::default(), batch, 0, vec![], vec![]));
-    assert_eq!(state.tag_batch(&BTreeSet::new(), None), [0, 42, 65].into());
+    assert_eq!(
+        state.tag_batch(&mut BTreeSet::new(), None),
+        [0, 42, 65].into()
+    );
 }
 
 #[test]
@@ -1345,7 +1398,8 @@ fn summary_retry_ahead_of_a_restarted_filter_is_read_once() {
     state.apply_scans(&["folder".into()].into(), Some(Path::new("folder")), None);
     let mut seen = BTreeSet::new();
     for cursor in [32, 64, 96] {
-        let (requests, priority) = state.summary_batch(&[], 96, true);
+        let (mut requests, priority) = state.summary_batch(&[], 96, true);
+        assert_eq!(state.tag_batch(&mut requests, None), requests);
         assert_eq!(priority, MetadataRequestPriority::Filter);
         assert_eq!(state.cursor, cursor);
         if cursor == 32 {
@@ -1366,23 +1420,23 @@ fn summary_retry_claims_visible_rows_before_overflow_but_keeps_new_changes() {
         ..Default::default()
     };
     let visible: Vec<_> = (64..96).collect();
-    let (first, priority) = state.summary_batch(&visible, 96, true);
+    let (mut first, priority) = state.summary_batch(&visible, 96, true);
+    assert_eq!(state.tag_batch(&mut first, None), first);
     assert_eq!(priority, MetadataRequestPriority::Visible);
     assert_eq!(first.len(), Management::TAG_BATCH);
     assert_eq!(first, (0..32).chain(64..96).collect());
     assert_eq!(state.retry, (32..64).collect());
-    assert_eq!(state.tag_batch(&first, None), first);
 
     // A fresh failure and an edit can both arrive after this batch was sent.
     state.retry.insert(70);
     state.dirty.insert(71);
-    let (next, priority) = state.summary_batch(&visible, 96, true);
+    let (mut next, priority) = state.summary_batch(&visible, 96, true);
     assert_eq!(priority, MetadataRequestPriority::Visible);
-    assert_eq!(next, (32..64).chain([70]).collect());
     assert_eq!(
-        state.tag_batch(&next, None),
+        state.tag_batch(&mut next, None),
         (32..64).chain([70, 71]).collect()
     );
+    assert_eq!(next, (32..64).chain([70]).collect());
     assert!(state.retry.is_empty() && state.dirty.is_empty());
 }
 

@@ -556,22 +556,6 @@ impl Management {
                 self.cursor += 1;
             }
         }
-        if !self.retry.is_empty() {
-            // Claim any overlap before taking older retries up to the limit.
-            // A new failure after dispatch can still queue another retry.
-            for i in &requests {
-                self.retry.remove(i);
-            }
-            while requests.len() < Self::TAG_BATCH
-                && let Some(i) = self.retry.pop_first()
-            {
-                // A scan can restart the cursor behind an explicit retry.
-                if i >= self.cursor {
-                    self.ahead.insert(i);
-                }
-                requests.insert(i);
-            }
-        }
         (requests, priority)
     }
 
@@ -587,19 +571,42 @@ impl Management {
         }
     }
 
+    // Every metadata read also returns tags. Fill the remaining places
+    // with retries and tag-only reads under one limit.
     fn tag_batch(
         &mut self,
-        requests: &BTreeSet<usize>,
+        requests: &mut BTreeSet<usize>,
         selected: Option<usize>,
     ) -> BTreeSet<usize> {
         let mut indices = requests.clone();
-        // After the warm pass the current photo may only have a pending
-        // tag read. Claim it before older edits, without displacing retries.
+        // The selected photo may need tags alone or both kinds of read.
+        // Reserve its place before older retries fill the batch.
         if indices.len() < Self::TAG_BATCH
             && let Some(i) = selected
             && self.dirty.remove(&i)
         {
             indices.insert(i);
+        }
+        if !self.retry.is_empty() {
+            // Claim any overlap before taking older retries up to the limit.
+            // A new failure after dispatch can still queue another retry.
+            for i in requests.iter() {
+                self.retry.remove(i);
+            }
+            let mut preferred = selected;
+            while indices.len() < Self::TAG_BATCH
+                && let Some(i) = preferred
+                    .take()
+                    .filter(|i| self.retry.remove(i))
+                    .or_else(|| self.retry.pop_first())
+            {
+                // A scan can restart the cursor behind an explicit retry.
+                if i >= self.cursor {
+                    self.ahead.insert(i);
+                }
+                requests.insert(i);
+                indices.insert(i);
+            }
         }
         while indices.len() < Self::TAG_BATCH
             && let Some(i) = self.dirty.pop_first()
@@ -610,7 +617,7 @@ impl Management {
         // metadata requests (including retries) already read their tags.
         // Claim them before dispatch so a later edit can queue them again.
         if !self.dirty.is_empty() {
-            for i in requests {
+            for i in requests.iter() {
                 self.dirty.remove(i);
             }
         }
@@ -1049,7 +1056,7 @@ impl Viewer {
             }
         };
         let warming = state.retry.is_empty() && state.dirty.is_empty();
-        let (requests, priority) = state.summary_batch(visible, limit, filtering);
+        let (mut requests, priority) = state.summary_batch(visible, limit, filtering);
         let warming = warming
             && priority == MetadataRequestPriority::Background
             && self.session.selected.is_none_or(|i| !requests.contains(&i));
@@ -1061,12 +1068,12 @@ impl Viewer {
         // The loupe remains on screen even if its filmstrip cell scrolls away.
         let on_screen = if self.grid.shown { visible } else { order };
         let selected = self.session.selected.filter(|&i| {
-            requests.len() + state.dirty.len() > Management::TAG_BATCH
+            requests.len() + state.retry.len() + state.dirty.len() > Management::TAG_BATCH
                 && self.video.is_none()
                 && on_screen.binary_search(&i).is_ok()
                 && photo(i)
         });
-        let mut indices = state.tag_batch(&requests, selected);
+        let mut indices = state.tag_batch(&mut requests, selected);
         indices.retain(|&i| photo(i));
         // The vocabulary can be searched even when the active folder has no photos.
         if indices.is_empty()

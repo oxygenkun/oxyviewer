@@ -393,3 +393,39 @@ lease. The first check overlapped compilation, with one-minute system
 load averages of 8.67 and 3.93 at launch respectively. Keep this as
 a completion check. Only the controlled test establishes the admission
 change. It sets no bound on process memory.
+
+## The current photo during metadata retries
+
+The [first tag-only slot](2026-12-29-gpui-stages.md#rereading-tags-on-the-current-photo)
+was still unavailable when explicit metadata retries filled the batch.
+Reproduce with 4,096 synthetic paths after the initial pass. Select
+the last photo in Loupe, outside the filmstrip viewport. It needs a tag
+refresh. Queue retries for the first 4,095 photos, then repeat with all
+4,096 in the retry set.
+
+In both cases the selected photo moved from batch 64 to batch 1. Keep
+the first 32 visible or sequential requests, if present, then admit the
+current photo before filling the remaining places with retries. A retry
+already includes the tag read. A tag-only change requires no new metadata
+request. All paths were included once across 64 batches of 64 in each
+case. The [GPUI test](../../apps/desktop-gpui/src/inspector/management/tests.rs)
+also exercises 64 pending retries and a tag change on photo 96. In the
+grid with the photo off screen, all retries stayed in the first batch.
+In Loupe, only retry 64 waited for the next batch.
+
+The [focused checks](../PERF_E2E.md#网格与胶片栏快速检查) included newly
+visible rows, restarting a filtered pass, a second edit after dispatch,
+scope changes and waking a paused reader. The 16 tests took 0.27 s
+after compilation. The batch numbers measure admission order. They
+exclude storage time and presentation.
+
+As a separate check, run one active 60 Hz Release window on the same
+100 distinct camera JPEGs per version, earlier version first. Use a
+fresh profile and trace preview work and leases. Both retained 100
+thumbnails. Warm scroll P95 was 16.68 ms in both windows, with maxima
+of 16.69 and 16.70 ms. No repeat, error, interval over 50 ms or open
+read or UI lease remained. First grid callbacks took 236.95 and
+154.42 ms, warm-up 5,570.50 and 4,487.91 ms and peak RSS was
+488,308,736 and 506,003,456 bytes. This ordinary browsing check
+did not inject failures. One pair with uncontrolled file caches
+cannot establish a change in speed or memory use.
