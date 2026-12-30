@@ -965,6 +965,14 @@ impl Viewer {
         }
     }
 
+    pub(crate) fn recheck_deferred_marks(&self) {
+        // Let the receiver check the new selection against the backlog
+        // and watch for later arrivals without locking the inbox here.
+        if self.management.mark_budget.resume.is_some() {
+            let _ = self.services.inbox.wake.try_send(());
+        }
+    }
+
     fn receive_batch(&mut self, cx: &mut Context<Self>) {
         let budget = &mut self.management.mark_budget;
         if budget.exhausted() && self.services.inbox.defer_marks(self.session.current()) {
@@ -989,6 +997,11 @@ impl Viewer {
         let budget = &mut self.management.mark_budget;
         budget.spent += start.elapsed();
         budget.batches += 1;
+        // A selected edit can drain a held batch ahead of the timer.
+        // take() always queues a wake if any paths remain.
+        if budget.resume.is_some() && self.services.changes.is_empty() {
+            budget.resume = None;
+        }
     }
 
     pub(crate) fn receive_changes(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {

@@ -263,3 +263,182 @@ Neither window reported reuse of an existing preview. Both exited with
 zero leases and no dropped trace events. This short run checks the path.
 Other media work changed between builds, so only the same-binary
 comparisons above isolate the receiver.
+
+## A changed selection while marks wait
+
+A pending ordinary batch used to watch the photo selected when it was
+deferred. Switching photos did not replace that watch until a draw or
+the fallback. The controlled edit test above had explicitly called
+`defer_marks` a second time. It did not exercise that transition through
+the viewer.
+
+When work is deferred, [loading](../../apps/desktop-gpui/src/app.rs) a
+different photo or [clearing](../../apps/desktop-gpui/src/browsing/grid.rs)
+the selection now posts to the existing single wake slot. The receiver
+checks the current path in the backlog and watches for later arrivals.
+The selection handler takes no inbox lock. The independent selected
+projection stream remains available. If an urgent receive consumes the
+held work, cancel the timer when there is no further wake. When some
+paths remain, taking a batch always queues another wake. Keep the
+original deadline in that case.
+
+The [GPUI tests](../../apps/desktop-gpui/src/inspector/management/tests.rs)
+exercise the real load path with a waiting mark, an arrival after
+switching back, an old selection that must stay quiet and clearing
+the selection before a new arrival. A drained
+inbox incurred zero extra batches on the next draw or after a timeout.
+With 256 ordinary tags, a selected tag and projection halfway through
+the interval left the last ordinary path eligible at the original time.
+
+### Waiting for the inbox during zoom
+
+In a temporary Release executable, repeat the 800D, 449, Z50 and Z6
+sequence above at 60 Hz with sharpening off. Time the pending lock,
+selection check including the owned path, unlocking, fallback setup
+and any scan notification separately. Save observations on the UI
+thread in a preallocated buffer and write them at close. Count only
+receives up to the last viewport callback. The following A and B modes
+both have the frame budget and the fixes above. A checks the pending
+maps for the selected path. The B experiment compares just the arriving
+path while holding the producer lock.
+
+| Mode | Deferrals | Longest wait / selection check / timer setup (µs) | Intervals over 1.667 ms | Total merge (ms) | Last tag (ms) | Viewport callbacks from input (ms) |
+| --- | ---: | --- | ---: | ---: | ---: | --- |
+| A1 | 46 | 148.5 / 2.1 / 4.1 | 0 / 89 | 20.027 | 1467 | 546.77, 266.67, 50.01, 16.66 |
+| B1 | 42 | 290.5 / 2.6 / 2.9 | 0 / 96 | 21.206 | 1520 | 832.09, 266.66, 183.31, 16.68 |
+| B2 | 39 | 689.8 / 5.3 / 2.4 | 1 / 85 | 20.810 | 1334 | 530.71, 300.00, 183.32, 16.68 |
+| A2 | 42 | 546.9 / 2.5 / 3.6 | 2 / 82 | 25.441 | 1418 | 547.75, 299.99, 183.32, 16.65 |
+
+Each window received 36 waves over 768 distinct camera paths. At
+close all paths showed rating 4 and revision 1,000,035. Unlocking
+peaked at 3.4 µs and the scan branch at 0.5 µs. The longest deferral
+spent 689.8 of 698.5 µs acquiring the lock. The earlier 1.886 and
+3.513 ms deferrals did not recur. The two pairs moved in different
+directions. Discard the producer experiment and keep the same fallback
+and frame limit. The B1 first JPEG took 398.70 ms to respond. Preserve
+that startup sample separately from B2 at 131.36 ms.
+
+### Rating writes in the zoom window
+
+Keep the four foreground photos read-only. Copy one JPEG into the
+new temporary profile, create 768 private names linked to that private
+copy and give the paths to the filmstrip. After 40 ms send one
+`patch_in_view` request for four stars on those paths through the
+normal edit service with the production receipt window. Keep the same
+paths in controls without submitting the edit. Count receipts present
+when a projection is taken. Coalescing and replacement can release
+receipts before that observation. Check all session ratings separately.
+A and B refer to the producer experiment above. Times start just
+before adding the photos, except for the viewport column.
+
+| Background file and mode | Foreground end (ms) | Receipts during zoom / by foreground end / by close | Last receipt (ms) | Four stars at close | Viewport callbacks from input (ms) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Z50 A | 2086 | 0 / 0 / 767 | 5454 | 768 | 800.56, 333.34, 183.32, 16.66 |
+| Z50 B | 1855 | 0 / 0 / 0 | None | 130 | 603.40, 283.37, 183.31, 16.67 |
+| Z50 control | 1748 | 0 / 0 / 0 | None | 0 | 547.28, 283.32, 183.32, 16.65 |
+| DSCF0075 control | 1790 | 0 / 0 / 0 | None | 0 | 555.98, 299.96, 183.33, 16.69 |
+| DSCF0075 B | 1982 | 109 / 304 / 764 | 3777 | 768 | 630.49, 333.32, 183.33, 16.65 |
+| DSCF0075 A | 1822 | 168 / 323 / 767 | 3574 | 768 | 587.98, 283.33, 183.33, 16.66 |
+
+The larger background file was 8,975,811 bytes. In A the first receipt
+arrived at 3781 ms. In B the window closed before the edit worker
+reported completion. Keep B as an incomplete foreground run. The
+418,612-byte file produced the first receipts at 1209 and 1091 ms,
+overlapping zoom on the third photo. The lock wait peaked below 0.5 µs
+and the measured foreground merge intervals peaked at 0.047 and
+0.052 ms. Both jobs returned successfully, at 3767 and 3565 ms.
+The 768 names represent editing load from a repeated source. They do
+not count as distinct foreground samples.
+
+Across these ten windows all 40 targets reported a viewport callback
+and every exit reported zero UI leases, reads and dropped trace events.
+Six windows waited for a media lease check after the foreground ended.
+That wait incidentally gave edits and filmstrip work more time. It
+cannot serve as an edit completion condition.
+
+### Watching the edit job independently
+
+Keep the small background file. Extend the foreground sequence with
+D850, 2043.ARW, Sony FX3, Canon EOS R6, GFX 50S II and DSC_0293. In
+a first run the job returned at 3712 ms, the last observed receipt
+arrived at 3716 ms and foreground zoom ended at 10,828 ms. All 768
+ratings were present at close. The ninth preview took 966.67 ms,
+including 894.90 ms in pixel processing. The job had already returned
+when that photo was selected.
+
+For the next pair, freeze the count of four-star ratings, nonzero
+revisions and job status on the last foreground callback as well as at
+close. Use the same rebuilt instrumented executable for the pair.
+No edit or wait for completion was added to the shipping replay.
+
+| Sequence | Job returned (ms) | Receipts during zoom / total by foreground end | Last receipt (ms) | Foreground end (ms) | Four stars then / at close | Longest preview (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Ten, control | — | 0 / 0 | — | 10438 | 0 / 0 | 753.78 |
+| Ten, write | 4162 | 557 / 762 | 4165 | 7796 | 768 / 768 | 611.79 |
+| Four, write | Incomplete | 127 / 278 | 2127 | 2130 | 278 / 278 | 845.21 |
+| Four, control | — | 0 / 0 | — | 2098 | 0 / 0 | 746.49 |
+
+In the ten-photo write run every path already had a positive revision
+at the foreground boundary, with a minimum of 119. All 254 intervals
+with measured merge work stayed within 1.667 ms. The ninth preview
+took 499.93 and 449.98 ms in the control and write runs. The slow
+GFX sample did not repeat. RAW viewport callbacks took 2500.04,
+2516.73 and 2416.73 ms across the three ten-photo runs. Keep those
+times separate from the preview guard. The different readiness states
+and times spent on earlier photos preclude a speed comparison.
+
+The short write run closed with 490 ratings still unobserved. The
+on-screen count says nothing about the durability of those writes.
+The first EOS 800D preview exceeded 800 ms. Its Core and pixel
+intervals were 11.40 and 784.05 ms compared with 10.53 and 690.26 ms
+in the control. Its viewport callback took 978.42 versus 863.06 ms.
+Both windows had zero outstanding leases at foreground end. Further
+investigation should separate overlapping JPEG work from time in
+the UI receiver. This was a temporary instrumented test, with no
+production logging of edited paths.
+
+### JPEG work during the two slow previews
+
+Reprocess the same traces. Intersect the interval from `BaseBytesReady`
+to `BaseReady` with the selected `FullDecodeStarted` to `FullPixelsReady`
+interval. Separately take the union of thumbnail jobs between `start`
+and `media_return` during the base interval. Exclude Loupe priority from
+that union. Use the timestamp of each job and selection in the same
+process. These are elapsed intervals, with no CPU attribution.
+
+| Photo and run | Preview callback (ms) | Base interval (ms) | Full overlap (ms) | Other thumbnail jobs | Their overlap (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 800D, short write | 845.21 | 784.12 | 582.60 | 5 | 190.35 |
+| 800D, short control | 746.49 | 690.31 | 269.24 | 5 | 108.34 |
+| 800D, ten with write | 611.79 | 530.92 | 379.86 | 5 | 77.27 |
+| 800D, ten control | 753.78 | 674.32 | 400.27 | 5 | 115.46 |
+| GFX, original long run | 966.67 | 894.96 | 0 | 1 | 9.85 |
+| GFX, ten control | 499.93 | 415.55 | 0 | 0 | 0 |
+| GFX, ten with write | 449.98 | 410.03 | 0 | 3 | 17.25 |
+
+Each 800D row had three visible and two nearby jobs, with at most
+one in flight at any instant. The short write's first receipt reached
+the UI at 928 ms, after that preview callback. On all three GFX
+selections Full started after base readiness and both neighbors on
+selection eight had been skipped. The slowest GFX base had little
+overlap with thumbnail work. Neither result supports extending the
+mark delay or changing Full admission for all JPEGs. If the slow
+samples recur, time the base decoder, resize and orientation separately
+and retain the matching thumbnail and Full intervals.
+
+### Checking the ordinary Release executable
+
+Repeat the four foreground photos without extra files or writes, using
+the previous and rebuilt executables. Neither reported a reused preview.
+
+| Build | Preview callbacks (ms) | Zoom responses (ms) | Focus and viewport callbacks (ms) |
+| --- | --- | --- | --- |
+| Previous | 647.44, 199.97, 266.62, 66.65 | 298.02, 16.65, 16.65, 16.65 | 846.73, 316.66, 199.99, 183.31 |
+| Rebuilt | 481.13, 133.32, 233.32, 70.48 | 163.99, 16.65, 16.66, 16.64 | 614.03, 233.29, 183.34, 16.64 |
+
+The [cold preview budget](../PERFORMANCE.md) applies to the preview
+column only. Each preview was below 800 ms. The last TIFF was already
+ready at input in the rebuilt window. Its response and viewport timings
+belong in the ready group. Neither window had an outstanding lease at
+the final frame. The builds include other media work and this single
+pair cannot establish a change in performance.

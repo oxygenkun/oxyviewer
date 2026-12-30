@@ -243,6 +243,7 @@ impl Viewer {
         }
         self.management.draft = None;
         if self.session.selected != Some(index) {
+            self.recheck_deferred_marks();
             self.management.picker = None;
             self.management.tag_hint = None;
             self.management.fields_open = false;

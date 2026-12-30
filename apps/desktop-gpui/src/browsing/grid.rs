@@ -441,6 +441,7 @@ impl Viewer {
             .thumbnails
             .select(&self.services.core.resource_service, None, &[]);
         self.session.selected = None;
+        self.recheck_deferred_marks();
         self.backward = false;
         self.grid.deferred_preview = None;
         self.management.details_task = None;

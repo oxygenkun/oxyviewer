@@ -146,6 +146,7 @@ fn mark_budget_resumes_on_draw_or_timeout_and_keeps_selection_live() {
         })
     });
     let expire = || cx.update(|cx| model.update(cx, |v, _| v.management.mark_budget.spent = tick));
+    let batches = || cx.read(|cx| model.read(cx).management.mark_budget.batches);
     let revisions = || {
         cx.read(|cx| {
             let view = model.read(cx);
@@ -176,6 +177,12 @@ fn mark_budget_resumes_on_draw_or_timeout_and_keeps_selection_live() {
     inbox.projection(colored_mark("z.jpg", 6, 0), None);
     cx.run_until_parked();
     assert_eq!(revisions(), [5, 6]);
+    // The selected reply drained the held batch before the next draw.
+    cx.update(|cx| model.update(cx, |v, _| v.begin_mark_frame(Some(tick))));
+    cx.run_until_parked();
+    assert_eq!(batches(), 0);
+
+    expire();
     inbox.projection(colored_mark("a.jpg", 7, 0), None);
     cx.run_until_parked();
     inbox.tags_changed("z.jpg".into(), None);
@@ -188,8 +195,14 @@ fn mark_budget_resumes_on_draw_or_timeout_and_keeps_selection_live() {
     inbox.progress();
     cx.run_until_parked();
     assert_eq!(revisions(), [8, 6]);
+    // Without another draw, a drained inbox must not start an empty turn.
+    let drained = batches();
+    cx.executor().advance_clock(tick);
+    cx.run_until_parked();
+    assert_eq!(batches(), drained);
 
     // No redraw is guaranteed in a hidden window. Queue more than one turn.
+    expire();
     for i in 0..MARK_BATCH {
         inbox.tags_changed(format!("{i}.jpg").into(), None);
     }
@@ -202,6 +215,92 @@ fn mark_budget_resumes_on_draw_or_timeout_and_keeps_selection_live() {
     assert_eq!(revisions(), [9, 6]);
     assert!(inbox.pending.lock().unwrap().is_none());
     assert!(wake.is_empty());
+
+    // An urgent turn with paths left over still needs the original deadline.
+    expire();
+    for i in 0..MARK_BATCH {
+        inbox.tags_changed(format!("{i}.jpg").into(), None);
+    }
+    cx.run_until_parked();
+    cx.executor().advance_clock(tick / 2);
+    inbox.tags_changed("z.jpg".into(), None);
+    inbox.projection(colored_mark("z.jpg", 10, 0), None);
+    cx.run_until_parked();
+    assert_eq!(revisions(), [9, 10]);
+    assert!(inbox.pending.lock().unwrap().is_some());
+    cx.executor().advance_clock(tick / 2);
+    cx.run_until_parked();
+    assert!(inbox.pending.lock().unwrap().is_none());
+    assert!(wake.is_empty());
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
+fn mark_budget_tracks_selection_changes_while_ordinary_paths_wait() {
+    use crate::app::services::{Services, isolate_preview_registry};
+    use gpui::AppContext;
+
+    let _registry = isolate_preview_registry();
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let inbox = services.inbox.clone();
+    let wake = services.changes.clone();
+    let paths = ["a.jpg", "b.jpg"].map(|name| profile.paths().data_dir.join(name));
+    let cx = gpui::TestAppContext::single();
+    let tick = Duration::from_millis(16);
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            view.session.add(paths.to_vec());
+            view.session.selected = Some(0);
+            view.grid.shown = true;
+            view.grid.images.insert(0, None);
+            view.grid.images.insert(1, None);
+            view.begin_mark_frame(Some(tick));
+            view.management.mark_budget.spent = tick;
+            view.receive_changes(cx).detach();
+            view
+        })
+    });
+    let send = |i: usize, revision| {
+        inbox.projection(colored_mark(paths[i].to_str().unwrap(), revision, 0), None);
+    };
+    let revision = |i: usize| cx.read(|cx| model.read(cx).session.marks[i].revision);
+
+    // A path already in the held batch becomes the selection before a draw.
+    send(1, 2);
+    cx.run_until_parked();
+    assert_eq!(revision(1), 0);
+    cx.update(|cx| model.update(cx, |v, cx| v.load(1, cx)));
+    cx.run_until_parked();
+    assert_eq!(revision(1), 2);
+
+    // Next time the selected path arrives only after switching back.
+    inbox.tags_changed("ordinary.jpg".into(), None);
+    cx.run_until_parked();
+    cx.update(|cx| model.update(cx, |v, cx| v.load(0, cx)));
+    cx.run_until_parked();
+    send(1, 3);
+    assert!(wake.is_empty());
+    send(0, 4);
+    cx.run_until_parked();
+    assert_eq!(revision(0), 4);
+    assert_eq!(revision(1), 3);
+
+    inbox.tags_changed("ordinary.jpg".into(), None);
+    cx.run_until_parked();
+    cx.update(|cx| model.update(cx, Viewer::clear_selection));
+    cx.run_until_parked();
+    send(0, 5);
+    assert!(wake.is_empty());
+    assert_eq!(revision(0), 4);
+    cx.executor().advance_clock(tick);
+    cx.run_until_parked();
+    assert_eq!(revision(0), 5);
     cx.quit();
     assert!(app.shutdown(Duration::from_secs(3)));
 }
