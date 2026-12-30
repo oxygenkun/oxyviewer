@@ -173,15 +173,19 @@ pub(crate) fn cached(
     let path = match &hit.artifact.location {
         ArtifactLocation::Managed(path) | ArtifactLocation::Original(path) => path,
     };
-    let mut input = super::raster::decode_pixels(path, source, target, cancellation)?;
-    let mut facts = hit.artifact.facts.clone();
-    facts.resize(DisplayDimensions(
-        (input.image.width(), input.image.height()).into(),
-    ));
-    facts.encoded_dimensions = EncodedDimensions(facts.display_dimensions.0);
-    facts.exif_orientation = 1;
-    input.facts = facts;
-    input.color = hit.artifact.variant.presentation.color;
+    let facts = &hit.artifact.facts;
+    let mut input = if super::system::is_camera_payload(facts) {
+        check_cancelled(cancellation)?;
+        let file = crate::media_input::MediaInput::open(path)?;
+        super::raster::decode_bytes(file.bytes(), source, facts, target, cancellation)?
+    } else {
+        super::raster::decode_pixels(path, source, target, cancellation)?
+    };
+    bind_artifact(
+        &mut input,
+        facts.clone(),
+        hit.artifact.variant.presentation.color,
+    );
     input.cache_hit = true;
     // The hit owns its lease throughout all file reads and decoding.
     hit.lease.renew()?;
@@ -223,10 +227,21 @@ fn running(
         return Ok(None);
     };
     let bytes = crate::shared_resource_registry().materialize(&lease)?;
-    let mut input = super::raster::decode_bytes(&bytes, source, frame.max_size, cancellation)?;
-    let mut facts = result
+    let facts = result
         .image_facts
         .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+    let mut input =
+        super::raster::decode_bytes(&bytes, source, &facts, frame.max_size, cancellation)?;
+    bind_artifact(&mut input, facts, color);
+    if cache.generation()? != generation {
+        return Err(MediaError::StaleCacheGeneration);
+    }
+    // The resource lease remains alive across materialization and decoding.
+    drop(lease);
+    Ok(Some(input))
+}
+
+fn bind_artifact(input: &mut MediaPixels, mut facts: ArtifactFacts, color: CacheColorState) {
     facts.resize(DisplayDimensions(
         (input.image.width(), input.image.height()).into(),
     ));
@@ -234,10 +249,4 @@ fn running(
     facts.exif_orientation = 1;
     input.facts = facts;
     input.color = color;
-    if cache.generation()? != generation {
-        return Err(MediaError::StaleCacheGeneration);
-    }
-    // The resource lease remains alive across materialization and decoding.
-    drop(lease);
-    Ok(Some(input))
 }

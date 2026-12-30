@@ -18,6 +18,7 @@ use crate::{
     policy::SYSTEM_PREVIEW,
 };
 use std::path::Path;
+pub(super) use tiff::is_camera_payload;
 
 pub(crate) fn preview(
     path: &Path,
@@ -132,7 +133,23 @@ pub(crate) fn preview_with_size(
                 cancellation.start_source();
                 let input = crate::media_input::MediaInput::open_for_revision(path, source)?;
                 let strip = tiff::strip(&input, cost)?;
-                tiff::preview(&strip, source, max_size, cancellation)?
+                let pixels = tiff::preview(&strip, source, max_size, cancellation)?;
+                if level == RenderLevel::Preview
+                    && max_size == tiff::EDGE
+                    && let Some((bytes, facts)) = tiff::camera_payload(&strip, &pixels.facts)
+                {
+                    super::input::check_cancelled(cancellation)?;
+                    return artifacts.publish(
+                        bytes,
+                        facts,
+                        tiff::presentation(),
+                        target,
+                        level,
+                        generation,
+                        &request,
+                    );
+                }
+                pixels
             } else {
                 decode_with_limit(path, source, max_size, cost, cancellation)?
             };

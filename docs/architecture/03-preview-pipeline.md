@@ -82,7 +82,7 @@ HEVC 解码器或操作系统预览服务。即使原文件可解码，也不应
 | JPEG/PNG/WebP | 原文件 URL | 原文件 URL | 原文件 URL |
 | RAW | LibRaw 512 | LibRaw 4096 | 最大内嵌 JPEG；不足时 WIC full development → LibRaw |
 | HEIF/HIF | 内嵌 160×120 JPEG | 复用同一内嵌 JPEG | 源 HEIF 直接转换的完整 JPEG |
-| TIFF | 共享像素解码后 PNG 512 | 共享像素解码后 PNG 512 | 共享像素解码后原尺寸 PNG（受预算限制） |
+| TIFF | 最长边 512 PNG | 最长边 1620 PNG，符合[机内预览条件](08-representation-planning.md)时保留 JPEG | 主图原尺寸 PNG（受预算限制） |
 
 交互图不随格式改变：网格只进入 `thumbnail`；放大镜请求 `full`，复用已有 thumbnail 底图。
 前端 `renderPlan(kind, surface, platform)` 把等级映射到 renderer 类；后端

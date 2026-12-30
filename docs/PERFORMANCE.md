@@ -927,6 +927,10 @@ For [large TIFF Full conversions](research/2026-12-30-gpui-cancel.md#staging-a-l
 acquire the staging lease first and release the conversion permit before
 publishing the finished PNG. Keep the mapping and encoder within the permit.
 Keep separate measurements for isolated decodes, process RSS and GPU use.
+On [D850 and Z6](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg)
+the verified camera JPEG reduced the 1620 px preview file by 75% and
+76% respectively. Track base readiness separately from zoom response and
+viewport completion. The short window runs still had slow samples.
 See the [camera run](research/2026-12-24-camera-integration.md#原机-tiff-与分页预算)
 for results, outliers and reference limits.
 

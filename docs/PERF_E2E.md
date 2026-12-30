@@ -447,6 +447,15 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 普通合并、撤回与再次提级已由上面的 `promoted_full_joins` 覆盖。需要实拍时，另跑
 `cargo test --locked --workspace --features oxy-core/contracts --lib -- joined_tiff_upgrade --ignored`。
 这项检查只需一张 D850 TIFF，复核队列中的订阅者、前台保护和最终尺寸。
+
+只改[尼康 TIFF 适屏预览](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg)时，
+日常入口已覆盖 `camera_payload_requires` 的回退条件。用以下单项复核 D850 和 Z 6 的
+冷、热缓存、ICC 和全部 RGBA 像素，同时比较 1600、512 两种分析输入。无需跑相机全集。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib -- nikon_tiff_preview_matches --ignored --nocapture
+```
+
 换图时已取消的任务按[独立的选择代次](research/2026-12-30-gpui-neighbors.md#switching-to-a-different-selection)核对。
 
 只改[首图前放大](research/2026-12-30-gpui-neighbors.md#holding-distant-reads-before-the-first-base)、

@@ -75,13 +75,21 @@ pub(crate) fn inherit_adobe_rgb(bytes: &[u8]) -> Result<Vec<u8>, String> {
         return Ok(bytes.to_vec());
     }
     let profile = adobe_rgb().map_err(|e| e.to_string())?;
+    with_icc(bytes, profile)
+}
+
+/// Attach a single APP2 segment to an already qualified, untagged JPEG.
+pub(crate) fn with_icc(bytes: &[u8], profile: &[u8]) -> Result<Vec<u8>, String> {
+    let payload = bytes
+        .strip_prefix(&[0xff, 0xd8])
+        .ok_or("missing JPEG SOI")?;
     let length = u16::try_from(profile.len() + 16).map_err(|_| "JPEG ICC profile too large")?;
     let mut out = Vec::with_capacity(bytes.len() + usize::from(length) + 2);
     out.extend_from_slice(&[0xff, 0xd8, 0xff, 0xe2]);
     out.extend_from_slice(&length.to_be_bytes());
     out.extend_from_slice(b"ICC_PROFILE\0\x01\x01");
     out.extend_from_slice(profile);
-    out.extend_from_slice(&bytes[2..]);
+    out.extend_from_slice(payload);
     Ok(out)
 }
 

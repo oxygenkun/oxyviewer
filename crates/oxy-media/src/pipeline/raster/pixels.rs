@@ -64,6 +64,7 @@ fn decode_bytes_with_limit(
 pub(crate) fn decode_bytes(
     bytes: &[u8],
     revision: &SourceRevision,
+    facts: &crate::types::ArtifactFacts,
     target: u32,
     cancellation: &CancellationToken,
 ) -> Result<MediaPixels, MediaError> {
@@ -71,6 +72,16 @@ pub(crate) fn decode_bytes(
     let dimensions: PixelDimensions = probe.into_dimensions()?.into();
     let cost = estimate(dimensions, 16, bytes.len() as u64)?;
     let _permit = decode_control::acquire_pixel_input(cost, &|| cancellation.is_cancelled())?;
+    // The previous TIFF cache delivered the complete camera samples as
+    // RGBA PNG. A reduced JPEG IDCT would change smaller analysis inputs.
+    if crate::pipeline::system::is_camera_payload(facts) {
+        let edge = dimensions.width.max(dimensions.height);
+        let mut input = decode_bytes_with_limit(bytes, revision, edge, cost, cancellation)?;
+        check_cancelled(cancellation)?;
+        input.image = fit(DynamicImage::ImageRgba8(input.image.into_rgba8()), target);
+        check_cancelled(cancellation)?;
+        return Ok(input);
+    }
     decode_bytes_with_limit(bytes, revision, target, cost, cancellation)
 }
 

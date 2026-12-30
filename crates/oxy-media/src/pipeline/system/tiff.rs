@@ -22,11 +22,13 @@ use std::{
     fs::File,
     io::{BufWriter, Write},
     path::Path,
+    sync::Arc,
     time::Instant,
 };
 
 const MAX_SIDE: u32 = 16_384;
 pub(super) const EDGE: u32 = 1620;
+const CAMERA_ID: &str = "nikon-tiff-preview";
 
 pub(super) fn reservation(
     source: &SourceRevision,
@@ -155,7 +157,7 @@ fn camera_preview(
         target,
         cancellation,
     )?;
-    decoded.facts.source.candidate_id = "nikon-tiff-preview".into();
+    decoded.facts.source.candidate_id = CAMERA_ID.into();
     pixels::finish(
         decoded.image,
         decoded.facts,
@@ -165,6 +167,59 @@ fn camera_preview(
         target,
         cancellation,
     )
+}
+
+/// Reuse the camera samples only after the single-scan decode succeeded and
+/// no pixel transform was necessary. The standalone JPEG must carry the same
+/// color profile as the PNG that would be encoded from these pixels.
+pub(super) fn camera_payload(
+    frame: &Frame<'_>,
+    facts: &ArtifactFacts,
+) -> Option<(Arc<[u8]>, ArtifactFacts)> {
+    let bytes = frame.preview?;
+    if frame.orientation != 1
+        || facts.source.origin != ImageOrigin::EmbeddedPreview
+        || facts.source.candidate_id != CAMERA_ID
+        || facts.source.encoded_dimensions != Some(facts.encoded_dimensions)
+        || !matches!(facts.processing.as_slice(), [ImageOperation::Decode { .. }])
+    {
+        return None;
+    }
+    // Only pass through bare camera streams. APP and COM can introduce
+    // independent metadata. An early EOI can hide unrelated trailing bytes.
+    let stream = bytes.strip_suffix(&[0xff, 0xd9])?;
+    if stream
+        .windows(2)
+        .any(|pair| matches!(pair, [0xff, 0xd9 | 0xe0..=0xef | 0xfe]))
+    {
+        return None;
+    }
+    let mut payload = facts.clone();
+    payload.processing.clear();
+    let bytes = if let Some(profile) = frame.icc {
+        if lcms2::Profile::new_icc(profile).ok()?.color_space()
+            != lcms2::ColorSpaceSignature::RgbData
+        {
+            return None;
+        }
+        let tagged = crate::formats::jpeg::color::with_icc(bytes, profile).ok()?;
+        payload.processing.push(ImageOperation::MetadataEdit);
+        payload.byte_integrity = ByteIntegrity::MetadataAdjusted;
+        Arc::from(tagged)
+    } else {
+        payload.byte_integrity = ByteIntegrity::SourcePayload;
+        Arc::from(bytes)
+    };
+    Some((bytes, payload))
+}
+
+pub(in crate::pipeline) fn is_camera_payload(facts: &ArtifactFacts) -> bool {
+    facts.source.origin == ImageOrigin::EmbeddedPreview
+        && facts.source.candidate_id == CAMERA_ID
+        && matches!(
+            facts.byte_integrity,
+            ByteIntegrity::SourcePayload | ByteIntegrity::MetadataAdjusted
+        )
 }
 
 pub(super) fn presentation() -> ArtifactPresentation {
@@ -623,6 +678,141 @@ mod tests {
                 token.tiff_partial_writes().map(|w| w.bytes),
                 timed.then_some(64 * 1024)
             );
+        }
+    }
+
+    #[test]
+    fn camera_payload_requires_untransformed_bare_preview_samples() {
+        let mut frame = Frame {
+            encoded: EncodedDimensions((6048, 4024).into()),
+            orientation: 1,
+            rgb: &[],
+            icc: None,
+            preview: Some(&[0xff, 0xd8, 0xff, 0xd9]),
+        };
+        let mut decoded = crate::media_source::source_facts(
+            ImageOrigin::EmbeddedPreview,
+            CAMERA_ID.into(),
+            EncodedDimensions((EDGE, 1080).into()),
+            1,
+            frame.encoded.to_display(1),
+        );
+        assert!(camera_payload(&frame, &decoded).is_none());
+        decoded.processing.push(ImageOperation::Decode {
+            backend: "libjpeg".into(),
+        });
+        assert!(camera_payload(&frame, &decoded).is_some());
+        frame.orientation = 6;
+        assert!(camera_payload(&frame, &decoded).is_none());
+        frame.orientation = 1;
+        frame.icc = Some(b"invalid");
+        assert!(camera_payload(&frame, &decoded).is_none());
+        frame.icc = None;
+        for marker in [0xd9, 0xe1, 0xe2, 0xfe] {
+            let marked = [0xff, 0xd8, 0xff, marker, 0xff, 0xd9];
+            let marked_frame = Frame {
+                preview: Some(&marked),
+                ..frame
+            };
+            assert!(camera_payload(&marked_frame, &decoded).is_none());
+        }
+        decoded.resize(crate::types::DisplayDimensions((512, 341).into()));
+        assert!(camera_payload(&frame, &decoded).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires Nikon D850 and Z6 camera TIFF fixtures"]
+    fn nikon_tiff_preview_matches_every_embedded_png_pixel() {
+        use crate::types::{AssetKind, MediaSatisfaction, PreviewPriority};
+        use image::codecs::jpeg::JpegDecoder;
+        use std::io::Cursor;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (name, profile_size) in [("nikon_d850.tif", Some(492)), ("nikon_z_6.tif", None)] {
+            let path = root.join(name);
+            let scratch = tempfile::tempdir().unwrap();
+            let source = SourceRevision::observe(&path).unwrap();
+            let input = MediaInput::open_for_revision(&path, &source).unwrap();
+            let frame = crate::formats::tiff::probe(input.bytes()).unwrap();
+            assert_eq!(frame.icc.map(<[u8]>::len), profile_size);
+
+            // Recreate the previous PNG delivery from the same embedded frame.
+            let reference = preview(&frame, &source, EDGE, &CancellationToken::default()).unwrap();
+            assert_eq!(reference.facts.source.candidate_id, "nikon-tiff-preview");
+            let png = pixels::encode_rgba_png(reference.image, reference.icc_profile).unwrap();
+            let expected = crate::preview_pixels(&png, None).unwrap();
+            assert_eq!(expected.dimensions(), (1620, 1080));
+
+            for cold in [true, false] {
+                let token = CancellationToken::timed();
+                let result = crate::preview(
+                    &path,
+                    scratch.path(),
+                    RenderLevel::Preview,
+                    PreviewPriority::Loupe,
+                    AssetKind::Tiff,
+                    &token,
+                )
+                .unwrap();
+                assert_eq!(token.source_started_at().is_some(), cold);
+                assert_eq!(result.satisfaction, Some(MediaSatisfaction::Satisfied));
+                assert!(result.geometry.is_none());
+                assert_eq!((result.width, result.height), expected.dimensions());
+                let facts = result.image_facts.unwrap();
+                assert_eq!(
+                    facts.source.candidate_id,
+                    reference.facts.source.candidate_id
+                );
+                assert_eq!(facts.detail, reference.facts.detail);
+                assert_eq!(facts.exif_orientation, 1);
+                assert!(!facts.native_detail());
+                let bytes = std::fs::read(result.path).unwrap();
+                let original = frame.preview.unwrap();
+                if cold {
+                    eprintln!(
+                        "{name}: PNG {} bytes, JPEG {} bytes",
+                        png.len(),
+                        bytes.len()
+                    );
+                }
+                if frame.icc.is_some() {
+                    assert_eq!(facts.byte_integrity, ByteIntegrity::MetadataAdjusted);
+                    assert_eq!(facts.processing, [ImageOperation::MetadataEdit]);
+                    assert!(bytes.ends_with(&original[2..]));
+                } else {
+                    assert_eq!(facts.byte_integrity, ByteIntegrity::SourcePayload);
+                    assert!(facts.processing.is_empty());
+                    assert_eq!(bytes, original);
+                }
+                let mut jpeg = JpegDecoder::new(Cursor::new(&bytes)).unwrap();
+                assert_eq!(jpeg.icc_profile().unwrap().as_deref(), frame.icc);
+                let actual = crate::preview_pixels(&bytes, result.geometry).unwrap();
+                assert!(actual == expected, "{name}, cold={cold}");
+            }
+
+            // Analysis consumes encoded RGB before the display transform.
+            let service = crate::AnalysisInputService::new(scratch.path()).unwrap();
+            for target in [1600, 512] {
+                let expected = pixels::fit(image::load_from_memory(&png).unwrap(), target);
+                let actual = service
+                    .prepare(
+                        &path,
+                        AssetKind::Tiff,
+                        &source,
+                        crate::AnalysisRequirement {
+                            minimum_source_long_edge: 112,
+                            target_long_edge: target,
+                        },
+                        &CancellationToken::default(),
+                    )
+                    .unwrap();
+                assert!(actual.cache_hit);
+                assert_eq!(actual.icc_present, frame.icc.is_some());
+                assert!(
+                    actual.pixels == expected.into_rgb8(),
+                    "{name}, target={target}"
+                );
+            }
         }
     }
 

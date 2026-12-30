@@ -35,14 +35,16 @@ GPUI 的 FFmpeg 瓦片路径并行请求预览和原图。各清晰等级的回�
 | **HEIF/HEIC/HIF** · `preview` | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（4096）<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>Apple ImageIO（4096）<br>↓<br>FFmpeg scaled frame<br>↓<br>libheif scaled preview | 已验证的 Sony HIF 内嵌 JPEG（160×120）<br>↓<br>FFmpeg auxiliary preview（4096）<br>↓<br>libheif scaled preview |
 | **HEIF/HEIC/HIF** · `full` | **FFmpeg 可用：**<br>FFmpeg JPEG tile-grid<br>↓<br>FFmpeg RGBA fallback<br>↓<br>libheif full decode<br><br>**FFmpeg 不可用：**<br>Windows WIC（仅开启硬件加速且该文件受支持）<br>↓<br>libheif full decode | **GPUI 或 WebView 锐化**<br>ImageIO RGBA → FFmpeg RGBA → libheif RGB<br>**WebView 未锐化完整 JPEG**<br>ImageIO → FFmpeg → 8192 兼容预览 | FFmpeg full tile session<br>↓<br>libheif full decode |
 | **TIFF** · `thumbnail` | 便携解码，最长边 512 PNG | ImageIO 或便携解码，最长边 512 PNG | 同 Windows |
-| **TIFF** · `preview` | 便携解码，最长边 1620 PNG | ImageIO 或便携解码，最长边 1620 PNG | 同 Windows |
+| **TIFF** · `preview` | 便携解码，最长边 1620 PNG 或经校验的尼康机内 JPEG | ImageIO 或便携解码，最长边 1620 PNG 或经校验的尼康机内 JPEG | 同 Windows |
 | **TIFF** · `full` | 便携解码，原尺寸 PNG | ImageIO 或便携解码，原尺寸 PNG | 同 Windows |
 | **Sigma X3F 4.x** · 所有级别 | 校验后提取原尺寸机内 JPEG | 同左 | 同左 |
 | **LUMIX HSP** · `thumbnail` / `preview` | IFD2 机内 JPEG | 同左 | 同左 |
 | **LUMIX HSP** · `full` | 不支持 | 已验证的 HLG 主码流在内存封装为 HEIF，使用 ImageIO 输出原尺寸 sRGB JPEG | 不支持 |
 
 TIFF 小图不放大。常规解码超过转换预算时，各平台仅尝试符合条件的单条带 RGB。
-尼康 D850 和 Z 6 可使用通过校验的机内预览，保留父级 ICC。Full 从主图逐行写入 PNG。
+尼康 D850 和 Z 6 的[正向机内预览](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg)
+完成解码校验后可保留 JPEG 和父级 ICC。需要旋转、缩放或无法写入配置时交付 PNG。
+Full 从主图逐行写入 PNG。
 原机样片目前在 macOS 验证，其他平台的条目描述实现路径。
 
 ## FFmpeg 缺失时的检查重点

@@ -45,7 +45,7 @@ See the [tested matrix](research/2026-12-22-in-process-video.md) for 4K60 and 8K
 | PNG/WebP | Implemented as secondary formats | Original file in WebView | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
 | Sigma Quattro X3F 4.x | Camera JPEG | Full-size JPEG only when directory, section and JPEG dimensions agree. No Foveon development | EXIF in the camera rendering | RAW sidecar path |
 | LUMIX HSP | Selected TIFF-based HLG photos | Camera SDR JPEG for thumbnail and preview. On macOS the full path passes the verified Main 10 primary to ImageIO for sRGB delivery | TIFF EXIF | TIFF sidecar path |
-| TIFF | Implemented as a secondary format | PNG at up to 512 px for thumbnail, 1620 px for preview and native dimensions for full. Portable RGB strip path for eligible large files. Otherwise ImageIO on macOS with portable raster fallback within budget | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
+| TIFF | Implemented as a secondary format | PNG thumbnail up to 512 px and native-size PNG for Full. Preview up to 1620 px uses PNG or a [verified Nikon camera JPEG](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg). Portable RGB strip path for eligible large files. Otherwise ImageIO on macOS with portable raster fallback within budget | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
 
 Nikon COOLPIX NRW and Sony Pixel Shift ARQ use the RAW reader. ARQ is a
 composite. A successful preview does not verify the compositing process.

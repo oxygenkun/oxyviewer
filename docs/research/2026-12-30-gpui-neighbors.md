@@ -645,3 +645,118 @@ The earlier run saw 11,396 process page faults and had no partial-write
 counter. The new three saw 636, 0 and 0. These runs cannot establish
 a zoom speedup or a reduction in total writes. The controlled regression
 isolates the extra flush on cancellation.
+
+## A preview ahead of a TIFF preload
+
+Rejected on the Z6. After the 512 px interim, a trial made a separate
+1620 px Preview before resuming the neighbor Full. Compare against
+`cd9f42eb` on the same M1 mini. Use separate GPUI Release processes with
+the quality probes, Metal offscreen, fresh app state and OS caching left
+alone. Replay `nikon_z50.JPG`, then the TIFF at 500 ms with immediate
+Actual on selection. Alternate order, starting with the baseline on
+D850 and the trial on Z6. Times are ms. Focus and viewport coincided.
+
+| Camera | Build | Base ready | Zoom response | Viewport |
+| --- | --- | --- | --- | --- |
+| D850 | Baseline | 63.63, 61.30, 80.82, 62.02 | 26.28, 24.67, 24.83, 24.55 | 1401.54, 762.41, 790.38, 770.14 |
+| D850 | Extra preview | 66.59, 40.27, 39.35, 39.08 | 23.93, 24.67, 24.97, 23.23 | 790.73, 745.20, 788.35, 739.08 |
+| Z6 | Baseline | 85.34, 87.15, 64.72 | 23.88, 24.94, 25.59 | 235.15, 240.08, 212.77 |
+| Z6 | Extra preview | 23.76, 23.88, 23.02 | 28.31, 28.56, 27.97 | 684.00, 284.88, 297.72 |
+
+D850 median abandoned writes fell from 43,622,516 to 28,906,990 bytes.
+Z6 finished its earlier Full in all three baseline sessions and in none
+with the extra preview. Median viewport time rose from 235.15 to 297.72.
+Keep the first observations with 9026 and 4486 process page faults. Both
+other Z6 trials also missed the handoff. No preloading change shipped.
+
+## Preserving the camera JPEG
+
+The next trial targeted bytes published and selected Preview service
+time. Keep the existing TIFF qualification and the complete single-scan
+decode. Copy only an upright, untransformed 1620 × 1080 camera JPEG.
+Refuse APP markers, comments or an extra EOI. Carry the unmodified
+parent RGB profile as one APP2 segment when present. A profile that
+cannot be carried keeps the PNG path. A failed camera decode still
+allows the primary strip fallback. The 512 px thumbnail, conversion
+reservation, cache identity and full-resolution PNG do not change.
+
+| Photo | Old PNG bytes | New JPEG bytes | ICC bytes | Preview first / repeat ms | Full ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| D850 | 3,457,147 | 880,375 | 492 | 47.025 / 0.881 | 944.531 |
+| Z6 | 1,677,234 | 397,035 | 0 | 32.665 / 0.860 | 301.625 |
+
+The full camera check accepted both photos and their preview budgets
+of 800 / 150 ms. It used a separate isolated process. The regression
+also compares every displayed RGBA pixel on cold delivery and cache
+hit with the previous PNG. An analysis check exposed a difference at
+512 px on D850 when the JPEG decoder chose a reduced IDCT. Decode the
+original camera samples before the existing RGBA resize for both file
+and in-flight analysis inputs. Both 1600 and 512 px cached analysis
+results match the PNG reference byte for byte. The embedded preview
+still cannot satisfy native detail.
+
+### Immediate zoom after the switch
+
+Repeat the same two-photo tour. Run the baseline and the JPEG version
+in both orders. The initial offscreen pairs used the display change
+before the small analysis input fix. All three real-window pairs used
+the final analysis path. No background analysis was requested.
+These are short checks with the Release quality probes. Do not combine
+offscreen and window timings or infer P95s from them.
+
+The table records all three real-window runs per arm in ms. The first
+layer at input was a thumbnail. Focus and viewport coincided. None of
+the twelve preloads had finished Full before the selection changed.
+All runs closed with zero leases, reads and dropped trace events.
+
+| Photo | Preview | Preview service | Base ready | Response | Viewport |
+| --- | --- | --- | --- | --- | --- |
+| D850 | PNG | 33.04, 23.62, 23.79 | 74.73, 59.04, 59.80 | 16.49, 16.56, 16.50 | 1583.41, 783.24, 816.71 |
+| D850 | JPEG | 10.76, 10.58, 30.37 | 40.35, 40.86, 89.20 | 16.50, 16.48, 33.20 | 766.55, 799.87, 966.56 |
+| Z6 | PNG | 21.46, 21.81, 24.91 | 42.37, 43.19, 46.31 | 16.50, 16.49, 16.46 | 316.51, 333.18, 316.35 |
+| Z6 | JPEG | 7.27, 7.81, 7.18 | 18.29, 18.79, 16.56 | 16.48, 16.51, 16.44 | 749.88, 333.20, 300.01 |
+
+Peak RSS ranges in MiB were 1013–1015 and 1008–1010 on D850,
+612–613 and 606 on Z6. The faster base does not establish faster
+zoom. Keep the 33.20 ms response and the first Z6 viewport in view.
+The switch is driven by `node tests/perf/gpui-perf.mjs tour 1` with
+the Z50 and either TIFF path, an isolated report directory per run and
+`OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1`. OS caching was uncontrolled.
+
+#### Offscreen controls
+
+The first D850 series had six pairs. Preview service medians changed
+from 22.84 to 10.10 ms. Z6 had seven pairs, from 36.79 to 17.41 ms.
+First thumbnail layers took 2.12 and 1.84 ms on D850, 1.37 and
+1.37 ms on Z6. The following pairs list response / viewport in ms.
+The first D850 baseline had 11,345 process page faults, the first
+Z6 JPEG run 4456. Each used the same input geometry and timing.
+
+| Photo | PNG | JPEG |
+| --- | --- | --- |
+| D850 | 26.85/1430.14, 24.61/786.92, 25.04/748.12, 24.84/778.03, 27.09/767.73, 22.17/747.25 | 36.39/740.49, 24.78/755.32, 27.48/755.60, 25.67/755.04, 26.26/745.85, 25.40/742.28 |
+| Z6 | 21.15/210.12, 24.60/204.19, 24.92/341.88, 25.11/232.08, 27.02/224.99, 22.65/214.27, 25.11/214.72 | 27.85/656.62, 26.91/215.20, 28.24/282.78, 24.78/207.43, 25.21/181.52, 25.89/160.59, 23.67/183.27 |
+| D850, ordinary zoom replay | 18.33/695.93, 27.22/727.74, 24.73/731.16 | 17.01/694.63, 17.37/690.45, 17.04/700.56 |
+| D850 after Instax, no neighbor starts | 26.08/779.83, 24.95/852.23, 24.66/815.69 | 24.43/802.29, 24.71/766.16, 25.12/799.09 |
+| D850 after FX3 | 27.03/796.41 | 27.04/792.34 |
+
+The roughly 1 ms increase in the first two response medians prompted
+three baseline-to-baseline pairs before the next comparison. Absolute
+paired response differences were 3.60, 4.24, 2.38 ms on D850 and
+9.20, 0.78, 2.96 ms on Z6. Repeat with the analysis fix included.
+
+| Photo | PNG | JPEG |
+| --- | --- | --- |
+| D850 | 22.94/803.84, 23.24/768.98, 24.14/820.71 | 23.45/748.24, 365.02/1266.78, 35.68/792.92 |
+| Z6 | 22.51/207.68, 22.67/226.99, 21.87/233.27 | 23.23/185.02, 24.78/184.32, 22.68/196.92 |
+| D850 follow-up | 35.04/3004.48, 29.64/1304.48, 27.27/1116.47, 26.87/1147.52, 24.31/953.95, 27.47/1163.54 | 29.98/1067.11, 30.09/868.84, 25.44/1235.67, 22.67/989.33, 24.11/978.54, 34.03/1671.89 |
+
+The 365.02 ms run drew a thumbnail layer at 7.87 ms, spent 276.41 ms
+between decoder entry and media return and saw 8883 involuntary context
+switches. Its paired baseline saw 1566. The follow-up had three neighbor
+starts in six baseline runs and five in six JPEG runs. Host load was
+high and changed during these trials. The response spike did not repeat.
+Retain the slow samples without attributing them to a particular cause.
+Limit the conclusion to smaller preview artifacts and lower median
+preview service time on these two real photos. A release gate still
+needs longer window series separated by cache state and load.
