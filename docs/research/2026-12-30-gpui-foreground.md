@@ -79,3 +79,25 @@ APFS copy per mode gave 2560 ms with a sequential access hint, 2681 ms
 without a hint, 2788 ms requesting the first MiB and 2342 ms combining
 the hints. One pass each is inconclusive. No hint was enabled. Stopping
 at the first scan would miss [metadata between JPEG scans](../../crates/oxy-metadata-parser/src/jpeg.rs).
+
+## Before the first eviction
+
+[Maintenance](../../crates/oxy-core/src/resources/cache.rs) checks the
+foreground before opening the cache. Enumeration and sorting happen
+between that check and the first exclusive deletion lock. A foreground
+read that started in the meantime could previously contend with up to
+32 candidates. If the gate was idle at open and busy at the first
+candidate, wait for at most one quiet period (300 ms). When already
+busy at open, keep the first batch admitted. Subsequent checks remain
+32 candidates apart. No lock is held during the wait. Explicit settings
+changes and manual clearing keep their prior behavior.
+
+`background_prune_rechecks_new_foreground_reads_before_first_deletion`
+puts one real staging file over a private test limit. It starts a
+foreground read in the admission callback before the first exclusive
+lock and stops only the gate. The gate cancels the pass with the
+file intact while the runtime is still live. The continuous reader
+case completes all 33 candidates. The [media tests](../../crates/oxy-media/src/cache/store.rs)
+also cover a second cache instance taking a lease, a changed generation and
+manifest repair after cancellation. This verifies a place to yield.
+The remaining effect on real mixed-workload zoom latency is unmeasured.

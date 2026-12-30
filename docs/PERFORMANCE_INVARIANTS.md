@@ -112,6 +112,8 @@
   Core 收到[预览写盘成功回调](research/2026-12-29-browse-admission.md#cache-writes-after-a-selection-change)时，
   即使原投影已被替换也要通知容量维护。失败回调不触发维护，过期投影不得重新发布。
   间隔结束后，如共享前台保护仍生效，维护线程在打开缓存前最多再等约五秒。
+  若打开时空闲而[清点结束时已有前台读取](research/2026-12-30-gpui-foreground.md#before-the-first-eviction)，
+  取得首个删除锁前让行至多 300 ms。打开时已忙的首批沿用启动准入，不叠加等待。
   [每核验 32 个删除候选](research/2026-12-29-grid-work.md#yielding-between-eviction-batches)，
   如还有候选，下一批开始前再让行至多一个前台静默期（300 ms）。核验后因租约等原因
   跳过的文件也计数。等待期间不持有缓存锁，不延迟用户主动清理或更新配置。

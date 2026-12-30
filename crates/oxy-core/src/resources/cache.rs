@@ -199,11 +199,25 @@ impl CacheManager {
         }
     }
 
-    // Wait only before opening the cache or between deletion batches. Never
+    // Wait only before opening the cache or starting a deletion batch. Never
     // hold media locks or restart an enumeration on foreground activity.
     fn admit_prune(&self, budget: Duration) -> bool {
         self.foreground
             .admit_background(budget, &|| self.runtime.is_stopping())
+    }
+
+    fn prune_batch_admission(&self) -> impl Fn(usize) -> bool + '_ {
+        // Opening and enumerating the cache can outlast the idle period.
+        // Continuous pressure already consumed the worker's startup budget.
+        let busy_at_open = self.foreground.is_busy();
+        move |checked| {
+            let recheck = if checked == 0 {
+                !busy_at_open && self.foreground.is_busy()
+            } else {
+                checked.is_multiple_of(PRUNE_BATCH)
+            };
+            !recheck || self.admit_prune(ForegroundGate::QUIET_PERIOD)
+        }
     }
 
     fn try_start_prune(&self) -> bool {
@@ -283,6 +297,7 @@ impl CacheManager {
     }
 
     fn prune_after_write(&self, protected_path: Option<&Path>) -> Result<(), MediaError> {
+        let admit = self.prune_batch_admission();
         let cache_dir = self.preview_dir();
         // An in-flight decode may have completed in the previous location.
         // Leave that old artifact alone; the selected location is authoritative
@@ -293,12 +308,7 @@ impl CacheManager {
             self.max_size_bytes(),
             protected_path,
             &|| self.runtime.is_stopping(),
-            |checked| {
-                // The worker already admitted the first batch before opening.
-                checked == 0
-                    || !checked.is_multiple_of(PRUNE_BATCH)
-                    || self.admit_prune(ForegroundGate::QUIET_PERIOD)
-            },
+            admit,
         )
     }
 
@@ -407,6 +417,34 @@ mod tests {
             runtime.stop();
             assert!(!stopping.recv_timeout(timeout).unwrap());
         });
+    }
+
+    #[test]
+    fn background_prune_rechecks_new_foreground_reads_before_first_deletion() {
+        let parent = tempfile::tempdir().unwrap();
+        let manager = CacheManager::load(
+            CoreRuntime::default(),
+            parent.path().join("previews"),
+            parent.path().join("settings.json"),
+        )
+        .unwrap();
+        let cache = oxy_media::DiskMediaCache::new(manager.preview_dir(), 8).unwrap();
+        let staging = cache.root().join(".backend-tmp");
+        fs::create_dir_all(&staging).unwrap();
+        let candidate = staging.join("candidate");
+        fs::write(&candidate, b"staged").unwrap();
+
+        let admit = manager.prune_batch_admission();
+        let result = cache.prune_background(0, None, &|| false, |checked| {
+            assert_eq!(checked, 0);
+            let _reading = manager.foreground.enter_continuation();
+            // Only a fresh admission sees this stop. Keep the runtime live
+            // so cancellation cannot mask a skipped first checkpoint.
+            manager.foreground.stop();
+            admit(checked)
+        });
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(candidate.exists());
     }
 
     #[test]
