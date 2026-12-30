@@ -31,9 +31,8 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
         })
     });
     let rate = |i, state_revision, rating| {
-        inbox.changed(
-            path(i),
-            Some(MetadataProjection {
+        inbox.projection(
+            MetadataProjection {
                 path: path(i),
                 source_revision: "source".into(),
                 state_revision,
@@ -43,13 +42,13 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
                 color_label: None,
                 pick_label: None,
                 error: None,
-            }),
+            },
             None,
         );
     };
     for i in 0..COUNT {
         rate(i, 2, 4);
-        inbox.changed(path(i), None, None);
+        inbox.tags_changed(path(i), None);
     }
     let drain = || {
         wake.try_recv().unwrap();
@@ -91,11 +90,111 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
     assert!(app.shutdown(Duration::from_secs(3)));
 }
 
+fn colored_mark(path: &str, revision: u64, size: usize) -> MetadataProjection {
+    MetadataProjection {
+        path: path.into(),
+        source_revision: "s".repeat(4096),
+        state_revision: revision,
+        valid_at: 1,
+        status: ResourceLoadStatus::Ready,
+        rating: Some(3),
+        color_label: Some("g".repeat(size)),
+        pick_label: None,
+        error: None,
+    }
+}
+
+#[test]
+fn mark_batch_limits_long_labels_and_tag_paths_independently() {
+    let (tx, wake) = async_channel::bounded(1);
+    let inbox = Inbox::new(tx);
+    let selected = Path::new("z.jpg");
+    let mut old_bytes = 0;
+    let mut tag_paths = BTreeSet::new();
+    for i in 0..64 {
+        let value = colored_mark(&format!("{i:02}.jpg"), 1, 4096);
+        old_bytes += size_of::<(PathBuf, (MetadataProjection, EditReceipt))>()
+            + value.path.clone().capacity()
+            + value.path.capacity()
+            + value.source_revision.capacity()
+            + value.color_label.as_ref().unwrap().capacity();
+        inbox.projection(value, None);
+        let path = PathBuf::from(format!("{i:02}-{}", "t".repeat(3072)));
+        tag_paths.insert(path.clone());
+        inbox.tags_changed(path.clone(), None);
+        inbox.tags_changed(path, None);
+    }
+    let new_bytes = inbox
+        .pending
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .projections
+        .bytes;
+    assert!(new_bytes < old_bytes);
+    inbox.projection(colored_mark("z.jpg", 1, 0), None);
+    inbox.projection(colored_mark("z.jpg", 3, MARK_BATCH_BYTES + 1), None);
+    inbox.projection(colored_mark("z.jpg", 2, 1), None);
+    inbox.tags_changed(selected.into(), None);
+    assert!(inbox.defer_summaries());
+    wake.try_recv().unwrap();
+    let first = inbox.take(Some(selected)).unwrap();
+    assert_eq!(first.projections.entries.len(), 1);
+    let (mark, _) = &first.projections.entries[selected];
+    assert_eq!(mark.state_revision, 3);
+    assert_eq!(
+        mark.color_label.as_ref().unwrap().len(),
+        MARK_BATCH_BYTES + 1
+    );
+    assert!(first.tags.entries.contains_key(selected));
+    assert!(first.tags.entries.len() > 1 && first.tags.bytes <= MARK_BATCH_BYTES);
+    println!(
+        "marks=64 previous={old_bytes} compact={new_bytes} first_tags={}",
+        first.tags.entries.len()
+    );
+    tag_paths.insert(selected.to_owned());
+    let mut tags = first.tags.entries.into_keys().collect::<BTreeSet<_>>();
+    let mut marks = BTreeSet::new();
+    let mut bytes = 0;
+    while wake.try_recv().is_ok() {
+        let batch = inbox.take(None).unwrap();
+        assert!(batch.tags.bytes <= MARK_BATCH_BYTES);
+        assert!(batch.projections.bytes <= MARK_BATCH_BYTES);
+        bytes += batch.projections.bytes;
+        tags.extend(batch.tags.entries.into_keys());
+        for (path, (mark, _)) in batch.projections.entries {
+            assert_eq!(mark.color_label.as_deref(), Some("g".repeat(4096).as_str()));
+            assert!(marks.insert(path));
+        }
+    }
+    assert_eq!(bytes, new_bytes);
+    assert_eq!(marks.len(), 64);
+    assert_eq!(tags, tag_paths);
+    assert!(!inbox.defer_summaries());
+    assert!(inbox.take(None).is_none());
+}
+
+#[test]
+fn mark_batch_wakes_deferred_summaries_when_an_oversized_label_is_replaced() {
+    let (tx, _wake) = async_channel::bounded(1);
+    let inbox = Inbox::new(tx);
+    inbox.projection(colored_mark("a", 1, MARK_BATCH_BYTES), None);
+    inbox.projection(colored_mark("b", 1, 0), None);
+    assert!(inbox.defer_summaries());
+    inbox.projection(colored_mark("a", 2, 1), None);
+    let batch = inbox.take(None).unwrap();
+    assert!(batch.redraw);
+    assert!(batch.projections.bytes < 1024);
+    assert_eq!(batch.projections.entries.len(), 2);
+    assert!(!inbox.defer_summaries());
+}
+
 #[test]
 fn later_tag_edits_cannot_postpone_summaries_indefinitely() {
     let (tx, _wake) = async_channel::bounded(1);
     let inbox = Inbox::new(tx);
-    let add = |i: usize| inbox.changed(format!("photo-{i:04}.jpg").into(), None, None);
+    let add = |i: usize| inbox.tags_changed(format!("photo-{i:04}.jpg").into(), None);
     (0..MARK_BATCH).for_each(add);
     assert!(!inbox.defer_summaries());
     add(MARK_BATCH);
@@ -105,7 +204,7 @@ fn later_tag_edits_cannot_postpone_summaries_indefinitely() {
         assert!(inbox.defer_summaries());
         (1..=MARK_BATCH).for_each(|j| add(i * MARK_BATCH + j));
         assert!(inbox.defer_summaries());
-        assert_eq!(inbox.take(None).unwrap().tags.len(), MARK_BATCH);
+        assert_eq!(inbox.take(None).unwrap().tags.entries.len(), MARK_BATCH);
         assert!(!inbox.defer_summaries());
     }
     // A busy event thread must never block admission on the UI thread.
@@ -134,9 +233,8 @@ fn background_summaries_wait_for_duplicate_marks_and_resume_once() {
                 let path = folder.join(format!("{i}.jpg"));
                 view.session.push(path.clone(), Default::default());
                 view.grid.images.insert(i, None);
-                inbox.changed(
-                    path.clone(),
-                    Some(MetadataProjection {
+                inbox.projection(
+                    MetadataProjection {
                         path,
                         source_revision: "source".into(),
                         state_revision: 1,
@@ -146,7 +244,7 @@ fn background_summaries_wait_for_duplicate_marks_and_resume_once() {
                         color_label: None,
                         pick_label: None,
                         error: None,
-                    }),
+                    },
                     None,
                 );
             }
@@ -321,7 +419,7 @@ fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
         for i in 0..=MARK_BATCH {
             view.services
                 .inbox
-                .changed(folder.join(format!("{i}.jpg")), None, None);
+                .tags_changed(folder.join(format!("{i}.jpg")), None);
         }
     });
     // Redraw before allowing a worker reply to reach the UI.
@@ -990,6 +1088,11 @@ fn batch_refresh_leaves_the_selection_and_shared_event_thread_free() {
 }
 
 #[test]
+fn batch_refresh_allows_one_oversized_path_and_protects_the_selection() {
+    check_edit_window(1);
+}
+
+#[test]
 #[ignore = "writes two batches of isolated sidecars"]
 fn batch_refresh_at_view_capacity() {
     check_edit_window(MARK_BATCH * 2);
@@ -1017,7 +1120,9 @@ fn check_edit_window(limit: usize) {
     let mut edits = paths.clone();
     // A failure after the last good file must not strand any of the writes.
     edits.push(root.join("missing.jpg"));
-    let window = if limit == MARK_BATCH * 2 {
+    let window = if limit == 1 {
+        EditRefreshWindow::with_byte_limit(&app.runtime, MARK_BATCH, 1)
+    } else if limit == MARK_BATCH * 2 {
         services.edit_refreshes.clone()
     } else {
         EditRefreshWindow::new(&app.runtime, limit)
@@ -1043,7 +1148,7 @@ fn check_edit_window(limit: usize) {
                 .lock()
                 .unwrap()
                 .as_ref()
-                .map_or(0, |c| c.projections.len());
+                .map_or(0, |c| c.projections.entries.len());
             if n >= count {
                 break;
             }
@@ -1054,7 +1159,7 @@ fn check_edit_window(limit: usize) {
     wait_for(limit + 1);
     {
         let pending = inbox.pending.lock().unwrap();
-        let marks = &pending.as_ref().unwrap().projections;
+        let marks = &pending.as_ref().unwrap().projections.entries;
         assert_eq!(marks.len(), limit + 1);
         assert!(marks[&selected].1.is_none());
         assert_eq!(marks[&selected].0.rating, Some(4));
@@ -1082,7 +1187,7 @@ fn check_edit_window(limit: usize) {
     while delivered.len() < paths.len() {
         assert!(Instant::now() < deadline);
         if let Some(changes) = inbox.take(Some(&selected)) {
-            for (path, (value, _)) in changes.projections {
+            for (path, (value, _)) in changes.projections.entries {
                 assert_eq!(value.rating, Some(4));
                 delivered.insert(path);
             }

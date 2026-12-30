@@ -16,7 +16,8 @@ use oxy_core::{
     tags::{AssetTagSummary, TagSummaries},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -25,7 +26,94 @@ use std::{
 const SCAN_DIRECTORY_LIMIT: usize = 64;
 // Keep bulk edits from running an entire folder's worth of UI work
 // before the selected photo or a ready tile gets another turn.
-pub(crate) const MARK_BATCH: usize = 256;
+const MARK_BATCH: usize = 256;
+
+// Limit each lane independently. Charge the stored pair and the owned
+// buffers, excluding allocator and tree overhead. One path must always fit.
+const MARK_BATCH_BYTES: usize = 128 * 1024;
+
+pub(crate) fn edit_refresh_window(core: &OxyApp) -> EditRefreshWindow {
+    EditRefreshWindow::with_byte_limit(&core.runtime, 2 * MARK_BATCH, 2 * MARK_BATCH_BYTES)
+}
+
+struct MarkUpdate {
+    state_revision: u64,
+    status: ResourceLoadStatus,
+    rating: Option<u8>,
+    pick_label: Option<PickLabel>,
+    color_label: Option<String>,
+}
+
+fn color_bytes((mark, _): &(MarkUpdate, EditReceipt)) -> usize {
+    mark.color_label.as_ref().map_or(0, String::capacity)
+}
+
+struct MarkBatch<T> {
+    entries: BTreeMap<PathBuf, T>,
+    bytes: usize,
+}
+
+impl<T> Default for MarkBatch<T> {
+    fn default() -> Self {
+        Self {
+            entries: BTreeMap::new(),
+            bytes: 0,
+        }
+    }
+}
+
+impl<T> MarkBatch<T> {
+    fn turns(&self) -> usize {
+        self.entries
+            .len()
+            .div_ceil(MARK_BATCH)
+            .max(self.bytes.div_ceil(MARK_BATCH_BYTES))
+            .min(self.entries.len())
+    }
+
+    fn insert(&mut self, path: PathBuf, value: T, extra: fn(&T) -> usize) {
+        // Replacing an entry retains the original key and its allocation.
+        match self.entries.entry(path) {
+            Entry::Vacant(entry) => {
+                self.bytes += size_of::<(PathBuf, T)>() + entry.key().capacity() + extra(&value);
+                entry.insert(value);
+            }
+            Entry::Occupied(mut entry) => {
+                self.bytes -= extra(entry.get());
+                self.bytes += extra(&value);
+                entry.insert(value);
+            }
+        }
+    }
+
+    fn defer(&mut self, selected: Option<&Path>, extra: fn(&T) -> usize) -> Self {
+        if self.entries.len() <= 1 || self.turns() <= 1 {
+            return Self::default();
+        }
+        let selected = selected.and_then(|p| self.entries.remove_entry(p));
+        let mut count = usize::from(selected.is_some());
+        let mut bytes = selected.as_ref().map_or(0, |(key, value)| {
+            size_of::<(PathBuf, T)>() + key.capacity() + extra(value)
+        });
+        let next = self.entries.iter().find_map(|(key, value)| {
+            let cost = size_of::<(PathBuf, T)>() + key.capacity() + extra(value);
+            if count == MARK_BATCH || (count != 0 && bytes + cost > MARK_BATCH_BYTES) {
+                return Some(key.clone());
+            }
+            count += 1;
+            bytes += cost;
+            None
+        });
+        let entries = next.map_or_else(BTreeMap::new, |key| self.entries.split_off(&key));
+        self.entries.extend(selected);
+        let remaining = self.bytes - bytes;
+        self.bytes = bytes;
+        Self {
+            entries,
+            bytes: remaining,
+        }
+    }
+}
 
 struct SummaryRead {
     tags: Result<TagSummaries, String>,
@@ -71,16 +159,13 @@ struct Changes {
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
     scanned: BTreeSet<PathBuf>,
     sync: Option<oxy_core::contracts::EmbeddedSyncProgress>,
-    projections: BTreeMap<PathBuf, (MetadataProjection, EditReceipt)>,
-    tags: BTreeMap<PathBuf, EditReceipt>,
+    projections: MarkBatch<(MarkUpdate, EditReceipt)>,
+    tags: MarkBatch<EditReceipt>,
 }
 
 impl Changes {
     fn mark_batches(&self) -> usize {
-        self.projections
-            .len()
-            .max(self.tags.len())
-            .div_ceil(MARK_BATCH)
+        self.projections.turns().max(self.tags.turns())
     }
 }
 
@@ -127,32 +212,29 @@ impl Inbox {
         let mut pending = self.pending.lock().unwrap();
         let mut batch = pending.take()?;
         if batch.mark_batches() <= 1 {
+            // A shorter replacement may have removed the remaining byte debt.
+            batch.redraw |= batch.resume_summaries_after.is_some_and(|turns| turns > 0);
             return Some(batch);
         }
 
         // Leave unsent paths in the same inbox so newer revisions can
         // replace them. Progress and configuration always go in this turn.
-        let mut rest = Changes::default();
-        if batch.projections.len() > MARK_BATCH {
-            let selected = selected.and_then(|path| batch.projections.remove_entry(path));
-            let split = MARK_BATCH - usize::from(selected.is_some());
-            let next = batch.projections.keys().nth(split).unwrap().clone();
-            rest.projections = batch.projections.split_off(&next);
-            batch.projections.extend(selected);
-        }
-        if batch.tags.len() > MARK_BATCH {
-            let selected = selected.and_then(|path| batch.tags.remove_entry(path));
-            let split = MARK_BATCH - usize::from(selected.is_some());
-            let next = batch.tags.keys().nth(split).unwrap().clone();
-            rest.tags = batch.tags.split_off(&next);
-            batch.tags.extend(selected);
-            rest.redraw = true;
-        }
+        let mut rest = Changes {
+            projections: batch.projections.defer(selected, color_bytes),
+            tags: batch.tags.defer(selected, |_| 0),
+            ..Default::default()
+        };
+        rest.redraw = !rest.tags.entries.is_empty();
         // Even identical marks must wake a deferred cursor. Later arrivals
         // cannot extend the wait or consume the next admission.
         if let Some(turns) = batch.resume_summaries_after {
-            rest.resume_summaries_after = Some(turns.saturating_sub(1));
-            batch.redraw |= turns == 1;
+            let remaining = if rest.mark_batches() <= 1 {
+                0
+            } else {
+                turns.saturating_sub(1)
+            };
+            rest.resume_summaries_after = Some(remaining);
+            batch.redraw |= turns > 0 && remaining == 0;
         }
         *pending = Some(rest);
         drop(pending);
@@ -210,27 +292,32 @@ impl Inbox {
     pub fn sync(&self, value: oxy_core::contracts::EmbeddedSyncProgress) {
         self.enqueue(|changes| changes.sync = Some(value));
     }
-    pub fn changed(
-        &self,
-        path: PathBuf,
-        projection: Option<MetadataProjection>,
-        receipt: EditReceipt,
-    ) {
-        if let Some(value) = projection {
-            self.accumulate(|changes| {
-                if changes
+    pub fn projection(&self, value: MetadataProjection, receipt: EditReceipt) {
+        // The selected-photo stream keeps the full projection. This inbox
+        // only needs the revision, failure state and visible marks.
+        let update = MarkUpdate {
+            state_revision: value.state_revision,
+            status: value.status,
+            rating: value.rating,
+            pick_label: value.pick_label,
+            color_label: value.color_label,
+        };
+        self.accumulate(|changes| {
+            if changes
+                .projections
+                .entries
+                .get(&value.path)
+                .is_none_or(|(old, _)| old.state_revision < update.state_revision)
+            {
+                changes
                     .projections
-                    .get(&path)
-                    .is_none_or(|(old, _)| old.state_revision < value.state_revision)
-                {
-                    changes.projections.insert(path, (value, receipt));
-                }
-            });
-        } else {
-            self.enqueue(|changes| {
-                changes.tags.insert(path, receipt);
-            });
-        }
+                    .insert(value.path, (update, receipt), color_bytes);
+            }
+        });
+    }
+
+    pub fn tags_changed(&self, path: PathBuf, receipt: EditReceipt) {
+        self.enqueue(|changes| changes.tags.insert(path, receipt, |_| 0));
     }
 }
 
@@ -597,12 +684,7 @@ fn ensure_path(core: &OxyApp, mut parent: Option<i64>, path: &str) -> Result<i64
 impl Write {
     #[cfg(test)]
     fn apply(self, core: &OxyApp, paths: Vec<PathBuf>) -> Result<Applied, String> {
-        self.apply_in_view(
-            core,
-            paths,
-            EditRefreshWindow::new(&core.runtime, MARK_BATCH * 2),
-            None,
-        )
+        self.apply_in_view(core, paths, edit_refresh_window(core), None)
     }
 
     fn apply_in_view(
@@ -792,21 +874,33 @@ impl Viewer {
         // Keep checking revisions and failure state even on a duplicate.
         let mut redraw = changes.redraw || scan_visible;
         let mut updated = Vec::new();
-        for (projection, _) in changes.projections.values() {
-            if let Some(i) = self.session.index(&projection.path)
-                && projection.state_revision >= self.session.marks[i].revision
-            {
-                redraw |= if projection.status == ResourceLoadStatus::Error {
-                    self.management.failed.insert(i)
-                } else {
-                    self.management.failed.remove(&i)
-                };
+        for (path, (projection, _receipt)) in changes.projections.entries {
+            let Some(i) = self.session.index(&path) else {
+                continue;
+            };
+            let marks = &mut self.session.marks[i];
+            if projection.state_revision < marks.revision {
+                continue;
             }
-            updated.extend(self.session.apply_projection(projection));
+            redraw |= if projection.status == ResourceLoadStatus::Error {
+                self.management.failed.insert(i)
+            } else {
+                self.management.failed.remove(&i)
+            };
+            if projection.status == ResourceLoadStatus::Ready
+                && marks.apply_ready(
+                    projection.state_revision,
+                    projection.rating,
+                    projection.pick_label,
+                    projection.color_label.map(Cow::Owned),
+                )
+            {
+                updated.push(i);
+            }
         }
         redraw |= !updated.is_empty();
         self.session.refresh_matches(updated);
-        for path in changes.tags.into_keys() {
+        for path in changes.tags.entries.into_keys() {
             if let Some(i) = self.session.index(&path) {
                 self.management.dirty.insert(i);
             }

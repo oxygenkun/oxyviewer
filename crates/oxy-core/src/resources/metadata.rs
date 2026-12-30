@@ -49,6 +49,15 @@ struct Delivery<'a> {
 
 impl Delivery<'_> {
     fn projection(&self, projection: MetadataProjection) {
+        if let Some(receipt) = &self.receipt {
+            receipt.observe_bytes(
+                size_of::<MetadataProjection>()
+                    + projection.path.capacity()
+                    + projection.source_revision.capacity()
+                    + projection.color_label.as_ref().map_or(0, String::capacity)
+                    + projection.error.as_ref().map_or(0, String::capacity),
+            );
+        }
         let _ = self.app.publish(CoreEvent::MetadataProjectionUpdated(
             projection,
             self.receipt.clone(),
@@ -254,7 +263,11 @@ impl MetadataQueue {
         selected: Option<&Path>,
     ) -> Result<(), String> {
         let refresh = |path: &Path, window: Option<&EditRefreshWindow>| {
-            let receipt = window.map(EditRefreshWindow::reserve).transpose()?;
+            let receipt = window
+                .map(|window| {
+                    window.reserve(size_of::<MetadataProjection>() + path.as_os_str().len())
+                })
+                .transpose()?;
             let priority = if window.is_some() {
                 MetadataRequestPriority::Visible
             } else {
@@ -1173,7 +1186,7 @@ mod tests {
             .unwrap();
         let (sender, receiver) = mpsc::channel();
         let window = EditRefreshWindow::new(&runtime, 1);
-        let receipt = window.reserve().unwrap();
+        let receipt = window.reserve(size_of::<MetadataProjection>()).unwrap();
         let outstanding = Arc::downgrade(&receipt);
         {
             let mut work = queue.work.0.lock().unwrap();

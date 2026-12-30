@@ -2,6 +2,7 @@
 pub(crate) mod slots;
 use slots::Slots;
 use std::{
+    borrow::Cow,
     collections::HashMap,
     path::{Path, PathBuf},
     sync::Arc,
@@ -38,6 +39,31 @@ pub struct Marks {
     // None until the assignment and embedded keyword batch has returned.
     pub embedded_tags: Option<bool>,
     pub revision: u64,
+}
+
+impl Marks {
+    pub(crate) fn apply_ready(
+        &mut self,
+        revision: u64,
+        rating: Option<u8>,
+        pick: Option<PickLabel>,
+        color: Option<Cow<'_, str>>,
+    ) -> bool {
+        if self.revision > revision {
+            return false;
+        }
+        // Advance the stale-result guard even if the marks match the folder
+        // snapshot. Only a visible value change invalidates multi-selection.
+        self.revision = revision;
+        let rating = rating.unwrap_or_default();
+        if self.rating == rating && self.pick == pick && self.color.as_deref() == color.as_deref() {
+            return false;
+        }
+        self.rating = rating;
+        self.pick = pick;
+        self.color = color.map(Cow::into_owned);
+        true
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
@@ -370,24 +396,14 @@ impl Session {
 
     pub fn apply_projection(&mut self, value: &MetadataProjection) -> Option<usize> {
         let i = self.index(&value.path)?;
-        let marks = &mut self.marks[i];
-        if value.status != ResourceLoadStatus::Ready || marks.revision > value.state_revision {
-            return None;
-        }
-        // Advance the stale-result guard even if the marks match the folder
-        // snapshot. Only a visible value change invalidates multi-selection.
-        marks.revision = value.state_revision;
-        let rating = value.rating.unwrap_or_default();
-        if marks.rating == rating
-            && marks.pick == value.pick_label
-            && marks.color == value.color_label
-        {
-            return None;
-        }
-        marks.rating = rating;
-        marks.pick = value.pick_label;
-        marks.color.clone_from(&value.color_label);
-        Some(i)
+        (value.status == ResourceLoadStatus::Ready
+            && self.marks[i].apply_ready(
+                value.state_revision,
+                value.rating,
+                value.pick_label,
+                value.color_label.as_deref().map(Cow::Borrowed),
+            ))
+        .then_some(i)
     }
 
     pub fn path(&self, index: usize) -> &Path {

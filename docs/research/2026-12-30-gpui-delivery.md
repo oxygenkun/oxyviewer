@@ -625,3 +625,56 @@ was 2.350–2.934 ms in the five later B visits. Both happen after
 verification. Keep the outlier and the small sample separate from
 formal zoom acceptance. The measured improvement here is less work
 after cancellation.
+
+## Byte budgets for queued marks and tags
+
+The [ordinary GPUI inbox](../../apps/desktop-gpui/src/inspector/management.rs)
+keeps one path, status, revision, rating, flag, color and any edit
+receipt. The selected-photo stream retains the full projection.
+Applying an ordinary update moves its color into the photo's marks
+and resolves its index once. Failures, recovery and superseded
+revisions retain the same behavior.
+
+Use the first of two limits per UI turn in each of the two independent
+maps. They are 256 entries or 128 KiB of key/value storage including
+owned path and color capacities. This trial allowance averages 512
+bytes per slot. Pull the selected path into the first batch and let
+an oversized entry through alone. Replacements retain the original
+key allocation. A shorter replacement can end a deferral before the
+estimated number of turns, so the last batch wakes the summary cursor
+even if all marks are duplicates.
+
+At the [Core refresh window](../../crates/oxy-core/src/metadata/refresh.rs)
+keep 512 paths and give GPUI two batches of estimated projection
+storage, 256 KiB. Reserve the fixed projection and path before
+acquiring the path gate. When publishing, raise that read's estimate
+to the largest observed projection including all its string buffers.
+The last reference releases both reservations. Large results already
+being read can exceed the estimate. Only new background refreshes
+after batch edits wait. This preserves the selected reader, writes,
+partial failures, event delivery and shutdown. The limits exclude
+other event sources, tree and allocator overhead, tag notifications
+in Core and full copies in transit.
+
+| Isolated check | Result |
+| --- | --- |
+| 64 paths, each with a 4 KiB source revision and 4 KiB color | Retained pairs and owned buffers fell from 534,784 to 267,136 bytes |
+| Selected color larger than 128 KiB plus 64 long paths | First turn retained the selected mark alone and delivered 43 tag updates including the selection. Both maps drained |
+| Replace the oversized value before draining | New revision won, charge fell below 1 KiB and the deferred cursor resumed |
+| 4,096 ordinary marks and tag updates | First turn applied 256 including the selection in 613 µs in the debug check |
+| Pause consumption at one byte, two paths or full capacity | One oversized, two or 512 ordinary results plus the selection arrived. All 4, 5 or 515 valid paths drained and the missing final path still reported failure |
+
+For everyday changes run `mark_batch_`, `batch_refresh_allows_one`,
+`largest_projection_holds_back` and `later_tag_edits_`. Include the
+ignored `batch_refresh_at_view_capacity` when changing credits or
+their return. The compact fixture measures owned data, excluding RSS.
+
+A short 60 Hz window check used the preceding ImageIO Release and
+the combined build with the new queue, cancellation and listing
+changes. On 100 distinct local JPEGs the first grid callbacks were
+242.24 and 178.25 ms. Warm scroll P50 was 16.67 ms for both, P95
+16.68 and 16.69 ms and maximum 16.70 ms for both. Both retained all
+100 images, with zero duplicate requests, errors, open reads, leases
+or trace loss. All 40 scale comparisons in the separate Metal quality
+check reported zero mismatches. This single pair checks continuity.
+It cannot establish a speedup or a 120 Hz budget.

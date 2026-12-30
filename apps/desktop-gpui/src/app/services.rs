@@ -382,7 +382,7 @@ impl Selection {
                 CoreEvent::TagAssignmentsScanned(directory) => inbox.scanned(directory),
                 CoreEvent::TagSyncStatusChanged(status) => inbox.tag_status(status),
                 CoreEvent::TagScanProgress(_) => inbox.scan_progress(),
-                CoreEvent::AssetTagsUpdated(path, receipt) => inbox.changed(path, None, receipt),
+                CoreEvent::AssetTagsUpdated(path, receipt) => inbox.tags_changed(path, receipt),
                 CoreEvent::MetadataProjectionUpdated(value, receipt) => {
                     let mut slot = self.0.lock().unwrap();
                     let selected = slot
@@ -397,7 +397,7 @@ impl Selection {
                         });
                     drop(slot);
                     if value.status != oxy_core::contracts::ResourceLoadStatus::Loading {
-                        inbox.changed(value.path.clone(), Some(value), receipt);
+                        inbox.projection(value, receipt);
                     }
                     if let Some(update) = selected {
                         let _ = updates.force_send(update);
@@ -841,10 +841,7 @@ impl Services {
             thumbnails,
             pending_thumbnails,
             inbox,
-            edit_refreshes: oxy_core::metadata::EditRefreshWindow::new(
-                &core.runtime,
-                2 * crate::inspector::management::MARK_BATCH,
-            ),
+            edit_refreshes: crate::inspector::management::edit_refresh_window(&core),
             core,
             regions: None,
             neighbors,

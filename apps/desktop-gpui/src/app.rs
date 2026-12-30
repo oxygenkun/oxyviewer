@@ -1107,7 +1107,7 @@ mod tests {
         // Reverse the order in the loupe. The selected-photo callback
         // already applied the marks before the inbox gets a UI turn.
         let mut value = cx.read(|cx| model.read(cx).metadata.clone().unwrap());
-        let queue = |p: &MetadataProjection| inbox.changed(p.path.clone(), Some(p.clone()), None);
+        let queue = |p: &MetadataProjection| inbox.projection(p.clone(), None);
         value.state_revision = 3;
         value.rating = Some(5);
         queue(&value);
@@ -1198,10 +1198,8 @@ mod tests {
         // Deliver the inbox and selected-photo callbacks in separate UI updates.
         cx.update(|cx| {
             model.update(cx, |view, cx| {
-                view.services.inbox.changed(path.clone(), None, None);
-                view.services
-                    .inbox
-                    .changed(path, Some(projection.clone()), None);
+                view.services.inbox.tags_changed(path, None);
+                view.services.inbox.projection(projection.clone(), None);
                 view.services.changes.try_recv().unwrap();
                 view.apply_changes(cx);
                 assert!(view.management.dirty.contains(&0));
