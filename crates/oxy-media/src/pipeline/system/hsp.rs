@@ -134,7 +134,7 @@ fn transcode_frame(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    writer.transcode(&wrapped, destination, 95)
+    writer.transcode_hsp(&wrapped, destination)
 }
 
 #[cfg(target_os = "macos")]

@@ -57,6 +57,7 @@ unsafe extern "C" {
         destination_path_len: usize,
         max_size: u32,
         quality: u8,
+        hdr_bands: bool,
     ) -> i32;
     fn oxy_apple_image_io_write_jpeg(
         path: *const u8,
@@ -65,13 +66,6 @@ unsafe extern "C" {
         pixels_len: usize,
         width: u32,
         height: u32,
-        quality: u8,
-    ) -> i32;
-    fn oxy_apple_image_io_transcode_jpeg(
-        source_bytes: *const u8,
-        source_bytes_len: usize,
-        destination_path: *const u8,
-        destination_path_len: usize,
         quality: u8,
     ) -> i32;
     #[cfg(test)]
@@ -331,6 +325,7 @@ pub fn render_jpeg(
             destination.len(),
             max_size.unwrap_or(0),
             quality,
+            false,
         )
     };
     if status == 0 {
@@ -404,7 +399,7 @@ fn transcode_jpeg_bytes(
 ) -> Result<(), MediaError> {
     // The previous writer may outlast the selection. Recheck on handoff
     // before committing to a synchronous ImageIO call.
-    JpegWriter::acquire(cancelled)?.transcode(source_bytes, destination, quality)
+    JpegWriter::acquire(cancelled)?.transcode(source_bytes, destination, quality, false)
 }
 
 pub(crate) struct JpegWriter {
@@ -423,21 +418,37 @@ impl JpegWriter {
             .map(|guard| Self { _guard: guard })
     }
 
-    pub(crate) fn transcode(
+    pub(crate) fn transcode_hsp(
+        &self,
+        wrapped: &[u8],
+        destination: &Path,
+    ) -> Result<(), MediaError> {
+        let bands = std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
+        self.transcode(wrapped, destination, 95, bands)
+    }
+
+    fn transcode(
         &self,
         source_bytes: &[u8],
         destination: &Path,
         quality: u8,
+        hdr_bands: bool,
     ) -> Result<(), MediaError> {
         let destination_bytes = destination.as_os_str().as_bytes();
+        // Native size, without a RAW type hint. ImageIO applies orientation
+        // before the sRGB draw so the cached tile coordinates stay upright.
         // SAFETY: both slices and the exclusive writer outlive this synchronous call.
         let status = unsafe {
-            oxy_apple_image_io_transcode_jpeg(
+            oxy_apple_image_io_render_jpeg(
                 source_bytes.as_ptr(),
                 source_bytes.len(),
+                ptr::null(),
+                0,
                 destination_bytes.as_ptr(),
                 destination_bytes.len(),
+                0,
                 quality,
+                hdr_bands,
             )
         };
         if status != 0 {
@@ -491,6 +502,52 @@ fn native_error(message: impl Into<String>) -> MediaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires ImageIO access and the Panasonic S5 and S1R fixtures"]
+    fn hsp_full_bands_match_the_serial_jpeg_including_rotation() {
+        use crate::{formats::hsp, media_input::MediaInput};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let dir = tempfile::tempdir().unwrap();
+        let reference = dir.path().join("serial.jpg");
+        let output = dir.path().join("bands.jpg");
+        for (name, rotate) in [
+            ("_PAN0301.HSP", false),
+            ("_PAN0766.HSP", true),
+            ("P1034889.HSP", false),
+        ] {
+            let input = MediaInput::open(&root.join(name)).unwrap();
+            let mut frame = hsp::probe(input.bytes()).unwrap();
+            if rotate {
+                frame.orientation = 6;
+            }
+            let size = frame.encoded.to_display(frame.orientation).0;
+            let wrapped = hsp::heif::wrap(&frame).unwrap();
+            let writer = JpegWriter::acquire(&|| false).unwrap();
+            writer.transcode(&wrapped, &reference, 95, false).unwrap();
+            writer.transcode_hsp(&wrapped, &output).unwrap();
+            drop(writer);
+            assert_eq!(
+                image::image_dimensions(&output).unwrap(),
+                (size.width, size.height)
+            );
+            let before = std::fs::read(&reference).unwrap();
+            let after = std::fs::read(&output).unwrap();
+            assert!(before == after, "HSP JPEG differs for {name}");
+            // Without ImageIO access both calls can appear to succeed with
+            // an empty bitmap. Verify real contrast on these three photos.
+            let rgb = image::load_from_memory(&after).unwrap().into_rgb8();
+            let data = rgb.as_raw();
+            assert!(
+                data.iter()
+                    .min()
+                    .unwrap()
+                    .abs_diff(*data.iter().max().unwrap())
+                    > 64
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires Nikon HLG and Canon PQ HIF camera fixtures"]

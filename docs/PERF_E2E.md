@@ -460,6 +460,17 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 macOS 可在同一次命令的 `--include-ignored` 前追加 `hsp_full_waits_for_the_writer cancelled_transcode_stops`，
 覆盖[等待写锁、撤销及重新取得额度](research/2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)。
 
+只改 [macOS HSP 原图颜色转换](research/2026-12-30-gpui-hlg.md#drawing-a-full-panasonic-hsp)时，
+使用本机 ImageIO 及 S5、S1R、Nikon HLG、Canon PQ 实拍。前两项比完整 JPEG 和 RGBA，
+其余覆盖方向、取消及写锁交接。五项在编译后用时 11.95 秒。变更分带调度后另测快速切换，
+先确认 HSP 的 `full-2` 实际启动并与下一张重叠。仅打开 HSP 再立即离开可能尚未进入原图转换。
+
+```sh
+cargo test --locked --release -p oxy-media --lib -- hsp_full_bands_match \
+  hdr_preview_bands_match_serial_colorsync_byte_for_byte transcodes_orientation_sensitive_heif \
+  cancelled_transcode_stops hsp_full_waits_for_the_writer --include-ignored --test-threads=1
+```
+
 仅改 [GPUI 胶片栏、单项筛选或网格预读重置](research/2026-12-30-gpui-hlg.md#reading-summaries-after-the-filmstrip-moves)
 时可单跑以下用例。日常入口已覆盖预读重置，前两项需要 `quality-check` 的测试窗口，无需相机照片。
 

@@ -71,7 +71,7 @@ typedef struct {
   CGImageRef image;
   CGColorSpaceRef space;
   uint8_t *data;
-  size_t width, height;
+  size_t width, top, rows;
   bool complete[OXY_HDR_BANDS];
 } OxyHdrDraw;
 
@@ -87,22 +87,28 @@ static bool oxy_draw_srgb(CGImageRef image, CGColorSpaceRef space,
   return true;
 }
 
-static void oxy_hdr_draw_band(void *context, size_t index) {
-  OxyHdrDraw *draw = context;
-  size_t y = draw->height * index / OXY_HDR_BANDS;
-  size_t rows = draw->height * (index + 1) / OXY_HDR_BANDS - y;
+static bool oxy_hdr_draw_rows(OxyHdrDraw *draw, size_t y, size_t rows) {
   CGImageRef crop = CGImageCreateWithImageInRect(
       draw->image, CGRectMake(0, y, draw->width, rows));
-  if (crop == NULL) return;
-  if (CGImageGetWidth(crop) == draw->width && CGImageGetHeight(crop) == rows) {
-    draw->complete[index] = oxy_draw_srgb(
-        crop, draw->space, draw->data + y * draw->width * 4, draw->width, rows);
-  }
+  if (crop == NULL) return false;
+  bool ok = CGImageGetWidth(crop) == draw->width &&
+            CGImageGetHeight(crop) == rows &&
+            oxy_draw_srgb(crop, draw->space, draw->data + y * draw->width * 4,
+                          draw->width, rows);
   CGImageRelease(crop);
+  return ok;
+}
+
+static void oxy_hdr_draw_band(void *context, size_t index) {
+  OxyHdrDraw *draw = context;
+  size_t y = draw->rows * index / OXY_HDR_BANDS;
+  size_t rows = draw->rows * (index + 1) / OXY_HDR_BANDS - y;
+  draw->complete[index] = oxy_hdr_draw_rows(draw, draw->top + y, rows);
 }
 
 static bool oxy_try_hdr_draw(CGImageRef image, CGColorSpaceRef space,
-                             uint8_t *data, size_t width, size_t height) {
+                             uint8_t *data, size_t width, size_t height,
+                             bool hsp) {
   if (height < OXY_HDR_BANDS ||
       CGImageGetBitsPerPixel(image) != 32 ||
       CGImageGetAlphaInfo(image) != kCGImageAlphaNoneSkipFirst) return false;
@@ -113,17 +119,33 @@ static bool oxy_try_hdr_draw(CGImageRef image, CGColorSpaceRef space,
     return false;
   }
 
-  // Only one draw may fan out. Concurrent or nested decodes never queue
-  // behind it. dispatch_apply_f joins all bands before releasing the source.
-  static atomic_flag active = ATOMIC_FLAG_INIT;
-  if (atomic_flag_test_and_set(&active)) return false;
-  OxyHdrDraw draw = {image, space, data, width, height, {false}};
-  dispatch_apply_f(OXY_HDR_BANDS, DISPATCH_APPLY_AUTO, &draw, oxy_hdr_draw_band);
-  atomic_flag_clear(&active);
-  for (size_t i = 0; i < OXY_HDR_BANDS; ++i) {
-    if (!draw.complete[i]) return false;
+  // Keep one parallel draw. A HEIF decode reserves the next turn even
+  // during an HSP batch. While the other call owns the slot, make progress
+  // on the calling thread. A second HEIF keeps its usual serial fallback.
+  enum { HEIF = 1, HSP_BATCH = 2, LOCAL_ROWS = 32 };
+  static atomic_uint active;
+  if (!hsp && (atomic_fetch_or(&active, HEIF) & HEIF)) return false;
+  OxyHdrDraw draw = {image, space, data, width, 0, 0, {false}};
+  bool ok = true;
+  while (ok && draw.top < height) {
+    unsigned idle = 0;
+    bool parallel = hsp ? atomic_compare_exchange_strong(&active, &idle, HSP_BATCH)
+                        : !(atomic_load(&active) & HSP_BATCH);
+    size_t limit = parallel ? (hsp ? LOCAL_ROWS * OXY_HDR_BANDS : height)
+                            : LOCAL_ROWS;
+    draw.rows = height - draw.top;
+    if (draw.rows > limit) draw.rows = limit;
+    if (parallel && draw.rows >= OXY_HDR_BANDS) {
+      dispatch_apply_f(OXY_HDR_BANDS, DISPATCH_APPLY_AUTO, &draw, oxy_hdr_draw_band);
+      for (size_t i = 0; i < OXY_HDR_BANDS; ++i) ok &= draw.complete[i];
+    } else {
+      ok = oxy_hdr_draw_rows(&draw, draw.top, draw.rows);
+    }
+    if (hsp && parallel) atomic_fetch_and(&active, ~HSP_BATCH);
+    draw.top += draw.rows;
   }
-  return true;
+  if (!hsp) atomic_fetch_and(&active, ~HEIF);
+  return ok;
 }
 
 int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
@@ -195,7 +217,7 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
   CGColorSpaceRef color_space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   // A failed band setup falls back to overwriting the entire destination.
   bool drawn = (hdr_candidate && image_width * image_height >= hdr_min_pixels && oxy_try_hdr_draw(
-      image, color_space, data, image_width, image_height)) ||
+      image, color_space, data, image_width, image_height, false)) ||
       oxy_draw_srgb(image, color_space, data, image_width, image_height);
   CGColorSpaceRelease(color_space);
   if (!drawn) {
@@ -230,7 +252,34 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
   return 0;
 }
 
-static CGImageRef oxy_image_in_srgb(CGImageRef image) {
+static void oxy_release_srgb(void *info, const void *data, size_t size) {
+  free((void *)data);
+}
+
+// Give the encoder the final bitmap. Taking a snapshot of a context whose
+// mutable data was exposed to the bands can copy the entire raster.
+static CGImageRef oxy_hsp_in_srgb(CGImageRef image, CGColorSpaceRef space,
+                                  CGBitmapInfo info, size_t width, size_t height) {
+  size_t length = width * height * 4;
+  uint8_t *data = calloc(length, 1);
+  if (!data) return NULL;
+  if (!oxy_try_hdr_draw(image, space, data, width, height, true)) {
+    free(data);
+    return NULL;
+  }
+  CGDataProviderRef provider = CGDataProviderCreateWithData(
+      NULL, data, length, oxy_release_srgb);
+  if (!provider) {
+    free(data);
+    return NULL;
+  }
+  CGImageRef result = CGImageCreate(width, height, 8, 32, width * 4, space,
+      info, provider, NULL, false, kCGRenderingIntentDefault);
+  CGDataProviderRelease(provider);
+  return result;
+}
+
+static CGImageRef oxy_image_in_srgb(CGImageRef image, bool hdr_bands) {
   size_t width = CGImageGetWidth(image);
   size_t height = CGImageGetHeight(image);
   if (width == 0 || height == 0 || width > SIZE_MAX / 4 ||
@@ -238,8 +287,16 @@ static CGImageRef oxy_image_in_srgb(CGImageRef image) {
     return NULL;
   }
   CGColorSpaceRef color_space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  if (!color_space) return NULL;
   CGBitmapInfo bitmap_info =
       kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big;
+  if (hdr_bands) {
+    CGImageRef result = oxy_hsp_in_srgb(image, color_space, bitmap_info, width, height);
+    if (result) {
+      CGColorSpaceRelease(color_space);
+      return result;
+    }
+  }
   CGContextRef context = CGBitmapContextCreate(
       NULL, width, height, 8, width * 4, color_space, bitmap_info);
   CGColorSpaceRelease(color_space);
@@ -256,7 +313,7 @@ int32_t oxy_apple_image_io_render_jpeg(
     const uint8_t *source_bytes, size_t source_bytes_len,
     const uint8_t *extension, size_t extension_len,
     const uint8_t *destination_path, size_t destination_path_len,
-    uint32_t max_size, uint8_t quality) {
+    uint32_t max_size, uint8_t quality, bool hdr_bands) {
   CGImageSourceRef source = oxy_image_source(source_bytes, source_bytes_len, extension, extension_len);
   if (source == NULL || CGImageSourceGetCount(source) == 0) {
     if (source != NULL) {
@@ -313,7 +370,7 @@ int32_t oxy_apple_image_io_render_jpeg(
   if (image == NULL) {
     return 3;
   }
-  CGImageRef srgb_image = oxy_image_in_srgb(image);
+  CGImageRef srgb_image = oxy_image_in_srgb(image, hdr_bands);
   CGImageRelease(image);
   if (srgb_image == NULL) {
     return 4;
@@ -401,19 +458,6 @@ int32_t oxy_apple_image_io_write_jpeg(const uint8_t *path, size_t path_len,
   CGImageRelease(image);
   CFRelease(destination);
   return finalized ? 0 : 5;
-}
-
-int32_t oxy_apple_image_io_transcode_jpeg(
-    const uint8_t *source_bytes, size_t source_bytes_len,
-    const uint8_t *destination_path, size_t destination_path_len,
-    uint8_t quality) {
-  // The shared render path requests ImageIO's transform-aware thumbnail at
-  // native size, then explicitly draws through an sRGB bitmap before encode.
-  // This produces pixel-applied orientation and color facts; copying EXIF
-  // orientation metadata alone would make cached JPEG tile coordinates wrong.
-  return oxy_apple_image_io_render_jpeg(
-      source_bytes, source_bytes_len, NULL, 0, destination_path, destination_path_len, 0,
-      quality);
 }
 
 int32_t oxy_apple_image_io_sharpen_rgba8(uint8_t *pixels, size_t pixels_len,
