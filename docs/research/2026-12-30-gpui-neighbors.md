@@ -1360,3 +1360,98 @@ from different scenarios, unsuitable for pooling as a release sample.
 Only ten assigned copies had a recorded byte count for the partial copy.
 An unpin says nothing about the completion of a GPU command or the last
 owner of decoded pixels.
+
+## Repeated zooms on one JPEG build
+
+Use one GPUI Release executable (queued replies discarded on exit,
+before taking a selected thumbnail during grid draw). On a local macOS
+SSD, start a fresh process and profile for each of eight windows. Request
+1200 × 720 at 60 Hz. The observed preview scale was 1. Run `zoom 1`
+with the same 48 different JPEGs in the order below, sharpening off and
+preview, lease and atlas traces on. No mixed workload was requested.
+OS cache was uncontrolled. One-minute load at the boundaries ranged
+from 2.67 to 3.83. Swap in use stayed at 2777.50 MiB. The pressure trace
+recorded subscription only.
+
+Pair adjacent windows in capture order using the
+[window report](../PERF_E2E.md#选择后立即放大). Three pairs reached
+30 matched operations at 0, 50 and 150 ms but only 27 at 500 ms. Add one
+pair with the entire manifest. All 384 inputs reached the layer and
+callback checks. No failures, dropped events, timeouts, outstanding
+leases or reads. Peak RSS ranged from 1285.55 to 1325.78 MiB.
+
+Each main group had a thumbnail first, a base at input, a new loupe
+request, a Core Full hit and no reused Fit. There was no confirmed
+predecode status. The 500 ms group had Full, focus and viewport ready
+for every input. The other three had none ready. Focus and viewport
+callback times were equal for every operation. Times are ms.
+A is the first window of each pair and B the second, with identical
+executable and settings. Absolute differences are taken **per pair**
+before computing nearest-rank percentiles.
+
+| Delay | Pairs | Response P50 / P95 A → B | Focus and viewport P50 / P95 A → B | P95 absolute response difference | P95 absolute viewport difference | Largest viewport difference |
+|---:|---:|---|---|---:|---:|---:|
+| 0 | 40 | 16.37 / 16.50 → 16.36 / 16.48 | 299.81 / 549.76 → 316.29 / 582.94 | 0.19 | 33.29 | 166.79 |
+| 50 | 40 | 16.65 / 16.66 → 16.65 / 16.66 | 216.67 / 249.99 → 216.66 / 249.98 | 0.03 | 16.72 | 33.30 |
+| 150 | 40 | 16.65 / 16.67 → 16.65 / 16.67 | 116.67 / 283.31 → 116.65 / 266.64 | 0.07 | 33.32 | 33.36 |
+| 500 | 36 | 16.64 / 16.66 → 16.64 / 16.67 | 16.64 / 16.66 → 16.64 / 16.67 | 0.05 | 0.05 | 0.05 |
+
+| Delay | First position | First response / viewport A → B | Slowest response A → B | Slowest viewport A → B |
+|---:|---:|---|---|---|
+| 0 | 9 | 16.06 / 182.73 → 16.14 / 182.82 | 16.59 → 16.49 | 566.35 → 733.12 |
+| 50 | 10 | 16.65 / 166.66 → 16.64 / 166.67 | 16.68 → 16.66 | 266.64 → 250.03 |
+| 150 | 11 | 16.66 / 99.98 → 16.67 / 99.99 | 16.67 → 16.67 | 283.31 → 283.31 |
+| 500 | 12 | 16.60 / 16.60 → 16.64 / 16.64 | 16.66 → 16.67 | 16.66 → 16.67 |
+
+For future matched comparisons, separate readiness before checking
+latencies. Investigate a change outside this observed range and replay
+the slow photos in both orders. Stop on a reproducible regression even
+inside the observed range. Do not apply these observations to cold
+startup, another display or a different format. The largest difference
+at zero delay involved [the RX0 II preview](2026-12-30-gpui-focus.md#timing-a-fitted-jpeg-before-ui-delivery).
+The separate first-photo group includes a 350.05 ms viewport. In that
+window the selected thumbnail took 227.41 ms and the base interval took
+312.86 ms. They overlapped, so their times cannot be added.
+
+<details>
+<summary>Short groups and complete input order</summary>
+
+Each cell shows response / viewport for A → B, in ms. Keep positions
+3 and 7 together. Other rows have distinct delay or delivery states.
+Only position 1 lacked a base at input. Positions 4, 6 and 8 had Full,
+focus and viewport ready. Position 36 was still waiting at 500 ms.
+
+| Position | Pair 1 | Pair 2 | Pair 3 | Pair 4 |
+|---:|---|---|---|---|
+| 1 | 157.54/174.27 → 124.68/134.05 | 160.91/177.54 → 133.00/149.66 | 132.19/140.62 → 266.73/350.05 | 154.53/171.20 → 126.62/135.66 |
+| 2 | 8.13/124.63 → 9.56/42.95 | 10.03/70.75 → 9.35/59.35 | 9.98/43.31 → 16.66/83.32 | 9.46/70.96 → 8.86/42.26 |
+| 3 | 16.64/116.64 → 16.65/116.68 | 16.98/99.68 → 16.66/116.68 | 16.35/115.59 → 16.66/66.66 | 16.68/99.25 → 15.95/114.91 |
+| 4 | 16.64/16.64 → 16.66/16.66 | 16.68/16.68 → 16.65/16.65 | 16.64/16.64 → 16.66/16.66 | 16.66/16.66 → 16.65/16.65 |
+| 5 | 16.59/99.92 → 16.57/83.25 | 16.58/99.91 → 16.55/83.22 | 16.56/83.24 → 16.59/83.26 | 16.58/99.92 → 16.59/83.26 |
+| 6 | 16.65/16.65 → 16.65/16.65 | 16.65/16.65 → 16.64/16.64 | 16.66/16.66 → 16.65/16.65 | 16.66/16.66 → 16.63/16.63 |
+| 7 | 16.71/166.66 → 16.63/166.63 | 16.66/149.99 → 16.64/166.65 | 16.63/166.65 → 16.65/150.00 | 16.62/166.63 → 16.65/150.00 |
+| 8 | 16.67/16.67 → 16.63/16.63 | 16.64/16.64 → 16.62/16.62 | 16.64/16.64 → 16.69/16.69 | 16.64/16.64 → 16.63/16.63 |
+| 36 | 16.67/83.31 → 16.65/49.97 | 16.65/49.97 → 16.64/49.96 | 16.65/49.97 → 16.65/49.97 | 16.66/49.98 → 16.65/33.34 |
+
+Replay inputs under `tests/fixtures/cameras/`, in order
+
+```text
+panasonic_dc_gf10.JPG panasonic_lumix_gh5s.JPG wiki114054473.JPG
+canon_powershot_zoom.JPG powershot_pick.JPG sony_fx3.JPG
+sony_ilce_7sm3.JPG sony_zv_e1.JPG panasonic_dc_gh7.JPG
+canon_rec.JPG nikon_coolpix_w150.JPG panasonic_fz80d.JPG
+wiki81652598.JPG panasonic_dc_gf90.JPG panasonic_lumix_dc_gx800.JPG
+sony_rx0.JPG sony_rx0_ii.JPG panasonic_gf9.JPG
+panasonic_lumix_gx880.JPG DSCF1025.JPG fujifilm_finepix_xp120.JPG
+fujifilm_finepix_xp130.JPG fujifilm_finepix_xp140.JPG nikon_coolpix_a1000.JPG
+nikon_coolpix_b600.JPG nikon_coolpix_p1100.JPG nikon_coolpix_p950.JPG
+nikon_coolpix_w300.JPG nikon_p1000.JPG ricoh_wg_50.JPG
+ricoh_wg_80.JPG fujifilm_x_a20.JPG panasonic_lumix_lx100_ii.JPG
+lumix_tz300.JPG canon_eos_3000d.JPG canon_eos_4000d_native.JPG
+canon_rebel_t100.JPG panasonic_dc_g95.JPG panasonic_g100d.JPG
+panasonic_lumix_dc_tz90.JPG wiki194807752.JPG panasonic_fz82d.JPG
+panasonic_fz83.JPG sony_cyber_shot_hx99.JPG wiki106352086.JPG
+canon_ixus_185.JPG canon_ixus_190.JPG canon_powershot_sx430_is.JPG
+```
+
+</details>

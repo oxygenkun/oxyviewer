@@ -321,6 +321,19 @@ by 131.30 ms. The wait did not recur in the next four pairs.
 Neither experiment establishes a latency improvement. Windows
 requires a separate [backend check](2026-12-30-browse-platforms.md).
 
+For each of those 36 offscreen selections, compare the first sample
+at the largest `metal_bytes` with `FirstTileMerged` on the trace clock.
+Every sampled peak came 14.489–43.551 ms before that merge, with zero
+tile bytes, 11,599,872 atlas bytes and 7,186,560 logical image bytes.
+A reached 555,450,368 bytes on 18 selections. B reached 457,228,288
+on 17 and 424,476,672 on the second photo in pair 3. All 36 last
+samples followed `FullMerged` and held 130,965,504 tile bytes,
+15,826,944 atlas bytes and 297,730,048 Metal bytes. The first sample
+after each of the 24 switches had zero tile bytes and 19.06–62.03 MiB
+of Metal allocation. The measured difference is concentrated before
+tile delivery. Sampling can miss a short peak. Device allocations
+cannot establish physical residency or process RSS.
+
 ## One tag edited between grid batches
 
 The GPUI grid keeps a vocabulary while the user adds or removes one
