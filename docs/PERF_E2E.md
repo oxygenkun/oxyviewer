@@ -1140,6 +1140,16 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 cargo test --locked --workspace --features oxy-core/contracts --lib -- shutdown_releases_an_edit_waiting partial_batch_refreshes_written
 ```
 
+只改[慢读期间的摘要预热](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker)时，第一条复核读取受阻、选中详情和切目录。
+第二条检查旧唤醒失效、标记积压、胶片栏和最后不足一批的目录。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib -- selection_can_finish_while_another_path_blocks
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --bin oxyviewer-gpui -- \
+  warm_cursor_waits_for_the_latest_reader_wake background_summaries_wait_for_duplicate_marks \
+  filmstrip_summaries_use_the_new_viewport offscreen_thumbnails_resume_idle_summaries
+```
+
 已有两组窗口 JSON 时，可[离线逐次配对](research/2026-12-30-gpui-neighbors.md#pairing-saved-window-samples)。
 始终按「基线、候选」成对传入，即使录制先后顺序交替也一样。先用同一版本的重复记录检查波动。
 同一次调用使用相同的照片清单、窗口、机器与负载。按录制场景在 `--compare` 后加

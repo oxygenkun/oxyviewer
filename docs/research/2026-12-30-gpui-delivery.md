@@ -311,3 +311,40 @@ Peak RSS fell by 5.56–42.17 MiB in all 30 pairs. P50 / P95 went from
 from 1.12 / 1.19 to 1.08 / 1.12 s and wall time from 1.15 / 1.33 to
 1.13 / 1.33 s. Retain the memory change. Zoom latency remains
 unqualified for the first photo.
+
+## Summary reads awaiting a worker
+
+The [sequential cursor](../../apps/desktop-gpui/src/inspector/management.rs)
+can move on after receiving Loading and a tag summary. If a metadata
+reader is slow, the event inbox can be empty while the
+[Core queue](../../crates/oxy-core/src/resources/metadata.rs) grows.
+The inbox rule alone cannot throttle this case.
+
+The submitting worker checks the queue after each batch. More than
+32 pending paths pause the next sequential batch. Core registers a
+weak one-shot subscription under the same lock as that check. Removing
+a batch on a directory change, dequeuing to 32 or fewer, or stopping
+collects the subscriptions. Notification runs after unlocking. A
+replacement task and a directory reset cancel the old interest.
+Visible, selected, filtering, retry and committed edit work can still
+run. Other sources can add requests, so two batches are an upper
+bound for one idle sequential producer in isolation. This is a count
+of paths, separate from the completed inbox and byte limits.
+
+With the serial reader held at a path gate, two batches returned
+64 Loading entries. A change of directory scope removed 32 and woke
+only the live subscription. Another batch filled the queue again.
+Selected details returned with the reader still blocked. After release,
+the queue drained to the threshold without consuming projection events.
+The GPUI checks also replaced an already signalled subscription,
+then invalidated the current subscription during a reset. See the
+[focused checks](../PERF_E2E.md#网格与胶片栏快速检查).
+
+One 60 Hz window per build on the same 100 different camera JPEGs
+reached the end of both the thumbnail and summary passes. At around
+three seconds the sequential cursor was at 69 and 66 respectively.
+First grid took 160.11 → 165.47 ms and the warm callback took
+5,510.35 → 4,348.96 ms. Both retained all 100 thumbnails. Hot scroll
+P95 remained 16.69 ms with no repeat requests, errors, outstanding
+leases, pending reads or trace drops. This pair checks ordinary
+behavior. Only the blocked-reader test forces a slow path.

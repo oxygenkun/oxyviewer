@@ -1,6 +1,6 @@
 //! Metadata read and edit use cases, with application-owned write workers.
 use super::{
-    EditRefreshWindow, MetadataFacade,
+    EditRefreshWindow, MetadataFacade, SummaryWake,
     provider::{ExiftoolStatus, ProviderManager},
     types::{AssetDetailsResult, EmbeddedSyncOptions, EmbeddedSyncResult, MetadataPatch},
 };
@@ -57,6 +57,16 @@ impl Drop for EditingJob {
 }
 
 impl MetadataService {
+    pub const SUMMARY_BATCH: usize = MetadataQueue::SUMMARY_BATCH;
+
+    /// Check on the submitting worker after admitting a batch. If more than
+    /// one batch is queued, keep the returned handle until the next wake.
+    /// Dropping it cancels this view's interest. The one-shot callback runs
+    /// outside the queue lock and must not block a reader.
+    pub fn defer_warming(&self, wake: impl Fn() + Send + Sync + 'static) -> Option<SummaryWake> {
+        self.queue.defer_warming(wake)
+    }
+
     pub fn provider_status(
         self: &Arc<Self>,
     ) -> Result<Receiver<Result<ExiftoolStatus, String>>, String> {

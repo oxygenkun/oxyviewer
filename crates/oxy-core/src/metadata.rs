@@ -7,6 +7,7 @@ mod service;
 mod sidecar;
 pub mod types;
 use crate::files::sidecar_path;
+pub use crate::resources::metadata::SummaryWake;
 use crate::resources::types::{MetadataProjection, ResourceLoadStatus};
 use oxy_media::types::{AssetKind, CaptureMetadata, EditableMetadata, FocusInfo, PickLabel};
 pub use refresh::{EditRefresh, EditRefreshWindow};

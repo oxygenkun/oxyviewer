@@ -12,8 +12,8 @@ use oxy_core::{
         PickLabel, ResourceLoadStatus, TagPresence,
     },
     events::EditReceipt,
-    metadata::EditRefreshWindow,
-    tags::AssetTagSummary,
+    metadata::{EditRefreshWindow, MetadataService, SummaryWake},
+    tags::{AssetTagSummary, TagSummaries},
 };
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -26,6 +26,34 @@ const SCAN_DIRECTORY_LIMIT: usize = 64;
 // Keep bulk edits from running an entire folder's worth of UI work
 // before the selected photo or a ready tile gets another turn.
 pub(crate) const MARK_BATCH: usize = 256;
+
+struct SummaryRead {
+    tags: Result<TagSummaries, String>,
+    failure: Option<String>,
+    failed: BTreeSet<usize>,
+    projections: Vec<MetadataProjection>,
+    wait: Option<WarmWait>,
+}
+
+struct WarmWait {
+    interest: SummaryWake,
+    ready: async_channel::Receiver<()>,
+}
+
+impl WarmWait {
+    fn subscribe(service: &MetadataService) -> Option<Self> {
+        let (wake, ready) = async_channel::bounded(1);
+        let interest = service.defer_warming(move || {
+            let _ = wake.try_send(());
+        })?;
+        Some(Self { interest, ready })
+    }
+
+    async fn resume(self) {
+        let _ = self.ready.recv().await;
+        drop(self.interest);
+    }
+}
 
 #[derive(Default)]
 struct Changes {
@@ -242,11 +270,12 @@ pub struct Management {
     // Visible indices already admitted ahead of the sequential warm pass.
     ahead: BTreeSet<usize>,
     summary_task: Option<gpui::Task<()>>,
+    warm_wait: Option<gpui::Task<()>>,
     pub(crate) slow_details: bool,
     pub(crate) details_task: Option<gpui::Task<()>>,
 }
 impl Management {
-    const SUMMARY_BATCH: usize = 32;
+    const SUMMARY_BATCH: usize = MetadataService::SUMMARY_BATCH;
     const TAG_BATCH: usize = 64;
 
     // Offscreen thumbnail completions do not trigger a paint. Once there
@@ -443,6 +472,7 @@ impl Management {
         self.cursor = 0;
         self.ahead.clear();
         self.summary_task = None;
+        self.warm_wait = None;
         self.details_task = None;
         self.picker = None;
         self.tag_query.clear();
@@ -786,6 +816,25 @@ impl Viewer {
         }
     }
 
+    // Keep the normal summary task available to visible and selected reads.
+    // A queue wake must work even if no projection reaches the event inbox.
+    fn wait_for_reader(
+        &mut self,
+        wait: impl Future<Output = ()> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        let epoch = self.grid.epoch;
+        self.management.warm_wait = Some(cx.spawn(async move |this, cx| {
+            wait.await;
+            let _ = this.update(cx, |view, cx| {
+                if view.grid.epoch == epoch {
+                    view.management.warm_wait = None;
+                    view.notify_metadata(cx);
+                }
+            });
+        }));
+    }
+
     // One small batch at a time. Visible photos do not wait for their thumbnails.
     pub fn summaries(&mut self, cx: &mut Context<Self>) {
         let state = &mut self.management;
@@ -810,7 +859,10 @@ impl Viewer {
                 .session
                 .selected
                 .is_some_and(|i| next.contains(&i) && !state.ahead.contains(&i));
-            if !next.is_empty() && !selected_due && self.services.inbox.defer_summaries() {
+            if !next.is_empty()
+                && !selected_due
+                && (state.warm_wait.is_some() || self.services.inbox.defer_summaries())
+            {
                 state.cursor
             } else {
                 retained
@@ -885,7 +937,15 @@ impl Viewer {
                 return;
             }
             let tags = app.tags.summaries(paths).map_err(|e| e.to_string());
-            let _ = tx.try_send((tags, failure, failed, projections));
+            // Loading returns before the serial reader has actually read a
+            // photo. Check its backlog off the UI thread, outside path gates.
+            let _ = tx.try_send(SummaryRead {
+                tags,
+                failure,
+                failed,
+                projections,
+                wait: WarmWait::subscribe(&app.metadata_service),
+            });
         };
         if let Err(e) = self
             .services
@@ -906,15 +966,29 @@ impl Viewer {
                     return;
                 }
                 view.management.reading = false;
-                match result {
-                    Ok((Ok(summary), failure, failed, projections)) => {
+                let Ok(read) = result else {
+                    view.management.failed.extend(batch);
+                    view.management.tag_error = Some("Metadata reader stopped".into());
+                    view.management.notice = view.management.tag_error.clone();
+                    view.notify_metadata(cx);
+                    return;
+                };
+                // The reader can free space during a visible batch. Use its
+                // latest observation even if an earlier wake is still queued.
+                if let Some(wait) = read.wait {
+                    view.wait_for_reader(wait.resume(), cx);
+                } else {
+                    view.management.warm_wait = None;
+                }
+                match read.tags {
+                    Ok(summary) => {
                         let all = summary.vocabulary;
-                        view.management.failed.extend(failed);
+                        view.management.failed.extend(read.failed);
                         if !view.management.apply_summary_rows(
                             &mut view.session,
                             batch,
                             tag_revision,
-                            projections,
+                            read.projections,
                             summary.assets,
                         ) {
                             view.notify_metadata(cx);
@@ -950,19 +1024,14 @@ impl Viewer {
                             view.management.set_tags(all);
                             view.refresh_picker();
                         }
-                        if failure.is_some() {
-                            view.management.notice = failure;
+                        if read.failure.is_some() {
+                            view.management.notice = read.failure;
                         }
                     }
-                    Ok((Err(e), ..)) => {
+                    Err(e) => {
                         view.management.failed.extend(batch);
                         view.management.tag_error = Some(e.clone());
                         view.management.notice = Some(e);
-                    }
-                    Err(_) => {
-                        view.management.failed.extend(batch);
-                        view.management.tag_error = Some("Metadata reader stopped".into());
-                        view.management.notice = view.management.tag_error.clone();
                     }
                 }
                 view.notify_metadata(cx);

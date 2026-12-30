@@ -113,6 +113,9 @@ Visible grid and filmstrip summaries take priority over background batches.
 When only offscreen thumbnails finish, an idle metadata reader resumes
 at a batch of 32 or the end of the loaded prefix, including a partial
 last batch. This does not require a scroll or repaint for each thumbnail.
+When Core has more than 32 paths [waiting for a metadata reader](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker),
+GPUI pauses the next sequential batch until the queue falls to 32.
+Visible items, selection, filters and retries can still request their data.
 Selecting an unloaded grid or filmstrip photo puts its thumbnail first, even
 before layout reports the new viewport. A temporary Loupe priority applies
 only to that thumbnail. Queued work is promoted in place and active reads

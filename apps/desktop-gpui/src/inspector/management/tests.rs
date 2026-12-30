@@ -195,6 +195,84 @@ fn background_summaries_wait_for_duplicate_marks_and_resume_once() {
 
 #[cfg(feature = "quality-check")]
 #[test]
+fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
+    use crate::app::services::Services;
+    use gpui::AppContext;
+
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let cx = gpui::TestAppContext::single();
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            for i in 0..96 {
+                view.session.push(
+                    profile.paths().data_dir.join(format!("{i}.jpg")),
+                    Default::default(),
+                );
+                view.grid.images.insert(i, None);
+            }
+            view.grid.shown = false;
+            view.session.selected = Some(95);
+            view
+        })
+    });
+    let (tx, notifications) = async_channel::unbounded();
+    let _observer = cx.update(|cx| cx.observe(&model, move |_, _| tx.try_send(()).unwrap()));
+    let pause = || {
+        let (wake, ready) = async_channel::bounded(1);
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.wait_for_reader(
+                    async move {
+                        let _ = ready.recv().await;
+                    },
+                    cx,
+                );
+                view.summaries(cx);
+                assert_eq!(view.management.cursor, 0);
+                assert!(!view.management.reading);
+            })
+        });
+        wake
+    };
+    // A visible batch replaced a previous subscription before its wake ran.
+    let old = pause();
+    old.try_send(()).unwrap();
+    let current = pause();
+    cx.run_until_parked();
+    assert!(notifications.is_empty());
+    current.try_send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(notifications.len(), 1);
+    cx.read(|cx| assert!(model.read(cx).management.warm_wait.is_none()));
+
+    let _paused = pause();
+    cx.update(|cx| {
+        model.update(cx, |view, cx| {
+            // Selection, retries and committed tags still share a foreground turn.
+            view.session.selected = Some(3);
+            view.management.retry.insert(70);
+            view.management.dirty.insert(71);
+            view.summaries(cx);
+            assert_eq!(view.management.cursor, Management::SUMMARY_BATCH);
+            assert!(view.management.reading);
+            assert!(view.management.retry.is_empty() && view.management.dirty.is_empty());
+            view.grid.epoch += 1;
+            view.management.reset();
+            assert!(view.management.warm_wait.is_none());
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(notifications.len(), 1);
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
 fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
     use crate::app::services::{Services, isolate_preview_registry};
     use gpui::{AppContext, px, size};
