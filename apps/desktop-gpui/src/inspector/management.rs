@@ -2,7 +2,7 @@
 use crate::{
     Viewer,
     shell::drag::IndexOutcome,
-    workspace::{Filters, Session},
+    workspace::{Filters, Marks, Session},
 };
 use gpui::{Context, PromptLevel, Window};
 use oxy_core::{
@@ -38,10 +38,42 @@ pub(crate) fn edit_refresh_window(core: &OxyApp) -> EditRefreshWindow {
 
 struct MarkUpdate {
     state_revision: u64,
-    status: ResourceLoadStatus,
+    failed: bool,
     rating: Option<u8>,
     pick_label: Option<PickLabel>,
     color_label: Option<String>,
+}
+
+impl MarkUpdate {
+    // Keep the full projection on the selected stream. Loading has no
+    // marks to apply on either the summary or the ordinary event path.
+    fn from_projection(value: MetadataProjection) -> Option<(PathBuf, Self)> {
+        let failed = match value.status {
+            ResourceLoadStatus::Loading => return None,
+            ResourceLoadStatus::Ready => false,
+            ResourceLoadStatus::Error => true,
+        };
+        Some((
+            value.path,
+            Self {
+                state_revision: value.state_revision,
+                failed,
+                rating: value.rating,
+                pick_label: value.pick_label,
+                color_label: if failed { None } else { value.color_label },
+            },
+        ))
+    }
+
+    fn apply(self, marks: &mut Marks) -> bool {
+        !self.failed
+            && marks.apply_ready(
+                self.state_revision,
+                self.rating,
+                self.pick_label,
+                self.color_label.map(Cow::Owned),
+            )
+    }
 }
 
 fn color_bytes((mark, _): &(MarkUpdate, EditReceipt)) -> usize {
@@ -119,7 +151,7 @@ struct SummaryRead {
     tags: Result<TagSummaries, String>,
     failure: Option<String>,
     failed: BTreeSet<usize>,
-    projections: Vec<MetadataProjection>,
+    projections: Vec<(PathBuf, MarkUpdate)>,
     wait: Option<WarmWait>,
 }
 
@@ -293,25 +325,19 @@ impl Inbox {
         self.enqueue(|changes| changes.sync = Some(value));
     }
     pub fn projection(&self, value: MetadataProjection, receipt: EditReceipt) {
-        // The selected-photo stream keeps the full projection. This inbox
-        // only needs the revision, failure state and visible marks.
-        let update = MarkUpdate {
-            state_revision: value.state_revision,
-            status: value.status,
-            rating: value.rating,
-            pick_label: value.pick_label,
-            color_label: value.color_label,
+        let Some((path, update)) = MarkUpdate::from_projection(value) else {
+            return;
         };
         self.accumulate(|changes| {
             if changes
                 .projections
                 .entries
-                .get(&value.path)
+                .get(&path)
                 .is_none_or(|(old, _)| old.state_revision < update.state_revision)
             {
                 changes
                     .projections
-                    .insert(value.path, (update, receipt), color_bytes);
+                    .insert(path, (update, receipt), color_bytes);
             }
         });
     }
@@ -417,18 +443,19 @@ impl Management {
         session: &mut Session,
         batch: BTreeSet<usize>,
         tag_revision: usize,
-        projections: Vec<MetadataProjection>,
+        projections: Vec<(PathBuf, MarkUpdate)>,
         rows: Vec<AssetTagSummary>,
     ) -> bool {
         let mut updated = Vec::new();
-        for p in projections {
-            if p.status == ResourceLoadStatus::Error
-                && let Some(i) = session.index(&p.path)
-                && p.state_revision >= session.marks[i].revision
-            {
+        for (path, projection) in projections {
+            let Some(i) = session.index(&path) else {
+                continue;
+            };
+            let marks = &mut session.marks[i];
+            if projection.failed && projection.state_revision >= marks.revision {
                 self.failed.insert(i);
-            } else {
-                updated.extend(session.apply_projection(&p));
+            } else if projection.apply(marks) {
+                updated.push(i);
             }
         }
         // Metadata has its own revisions. Only the tags and vocabulary are stale.
@@ -882,19 +909,12 @@ impl Viewer {
             if projection.state_revision < marks.revision {
                 continue;
             }
-            redraw |= if projection.status == ResourceLoadStatus::Error {
+            redraw |= if projection.failed {
                 self.management.failed.insert(i)
             } else {
                 self.management.failed.remove(&i)
             };
-            if projection.status == ResourceLoadStatus::Ready
-                && marks.apply_ready(
-                    projection.state_revision,
-                    projection.rating,
-                    projection.pick_label,
-                    projection.color_label.map(Cow::Owned),
-                )
-            {
+            if projection.apply(marks) {
                 updated.push(i);
             }
         }
@@ -1019,7 +1039,8 @@ impl Viewer {
                 }
                 if requests.contains(&i) {
                     match app.metadata_service.request(vec![path.clone()], priority) {
-                        Ok(result) => projections.extend(result),
+                        Ok(result) => projections
+                            .extend(result.into_iter().filter_map(MarkUpdate::from_projection)),
                         Err(e) => {
                             failed.insert(i);
                             failure = Some(e);

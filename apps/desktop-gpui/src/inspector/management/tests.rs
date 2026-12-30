@@ -725,6 +725,42 @@ fn committed_tag_merges_unsorted_targets_and_rechecks_existing_assignments() {
 }
 
 #[test]
+fn summary_rows_drop_loading_but_preserve_failures_and_ready_marks() {
+    let (tx, wake) = async_channel::bounded(1);
+    let inbox = Inbox::new(tx);
+    let mut loading = colored_mark("a.jpg", 1, 256);
+    loading.status = ResourceLoadStatus::Loading;
+    inbox.projection(loading.clone(), None);
+    assert!(wake.is_empty() && inbox.take(None).is_none());
+    let pending: Vec<_> = (0..Management::SUMMARY_BATCH)
+        .filter_map(|_| MarkUpdate::from_projection(loading.clone()))
+        .collect();
+    assert!(pending.is_empty() && pending.capacity() == 0);
+
+    let mut failed = colored_mark("b.jpg", 3, 1024);
+    failed.status = ResourceLoadStatus::Error;
+    failed.error = Some("failed".repeat(512));
+    let mut stale = failed.clone();
+    stale.path = "a.jpg".into();
+    let ready = colored_mark("a.jpg", 4, 4096);
+    let color = ready.color_label.as_ref().unwrap().as_ptr();
+    let rows = [loading, ready, failed, stale]
+        .into_iter()
+        .filter_map(MarkUpdate::from_projection)
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 3);
+    assert!(rows[1].1.color_label.is_none());
+    let mut session = Session::default();
+    session.add(vec!["a.jpg".into(), "b.jpg".into()]);
+    let mut state = Management::default();
+    assert!(state.apply_summary_rows(&mut session, [0, 1].into(), 0, rows, vec![]));
+    assert_eq!(session.marks[0].revision, 4);
+    assert_eq!(session.marks[0].color.as_ref().unwrap().as_ptr(), color);
+    assert_eq!(session.marks[1].rating, 0);
+    assert_eq!(state.failed, [1].into());
+}
+
+#[test]
 fn summary_rows_filter_final_marks_and_keep_metadata_when_tags_are_stale() {
     let mut session = Session::default();
     session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
@@ -738,16 +774,19 @@ fn summary_rows_filter_final_marks_and_keep_metadata_when_tags_are_stale() {
     session.matches_changed_from = None;
 
     let mut state = Management::default();
-    let projection = |path: &str, rating, state_revision| MetadataProjection {
-        path: path.into(),
-        source_revision: "source".into(),
-        state_revision,
-        valid_at: 1,
-        status: ResourceLoadStatus::Ready,
-        rating: Some(rating),
-        color_label: None,
-        pick_label: None,
-        error: None,
+    let projection = |path: &str, rating, state_revision| {
+        MarkUpdate::from_projection(MetadataProjection {
+            path: path.into(),
+            source_revision: "source".into(),
+            state_revision,
+            valid_at: 1,
+            status: ResourceLoadStatus::Ready,
+            rating: Some(rating),
+            color_label: None,
+            pick_label: None,
+            error: None,
+        })
+        .unwrap()
     };
     let row = |path: &str, ids, embedded_version| AssetTagSummary {
         path: path.into(),

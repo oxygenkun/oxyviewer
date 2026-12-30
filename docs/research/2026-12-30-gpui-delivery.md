@@ -678,3 +678,35 @@ changes. On 100 distinct local JPEGs the first grid callbacks were
 or trace loss. All 40 scale comparisons in the separate Metal quality
 check reported zero mismatches. This single pair checks continuity.
 It cannot establish a speedup or a 120 Hz budget.
+
+### Filtering the summary reply
+
+The summary task used to send its entire immediate result back alongside
+the tag rows. Initial Loading results reached the UI even though they
+could neither update marks nor record a failure. The worker now uses
+the [same conversion](../../apps/desktop-gpui/src/inspector/management.rs)
+as the ordinary inbox. It omits Loading, keeps the revision and failure
+flag for errors, and moves the color of a Ready mark without a second
+string allocation. Selected-photo updates still carry the complete
+projection. Nothing changes when requesting the read or applying tag rows.
+
+In `summary_rows_drop_loading` a 32-entry Loading batch leaves an empty
+mark vector with zero capacity. The mixed batch retains the Ready color
+allocation, records one error, and ignores a stale error. These checks
+cover the transfer to the UI. Core requests and tag replies still exist.
+The focused GPUI group ran 13 tests in 0.37 s with the optional 515-path
+run excluded.
+
+Two short 100-JPEG window pairs compare the preceding batch limits (A)
+with the filtered summary (B). Times are ms. Background changes specific
+to Windows were present in the workspace during the second macOS build.
+
+| Order | First grid A | First grid B | Warm A | Warm B | Hot scroll P95 A / B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BA | 137.83 | 289.39 | 4337.95 | 5872.92 | 16.69 / 16.69 |
+| AB | 172.64 | 147.58 | 4522.82 | 4347.65 | 16.69 / 16.69 |
+
+The first B run was slower to warm. This did not repeat in reverse
+order. Keep both runs and make no claim about warm-up speed. All four
+retained 100 thumbnails with zero repeat requests, errors, outstanding
+reads and leases. No measured scroll interval exceeded two frames.

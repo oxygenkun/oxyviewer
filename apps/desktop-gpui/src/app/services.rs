@@ -396,9 +396,7 @@ impl Selection {
                             (active.request.id, value.clone())
                         });
                     drop(slot);
-                    if value.status != oxy_core::contracts::ResourceLoadStatus::Loading {
-                        inbox.projection(value, receipt);
-                    }
+                    inbox.projection(value, receipt);
                     if let Some(update) = selected {
                         let _ = updates.force_send(update);
                     }
