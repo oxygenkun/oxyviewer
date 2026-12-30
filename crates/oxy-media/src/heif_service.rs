@@ -1,6 +1,7 @@
 mod dct_cache;
 mod store_observer;
 mod tile_cache;
+pub use store_observer::HeifStoreUsage;
 
 use crate::types::{
     HeifBackendKind, HeifCapabilities, HeifDecodeSession, HeifDecodeStatus, HeifDiagnostics,
@@ -635,7 +636,7 @@ impl HeifDecodeService {
         if cancelled.load(Ordering::Acquire) || !active_matches(&state, session) {
             return false;
         }
-        state.tiles.insert(
+        state.store_tile(
             (session.id.clone(), session.generation, x, y),
             StoredTile::Ready(tile),
         );
@@ -669,7 +670,7 @@ impl HeifDecodeService {
                 return false;
             }
             _notice = state.observe_publication();
-            state.tiles.insert(
+            state.store_tile(
                 (session.id.clone(), session.generation, event.x, event.y),
                 tile,
             );
@@ -760,7 +761,7 @@ impl HeifDecodeService {
         let tile = state
             .tiles
             .remove(&(session.to_owned(), generation, x, y))?;
-        let notice = state.observe_taken();
+        let notice = state.observe_removal(&tile);
         drop(state);
         drop(notice);
         Some(tile)
@@ -1422,7 +1423,11 @@ mod tests {
     fn native_session_cancel_after_camera_publication() {
         let fixture = crate::sony_hif_fixture().expect("set OXY_HIF_FIXTURE");
         let cache = tempfile::tempdir().unwrap();
-        let service = HeifDecodeService::default();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let service =
+            HeifDecodeService::with_store_usage_observer(move |_, _, reason, _, usage| {
+                tx.send((reason, usage)).unwrap();
+            });
         let session = service.begin(&fixture, cache.path(), 1, false).unwrap();
         let bytes = || {
             let state = service.state.lock().unwrap();
@@ -1440,6 +1445,7 @@ mod tests {
                 })
                 .sum::<usize>()
         };
+        let mut unread_at_cancel = 0;
         let mut first = None;
         service
             .decode_with_backend(
@@ -1456,6 +1462,7 @@ mod tests {
                 },
                 |_| {
                     let unread = bytes();
+                    unread_at_cancel = unread;
                     assert!(unread > 0);
                     assert!(service.cancel(&session.id));
                     let retained = bytes();
@@ -1465,6 +1472,11 @@ mod tests {
             )
             .unwrap();
         assert!(first.is_some());
+        let (reason, usage) = rx.try_recv().unwrap();
+        assert_eq!(reason, "cancelled");
+        assert_eq!(usage.unread_bytes, unread_at_cancel);
+        assert!(usage.peak_bytes >= unread_at_cancel);
+        assert_eq!(usage.shared_frame_bytes, 0);
     }
 
     fn interrupt_session_cache_wait(interval: Duration, delay: Duration) -> Duration {

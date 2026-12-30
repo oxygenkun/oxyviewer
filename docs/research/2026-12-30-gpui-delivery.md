@@ -158,3 +158,38 @@ verification remains [open](2026-12-30-browse-platforms.md).
 The Release Metal quality check matched the saved workspace baseline
 and all 40 GPU readback cases. Mean channel differences between HIF
 artifact and native paths were 0.896, 0.768 and 0.992 on the 0–255 scale.
+
+## Unread HEIF payloads
+
+The native HEIF store sits before the GPUI Full queue. A service with
+tracing enabled updates counts at insertion, replacement and removal,
+without walking the map. The existing notice reports them after both
+the state and publication locks are released. It uses actual payload
+lengths for JPEG and RGBA. Multiple regions in a session can share
+a single immutable Display frame. Count it once until its last region
+leaves. The cache writer and a reader can still own pixel data after
+removal. Allocator overhead, codec working buffers and GPU textures are
+outside these counts.
+
+Repeat the three-file Release replay above, once per sharpening setting.
+The original 24 MiB queue filled on each photo with sharpening off.
+
+| Photo | Unsharpened peak entries | Peak payload in bytes | Sharpened peak entries | Shared frame in bytes |
+| --- | ---: | ---: | ---: | ---: |
+| 449 | 85 | 76,677,120 | 139 | 130,965,504 |
+| 511 | 92 | 86,310,912 | 139 | 130,965,504 |
+| 526 | 85 | 73,293,824 | 139 | 130,965,504 |
+
+In these sharpened runs the shared frame accounts for the entire
+payload peak. Each of the six stores emptied through single-consumer
+reads. With `--perf-rapid` at 80 ms the first two selections cancelled
+before any publication. The last peaked at 85 tiles and 73,293,824
+bytes. No lease, read or trace loss remained. The separate cancellation
+test on 449 took only the first tile. The observer's discarded bytes
+matched the independent sum of 129,916,928 before the store emptied.
+
+These measurements cannot be added to the separate queue peaks.
+The producer currently holds the decode permit while cropping regions.
+Waiting there for UI consumption could block the next selection. Any
+future limit must also preserve cancellation before a reader starts,
+cache ownership and the [earlier focus constraint](2026-12-29-heif-delivery.md#rejected-sharing-without-sharpening).

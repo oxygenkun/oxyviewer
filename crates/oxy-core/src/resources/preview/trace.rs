@@ -89,13 +89,19 @@ pub(crate) fn heif_service() -> oxy_media::HeifDecodeService {
     if !enabled() {
         return oxy_media::HeifDecodeService::default();
     }
-    oxy_media::HeifDecodeService::with_store_observer(|session, generation, reason, discarded| {
-        record(|| {
-            format!(
-                "event=heif_store_released session={session} generation={generation} reason={reason} discarded={discarded}"
-            )
-        });
-    })
+    oxy_media::HeifDecodeService::with_store_usage_observer(
+        |session, generation, reason, discarded, usage| {
+            record(|| {
+                format!(
+                    "event=heif_store_released session={session} generation={generation} reason={reason} discarded={discarded} peak_tiles={} peak_bytes={} discarded_bytes={} shared_frame_bytes={}",
+                    usage.peak_tiles,
+                    usage.peak_bytes,
+                    usage.unread_bytes,
+                    usage.shared_frame_bytes,
+                )
+            });
+        },
+    )
 }
 
 pub(crate) fn record(line: impl FnOnce() -> String) {

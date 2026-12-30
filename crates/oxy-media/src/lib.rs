@@ -55,7 +55,7 @@ pub use decode_control::{DecodeBudgetStats, DecodePoolStats, decode_budget_stats
 pub use error::MediaError;
 pub use formats::is_hsp;
 pub use heif_service::{
-    HeifDecodeService, HeifTile, HeifTileAccess, HeifTileData, HeifTilePublication,
+    HeifDecodeService, HeifStoreUsage, HeifTile, HeifTileAccess, HeifTileData, HeifTilePublication,
 };
 pub use media_source::{DisplayDimensions, EncodedDimensions, ImageDimensions, dimensions};
 pub use pipeline::dispatcher::{

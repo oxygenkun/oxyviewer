@@ -1218,6 +1218,10 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 - `tileStore.requestToReleaseMs` 截止到原生仓库确认归还。单次取用的 `taken` 要求已完成发布且全部取走，
   `cancelled` 表示取消时清空，`discarded` 为丢弃的未取块数。`Shared` 取消后仍可读取，
   直到 `replaced` 或 `shutdown`。采样结束前无归还证据则留空。不能用它推断显示纹理或 GPU 已释放。
+  [未领瓦片](research/2026-12-30-gpui-delivery.md#unread-heif-payloads)的 `tileStore.peakTiles` 与 `peakBytes` 是同一代会话各自的最高值。
+  `discardedBytes` 为归还时丢弃的有效载荷。`sharedFrameBytes` 已含在字节峰值里。同一张 Metal 显示帧只计一次。
+  旧记录或计量不完整时省略四项，零值表示实际观测。不要与独立的 GPUI 发送队列峰值相加。
+  仅改报告时跑 `node --test --test-name-pattern='HEIF.*store|HEIF payload' tests/perf/preview-work.test.mjs`。
 - [`neighborProducers`](research/2026-12-29-browse-admission.md#matching-neighbor-work-to-the-selection)
   按唯一发起入队的选择记录已启动的邻图 Full。命中或加入同一作业不会重复归属。
   [同一张 RAW 从第二顺位变为最近邻](research/2026-12-30-gpui-return.md#one-development-for-two-consecutive-neighbors)时，

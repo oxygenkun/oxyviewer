@@ -1,15 +1,47 @@
 //! Optional diagnostics for ownership of published tiles. The cache encoder
 //! and a reader that has already taken a tile may still own the same pixels.
 
-use super::{ActiveSession, HeifDecodeService, HeifTileAccess, ServiceState};
+use super::{
+    ActiveSession, HeifDecodeService, HeifTileAccess, HeifTileData, ServiceState, StoredTile,
+};
 use std::sync::{Arc, OnceLock};
 
-type Callback = dyn Fn(&str, u64, &'static str, usize) + Send + Sync;
+type Callback = dyn Fn(&str, u64, &'static str, usize, HeifStoreUsage) + Send + Sync;
+
+/// Payload visible through one session's tile store. The two peaks are
+/// independent. Shared display bytes are already included in the byte peak.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HeifStoreUsage {
+    pub peak_tiles: usize,
+    pub peak_bytes: usize,
+    pub unread_bytes: usize,
+    pub shared_frame_bytes: usize,
+}
+
+enum Payload {
+    Tile(usize),
+    Display(usize),
+}
+
+fn payload(tile: &StoredTile) -> Payload {
+    match tile {
+        StoredTile::Ready(tile) => match &tile.payload {
+            HeifTileData::Rgba { bytes, .. } | HeifTileData::Jpeg(bytes) => {
+                Payload::Tile(bytes.len())
+            }
+        },
+        #[cfg(target_os = "macos")]
+        StoredTile::Native(image) => Payload::Tile(image.as_raw().len()),
+        StoredTile::Display { image, .. } => Payload::Display(image.as_bytes().len()),
+    }
+}
 
 pub(super) struct Observer {
     callback: Arc<Callback>,
     current: Option<Arc<Notice>>,
     complete: bool,
+    usage: HeifStoreUsage,
+    display_refs: usize,
 }
 
 // A release may race a publication, or happen inside its callback. Both
@@ -18,26 +50,55 @@ pub(super) struct Notice {
     callback: Arc<Callback>,
     id: String,
     generation: u64,
-    release: OnceLock<(&'static str, usize)>,
+    release: OnceLock<(&'static str, usize, HeifStoreUsage)>,
 }
 
 impl Drop for Notice {
     fn drop(&mut self) {
-        if let Some(&(reason, unread)) = self.release.get() {
+        if let Some(&(reason, unread, usage)) = self.release.get() {
             // Diagnostics must not turn a completed publication into a failure,
             // including when releasing a guard during unwinding.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (self.callback)(&self.id, self.generation, reason, unread);
+                (self.callback)(&self.id, self.generation, reason, unread, usage);
             }));
         }
     }
 }
 
 impl Observer {
+    fn added(&mut self, item: Payload, count: usize) {
+        let usage = &mut self.usage;
+        match item {
+            Payload::Tile(bytes) => usage.unread_bytes += bytes,
+            Payload::Display(bytes) => {
+                // All Display regions in one session point at the same frame.
+                if self.display_refs == 0 {
+                    usage.unread_bytes += bytes;
+                    usage.shared_frame_bytes = bytes;
+                }
+                self.display_refs += 1;
+            }
+        }
+        usage.peak_tiles = usage.peak_tiles.max(count);
+        usage.peak_bytes = usage.peak_bytes.max(usage.unread_bytes);
+    }
+
+    fn removed(&mut self, tile: &StoredTile) {
+        match payload(tile) {
+            Payload::Tile(bytes) => self.usage.unread_bytes -= bytes,
+            Payload::Display(bytes) => {
+                self.display_refs -= 1;
+                if self.display_refs == 0 {
+                    self.usage.unread_bytes -= bytes;
+                }
+            }
+        }
+    }
+
     fn release(&mut self, reason: &'static str, unread: usize) -> Option<Arc<Notice>> {
         // Only the owner under the store lock can claim this session.
         let notice = self.current.take()?;
-        let _ = notice.release.set((reason, unread));
+        let _ = notice.release.set((reason, unread, self.usage));
         Some(notice)
     }
 }
@@ -51,17 +112,45 @@ impl HeifDecodeService {
     pub fn with_store_observer(
         observer: impl Fn(&str, u64, &'static str, usize) + Send + Sync + 'static,
     ) -> Self {
+        Self::with_store_usage_observer(move |id, generation, reason, unread, _| {
+            observer(id, generation, reason, unread);
+        })
+    }
+
+    /// Report the high water marks and remaining payload at the same release.
+    pub fn with_store_usage_observer(
+        observer: impl Fn(&str, u64, &'static str, usize, HeifStoreUsage) + Send + Sync + 'static,
+    ) -> Self {
         let mut service = Self::default();
         service.state.get_mut().unwrap().observer = Some(Box::new(Observer {
             callback: Arc::new(observer),
             current: None,
             complete: false,
+            usage: HeifStoreUsage::default(),
+            display_refs: 0,
         }));
         service
     }
 }
 
 impl ServiceState {
+    pub(super) fn store_tile(&mut self, key: (String, u64, u32, u32), tile: StoredTile) {
+        let Some(observer) = self.observer.as_mut() else {
+            self.tiles.insert(key, tile);
+            return;
+        };
+        let item = payload(&tile);
+        if let Some(previous) = self.tiles.insert(key, tile) {
+            observer.removed(&previous);
+        }
+        observer.added(item, self.tiles.len());
+    }
+
+    pub(super) fn observe_removal(&mut self, tile: &StoredTile) -> Option<Arc<Notice>> {
+        self.observer.as_mut()?.removed(tile);
+        self.observe_taken()
+    }
+
     pub(super) fn observe_replacement(&mut self, next: &ActiveSession) -> Option<Arc<Notice>> {
         let observer = self.observer.as_mut()?;
         let previous = observer.release("replaced", self.tiles.len());
@@ -72,6 +161,8 @@ impl ServiceState {
             release: OnceLock::new(),
         }));
         observer.complete = false;
+        observer.usage = HeifStoreUsage::default();
+        observer.display_refs = 0;
         previous
     }
 
@@ -176,6 +267,95 @@ mod tests {
                 stride: 4,
                 bytes: Arc::from([1, 2, 3, 255]),
             },
+        }
+    }
+
+    #[test]
+    fn usage_tracks_replaced_payloads_and_resets_after_a_session_change() {
+        let (tx, rx) = mpsc::channel();
+        let service =
+            HeifDecodeService::with_store_usage_observer(move |_, generation, reason, n, usage| {
+                tx.send((generation, reason, n, usage)).unwrap();
+            });
+        let (first, flag) = install(&service, 1, HeifTileAccess::Shared);
+        let put = |x, value| assert!(service.insert_tile_if_current(&first, &flag, x, 0, value));
+        put(0, tile());
+        put(1, tile());
+        put(
+            0,
+            HeifTile {
+                payload: HeifTileData::Jpeg(Arc::from([1, 2, 3])),
+                ..tile()
+            },
+        );
+        assert!(service.tile(&first.id, 1, 0, 0).is_some());
+        assert!(service.cancel(&first.id));
+        assert!(rx.try_recv().is_err());
+        let (next, _) = install(&service, 2, HeifTileAccess::Take);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (
+                1,
+                "replaced",
+                2,
+                HeifStoreUsage {
+                    peak_tiles: 2,
+                    peak_bytes: 8,
+                    unread_bytes: 7,
+                    shared_frame_bytes: 0,
+                }
+            )
+        );
+        assert!(service.cancel(&next.id));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            (2, "cancelled", 0, HeifStoreUsage::default())
+        );
+    }
+
+    #[test]
+    fn usage_counts_one_display_frame_until_its_last_region_leaves() {
+        let (tx, rx) = mpsc::channel();
+        let service = HeifDecodeService::with_store_usage_observer(move |_, _, _, n, usage| {
+            tx.send((n, usage)).unwrap();
+        });
+        let image = Arc::new(DynamicImage::ImageRgba8(RgbaImage::new(2, 1)));
+        for generation in 1..=2 {
+            let (session, flag) = install(&service, generation, HeifTileAccess::Take);
+            for x in 0..2 {
+                assert!(service.publish_tile_if_current(
+                    &session,
+                    &flag,
+                    StoredTile::Display {
+                        image: Arc::clone(&image),
+                        width: 1,
+                        height: 1
+                    },
+                    tile_event(&session, x, 0, 1, 1, false),
+                    &mut |_| {},
+                ));
+            }
+            assert!(
+                service
+                    .take_tile(&session.id, generation + 1, 0, 0)
+                    .is_none()
+            );
+            for x in 0..generation as u32 {
+                assert!(service.take_tile(&session.id, generation, x, 0).is_some());
+            }
+            assert!(service.cancel(&session.id));
+            assert_eq!(
+                rx.try_recv().unwrap(),
+                (
+                    2 - generation as usize,
+                    HeifStoreUsage {
+                        peak_tiles: 2,
+                        peak_bytes: 8,
+                        unread_bytes: if generation == 1 { 8 } else { 0 },
+                        shared_frame_bytes: 8,
+                    }
+                )
+            );
         }
     }
 

@@ -227,6 +227,16 @@ function consumerWithdrawal(events) {
 }
 
 const storeKey = row => row.session + "/" + row.generation;
+const storeSizeFields = ["peak_tiles", "peak_bytes", "discarded_bytes", "shared_frame_bytes"];
+
+// The two maxima can occur at different times. Shared display pixels
+// already contribute once to the payload while any crop remains unread.
+function storeSizes(end, discarded) {
+  const [peakTiles, peakBytes, discardedBytes, sharedFrameBytes] = storeSizeFields.map(key => quantity(end[key]));
+  if (!(discarded <= peakTiles && discardedBytes <= peakBytes && sharedFrameBytes <= peakBytes) ||
+      (peakTiles === 0 && peakBytes !== 0) || (discarded === 0 && discardedBytes !== 0)) return;
+  return { peakTiles, peakBytes, discardedBytes, sharedFrameBytes };
+}
 
 // Store release can precede worker exit (Take) or follow it by a later
 // session (Shared). A store binding alone cannot establish a release.
@@ -248,7 +258,8 @@ function tileStoreTiming(request, start, store, stores) {
       !["taken", "cancelled", "replaced", "shutdown"].includes(reason) ||
       (access === "Shared" && (reason === "taken" || reason === "cancelled")) ||
       (reason === "taken" && count !== 0)) return unknown;
-  return { access, requestToReleaseMs: (released - requested) / 1000, reason, discarded: count };
+  return { access, requestToReleaseMs: (released - requested) / 1000, reason, discarded: count,
+    ...storeSizes(ends[0], count) };
 }
 
 // A native HEIF session can stream before decode finishes. Keep producer and
@@ -301,12 +312,22 @@ function heifSessions(rows) {
   return sessions;
 }
 
+function traceFields(fields) {
+  const row = Object.fromEntries(fields);
+  // Object.fromEntries otherwise silently picks the last repeated field.
+  if (Object.keys(row).length !== fields.length || fields.some(parts => parts.length !== 2)) row.malformed = true;
+  return row;
+}
+
 function previewRows(lines) {
   return lines.filter(line => line.startsWith("preview_trace ")).map(line => {
     const fields = line.split(" ").slice(1).map(field => field.split("="));
-    const row = Object.fromEntries(fields);
-    // Object.fromEntries otherwise silently picks the last repeated field.
-    if (Object.keys(row).length !== fields.length || fields.some(parts => parts.length !== 2)) row.malformed = true;
+    const row = traceFields(fields);
+    // A broken optional size field must not invalidate independent timings.
+    // Revalidate the release itself including its session and generation.
+    if (row.malformed && row.event === "heif_store_released") {
+      return traceFields(fields.filter(([key]) => !storeSizeFields.includes(key)));
+    }
     return row;
   });
 }

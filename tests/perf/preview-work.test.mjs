@@ -690,6 +690,65 @@ test("matches HEIF tile stores across reordered rows without treating worker exi
   assert.equal(nativeZoomSessions(lines.with(-1, "preview_trace dropped=1")).heif.size, 0);
 });
 
+test("keeps HEIF payload peaks with the released generation and counts one shared display frame", () => {
+  const next = storeEvents.map(line => line.replace("full-7", "full-8").replace("generation=8", "generation=9"));
+  const events = [...storeEvents, ...next,
+    taken + " peak_tiles=12 peak_bytes=4096 discarded_bytes=0 shared_frame_bytes=4096",
+    "610 event=heif_store_released session=heif-1 generation=9 reason=cancelled discarded=2" +
+      " peak_tiles=4 peak_bytes=320 discarded_bytes=96 shared_frame_bytes=0"];
+  const lines = nativeTrace(...events.toReversed());
+  const { heif } = nativeZoomSessions(lines);
+  assert.deepEqual(heif.get("full-7").timings.tileStore, {
+    access: "Take", requestToReleaseMs: 0.4, reason: "taken", discarded: 0,
+    peakTiles: 12, peakBytes: 4096, discardedBytes: 0, sharedFrameBytes: 4096,
+  });
+  assert.deepEqual(heif.get("full-8").timings.tileStore, {
+    access: "Take", requestToReleaseMs: 0.51, reason: "cancelled", discarded: 2,
+    peakTiles: 4, peakBytes: 320, discardedBytes: 96, sharedFrameBytes: 0,
+  });
+  for (const session of summarizeTrace(lines).heifSessions) {
+    assert.deepEqual(session, heif.get("full-" + session.selection).timings);
+  }
+  const empty = nativeTrace(...storeEvents, taken.replace("taken", "shutdown") +
+    " peak_tiles=0 peak_bytes=0 discarded_bytes=0 shared_frame_bytes=0");
+  assert.deepEqual(summarizeTrace(empty).heifSessions[0].tileStore, {
+    access: "Take", requestToReleaseMs: 0.4, reason: "shutdown", discarded: 0,
+    peakTiles: 0, peakBytes: 0, discardedBytes: 0, sharedFrameBytes: 0,
+  });
+  // A reusable protocol store can hold independent tiles, while one
+  // native consumer can still discard several crops of one Display frame.
+  const retired = taken.replace("taken discarded=0", "replaced discarded=3") +
+    " peak_tiles=3 peak_bytes=768 discarded_bytes=768 shared_frame_bytes=";
+  for (const [access, bytes] of [["Shared", 0], ["Take", 768]]) {
+    const rows = nativeTrace(...storeEvents.map(line => line.replace("Take", access)), retired + bytes);
+    assert.deepEqual(summarizeTrace(rows).heifSessions[0].tileStore, {
+      access, requestToReleaseMs: 0.4, reason: "replaced", discarded: 3,
+      peakTiles: 3, peakBytes: 768, discardedBytes: 768, sharedFrameBytes: bytes,
+    });
+  }
+});
+
+test("ignores malformed HEIF store sizes without losing release timing or accepting a different store", () => {
+  const release = taken.replace("taken discarded=0", "replaced discarded=3");
+  const sizes = " peak_tiles=5 peak_bytes=320 discarded_bytes=96 shared_frame_bytes=0";
+  const read = (...lines) => nativeZoomSessions(nativeTrace(...storeEvents, ...lines)).heif.get("full-7")?.timings.tileStore;
+  const previous = read(release);
+  for (const extra of [sizes.replace(" peak_tiles=5", ""), sizes.replace("=5", "=2"),
+    sizes.replace("=320", "=-1"), sizes.replace("=96", "=321"), sizes.replace("=96", "=0.5"),
+    sizes.replace("=0", "=321"), sizes.replace("=320", "=9007199254740992"), sizes.replace("=0", "=NaN"),
+    sizes + " peak_bytes=320", sizes.replace("=5", "==5"), sizes.replace("=96", "")]) {
+    assert.deepEqual(read(release + extra), previous);
+    assert.deepEqual(summarizeTrace(nativeTrace(...storeEvents, release + extra)).heifSessions[0].tileStore, previous);
+  }
+  assert.deepEqual(read(taken + sizes), read(taken));
+  assert.deepEqual(read(taken + sizes.replace("=96", "=0").replace("=5", "=0")), read(taken));
+  for (const end of [release.replace("heif-1", "heif-2"), release.replace("generation=8", "generation=9")]) {
+    assert.deepEqual(read(end + sizes), read());
+  }
+  assert.deepEqual(read(release + sizes, release + sizes), read());
+  assert.equal(read(release + sizes + " generation=8 peak_bytes=320"), undefined);
+});
+
 test("omits ambiguous store bindings and leaves an unverified HEIF release unknown", () => {
   const read = (...events) => nativeZoomSessions(nativeTrace(...events)).heif.get("full-7").timings;
   const [request, start, store] = storeEvents;
