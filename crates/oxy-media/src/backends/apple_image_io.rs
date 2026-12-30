@@ -7,7 +7,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     os::unix::ffi::OsStrExt,
     path::Path,
-    ptr, slice,
+    ptr,
 };
 
 // ImageIO can report a successful JPEG finalize while concurrent operations on
@@ -43,8 +43,8 @@ unsafe extern "C" {
         hdr_min_pixels: u32,
         context: *const c_void,
         cancelled: extern "C" fn(*const c_void) -> bool,
-        pixels: *mut *mut u8,
-        pixels_len: *mut usize,
+        output: *mut c_void,
+        allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut u8,
         width: *mut u32,
         height: *mut u32,
     ) -> i32;
@@ -76,7 +76,6 @@ unsafe extern "C" {
         width: u32,
         height: u32,
     ) -> i32;
-    fn oxy_apple_image_io_free(pixels: *mut u8);
 }
 
 pub(crate) fn cached_jpeg(bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
@@ -212,15 +211,18 @@ pub(crate) fn decode_heif_bytes(
     Ok(image)
 }
 
-// ImageIO owns this allocation until a successful decode hands it to us.
-// A superseded Full should never allocate a second full-size Rust buffer.
-struct NativePixels(*mut u8);
-impl Drop for NativePixels {
-    fn drop(&mut self) {
-        // SAFETY: Non-null output of the successful native decode,
-        // released exactly once using the paired allocator.
-        unsafe { oxy_apple_image_io_free(self.0) };
+// The decoder knows the transformed dimensions only after opening the
+// source. Give it the final, zeroed Rust buffer at that point. Allocation
+// failure must still return a native error without unwinding across C.
+unsafe extern "C" fn allocate_output(output: *mut c_void, len: usize) -> *mut u8 {
+    // SAFETY: read_rgba8_bytes lends its local Vec exclusively to this
+    // synchronous callback. A second call cannot invalidate a live pointer.
+    let pixels = unsafe { &mut *output.cast::<Vec<u8>>() };
+    if len == 0 || !pixels.is_empty() || pixels.try_reserve_exact(len).is_err() {
+        return ptr::null_mut();
     }
+    pixels.resize(len, 0);
+    pixels.as_mut_ptr()
 }
 
 extern "C" fn poll_cancelled<F: Fn() -> bool>(context: *const c_void) -> bool {
@@ -240,12 +242,12 @@ fn read_rgba8_bytes<F: Fn() -> bool>(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    let mut pixels = ptr::null_mut();
-    let mut pixels_len = 0;
+    let mut pixels = Vec::<u8>::new();
     let mut width = 0;
     let mut height = 0;
-    // SAFETY: All buffers, outputs and the cancellation callback context
-    // outlive this call. No dispatched color conversion retains the callback.
+    // SAFETY: The wrapper borrows pixels on the calling thread and writes
+    // at most the requested length. It joins all draws before returning
+    // and retains neither callback, pointer nor context on any path.
     let status = unsafe {
         oxy_apple_image_io_decode_rgba8(
             bytes.as_ptr(),
@@ -265,8 +267,8 @@ fn read_rgba8_bytes<F: Fn() -> bool>(
             },
             ptr::from_ref(cancelled).cast(),
             poll_cancelled::<F>,
-            &mut pixels,
-            &mut pixels_len,
+            ptr::from_mut(&mut pixels).cast(),
+            allocate_output,
             &mut width,
             &mut height,
         )
@@ -279,10 +281,6 @@ fn read_rgba8_bytes<F: Fn() -> bool>(
             "decode failed at native stage {status}"
         )));
     }
-    if pixels.is_null() {
-        return Err(native_error("decoded RGBA length mismatch"));
-    }
-    let pixels = NativePixels(pixels);
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -295,13 +293,10 @@ fn read_rgba8_bytes<F: Fn() -> bool>(
                 .and_then(|height| stride.checked_mul(height))
         })
         .ok_or_else(|| native_error("decoded image buffer size overflow"))?;
-    if pixels_len != expected_len || pixels_len > isize::MAX as usize {
+    if pixels.is_empty() || pixels.len() != expected_len {
         return Err(native_error("decoded RGBA length mismatch"));
     }
-    // SAFETY: The decoder returned a live buffer of this exact byte length.
-    let data = unsafe { slice::from_raw_parts(pixels.0, pixels_len).to_vec() };
-    drop(pixels);
-    let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_vec(width, height, data)
+    let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_vec(width, height, pixels)
         .ok_or_else(|| native_error("decoded image buffer dimensions do not match"))?;
     Ok(DynamicImage::ImageRgba8(image))
 }
@@ -615,7 +610,26 @@ mod tests {
     }
 
     #[test]
-    fn cancelled_image_io_skips_open_and_rejects_native_pixels_before_copy() {
+    fn image_io_draw_uses_one_zeroed_rust_allocation() {
+        let mut pixels = Vec::<u8>::new();
+        let target = ptr::from_mut(&mut pixels).cast();
+        // SAFETY: target is exclusively borrowed from the local vector.
+        let allocate = |len| unsafe { allocate_output(target, len) };
+        assert!(allocate(0).is_null());
+        assert!(allocate(usize::MAX).is_null());
+        let raster = allocate(7 * 9 * 4);
+        assert!(!raster.is_null());
+        // SAFETY: the successful grant covers this last byte of the raster.
+        unsafe { raster.add(7 * 9 * 4 - 1).write(255) };
+        assert!(allocate(4096).is_null());
+        let image = RgbaImage::from_raw(7, 9, pixels).unwrap();
+        assert_eq!(image.as_ptr(), raster.cast_const());
+        assert_eq!(image[(0, 0)], Rgba([0; 4]));
+        assert_eq!(image[(6, 8)], Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn cancelled_image_io_skips_open_and_rejects_drawn_pixels() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cancel.png");
         assert!(matches!(
@@ -624,7 +638,7 @@ mod tests {
         ));
         RgbaImage::new(8, 8).save(&path).unwrap();
         // After mapping, after opening ImageIO, before the sRGB draw and
-        // before copying the completed native buffer into Rust.
+        // before handing the completed image to the caller.
         for stop in 2..=5 {
             let checks = std::cell::Cell::new(0);
             let result = decode_rgba8_cancellable(&path, 8, &|| {

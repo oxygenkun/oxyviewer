@@ -394,6 +394,9 @@ UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-
 [接收循环](../apps/desktop-gpui/src/loupe.rs)逐条取出、合并后才取下一条。每条交付流最多有一块已取未合并的瓦片。
 按 1024² 或 512² BGRA 估算，队列加两端各一块的理论上限分别为 32 或 26 MiB。不能据此推断进程峰值。
 
+macOS [ImageIO 输出 RGBA](research/2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)时，确定方向后的尺寸并复核取消再申请一次归零的 Rust 缓冲。
+C 只在同步调用内借用，所有分带必须在返回前结束。分配失败、绘制失败或取消都由 Rust 收回，禁止跨分配器释放。
+保留 sRGB、透明度还原、返回长度与交付前取消检查。
 macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
 仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。
 每块按会话和代次领取一次，在锁外生成 BGRA。取消时释放未领取的区域，不能因一个尾块保留整帧。

@@ -348,3 +348,86 @@ First grid took 160.11 → 165.47 ms and the warm callback took
 P95 remained 16.69 ms with no repeat requests, errors, outstanding
 leases, pending reads or trace drops. This pair checks ordinary
 behavior. Only the blocked-reader test forces a slow path.
+
+## Drawing into the final RGBA buffer
+
+ImageIO determines the output size after applying orientation and
+the requested size limit. The macOS [wrapper](../../crates/oxy-media/src/backends/apple_image_io/wrapper.c)
+used to allocate a zeroed C raster, draw into it, then return it to
+[Rust](../../crates/oxy-media/src/backends/apple_image_io.rs) for a
+full copy. For 449 that meant holding two 130,965,504-byte buffers at
+handoff. The native and Rust allocators each freed their own buffer.
+
+The same synchronous call now borrows the final Rust vector. It requests
+the checked length once after the cancellation checks. Rust reserves
+fallibly, initializes the bytes to zero and rejects a second request.
+All bands and any alpha correction finish before control returns.
+Rust keeps ownership throughout and drops the vector on failure or
+cancellation. Success still requires the length to match the reported
+dimensions. No change to clipping, orientation, sRGB or sharpening.
+This is shared by GPUI and WebView on macOS. Windows remains
+[open](2026-12-30-browse-platforms.md). No ImageIO internal allocations
+are inferred from the size of the handoff.
+
+### Release and pixel checks
+
+Use the [same three-file offscreen procedure](#release-comparison)
+but hold the crop change and summary queue fixed on both sides. A has
+the C raster and B the borrowed output. Four pilot pairs gave about
+128–139 MiB lower peak RSS each time. In the unchanged A runs the first
+viewport ranged from 263.34 to 284.82 ms and the last from 44.88 to
+63.88 ms. Keep them separate from the 30 pairs below. Check each
+scheduled input and both orders. Report first and slowest callbacks
+separately. Keep the earliest photo under review in a real window.
+
+All 180 target layers preceded their callbacks, with no timeouts,
+missing views, trace loss, outstanding reads or leases. Each group had
+30 independent profiles per build, alternating AB and BA. Only 511
+and 526 had a base at input, consistently. No input had Full, focus
+or viewport ready. Focus and viewport times coincided throughout.
+Times are ms. Input starts at selection, response and viewport at input.
+Decode is the native HEIF session interval.
+
+| File | Build | Input P50 / P95 | Decode P50 / P95 | Response P50 / P95 | Focus and viewport P50 / P95 | First response / viewport | Worst response / viewport |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 449 | A | 0.16 / 0.18 | 244 / 260 | 38.91 / 42.41 | 264.52 / 285.86 | 38.50 / 286.76 | 42.47 / 286.76 |
+| 449 | B | 0.17 / 0.23 | 237 / 248 | 38.47 / 41.57 | 262.88 / 267.37 | 37.41 / 246.04 | 41.69 / 268.03 |
+| 511 | A | 51.78 / 69.66 | 187 / 205 | 19.35 / 20.18 | 160.12 / 165.38 | 19.62 / 160.84 | 20.22 / 180.16 |
+| 511 | B | 51.68 / 68.65 | 177 / 192 | 19.45 / 20.09 | 144.10 / 162.25 | 19.60 / 142.30 | 20.41 / 278.54 |
+| 526 | A | 153.38 / 170.46 | 186 / 235 | 19.98 / 20.91 | 61.33 / 76.65 | 19.93 / 64.14 | 23.89 / 249.94 |
+| 526 | B | 152.13 / 168.75 | 181 / 195 | 19.91 / 23.41 | 44.33 / 63.91 | 19.91 / 44.52 | 24.29 / 64.02 |
+
+Median paired viewport differences (AB, BA) were −3.10 / −2.52 ms
+for 449, −15.11 / −5.88 ms for 511 and −18.15 / −1.73 ms for 526.
+The worst B case on 511 included 325 ms in decode and 6.34 ms from
+tile merge to focus. The worst A case on 526 spent 379 ms in decode.
+The last photo's response P95 rose by 2.50 ms. Paired median response
+changed by −0.07 and +0.07 ms depending on order. Keep those samples.
+
+All paired RSS peaks were lower by 126.36–140.78 MiB. RSS P50 / P95
+was 1,346.45 / 1,355.09 → 1,214.53 / 1,218.28 MiB and peak footprint
+was 1,034.17 / 1,039.70 → 888.86 / 892.60 MiB. Process CPU was
+1.00 / 1.02 → 0.97 / 1.00 s and wall time 1.15 / 1.21 → 1.12 / 1.18 s.
+These process figures include other work. They cannot be assigned to
+the raster alone or added to the earlier tile savings.
+
+Two additional 60 Hz window pairs used the same photos. All twelve
+views were ordered, with zero outstanding reads, leases or trace drops.
+Keep this small check separate from the preceding 30 window pairs,
+which predate the new allocation.
+
+| Order | Peak RSS (MiB) | 449 viewport (ms) | 511 viewport (ms) | 526 viewport (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| AB | 1,380.89 → 1,248.64 | 365.38 → 379.28 | 166.60 → 166.65 | 66.63 → 66.62 |
+| BA | 1,378.78 → 1,249.83 | 363.82 → 355.75 | 199.98 → 166.63 | 66.63 → 66.62 |
+
+The [native tests](../PERF_E2E.md#网格与胶片栏快速检查) cover allocation
+failure, ownership, cancellation, orientation, straight alpha and
+serial vs parallel ColorSync. The Release camera probe produced
+byte-identical thumbnail, preview, Full sample and Metal crop PNGs
+between builds for all three Sony HIFs plus Nikon DSC_0090.HIF and
+Canon AJKL0637.HIF. These samples do not cover every Full pixel.
+The three pinned Sony cameras passed with enforced budgets. First
+preview took at most 365.96 ms, Full at most 347.72 ms. Workspace
+baseline checks and 40 GPU readback cases passed. Repeat full window
+latency qualification separately from this memory result.

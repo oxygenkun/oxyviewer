@@ -258,6 +258,12 @@ read fails. The temporary base never satisfies a 4096 px Preview. Neighbor reads
 only predecode matching HEIF cache entries. The HEIF probe records cold and
 warm selections separately in each run.
 
+The macOS [ImageIO RGBA decoder](research/2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)
+checks the transformed dimensions and cancellation before borrowing
+the final Rust allocation. A 7,008 × 4,672 image avoids a second
+130,965,504-byte raster at the native boundary. Both hosts use this
+decoder. ImageIO's own working memory remains separate.
+
 On macOS, GPUI can [share the sharpened HEIF frame](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
 between the native tile consumer and the delayed Display cache writer.
 After successful whole-frame Metal sharpening, publish regions of that

@@ -23,11 +23,13 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   用 [`rawPermit.waitUs`](2026-12-30-gpui-return.md#waiting-for-the-raw-sensor-permit-across-selections) 分开看 80 ms 快切、500 ms 切图与同图接手。
   只计首次实际获得许可并返回的后端。不要由旧任务结束时间反推许可等待，也不要把复用结果当成零等待样本。
 
-## 1.2 和 3.2 · HIF 底图、原图与锐化
+## 1.2、3.2 和 4.1 · HIF 底图、原图与锐化
 
 - macOS 的 [ImageIO](../../crates/oxy-media/src/backends/apple_image_io/wrapper.c)读取关联底图、分带转换并在昂贵步骤间检查取消。
   [Metal 锐化画面共享](2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)仅适用于成功锐化且几何与预算满足条件的原生会话。
   [延迟写入取消](2026-12-30-gpui-cancel.md#waiting-to-write-a-sharpened-frame)还要避免等待已忙的编码器。
+- macOS 两端共用的 [ImageIO 直接写入最终 RGBA](2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)为**半完成**。在尺寸确认和取消复核后取得 Rust 缓冲，原生绘制结束前不交付。
+  Windows 核对 WIC 逐行步长、像素格式、透明度及已有输出缓冲，按实际后端检查是否还有整帧复制。保留分配器归属及失败清理，复测峰值、取消和放大。
 - macOS GPUI [关闭锐化时复用每块原缓冲](2026-12-30-gpui-delivery.md#reusing-each-unsharpened-hif-crop)为**半完成**。独占领取原地转换 BGRA，并读保持 RGBA 可用。
   Windows 先区分 FFmpeg 压缩 JPEG 块和后备解码的 RGBA 块。JPEG 要核对 DCT 缓存复用与并读，RGBA 才适合验证相同的独占转换。
   保持原有裁块位置、边缘宽高、透明度和 WebView 重复读取能力。实测首张 449 的焦点和视口尾部，同机分开核对锐化开关。

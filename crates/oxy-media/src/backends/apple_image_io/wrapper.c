@@ -164,14 +164,15 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
                                         uint32_t max_size, bool embedded_only,
                                         uint32_t hdr_min_pixels,
                                         const void *context, bool (*cancelled)(const void *),
-                                        uint8_t **pixels,
-                                        size_t *pixels_len, uint32_t *width,
+                                        void *output,
+                                        uint8_t *(*allocate)(void *, size_t),
+                                        uint32_t *width,
                                         uint32_t *height) {
   CGImageSourceRef source = oxy_image_source(bytes, bytes_len, extension, extension_len);
   if (source == NULL) {
     return 1;
   }
-  // Poll only on the caller's thread. Status 7 transfers no output buffer.
+  // Poll and allocate only on the caller's thread.
   if (cancelled(context)) {
     CFRelease(source);
     return 7;
@@ -219,7 +220,9 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
   }
   size_t row_bytes = image_width * 4;
   size_t length = row_bytes * image_height;
-  uint8_t *data = calloc(length, 1);
+  // Rust owns the zeroed raster on all paths, including a failed draw.
+  // All bands must finish using it before this call returns.
+  uint8_t *data = allocate(output, length);
   if (data == NULL) {
     CGImageRelease(image);
     return 4;
@@ -232,7 +235,6 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
       oxy_draw_srgb(image, color_space, data, image_width, image_height);
   CGColorSpaceRelease(color_space);
   if (!drawn) {
-    free(data);
     CGImageRelease(image);
     return 5;
   }
@@ -252,12 +254,9 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
     };
     if (vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, kvImageNoFlags) !=
         kvImageNoError) {
-      free(data);
       return 6;
     }
   }
-  *pixels = data;
-  *pixels_len = length;
   *width = (uint32_t)image_width;
   *height = (uint32_t)image_height;
   return 0;
@@ -517,5 +516,3 @@ int32_t oxy_apple_image_io_sharpen_rgba8(uint8_t *pixels, size_t pixels_len,
   free(output);
   return error == kvImageNoError ? 0 : 3;
 }
-
-void oxy_apple_image_io_free(void *pixels) { free(pixels); }

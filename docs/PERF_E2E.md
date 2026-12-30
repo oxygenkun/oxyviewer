@@ -841,6 +841,15 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   --include-ignored --test-threads=1
 ```
 
+只改 [macOS ImageIO 输出缓冲](research/2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)时，先检查分配、取消、透明度和方向。
+下面的完整短测还包含 Sony HIF、Nikon HLG、Canon PQ 和首块后取消。需要本机 ImageIO 和相机样片。七项执行 3.68 秒，编译另计。
+
+```sh
+cargo test --locked -p oxy-media --lib -- image_io_draw_uses_one cancelled_image_io_skips_open \
+  transparent_decode_is_repeatable decodes_repository_heif_fixture transcodes_orientation_sensitive_heif \
+  hdr_preview_bands_match_serial native_session_cancel_after_camera_publication --include-ignored --test-threads=1
+```
+
 只改 [HDR 解码许可和缓存](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)
 时，可用下面两项 macOS 测试。第一项用 `AJKC0638.CR3`，第二项还需 `DSC_0090.NEF` 和 `3382.CR3`。编译后共 1.94 秒。
 第一项在解码和几何复核阶段分别尝试前台显影，并在复核期间取消后重试。
