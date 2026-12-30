@@ -91,17 +91,61 @@ pub struct SummaryWake {
 struct WorkState {
     stopping: bool,
     pending: CoalescingPriorityQueue<RequestKey, Request, MetadataRequestPriority>,
+    pending_xmp_bytes: usize,
     active: HashMap<RequestKey, Arc<Mutex<Request>>>,
     active_directory: Option<crate::resources::MediaScope>,
     warm_waiters: Vec<WarmWaiter>,
 }
 
 impl WorkState {
+    // Count snapshots once per pending read. Joining an existing request
+    // changes its priority or waiters, without retaining another snapshot.
+    fn push_pending(&mut self, key: RequestKey, request: Request) {
+        self.pending_xmp_bytes = self
+            .pending_xmp_bytes
+            .saturating_add(request.observation.source.xmp_capacity());
+        let priority = request.priority;
+        self.pending
+            .push_or_merge(key, request, priority, |_, _| unreachable!());
+    }
+
+    fn pop_pending(&mut self, minimum: MetadataRequestPriority) -> Option<(RequestKey, Request)> {
+        let (key, mut request, priority) = self.pending.pop_if(|priority| priority >= minimum)?;
+        self.pending_xmp_bytes = self
+            .pending_xmp_bytes
+            .saturating_sub(request.observation.source.xmp_capacity());
+        request.priority = priority;
+        Some((key, request))
+    }
+
+    fn remove_pending(
+        &mut self,
+        remove: impl Fn(&RequestKey) -> bool,
+    ) -> Vec<(RequestKey, Request, MetadataRequestPriority)> {
+        self.pending.remove_if(|key, request| {
+            if !remove(key) {
+                return false;
+            }
+            self.pending_xmp_bytes = self
+                .pending_xmp_bytes
+                .saturating_sub(request.observation.source.xmp_capacity());
+            true
+        })
+    }
+
+    fn defer_warming(&self) -> bool {
+        self.pending.len() > MetadataQueue::SUMMARY_BATCH || self.xmp_backlogged()
+    }
+
+    fn xmp_backlogged(&self) -> bool {
+        self.pending_xmp_bytes > MetadataQueue::SUMMARY_XMP_BYTES
+    }
+
     fn take_warm_waiters(&mut self) -> Vec<WarmWaiter> {
-        if self.pending.len() <= MetadataQueue::SUMMARY_BATCH {
-            std::mem::take(&mut self.warm_waiters)
-        } else {
+        if self.defer_warming() {
             Vec::new()
+        } else {
+            std::mem::take(&mut self.warm_waiters)
         }
     }
 }
@@ -141,6 +185,9 @@ pub struct MetadataQueue {
 
 impl MetadataQueue {
     pub(crate) const SUMMARY_BATCH: usize = 32;
+    // Only the next idle batch waits. A large snapshot already admitted
+    // can always reach a reader, including the reserved selection worker.
+    const SUMMARY_XMP_BYTES: usize = 256 * 1024;
 
     pub(crate) fn new(
         app: CoreRuntime,
@@ -168,7 +215,7 @@ impl MetadataQueue {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             work.stopping = true;
-            work.pending.remove_if(|_, _| true);
+            let removed = work.remove_pending(|_| true);
             for request in work.active.values() {
                 request
                     .lock()
@@ -179,6 +226,7 @@ impl MetadataQueue {
             stop_work.1.notify_all();
             let waiters = work.take_warm_waiters();
             drop(work);
+            drop(removed);
             resume_warming(waiters);
         });
         // Keep background I/O serial. The reserved worker can pick up a
@@ -219,12 +267,20 @@ impl MetadataQueue {
         }
     }
 
+    pub(crate) fn warming_batch_full(&self) -> bool {
+        self.work
+            .0
+            .lock()
+            .expect("metadata queue lock poisoned")
+            .xmp_backlogged()
+    }
+
     pub(crate) fn defer_warming(
         &self,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Option<SummaryWake> {
         let mut work = self.work.0.lock().expect("metadata queue lock poisoned");
-        if work.stopping || work.pending.len() <= Self::SUMMARY_BATCH {
+        if work.stopping || !work.defer_warming() {
             return None;
         }
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
@@ -454,14 +510,13 @@ impl MetadataQueue {
     ) -> usize {
         let mut work = self.work.0.lock().expect("metadata queue lock poisoned");
         work.active_directory = Some(directory.to_owned());
-        let removed = work
-            .pending
-            .remove_if(|key, _| !directory.contains(&key.path))
-            .len();
+        let removed = work.remove_pending(|key| !directory.contains(&key.path));
         let waiters = work.take_warm_waiters();
         drop(work);
+        let count = removed.len();
+        drop(removed);
         resume_warming(waiters);
-        removed
+        count
     }
 
     pub fn debug_snapshot(&self) -> Option<DebugQueueState> {
@@ -654,8 +709,7 @@ impl MetadataQueue {
         {
             return Err("metadata request invalidated during admission".into());
         }
-        work.pending
-            .push_or_merge(key, request, priority, |_, _| unreachable!());
+        work.push_pending(key, request);
         drop(work);
         self.work.1.notify_all();
         delivery.projection(loading.clone());
@@ -891,10 +945,7 @@ impl MetadataQueue {
                             if app.is_stopping() || work.stopping {
                                 return;
                             }
-                            if let Some((key, mut request, priority)) =
-                                work.pending.pop_if(|priority| priority >= minimum)
-                            {
-                                request.priority = priority;
+                            if let Some((key, request)) = work.pop_pending(minimum) {
                                 let request = Arc::new(Mutex::new(request));
                                 work.active.insert(key.clone(), Arc::clone(&request));
                                 break (key, request, work.take_warm_waiters());
@@ -1020,6 +1071,20 @@ mod tests {
 
     #[test]
     fn selection_can_finish_while_another_path_blocks_the_background_worker() {
+        check_warming_backlog(MetadataQueue::SUMMARY_BATCH, None);
+    }
+
+    #[test]
+    fn pending_xmp_pauses_warming_until_dequeue_or_scope_change() {
+        let mut sidecar =
+            br#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+            xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>"#
+                .to_vec();
+        sidecar.resize(MetadataQueue::SUMMARY_XMP_BYTES + 1, b' ');
+        check_warming_backlog(1, Some(&sidecar));
+    }
+
+    fn check_warming_backlog(batch: usize, sidecar: Option<&[u8]>) {
         use std::time::{Duration, Instant};
         let root = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
@@ -1028,7 +1093,7 @@ mod tests {
         for path in [&blocked, &selected] {
             image::RgbImage::new(8, 8).save(path).unwrap();
         }
-        let runtime = CoreRuntime::default();
+        let (runtime, events) = CoreRuntime::channel();
         let store = Arc::new(crate::storage::Store::in_memory().unwrap());
         let queue = MetadataQueue::new(
             runtime.clone(),
@@ -1069,12 +1134,14 @@ mod tests {
             }
             // Loading is delivered even while the reader is blocked. No
             // consumer needs to drain projection events to release this wait.
-            let batch = MetadataQueue::SUMMARY_BATCH;
             let warm = |directory: &Path, start: usize| {
                 let paths = (start..start + batch)
                     .map(|i| {
                         let path = directory.join(format!("{i}.jpg"));
                         std::fs::copy(&selected, &path).unwrap();
+                        if let Some(bytes) = sidecar {
+                            std::fs::write(crate::files::sidecar_path(&path), bytes).unwrap();
+                        }
                         path
                     })
                     .collect();
@@ -1093,10 +1160,33 @@ mod tests {
                 let wake = wake.clone();
                 queue.defer_warming(move || wake.send(()).unwrap())
             };
-            warm(root.path(), 0);
-            assert!(pause().is_none());
+            if sidecar.is_none() {
+                warm(root.path(), 0);
+                assert!(pause().is_none());
+            }
             warm(elsewhere.path(), batch);
-            assert_eq!(queue.work.0.lock().unwrap().pending.len(), 2 * batch);
+            assert_eq!(queue.warming_batch_full(), sidecar.is_some());
+            if let Some(bytes) = sidecar {
+                let pending = || {
+                    let work = queue.work.0.lock().unwrap();
+                    (work.pending.len(), work.pending_xmp_bytes)
+                };
+                let before = pending();
+                assert_eq!(before.0, 1);
+                assert!(before.1 >= bytes.len());
+                // A visible reader can join the pending read without charging
+                // a second snapshot or requiring a warm wake.
+                queue
+                    .request_summaries(
+                        &runtime,
+                        vec![elsewhere.path().join(format!("{batch}.jpg"))],
+                        MetadataRequestPriority::Visible,
+                    )
+                    .unwrap();
+                assert_eq!(pending(), before);
+            } else {
+                assert_eq!(queue.work.0.lock().unwrap().pending.len(), 2 * batch);
+            }
             drop(pause().unwrap()); // The old view has gone away.
             let _current = pause().unwrap();
             assert!(resumed.try_recv().is_err());
@@ -1109,6 +1199,9 @@ mod tests {
             );
             resumed.recv_timeout(timeout).unwrap();
             assert!(resumed.try_recv().is_err());
+            assert_eq!(queue.work.0.lock().unwrap().pending_xmp_bytes, 0);
+            assert!(!queue.warming_batch_full());
+            assert!(pause().is_none());
             warm(root.path(), 2 * batch);
             let interest = pause().unwrap();
             let foreground = queue
@@ -1132,6 +1225,22 @@ mod tests {
         );
         resumed.recv_timeout(timeout).unwrap();
         assert!(queue.work.0.lock().unwrap().pending.len() <= MetadataQueue::SUMMARY_BATCH);
+        assert_eq!(queue.work.0.lock().unwrap().pending_xmp_bytes, 0);
+        assert!(!queue.warming_batch_full());
+        if sidecar.is_some() {
+            let path = root.path().join(format!("{}.jpg", 2 * batch));
+            loop {
+                if let CoreEvent::MetadataProjectionUpdated(projection, _) =
+                    events.recv_timeout(timeout).unwrap()
+                    && projection.path == path
+                    && projection.status != ResourceLoadStatus::Loading
+                {
+                    assert_eq!(projection.status, ResourceLoadStatus::Ready);
+                    assert_eq!(projection.rating, Some(4));
+                    break;
+                }
+            }
+        }
         assert!(runtime.shutdown(timeout));
     }
 
@@ -1190,7 +1299,7 @@ mod tests {
         let outstanding = Arc::downgrade(&receipt);
         {
             let mut work = queue.work.0.lock().unwrap();
-            work.pending.push_or_merge(
+            work.push_pending(
                 key,
                 Request {
                     receipt: Some(receipt),
@@ -1199,8 +1308,6 @@ mod tests {
                     detail_waiters: vec![sender],
                     priority: MetadataRequestPriority::Selected,
                 },
-                MetadataRequestPriority::Selected,
-                |_, _| unreachable!(),
             );
             queue.invalidate_path(&path);
         }

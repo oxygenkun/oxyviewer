@@ -1181,13 +1181,13 @@ cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/qua
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --lib -- --ignored --nocapture summary_vocabulary_cost
 ```
 
-只改[慢读期间的摘要预热](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker)时，第一条复核读取受阻、选中详情和切目录。
-第二条检查旧唤醒失效、标记积压、胶片栏和最后不足一批的目录。
+只改[慢读期间的摘要预热](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker)时，第一条复核读取受阻、[XMP 容量](research/2026-12-30-gpui-foreground.md#xmp-buffers-in-the-reader-queue)、选中详情和切目录。
+第二条检查批内暂停、旧唤醒失效、标记积压、胶片栏和最后不足一批的目录。
 
 ```sh
-cargo test --locked --workspace --features oxy-core/contracts --lib -- selection_can_finish_while_another_path_blocks
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --lib -- pending_xmp_ selection_can_finish_while_another_path_blocks
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check --bin oxyviewer-gpui -- \
-  warm_cursor_waits_for_the_latest_reader_wake background_summaries_wait_for_duplicate_marks \
+  warm_tail_ warm_cursor_waits_for_the_latest_reader_wake background_summaries_wait_for_duplicate_marks \
   filmstrip_summaries_use_the_new_viewport offscreen_thumbnails_resume_idle_summaries
 ```
 

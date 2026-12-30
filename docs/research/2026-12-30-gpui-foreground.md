@@ -146,3 +146,49 @@ Every grid kept all 100 images with no repeat requests or errors. Every
 run released its UI leases and reads. A's slow scroll and B's second
 viewport did not repeat in the reversed pair. The groups are too small
 to qualify zoom timing or a frame rate gain.
+
+## XMP buffers in the reader queue
+
+The [previous path count](2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker)
+admitted another 32 photos while a single large XMP packet waited for
+the ordinary reader. [Core](../../crates/oxy-core/src/resources/metadata.rs)
+now counts the allocated capacity of each pending sidecar or embedded
+packet. Priority changes and new waiters on the same request add no
+bytes. Dequeue, cancellation by scope and shutdown remove the charge.
+The queue lock covers integer accounting. Discarded requests and wake
+callbacks are released outside it.
+
+The [GPUI worker](../../apps/desktop-gpui/src/inspector/management.rs)
+checks for more than 256 KiB before each ordinary warm path. It reads
+tags for the submitted prefix only. On delivery the cursor moves back
+to the first deferred photo, preserving previously visited gaps and any
+new scan reset. Batches containing selected, visible, filter, retry or
+committed edit work keep their prior admission. A batch can still leave
+more than 32 paths queued. Wake when both thresholds are satisfied, or
+on shutdown. One oversized packet may enter an empty queue. Active
+reads, other sources and the current submission can exceed this budget.
+
+The [short tests](../PERF_E2E.md#网格与胶片栏快速检查) hold one background
+reader and queue a single 262,145-byte sidecar. The next warm request
+yields. A visible join keeps the same charge. Selection still completes,
+scope change and dequeue both wake the current view, and the final
+projection has rating 4. Separate tests cover a large backing buffer
+with a short payload, 64 positions with gaps, a new visible item during
+the wait, a scan restart and an edit arriving after dispatch.
+
+One Release window per build ran `gpui-perf.mjs scroll 1` with preview
+and lease tracing on 100 different local camera JPEGs. Each photo had
+a 262,145-byte XMP with a rating of 4 and trailing whitespace. Use a
+new temporary profile per run. Both windows reported inactive and
+nominal thermal state. Times below are ms.
+
+| Check | First grid callback pair | Summaries near 3 s | Warm | Warm scroll P95 / max |
+| --- | ---: | ---: | ---: | ---: |
+| After the batch | 222.11 | 48 | 5505.65 | 33.36 / 33.37 |
+| Before the next ordinary path | 138.93 | 71 | 5039.05 | 33.35 / 33.38 |
+
+Both finished the warm pass and retained 100 thumbnails without a
+repeat request, error or remaining UI or read lease. The second build
+also reported additional page and frame timestamps. This pair checks
+completion. It does not measure queue peaks or qualify active 60 Hz
+or 120 Hz scrolling.

@@ -138,6 +138,14 @@ impl SidecarSnapshot {
 }
 
 impl SummaryMetadataSource {
+    pub(crate) fn xmp_capacity(&self) -> usize {
+        match self.xmp.as_deref() {
+            Some(SummaryXmp::Sidecar(Ok(snapshot))) => snapshot.bytes.capacity(),
+            Some(SummaryXmp::Embedded(packet)) => packet.capacity(),
+            Some(SummaryXmp::Sidecar(Err(_))) | None => 0,
+        }
+    }
+
     pub(crate) fn sidecar(&self) -> Option<&SidecarSnapshot> {
         match self.xmp.as_deref() {
             Some(SummaryXmp::Sidecar(Ok(snapshot))) => Some(snapshot),
@@ -1589,6 +1597,29 @@ mod tests {
         assert_eq!(late_background.rating, Some(5));
         assert_eq!(late_background.pick_label, Some(PickLabel::Accepted));
         assert_eq!(late_background.color_label.as_deref(), Some("Red"));
+    }
+
+    #[test]
+    fn pending_xmp_counts_the_capacity_of_the_retained_packet() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("photo.jpg");
+        image::RgbImage::new(8, 8).save(&path).unwrap();
+        let asset = crate::files::FsCatalog::default().get_asset(&path).unwrap();
+        let mut source = summary_metadata_source(&asset);
+        assert_eq!(source.xmp_capacity(), 0);
+        let mut packet = String::with_capacity(4096);
+        packet.push_str("<x:xmpmeta/>");
+        let capacity = packet.capacity();
+        source.xmp = Some(Arc::new(SummaryXmp::Embedded(packet)));
+        assert_eq!(source.xmp_capacity(), capacity);
+        let mut bytes = Vec::with_capacity(8192);
+        bytes.extend_from_slice(b"<x:xmpmeta/>");
+        let capacity = bytes.capacity();
+        source.xmp = Some(Arc::new(SummaryXmp::Sidecar(Ok(SidecarSnapshot {
+            bytes,
+            revision: String::new(),
+        }))));
+        assert_eq!(source.xmp_capacity(), capacity);
     }
 
     #[test]

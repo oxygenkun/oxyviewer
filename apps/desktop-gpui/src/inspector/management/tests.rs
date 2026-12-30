@@ -1292,6 +1292,50 @@ fn viewport_admission_precedes_thumbnails_and_is_not_repeated_by_warming() {
 }
 
 #[test]
+fn warm_tail_resumes_after_one_large_packet_without_repeating_visible_rows() {
+    let mut state = Management::default();
+    let (mut seen, _) = state.summary_batch(&[3, 6, 17, 40], 64, false);
+    let (mut batch, priority) = state.summary_batch(&[], 64, false);
+    assert_eq!(priority, MetadataRequestPriority::Background);
+    assert!(batch.remove(&9)); // Retired or a video.
+    state.defer_warm_tail(&mut batch, 1);
+    assert_eq!(batch, [0].into());
+    assert_eq!(state.cursor, 1);
+    assert_eq!(state.ahead, [3, 6, 9, 17, 40].into());
+    seen.extend(batch);
+
+    // A newly visible photo can move ahead while the suffix waits.
+    let (next, priority) = state.summary_batch(&[6, 11], state.cursor, false);
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    assert_eq!(next, [11].into());
+    seen.extend(next);
+    while state.cursor < 64 {
+        let (batch, _) = state.summary_batch(&[], 64, false);
+        assert!(batch.is_disjoint(&seen));
+        seen.extend(batch);
+    }
+    assert_eq!(seen, (0..64).filter(|&i| i != 9).collect());
+    assert!(state.ahead.is_empty());
+}
+
+#[test]
+fn warm_tail_does_not_advance_a_restarted_scan_or_lose_an_edit() {
+    let mut state = Management::default();
+    let (mut batch, _) = state.summary_batch(&[], 64, false);
+    state.apply_scans(
+        &["folder".into()].into(),
+        Some(Path::new("folder")),
+        Some(17),
+    );
+    state.defer_warm_tail(&mut batch, 5);
+    assert_eq!(batch, (0..5).collect());
+    assert_eq!(state.cursor, 0);
+    assert!(state.ahead.is_empty());
+    assert_eq!(state.dirty, [17].into());
+    assert_eq!(state.summary_batch(&[], 64, false).0, (0..32).collect());
+}
+
+#[test]
 fn summary_retry_ahead_of_a_restarted_filter_is_read_once() {
     let mut state = Management {
         cursor: 96,

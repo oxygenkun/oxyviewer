@@ -59,8 +59,15 @@ impl Drop for EditingJob {
 impl MetadataService {
     pub const SUMMARY_BATCH: usize = MetadataQueue::SUMMARY_BATCH;
 
-    /// Check on the submitting worker after admitting a batch. If more than
-    /// one batch is queued, keep the returned handle until the next wake.
+    /// Between ordinary warm requests, yield before another potentially
+    /// large XMP read. Use defer_warming after the batch to arm a wake.
+    pub fn warming_batch_full(&self) -> bool {
+        self.queue.warming_batch_full()
+    }
+
+    /// Check on the submitting worker after admitting a batch. If queued
+    /// paths or XMP buffers exceed the idle warming budget, keep the returned
+    /// handle until the next wake.
     /// Dropping it cancels this view's interest. The one-shot callback runs
     /// outside the queue lock and must not block a reader.
     pub fn defer_warming(&self, wake: impl Fn() + Send + Sync + 'static) -> Option<SummaryWake> {

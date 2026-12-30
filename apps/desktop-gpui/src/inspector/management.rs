@@ -152,6 +152,7 @@ struct SummaryRead {
     failure: Option<String>,
     failed: BTreeSet<usize>,
     projections: Vec<(PathBuf, MarkUpdate)>,
+    deferred: Option<usize>,
     wait: Option<WarmWait>,
 }
 
@@ -572,6 +573,18 @@ impl Management {
             }
         }
         (requests, priority)
+    }
+
+    // Only an ordinary sequential pass can return an unsubmitted suffix.
+    // Restore gaps (visible work, retired photos or videos) already skipped
+    // by summary_batch. A scan may have reset the cursor during the read.
+    fn defer_warm_tail(&mut self, batch: &mut BTreeSet<usize>, first: usize) {
+        let deferred = batch.split_off(&first);
+        if first < self.cursor {
+            self.ahead
+                .extend((first..self.cursor).filter(|i| !deferred.contains(i)));
+            self.cursor = first;
+        }
     }
 
     fn tag_batch(
@@ -1035,7 +1048,11 @@ impl Viewer {
                 retained
             }
         };
+        let warming = state.retry.is_empty() && state.dirty.is_empty();
         let (requests, priority) = state.summary_batch(visible, limit, filtering);
+        let warming = warming
+            && priority == MetadataRequestPriority::Background
+            && self.session.selected.is_none_or(|i| !requests.contains(&i));
         // Video posters and playback use the media service. Photo summary
         // requests would parse an unrelated same-stem sidecar.
         let photo = |i| {
@@ -1066,7 +1083,7 @@ impl Viewer {
             }
             return;
         }
-        let paths: Vec<_> = indices
+        let mut paths: Vec<_> = indices
             .iter()
             .map(|&i| self.session.path(i).to_owned())
             .collect();
@@ -1076,14 +1093,20 @@ impl Viewer {
         state.reading = true;
         state.refresh_vocabulary = false;
         let tag_revision = state.tag_revision;
-        let batch = indices.clone();
+        let mut batch = indices.clone();
         let work = move || {
             let mut failed = BTreeSet::new();
             let mut failure = None;
             let mut projections = Vec::new();
-            for (&i, path) in indices.iter().zip(&paths) {
+            let mut deferred = None;
+            for (position, (&i, path)) in indices.iter().zip(&paths).enumerate() {
                 if app.runtime.is_stopping() || tx.is_closed() {
                     return;
+                }
+                if warming && app.metadata_service.warming_batch_full() {
+                    deferred = Some(i);
+                    paths.truncate(position);
+                    break;
                 }
                 if requests.contains(&i) {
                     match app.metadata_service.request(vec![path.clone()], priority) {
@@ -1107,6 +1130,7 @@ impl Viewer {
                 failure,
                 failed,
                 projections,
+                deferred,
                 wait: WarmWait::subscribe(&app.metadata_service),
             });
         };
@@ -1136,6 +1160,9 @@ impl Viewer {
                     view.notify_metadata(cx);
                     return;
                 };
+                if let Some(first) = read.deferred {
+                    view.management.defer_warm_tail(&mut batch, first);
+                }
                 // The reader can free space during a visible batch. Use its
                 // latest observation even if an earlier wake is still queued.
                 if let Some(wait) = read.wait {
