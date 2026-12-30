@@ -121,7 +121,7 @@ impl Warm {
         &self,
         id: usize,
         key: &Identity,
-        bytes: &[u8],
+        bytes: &mut Arc<Vec<u8>>,
         centered: bool,
         cancelled: impl Fn() -> bool,
     ) -> Option<NativePixels> {
@@ -129,7 +129,7 @@ impl Warm {
             let state = self.0.lock().unwrap();
             (state.decoding.upgrade()?, state.recent.selection(self))
         };
-        if &decoding.key != key || decoding.input.as_slice() != bytes || cancelled() {
+        if &decoding.key != key || decoding.input.as_slice() != bytes.as_slice() || cancelled() {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
@@ -160,6 +160,10 @@ impl Warm {
             state.waiter = Some(waiter.clone());
             waiter
         };
+        // After the exact match and claim, keep the producer's input for
+        // fallback. Release Full's copy outside both locks before waiting.
+        // Fit may still own its original buffer until it finishes.
+        *bytes = Arc::clone(&decoding.input);
         // A failed or just-finished producer must disconnect the receiver.
         // Do not retain its sender on the waiting Full worker.
         drop(decoding);

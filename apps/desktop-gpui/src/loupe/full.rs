@@ -500,7 +500,7 @@ impl Job {
         let lease = lease.ok_or("Expired full resource")?;
         // Always transfer the new descriptor's lease before rejecting a
         // changed source or reusing a still-live compressed input.
-        let bytes = if let Some(bytes) = shared? {
+        let mut bytes = if let Some(bytes) = shared? {
             LoupeStage::FullValidationStarted.record(id);
             lease.validate_current().map_err(|e| e.to_string())?;
             #[cfg(feature = "quality-check")]
@@ -544,7 +544,7 @@ impl Job {
             warm
         } else if let Some(source) = identity.as_ref().and_then(|key| {
             self.warm
-                .join(self.request.id, key, &bytes, centered, cancelled)
+                .join(self.request.id, key, &mut bytes, centered, cancelled)
         }) {
             if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
                 println!("selection={} predecoded=joined", self.request.id);
@@ -564,6 +564,8 @@ impl Job {
             let decoded = oxy_media::zoom_artifact_source(&bytes, &result, zooming, cancelled);
             Pixels::Source(decoded.map_err(|e| e.to_string())?)
         };
+        // A claim may have switched to the producer's allocation. Sample
+        // only the input held by Full now, even when another reader shares it.
         pixels.record_storage(id, bytes.capacity());
         drop(bytes);
         // A cached sensor development can have a confirmed zoom target

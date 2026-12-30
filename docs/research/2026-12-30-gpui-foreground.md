@@ -101,3 +101,48 @@ case completes all 33 candidates. The [media tests](../../crates/oxy-media/src/c
 also cover a second cache instance taking a lease, a changed generation and
 manifest repair after cancellation. This verifies a place to yield.
 The remaining effect on real mixed-workload zoom latency is unmeasured.
+
+## Sharing compressed bytes while waiting
+
+GPUI's [selected Full worker](../../apps/desktop-gpui/src/loupe/full.rs)
+and its [neighbor](../../apps/desktop-gpui/src/loupe/warm/decoding.rs)
+used to retain both copies of the compressed JPEG until decode completed.
+After validating the identity, comparing all bytes, confirming the
+selection generation and obtaining the only claim, Full replaces its
+input with a reference to the neighbor's bytes. This happens outside
+the locks, before releasing the producer object and waiting for pixels.
+A disconnected producer leaves a complete, validated fallback. A live
+Fit reader keeps its original allocation until its own work completes.
+
+The [handoff tests](../../apps/desktop-gpui/src/loupe/warm/recent.rs)
+check the old input's weak reference while the selected worker waits.
+An exclusive copy is gone at that point. In the shared case Fit can
+still read its original bytes. Dropping Fit then releases that copy,
+and disconnecting the producer leaves the replacement readable. A
+rejected second claimant keeps its own input. Cancellation and changes
+to the source and selection still reject stale pixels.
+
+Two pairs of Release GPUI windows on the M1 used the [five selections](2026-12-30-gpui-return.md#joining-a-developed-jpeg-on-the-way-back)
+2043.ARW, D850 TIFF, Z50 JPEG, D850 TIFF and 2043.ARW. Run
+`gpui-perf.mjs zoom 1` with preview and lease traces, followed by
+`scroll 1` on 100 different local JPEGs. Each invocation uses a fresh
+profile. The builds also include other changes to browsing and caching.
+Times below are ms. The input interval spans FullBytesReady to
+FullPixelsReady on the last photo, including the comparison. The
+actual sharing interval is shorter.
+
+| Build | Viewport per selection | Last response | Input interval | Zoom RSS MiB | Grid first | Grid warm | Warm P95 / max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Previous A | 1672 / 233 / 183 / 17 / 149 | 15.60 | 89.95 | 1469.9 | 138.34 | 5141 | 33.36 / 45.55 |
+| Shared B | 1660 / 367 / 167 / 17 / 166 | 15.56 | 118.79 | 1190.7 | 138.91 | 5272 | 16.68 / 16.70 |
+| Shared C | 1715 / 50 / 183 / 17 / 166 | 15.60 | 105.25 | 1163.9 | 139.26 | 4356 | 16.68 / 16.69 |
+| Previous D | 1515 / 50 / 167 / 17 / 166 | 15.62 | 107.39 | 1191.4 | 147.00 | 4614 | 16.68 / 16.70 |
+
+Every last photo had both `handed_to=5` and `predecoded=joined`. Each
+compressed input held 19,898,689 bytes. Both copies are still needed
+during the comparison, so the worker lifetime change does not establish
+a lower process peak. All zoom traces reported zero dropped events.
+Every grid kept all 100 images with no repeat requests or errors. Every
+run released its UI leases and reads. A's slow scroll and B's second
+viewport did not repeat in the reversed pair. The groups are too small
+to qualify zoom timing or a frame rate gain.

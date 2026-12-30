@@ -639,26 +639,33 @@ pub(crate) mod tests {
         p.result.as_mut().unwrap().satisfaction = Some(MediaSatisfaction::Satisfied);
         assert!(Identity::from_projection(&p).is_none());
 
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let neighbor = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
+        let original = Arc::downgrade(&bytes);
         let cache = Warm::default();
         let batch = cache.begin(std::slice::from_ref(&p.path));
         let key = Identity::for_decode(&p).unwrap();
-        let producer = cache.decoding(batch, key, &bytes).unwrap();
+        let producer = cache.decoding(batch, key, &neighbor).unwrap();
         let selected = cache.select_for(&p.path, true);
         let key = Identity::for_decode(&p).unwrap();
         p.valid_at += 1;
         let other = Identity::for_decode(&p).unwrap();
         let deliver = || {
             if producer.owner() == Some(2) {
+                assert!(original.upgrade().is_none());
                 let (_, tx) = producer.finish().unwrap();
                 tx.try_send(NativePixels::Rgba(RgbaImage::new(8, 6)))
                     .unwrap();
             }
             !selected.current()
         };
-        assert!(cache.join(2, &other, &bytes, false, deliver).is_none());
-        assert!(cache.join(2, &key, &[1, 2, 4], false, deliver).is_none());
-        let received = cache.join(2, &key, &bytes, false, deliver);
+        assert!(cache.join(2, &other, &mut bytes, false, deliver).is_none());
+        assert!(original.upgrade().is_some());
+        let mut changed = Arc::new(vec![1, 2, 4]);
+        assert!(cache.join(2, &key, &mut changed, false, deliver).is_none());
+        assert_eq!(changed.as_slice(), [1, 2, 4]);
+        let received = cache.join(2, &key, &mut bytes, false, deliver);
+        assert!(Arc::ptr_eq(&bytes, &neighbor));
         assert_eq!(received.unwrap().dimensions(), (8, 6));
         assert!(producer.finish().is_none());
 
@@ -672,41 +679,46 @@ pub(crate) mod tests {
         let cache = Warm::default();
         let mut p = jpeg_projection();
         let key = || Identity::from_projection(&jpeg_projection()).unwrap();
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
         let generation = cache.begin(std::slice::from_ref(&p.path));
         let producer = cache.decoding(generation, key(), &bytes).unwrap();
         p.valid_at += 1;
         let other = Identity::from_projection(&p).unwrap();
-        assert!(cache.join(2, &other, &bytes, false, || false).is_none());
-        assert!(cache.join(2, &key(), &[1, 2, 4], false, || false).is_none());
-        assert!(cache.join(2, &key(), &bytes, false, || true).is_none());
+        assert!(cache.join(2, &other, &mut bytes, false, || false).is_none());
+        let mut changed = Arc::new(vec![1, 2, 4]);
+        assert!(
+            cache
+                .join(2, &key(), &mut changed, false, || false)
+                .is_none()
+        );
+        assert!(cache.join(2, &key(), &mut bytes, false, || true).is_none());
         assert!(producer.owner().is_none());
         cache.clear();
         assert!(cache.decoding(generation, key(), &bytes).is_none());
-        assert!(cache.join(2, &key(), &bytes, false, || false).is_none());
+        assert!(cache.join(2, &key(), &mut bytes, false, || false).is_none());
     }
 
     #[test]
     fn jpeg_decode_handoff_keeps_only_existing_claims_when_prefetch_stops() {
         let key = || Identity::from_projection(&jpeg_projection()).unwrap();
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
         let cache = Warm::default();
         let generation = cache.begin(&["test.jpg".into()]);
         let pending = cache.decoding(generation, key(), &bytes).unwrap();
         // Stop after the byte comparison, before registration.
-        let late = cache.join(2, &key(), &bytes, false, || {
+        let late = cache.join(2, &key(), &mut bytes, false, || {
             cache.begin(&[]);
             false
         });
         assert!(late.is_none());
         assert!(pending.owner().is_none());
-        assert!(cache.join(2, &key(), &bytes, false, || false).is_none());
+        assert!(cache.join(2, &key(), &mut bytes, false, || false).is_none());
 
         for before_finish in [true, false] {
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             cache.select();
-            let received = cache.join(3, &key(), &bytes, false, || {
+            let received = cache.join(3, &key(), &mut bytes, false, || {
                 if producer.owner() == Some(3) {
                     if before_finish {
                         cache.begin(&[]);
@@ -732,13 +744,13 @@ pub(crate) mod tests {
     fn pressure_preserves_an_in_flight_decode_claimed_by_the_current_full() {
         use oxy_core::resources::neighbors::MemoryPressure;
         let key = Identity::from_projection(&jpeg_projection()).unwrap();
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
         let cache = Warm::default();
         let batch = cache.begin(std::slice::from_ref(&key.path));
         let source = Identity::from_projection(&jpeg_projection()).unwrap();
         let producer = cache.decoding(batch, source, &bytes).unwrap();
         let selection = cache.select_for(&key.path, true);
-        let received = cache.join(2, &key, &bytes, false, || {
+        let received = cache.join(2, &key, &mut bytes, false, || {
             if producer.owner() == Some(2) {
                 cache.pressure_changed(MemoryPressure::Critical);
                 selection.prepare_load();
@@ -756,7 +768,7 @@ pub(crate) mod tests {
     #[test]
     fn jpeg_decode_handoff_lends_color_conversion_only_to_the_current_zoom() {
         let cache = Warm::default();
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
         let key = || Identity::from_projection(&jpeg_projection()).unwrap();
         let batch = cache.begin(&["test.jpg".into()]);
         let producer = cache.decoding(batch, key(), &bytes).unwrap();
@@ -764,7 +776,7 @@ pub(crate) mod tests {
         for centered in [false, true] {
             assert_eq!(producer.zoom_owner(), None);
             let claimed = std::cell::Cell::new(false);
-            let received = cache.join(2, &key(), &bytes, centered, || {
+            let received = cache.join(2, &key(), &mut bytes, centered, || {
                 if producer.owner() == Some(2) {
                     claimed.set(true);
                     assert_eq!(producer.zoom_owner(), centered.then_some(2));
@@ -787,11 +799,11 @@ pub(crate) mod tests {
         for (clear, disable) in [(false, false), (true, false), (false, true), (true, true)] {
             let cache = Warm::default();
             let key = || Identity::from_projection(&jpeg_projection()).unwrap();
-            let bytes = Arc::new(vec![1, 2, 3]);
+            let mut bytes = Arc::new(vec![1, 2, 3]);
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             let claimed = std::cell::Cell::new(false);
-            let received = cache.join(2, &key(), &bytes, false, || {
+            let received = cache.join(2, &key(), &mut bytes, false, || {
                 if producer.owner() == Some(2) {
                     claimed.set(true);
                     if disable {
@@ -820,18 +832,18 @@ pub(crate) mod tests {
     fn jpeg_decode_handoff_old_waiter_cannot_withdraw_a_later_claim() {
         let cache = Warm::default();
         let key = || Identity::from_projection(&jpeg_projection()).unwrap();
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
         let generation = cache.begin(&["test.jpg".into()]);
         let producer = cache.decoding(generation, key(), &bytes).unwrap();
         // A selection change during validation must prevent late registration.
-        let late = cache.join(2, &key(), &bytes, false, || {
+        let late = cache.join(2, &key(), &mut bytes, false, || {
             assert!(!producer.has_waiter());
             cache.select();
             false
         });
         assert!(late.is_none());
         let retired = std::cell::Cell::new(None);
-        let first = cache.join(2, &key(), &bytes, false, || {
+        let first = cache.join(2, &key(), &mut bytes, false, || {
             if producer.owner() == Some(2) {
                 retired.set(cache.0.lock().unwrap().waiter.clone());
                 cache.select();
@@ -841,7 +853,7 @@ pub(crate) mod tests {
         assert!(first.is_none());
         // Even a reused request ID must not let a late cancellation affect
         // the new selection while the same native decode is still running.
-        let second = cache.join(2, &key(), &bytes, false, || {
+        let second = cache.join(2, &key(), &mut bytes, false, || {
             if producer.owner() == Some(2) {
                 retired.take().unwrap().cancel();
                 let (_, tx) = producer.finish().unwrap();
@@ -858,12 +870,12 @@ pub(crate) mod tests {
         for deliver_before_cancel in [false, true] {
             let cache = Warm::default();
             let key = || Identity::from_projection(&jpeg_projection()).unwrap();
-            let bytes = Arc::new(vec![1, 2, 3]);
+            let mut bytes = Arc::new(vec![1, 2, 3]);
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
             let sent = std::cell::RefCell::new(None);
             let pixels = || NativePixels::Rgba(RgbaImage::new(8, 6));
-            let result = cache.join(2, &key(), &bytes, false, || {
+            let result = cache.join(2, &key(), &mut bytes, false, || {
                 if sent.borrow().is_some() {
                     return true;
                 }
@@ -896,7 +908,7 @@ pub(crate) mod tests {
     fn jpeg_decode_handoff_allows_a_return_only_before_delivery() {
         let cache = Warm::default();
         let key = || Identity::from_projection(&jpeg_projection()).unwrap();
-        let bytes = Arc::new(vec![1, 2, 3]);
+        let mut bytes = Arc::new(vec![1, 2, 3]);
         let generation = cache.begin(&["test.jpg".into()]);
         let producer = cache.decoding(generation, key(), &bytes).unwrap();
         // Select B, switch back to A while waiting, then return to B
@@ -904,7 +916,7 @@ pub(crate) mod tests {
         let claimed = std::cell::Cell::new(false);
         assert!(
             cache
-                .join(2, &key(), &bytes, false, || {
+                .join(2, &key(), &mut bytes, false, || {
                     claimed.set(producer.owner() == Some(2));
                     claimed.get()
                 })
@@ -915,7 +927,7 @@ pub(crate) mod tests {
         let image = RgbaImage::new(8, 6);
         let address = image.as_ptr();
         let pixels = std::cell::Cell::new(Some(image));
-        let received = cache.join(4, &key(), &bytes, false, || {
+        let received = cache.join(4, &key(), &mut bytes, false, || {
             if producer.owner() == Some(4) {
                 let (id, tx) = producer.finish().unwrap();
                 assert_eq!(id, 4);
@@ -930,12 +942,43 @@ pub(crate) mod tests {
         assert_eq!(received.as_ptr(), address);
         assert!(
             cache
-                .join(5, &key(), &bytes, false, || {
+                .join(5, &key(), &mut bytes, false, || {
                     assert!(producer.owner().is_none());
                     false
                 })
                 .is_none()
         );
+    }
+
+    #[test]
+    fn jpeg_decode_handoff_keeps_fit_readable_and_shares_the_fallback_input() {
+        let cache = Warm::default();
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let generation = cache.begin(&["test.jpg".into()]);
+        let neighbor = Arc::new(vec![1, 2, 3]);
+        let producer = cache.decoding(generation, key(), &neighbor).unwrap();
+        let mut padded = Vec::with_capacity(128);
+        padded.extend_from_slice(&neighbor);
+        let mut full = Arc::new(padded);
+        let original = Arc::downgrade(&full);
+        let fit = std::cell::Cell::new(Some(Arc::clone(&full)));
+        let received = cache.join(2, &key(), &mut full, false, || {
+            if producer.owner() == Some(2) {
+                let reader = fit.take().unwrap();
+                assert_eq!(reader.as_slice(), neighbor.as_slice());
+                assert_eq!(Arc::strong_count(&reader), 1);
+                drop(reader);
+                assert!(original.upgrade().is_none());
+                // Disconnect without delivering pixels, forcing Full to retry.
+                drop(producer.finish().unwrap());
+            }
+            false
+        });
+        assert!(received.is_none());
+        assert!(Arc::ptr_eq(&full, &neighbor));
+        assert_eq!(full.capacity(), neighbor.capacity());
+        drop((producer, neighbor));
+        assert_eq!(full.as_slice(), [1, 2, 3]);
     }
 
     #[test]
@@ -947,15 +990,18 @@ pub(crate) mod tests {
             let bytes = Arc::new(vec![1, 2, 3]);
             let generation = cache.begin(&["test.jpg".into()]);
             let producer = cache.decoding(generation, key(), &bytes).unwrap();
+            let mut full = Arc::new(vec![1, 2, 3]);
+            let mut other = Arc::new(vec![1, 2, 3]);
             std::thread::scope(|scope| {
-                let delivery = scope.spawn(|| cache.join(2, &key(), &bytes, false, || false));
+                let delivery = scope.spawn(|| cache.join(2, &key(), &mut full, false, || false));
                 let start = Instant::now();
                 while producer.owner().is_none() {
                     assert!(start.elapsed() < Duration::from_secs(2));
                     std::thread::yield_now();
                 }
                 assert_eq!(producer.owner(), Some(2));
-                assert!(cache.join(3, &key(), &bytes, false, || false).is_none());
+                assert!(cache.join(3, &key(), &mut other, false, || false).is_none());
+                assert!(!Arc::ptr_eq(&other, &bytes));
                 match outcome {
                     "success" => {
                         let (_, tx) = producer.finish().unwrap();
@@ -979,6 +1025,7 @@ pub(crate) mod tests {
                     }
                 }
             });
+            assert!(Arc::ptr_eq(&full, &bytes));
         }
     }
 
