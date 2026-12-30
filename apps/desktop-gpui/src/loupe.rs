@@ -103,6 +103,7 @@ pub(super) enum ZoomTile {
 pub struct Loupe {
     pub size: Option<(u32, u32)>,
     pub tiles: Vec<Tile>,
+    pub(super) full_updates: Option<async_channel::Receiver<Update>>,
     // A camera preview is never a stable Photo or a reusable thumbnail.
     pub(crate) interim: Option<Arc<gpui::RenderImage>>,
     pub(crate) paged: Option<region::Paged>,
@@ -904,81 +905,24 @@ impl Viewer {
         cx: &mut Context<Self>,
     ) {
         self.loupe.started = Some(started);
+        self.loupe.full_updates = Some(updates.clone());
         let id = self.count;
         cx.spawn(async move |this, cx| {
             while let Ok(update) = updates.recv().await {
                 let live = this.update(cx, |view, cx| {
-                    if id != view.count {
+                    if id != view.count
+                        || view
+                            .loupe
+                            .full_updates
+                            .as_ref()
+                            .is_none_or(|rx| !rx.same_channel(&updates))
+                    {
                         return false;
                     }
-                    // Standalone playback covers the photo. Still merge all updates
-                    // and wake on completion for errors and hidden texture retirement.
-                    let showing_photo = !view.grid.shown && view.video.is_none();
-                    let mut finished = false;
-                    let mut repaint = false;
-                    let mut visible_tile = false;
-                    // Coalesce a bounded burst without draining a producer indefinitely.
-                    for update in std::iter::once(update)
-                        .chain(std::iter::from_fn(|| updates.try_recv().ok()))
-                        .take(6)
-                    {
-                        match update {
-                            Update::Paged(source) => {
-                                view.loupe.set_page(source);
-                                repaint = showing_photo;
-                            }
-                            Update::Begin(w, h) => {
-                                view.loupe.size = Some((w, h));
-                                repaint = showing_photo;
-                            }
-                            Update::Pixels(tile) => {
-                                if showing_photo && !repaint && !visible_tile {
-                                    visible_tile = view.loupe.intersects(&tile, view.zoom);
-                                }
-                                view.loupe.tiles.push(tile);
-                                if view.loupe.tiles.len() == 1 {
-                                    LoupeStage::FirstTileMerged.record(id);
-                                }
-                                if let Some(probe) = &mut view.zoom_probe {
-                                    probe.observe_full_tile(id, &view.loupe);
-                                }
-                            }
-                            Update::Finished(result) => {
-                                finished = true;
-                                if view.loupe.paged.is_none() || result.is_err() {
-                                    view.loupe.done = true;
-                                }
-                                repaint = !view.grid.shown;
-                                if result.is_ok() && view.loupe.paged.is_none() {
-                                    LoupeStage::FullMerged.record(id);
-                                    if view.grid.shown || view.video.is_some() {
-                                        view.loupe.deferred_neighbors = true;
-                                    } else {
-                                        view.predecode();
-                                    }
-                                }
-                                if let Err(e) = result {
-                                    eprintln!("Full image unavailable: {e}");
-                                    for tile in view.loupe.tiles.drain(..) {
-                                        cx.drop_image(tile.image, None);
-                                    }
-                                    view.loupe.paged = None;
-                                    view.loupe.size = None;
-                                    view.loupe.error = Some(e);
-                                    view.error = view.loupe.base_error.take();
-                                }
-                            }
-                        }
-                    }
-                    // An unaligned preview hides partial tiles until Finished.
-                    // Avoid scheduling identical frames for each hidden burst.
-                    if repaint
-                        || (visible_tile
-                            && geometry::can_present_tiles(view.loupe_base(), view.loupe.size))
-                    {
+                    if view.merge_full_batch(update, &updates, cx) {
                         view.notify_delivery(cx);
                     }
-                    !finished
+                    view.loupe.full_updates.is_some()
                 });
                 if !matches!(live, Ok(true)) {
                     break;
@@ -986,6 +930,90 @@ impl Viewer {
             }
         })
         .detach();
+    }
+
+    // A frame triggered by input or metadata can beat the Full task. Both
+    // consumers run on the UI thread. Take one ready batch in channel order,
+    // without waiting, queuing another frame or losing the async wakeup.
+    fn take_zoom_batch(&mut self, cx: &mut Context<Self>) {
+        if self.loupe.zoom_requested(self.zoom)
+            && let Some(updates) = &self.loupe.full_updates
+            && let Ok(update) = updates.try_recv()
+        {
+            self.merge_full_batch(update, &updates.clone(), cx);
+        }
+    }
+
+    fn merge_full_batch(
+        &mut self,
+        update: Update,
+        updates: &async_channel::Receiver<Update>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let id = self.count;
+        // Standalone playback covers the photo. Still merge all updates
+        // and wake on completion for errors and hidden texture retirement.
+        let showing_photo = !self.grid.shown && self.video.is_none();
+        let mut repaint = false;
+        let mut visible_tile = false;
+        // Coalesce a bounded burst without draining a producer indefinitely.
+        for update in std::iter::once(update)
+            .chain(std::iter::from_fn(|| updates.try_recv().ok()))
+            .take(6)
+        {
+            match update {
+                Update::Paged(source) => {
+                    self.loupe.set_page(source);
+                    repaint = showing_photo;
+                }
+                Update::Begin(w, h) => {
+                    self.loupe.size = Some((w, h));
+                    repaint = showing_photo;
+                }
+                Update::Pixels(tile) => {
+                    if showing_photo && !repaint && !visible_tile {
+                        visible_tile = self.loupe.intersects(&tile, self.zoom);
+                    }
+                    self.loupe.tiles.push(tile);
+                    if self.loupe.tiles.len() == 1 {
+                        LoupeStage::FirstTileMerged.record(id);
+                    }
+                    if let Some(probe) = &mut self.zoom_probe {
+                        probe.observe_full_tile(id, &self.loupe);
+                    }
+                }
+                Update::Finished(result) => {
+                    self.loupe.full_updates = None;
+                    // A draw may consume completion while the task is waiting.
+                    updates.close();
+                    if self.loupe.paged.is_none() || result.is_err() {
+                        self.loupe.done = true;
+                    }
+                    repaint = !self.grid.shown;
+                    if result.is_ok() && self.loupe.paged.is_none() {
+                        LoupeStage::FullMerged.record(id);
+                        if self.grid.shown || self.video.is_some() {
+                            self.loupe.deferred_neighbors = true;
+                        } else {
+                            self.predecode();
+                        }
+                    }
+                    if let Err(e) = result {
+                        eprintln!("Full image unavailable: {e}");
+                        for tile in self.loupe.tiles.drain(..) {
+                            cx.drop_image(tile.image, None);
+                        }
+                        self.loupe.paged = None;
+                        self.loupe.size = None;
+                        self.loupe.error = Some(e);
+                        self.error = self.loupe.base_error.take();
+                    }
+                    break;
+                }
+            }
+        }
+        // An unaligned preview hides partial tiles until Finished.
+        repaint || (visible_tile && geometry::can_present_tiles(self.loupe_base(), self.loupe.size))
     }
 
     pub fn can_zoom(&self) -> bool {
@@ -1168,6 +1196,7 @@ impl Viewer {
     ) -> Div {
         let width = cols.center;
         self.loupe.viewport = (width, area_h);
+        self.take_zoom_batch(cx);
         self.begin_full(window, cx);
         if self.loupe.interim.is_some() && self.selected_thumbnail().is_some() {
             self.release_interim(cx);
@@ -1327,6 +1356,121 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn zoom_draw_merges_a_ready_focus_batch_before_the_receiver_runs() {
+        use crate::app::{
+            preview::drawable,
+            profile::Profile,
+            services::{Services, isolate_preview_registry},
+        };
+        use gpui::{AppContext, size};
+        use gpui_kit::base::Root;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(crate::ui::theme::init);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.smoke = true;
+                view.grid.shown = false;
+                view.count = 1;
+                view.session.selected = view.session.add(vec!["selected.jpg".into()]);
+                view.loupe.interim = Some(drawable(image::RgbaImage::new(112, 16)));
+                view
+            })
+        });
+        let window = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
+            Root::new(model.clone(), window, cx)
+        });
+        let (tx, rx) = async_channel::bounded(8);
+        cx.update_window(window.into(), |_, window, cx| {
+            model.update(cx, |view, cx| {
+                view.zoom = true;
+                view.loupe.factor = 1.;
+                view.receive_full(Instant::now(), rx, cx);
+                // An ordinary notification has already scheduled this frame.
+                view.notify_metadata(cx);
+            });
+            assert!(tx.try_send(Update::Begin(1792, 256)).is_ok());
+            for column in [3, 0, 1, 2, 4, 5, 6] {
+                let tile = Tile {
+                    x: column * 256,
+                    y: 0,
+                    w: 256,
+                    h: 256,
+                    image: drawable(image::RgbaImage::new(256, 256)),
+                };
+                assert!(tx.try_send(Update::Pixels(tile)).is_ok());
+            }
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let loupe = &model.read(cx).loupe;
+            assert_eq!(loupe.tiles.len(), 5);
+            assert_eq!(loupe.tiles[0].x, 768);
+            assert!(loupe.zoom_tile == ZoomTile::Visible);
+            assert!(!loupe.done);
+            assert_eq!(tx.len(), 2);
+        })
+        .unwrap();
+        assert!(tx.try_send(Update::Finished(Ok(()))).is_ok());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let loupe = &model.read(cx).loupe;
+            assert!(loupe.done);
+            assert_eq!(loupe.tiles.len(), 7);
+            assert_eq!(
+                loupe.tiles.iter().map(|t| t.x / 256).collect::<Vec<_>>(),
+                [3, 0, 1, 2, 4, 5, 6]
+            );
+        });
+        assert!(tx.is_closed());
+
+        // Replace the stream without changing the selection. Park the new
+        // task first, then let Space consume a terminal batch during layout.
+        let (old, stale) = async_channel::bounded(1);
+        let (tx, next) = async_channel::bounded(2);
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.reset_loupe(cx);
+                view.receive_full(Instant::now(), stale, cx);
+                view.reset_loupe(cx);
+                view.receive_full(Instant::now(), next, cx);
+            });
+        });
+        assert!(old.try_send(Update::Begin(1, 1)).is_ok());
+        cx.run_until_parked();
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                assert!(view.loupe.size.is_none());
+                assert!(tx.try_send(Update::Begin(32, 16)).is_ok());
+                assert!(
+                    tx.try_send(Update::Finished(Err("cancelled".into())))
+                        .is_ok()
+                );
+                view.take_zoom_batch(cx);
+                assert_eq!(tx.len(), 2);
+                view.loupe.pending_cycles = 1;
+                view.take_zoom_batch(cx);
+                assert!(tx.is_closed() && tx.is_empty());
+                assert!(view.loupe.done && view.loupe.full_updates.is_none());
+                assert_eq!(view.loupe.error.as_deref(), Some("cancelled"));
+                assert!(view.loupe.size.is_none());
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(tx.receiver_count(), 0);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
 
     #[cfg(feature = "quality-check")]
     #[test]

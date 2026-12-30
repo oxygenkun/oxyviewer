@@ -572,6 +572,15 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
   cancelled_session_does_not_publish_completion successful_begin_supersedes_old_session
 ```
 
+只改 [GPUI 放大时接收已排队瓦片](research/2026-12-30-gpui-focus.md#a-focus-tile-queued-before-layout)时，
+用隔离测试窗口检查首次绘制、同一选择替换通道、待生效的空格键、视频遮挡和各次输入的覆盖范围。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --bin oxyviewer-gpui -- zoom_draw_merges_a_ready_focus_batch video_hides_partial_full_updates \
+  target_layer_ input_coverage_ --test-threads=1
+```
+
 只改 [HIF 缓存写入方释放整帧](research/2026-12-30-gpui-foreground.md#releasing-the-hif-frame-after-encoding)时，
 筛选 `session_writer_releases_its_frame cancelled_display_write failed_output_encoder` 即可。
 只改 [macOS 锐化缓冲](research/2026-12-30-gpui-foreground.md#metal-buffers-for-hif-sharpening)时，
