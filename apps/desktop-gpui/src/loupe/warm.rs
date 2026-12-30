@@ -1386,17 +1386,15 @@ mod tests {
         assert!(!loupe.check_raw_after_draw(true, true, Some(raw), &cache));
     }
 
-    #[test]
-    #[ignore = "requires nikon_z_6.tif"]
-    fn distant_camera_tiff_skips_tiles_when_only_output_fits() {
+    fn camera_tiff(name: &str, scratch: &Path) -> (oxy_media::types::PreviewResult, Vec<u8>) {
         use oxy_media::types::{PreviewPriority, RenderLevel};
 
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tests/fixtures/cameras/nikon_z_6.tif");
-        let scratch = tempfile::tempdir().unwrap();
+            .join("../../tests/fixtures/cameras")
+            .join(name);
         let result = oxy_media::preview(
             &path,
-            scratch.path(),
+            scratch,
             RenderLevel::Full,
             PreviewPriority::Preload,
             AssetKind::Tiff,
@@ -1404,6 +1402,55 @@ mod tests {
         )
         .unwrap();
         let bytes = std::fs::read(&result.path).unwrap();
+        (result, bytes)
+    }
+
+    #[test]
+    #[ignore = "requires nikon_d850.tif"]
+    fn distant_camera_tiff_skips_rgba_decode_when_only_output_fits() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (result, bytes) = camera_tiff("nikon_d850.tif", scratch.path());
+        let encoded = bytes.capacity();
+        let size = (result.width, result.height);
+        assert_eq!(size, (8256, 5504));
+
+        let cache = Warm::default();
+        let paths = ["near.png", "nikon_d850.tif", "small.tif"].map(PathBuf::from);
+        let generation = cache.begin(&paths);
+        let allowed = |rank, size, input| {
+            cache.can_decode_neighbor(generation, AssetKind::Tiff, rank, size, input)
+        };
+        assert!(allowed(1, size.into(), encoded));
+        // A 32 MiB neighbor leaves room for the D850 output alone.
+        cache.put(
+            generation,
+            paths[0].clone(),
+            b"near",
+            None,
+            Pixels::Source(NativePixels::Rgba(image::RgbaImage::new(4096, 2048))),
+        );
+        let free = cache.available(generation).unwrap();
+        assert_eq!(free, LIMIT - 32 * 1024 * 1024);
+        assert!(allowed(1, size.into(), 0));
+        assert!(!allowed(1, size.into(), encoded));
+        assert!(allowed(2, (4096, 2048).into(), encoded));
+        assert!(cache.contains(&paths[0]));
+
+        // Decode once as the nearest slot to verify the actual overlap.
+        assert!(allowed(0, size.into(), encoded));
+        let source = oxy_media::zoom_artifact_source(&bytes, &result, || false, || false).unwrap();
+        assert_eq!(source.dimensions(), size);
+        assert!(matches!(source, NativePixels::Rgba(_)));
+        let rgba = Pixels::Source(source).storage_bytes();
+        assert!(rgba <= free && encoded + rgba > free);
+        eprintln!("D850 input={encoded} rgba={rgba} free={free}");
+    }
+
+    #[test]
+    #[ignore = "requires nikon_z_6.tif"]
+    fn distant_camera_tiff_skips_tiles_when_only_output_fits() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (result, bytes) = camera_tiff("nikon_z_6.tif", scratch.path());
         let source = oxy_media::full_artifact_source(&bytes, &result, || false).unwrap();
         assert!(matches!(source, NativePixels::Rgb(_)));
         assert_eq!(source.dimensions(), (6048, 4024));

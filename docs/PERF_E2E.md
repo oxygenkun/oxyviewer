@@ -821,8 +821,12 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
-  full_tile_source_matches_every_nikon distant_camera_tiff_skips_tiles --ignored --test-threads=1
+  full_tile_source_matches_every_nikon distant_camera_tiff_skips_ --ignored --test-threads=1
 ```
+
+只改[远邻解码前的预算](research/2026-12-30-gpui-neighbors.md#input-capacity-before-a-distant-decode)时，
+先过滤 `resources::neighbors::tests`，无需相机样片。实拍只保留 `distant_camera_tiff_skips_`，
+用 D850 检查解码前压缩输入和 RGBA 的合计容量，用 Z6 检查解码后 RGB 与瓦片的重叠。
 
 日常短测使用空文件验证 RAW 取消，使用小像素缓冲验证空闲回收。只核对某条实拍路径时，
 可从下列两条命令中选一条，沿用工作区构建。第一条在临时目录中复制 `2043.ARW`，

@@ -58,6 +58,40 @@ busy sessions. They retain tile and device observations without inferring
 the two missing cache sizes. No busy frame occurred in the first six
 new control sessions.
 
+### Input capacity before a distant decode
+
+The RGB conversion check runs after decode. A Full PNG with an ICC
+profile can return RGBA directly, so that check never sees its input.
+After materializing any distant candidate, subtract the actual input
+capacity from the remaining speculative allowance before decoding. Keep
+the existing seven bytes per JPEG pixel and four for other formats.
+The nearest photo and a selected Full keep their existing allowances.
+
+In an isolated GPUI test, generate a Full preview of `nikon_d850.tif`.
+With a 4096 × 2048 RGBA neighbor resident, the 256 MiB cache had
+234,881,024 bytes free. The D850 output alone fit at 181,764,096 bytes.
+The 71,150,465-byte input brought the sum to 252,914,561 bytes, exceeding
+the available space by 18,033,537 bytes. The distant decode was skipped.
+A smaller distant candidate and the D850 in the nearest position were
+both eligible. A separate decode verified the actual RGBA allocation.
+Z6 also passed its existing RGB tile check. Six Core tests covered the
+exact boundary, a one-byte deficit and continued admission of a smaller
+candidate across TIFF, RAW, HEIF, PNG and WebP.
+
+For a separate Release check, leave the EOS 800D and FX3 after about
+500 ms each, then zoom the D850. The initial and revised builds both
+planned the D850 only as the nearest neighbor. The first build recorded
+three preview callbacks at 409.59, 149.96 and 83.31 ms. The second
+switched away before the 800D callback and recorded 283.33 and 83.29 ms
+for the remaining photos. The D850 response and viewport took 16.55 and
+799.91 ms before, 16.51 and 249.85 ms after. The last selection stayed
+open for 800.03 and 1316.71 ms respectively. Both exits were clean.
+
+The isolated test prevents one overlapping allocation. The short tour
+did not exercise the changed rank. Do not attribute the callback
+difference to it. A comparison of RSS, GPU residency and the cost of a
+missed predecode needs a confirmed distant admission before switching.
+
 ## Distant thumbnails during zoom
 
 A D850 thumbnail can reserve 184,788,480 bytes for conversion while a
