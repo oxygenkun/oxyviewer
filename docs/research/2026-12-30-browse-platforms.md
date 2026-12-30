@@ -18,7 +18,7 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 - Windows 从 [后端顺序](../../crates/oxy-media/src/pipeline/raw/planner.rs)、
   [WIC](../../crates/oxy-media/src/backends/windows_wic/raw.rs)和
   [LibRaw](../../crates/oxy-media/src/backends/libraw.rs)核对。保留[扩展可选、颜色、方向、尺寸、重试及回退约束](../windows-raw.md)。
-  WIC 接收路径，不能假定复用映射。明确哪些准备工作能移到许可前，私有成品只有在版本、代次、目标和后端身份一致时才可交接。
+  WIC 接收路径，不能假定复用映射。[显影中折返](2026-12-30-windows-browse.md#wic-显影中折返)只允许同版本、代次、目标和后端的终态请求接手。
 - 分开测显影中的 A → B → A、邻图切为当前图、不同文件争用、取消无接手者、换源及清缓存。
   [同一张 RAW 从第二顺位成为最近邻](2026-12-30-gpui-return.md#one-development-for-two-consecutive-neighbors)时，
   核对两次预读是否重复显影。已登记的当前图优先领取。记录第四张提前完成增加的纹理、内存及写入费用。
@@ -55,7 +55,7 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   [Canon HDR PQ 和 Nikon HLG](2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)另有原生解码与许可边界。
 - Windows 的 HSP SDR 机内 JPEG 可作缩略图和预览，当前非 macOS Full 返回 `NativeDecoderUnavailable`。
   先按[支持范围](../FORMAT_SUPPORT.md)确认是否具备等价原图解码及色彩映射，再考虑分带、复用与早停。
-  从 [RAW HDR](../../crates/oxy-media/src/pipeline/raw/hdr.rs)另查相机路径，佳能覆盖 PQ 预览和原图网格，尼康覆盖 HLG 预览。未支持的组合保留原回退，单列缺口。
+  [RAW HDR](../../crates/oxy-media/src/pipeline/raw/hdr.rs)中的尼康 HLG 预览先核对有效画幅，再与配对 HIF 的等尺寸图逐像素比较。佳能 PQ 预览和原图网格仍单列。
 - 分别验证松下 S5、佳能 CR3 和尼康 NEF。核对方向、亮度、色彩与细节后再比快速切换。
   不用 SDR 预览替代 Full，不把不同后端的同名缓存当成等价像素。
 
