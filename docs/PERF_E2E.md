@@ -1149,6 +1149,19 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 cargo test --locked --workspace --features oxy-core/contracts --lib -- shutdown_releases_an_edit_waiting partial_batch_refreshes_written
 ```
 
+只运行与改动对应的命令。[标记队列](research/2026-12-30-gpui-delivery.md#byte-budgets-for-queued-marks-and-tags)
+日常用小容量和长标签。只改[预制图核验](research/2026-12-30-gpui-delivery.md#cancelling-verification-of-a-prepared-photo)时
+先跑两项切图测试，改动真实像素交接时追加上面的 `nearest_jpeg_pressure_during_conversion`。
+[临时页面阻塞索引](research/2026-12-30-gpui-delivery.md#index-progress-after-a-provisional-page)使用两个文件强制进入名称页。
+[HEIF 完成计时](research/2026-12-30-gpui-delivery.md#reading-the-heif-handoff-after-native-completion)用已有追踪复算。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- mark_batch_ largest_projection_holds_back batch_refresh_allows_one later_tag_edits_
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- selected_full_digest_
+cargo test --locked --workspace --features oxy-core/contracts --lib -- provisional_page_ browse::snapshots::deferred::tests
+node --test --test-name-pattern='HEIF completion' tests/perf/preview-work.test.mjs tests/perf/gpui-zoom-report.test.mjs
+```
+
 只改[慢读期间的摘要预热](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker)时，第一条复核读取受阻、选中详情和切目录。
 第二条检查旧唤醒失效、标记积压、胶片栏和最后不足一批的目录。
 
