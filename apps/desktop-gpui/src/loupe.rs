@@ -348,14 +348,28 @@ impl Loupe {
         );
     }
 
+    #[cfg(any(test, feature = "quality-check"))]
     pub fn layer(
+        &mut self,
+        preview: Option<&Arc<gpui::RenderImage>>,
+        size: (u32, u32),
+        zoom: bool,
+        viewport: (f32, f32),
+        scale: f32,
+        fit: f32,
+    ) -> (Div, (f32, f32)) {
+        self.viewport = viewport;
+        self.layer_in_viewport(preview, size, zoom, scale, fit, drop)
+    }
+
+    fn layer_in_viewport(
         &mut self,
         preview: Option<&Arc<gpui::RenderImage>>,
         (w, h): (u32, u32),
         zoom: bool,
-        (width, area_h): (f32, f32),
         scale: f32,
         fit: f32,
+        release: impl FnMut(Tile),
     ) -> (Div, (f32, f32)) {
         self.fit = fit;
         if let Some(multiplier) = self.pending_scale {
@@ -363,7 +377,7 @@ impl Loupe {
         }
         let (ratio, dims) = self.scaled_size((w, h), zoom, scale);
         self.drawn_image = Some((w, h, scale));
-        self.viewport = (width, area_h);
+        let (width, area_h) = self.viewport;
         let offset = if !zoom && self.pending_factor.is_some() {
             // Center the fitted thumbnail without clamping a pending source-pixel zoom.
             (0., 0.)
@@ -375,6 +389,7 @@ impl Loupe {
         let y = (((area_h - dims.1) * 0.5 + offset.1) * scale).round() / scale;
         self.ratio = ratio;
         self.origin = (x, y);
+        self.apply_ready_region(zoom, release);
         // Reuse the crop and viewport checks from this draw. A merged tile
         // can be hidden, and the filmstrip can refill between draws.
         let (layer, visible_tile) = image_layer(self, preview, (w, h), dims, scale, zoom);
@@ -1056,13 +1071,13 @@ impl Viewer {
                 .resolve_input(fit, ready.then_some(frame.size), &mut self.zoom);
             self.center_focus(frame, scale);
             let zoom = self.zoom && (ready || self.loupe.pending_scale.is_some());
-            let (layer, dims) = self.loupe.layer(
+            let (layer, dims) = self.loupe.layer_in_viewport(
                 frame.image.as_ref(),
                 (w, h),
                 zoom,
-                (width, area_h),
                 scale,
                 fit,
+                |tile| cx.drop_image(tile.image, None),
             );
             if let Some(probe) = &mut self.zoom_probe {
                 probe.observe_layer(self.count, &self.loupe, frame, zoom, self.photo.is_some());

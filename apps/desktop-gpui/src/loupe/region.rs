@@ -266,18 +266,43 @@ impl Job {
     }
 }
 
+struct Reply {
+    id: usize,
+    revision: u64,
+    result: Result<Vec<Tile>, String>,
+}
+
 pub(crate) struct Paged {
     source: Arc<LargeJpeg>,
     requested: Option<Region>,
     revision: u64,
     task: Option<Task<()>>,
+    // The one reply taken from this request's channel, if input beat layout.
+    ready: Option<Reply>,
+}
+
+impl Drop for Paged {
+    fn drop(&mut self) {
+        self.discard_ready();
+    }
 }
 
 impl Paged {
+    fn discard_ready(&mut self) {
+        // The worker already reported Prepared or Failed. Only a successful
+        // reply still needs a terminal event when the view changes.
+        if let Some(reply) = self.ready.take()
+            && reply.result.is_ok()
+        {
+            LoupeRegionStage::Cancelled.record(reply.id, reply.revision);
+        }
+    }
+
     fn replace_target(&mut self, region: Option<Region>) -> u64 {
         // Dropping the receiver cancels work even during decode. A stale
         // patch for A cannot be merged after an A → B → A round trip.
         self.task = None;
+        self.discard_ready();
         self.requested = region;
         self.revision += 1;
         self.revision
@@ -289,6 +314,17 @@ impl Paged {
         current: &[Tile],
         pending: bool,
     ) -> Option<(u64, Vec<Region>)> {
+        let missing = self.replacement(region, current, pending)?;
+        Some((self.replace_target(Some(region)), missing))
+    }
+
+    // Both a running job and its completed reply can follow a margin change.
+    fn replacement(
+        &mut self,
+        region: Region,
+        current: &[Tile],
+        pending: bool,
+    ) -> Option<Vec<Region>> {
         if self.requested == Some(region) {
             return None;
         }
@@ -304,7 +340,7 @@ impl Paged {
             self.requested = Some(region);
             return None;
         }
-        Some((self.replace_target(Some(region)), missing))
+        Some(missing)
     }
 
     fn target_for(&self, revision: u64) -> Option<Region> {
@@ -317,11 +353,63 @@ impl Paged {
             requested: None,
             revision: 0,
             task: None,
+            ready: None,
         }
     }
 }
 
 impl Loupe {
+    fn receive_region(&mut self, reply: Reply, release: impl FnMut(Tile)) -> bool {
+        let waiting = self.zoom_tile() == super::ZoomTile::AwaitingDraw;
+        let Some(page) = &mut self.paged else {
+            return false;
+        };
+        let Some(region) = page.target_for(reply.revision) else {
+            return false;
+        };
+        if waiting {
+            // Keep the displayed page until the new transform is known. The
+            // worker has already sent its single reply and can exit normally.
+            page.ready = Some(reply);
+        } else {
+            self.merge_region(region, reply, release);
+        }
+        true
+    }
+
+    // After the transform is final, before constructing the image layer.
+    // A changed request is issued by refresh_region after the draw as usual.
+    pub(super) fn apply_ready_region(&mut self, zoom: bool, release: impl FnMut(Tile)) {
+        if !zoom || self.ratio <= 0. {
+            return;
+        }
+        let Some(page) = self.paged.as_ref().filter(|page| page.ready.is_some()) else {
+            return;
+        };
+        let region = Region::viewport(self, page.source.dimensions());
+        // On a miss refresh_region replaces the target and drops this reply.
+        if let Some(page) = &mut self.paged
+            && page.replacement(region, &self.tiles, true).is_none()
+            && let Some(reply) = page.ready.take()
+        {
+            self.merge_region(region, reply, release);
+        }
+    }
+
+    fn merge_region(&mut self, region: Region, reply: Reply, release: impl FnMut(Tile)) {
+        self.done = true;
+        match reply.result {
+            Ok(tiles) => {
+                region.install(&mut self.tiles, tiles, release);
+                LoupeRegionStage::Merged.record(reply.id, reply.revision);
+            }
+            Err(error) => {
+                eprintln!("Full region unavailable: {error}");
+                self.error = Some(error);
+            }
+        }
+    }
+
     /// A target change without missing pixels advances the revision too,
     /// but has no worker to associate with that viewport.
     pub(super) fn merged_region_revision(&self) -> Option<u64> {
@@ -390,28 +478,17 @@ impl Viewer {
                 if id != view.count {
                     return;
                 }
-                let Some(region) = view
-                    .loupe
-                    .paged
-                    .as_ref()
-                    .and_then(|page| page.target_for(revision))
-                else {
-                    return;
+                let reply = Reply {
+                    id,
+                    revision,
+                    result,
                 };
-                view.loupe.done = true;
-                match result {
-                    Ok(tiles) => {
-                        region.install(&mut view.loupe.tiles, tiles, |tile| {
-                            cx.drop_image(tile.image, None);
-                        });
-                        LoupeRegionStage::Merged.record(id, revision);
-                    }
-                    Err(error) => {
-                        eprintln!("Full region unavailable: {error}");
-                        view.loupe.error = Some(error);
-                    }
+                if view
+                    .loupe
+                    .receive_region(reply, |tile| cx.drop_image(tile.image, None))
+                {
+                    view.notify_delivery(cx);
                 }
-                view.notify_delivery(cx);
             });
         }));
     }
@@ -648,6 +725,155 @@ mod tests {
         assert_eq!(page.target_for(latest), Some(a));
         page.replace_target(None);
         assert_eq!(page.target_for(latest), None);
+    }
+
+    #[test]
+    fn cancelling_before_draw_releases_the_reply_and_rejects_late_errors() {
+        let region = Region {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 8,
+        };
+        let mut page = page();
+        let revision = page.replace_target(Some(region));
+        let mut loupe = Loupe {
+            factor: 1.,
+            paged: Some(page),
+            ..Default::default()
+        };
+        let tiles = fill(region);
+        let image = Arc::downgrade(&tiles[0].image);
+        let reply = Reply {
+            id: 1,
+            revision,
+            result: Ok(tiles),
+        };
+        assert!(loupe.receive_region(reply, drop));
+        assert!(!loupe.done && loupe.tiles.is_empty() && image.upgrade().is_some());
+        let page = loupe.paged.as_mut().unwrap();
+        page.replace_target(None);
+        assert!(image.upgrade().is_none());
+
+        let latest = page.replace_target(Some(region));
+        let failure = |revision| Reply {
+            id: 1,
+            revision,
+            result: Err("decode failed".into()),
+        };
+        assert!(!loupe.receive_region(failure(revision), drop));
+        assert!(loupe.receive_region(failure(latest), drop));
+        assert!(!loupe.done && loupe.error.is_none());
+        loupe.layer(None, (8, 8), true, (4., 4.), 1., 0.5);
+        assert!(loupe.done && loupe.tiles.is_empty());
+        assert_eq!(loupe.error.as_deref(), Some("decode failed"));
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn reply_between_reverse_pan_and_draw_keeps_the_displayed_page() {
+        use crate::app::{
+            profile::Profile,
+            services::{Request, Services, isolate_preview_registry},
+        };
+        use gpui::AppContext;
+        use image::codecs::jpeg::JpegEncoder;
+        use std::time::{Duration, Instant};
+
+        fn draw(view: &mut Viewer, cx: &mut Context<Viewer>) {
+            view.loupe.viewport = (512., 8.);
+            view.loupe
+                .layer_in_viewport(None, (2048, 8), true, 1., 0.25, |tile| {
+                    cx.drop_image(tile.image, None);
+                });
+            view.refresh_region(cx);
+        }
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        services.select_grid(Request::new(1, profile.paths().data_dir.join("pan.jpg")));
+        let mut bytes = Vec::new();
+        JpegEncoder::new(&mut bytes)
+            .encode_image(&image::RgbImage::new(2048, 8))
+            .unwrap();
+        let source = Arc::new(LargeJpeg::open(bytes, None).unwrap());
+        let cx = gpui::TestAppContext::single();
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.count = 1;
+                view.grid.shown = false;
+                view.zoom = true;
+                view.loupe.set_page(source);
+                view.loupe.reset();
+                view.loupe.offset.0 = 768.;
+                draw(&mut view, cx);
+                view
+            })
+        });
+        let receive = || {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                cx.run_until_parked();
+                if cx.read(|cx| {
+                    let loupe = &model.read(cx).loupe;
+                    assert!(loupe.error.is_none());
+                    let page = loupe.paged.as_ref().unwrap();
+                    page.task.as_ref().unwrap().is_ready()
+                }) {
+                    break;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        receive();
+        let first = cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                assert_eq!(view.loupe.tiles[0].x, 0);
+                let first = Arc::clone(&view.loupe.tiles[0].image);
+                view.loupe.pan_input((-1536., 0.), true);
+                draw(view, cx);
+                assert!(!view.loupe.done);
+                // Reverse before GPUI can dispatch the right-hand tile.
+                view.loupe.pan_input((1536., 0.), true);
+                first
+            })
+        });
+        receive();
+        let revision = cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                draw(view, cx);
+                assert!(
+                    view.loupe.done,
+                    "reversing to a covered page should require no read"
+                );
+                assert!(Arc::ptr_eq(&view.loupe.tiles[0].image, &first));
+
+                // Both the middle and right view need the right tile. Only
+                // the latter should drop the left tile during installation.
+                view.loupe.pan_input((-768., 0.), true);
+                draw(view, cx);
+                view.loupe.pan_input((-768., 0.), true);
+                view.loupe.paged.as_ref().unwrap().revision
+            })
+        });
+        receive();
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                draw(view, cx);
+                assert_eq!(view.loupe.merged_region_revision(), Some(revision));
+                assert!(view.loupe.zoom_tile() == crate::loupe::ZoomTile::Visible);
+                assert_eq!(view.loupe.tiles.len(), 1);
+                assert_eq!(view.loupe.tiles[0].x, TILE);
+            });
+        });
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

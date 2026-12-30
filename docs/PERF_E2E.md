@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.79 秒，GPUI 212 项、Core 42 项和媒体层 32 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.81 秒，GPUI 213 项、Core 42 项和媒体层 32 项通过，
 23 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
@@ -1381,14 +1381,16 @@ node tests/perf/gpui-zoom-report.mjs --pan-step window1.log window2.log
 若此时只有缩略图，继续等待适屏预览。以同一次缩回为起点记录 `fit_preview_proxy_ms`。
 再放大到 100%，从这次输入计时至原图重新覆盖视口，记录 `rezoom_proxy_ms`。
 只有压缩来源而无原图瓦片时，输入前的 `full_ready` 为假。
-第二条独立比较横移、纵移和斜向折返后
-的所有瓦片与整页重建的像素，使用本地相机夹具，不启动窗口。
+第二条复用工作区构建，独立比较横移、纵移和斜向折返后
+的所有瓦片与整页重建的像素，使用本地相机夹具，不启动窗口。12 项合计 3.01 秒，含测试启动。
+只改[折返时的回包顺序](research/2026-12-30-gpui-neighbors.md#a-page-reply-between-pan-and-draw)时，
+删除 `--include-ignored` 即可跳过实拍，仍覆盖回包早于布局、复用同一缺块、撤销和过期错误。
 
 ```sh
 pnpm gpui:perf pan-step 1 tests/fixtures/cameras/fujifilm_gfx_100rf.JPG \
   tests/fixtures/cameras/fujifilm_gfx_100_ii.JPG
-cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui \
-  loupe::region -- --include-ignored --nocapture
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --bin oxyviewer-gpui -- loupe::region:: --include-ignored --test-threads=1 --nocapture
 ```
 
 只改 JPEG 区域解码时，可先单独运行

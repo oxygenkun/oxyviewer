@@ -784,3 +784,64 @@ The same values now hold with no layer, an 80 × 60 thumbnail without
 source size, or a layer with known source size. The 29 Loupe state tests
 also cover later dragging, changing modes again, and reset. They drive
 the input and layout code directly, independent of display refresh.
+
+## A page reply between pan and draw
+
+A page replacement could evict the left tile after the user had
+already reversed to the left. The active request still had the right
+selection and revision because layout had yet to retarget it. An
+isolated GPUI test loads a 2048 × 8 JPEG and shows the left edge on a
+512 × 8 stage. Pan right and request the next tile, reverse in the same
+update, allow the receiver task to complete and draw again. Before the
+fix the old right-hand reply replaced the left tile and the last draw
+started another read. The test now verifies immediate coverage and the
+identity of the original left tile.
+
+Only a view awaiting layout retains the current job's one reply.
+Recheck the snapped visible area after resolving the transform and
+before building the layer. If only the margins changed, install the
+same missing tiles on this draw with their original revision. Retargeting
+drops obsolete replies, reports cancellation for prepared pixels and
+keeps stale errors out of the current view. The worker still uses
+one bounded channel. Normal completions merge immediately.
+
+### GFX window check
+
+Run `pan-step` with GFX 100RF followed by GFX 100 II in separate
+GPUI Release windows. Use the same quality features and preview tracing
+on both builds. Baseline includes the TIFF change. Trial includes the
+edge clamp and page fix. Alternate the order for each pair. Each replay
+waits for the first pan to finish before reversing, so the deterministic
+test above supplies the overlapping-input coverage. All times are ms.
+
+| Photo | Build | Response | Viewport | Pan 1024 px | Return | Rezoom |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100RF | Baseline | 214.67, 165.05, 144.50 | 331.33, 188.04, 194.49 | 33.30, 33.32, 33.33 | 33.32, 33.32, 33.32 | 49.99, 49.97, 49.98 |
+| 100RF | Trial | 179.48, 145.45, 145.95 | 229.30, 203.61, 195.95 | 33.48, 25.23, 33.38 | 99.81, 33.25, 33.25 | 50.00, 49.99, 66.68 |
+| 100 II | Baseline | 16.89, 16.66, 16.62 | 50.14, 49.99, 33.28 | 33.33, 33.34, 33.36 | 33.31, 16.64, 16.63 | 33.32, 33.30, 33.35 |
+| 100 II | Trial | 16.65, 16.66, 16.65 | 49.98, 49.98, 49.99 | 33.31, 33.35, 33.32 | 16.65, 33.31, 33.32 | 33.36, 33.32, 33.31 |
+
+Focus and viewport coincided. The 99.81 ms return spent 86.464 ms in
+region decode and 0.037 ms from tile preparation to merge. The 100 II
+trial missed one more 16.7 ms frame on two returns. Its three return
+decodes took 14.116, 14.160 and 14.345 ms, with merges under 0.05 ms.
+All twelve selections made four region requests and dropped every
+native tile on Fit. Each process closed with zero live leases, reads and
+trace drops. These are timing checks for completed gestures. The
+measured saving for the overlapping case is one avoided read.
+
+In the separate two-camera pixel test, all six partial reconstructions
+matched the corresponding full windows. The static Metal comparisons
+and 40 edge checks passed. Use the [short region checks](../PERF_E2E.md#选择后立即放大)
+for local iteration.
+
+Rebuild the ordinary Release binary without quality probes. One
+two-photo window returned in 33.31 and 33.32 ms. Both horizontal
+offsets returned to zero, Fit released all tiles and rezoom took
+49.96 and 33.32 ms. A separate ordinary `zoom` replay with Z50,
+D850 and Z6 gave responses of 123.41, 16.65 and 16.64 ms. The first
+photo had no base at input. The two TIFFs did, at input delays of
+65.52 and 150.03 ms. Their viewport times were 1633.39 and 750.02 ms.
+Full streaming occupied 1162.528 and 744.307 ms, including 39.123 and
+18.641 ms in file writes. This stage includes mapped reads. Both
+processes released every lease and read and dropped no trace events.
