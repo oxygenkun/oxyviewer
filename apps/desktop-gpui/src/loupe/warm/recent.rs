@@ -733,6 +733,63 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn jpeg_decode_handoff_stops_comparing_on_switch_and_checks_the_last_byte() {
+        use super::super::VERIFICATION_CHUNK;
+        use std::cell::Cell;
+
+        let cache = Warm::default();
+        let key = || Identity::from_projection(&jpeg_projection()).unwrap();
+        let batch = cache.begin(&["test.jpg".into()]);
+        let input = Arc::new(vec![42; 2 * VERIFICATION_CHUNK + 1]);
+        let producer = cache.decoding(batch, key(), &input).unwrap();
+        let mut full = Arc::new(input.as_ref().clone());
+        for stop_after in [0, 1, 3] {
+            // The first check precedes comparison. A switch after 1 MiB
+            // must skip the remaining 1 MiB + 1, before claiming the decode.
+            let checks = Cell::new(0);
+            let result = cache.join(2, &key(), &mut full, false, || {
+                assert!(!producer.has_waiter());
+                let completed = checks.get();
+                checks.set(completed + 1);
+                completed == stop_after
+            });
+            assert!(result.is_none());
+            assert_eq!(checks.get(), stop_after + 1);
+            assert!(!Arc::ptr_eq(&full, &input));
+        }
+
+        // Reject both a differing tail and an otherwise equal prefix.
+        for truncate in [false, true] {
+            let changed = Arc::get_mut(&mut full).unwrap();
+            if truncate {
+                changed.pop();
+            } else {
+                *changed.last_mut().unwrap() ^= 1;
+            }
+            let result = cache.join(3, &key(), &mut full, false, || {
+                assert!(!producer.has_waiter());
+                false
+            });
+            assert!(result.is_none());
+        }
+
+        // The same immutable allocation requires no byte walk.
+        let mut shared = Arc::clone(&input);
+        let checks = Cell::new(0);
+        let result = cache.join(4, &key(), &mut shared, false, || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                return false;
+            }
+            assert_eq!(producer.owner(), Some(4));
+            true
+        });
+        assert!(result.is_none());
+        assert_eq!(checks.get(), 2);
+        assert!(!producer.has_waiter());
+    }
+
+    #[test]
     fn jpeg_decode_handoff_keeps_only_existing_claims_when_prefetch_stops() {
         let key = || Identity::from_projection(&jpeg_projection()).unwrap();
         let mut bytes = Arc::new(vec![1, 2, 3]);

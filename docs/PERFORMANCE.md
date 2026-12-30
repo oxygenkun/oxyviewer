@@ -577,6 +577,10 @@ without forcing a redraw. Only a published entry advances the request.
 Both ready and finishing hints bind the fitted source identity. Full can
 borrow the still-live JPEG input after validating its own lease. The
 worker checks the current bytes and geometry before using those pixels.
+When claiming an in-flight decode, an [independent input comparison](research/2026-12-30-gpui-browse-checks.md#leaving-during-an-input-comparison)
+checks for cancellation before starting and after every matching 1 MiB
+chunk, including the final partial chunk. The same immutable allocation
+can skip this byte walk.
 If the [thumbnail arrives after selection](research/2026-12-29-grid-work.md#a-thumbnail-arriving-after-selection),
 the hint survives until a normal draw with that thumbnail. The fitted
 frame can still initiate Full first. See the

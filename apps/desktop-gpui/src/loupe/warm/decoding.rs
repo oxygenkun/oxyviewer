@@ -1,7 +1,7 @@
 //! The neighbor worker can hand an in-progress original or developed JPEG to selected Full.
 //! Only the producer owns the conversion. The cache retains no extra pixels.
 use super::{
-    Warm,
+    VERIFICATION_CHUNK, Warm,
     recent::{Identity, Selection},
 };
 use oxy_media::NativePixels;
@@ -53,6 +53,20 @@ impl Waiter {
 }
 
 impl Decoding {
+    // Full and the producer can both be holding a large compressed image.
+    // Bound stale work on a switch, including the last partial chunk.
+    fn matches_input(&self, full: &Arc<Vec<u8>>, cancelled: impl Fn() -> bool) -> bool {
+        if self.input.len() != full.len() || cancelled() {
+            return false;
+        }
+        Arc::ptr_eq(&self.input, full)
+            || self
+                .input
+                .chunks(VERIFICATION_CHUNK)
+                .zip(full.chunks(VERIFICATION_CHUNK))
+                .all(|(source, selected)| source == selected && !cancelled())
+    }
+
     #[cfg(test)]
     pub(super) fn has_waiter(&self) -> bool {
         matches!(*self.claim.lock().unwrap(), Claim::Waiting { .. })
@@ -129,7 +143,7 @@ impl Warm {
             let state = self.0.lock().unwrap();
             (state.decoding.upgrade()?, state.recent.selection(self))
         };
-        if &decoding.key != key || decoding.input.as_slice() != bytes.as_slice() || cancelled() {
+        if &decoding.key != key || !decoding.matches_input(bytes, &cancelled) {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);

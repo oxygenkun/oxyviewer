@@ -616,6 +616,8 @@ GPUI 选中 JPEG、[已显影的 RAW](research/2026-12-30-gpui-return.md#joining
 或[正在解码的 TIFF 主图](research/2026-12-30-gpui-neighbors.md#joining-an-in-flight-tiff-decode)时，
 Full 在独立核对来源、投影版本、处理记录、几何和压缩字节后，
 可以一次性接管同一份正在解码的邻图。比较和等待都在工作线程、缓存锁外完成。
+[比对独立输入](research/2026-12-30-gpui-browse-checks.md#leaving-during-an-input-comparison)前和每段至多 1 MiB 比对成功后检查取消。
+同一不可变分配可以跳过字节遍历，仍要核对身份、选择代次和生产者。取消或任一字节不同均不得接管。
 只有成功接管后才在锁外[改用生产者的压缩输入](research/2026-12-30-gpui-foreground.md#sharing-compressed-bytes-while-waiting)并放下自己的副本。
 仍在读取的适屏图继续持有原副本。接手期间生产者失败时，Full 用已核验的字节回退。
 RAW 限已满足原生细节的传感器显影结果。TIFF 限已满足原生细节的完整主图，当前只接手

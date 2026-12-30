@@ -15,6 +15,7 @@ use std::{
 };
 
 const LIMIT: usize = 256 * 1024 * 1024;
+const VERIFICATION_CHUNK: usize = 1024 * 1024;
 
 #[derive(Default, Clone)]
 pub struct Warm(Arc<Mutex<State>>);
@@ -65,7 +66,7 @@ pub(crate) struct Pending<'a> {
 // checking a large input. Hash outside the cache lock in either direction.
 fn fingerprint(bytes: &[u8], mut permitted: impl FnMut() -> bool) -> Option<[u8; 32]> {
     let mut digest = Sha256::new();
-    for chunk in bytes.chunks(1024 * 1024) {
+    for chunk in bytes.chunks(VERIFICATION_CHUNK) {
         if !permitted() {
             return None;
         }

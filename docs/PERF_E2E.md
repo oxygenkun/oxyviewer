@@ -845,7 +845,9 @@ D 为 `nikon_d850.tif`。开启预览和租约追踪，按 A B B B A B B B C D �
 
 只改[在途 TIFF 解码接手](research/2026-12-30-gpui-neighbors.md#joining-an-in-flight-tiff-decode)时，
 用 `tiff_handoff_requires developed_raw_can_share jpeg_decode_handoff only_matching_jpeg_full` 覆盖身份、
-取消、过期与回退。实窗缩短到 A B B B C D，最后放大 D。先核对第 3 次选择的 `neighbor=0`
+取消、过期与回退。仅改[校验中切图](research/2026-12-30-gpui-browse-checks.md#leaving-during-an-input-comparison)时，
+其中的 `jpeg_decode_handoff_stops_comparing` 可复现首段后取消、尾字节不符和同一分配。
+实窗缩短到 A B B B C D，最后放大 D。先核对第 3 次选择的 `neighbor=0`
 与 `full-4` 命中同一产物。接手成功时生产者报 `handed_to=4`，前台报 `predecoded=joined`，
 没有另一次 `FullDecodeStarted`。已完成的 `hit` 和直接分带读取要分组。按上面的较长顺序确认
 仍能命中已准备的像素。不需要对全部相机重复本项回放。
