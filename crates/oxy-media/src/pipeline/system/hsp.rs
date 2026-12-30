@@ -22,10 +22,11 @@ pub(super) fn cost(bytes: u64) -> Result<usize, MediaError> {
     pixels::estimate(PREVIEW.0, 24, bytes)
 }
 
-// The HSP probe verifies a 1620 × 1080 camera JPEG. At this size there
-// is no resampling. The JPEG coefficient memory is gone before PNG encoding.
-// Allow an RGBA plane and three planes for output and growth, with two
-// more bytes per pixel of margin plus the usual input and 16 MiB scratch.
+// The probe verifies a 1620 × 1080 camera JPEG. At native size the streaming
+// PNG needs an RGBA plane and three output/growth planes, plus 2 B/px margin.
+// A 512 thumbnail uses half IDCT. Even multi-scan coefficients are gone
+// before the 810 × 540 RGB resize, and the whole-buffer PNG encoder sees
+// at most 512² pixels. Both retain the mapping and ordinary 16 MiB scratch.
 pub(super) fn preview_cost(bytes: u64) -> Result<usize, MediaError> {
     pixels::estimate(PREVIEW.0, 18, bytes)
 }
@@ -224,6 +225,90 @@ pub(super) fn full(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hsp_thumbnail_fits_the_camera_preview_workspace() {
+        let edge = crate::delivery::THUMBNAIL_EDGE;
+        let reduced = libjpeg::plan_decode(PREVIEW, edge).output.0;
+        assert_eq!(reduced, (810, 540).into());
+        let available = preview_cost(0).unwrap() - pixels::WORKSPACE_BYTES;
+        // Even a multi-scan JPEG can retain all three coefficient planes.
+        // Round the 8x8 block counts to whole MCUs (sampling factors 1..=4).
+        let coefficients = 3 * 136 * (204 * 128 + size_of::<usize>());
+        assert!(coefficients + 3 * 810 * 540 <= available);
+        // The full-buffer encoder now sees only a bounded thumbnail.
+        assert!(pixels::estimate((edge, edge).into(), 24, 0).unwrap() <= preview_cost(0).unwrap());
+    }
+
+    #[test]
+    #[ignore = "requires two Panasonic S5 HSP files and exclusive conversion slots (--test-threads=1)"]
+    fn hsp_thumbnail_fits_beside_another_s5_full() {
+        use crate::{
+            decode_control::{self, CONVERSION_BYTES, LAST_CONVERSION_PRIORITY},
+            delivery::THUMBNAIL_EDGE,
+            types::{AssetKind, PreviewPriority, RenderLevel},
+        };
+        use image::{ImageDecoder, codecs::png::PngDecoder};
+        use std::{cell::Cell, io::Cursor, time::Duration};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let selected = MediaInput::open(&root.join("_PAN0301.HSP")).unwrap();
+        let frame = hsp::probe(selected.bytes()).unwrap();
+        let full = pixels::estimate(frame.encoded.0, 8, frame.hevc.len() as u64).unwrap();
+        let neighbor = root.join("_PAN0766.HSP");
+        let source = SourceRevision::observe(&neighbor).unwrap();
+        assert!(full + cost(source.size_bytes).unwrap() > CONVERSION_BYTES);
+
+        // Observe the actual cold producer first, so a rejected second slot
+        // can be cancelled deterministically instead of deadlocking the test.
+        let token = CancellationToken::default();
+        let cache = tempfile::tempdir().unwrap();
+        let (preview, (slots, charge)) = decode_control::conversion_at_publication(|| {
+            crate::preview_for_app_with_completion(
+                &neighbor,
+                cache.path(),
+                RenderLevel::Thumbnail,
+                PreviewPriority::Preload,
+                AssetKind::Tiff,
+                &token,
+            )
+            .unwrap()
+        });
+        let registry = crate::shared_resource_registry();
+        let id = preview.result.resource.unwrap().resource_id;
+        let lease = registry.resolve(&id).unwrap();
+        registry.release(&id);
+        let png = registry.materialize(&lease).unwrap();
+        drop(lease);
+        for completion in preview.completions {
+            completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        assert_eq!(slots, 1);
+        assert_eq!(
+            LAST_CONVERSION_PRIORITY.take(),
+            Some(DecodePriority::Background)
+        );
+        let current =
+            decode_control::acquire_conversion(DecodePriority::Foreground, full, &|| false)
+                .unwrap();
+        let attempted = Cell::new(false);
+        let thumbnail =
+            decode_control::acquire_conversion(DecodePriority::Background, charge, &|| {
+                attempted.replace(true)
+            })
+            .unwrap_or_else(|error| panic!("Full {full} + thumbnail {charge}: {error}"));
+        assert_eq!(charge, preview_cost(source.size_bytes).unwrap());
+        assert_eq!(decode_control::conversion_usage(), Some((2, full + charge)));
+        let decoded = decode(&neighbor, &source, THUMBNAIL_EDGE, &token).unwrap();
+        drop(thumbnail);
+        drop(current);
+        let mut decoder = PngDecoder::new(Cursor::new(png)).unwrap();
+        assert_eq!(decoder.dimensions(), (512, 341));
+        assert_eq!(decoder.icc_profile().unwrap(), decoded.icc_profile);
+        let mut rgba = vec![0; decoder.total_bytes() as usize];
+        decoder.read_image(&mut rgba).unwrap();
+        assert_eq!(rgba, decoded.image.into_rgba8().into_raw());
+    }
 
     #[test]
     fn streamed_hsp_preview_preserves_pixels_and_the_embedded_profile() {

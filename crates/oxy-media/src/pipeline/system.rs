@@ -10,6 +10,7 @@ use crate::{
         SharpeningState,
     },
     decode_control::{self, DecodePriority},
+    delivery::THUMBNAIL_EDGE,
     pipeline::{
         artifact::{ArtifactCache, ArtifactEncoding},
         input::MediaPixels,
@@ -31,7 +32,7 @@ pub(crate) fn preview(
 ) -> Result<PreviewResult, MediaError> {
     let max_size = if crate::formats::is_hsp(path) {
         match level {
-            RenderLevel::Thumbnail => 512,
+            RenderLevel::Thumbnail => THUMBNAIL_EDGE,
             RenderLevel::Preview => hsp::EDGE,
             RenderLevel::Full => return hsp::full(path, cache_dir, priority, cancellation),
         }
@@ -99,7 +100,9 @@ pub(crate) fn preview_with_size(
         |generation| {
             let source = &request.source_revision;
             let stream = hsp && level == RenderLevel::Preview && max_size == hsp::EDGE;
-            let cost = if stream {
+            let camera_thumbnail =
+                hsp && level == RenderLevel::Thumbnail && max_size == THUMBNAIL_EDGE;
+            let cost = if stream || camera_thumbnail {
                 hsp::preview_cost(source.size_bytes)?
             } else {
                 conversion_cost(path, source.size_bytes)?

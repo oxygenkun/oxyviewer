@@ -142,6 +142,8 @@
   接收者重验尺寸、来源和缓存代次，预览与 Full 必须属于同一文件版本。
   只有实测尺寸符合 1620 × 1080 的[原尺寸 SDR 预览](research/2026-12-29-native-browse.md#streaming-the-camera-sdr-preview-during-hsp-full)
   才按分块 PNG 写入估算临时空间。每 64 KiB 复查取消。预览和 Full 仍须一起满足两槽和 256 MiB 总限制。
+  [HSP 标准 512 缩略图](research/2026-12-30-gpui-warm.md#a-thumbnail-beside-an-s5-full)按相同的 18 字节每像素预约，
+  解码为 810 × 540 后再缩小。保留整个源映射和 16 MiB 余量，照常编码 PNG。其他尺寸的缩略图仍按原估算。
 - [缩略图与系统预览写入 PNG](research/2026-12-29-native-browse.md#ownership-at-png-encoding)时移交像素所有权。
   已有 RGBA8 不再复制整帧。保留颜色配置和透明像素，超大 TIFF 的 Full 继续逐行写出。
   [尼康 TIFF 的适屏预览](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg)

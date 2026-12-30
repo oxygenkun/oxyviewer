@@ -443,6 +443,11 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
 
+检查[松下 S5 缩略图与当前 Full 共用转换额度](research/2026-12-30-gpui-warm.md#a-thumbnail-beside-an-s5-full)时，
+先跑 `cargo test --locked --workspace --features oxy-core/contracts --lib -- hsp_thumbnail_fits_the_camera_preview_workspace`。
+本地有 `_PAN0301.HSP` 和 `_PAN0766.HSP` 时可把过滤参数替换为
+`hsp_thumbnail_fits --include-ignored --test-threads=1`，单独检查真实发布的额度、像素和 ICC。
+
 仅修改[筛选后的多选计数](research/2026-12-30-browse-pressure.md#counting-selected-photos-in-a-filtered-grid)时，
 日常入口已覆盖选择变化和摘要失效。要测十万条合成路径，可单跑
 `cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- filtered_target_count --include-ignored --nocapture --test-threads=1`。
