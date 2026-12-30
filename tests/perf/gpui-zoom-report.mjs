@@ -365,13 +365,17 @@ function artifactStorage(line) {
   return { storage: match[1], inputBytes: +match[2], pixelBytes: +match[3] };
 }
 
+function completeTrace(trace) {
+  if (!Array.isArray(trace) || trace.some(line => typeof line !== "string")) return false;
+  const footers = trace.filter(line => line.startsWith("preview_trace dropped="));
+  return footers.length === 1 && footers[0] === "preview_trace dropped=0";
+}
+
 // Join only by the selection ID local to this process. The Core request
 // reports an artifact, independently of GPUI reusing decoded preview pixels.
 function loupeRequests(trace) {
   const requests = new Map();
-  if (!Array.isArray(trace) || trace.some(line => typeof line !== "string")) return requests;
-  const footers = trace.filter(line => line.startsWith("preview_trace dropped="));
-  if (footers.length !== 1 || footers[0] !== "preview_trace dropped=0") return requests;
+  if (!completeTrace(trace)) return requests;
   for (const line of trace) {
     if (!line.startsWith("preview_trace ")) continue;
     const [, kind, id] = / id=(loupe|full)-(\d+)(?: |$)/.exec(line) ?? [];
@@ -855,10 +859,63 @@ function summarizeDelay(rows) {
     byPredecode: observed ? group(rows, predecodeSource, zoomSummary) : null };
 }
 
-export function gpuiZoomReport(inputs, scenario = "zoom") {
+// Window captures include the file order. Pair by capture, run, then input
+// position so repeated visits to one file retain their own timings.
+function compareWindows(runs, sizes, scenario) {
+  const pairs = [];
+  let offset = 0;
+  for (let file = 0; file < sizes.length; file += 2) {
+    const n = sizes[file];
+    for (let i = 0; i < n; i++) {
+      const candidate = runs[offset + n + i];
+      for (const [j, baseline] of runs[offset + i].entries()) {
+        pairs.push({ session: offset / 2 + i + 1, baseline, candidate: candidate[j] });
+      }
+    }
+    offset += n * 2;
+  }
+  const state = row => ({ base: row.base, fullReady: row.fullReady,
+    preview: row.preview, predecode: predecodeSource(row) });
+  const key = ({ baseline, candidate }) =>
+    JSON.stringify([state(baseline), state(candidate), "fit" in baseline, "rezoom" in baseline]);
+  const rates = rows => ({ fullReadyRate: rows.filter(row => row.fullReady).length / rows.length,
+    ...targetRates(rows.map(({ focusReady = null, viewportReady = null }) => ({ focusReady, viewportReady }))) });
+  return { mode: "window", scenario, timeUnit: "ms", sessionPairs: offset / 2, count: pairs.length,
+    byFormatAndDelay: group(pairs, ({ baseline }) => baseline.format + "/" + baseline.delay, rows => ({
+      count: rows.length, baseline: rates(rows.map(p => p.baseline)), candidate: rates(rows.map(p => p.candidate)),
+      groups: Array.from(Map.groupBy(rows, key).values(), subset => pairedTimes(subset, state)),
+    })) };
+}
+
+function pairedTimes(rows, state) {
+  const sessionPairs = new Set(rows.map(row => row.session)).size;
+  const { baseline, candidate } = rows[0];
+  const group = { count: rows.length, sessionPairs, baseline: state(baseline), candidate: state(candidate) };
+  const keys = ["input", "response", "focus", "viewport", "panOut", "panBack", "fit", "fitPreview", "rezoom"]
+    .filter(key => key in baseline);
+  const times = row => ({ fullReady: row.fullReady, focusReady: row.focusReady ?? null,
+    viewportReady: row.viewportReady ?? null, ...Object.fromEntries(keys.map(key => [key, row[key]])) });
+  const samples = rows.map(({ session, baseline: a, candidate: b }) => ({
+    session, selection: a.selection, baseline: times(a), candidate: times(b),
+    delta: Object.fromEntries(keys.map(key => [key, Number((b[key] - a[key]).toFixed(3))])),
+  }));
+  if (samples.length < 30 || sessionPairs < 3) return { ...group, samples };
+
+  const slowest = arm => Object.fromEntries(keys.map(key => [key, samples.reduce((a, b) =>
+    a[arm][key] >= b[arm][key] ? a : b)]));
+  return { ...group, first: samples[0], slowest: { baseline: slowest("baseline"), candidate: slowest("candidate") },
+    baselineMs: distributions(samples.map(row => row.baseline), keys),
+    candidateMs: distributions(samples.map(row => row.candidate), keys),
+    deltaMs: distributions(samples.map(row => row.delta), keys) };
+}
+
+export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = {}) {
   const rapid = navigationIntervals.has(scenario);
   if (!rapid && !["zoom", "pan", "pan-step"].includes(scenario)) throw new Error("Invalid GPUI zoom scenario");
   if (!inputs.length || new Set(inputs).size !== inputs.length) throw new Error("Pass distinct GPUI zoom reports");
+  if (compare && inputs.length % 2) throw new Error("Pass baseline and candidate reports in pairs");
+  const sizes = [];
+  const seen = compare && new Set();
   let source;
   const sessions = [];
   let sequence;
@@ -869,6 +926,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
     source ??= kind;
     if (kind !== source) throw new Error("Cannot mix GPUI window reports, window logs or offscreen runs");
     if (kind !== "window-report") {
+      if (compare) throw new Error("Comparisons require GPUI window JSON reports");
       const lines = text.split(/\r?\n/);
       const run = sessions.length + 1;
       const options = { trace: lines, text };
@@ -889,15 +947,28 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
       continue;
     }
     const { mode, scenario: recorded, files, samples } = JSON.parse(text);
-    if (recorded !== undefined && recorded !== scenario) throw new Error("Cannot mix GPUI zoom scenarios");
+    if ((compare || recorded !== undefined) && recorded !== scenario) throw new Error("Cannot mix GPUI zoom scenarios");
     sequence ??= JSON.stringify(files);
     if (mode !== (rapid ? "rapid" : "zoom") || !Array.isArray(files) || !files.length ||
         files.some(f => typeof f !== "string" || !f) ||
         !Array.isArray(samples) || !samples.length || sequence !== JSON.stringify(files)) {
       throw new Error("Expected matching GPUI zoom reports");
     }
+    if (compare) {
+      if (sizes.length % 2 && sizes.at(-1) !== samples.length) throw new Error("Different runs in paired GPUI window reports");
+      sizes.push(samples.length);
+    }
     for (const [index, sample] of samples.entries()) {
       if (sample.run !== index) throw new Error("Missing or duplicate window run");
+      if (compare) {
+        // A saved prefix and its final report can include the same process.
+        const capture = JSON.stringify(sample);
+        if (seen.has(capture)) throw new Error("Repeated GPUI window sample");
+        seen.add(capture);
+        if (sample.trace !== undefined && !completeTrace(sample.trace)) {
+          throw new Error("Incomplete GPUI window trace");
+        }
+      }
       const resources = { peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null };
       sessions.push(selections(sample.measurements, sessions.length + 1, scenario,
         { resources, files, trace: sample.trace, legacy: recorded === undefined }));
@@ -918,6 +989,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
       ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
     throw new Error("Cannot mix different Fit and rezoom sequences");
   }
+  if (compare) return compareWindows(runs, sizes, scenario);
   const rows = runs.flat();
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
   return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, offscreenZoomStart,
@@ -939,7 +1011,9 @@ export function gpuiZoomReport(inputs, scenario = "zoom") {
 
 if (import.meta.main) {
   const files = process.argv.slice(2);
+  const compare = files[0] === "--compare";
+  if (compare) files.shift();
   const scenario = files[0]?.startsWith("--") ? files.shift().slice(2) : "zoom";
   const inputs = files.map(file => readFileSync(file, "utf8"));
-  console.log(JSON.stringify(gpuiZoomReport(inputs, scenario), null, 2));
+  console.log(JSON.stringify(gpuiZoomReport(inputs, scenario, { compare }), null, 2));
 }

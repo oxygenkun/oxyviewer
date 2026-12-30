@@ -1448,3 +1448,98 @@ test("separates first selections made before and after opening the headless wind
   assert.throws(() => gpuiZoomReport([marker + marker + log]), /Invalid offscreen/);
   assert.throws(() => gpuiZoomReport([marker.replace("after_open", "invalid") + log]), /Invalid offscreen/);
 });
+
+function pairedCapture(count, change = 0) {
+  const report = JSON.parse(windowReport);
+  report.scenario = "zoom";
+  report.files = ["private/a.JPG", "b.TIF", "c.JPG", "d.TIF"];
+  report.samples = Array.from({ length: count }, (_, run) => {
+    const sample = structuredClone(report.samples[0]);
+    sample.run = run;
+    sample.measurements.find(row => row.selection === 1 && "viewport_proxy_ms" in row)
+      .viewport_proxy_ms += run + change;
+    return sample;
+  });
+  return report;
+}
+
+const compare = (...captures) => gpuiZoomReport(captures.map(c => JSON.stringify(c)), "zoom", { compare: true });
+
+test("pairs saved GPUI windows by capture and run, keeping short samples and changes at input", () => {
+  const a = pairedCapture(2), b = pairedCapture(2, 4);
+  const input = b.samples[0].measurements.find(row => "input_ms" in row);
+  Object.assign(input, { base: "true", focus_ready: "true", viewport_ready: "false" });
+  b.samples[0].measurements.push({ sample: 1, preview_reused: "true" });
+  const result = compare(a, b, pairedCapture(1, 2), pairedCapture(1, -1));
+  assert.equal(result.sessionPairs, 3);
+  assert.equal(result.count, 12);
+  assert.ok(!JSON.stringify(result).includes("private"));
+  assert.ok(!JSON.stringify(result).includes('"p95"'));
+  const first = result.byFormatAndDelay["JPG/0"];
+  assert.equal(first.candidate.focusReadyRate, null);
+  assert.equal(first.candidate.targetUnknown, 2);
+  const [changed, stable] = first.groups;
+  assert.deepEqual([changed.baseline.base, changed.candidate.base, changed.candidate.preview], [false, true, "reused"]);
+  assert.equal(changed.samples[0].candidate.focusReady, true);
+  assert.deepEqual(stable.samples.map(row => [row.session, row.selection, row.delta.viewport]),
+    [[2, 1, 4], [3, 1, -3]]);
+  assert.equal(result.byFormatAndDelay["TIF/500"].candidate.fullReadyRate, 1);
+});
+
+test("requires both thirty operations and three sessions per matched state, preserving tails", () => {
+  const group = n => compare(pairedCapture(n), pairedCapture(n, 2)).byFormatAndDelay["JPG/0"].groups[0];
+  assert.equal(group(29).samples.length, 29);
+  const enough = group(30);
+  assert.equal(enough.sessionPairs, 30);
+  assert.deepEqual(enough.deltaMs.viewport, { count: 30, p50: 2, p95: 2, max: 2 });
+  assert.equal(enough.first.session, 1);
+  assert.equal(enough.slowest.candidate.viewport.session, 30);
+  const many = change => {
+    const report = pairedCapture(2, change);
+    report.files = Array(15).fill(report.files).flat();
+    for (const sample of report.samples) {
+      const rows = sample.measurements.slice(1, 21);
+      sample.measurements = Array.from({ length: 15 }, (_, n) =>
+        rows.map(row => ({ ...row, selection: row.selection + 4 * n }))).flat();
+      sample.measurements.push({ leases: 0, reads: 0 });
+    }
+    return report;
+  };
+  const sparse = compare(many(0), many(1)).byFormatAndDelay["JPG/0"].groups[0];
+  assert.equal(sparse.sessionPairs, 2);
+  assert.equal(sparse.samples.length, 30);
+  assert.ok(!("deltaMs" in sparse));
+});
+
+test("never compares mismatched or incomplete window captures", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  assert.throws(() => compare(a), /pairs/);
+  assert.throws(() => compare(a, a), /distinct/);
+  assert.throws(() => compare(a, pairedCapture(2)), /runs/);
+  assert.throws(() => compare(a, b, pairedCapture(2), pairedCapture(2, 3)), /Repeated/);
+  assert.throws(() => compare(a, { ...b, files: b.files.toReversed() }), /matching/);
+  assert.throws(() => compare(a, { ...b, scenario: undefined }), /scenario/);
+  assert.throws(() => gpuiZoomReport([log, log + "\n"], "zoom", { compare: true }), /window/);
+  for (const trace of [[], ["preview_trace dropped=3"]]) {
+    const lost = structuredClone(b);
+    lost.samples[0].trace = trace;
+    assert.throws(() => compare(a, lost), /trace/);
+  }
+  b.samples[0].measurements.pop();
+  assert.throws(() => compare(a, b), /leases/);
+});
+
+test("keeps the final navigation target and each direction of a paired pan", () => {
+  const record = (rows, scenario) => gpuiZoomReport(rows, scenario, { compare: true });
+  const faster = stepRows.map(row => row.pan_step === 2 ? { ...row, pan_proxy_ms: 6.98 } : row);
+  const pan = record([panWindow(stepRows, "pan-step"), panWindow(faster, "pan-step")], "pan-step");
+  const delta = pan.byFormatAndDelay["JPG/0"].groups[0].samples[0].delta;
+  assert.deepEqual([delta.panOut, delta.panBack, delta.fitPreview, delta.rezoom], [0, -0.02, 0, 0]);
+
+  const tour = change => JSON.stringify({ mode: "rapid", scenario: "tour", files: ["a.JPG", "b.RAF", "c.TIF"],
+    samples: [{ run: 0, measurements: [...rapid.map(row => row.selection === 3 ? row :
+      { ...row, leave_ms: row.leave_ms + 500 + change }), { leases: 0, reads: 0 }] }] });
+  const result = record([tour(0), tour(1)], "tour");
+  assert.equal(result.count, 1);
+  assert.equal(result.byFormatAndDelay["TIF/0"].groups[0].samples[0].selection, 3);
+});

@@ -650,7 +650,7 @@ isolates the extra flush on cancellation.
 
 Rejected on the Z6. After the 512 px interim, a trial made a separate
 1620 px Preview before resuming the neighbor Full. Compare against
-`cd9f42eb` on the same M1 mini. Use separate GPUI Release processes with
+`2e6a642c` on the same M1 mini. Use separate GPUI Release processes with
 the quality probes, Metal offscreen, fresh app state and OS caching left
 alone. Replay `nikon_z50.JPG`, then the TIFF at 500 ms with immediate
 Actual on selection. Alternate order, starting with the baseline on
@@ -845,3 +845,23 @@ photo had no base at input. The two TIFFs did, at input delays of
 Full streaming occupied 1162.528 and 744.307 ms, including 39.123 and
 18.641 ms in file writes. This stage includes mapped reads. Both
 processes released every lease and read and dropped no trace events.
+
+## Pairing saved window samples
+
+Reuse the twelve TIFF tour reports above and the six GFX pan-step
+reports. For each distinct manifest, pass `--compare` paired by build
+and run in the [GPUI report](../PERF_E2E.md#选择后立即放大). The 18
+reports contain 12 pairs of zoom inputs. Pairing and summarizing all
+three sets took 8.15 ms on the first pass and 6.13–6.58 ms on seven
+repeats, with the files already read. Ordinary reports matched the 18
+previous JSON outputs and both ordinary Release outputs byte for byte.
+
+The first GFX 100RF pair had a −102.03 ms viewport difference and a
++66.49 ms return difference. The two later returns changed by −0.07 ms
+each. All pairs remain visible with their original sequence positions.
+The reporter retains individual observations below 30 pairs of inputs
+or three pairs of sessions in any given state. Larger groups include
+the distribution of per-input differences and each arm's own timing
+distribution. File order and input schedule are verified from the
+saved reports. Host load, launch order, actual display settings and
+external cache state still require a record from the original run.

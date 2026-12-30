@@ -979,6 +979,23 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 
 窗口 JSON 报告检查文件顺序，按清单扩展名和计划延迟分组到 `byFormatAndDelay`。
 实际选择到输入的耗时见 `input`。缺少扩展名时格式为 `unknown`。
+
+已有两组窗口 JSON 时，可[离线逐次配对](research/2026-12-30-gpui-neighbors.md#pairing-saved-window-samples)。
+始终按「基线、候选」成对传入，即使录制先后顺序交替也一样。先用同一版本的重复记录检查波动。
+同一次调用使用相同的照片清单、窗口、机器与负载。按录制场景在 `--compare` 后加
+`--tour`、`--rapid`、`--pan` 或 `--pan-step`。普通放大省略该参数。
+
+```sh
+node tests/perf/gpui-zoom-report.mjs --compare baseline-1.json candidate-1.json baseline-2.json candidate-2.json
+node tests/perf/gpui-zoom-report.mjs --compare --pan-step old-pan.json new-pan.json
+```
+
+每对文件的会话数、输入次序与场景必须一致。清单、操作、退出检查和已有追踪的完整性会自动核对。
+每组先比较输入时的就绪率，未知覆盖不能计为未命中。再按两端各自的底图、Full、适屏复用和预解码状态
+查看 `groups`。每组不足 30 对操作或 3 对会话时列出全部 `samples`。达到两项数量后同时给出
+首条、最慢条目及 `baselineMs`、`candidateMs`、`deltaMs`。差值为候选减基线，先逐次相减再取分位数。
+报告不推断操作系统和 NAS 缓存状态。应单列中断和失败记录，不能将有效样本的分位数作为自动放行结论。
+
 直接运行 `--perf-zoom` 留下的[原始窗口日志](research/2026-12-29-loupe-pan.md#replaying-raw-window-logs)
 也可逐份传入，每份只含一次运行。合并保留标准输出和错误输出。检查进程退出状态，
 复算时还会核对预览总数、`leases=0 reads=0` 和 `core stopped` 的顺序。
