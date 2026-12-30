@@ -3,7 +3,7 @@
 本轮运行环境为 macOS、Apple M1、16 GiB、60 Hz。**以下六组 macOS 专用优化均为半完成。**
 Windows 端按实测补足对应行为和验收。先确认当前后端、已有快速路径和回退条件，
 再决定是否需要实现等效优化。已有共享代码在本机验证通过的部分单列在后面。
-本记录覆盖浏览计划涉及的差异，未在 Windows 构建或运行本轮改动。
+本记录保留最初的差异与验收条件。[Windows 实机复核](2026-12-30-windows-browse.md)另列实际后端、通过项和未解决的问题。
 
 ## 1.1 和 3.2 · RAW 显影接手及优先级
 
@@ -35,7 +35,7 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 - macOS 两端共用的 [ImageIO 直接写入最终 RGBA](2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)为**半完成**。在尺寸确认和取消复核后取得 Rust 缓冲，原生绘制结束前不交付。
   Windows 核对 WIC 逐行步长、像素格式、透明度及已有输出缓冲，按实际后端检查是否还有整帧复制。保留分配器归属及失败清理，复测峰值、取消和放大。
 - macOS GPUI [关闭锐化时复用每块原缓冲](2026-12-30-gpui-delivery.md#reusing-each-unsharpened-hif-crop)为**半完成**。独占领取原地转换 BGRA，并读保持 RGBA 可用。
-  Windows 先区分 FFmpeg 压缩 JPEG 块和后备解码的 RGBA 块。JPEG 要核对 DCT 缓存复用与并读，RGBA 才适合验证相同的独占转换。
+  Windows 已对未锐化的独占 RGBA 裁块复用原缓冲。FFmpeg 压缩 JPEG 块仍单独核对 DCT 缓存复用与并读。
   保持原有裁块位置、边缘宽高、透明度和 WebView 重复读取能力。实测首张 449 的焦点和视口尾部，同机分开核对锐化开关。
 - Windows 已有 [GPUI 关联底图与 Full 并发](../../crates/oxy-core/src/resources/service/loupe.rs)和
   [既有基准](../PERFORMANCE.md)。核对 [HEIF 后端选择](../../crates/oxy-media/src/pipeline/heif/planner.rs)中的 FFmpeg 及实际回退路径，
@@ -62,10 +62,10 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 ## 1.2 和 4.1 · 尼康 TIFF 直读
 
 - [条带解码、颜色和 BGRA 打包](../../crates/oxy-media/src/pipeline/system/tiff/full.rs)可复用。
-  [选中图直读入口](../../crates/oxy-core/src/resources/service/loupe/tiff.rs)只放行 macOS 已确认本地的来源。
+  [选中图直读入口](../../crates/oxy-core/src/resources/service/loupe/tiff.rs)只放行 macOS 和 Windows 已确认本地的来源。
   [两张原图](2026-12-30-gpui-neighbors.md#reading-the-selected-tiff-strip)的每块都需与普通 PNG Full 一致。
-- Windows 从 [Core 文件模块](../../crates/oxy-core/src/files.rs)接入可靠的本地卷判断，覆盖盘符、UNC、映射盘和未知卷。
-  可参考 `windows_volume_root`。远程和未确认来源沿用普通 Full。不要从文件删除方式推断卷类型。
+- Windows 从 [Core 文件模块](../../crates/oxy-core/src/files.rs)核对固定卷、设备映射和各路径分量。
+  UNC、映射盘、重解析点和未确认来源沿用普通 Full。不要从文件删除方式推断卷类型。
   逐块复核文件句柄的开销须另测。命中已有投影或在途请求时继续复用。
 - D850、Z6 对照全部 78 块和边缘像素，检查换源、横移、折返、取消、方向与 ICC。另测读取次数、峰值和焦点到达。
   已验证机内 JPEG 预览的选择和常规条带解码与这项直接交付分开验收。
@@ -74,15 +74,15 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 
 - [macOS 离屏回放的压力订阅](2026-12-30-gpui-delivery.md#memory-pressure-during-a-replay)为**半完成**。实窗与离屏均保留订阅时间、处理器信号及网格实际应用的级别。
   Windows 核对离屏入口能否创建和释放与实窗相同的监听，分别记录订阅成功与失败，信号合并时保留实际应用次序。
-- [系统订阅](../../apps/desktop-gpui/src/app/memory_pressure.rs)和
-  [信号入口](../../apps/desktop-gpui/src/app/services.rs)只接了 macOS。
+- [macOS 系统订阅](../../apps/desktop-gpui/src/app/memory_pressure.rs)和
+  [Windows 监听线程](../../apps/desktop-gpui/src/app/windows_pressure.rs)共用[信号入口](../../apps/desktop-gpui/src/app/services.rs)。
   [远处缩略图](2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure)暂停和逐槽恢复、
   [离屏回收](2026-12-29-gpui-pressure.md#idle-memory-pressure)验证使用注入信号。
   [设备采样](../../apps/desktop-gpui/src/diagnostics/offscreen.rs)仅在能唯一归属 Metal 设备时提供分配值。
-- Windows 先把系统信号接到现有准入和回收规则，覆盖警告、严重、恢复、退出与反复通知。
+- Windows 已接入系统信号。复核警告、严重、恢复、退出与反复通知时，
   不在 UI 轮询。保留当前画面、倍率、活动租约和最近可用内容。检查远处缩略图从一个槽位逐步恢复到四个，
   严重时仅保留预算内的最近邻图。另测实际系统压力下的峰值、恢复后的再解码和放大。
-- [回放脚本](../../tests/perf/gpui-perf.mjs)的进程计时依赖 macOS 的 `/usr/bin/time`，Windows 也没有循环模式的 `ps` 采样。
+- [回放脚本](../../tests/perf/gpui-perf.mjs)在 macOS 上使用 `/usr/bin/time` 或 `ps`，Windows 可设置 `OXY_GPUI_WINDOWS_RESOURCES=1` 另跑采样。
   按实际 GPU 和进程另记 CPU、工作集、专用与共享分配。保留缺失值，避免把共享内存重复相加。
   60 Hz、120 Hz 分开量合并、上传、回收与帧间隔。应用帧回调、GPU 回读与上屏时间分列。
 
@@ -90,7 +90,8 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 
 - macOS 完整目录扫描使用[批量属性](../../crates/oxy-core/src/files/bulk_attributes.rs)，
   [源版本识别](../../crates/oxy-media/src/source.rs)与 Windows 的文件句柄路径有差异。
-  Windows 按卷记录分页、首屏、积压、取消后占槽与物理读取，分别覆盖本地 SSD、移动盘、SMB。
+  Windows 已在[十万文件 NTFS 目录](2026-12-30-windows-browse.md#ntfs-十万文件首屏与退出复测)复核首屏和退出。
+  按卷记录分页、积压、取消后占槽与物理读取，分别覆盖本地 SSD、移动盘、SMB。
   不把源文件所在卷当成缓存卷，不将热 SMB 或硬链接推算成独立冷读取。
 - [播放中定位](2026-12-29-grid-work.md#skipped-frames-during-a-playing-seek)的跳帧逻辑共享，
   macOS [视频表面](../../crates/oxy-media/src/video/apple.rs)的读回和计时仅适用于本机。
