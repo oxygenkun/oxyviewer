@@ -1282,8 +1282,13 @@ node tests/perf/gpui-zoom-report.mjs --compare --pan-step old-pan.json new-pan.j
 ```
 
 每对文件的会话数、输入次序与场景必须一致。清单、操作、退出检查和已有追踪的完整性会自动核对。
-每组先比较输入时的就绪率，未知覆盖不能计为未命中。再按两端各自的底图、Full、首个图层、适屏复用、预解码和 Core 请求状态
-查看 `groups`。每组不足 30 对操作或 3 对会话时列出全部 `samples`。达到两项数量后同时给出
+同一选择编号如有预览回调的 `scale`，所有已知值必须为正且一致。缺失值不参与校验。
+这项记录只覆盖预览回调，仍需另记输入时的显示器、刷新率和视口。
+
+先按两端各自的底图、Full、首个图层、适屏复用、预解码和 Core 请求状态查看 `groups`。
+格式和延迟的总计以及各组的 `baseline`、`candidate` 均给出输入时的 `fullReadyRate`、
+`focusReadyRate` 和 `viewportReadyRate`。任一侧有 `targetUnknown` 时，该侧后两项为 null。
+逐组核对可发现不同缓存状态下相互抵消的变化。每组不足 30 对操作或 3 对会话时列出全部 `samples`。达到两项数量后同时给出
 首条、最慢条目及 `baselineMs`、`candidateMs`、`deltaMs`。差值为候选减基线，先逐次相减再取分位数。
 报告不推断操作系统和 NAS 缓存状态。应单列中断和失败记录，不能将有效样本的分位数作为自动放行结论。
 

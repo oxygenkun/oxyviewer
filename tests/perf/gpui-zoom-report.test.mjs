@@ -2151,10 +2151,50 @@ test("pairs saved GPUI windows by capture and run, keeping short samples and cha
   assert.equal(first.candidate.targetUnknown, 2);
   const [changed, stable] = first.groups;
   assert.deepEqual([changed.baseline.base, changed.candidate.base, changed.candidate.preview], [false, true, "reused"]);
+  assert.equal(changed.baseline.targetUnknown, 1);
+  assert.equal(changed.baseline.focusReadyRate, null);
+  assert.equal(changed.candidate.focusReadyRate, 1);
+  assert.equal(changed.candidate.viewportReadyRate, 0);
   assert.equal(changed.samples[0].candidate.focusReady, true);
   assert.deepEqual(stable.samples.map(row => [row.session, row.selection, row.delta.viewport]),
     [[2, 1, 4], [3, 1, -3]]);
   assert.equal(result.byFormatAndDelay["TIF/500"].candidate.fullReadyRate, 1);
+});
+
+test("counts missing and unknown target coverage separately for each paired arm", () => {
+  const a = pairedCapture(3), b = pairedCapture(3, 1);
+  const input = sample => sample.measurements.find(row => row.delay_ms === 50);
+  Object.assign(input(a.samples[0]), { focus_ready: "true", viewport_ready: "false" });
+  Object.assign(input(a.samples[1]), { focus_ready: "unknown", viewport_ready: "unknown" });
+  for (const sample of b.samples) Object.assign(input(sample), { focus_ready: "true", viewport_ready: "true" });
+  const { baseline, candidate, samples } = compare(a, b).byFormatAndDelay["TIF/50"].groups[0];
+  assert.equal(samples.length, 3);
+  assert.deepEqual([baseline.focusReady, baseline.viewportReady, baseline.targetUnknown], [1, 0, 2]);
+  assert.deepEqual([baseline.focusReadyRate, baseline.viewportReadyRate], [null, null]);
+  assert.deepEqual([candidate.focusReadyRate, candidate.viewportReadyRate, candidate.targetUnknown], [1, 1, 0]);
+  assert.equal(baseline.fullReadyRate, 0);
+});
+
+test("preserves opposing readiness changes across matched preview states after summarizing", () => {
+  const a = pairedCapture(60), b = pairedCapture(60, 1);
+  for (const report of [a, b]) {
+    for (const { run, measurements } of report.samples) {
+      const reused = run % 2 === 0;
+      const ready = String(run >= 2 && reused === (report === a));
+      const input = measurements.find(row => row.delay_ms === 0);
+      Object.assign(input, { base: "true", focus_ready: ready, viewport_ready: ready });
+      measurements.find(row => "viewport_proxy_ms" in row).viewport_proxy_ms = report === a ? 25 : 26;
+      measurements.unshift({ sample: 1, preview_reused: String(reused) });
+    }
+  }
+  const result = compare(a, b).byFormatAndDelay["JPG/0"];
+  assert.equal(result.baseline.viewportReadyRate, 29 / 60);
+  assert.deepEqual(result.baseline, result.candidate);
+  assert.deepEqual(result.groups.map(g => [g.baseline.preview, g.count, "samples" in g]),
+    [["reused", 30, false], ["notReused", 30, false]]);
+  for (const key of ["focusReadyRate", "viewportReadyRate"]) {
+    assert.deepEqual(result.groups.map(g => [g.baseline[key], g.candidate[key]]), [[29 / 30, 0], [0, 29 / 30]]);
+  }
 });
 
 test("requires both thirty operations and three sessions per matched state, preserving tails", () => {
@@ -2180,6 +2220,30 @@ test("requires both thirty operations and three sessions per matched state, pres
   assert.equal(sparse.sessionPairs, 2);
   assert.equal(sparse.samples.length, 30);
   assert.ok(!("deltaMs" in sparse));
+});
+
+test("rejects conflicting GPUI window scales in comparisons while allowing missing preview samples", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  a.samples[0].measurements.unshift({ sample: 1, scale: 1.25 });
+  assert.equal(compare(a, b).sessionPairs, 1);
+  const preview = { sample: 1, scale: 1.25 };
+  b.samples[0].measurements.unshift(preview);
+  assert.equal(compare(a, b).sessionPairs, 1);
+  preview.scale = 2;
+  assert.throws(() => compare(a, b), /scale/);
+  assert.throws(() => compare(a, pairedCapture(1, 2), pairedCapture(1, 3), b), /scale/);
+  assert.equal(gpuiZoomReport([a, b].map(report => JSON.stringify(report))).sessions.length, 2);
+});
+
+test("rejects invalid recorded GPUI scales without requiring the field on older captures", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  const preview = { sample: 1 };
+  a.samples[0].measurements.unshift(preview);
+  assert.equal(compare(a, b).sessionPairs, 1);
+  for (const value of [0, -1, null, "2"]) {
+    preview.scale = value;
+    assert.throws(() => compare(a, b), /scale/);
+  }
 });
 
 test("never compares mismatched or incomplete window captures", () => {

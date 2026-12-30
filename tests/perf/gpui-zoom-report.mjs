@@ -1100,7 +1100,6 @@ function fullAdmission(pair, delivery) {
 // A legacy capture or an unknown target cannot be counted as a miss or
 // silently removed from the denominator when comparing input timings.
 function targetRates(rows) {
-  if (!rows.some(row => "focusReady" in row)) return {};
   const focusReady = rows.filter(row => row.focusReady).length;
   const viewportReady = rows.filter(row => row.viewportReady).length;
   const targetUnknown = rows.filter(row => row.focusReady == null).length;
@@ -1116,8 +1115,10 @@ function distributions(rows, keys) {
 
 function zoomSummary(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
+  // Preserve the original summary shape for captures predating coverage.
+  const coverage = rows.some(row => "focusReady" in row) ? targetRates(rows) : {};
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
-    ...targetRates(rows), ...zoomResponses(rows),
+    ...coverage, ...zoomResponses(rows),
     ...distributions(rows, ["input", "response", "responseLayerMs", "layerToResponseMs", "focus", "viewport",
       "selectedToFullMergedMs", "zoomInputToFullMergedMs"]) };
 }
@@ -1158,6 +1159,13 @@ function summarizeDelay(rows) {
     byPredecode: observed ? group(rows, predecodeSource, zoomSummary) : null };
 }
 
+// Count unknown coverage even when one arm predates the input markers.
+// Opposing changes across cache states can cancel in the format total.
+function pairedRates(pairs, arm) {
+  const rows = pairs.map(pair => pair[arm]);
+  return { fullReadyRate: rows.filter(row => row.fullReady).length / rows.length, ...targetRates(rows) };
+}
+
 // Window captures include the file order. Pair by capture, run, then input
 // position so repeated visits to one file retain their own timings.
 function compareWindows(runs, sizes, scenario, proxy) {
@@ -1180,11 +1188,9 @@ function compareWindows(runs, sizes, scenario, proxy) {
     preview: row.preview, predecode: predecodeSource(row) });
   const key = ({ baseline, candidate }) =>
     JSON.stringify([state(baseline), state(candidate), "fit" in baseline, "rezoom" in baseline]);
-  const rates = rows => ({ fullReadyRate: rows.filter(row => row.fullReady).length / rows.length,
-    ...targetRates(rows.map(({ focusReady = null, viewportReady = null }) => ({ focusReady, viewportReady }))) });
   return { mode: "window", scenario, proxy, timeUnit: "ms", sessionPairs: offset / 2, count: pairs.length,
     byFormatAndDelay: group(pairs, ({ baseline }) => baseline.format + "/" + baseline.delay, rows => ({
-      count: rows.length, baseline: rates(rows.map(p => p.baseline)), candidate: rates(rows.map(p => p.candidate)),
+      count: rows.length, baseline: pairedRates(rows, "baseline"), candidate: pairedRates(rows, "candidate"),
       groups: Array.from(Map.groupBy(rows, key).values(), subset => pairedTimes(subset, state)),
     })) };
 }
@@ -1192,7 +1198,9 @@ function compareWindows(runs, sizes, scenario, proxy) {
 function pairedTimes(rows, state) {
   const sessionPairs = new Set(rows.map(row => row.session)).size;
   const { baseline, candidate } = rows[0];
-  const group = { count: rows.length, sessionPairs, baseline: state(baseline), candidate: state(candidate) };
+  const group = { count: rows.length, sessionPairs,
+    baseline: { ...state(baseline), ...pairedRates(rows, "baseline") },
+    candidate: { ...state(candidate), ...pairedRates(rows, "candidate") } };
   const keys = ["input", "response", "focus", "viewport", "panOut", "panBack", "fit", "fitPreview", "rezoom"]
     .filter(key => key in baseline);
   if (rows.every(pair => "responseLayerMs" in pair.baseline && "responseLayerMs" in pair.candidate)) {
@@ -1221,6 +1229,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
   if (compare && inputs.length % 2) throw new Error("Pass baseline and candidate reports in pairs");
   const sizes = [];
   const seen = compare && new Set();
+  const scales = compare && new Map();
   let source;
   const sessions = [];
   const settings = {};
@@ -1279,6 +1288,19 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
         seen.add(capture);
         if (sample.trace !== undefined && !completeTrace(sample.trace)) {
           throw new Error("Incomplete GPUI window trace");
+        }
+        // Preview callbacks may arrive out of order or never run. Compare
+        // observed window scales at the same selection, without filling gaps.
+        for (const row of sample.measurements) {
+          if (!("sample" in row && "scale" in row)) continue;
+          const { sample: id, scale } = row;
+          if (!Number.isSafeInteger(id) || id < 1 || id > files.length || !Number.isFinite(scale) || scale <= 0) {
+            throw new Error("Invalid GPUI window scale sample");
+          }
+          if (scales.has(id) && scales.get(id) !== scale) {
+            throw new Error(`Different GPUI window scales at selection ${id}`);
+          }
+          scales.set(id, scale);
         }
       }
       const resources = { peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null };
