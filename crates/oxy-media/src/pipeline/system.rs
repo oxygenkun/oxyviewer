@@ -18,6 +18,7 @@ use crate::{
     policy::SYSTEM_PREVIEW,
 };
 use std::path::Path;
+pub use tiff::TiffFull;
 pub(super) use tiff::is_camera_payload;
 
 pub(crate) fn preview(

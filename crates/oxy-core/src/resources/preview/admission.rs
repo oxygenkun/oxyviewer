@@ -1,8 +1,8 @@
 //! Serialize admission per source and level. The queue lock is released for
 //! projection I/O, then selection, generation and cancellation are checked again.
 use super::{
-    PreviewRequest, PreviewScheduleKey, PreviewSubscription, RenderQueue, RequestKey, Waiter,
-    WorkRequest,
+    PreviewRequest, PreviewScheduleKey, PreviewSubscription, RenderQueue, RequestKey, SessionWork,
+    TiffAction, TiffRequest, Waiter, WorkRequest, WorkState,
     projection::{ProjectionSourceRevision, ProjectionUpdate},
     schedule_position, trace,
 };
@@ -44,6 +44,28 @@ impl Admission<'_> {
 }
 
 impl RenderQueue {
+    pub(super) fn enqueue_session(
+        &self,
+        mut work: std::sync::MutexGuard<'_, WorkState>,
+        id: String,
+        path: std::path::PathBuf,
+        run: Box<dyn FnOnce(crate::jobs::CancellationToken) + Send>,
+    ) {
+        let trace_id = trace::session_id(&id);
+        work.sessions.push_back(SessionWork {
+            id,
+            path,
+            cancellation: trace::token().with_wait_signal(),
+            run,
+        });
+        let queued = trace::queued_us();
+        drop(work);
+        if let (Some(id), Some(us)) = (trace_id, queued) {
+            trace::record(|| format!("event=session_enqueue id={id} queued_us={us}"));
+        }
+        self.work.1.notify_one();
+    }
+
     pub(super) fn request(
         &self,
         app: &CoreRuntime,
@@ -58,6 +80,18 @@ impl RenderQueue {
         request: PreviewRequest,
         cross_folder: bool,
     ) -> Result<PreviewSubscription, String> {
+        self.admit(app, request, cross_folder, None)
+            .map(|subscription| subscription.expect("ordinary request always has a subscriber"))
+    }
+
+    /// None transfers delivery to the explicitly supplied native session.
+    pub(super) fn admit(
+        &self,
+        app: &CoreRuntime,
+        request: PreviewRequest,
+        cross_folder: bool,
+        tiff: Option<TiffRequest>,
+    ) -> Result<Option<PreviewSubscription>, String> {
         if app.is_stopping() {
             return Err("application is shutting down".into());
         }
@@ -74,7 +108,10 @@ impl RenderQueue {
         let consumer = Admission {
             id: &request_id,
             selection: request.selection,
-            generation: self.request_generation.load(Ordering::Relaxed),
+            generation: tiff.as_ref().map_or_else(
+                || self.request_generation.load(Ordering::Relaxed),
+                |request| request.generation,
+            ),
             cross_folder,
         };
         let kind = AssetKind::from_path(&request.path)
@@ -88,7 +125,7 @@ impl RenderQueue {
         // Serialize admission for one image only. Filesystem and SQLite work
         // must never hold the global queue lock used by workers and snapshots.
         let admission = gate.lock().expect("preview admission lock poisoned");
-        let result = self.request_inner(app, request, &consumer, kind);
+        let result = self.request_inner(app, request, &consumer, kind, tiff);
         drop(admission);
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         work.admitting.remove(&request_id);
@@ -107,12 +144,20 @@ impl RenderQueue {
         request: PreviewRequest,
         consumer: &Admission<'_>,
         kind: AssetKind,
-    ) -> Result<PreviewSubscription, String> {
+        tiff: Option<TiffRequest>,
+    ) -> Result<Option<PreviewSubscription>, String> {
         {
             // A consumer can leave while waiting for its per-source gate.
             // Consume that cancellation before opening even a cached source.
             let mut work = self.work.0.lock().expect("preview queue lock poisoned");
             consumer.check(self, &mut work, &request.path, "admission")?;
+            // Cancellation can reach the strip worker while it is handing
+            // back unsupported input. From here on, admitting tracks this ID.
+            if let Some(TiffAction::ResumeArtifact(token)) = tiff.as_ref().map(|r| &r.action)
+                && token.is_cancelled()
+            {
+                return Err("TIFF session cancelled".into());
+            }
         }
         // Observe after waiting for this path's gate, so a live projection
         // can use a single current observation, even on a network volume.
@@ -123,6 +168,14 @@ impl RenderQueue {
             kind,
             request.level,
         )?;
+        if let Some(candidate) = &tiff
+            && (kind != AssetKind::Tiff
+                || request.level != RenderLevel::Full
+                || consumer.selection.is_none()
+                || source_revision.media_revision.revision_id != candidate.revision)
+        {
+            return Err("TIFF source changed during zoom".into());
+        }
         let PreviewRequest {
             request_id,
             level,
@@ -143,7 +196,7 @@ impl RenderQueue {
             });
             let (sender, receiver) = mpsc::channel();
             let _ = sender.send(Ok(cached.clone()));
-            return Ok((Some(cached), receiver));
+            return Ok(Some((Some(cached), receiver)));
         }
 
         let (sender, receiver) = mpsc::channel();
@@ -157,17 +210,6 @@ impl RenderQueue {
         };
         let mut work = self.work.0.lock().expect("preview queue lock poisoned");
         consumer.check(self, &mut work, &source_revision.path, "admission")?;
-        let requested_position = schedule_position(priority, rank);
-        // Thumbnail observers supply a fallback only. Their initial positions
-        // must not pin a stale visible rank over a newer viewport schedule.
-        if level != RenderLevel::Thumbnail {
-            work.schedule.reconcile(
-                request_id.clone(),
-                0,
-                [(schedule_key.clone(), requested_position)],
-                OmittedIntentPolicy::Release,
-            );
-        }
         // A live Full may already be developing an interim image. Join it.
         // Smaller requests can restart at the foreground decode gate. Carry
         // every subscriber across any replacement, including a cancelled Full.
@@ -183,6 +225,32 @@ impl RenderQueue {
         });
         if replace_active {
             work.active.remove(&key);
+        }
+        if let Some(TiffAction::TryStrip(run)) = tiff.map(|r| r.action)
+            && carried_waiters.is_empty()
+            && !work.active.contains_key(&key)
+            && !work.pending.contains_key(&key)
+        {
+            // Same gate and lock as a join. A cancelled producer with no
+            // remaining subscribers can still be unwinding in another slot.
+            self.enqueue_session(
+                work,
+                request_id,
+                source_revision.path,
+                Box::new(move |token| run(source_revision.media_revision, token)),
+            );
+            return Ok(None);
+        }
+        let requested_position = schedule_position(priority, rank);
+        // Thumbnail observers supply a fallback only. Their initial positions
+        // must not pin a stale visible rank over a newer viewport schedule.
+        if level != RenderLevel::Thumbnail {
+            work.schedule.reconcile(
+                request_id.clone(),
+                0,
+                [(schedule_key.clone(), requested_position)],
+                OmittedIntentPolicy::Release,
+            );
         }
         // 相同 RequestKey 已 active
         if let Some(active) = work.active.get(&key) {
@@ -211,7 +279,7 @@ impl RenderQueue {
                     projection.valid_at
                 )
             });
-            return Ok((Some(projection), receiver));
+            return Ok(Some((Some(projection), receiver)));
         }
 
         // 相同 RequestKey 已 pending
@@ -242,7 +310,7 @@ impl RenderQueue {
                     projection.valid_at
                 )
             });
-            return Ok((Some(projection), receiver));
+            return Ok(Some((Some(projection), receiver)));
         }
 
         drop(work);
@@ -329,6 +397,6 @@ impl RenderQueue {
         }
         let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(loading)));
         self.work.1.notify_one();
-        Ok((None, receiver))
+        Ok(Some((None, receiver)))
     }
 }

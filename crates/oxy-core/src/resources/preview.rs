@@ -110,6 +110,7 @@ struct SessionWork {
     run: Box<dyn FnOnce(CancellationToken) + Send>,
 }
 
+#[derive(Clone)]
 pub struct PreviewRequest {
     pub selection: Option<u64>,
     pub request_id: String,
@@ -126,6 +127,19 @@ pub(super) type PreviewSubscription = (
     Option<ImageProjection>,
     Receiver<Result<ImageProjection, String>>,
 );
+
+/// A selected native client may consume a cold TIFF in its Full worker.
+/// A live projection or a producer with subscribers takes precedence.
+pub(super) struct TiffRequest {
+    pub revision: String,
+    pub generation: u64,
+    pub action: TiffAction,
+}
+
+pub(super) enum TiffAction {
+    TryStrip(Box<dyn FnOnce(oxy_media::SourceRevision, CancellationToken) + Send>),
+    ResumeArtifact(CancellationToken),
+}
 
 pub struct PreviewIdentity {
     pub path: PathBuf,
@@ -353,6 +367,15 @@ pub struct PreviewQueue {
 }
 
 impl PreviewQueue {
+    pub(super) fn request_tiff(
+        &self,
+        app: &CoreRuntime,
+        request: PreviewRequest,
+        session: TiffRequest,
+    ) -> Result<Option<PreviewSubscription>, String> {
+        self.loupe.admit(app, request, false, Some(session))
+    }
+
     /// HEIF tile delivery uses exactly the same bounded full workers as file
     /// artifacts. The session token also reaches subprocess/native decode work.
     pub fn enqueue_full_session(
@@ -362,7 +385,6 @@ impl PreviewQueue {
         epoch: u64,
         run: impl FnOnce(CancellationToken) + Send + 'static,
     ) -> Result<(), String> {
-        let trace_id = trace::session_id(&id);
         let mut work = self
             .loupe
             .work
@@ -373,18 +395,7 @@ impl PreviewQueue {
         if work.take_early_cancellation(&id) {
             return Err("full request cancelled before admission".into());
         }
-        work.sessions.push_back(SessionWork {
-            id,
-            path,
-            cancellation: trace::token().with_wait_signal(),
-            run: Box::new(run),
-        });
-        let queued = trace::queued_us();
-        drop(work);
-        if let (Some(id), Some(us)) = (trace_id, queued) {
-            trace::record(|| format!("event=session_enqueue id={id} queued_us={us}"));
-        }
-        self.loupe.work.1.notify_one();
+        self.loupe.enqueue_session(work, id, path, Box::new(run));
         Ok(())
     }
     /// Runs at command admission, before any blocking source/cache observation.
@@ -928,6 +939,20 @@ impl RenderQueue {
         let matches = |path: &std::path::Path| {
             directory.is_none_or(|directory| path.parent() == Some(directory))
         };
+        // A native strip reads the original throughout tile delivery. Match
+        // directory invalidation of its ordinary artifact counterpart.
+        let cancel_strip = |path: &std::path::Path, token: &CancellationToken| {
+            use oxy_media::types::AssetKind;
+            if matches(path) && AssetKind::from_path(path) == Some(AssetKind::Tiff) {
+                token.cancel();
+            }
+        };
+        for session in &work.sessions {
+            cancel_strip(&session.path, &session.cancellation);
+        }
+        for (path, token) in work.active_sessions.values() {
+            cancel_strip(path, token);
+        }
         for (key, request, _) in work.pending.entries() {
             if matches(&key.source_revision.path) {
                 request.cancellation.cancel();

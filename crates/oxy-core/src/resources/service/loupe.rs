@@ -11,6 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod tiff;
+pub use tiff::LoupeTiffFull;
+
 #[derive(Clone)]
 pub struct LoupeRequest {
     pub id: usize,

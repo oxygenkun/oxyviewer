@@ -62,6 +62,7 @@ pub use pipeline::dispatcher::{
 };
 pub use pipeline::heif::artifact::{cached_heif_full_for_display, full_uses_artifact};
 pub use pipeline::jpeg::jpeg_interim_base;
+pub use pipeline::system::TiffFull;
 pub use policy::preview_policy_revision;
 pub use publication::{
     ArtifactPublisher, FileReadOutcome, PersistenceCompletion, PersistenceFailure,

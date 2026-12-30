@@ -14,7 +14,7 @@ const PROJECTION_SOURCE_REVISION_VERSION: &str = "projection-source-v1";
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct ProjectionSourceRevision {
     pub(super) path: PathBuf,
-    media_revision: oxy_media::SourceRevision,
+    pub(super) media_revision: oxy_media::SourceRevision,
     pub(super) preview_dir: PathBuf,
     pub(super) kind: AssetKind,
     pub(super) level: RenderLevel,

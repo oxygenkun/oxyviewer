@@ -11,7 +11,9 @@ use oxy_core::{
     contracts::{HeifDecodeStatus, HeifFullPresentation, ImageProjection, RenderLevel},
     events::CoreEvent,
     resources::diagnostics::LoupeStage,
+    resources::service::LoupeTiffFull,
 };
+use oxy_media::control::CancellationToken;
 use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
@@ -67,6 +69,7 @@ fn try_send(
 
 pub struct Job {
     pub initial: Option<CenteredActual>,
+    pub tiff_revision: Option<String>,
     pub warm: crate::loupe::warm::Warm,
     pub selection_generation: u64,
     pub request: Request,
@@ -74,17 +77,31 @@ pub struct Job {
     pub output: async_channel::Sender<Update>,
 }
 
+struct TileLayout {
+    size: (u32, u32),
+    prepared: bool,
+}
+
+impl TileLayout {
+    fn from_pixels(pixels: &Pixels) -> Self {
+        Self {
+            size: pixels.dimensions(),
+            prepared: matches!(pixels, Pixels::Tiles { .. }),
+        }
+    }
+}
+
 // The selected view chooses the order once, after the pixel source is known.
 fn delivery_rects<F: FnMut(LoupeStage)>(
-    pixels: &Pixels,
+    layout: TileLayout,
     initial: Option<CenteredActual>,
     mut completed: F,
 ) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<F> {
-    let size = pixels.dimensions();
+    let size = layout.size;
     let target = initial.map(|view| view.regions(size)).filter(|(focus, _)| {
         // Prepared hits that already deliver the focus within two batches
         // finish sooner in row order. Begin occupies the first queue slot.
-        matches!(pixels, Pixels::Source(_))
+        !layout.prepared
             || tile_index(
                 size.0,
                 (focus.x + focus.w).saturating_sub(1),
@@ -128,8 +145,20 @@ fn checked(w: u32, h: u32) -> Result<(), String> {
 }
 
 impl Job {
+    fn cancelled(
+        &self,
+        app: &OxyApp,
+        selected: &Selection,
+        token: Option<&CancellationToken>,
+    ) -> bool {
+        token.is_some_and(CancellationToken::is_cancelled)
+            || self.output.is_closed()
+            || app.runtime.is_stopping()
+            || !selected.current(self.request.id)
+    }
+
     fn send(&self, app: &OxyApp, selected: &Selection, value: Update) -> Result<(), String> {
-        self.send_bounded(app, selected, value, LARGE_TILE_SLOTS)
+        self.send_bounded(app, selected, value, LARGE_TILE_SLOTS, None)
     }
 
     fn send_bounded(
@@ -138,8 +167,9 @@ impl Job {
         selected: &Selection,
         mut value: Update,
         slots: usize,
+        token: Option<&CancellationToken>,
     ) -> Result<(), String> {
-        while !app.runtime.is_stopping() && selected.current(self.request.id) {
+        while !self.cancelled(app, selected, token) {
             match try_send(&self.output, value, slots) {
                 Ok(()) => return Ok(()),
                 Err(async_channel::TrySendError::Closed(_)) => break,
@@ -159,6 +189,45 @@ impl Job {
         delivery: Result<HeifFullPresentation, String>,
     ) -> bool {
         let result = delivery.and_then(|value| self.load(app, selected, value));
+        self.finish(app, selected, result)
+    }
+
+    pub fn present_tiff(
+        self,
+        app: &OxyApp,
+        selected: &Selection,
+        delivery: Result<LoupeTiffFull<'_>, String>,
+    ) {
+        let id = self.request.id;
+        let result = delivery.and_then(|delivery| match delivery {
+            LoupeTiffFull::Artifact(projection) => {
+                if std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()) {
+                    println!("delivery=tiff_artifact id=full-{id}");
+                }
+                self.artifact(app, selected, *projection)
+            }
+            LoupeTiffFull::Strip(strip, token) => {
+                // Camera quality probes also require delivery evidence without tracing.
+                println!("delivery=tiff_strip id=full-{id}");
+                let layout = TileLayout {
+                    size: strip.dimensions(),
+                    prepared: false,
+                };
+                let cancelled = || self.cancelled(app, selected, Some(token));
+                self.send_frames(
+                    app,
+                    selected,
+                    layout,
+                    selected.upgrade_view(id),
+                    Some(token),
+                    |x, y, w, h| strip.bgra_frame(x, y, w, h, cancelled),
+                )
+            }
+        });
+        self.finish(app, selected, result);
+    }
+
+    fn finish(&self, app: &OxyApp, selected: &Selection, result: Result<(), String>) -> bool {
         let usable = result.is_ok();
         let _ = self.send(app, selected, Update::Finished(result));
         LoupeStage::FullWorkerEnded.record(self.request.id);
@@ -231,6 +300,7 @@ impl Job {
                             image: Arc::new(RenderImage::new([frame])),
                         }),
                         slots,
+                        None,
                     )?;
                     count += 1;
                 }
@@ -259,7 +329,7 @@ impl Job {
         projection: ImageProjection,
     ) -> Result<(), String> {
         let identity = super::warm::recent::Identity::from_projection(&projection);
-        let shared = selected.take_original(self.request.id, &projection);
+        let mut shared = selected.take_original(self.request.id, &projection);
         let mut result = projection.result.ok_or("No full artifact")?;
         use oxy_core::contracts::MediaSatisfaction;
         let upgrading = result.satisfaction == Some(MediaSatisfaction::Interim);
@@ -293,10 +363,15 @@ impl Job {
                 if let Some(error) = update.error {
                     return Err(error);
                 }
-                if let Some(terminal) = update.result
-                    && terminal.satisfaction == Some(MediaSatisfaction::Satisfied)
+                if update
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result.satisfaction == Some(MediaSatisfaction::Satisfied))
                 {
-                    result = terminal;
+                    // A terminal variant still needs the Preview's pinned file
+                    // revision. Transfer its lease below even on a mismatch.
+                    shared = selected.take_original(self.request.id, &update);
+                    result = update.result.ok_or("Missing full result")?;
                     break;
                 }
             }
@@ -398,8 +473,6 @@ impl Job {
         };
         pixels.record_storage(id, bytes.capacity());
         drop(bytes);
-        let (width, height) = pixels.dimensions();
-        checked(width, height)?;
         // Use the most recent centered view once, after the upgrade has
         // produced upright pixels. Never reorder a running tile stream.
         let target = if upgrading {
@@ -407,24 +480,44 @@ impl Job {
         } else {
             self.initial
         };
-        self.send(app, selected, Update::Begin(width, height))?;
-        let rects = delivery_rects(&pixels, target, |stage| stage.record(id));
+        self.send_frames(
+            app,
+            selected,
+            TileLayout::from_pixels(&pixels),
+            target,
+            None,
+            |x, y, w, h| pixels.next_frame(x, y, w, h),
+        )
+    }
+
+    fn send_frames(
+        &self,
+        app: &OxyApp,
+        selected: &Selection,
+        layout: TileLayout,
+        target: Option<CenteredActual>,
+        token: Option<&CancellationToken>,
+        mut frame: impl FnMut(u32, u32, u32, u32) -> Result<image::Frame, oxy_media::MediaError>,
+    ) -> Result<(), String> {
+        let id = self.request.id;
+        let (width, height) = layout.size;
+        checked(width, height)?;
+        let send = |update| self.send_bounded(app, selected, update, LARGE_TILE_SLOTS, token);
+        send(Update::Begin(width, height))?;
+        let rects = delivery_rects(layout, target, |stage| stage.record(id));
         for (index, (x, y, w, h)) in rects.enumerate() {
-            if !selected.current(self.request.id)
-                || app.runtime.is_stopping()
-                || self.output.is_closed()
-            {
+            if self.cancelled(app, selected, token) {
                 return Err("Cancelled".into());
             }
-            let tile = pixels.next_frame(x, y, w, h).map_err(|e| e.to_string())?;
-            if !selected.current(self.request.id) {
-                return Err("Cancelled".into());
-            }
+            let tile = frame(x, y, w, h).map_err(|e| e.to_string())?;
             let image = Arc::new(RenderImage::new([tile]));
-            self.send(app, selected, Update::Pixels(Tile { x, y, w, h, image }))?;
+            send(Update::Pixels(Tile { x, y, w, h, image }))?;
             if index == 0 {
                 LoupeStage::FirstTileSent.record(id);
             }
+        }
+        if self.cancelled(app, selected, token) {
+            return Err("Cancelled".into());
         }
         LoupeStage::FullTilesSent.record(id);
         Ok(())
@@ -450,13 +543,17 @@ mod tests {
         }
         let mut pixels = Pixels::Source(NativePixels::Rgb(rgb));
         let unexpected = |_| panic!("row-order delivery has no centered target");
-        assert!(delivery_rects(&pixels, None, unexpected).eq(original.iter().copied()));
+        assert!(
+            delivery_rects(TileLayout::from_pixels(&pixels), None, unexpected)
+                .eq(original.iter().copied())
+        );
         let sent = std::cell::Cell::new(0usize);
         let mut stages = Vec::new();
-        let mut order: Vec<_> =
-            delivery_rects(&pixels, view, |stage| stages.push((stage, sent.get())))
-                .inspect(|_| sent.set(sent.get() + 1))
-                .collect();
+        let mut order: Vec<_> = delivery_rects(TileLayout::from_pixels(&pixels), view, |stage| {
+            stages.push((stage, sent.get()));
+        })
+        .inspect(|_| sent.set(sent.get() + 1))
+        .collect();
         assert!(matches!(
             stages.as_slice(),
             [
@@ -481,7 +578,7 @@ mod tests {
         assert_eq!(order.last(), Some(&(3072, 2048, 1, 3)));
 
         let check = |pixels: &mut Pixels| {
-            for (x, y, w, h) in delivery_rects(pixels, view, |_| {}) {
+            for (x, y, w, h) in delivery_rects(TileLayout::from_pixels(pixels), view, |_| {}) {
                 let tile = pixels.next_frame(x, y, w, h).unwrap();
                 assert_eq!(tile.buffer().dimensions(), (w, h));
                 assert_eq!(
@@ -499,7 +596,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert!(matches!(prepared, Pixels::Tiles { .. }));
-        assert!(delivery_rects(&prepared, view, unexpected).eq(original));
+        assert!(delivery_rects(TileLayout::from_pixels(&prepared), view, unexpected).eq(original));
         check(&mut prepared);
     }
 
@@ -517,10 +614,13 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(delivery_rects(&pixels, None, |_| panic!()).eq(tile_rects(size)));
+        assert!(
+            delivery_rects(TileLayout::from_pixels(&pixels), None, |_| panic!())
+                .eq(tile_rects(size))
+        );
         let view = CenteredActual::new((2600., 16.), 1.);
         let mut columns = Vec::new();
-        for (x, y, w, h) in delivery_rects(&pixels, view, |_| {}) {
+        for (x, y, w, h) in delivery_rects(TileLayout::from_pixels(&pixels), view, |_| {}) {
             let frame = pixels.next_frame(x, y, w, h).unwrap();
             columns.push(frame.buffer().get_pixel(0, 0)[0]);
         }
@@ -538,14 +638,16 @@ mod tests {
         // Both tiles touch the focus. Dropping the iterator after one
         // rectangle leaves both groups incomplete.
         assert_eq!(
-            delivery_rects(&pixels, target, |_| panic!())
+            delivery_rects(TileLayout::from_pixels(&pixels), target, |_| panic!())
                 .take(1)
                 .count(),
             1
         );
         let mut stages = Vec::new();
         assert_eq!(
-            delivery_rects(&pixels, target, |stage| stages.push(stage)).count(),
+            delivery_rects(TileLayout::from_pixels(&pixels), target, |stage| stages
+                .push(stage))
+            .count(),
             2
         );
         assert!(matches!(
@@ -596,6 +698,60 @@ mod tests {
             rx.close();
             assert!(matches!(send(), Err(TrySendError::Closed(_))));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the local Nikon D850 TIFF"]
+    fn cancelling_tiff_after_a_recent_fit_hit_unblocks_the_full_tile_queue() {
+        use crate::app::{
+            profile::Profile,
+            services::{Services, isolate_preview_registry},
+        };
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_d850.tif")
+            .canonicalize()
+            .unwrap();
+        for id in 1..=2 {
+            let photo = services
+                .preview(Request::new(id, path.clone()))
+                .recv_blocking()
+                .unwrap()
+                .unwrap();
+            assert_eq!(photo.reused, id == 2);
+        }
+        let updates = services.full();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while updates.len() < LARGE_TILE_SLOTS {
+            assert!(!updates.is_closed() && Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // Keep both the selected consumer and the full queue alive. Only the
+        // Core session token can end the producer without another receive.
+        assert!(
+            services
+                .core
+                .resource_service
+                .cancel_preview(path, RenderLevel::Full, "full-2")
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !updates.is_closed() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(updates.len(), LARGE_TILE_SLOTS + 1);
+        assert!(matches!(updates.try_recv(), Ok(Update::Begin(8256, 5504))));
+        for _ in 1..LARGE_TILE_SLOTS {
+            assert!(matches!(updates.try_recv(), Ok(Update::Pixels(_))));
+        }
+        assert!(matches!(updates.try_recv(), Ok(Update::Finished(Err(_)))));
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+        let stats = services.core.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
     }
 
     #[test]
@@ -684,11 +840,14 @@ mod tests {
                 }
                 let request = Request::new(id, path.clone());
                 services.preview(request).recv_blocking().unwrap().unwrap();
-                // Only the first RAW or TIFF pass upgrades an interim result.
-                // Supply its target after submitting Full, as the viewer does.
+                // A TIFF strip can start delivering before the next draw.
+                // RAW still receives its target during the interim upgrade.
                 let centered = if upgrade { pass == 0 } else { pass == 1 };
                 let target = centered.then(|| CenteredActual::new((534., 400.), 2.).unwrap());
-                let updates = if upgrade {
+                let updates = if AssetKind::from_path(&path) == Some(AssetKind::Tiff) {
+                    services.update_upgrade_view(id, target);
+                    services.full()
+                } else if upgrade {
                     let updates = services.full();
                     services.update_upgrade_view(id, target);
                     updates

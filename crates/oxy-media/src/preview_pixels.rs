@@ -451,7 +451,10 @@ fn apply_profile(pixels: &mut RgbaImage, bytes: &[u8]) -> Result<(), MediaError>
     Ok(())
 }
 
-fn srgb_transform(bytes: &[u8], layout: PixelFormat) -> Result<Transform<u8, u8>, MediaError> {
+pub(crate) fn srgb_transform(
+    bytes: &[u8],
+    layout: PixelFormat,
+) -> Result<Transform<u8, u8>, MediaError> {
     let profile = Profile::new_icc(bytes).map_err(|e| MediaError::Color(e.to_string()))?;
     if profile.color_space() != lcms2::ColorSpaceSignature::RgbData {
         return Err(MediaError::Color("expected an RGB preview profile".into()));

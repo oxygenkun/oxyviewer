@@ -52,6 +52,13 @@ impl NeighborRequest {
     }
 }
 
+enum PinnedSource {
+    // Either side of a joined HSP conversion can arrive first.
+    Hsp(std::cell::OnceCell<String>),
+    // A verified TIFF Preview always precedes its selected Full.
+    Tiff(String),
+}
+
 struct Active {
     // Keep one lazy media mapping across thumbnail, preview and inspector work.
     media: Option<oxy_media::MediaReadScope>,
@@ -59,7 +66,7 @@ struct Active {
     images: Option<mpsc::Sender<Box<ImageProjection>>>,
     revision: Option<u64>,
     overlap: Option<(recent::Identity, std::sync::Weak<Vec<u8>>)>,
-    hsp_revision: Option<std::cell::OnceCell<String>>,
+    pinned_source: Option<PinnedSource>,
     full: Option<mpsc::Sender<CoreEvent>>,
     upgrade_view: Option<CenteredActual>,
     neighbor: Option<NeighborRequest>,
@@ -67,22 +74,27 @@ struct Active {
 }
 
 impl Active {
-    // A joined HSP Full can arrive before its Preview. Pin the file revision
-    // of whichever arrives first, independently of each projection's variant.
-    fn check_hsp_source(&self, projection: &ImageProjection) -> Result<(), String> {
-        let Some(expected) = &self.hsp_revision else {
+    // The projection token includes the rendering variant. Compare the
+    // underlying file revision across Preview, Interim and final Full.
+    fn check_source(&self, projection: &ImageProjection) -> Result<(), String> {
+        let Some(source) = &self.pinned_source else {
             return Ok(());
         };
+        if self.request.path != projection.path {
+            return Err("Image source changed during zoom".into());
+        }
         let revision = projection
             .result
             .as_ref()
             .and_then(|result| result.image_facts.as_ref())
             .map(|facts| &facts.source.revision_id)
             .filter(|id| !id.is_empty())
-            .ok_or("Missing HSP source revision")?;
-        if self.request.path != projection.path
-            || expected.get_or_init(|| revision.clone()) != revision
-        {
+            .ok_or("Missing image source revision")?;
+        let expected = match source {
+            PinnedSource::Hsp(slot) => slot.get_or_init(|| revision.clone()),
+            PinnedSource::Tiff(expected) => expected,
+        };
+        if expected != revision {
             return Err("Image source changed during zoom".into());
         }
         Ok(())
@@ -222,13 +234,28 @@ impl Selection {
     }
 
     pub(super) fn check_base(&self, id: usize, projection: &ImageProjection) -> Result<(), String> {
-        self.0
-            .lock()
-            .unwrap()
-            .as_ref()
+        let mut slot = self.0.lock().unwrap();
+        let active = slot
+            .as_mut()
             .filter(|active| active.request.id == id)
-            .ok_or("Selection superseded")?
-            .check_hsp_source(projection)
+            .ok_or("Selection superseded")?;
+        // Runs before a recent Fit hit can return without decoding again.
+        if active.pinned_source.is_none()
+            && active.request.level == RenderLevel::Preview
+            && projection.level == RenderLevel::Preview
+            && projection.status == oxy_core::contracts::ResourceLoadStatus::Ready
+            && AssetKind::from_path(&active.request.path) == Some(AssetKind::Tiff)
+            && let Some(revision) = projection
+                .result
+                .as_ref()
+                .and_then(oxy_media::TiffFull::preview_revision)
+        {
+            if active.request.path != projection.path {
+                return Err("Image source changed during zoom".into());
+            }
+            active.pinned_source = Some(PinnedSource::Tiff(revision.to_owned()));
+        }
+        active.check_source(projection)
     }
 
     pub fn take_original(
@@ -241,7 +268,7 @@ impl Selection {
             let Some(active) = slot.as_mut().filter(|a| a.request.id == id) else {
                 return Ok(None);
             };
-            active.check_hsp_source(projection)?;
+            active.check_source(projection)?;
             active.overlap.take()
         };
         let Some((key, bytes)) = pending else {
@@ -277,7 +304,7 @@ impl Selection {
             images,
             revision: None,
             overlap: None,
-            hsp_revision: join_hsp.then(Default::default),
+            pinned_source: join_hsp.then(|| PinnedSource::Hsp(Default::default())),
             full: None,
             upgrade_view: None,
             neighbor: None,
@@ -847,13 +874,20 @@ impl Services {
         initial: Option<CenteredActual>,
     ) -> async_channel::Receiver<crate::loupe::full::Update> {
         let (job, rx) = self.full_receiver(initial);
-        if let Some(job) = job {
+        if let Some(mut job) = job {
             let app = Arc::clone(&self.core);
             let selected = self.selected.clone();
-            self.previews
-                .submit_full(job.request.clone(), options, move |delivery| {
-                    job.present(&app, &selected, delivery);
-                });
+            if let Some(revision) = job.tiff_revision.take() {
+                self.previews
+                    .submit_tiff_full(job.request.clone(), revision, move |delivery| {
+                        job.present_tiff(&app, &selected, delivery);
+                    });
+            } else {
+                self.previews
+                    .submit_full(job.request.clone(), options, move |delivery| {
+                        job.present(&app, &selected, delivery);
+                    });
+            }
         }
         rx
     }
@@ -872,6 +906,10 @@ impl Services {
             active.full = Some(tx);
             crate::loupe::full::Job {
                 initial,
+                tiff_revision: match &active.pinned_source {
+                    Some(PinnedSource::Tiff(revision)) => Some(revision.clone()),
+                    _ => None,
+                },
                 warm: self.warm.clone(),
                 selection_generation,
                 request: active.request.clone(),
@@ -1066,6 +1104,64 @@ mod tests {
     use super::*;
     use oxy_core::contracts::ResourceLoadStatus;
     use std::time::Duration;
+
+    #[test]
+    fn verified_tiff_preview_pins_only_the_selected_file_across_full_variants() {
+        use oxy_media::types::{DisplayDimensions, EncodedDimensions};
+
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let path = profile.paths().data_dir.join("selected.tif");
+        services.select_grid(Request::new(1, path.clone()));
+        let selected = &services.selected;
+        let revision = || services.full_receiver(None).0.unwrap().tiff_revision;
+        let mut base = recent::tests::projection();
+        base.path = path.clone();
+        // An ordinary embedded preview must not enable the strip reader.
+        selected.check_base(1, &base).unwrap();
+        assert!(revision().is_none());
+
+        let result = base.result.as_mut().unwrap();
+        (result.width, result.height) = (1620, 1080);
+        let facts = result.image_facts.as_mut().unwrap();
+        facts.source.candidate_id = "nikon-tiff-preview".into();
+        facts.encoded_dimensions = EncodedDimensions((1620, 1080).into());
+        facts.source.encoded_dimensions = Some(facts.encoded_dimensions);
+        facts.display_dimensions = DisplayDimensions((1620, 1080).into());
+        facts.source.display_dimensions = facts.display_dimensions;
+        facts.detail.sampled_dimensions = facts.display_dimensions;
+        facts.detail.reference_dimensions = DisplayDimensions((8256, 5504).into());
+        facts.detail.region.width = 8256;
+        facts.detail.region.height = 5504;
+        base.path = path.with_file_name("wrong.tif");
+        assert!(selected.check_base(1, &base).is_err());
+        assert!(revision().is_none());
+        base.path = path.clone();
+        selected.check_base(1, &base).unwrap();
+        assert_eq!(revision().as_deref(), Some("source"));
+
+        let mut full = base.clone();
+        full.level = RenderLevel::Full;
+        full.source_revision = "other-variant".into();
+        full.result.as_mut().unwrap().render_level = RenderLevel::Full;
+        assert!(selected.take_original(1, &full).unwrap().is_none());
+        full.result
+            .as_mut()
+            .unwrap()
+            .image_facts
+            .as_mut()
+            .unwrap()
+            .source
+            .revision_id = "replacement".into();
+        assert!(selected.take_original(1, &full).is_err());
+        assert_eq!(revision().as_deref(), Some("source"));
+
+        services.select_grid(Request::new(2, path));
+        assert!(selected.check_base(1, &base).is_err());
+        assert!(revision().is_none());
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
 
     #[test]
     fn raw_upgrade_uses_only_the_last_draw_of_the_current_selection() {

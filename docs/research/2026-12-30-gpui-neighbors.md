@@ -865,3 +865,105 @@ the distribution of per-input differences and each arm's own timing
 distribution. File order and input schedule are verified from the
 saved reports. Host load, launch order, actual display settings and
 external cache state still require a record from the original run.
+
+## Reading the selected TIFF strip
+
+The [PNG trace](#timing-the-tiff-upgrade) showed that the Full conversion
+and its subsequent decode consumed most of the wait. On one D850 switch,
+the ordinary Release build spent 1,162,528 µs streaming the strip into PNG,
+including 39,123 µs of file writes. A later GPUI decode still had to produce
+the original pixels. The Z6 spent 744,307 µs streaming, including 18,641 µs
+of writes. A faster Preview alone did little for that wait.
+
+Try a native Full session for local macOS GPUI selections whose verified
+camera Preview identifies an upright D850 or Z6. Bind the Preview revision
+before looking in the recent cache. At Full admission, check the actual file
+revision under the same per-source gate as the ordinary consumer. Reuse a
+live projected Full, or join its producer if it has subscribers. A cancelled
+neighbor still leaving a worker slot cannot force a new PNG. For other
+misses keep one of the existing Full workers, its cancellation token and
+foreground guard through delivery. On an unsupported layout, resume the
+original artifact request from the Loupe lane with the same revision,
+epoch, generation and cancellation check.
+
+Read the primary RGB strip only after confirming the layout again. Use the
+selection's lazy file mapping. At each tile, reserve the mapping, 16 MiB
+of workspace and at most 4 MiB of output under the existing conversion
+limits. Recheck the source and release the permit before sending. The
+D850 uses its original ICC profile and a worker-local RGBA transform.
+Send each tile once, preserving the ordinary six-tile backpressure and
+Full completion. The first version picks the order once, before delivery.
+Only a known centered 100% view gives priority to the focus and viewport.
+An undisturbed selection always reads all pixels. This saves encoding,
+a second decode and temporary storage. It does not cache a Full projection
+or PNG. A subsequent selection can read the strip again, including after
+a recent Fit hit. Existing neighbor artifacts, other orientations, network
+volumes, other hosts and WebView retain ordinary artifact delivery.
+
+### Window pairs for the strip
+
+Compare `66c1619b` (A) to the first strip version (B) with ordinary GPUI
+Release windows on the same M1 Mac, 60 Hz, local APFS. Use fresh profiles
+and the same viewport for each run. Leave OS caches uncontrolled. Record
+`OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1`. Run `gpui:perf zoom 1`
+with the Z50 JPEG followed by three D850 / Z6 cycles. Order AB, BA, AB.
+Use the paired report reader with each A before its corresponding B.
+The first three inputs use distinct files. Later inputs revisit them in
+that process. The last two rows use a separate `pan-step` AB pair.
+Times in ms, A → B. Each list follows pair order. Input is relative to
+selection, response and viewport relative to the actual input, and Full
+merge relative to selection. Every focus observation matched its viewport
+time at the recorded precision. These are application timing proxies.
+
+| File | Requested | Actual input | Response | Focus and viewport | Full merge |
+|---|---:|---|---|---|---|
+| Z50 | 0 | 1 / 0.17 / 0.19 → 0.88 / 0.15 / 0.2 | 202.71 / 128.12 / 117.32 → 130.3 / 149.36 / 129.23 | 402.7 / 311.48 / 290.7 → 313.64 / 332.74 / 362.54 | 431.01 / 335.6 / 306.41 → 348.0 / 353.94 / 389.24 |
+| D850 | 50 | 66.66 / 50.02 / 66.65 → 50.03 / 66.67 / 50 | 16.65 / 16.63 / 16.65 → 16.6 / 16.66 / 16.65 | 733.37 / 783.53 / 716.66 → 33.28 / 233.33 / 49.98 | 821.86 / 848.62 / 812.26 → 521.4 / 523.79 / 518.85 |
+| Z6 | 150 | 150 / 166.54 / 150.04 → 150.02 / 166.65 / 150 | 16.64 / 16.67 / 16.64 → 16.65 / 16.67 / 16.64 | 149.98 / 133.33 / 166.65 → 16.65 / 16.67 / 16.64 | 306.49 / 313.38 / 320.76 → 66.16 / 49.77 / 49.02 |
+| D850 | 500 | 500.03 / 516.78 / 516.65 → 500.01 / 516.65 / 516.66 | 16.65 / 16.65 / 16.66 → 16.62 / 16.66 / 16.65 | 133.33 / 116.56 / 166.68 → 16.62 / 16.66 / 16.65 | 632.45 / 639.83 / 680.99 → 480.2 / 507.09 / 480.04 |
+| Z6 | 0 | 0.06 / 0.05 / 0.06 → 0.82 / 0.81 / 0.82 | 16.58 / 16.51 / 16.58 → 15.81 / 15.83 / 15.82 | 133.25 / 133.17 / 149.92 → 32.49 / 32.47 / 32.48 | 138.04 / 137.39 / 139.68 → 44.3 / 44.41 / 43.33 |
+| D850 | 50 | 50 / 66.66 / 67 → 50.01 / 66.67 / 66.66 | 16.68 / 16.67 / 16.27 → 16.65 / 16.65 / 16.67 | 566.67 / 600.03 / 616.3 → 200 / 166.67 / 166.65 | 629.15 / 678.02 / 689.67 → 460.84 / 456.21 / 451.36 |
+| Z6 | 150 | 150.01 / 166.67 / 166.65 → 166.65 / 166.64 / 166.65 | 16.63 / 33.3 / 16.66 → 16.66 / 16.66 / 16.67 | 16.63 / 33.3 / 16.66 → 16.66 / 16.66 / 16.67 | 147.3 / 153.81 / 147.83 → 49.63 / 57.96 / 49.72 |
+| D850 pan | 0 | 0.16 → 0.14 | 122.17 → 132.17 | 855.42 → 165.5 | 885.7 → 626.73 |
+| Z6 pan | 50 | 66.67 → 66.64 | 16.65 → 16.63 | 233.32 → 16.63 | 315.43 → 69.91 |
+
+The six TIFF inputs per zoom run all had a base. The first Z50 and the
+first D850 in the pan pair did not. At input, viewport and Full were both
+ready on 3/18 TIFF visits in A and 9/18 in B. No predecoded hit was
+reported. The D850 pan pair responded 10 ms later on B. Outward 1024 px
+and return to zero took 16.64 / 16.66 → 16.71 / 16.65 ms on D850 and
+16.66 / 16.64 → 16.66 / 16.64 ms on Z6. All eight runs finished with
+zero open reads, UI leases or dropped trace rows. The slowest JPEG
+viewport in A was 402.70 ms and in B 362.54 ms. Two of the three JPEG
+pairs favored A. These short samples cannot establish a JPEG speedup
+or a tail bound.
+
+| Process measurement | A, in pair order | B, in pair order |
+|---|---|---|
+| Peak RSS, MiB | 1024 / 1018 / 1019 | 825 / 822 / 823 |
+| Wall seconds | 4.78 / 3.52 / 3.45 | 3.47 / 2.65 / 2.64 |
+| User seconds | 3.56 / 3.69 / 3.56 | 2.56 / 2.62 / 2.57 |
+| Kernel seconds | 0.63 / 0.43 / 0.43 | 0.32 / 0.31 / 0.31 |
+
+In the Release offscreen quality build, a four-input D850 / Z6 loop
+used 663 → 336 MiB peak process footprint. The first pair of conversions
+in A wrote 71,150,465 and 26,960,927 PNG bytes. The four selected strips
+in B wrote none. This excludes speculative work on other selections and
+measures logical writes, without inferring physical I/O. A separate
+80 ms rapid Z50 / D850 / Z6 replay ended the cancelled D850 worker
+510 µs after cancellation. The final Z6 viewport took 316.97 → 32.22 ms.
+Both versions drained. The figures are single samples.
+
+### Strip checks
+
+* All 54 D850 and 24 Z6 BGRA tiles including partial edges matched an
+  independent decode of the corresponding Full PNG. Each camera used one
+  shared source open. The selected session still loaded every tile.
+* Replacing the source, withdrawing the consumer with six slots occupied,
+  cancelling a pending or active directory, and joining queued and active
+  producers are covered separately. A recent Fit hit still pins the file.
+* The two pinned camera checks passed including native detail and color.
+  First / repeat preview maxima were 45.918 / 0.984 ms against 800 / 150 ms.
+  Camera service Full took 457.033 / 58.629 ms for D850 / Z6. The existing
+  Metal baseline, video probe and 40 tile checks passed. Windows, remote
+  performance and physical display latency remain unmeasured.

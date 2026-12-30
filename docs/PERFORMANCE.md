@@ -439,6 +439,14 @@ when their long edge exceeds 4096 px and no orientation, geometry,
 resize or ICC conversion is required. A tagged PNG or alpha channel
 keeps the existing RGBA path.
 
+For [verified local D850 and Z6 TIFFs](research/2026-12-30-gpui-neighbors.md#reading-the-selected-tiff-strip),
+macOS GPUI can read Full tiles directly from the primary RGB strip. A
+live projected Full or an existing producer takes precedence. The native
+session keeps no Full PNG. Repeated visits can read the source again.
+Three window pairs on APFS gave first-visit viewport times of
+716.66–783.53 → 33.28–233.33 ms for the D850 at 50 ms, and
+133.33–166.65 → 16.64–16.67 ms for the Z6 at 150 ms.
+
 A centered 100% [TIFF upgrade](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
 can borrow the idle JPEG helper for the ICC conversion of an uncropped
 PNG. Recheck the selection and view at conversion time. Split only at

@@ -19,7 +19,7 @@ mod heif_base;
 pub use heif_base::{HeifBase, ThumbnailLeaseOwner};
 mod loupe;
 pub use heif::{HeifFullInput, PreparedHeifFull};
-pub use loupe::{LoupeOptions, LoupePreviews, LoupeRequest};
+pub use loupe::{LoupeOptions, LoupePreviews, LoupeRequest, LoupeTiffFull};
 
 pub struct ResourceService {
     pub(crate) runtime: CoreRuntime,
@@ -133,11 +133,18 @@ impl ResourceService {
 
     /// Run on a blocking executor; decode remains in the owned render queue.
     pub fn resolve_preview(&self, prepared: PreparedPreview) -> Result<ImageProjection, String> {
-        let (replay, receiver) = if prepared.cross_folder {
+        let subscription = if prepared.cross_folder {
             self.queue.request_history(&self.runtime, prepared.request)
         } else {
             self.queue.request(&self.runtime, prepared.request)
         }?;
+        self.receive_preview(subscription)
+    }
+
+    fn receive_preview(
+        &self,
+        (replay, receiver): super::preview::PreviewSubscription,
+    ) -> Result<ImageProjection, String> {
         if let Some(initial) = replay {
             let _ = self
                 .runtime

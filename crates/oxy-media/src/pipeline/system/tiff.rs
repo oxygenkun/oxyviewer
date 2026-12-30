@@ -1,5 +1,8 @@
 //! Large single-strip TIFFs already contain packed RGB. Resize the mapping
 //! directly for small requests and stream a lossless, upright PNG for Full.
+mod full;
+pub use full::TiffFull;
+
 use crate::{
     CacheColorState, MediaError, SourceRevision,
     cache::{ArtifactPresentation, OrientationState, SharpeningState},

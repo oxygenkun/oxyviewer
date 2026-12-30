@@ -1224,7 +1224,7 @@ pub fn deletion_mode_for_path(path: &Path) -> FileDeletionMode {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_volume_is_local(path: &Path) -> bool {
+pub(crate) fn macos_volume_is_local(path: &Path) -> bool {
     use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt};
 
     let Ok(path) = CString::new(path.as_os_str().as_bytes()) else {

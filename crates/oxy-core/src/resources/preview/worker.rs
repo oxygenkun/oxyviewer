@@ -535,7 +535,7 @@ impl RenderQueue {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        PreviewIdentity, PreviewRequest, PreviewSubscription,
+        PreviewIdentity, PreviewRequest, PreviewSubscription, TiffAction, TiffRequest,
         tests::{take_loading, thumbnail_queue},
     };
     use super::*;
@@ -731,6 +731,157 @@ mod tests {
                 },
             )
             .unwrap()
+    }
+
+    #[test]
+    fn native_tiff_joins_live_artifacts_but_skips_a_cancelled_neighbor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.tif");
+        std::fs::write(&path, b"queue test").unwrap();
+        let revision = oxy_media::SourceRevision::observe(&path).unwrap();
+        let mut queue = thumbnail_queue(dir.path());
+        queue.lane = RenderLevel::Full;
+        let (app, events) = CoreRuntime::channel();
+        let epoch = queue.work.0.lock().unwrap().select_full(&path);
+        let cache = dir.path().join("previews");
+        let (initial, first) = full_request(
+            &queue,
+            &app,
+            &path,
+            &cache,
+            "neighbor",
+            PreviewPriority::Preload,
+        );
+        let loading = take_loading(&events, initial);
+        let (delivered, reply) = std::sync::mpsc::channel();
+        let request = |id: &str, epoch| {
+            let output = delivered.clone();
+            queue
+                .admit(
+                    &app,
+                    PreviewRequest {
+                        selection: Some(epoch),
+                        request_id: id.into(),
+                        path: path.clone(),
+                        preview_dir: cache.clone(),
+                        level: RenderLevel::Full,
+                        priority: PreviewPriority::Loupe,
+                        rank: 0,
+                    },
+                    false,
+                    Some(TiffRequest {
+                        revision: revision.revision_id.clone(),
+                        generation: 0,
+                        action: TiffAction::TryStrip(Box::new(move |source, token| {
+                            assert!(!token.is_cancelled());
+                            output.send(source).unwrap();
+                        })),
+                    }),
+                )
+                .unwrap()
+        };
+        let (pending, second) = request("pending", epoch).unwrap();
+        assert_eq!(pending.unwrap().valid_at, loading.valid_at);
+        let Some(WorkerTask::Preview(_, active, position)) =
+            queue.work.0.lock().unwrap().start_task()
+        else {
+            panic!("missing joined producer")
+        };
+        assert_eq!(priority_from_position(position), PreviewPriority::Loupe);
+        let (joined, third) = request("active", epoch).unwrap();
+        assert_eq!(joined.unwrap().valid_at, loading.valid_at);
+        let returned = {
+            let mut work = queue.work.0.lock().unwrap();
+            assert!(work.sessions.is_empty());
+            work.select_full(&dir.path().join("next.tif"));
+            work.select_full(&path)
+        };
+        assert!(active.lock().unwrap().cancellation.is_cancelled());
+        for receiver in [first, second, third] {
+            assert!(receiver.try_recv().unwrap().is_err());
+        }
+        assert!(request("new", returned).is_none());
+        let Some(WorkerTask::Session(session)) = queue.work.0.lock().unwrap().start_task() else {
+            panic!("cancelled work must not force a fresh artifact")
+        };
+        queue.run_session(session);
+        assert_eq!(reply.try_recv().unwrap(), revision);
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn native_tiff_rechecks_cancellation_directory_and_source_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.tif");
+        std::fs::write(&path, b"original").unwrap();
+        let revision = oxy_media::SourceRevision::observe(&path)
+            .unwrap()
+            .revision_id;
+        let mut queue = thumbnail_queue(dir.path());
+        queue.lane = RenderLevel::Full;
+        let (app, _) = CoreRuntime::channel();
+        let epoch = queue.work.0.lock().unwrap().select_full(&path);
+        let request = |id: &str, generation, action| {
+            queue.admit(
+                &app,
+                PreviewRequest {
+                    request_id: id.into(),
+                    selection: Some(epoch),
+                    path: path.clone(),
+                    preview_dir: dir.path().join("previews"),
+                    level: RenderLevel::Full,
+                    priority: PreviewPriority::Loupe,
+                    rank: 0,
+                },
+                false,
+                Some(TiffRequest {
+                    revision: revision.clone(),
+                    generation,
+                    action,
+                }),
+            )
+        };
+        let strip = || TiffAction::TryStrip(Box::new(|_, _| panic!("cancelled before opening")));
+        assert!(request("first", 0, strip()).unwrap().is_none());
+        let Some(WorkerTask::Session(first)) = queue.work.0.lock().unwrap().start_task() else {
+            panic!("missing session")
+        };
+        assert!(queue.cancel_request(
+            PreviewIdentity {
+                path: path.clone(),
+                level: RenderLevel::Full
+            },
+            "first"
+        ));
+        assert!(
+            request(
+                "first",
+                0,
+                TiffAction::ResumeArtifact(first.cancellation.clone())
+            )
+            .is_err()
+        );
+        queue.run_session(first);
+        assert!(request("second", 0, strip()).unwrap().is_none());
+        let Some(WorkerTask::Session(second)) = queue.work.0.lock().unwrap().start_task() else {
+            panic!("missing second session")
+        };
+        queue.invalidate_directory(&dir.path().join("other"));
+        assert!(!second.cancellation.is_cancelled());
+        assert!(request("stale", 0, strip()).is_err());
+        assert!(request("pending", 1, strip()).unwrap().is_none());
+        queue.invalidate_directory(dir.path());
+        assert!(second.cancellation.is_cancelled());
+        queue.run_session(second);
+        let Some(WorkerTask::Session(pending)) = queue.work.0.lock().unwrap().start_task() else {
+            panic!("missing pending session")
+        };
+        assert!(pending.cancellation.is_cancelled());
+        queue.run_session(pending);
+        std::fs::write(&path, b"replaced source").unwrap();
+        assert!(request("changed", 2, strip()).is_err());
+        assert!(queue.work.0.lock().unwrap().start_task().is_none());
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

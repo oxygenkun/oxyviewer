@@ -792,11 +792,14 @@ impl Viewer {
 
     fn request_full(&mut self, scale: f32, cx: &mut Context<Self>) {
         let started = Instant::now();
-        let initial = self.loupe.initial_jpeg_view(
-            self.zoom,
-            scale,
-            self.session.current().and_then(AssetKind::from_path),
-        );
+        let kind = self.session.current().and_then(AssetKind::from_path);
+        let initial = self.loupe.initial_jpeg_view(self.zoom, scale, kind);
+        if kind == Some(AssetKind::Tiff) {
+            // A direct strip may be ready before the first post-request draw.
+            // Later draws can still clear this hint until tile delivery begins.
+            self.services
+                .update_upgrade_view(self.count, self.loupe.centered_actual(self.zoom, scale));
+        }
         let updates = self.services.full_with(self.loupe_options(), initial);
         self.receive_full(started, updates, cx);
     }
