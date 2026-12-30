@@ -16,6 +16,8 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   [LibRaw](../../crates/oxy-media/src/backends/libraw.rs)核对。保留[扩展可选、颜色、方向、尺寸、重试及回退约束](../windows-raw.md)。
   WIC 接收路径，不能假定复用映射。明确哪些准备工作能移到许可前，私有成品只有在版本、代次、目标和后端身份一致时才可交接。
 - 分开测显影中的 A → B → A、邻图切为当前图、不同文件争用、取消无接手者、换源及清缓存。
+  [同一张 RAW 从第二顺位成为最近邻](2026-12-30-gpui-return.md#one-development-for-two-consecutive-neighbors)时，
+  核对两次预读是否重复显影。已登记的当前图优先领取。记录第四张提前完成增加的纹理、内存及写入费用。
   记录原生启动次数、许可等待、焦点和视口清晰。覆盖 WIC 可用与回退 LibRaw 两组。取消后不得继续下一个后端。
   已显影 JPEG 的 GPUI 预解码接手与焦点排序可直接复测，和原生显影接手分开计数。
 
@@ -94,6 +96,7 @@ Windows 2026-12-22 的历史数据可用于定位样本，本轮仍需在同一�
 $env:OXY_GPUI_REPORT_DIR = Join-Path $env:TEMP ("oxy-zoom-" + [guid]::NewGuid())
 $photos = "tests/fixtures/cameras"
 pnpm gpui:perf rapid 1 "$photos/2043.ARW" "$photos/2043.ARW" "$photos/2043.ARW" "$photos/nikon_z50.JPG" "$photos/2043.ARW"
+pnpm gpui:perf tour 1 "$photos/DSCF0075.JPG" "$photos/fujifilm_instax_mini_evo.JPG" "$photos/fujifilm_instax_mini_liplay_plus.JPG" "$photos/2043.ARW" "$photos/2044.ARW"
 pnpm gpui:perf pan 1 "$photos/nikon_d850.tif" "$photos/nikon_z_6.tif"
 pnpm gpui:perf heif 1 tests/fixtures/DSC00449.HIF
 ```

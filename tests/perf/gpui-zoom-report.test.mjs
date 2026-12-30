@@ -1153,6 +1153,40 @@ test("tracks a shared neighbor resource through a later hit without repeating th
   assert.equal(next.full.resource.requestToLastUnpinUs, 50);
 });
 
+test("a new neighbor reports the previous RAW producer only on a confirmed handoff", () => {
+  const events = [
+    stage(1, 30, "Selected"),
+    "preview_trace us=100 event=request id=neighbor-1-1-1 level=Full priority=Preload",
+    "preview_trace us=120 event=enqueue id=neighbor-1-1-1 job=19 queued_us=110",
+    "preview_trace us=130 event=start job=19 level=Full",
+    "preview_trace us=150 event=media_return job=19 serial=Some(5) decode_us=None",
+    stage(2, 200, "Selected"),
+    "preview_trace us=210 event=request id=neighbor-2-0-2 level=Full priority=Preload",
+    "preview_trace us=220 event=enqueue id=neighbor-2-0-2 job=27 queued_us=215",
+    "preview_trace us=230 event=start job=27 level=Full",
+    "preview_trace us=250 event=media_return job=27 serial=Some(7) decode_us=None",
+    "preview_trace us=480 event=end job=19 cancelled=true cancelled_us=Some(200) first_decode_us=Some(170)",
+    "preview_trace us=510 event=end job=27 accepted=true serial=Some(8) cancelled=false first_decode_us=None reused_raw_job=19",
+    "preview_trace dropped=0",
+  ];
+  const run = (from = "", to = "") => {
+    const rows = events.map(row => row.replace(from, to));
+    return gpuiZoomReport([[log, ...rows].join("\n")]).sessions[0].timeline[1].neighborProducers[0];
+  };
+  assert.equal(run().reusedRawJob, 19);
+  for (const [from, to] of [
+    [" reused_raw_job=19", ""], ["reused_raw_job=19", "reused_raw_job=27"],
+    ["cancelled=true", "cancelled=false"], ["cancelled=false", "cancelled=true"],
+    ["accepted=true", "accepted=false"], ["Some(8)", "None"], ["Some(8)", "Some(7)"],
+    ["us=480 event=end job=19", "us=211 event=end job=19"],
+    ["Some(170)", "Some(580)"], ["first_decode_us=None", "first_decode_us=Some(300)"],
+    ["neighbor-1-1-1", "full-1"], ["job=19 level=Full", "job=19 level=Preview"],
+    ["reused_raw_job=19", "reused_raw_job=19 reused_hsp_job=19"],
+  ]) {
+    assert.equal(run(from, to).reusedRawJob, undefined, from);
+  }
+});
+
 test("attributes reused RAW development to the cancelled decoder without inventing another decode", () => {
   const events = [
     stage(2, 200, "Selected"),

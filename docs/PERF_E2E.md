@@ -807,12 +807,12 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   idle_pressure_preserves_the_nearest_camera_predecode --ignored
 ```
 
-只改 macOS RAW 显影交接时，运行以下短测。前两项不依赖样本，后三项包含折返、普通预读和 HSP。
+只改 macOS RAW 显影交接时，运行以下短测。前两项不依赖样本，另四项包含折返、前台接手、邻图接续和 HSP。
 复用 Release 构建。实窗只需 `rapid 1` 顺序传入三次 2043.ARW、nikon_z50.JPG、2043.ARW，
 核对末次 `full.reusedRawJob` 指向首次选中图、两次 Full 只有一次进入原生显影。必须在显影仍在进行时折返。
 
 ```sh
-cargo test --locked --release -p oxy-media --lib -- foreground_native_stage_only \
+cargo test --locked --release -p oxy-media --lib -- native_stage_only_reuses advancing_to_the_same_raw_neighbor \
   cancelled_native_stage_requires returning_to_a_raw_during_foreground_development \
   selecting_a_raw_during_neighbor_development selecting_an_hsp_during_conversion \
   --include-ignored --test-threads=1
@@ -1203,6 +1203,9 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
   直到 `replaced` 或 `shutdown`。采样结束前无归还证据则留空。不能用它推断显示纹理或 GPU 已释放。
 - [`neighborProducers`](research/2026-12-29-browse-admission.md#matching-neighbor-work-to-the-selection)
   按唯一发起入队的选择记录已启动的邻图 Full。命中或加入同一作业不会重复归属。
+  [同一张 RAW 从第二顺位变为最近邻](research/2026-12-30-gpui-return.md#one-development-for-two-consecutive-neighbors)时，
+  `neighborProducers[].reusedRawJob` 指向已取消的原生产者。须有明确来源、新资源编号和接收方成功记录。
+  仅复算交接时用 `node --test --test-name-pattern="a new neighbor reports|attributes reused RAW" tests/perf/gpui-zoom-report.test.mjs`。
   `rank` 和 `generation` 来自原请求。各 `AtMs` 字段从选中起算，`cancelToEndUs` 表示
   取消至生产结束的微秒数。资源的最后释放和解除读取按 `serial` 统计，可能包含后续选择的复用。
 - `artifact` 拆分[普通 Full 在 GPUI 中的交付](research/2026-12-29-gpui-stages.md#timing-the-selected-full)。

@@ -499,6 +499,48 @@ export function nativeZoomSessions(lines) {
   return { heif: heifSessions(rows), ...imageRequests(rows) };
 }
 
+function reusedJpeg(jobs, job, descriptor) {
+  // A cancelled native call can supply a different job's terminal
+  // JPEG. Require an explicit link and the matching published descriptor.
+  const { media, end, level } = jobs.get(job);
+  const donorJob = end?.reused_raw_job ?? end?.reused_hsp_job;
+  const donor = quantity(donorJob);
+  const source = jobs.get(donorJob);
+  const reused = donor !== undefined && donor !== Number(job)
+    && level === "Full" && source?.level === "Full" && source.producer?.cancelled === true
+    && end.accepted === "true" && Number.isSafeInteger(optional(end.serial))
+    && descriptor?.serial === end.serial;
+  // RAW develops after an Interim. HSP decodes in the first media call.
+  // Neither link is reliable if both appear on the same end event.
+  const reusedRaw = reused && end.reused_hsp_job === undefined
+    && Number.isSafeInteger(optional(source.end.first_decode_us));
+  const reusedHsp = reused && end.reused_raw_job === undefined
+    && source.end.first_decode_us === undefined && source.end.accepted === "false"
+    && source.media?.outcome === "cancelled" && source.producer.startToDecodeUs !== null
+    && quantity(source.media.us) <= quantity(source.end.us)
+    && media?.outcome === "ok" && media.decode_us === "None" && media.serial === end.serial;
+  if (reusedRaw) return { reusedRawJob: donor };
+  if (reusedHsp) return { reusedHspJob: donor };
+}
+
+// A distant RAW can become the nearest neighbor before the first
+// development returns. Resolve only after both jobs have been indexed.
+function neighborHandoffs(producers, jobs) {
+  for (const entries of producers.values()) {
+    for (const entry of entries) {
+      const job = String(entry.job);
+      const { end, media } = jobs.get(job);
+      if (!end?.reused_raw_job || end.cancelled !== "false" || end.first_decode_us !== "None") continue;
+      const source = jobs.get(end.reused_raw_job);
+      if (source?.producer?.origin !== "neighbor" || !Number.isSafeInteger(source.producer.interimToDecodeUs) ||
+          !(entry.started <= quantity(source.end.us)) || media?.decode_us !== "None" ||
+          media.serial === end.serial) continue;
+      const reuse = reusedJpeg(jobs, job, end);
+      if (reuse) entry.reusedRawJob = reuse.reusedRawJob;
+    }
+  }
+}
+
 // Correlate an ordinary image consumer with its producer, which may have
 // started on behalf of an earlier selection. Never charge that producer's
 // queue or decode time to a cache hit or to the joining consumer.
@@ -590,24 +632,6 @@ function imageRequests(rows) {
     // A later hit can have a different resource from the original producer.
     // Only follow the observed descriptor. An Interim may be replaced again.
     const descriptor = admission.event === "hit" ? admission : end;
-    // A cancelled native call can supply a different job's terminal
-    // JPEG. Require an explicit link and the matching published descriptor.
-    const donorJob = end?.reused_raw_job ?? end?.reused_hsp_job;
-    const donor = quantity(donorJob);
-    const source = jobs.get(donorJob);
-    const reused = donor !== undefined && donor !== Number(admission.job)
-      && level === "Full" && source?.level === "Full" && source.producer?.cancelled === true
-      && end.accepted === "true" && Number.isSafeInteger(optional(end.serial))
-      && descriptor.serial === end.serial;
-    // RAW develops after an Interim. HSP decodes in the first media call.
-    // Neither link is reliable if both appear on the same end event.
-    const reusedRaw = reused && end.reused_hsp_job === undefined
-      && Number.isSafeInteger(optional(source.end.first_decode_us));
-    const reusedHsp = reused && end.reused_raw_job === undefined
-      && source.end.first_decode_us === undefined && source.end.accepted === "false"
-      && source.media?.outcome === "cancelled" && source.producer.startToDecodeUs !== null
-      && quantity(source.media.us) <= quantity(source.end.us)
-      && media?.outcome === "ok" && media.decode_us === "None" && media.serial === end.serial;
     const lifetime = resource => resource ? {
       openPins: resource.openPins,
       requestToLastUnpinUs: elapsed(consumer.us, resource.unpinned),
@@ -617,8 +641,7 @@ function imageRequests(rows) {
     requests.set(id, {
       job: Number(admission.job), admission: admission.event,
       ...consumerWithdrawal(events),
-      ...(reusedRaw && { reusedRawJob: donor }),
-      ...(reusedHsp && { reusedHspJob: donor }),
+      ...reusedJpeg(jobs, admission.job, descriptor),
       admissionUs: elapsed(consumer.us, admission.queued_us ?? admission.us),
       resource: lifetime(resourceFor(descriptor)),
       // Only the original consumer is known to have requested both stages.
@@ -627,6 +650,7 @@ function imageRequests(rows) {
       producer,
     });
   }
+  neighborHandoffs(neighborProducers, jobs);
   return { full, preview, neighbors, writesTracked, ...(neighborProducers.size && { neighborProducers }) };
 }
 

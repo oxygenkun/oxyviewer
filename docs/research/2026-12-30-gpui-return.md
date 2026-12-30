@@ -299,7 +299,8 @@ wait here would also stall native HEIF delivery.
 
 Use [the offscreen scan check](../PERF_E2E.md#放大时并行索引和标签扫描)
 with the same Release quality build. Select 2043.ARW, DSCF1025.JPG,
-nikon_z50.JPG, DSCF1025.JPG and 2043.ARW at zero delay. Each position
+nikon_z50.JPG, DSCF1025.JPG and 2043.ARW with zoom delays of 0, 50,
+150, 500 and 0 ms, respectively. Each position
 has a private copy for the background workload. Extra paths are hard
 links to those copies. No control of the OS file cache. Run one new
 temporary profile per row in the order below. The last RAW always
@@ -327,3 +328,104 @@ traced workers and ended without outstanding reads, leases or trace
 drops. The byte columns cover traced inputs only. No estimate of
 physical I/O, display frame loss or a repeatable latency difference.
 These runs did not include video playback or person analysis.
+
+## Advancing toward the same RAW
+
+A single RAW can be the second neighbor, the nearest neighbor, then the
+selection. The earlier job can be inside a synchronous Core Image call
+when its selection ends. Another neighbor of the new selection can be
+waiting for the exact same development. Only a foreground waiter could
+take the private JPEG. If that second job started a new decode after
+the first producer failed, the final selection could even start a third.
+
+Use the Release quality build with `--perf-rapid --offscreen`, preview
+and lease traces, atlas sampling and sharpening off. In the camera folder,
+pass DSCF0075.JPG, fujifilm_instax_mini_evo.JPG,
+fujifilm_instax_mini_liplay_plus.JPG, 2043.ARW and optionally 2044.ARW.
+Use `OXY_GPUI_SLOW_TOUR=1` for 500 ms and leave it unset for 80 ms.
+Use `--tour` and `--rapid` respectively for the offline report.
+Each run had a new profile and an uncontrolled OS cache. The figures
+below use application events in an offscreen replay. No screen timing.
+
+### Rejecting a limit on distant RAW files
+
+The starting binary was `91700e662bdadfab`. In three 80 ms five-image
+runs, the second neighbor of selection two started developing 2043.ARW.
+After cancellation it ran for 1182, 937 and 844 ms. From the Full request
+for 2044.ARW to the first native decode, 975, 727 and 640 ms elapsed.
+This interval includes preparation. A temporary build
+`0972ababcdaa2815` restricted RAW beyond the nearest position to cache
+hits. In both runs the nearest slot of selection three then started the
+same file. The last request still took 1037 and 915 ms to enter decode.
+
+| Sequence | Current response / viewport ms | Restricted response / viewport ms |
+|---|---|---|
+| Five, 80 ms | 28.21 / 2060.50, 28.95 / 1651.03, 27.34 / 1525.23 | 28.43 / 2137.92, 27.73 / 1835.54 |
+| Four, 80 ms | 29.16 / 1278.42 | 29.82 / 1178.37 |
+| Five, 500 ms | 28.54 / 995.86 | 26.13 / 1051.65 |
+
+Withdraw that restriction. It shifted the start to the next position.
+The 500 ms control exposed two successive native starts for **2043.ARW**.
+Target that repeated work while keeping the nearest prefetch intact.
+
+### One development for two consecutive neighbors
+
+In `1657450c12c7494e` the running record has a second weak reference
+for the latest matching background RAW waiter. A live foreground waiter
+gets first choice. Only a cancelled background development can supply
+another neighbor, only for an exact terminal sensor request. The receiver
+rechecks generation, source, detail and cancellation under its own
+publication rules. A dropped receiver releases its temporary file.
+There is no new wait, worker, extra decode permit or persistent slot for
+the JPEG. The HSP producer still checks only the foreground recipient.
+
+Compare 500 ms runs in the order shown. Time from the final zoom input
+in ms. The count covers **2043.ARW** only. Worker time sums concurrent
+preview workers through drain and can exceed elapsed time.
+
+| Last file | Build | Starts | Response | Focus | Viewport | Worker ms | CPU s | RSS / footprint MiB |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 2044 | New 1 | 1 | 27.64 | 900.51 | 900.51 | 2732 | 2.52 | 1321 / 2859 |
+| 2044 | Old 1 | 2 | 32.76 | 870.57 | 870.58 | 3121 | 2.52 | 1069 / 2661 |
+| 2044 | Old 2 | 2 | 30.05 | 925.30 | 925.31 | 3263 | 2.60 | 1069 / 2662 |
+| 2044 | New 2 | 1 | 26.32 | 711.65 | 711.66 | 2438 | 2.41 | 1321 / 2858 |
+| 2044 | New 3 | 1 | 28.53 | 649.62 | 649.63 | 2362 | 2.34 | 1321 / 2836 |
+| 2044 | Old 3 | 2 | 27.67 | 848.09 | 848.10 | 3117 | 2.48 | 1069 / 2664 |
+| 2043 | Old 1 | 3 | 29.04 | 1444.27 | 1444.28 | 3172 | 2.57 | 1091 / 2683 |
+| 2043 | New 1 | 1 | 31.28 | 262.77 | 262.77 | 1427 | 1.61 | 1071 / 2585 |
+| 2043 | New 2 | 1 | 31.18 | 261.24 | 261.25 | 1359 | 1.58 | 1072 / 2585 |
+| 2043 | Old 2 | 3 | 29.08 | 1517.49 | 1517.50 | 3270 | 2.64 | 1092 / 2684 |
+
+All five new sequences show the second neighbor's worker supplying the
+nearest one. Check `neighborProducers[].reusedRawJob` against the original
+job and the subsequent `full` hit. In the five-image sequences the fourth
+selection now completed and could prefetch 2044.ARW as well. Its final
+selection reused that producer in all three runs. In pair one the last
+viewport took 29.93 ms longer. In the shorter sequences the first response
+took about 2 ms longer in both comparisons. Keep these observations with
+the reduction in native starts. The 80 ms checks on the new build had
+no neighbor-to-neighbor transfer. Four images took 28.96 / 999.88 ms
+for response / viewport, five took 27.57 / 1466.68 ms. The latter still
+spent 616 ms from Full request to native entry.
+
+### Memory and writes after completing the fourth photo
+
+With five inputs at 500 ms, all three updated runs held 160.9 MiB of
+tiles at the fourth selection. Its measured atlas grew from 15.1 to
+178.6 MiB. Previously this selection had no merged tiles before leaving.
+Peak RSS grew by 252 MiB and the footprint grew by 172–198 MiB. There
+is no attribution of the entire difference. The atlas and process
+figures can overlap. Traced cache writes rose from 20,244,215 to
+40,142,904 bytes as both developments were published. With four inputs
+both wrote 20,486,406 bytes. In runs lasting three seconds or longer
+the measured workers were already drained by then. For shorter runs
+only their actual duration was used.
+
+All 21 runs in this comparison, including the rejected policy, finished
+with no outstanding reads, pins or trace drops. Recomputing the reports
+added the five confirmed transfers and preserved every other field.
+The old isolated Sony check failed for two neighbors while foreground
+handoff passed. Eight serial Release checks with Core Image available
+passed in 3.50 s. In the sandbox the three RAW handoff checks had
+failed together. Keep the optimization for the duplicate developments.
+Mixed-format windows, memory under pressure and Windows remain open.

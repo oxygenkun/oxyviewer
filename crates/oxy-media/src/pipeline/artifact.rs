@@ -35,7 +35,7 @@ struct RunningWork {
     promise: CacheRequest,
     cache_generation: u64,
     #[cfg(target_os = "macos")]
-    staged_waiter: Mutex<Option<std::sync::Weak<StagedWaiter>>>,
+    staged_waiters: Mutex<StagedWaiters>,
     state: Mutex<RunningWorkState>,
     ready: Condvar,
 }
@@ -52,10 +52,17 @@ enum WorkRole {
     Uncoordinated,
 }
 
-// A failed record can outlive both calls. Only a waiting foreground
-// request owns this slot, never the running-work table.
+// A failed record can outlive both calls. Only a live waiter owns its
+// slot. A new prefetch must never claim the foreground receiver's slot.
 #[cfg(target_os = "macos")]
 type StagedWaiter = Mutex<Option<StagedJpeg>>;
+
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+struct StagedWaiters {
+    foreground: Option<std::sync::Weak<StagedWaiter>>,
+    raw_neighbor: std::sync::Weak<StagedWaiter>,
+}
 
 #[cfg(target_os = "macos")]
 pub(super) struct StagedJpeg {
@@ -83,10 +90,9 @@ impl NativeStage {
 
     fn register(&self, role: &WorkRole, request: &CacheRequest, root: &Path) {
         use crate::decode_control::DecodePriority;
-        // A user can return to the same RAW before the cancelled foreground
-        // Core Image call finishes. Its private JPEG can serve that waiter.
-        let returning_raw = self.priority == DecodePriority::Foreground
-            && !request.allow_interim
+        // Both a quick return and advancing towards the same RAW can
+        // overlap a cancelled Core Image call for that exact development.
+        let raw_full = !request.allow_interim
             && request.detail == DetailRequirement::NativeDetail
             && matches!(
                 request.artifact,
@@ -97,19 +103,28 @@ impl NativeStage {
             );
         match (self.priority, role) {
             (priority, WorkRole::Producer(work))
-                if priority == DecodePriority::Background || returning_raw =>
+                if priority == DecodePriority::Background
+                    || (priority == DecodePriority::Foreground && raw_full) =>
             {
                 self.producer.get_or_init(|| Arc::clone(work));
             }
-            (DecodePriority::Foreground, WorkRole::Waiter(work))
+            (priority, WorkRole::Waiter(work))
                 if work.cache_root == root && work.promise == *request =>
             {
-                let mut waiter = work
-                    .staged_waiter
+                let mut waiters = work
+                    .staged_waiters
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if waiter.as_ref().is_none_or(|slot| slot.strong_count() == 0) {
-                    *waiter = Some(Arc::downgrade(self.receiver.get_or_init(Default::default)));
+                let slot = || Arc::downgrade(self.receiver.get_or_init(Default::default));
+                if priority == DecodePriority::Foreground
+                    && waiters
+                        .foreground
+                        .as_ref()
+                        .is_none_or(|slot| slot.strong_count() == 0)
+                {
+                    waiters.foreground = Some(slot());
+                } else if priority == DecodePriority::Background && raw_full {
+                    waiters.raw_neighbor = slot();
                 }
             }
             _ => {}
@@ -120,9 +135,10 @@ impl NativeStage {
     // Only a previously registered receiver can prove that handoff ended.
     pub(super) fn receiver_left(&self) -> bool {
         self.producer.get().is_some_and(|work| {
-            work.staged_waiter
+            work.staged_waiters
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .foreground
                 .as_ref()
                 .is_some_and(|slot| slot.strong_count() == 0)
         })
@@ -136,12 +152,23 @@ impl NativeStage {
         else {
             return;
         };
-        let slot = work
-            .staged_waiter
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade);
+        let slot = {
+            let waiters = work
+                .staged_waiters
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let foreground = waiters
+                .foreground
+                .as_ref()
+                .and_then(std::sync::Weak::upgrade);
+            if foreground.is_none()
+                && self.priority == crate::decode_control::DecodePriority::Background
+            {
+                waiters.raw_neighbor.upgrade()
+            } else {
+                foreground
+            }
+        };
         if let Some(slot) = slot {
             let staged = StagedJpeg {
                 generation,
@@ -1097,7 +1124,7 @@ fn running_work_role(
         promise: request.clone(),
         cache_generation,
         #[cfg(target_os = "macos")]
-        staged_waiter: Mutex::default(),
+        staged_waiters: Mutex::default(),
         state: Mutex::new(RunningWorkState::Pending),
         ready: Condvar::new(),
     });
@@ -1454,8 +1481,8 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn foreground_native_stage_only_hands_off_raw_sensor_output() {
-        use crate::decode_control::DecodePriority::Foreground;
+    fn native_stage_only_reuses_terminal_raw_sensor_output_between_neighbors() {
+        use crate::decode_control::DecodePriority::{Background, Foreground};
 
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source.arw");
@@ -1464,7 +1491,13 @@ mod tests {
         let root = artifacts.cache.root();
         let generation = artifacts.cache.generation().unwrap();
         let mut request = crate::pipeline::raw::planner::full_developed_request(&artifacts);
-        for origin in [ImageOrigin::PrimaryImage, ImageOrigin::RawSensor] {
+        for (origin, interim) in [
+            (ImageOrigin::PrimaryImage, false),
+            (ImageOrigin::RawSensor, true),
+            (ImageOrigin::RawSensor, false),
+        ] {
+            let eligible = origin == ImageOrigin::RawSensor && !interim;
+            request.allow_interim = interim;
             let ArtifactRequirement::ExactVariant { origin: kind, .. } = &mut request.artifact
             else {
                 panic!("expected an exact RAW target");
@@ -1489,8 +1522,19 @@ mod tests {
             let path = output.to_path_buf();
             owner.offer(generation, output, Some(19));
             let job = waiter.take(generation).and_then(|file| file.trace_job);
-            assert_eq!(job, (origin == ImageOrigin::RawSensor).then_some(19));
+            assert_eq!(job, eligible.then_some(19));
             assert!(!path.exists());
+            drop(waiter);
+
+            let neighbor = NativeStage::new(Background);
+            neighbor.register(&WorkRole::Waiter(Arc::clone(work)), &request, root);
+            owner.offer(generation, artifacts.temporary_jpeg().unwrap(), Some(23));
+            assert!(neighbor.take(generation).is_none());
+            let preload = NativeStage::new(Background);
+            preload.register(&role, &request, root);
+            preload.offer(generation, artifacts.temporary_jpeg().unwrap(), Some(27));
+            let job = neighbor.take(generation).and_then(|file| file.trace_job);
+            assert_eq!(job, eligible.then_some(27));
         }
     }
 
@@ -1535,7 +1579,7 @@ mod tests {
         changed.source_revision.revision_id.push('x');
         let stale = wait(Foreground, &changed, root);
         let elsewhere = wait(Foreground, &request, directory.path());
-        let background = wait(Background, &request, root);
+        let background = wait(Background, &changed, root);
         changed = request.clone();
         changed.artifact = ArtifactRequirement::AnyDisplay;
         let preview = wait(Foreground, &changed, root);
@@ -1545,9 +1589,11 @@ mod tests {
         }
         assert!(!owner.receiver_left());
 
+        let neighbor = wait(Background, &request, root);
         let receiver = wait(Foreground, &request, root);
         assert!(!owner.receiver_left());
         let staged = offer(generation);
+        assert!(neighbor.take(generation).is_none());
         let file = receiver.take(generation).unwrap();
         assert_eq!(file.output.as_ref(), staged.as_path());
         assert!(receiver.take(generation).is_none());
@@ -1555,6 +1601,13 @@ mod tests {
         assert!(!staged.exists());
         drop(receiver);
         assert!(owner.receiver_left());
+
+        let other = wait(Background, &request, root);
+        let staged = offer(generation);
+        assert!(neighbor.take(generation).is_none());
+        assert!(staged.exists());
+        drop(other);
+        assert!(!staged.exists());
 
         let first = wait(Foreground, &request, root);
         assert!(!owner.receiver_left());

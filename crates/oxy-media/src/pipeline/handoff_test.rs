@@ -29,11 +29,17 @@ pub(super) fn check_handoff(
     load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
     expected: fn(u64) -> ReusedJpeg,
 ) -> PreviewResult {
-    check_handoff_from(PreviewPriority::Preload, load, expected)
+    check_handoff_between(
+        PreviewPriority::Preload,
+        PreviewPriority::Loupe,
+        load,
+        expected,
+    )
 }
 
-pub(super) fn check_handoff_from(
+pub(super) fn check_handoff_between(
     priority: PreviewPriority,
+    next: PreviewPriority,
     load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
     expected: fn(u64) -> ReusedJpeg,
 ) -> PreviewResult {
@@ -51,7 +57,7 @@ pub(super) fn check_handoff_from(
             thread::sleep(Duration::from_millis(1));
         }
         producer.cancel();
-        let current = load(PreviewPriority::Loupe, &selected);
+        let current = load(next, &selected);
         (worker.join().unwrap(), current)
     });
     let old = old.map(settle);
@@ -62,7 +68,7 @@ pub(super) fn check_handoff_from(
     assert_eq!(
         selected.decode_started_at(),
         None,
-        "selected Full started a second decode"
+        "the next Full started a second decode"
     );
     full
 }

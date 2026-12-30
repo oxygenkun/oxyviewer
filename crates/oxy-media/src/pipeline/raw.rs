@@ -251,8 +251,8 @@ pub(crate) fn full_with_interim(
     if let Some(result) = artifacts.lookup(&plan.developed, RenderLevel::Full)? {
         return Ok(result);
     }
-    // An uninterruptible Core Image call may finish after the user
-    // selects this RAW. Only matching terminal app requests participate.
+    // An uninterruptible Core Image call may finish after the selection
+    // changes. Only matching terminal app requests participate.
     #[cfg(target_os = "macos")]
     let stage = (!allow_interim && artifacts.publishes_to_app())
         .then(|| super::artifact::NativeStage::new(priority));
@@ -1147,21 +1147,34 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
     fn selecting_a_raw_during_neighbor_development_avoids_a_second_decode() {
-        check_raw_handoff(crate::types::PreviewPriority::Preload);
+        use crate::types::PreviewPriority::{Loupe, Preload};
+        check_raw_handoff(Preload, Loupe);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    fn advancing_to_the_same_raw_neighbor_avoids_a_second_decode() {
+        use crate::types::PreviewPriority::Preload;
+        check_raw_handoff(Preload, Preload);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
     fn returning_to_a_raw_during_foreground_development_avoids_a_second_decode() {
-        check_raw_handoff(crate::types::PreviewPriority::Loupe);
+        use crate::types::PreviewPriority::Loupe;
+        check_raw_handoff(Loupe, Loupe);
     }
 
     #[cfg(target_os = "macos")]
-    fn check_raw_handoff(priority: crate::types::PreviewPriority) {
+    fn check_raw_handoff(
+        priority: crate::types::PreviewPriority,
+        next: crate::types::PreviewPriority,
+    ) {
         use crate::{
             control::ReusedJpeg,
-            pipeline::handoff_test::{check_handoff_from, settle},
+            pipeline::handoff_test::{check_handoff_between, settle},
             types::{AssetKind, MediaSatisfaction},
         };
 
@@ -1193,7 +1206,7 @@ mod tests {
                 token,
             )
         };
-        let full = check_handoff_from(priority, upgrade, ReusedJpeg::Raw);
+        let full = check_handoff_between(priority, next, upgrade, ReusedJpeg::Raw);
         assert_eq!(full.satisfaction, Some(MediaSatisfaction::Satisfied));
         assert_eq!((full.width, full.height), (7952, 5304));
         let source = full.image_facts.unwrap().source;
