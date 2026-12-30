@@ -177,6 +177,22 @@ function liveSource(row, pair) {
     row.trace_us < FullTilesSent && row.trace_us < SelectionEnded ? buffer : null;
 }
 
+function artifactInputStage(pair) {
+  const starts = ["FullReadStarted", "FullValidationStarted"].filter(key => key in pair);
+  return starts.length === 1 ? starts[0] : null;
+}
+
+// Overlapping buffers require strictly ordered timestamps. For timing
+// alone two successive stages can land in the same microsecond.
+function orderedArtifact(pair, { allowTies = false } = {}) {
+  const start = artifactInputStage(pair);
+  if (!start || pair.regions || "PageSourceReady" in pair || "PageSourceMerged" in pair) return false;
+  const times = [pair.Selected, pair.full, pair[start], pair.FullBytesReady,
+    ...("FullDecodeStarted" in pair ? [pair.FullDecodeStarted] : []), pair.FullPixelsReady, pair.SelectionEnded];
+  return times.every((us, i) => Number.isSafeInteger(us) &&
+    (!i || (allowTies ? times[i - 1] <= us : times[i - 1] < us)));
+}
+
 // Full records both capacities before dropping its input. During the
 // preceding interval only the compressed buffer is known to be live.
 function selectedInputs(measurements, requests) {
@@ -186,13 +202,7 @@ function selectedInputs(measurements, requests) {
   for (const { selection, leave_ms } of measurements) {
     if (leave_ms === undefined) continue;
     const pair = requests.get(String(selection));
-    if (!pair?.storage || pair.regions || "PageSourceReady" in pair || "PageSourceMerged" in pair) continue;
-    // A native HEIF or a second request invalidates the artifact join.
-    const starts = ["FullReadStarted", "FullValidationStarted"].filter(key => key in pair);
-    if (starts.length !== 1) continue;
-    const times = [pair.Selected, pair.full, pair[starts[0]], pair.FullBytesReady,
-      ...("FullDecodeStarted" in pair ? [pair.FullDecodeStarted] : []), pair.FullPixelsReady, pair.SelectionEnded];
-    if (!times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] < us))) continue;
+    if (!pair?.storage || !orderedArtifact(pair)) continue;
     live.set(selection, pair);
     // Prepared tiles move out of the warm cache. Keep them out of the
     // input + decoded source handoff, even if we observed their input.
@@ -522,6 +532,8 @@ function loupeRequests(trace, measurements) {
       pair[key] = key in pair ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       if (layer) pair.firstLayer = layer.toLowerCase();
       if (stage === "FullPixelsReady") pair.storage = artifactStorage(line);
+      if (pixelStages.includes(stage) && !plainStage.test(line) &&
+          !(stage === "FullPixelsReady" && pair.storage)) pair.invalidArtifact = true;
     } else if (kind === "full" && event === "loupe_tile_queue") {
       pair.queueLine = "queueLine" in pair ? null : line;
     } else if (kind === "full" && event === "loupe_view") {
@@ -702,8 +714,7 @@ function jpegFitDelivery(pair) {
 function artifactDelivery(pair, at) {
   if (!artifactStages.some(key => key in pair)) return undefined;
   // Validation of an existing buffer and reading another one are exclusive.
-  const inputs = ["FullReadStarted", "FullValidationStarted"].filter(key => key in pair);
-  const start = inputs.length === 1 ? inputs[0] : null;
+  const start = artifactInputStage(pair);
   const between = (from, to) => at(from) === null ? null : elapsedMs(pair[from], pair[to]);
   const storage = at("FullPixelsReady") === null ? null : pair.storage;
   const centered = centeredDelivery(pair, at);
@@ -967,8 +978,24 @@ function targetAtInput({ focus_ready: focus, viewport_ready: viewport }) {
   return { focusReady: focus === "true", viewportReady: viewport === "true" };
 }
 
+function windowConditions(input, response) {
+  const { window_pt: windowPt, input_view_pt: view, input_scale: scale, refresh_ns: refreshNs } = input;
+  const { layer_view_pt: layerViewPt } = response;
+  if ([windowPt, view, scale, refreshNs, layerViewPt].every(value => value === undefined)) return;
+  // Older JSON writers converted the literal "0x0" to numeric zero.
+  const inputViewPt = view === 0 ? "0x0" : view;
+  const size = value => typeof value === "string" && /^\d+(\.\d+)?x\d+(\.\d+)?$/.test(value) &&
+    value.split("x").every(n => Number.isFinite(+n) && +n > 0);
+  if (!size(windowPt) || !size(layerViewPt) || (inputViewPt !== "0x0" && !size(inputViewPt)) ||
+      !Number.isFinite(scale) || scale <= 0 ||
+      (refreshNs !== "unknown" && (!Number.isSafeInteger(refreshNs) || refreshNs <= 0))) {
+    throw new Error(`Invalid GPUI display at selection ${input.selection}`);
+  }
+  return { windowPt, inputViewPt, layerViewPt, scale, refreshNs };
+}
+
 function selections(measurements, run, scenario, {
-  resources, files, windowCount = files?.length, trace = [], legacy = false, text,
+  resources, files, windowCount = files?.length, trace = [], legacy = false, text, compare = false,
 }) {
   const interval = navigationIntervals.get(scenario);
   if (measurements.some(row => "zoom_stall" in row)) throw new Error("GPUI window replay stalled");
@@ -1080,6 +1107,7 @@ function selections(measurements, run, scenario, {
     // component after a dotted directory, even for extensionless files.
     const format = win32.extname(files?.[i] ?? "").slice(1).toUpperCase() || "unknown";
     return { run, selection, format, delay, base: base === "true", fullReady: ready === "true",
+      ...(compare && { display: windowConditions(event, responseEvent) }),
       ...targetAtInput(event),
       loupeRequest: Number.isSafeInteger(pair.loupe) ? pair.loupeOutcome ?? "unknown" : "unknown",
       loupeToFullRequestMs: elapsedMs(pair.loupe, pair.full),
@@ -1110,9 +1138,24 @@ function selections(measurements, run, scenario, {
   const results = navigation ? all.slice(-1) : all;
   const timings = timeline(all, requests, trace, senders);
   for (const row of results) {
-    row.fullRequest = fullAdmission(requests.get(String(row.selection)), timings?.[row.selection - 1]);
+    const pair = requests.get(String(row.selection));
+    const delivery = timings?.[row.selection - 1];
+    row.fullRequest = fullAdmission(pair, delivery);
+    if (compare) Object.assign(row, comparisonPhases(pair, delivery));
   }
   return { proxy, results, navigation, timeline: timings, resources, scan };
+}
+
+// A projection hit can require a fresh read. A successful neighbor claim
+// can follow either input path without a second foreground decode.
+function comparisonPhases(pair, delivery) {
+  const phases = { fullInput: "unknown" };
+  if (delivery?.jpegFit) phases.jpegFitDecodeMs = delivery.jpegFit.decodeMs;
+  const artifact = delivery?.artifact;
+  if (!artifact?.input || pair.invalidArtifact || !orderedArtifact(pair, { allowTies: true })) return phases;
+  return { ...phases, fullInput: artifact.input, fullInputMs: artifact.inputMs,
+    fullBytesToPixelsMs: artifact.bytesToPixelsMs,
+    ...(artifact.decodeMs !== null && { fullDecodeAtMs: artifact.decodeAtMs, fullDecodeMs: artifact.decodeMs }) };
 }
 
 // Validate a single window before the runner publishes the batch. The
@@ -1219,11 +1262,13 @@ function compareWindows(runs, sizes, scenario, proxy) {
   // With no base at input, a thumbnail and a photo can still win different
   // races. Keep mismatched pairs visible without pooling their latencies.
   const state = row => ({ base: row.base, fullReady: row.fullReady, firstLayer: row.firstLayer,
-    loupeRequest: row.loupeRequest, fullRequest: row.fullRequest,
+    loupeRequest: row.loupeRequest, fullRequest: row.fullRequest, fullInput: row.fullInput,
     preview: row.preview, predecode: predecodeSource(row) });
   const key = ({ baseline, candidate }) =>
     JSON.stringify([state(baseline), state(candidate), "fit" in baseline, "rezoom" in baseline]);
+  const displays = runs[0].filter(row => row.display).map(({ selection, display }) => ({ selection, ...display }));
   return { mode: "window", scenario, proxy, timeUnit: "ms", sessionPairs: offset / 2, count: pairs.length,
+    ...(displays.length && { displays }),
     byFormatAndDelay: group(pairs, ({ baseline }) => baseline.format + "/" + baseline.delay, rows => ({
       count: rows.length, baseline: pairedRates(rows, "baseline"), candidate: pairedRates(rows, "candidate"),
       groups: Array.from(Map.groupBy(rows, key).values(), subset => pairedTimes(subset, state)),
@@ -1241,20 +1286,26 @@ function pairedTimes(rows, state) {
   if (rows.every(pair => "responseLayerMs" in pair.baseline && "responseLayerMs" in pair.candidate)) {
     keys.push("responseLayerMs", "layerToResponseMs");
   }
+  const phases = ["jpegFitDecodeMs", "fullInputMs", "fullBytesToPixelsMs", "fullDecodeAtMs", "fullDecodeMs"];
+  // Keep one-sided observations in individual samples. Only compute deltas
+  // and percentiles over phases present in every pair in the group.
+  const metrics = keys.concat(phases.filter(key =>
+    rows.every(({ baseline, candidate }) => key in baseline && key in candidate)));
   const times = row => ({ fullReady: row.fullReady, focusReady: row.focusReady ?? null,
-    viewportReady: row.viewportReady ?? null, ...Object.fromEntries(keys.map(key => [key, row[key]])) });
+    viewportReady: row.viewportReady ?? null,
+    ...Object.fromEntries(keys.concat(phases).filter(key => key in row).map(key => [key, row[key]])) });
   const samples = rows.map(({ session, baseline: a, candidate: b }) => ({
     session, selection: a.selection, baseline: times(a), candidate: times(b),
-    delta: Object.fromEntries(keys.map(key => [key, Number((b[key] - a[key]).toFixed(3))])),
+    delta: Object.fromEntries(metrics.map(key => [key, Number((b[key] - a[key]).toFixed(3))])),
   }));
   if (samples.length < 30 || sessionPairs < 3) return { ...group, samples };
 
-  const slowest = arm => Object.fromEntries(keys.map(key => [key, samples.reduce((a, b) =>
+  const slowest = arm => Object.fromEntries(metrics.map(key => [key, samples.reduce((a, b) =>
     a[arm][key] >= b[arm][key] ? a : b)]));
   return { ...group, first: samples[0], slowest: { baseline: slowest("baseline"), candidate: slowest("candidate") },
-    baselineMs: distributions(samples.map(row => row.baseline), keys),
-    candidateMs: distributions(samples.map(row => row.candidate), keys),
-    deltaMs: distributions(samples.map(row => row.delta), keys) };
+    baselineMs: distributions(samples.map(row => row.baseline), metrics),
+    candidateMs: distributions(samples.map(row => row.candidate), metrics),
+    deltaMs: distributions(samples.map(row => row.delta), metrics) };
 }
 
 export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = {}) {
@@ -1352,7 +1403,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
       }
       const resources = { peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null };
       const session = selections(sample.measurements, sessions.length + 1, scenario,
-        { resources, files, trace: sample.trace, legacy: recorded === undefined });
+        { resources, files, trace: sample.trace, legacy: recorded === undefined, compare });
       if (compare && session.proxy === "layer" && sample.trace) {
         for (const row of session.results) {
           const views = session.timeline?.[row.selection - 1]?.views;
@@ -1388,7 +1439,19 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
       ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
     throw new Error("Cannot mix different Fit and rezoom sequences");
   }
-  if (compare) return { ...compareWindows(runs, sizes, scenario, proxy), ...settings };
+  if (compare) {
+    for (const run of runs) {
+      for (const [i, { selection, display }] of run.entries()) {
+        if (JSON.stringify(display) !== JSON.stringify(runs[0][i].display)) {
+          throw new Error(`Different GPUI displays at selection ${selection}`);
+        }
+        if (display && scales.has(selection) && display.scale !== scales.get(selection)) {
+          throw new Error(`Different GPUI window scales at selection ${selection}`);
+        }
+      }
+    }
+    return { ...compareWindows(runs, sizes, scenario, proxy), ...settings };
+  }
   const rows = runs.flat();
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
   return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, proxy, ...settings, offscreenZoomStart,

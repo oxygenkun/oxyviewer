@@ -178,8 +178,9 @@ export async function runGpuiPerf(argv, { reports = defaultReports, measure = me
         throw error;
       }
       const lines = result.stdout.trim().split(/\r?\n/);
+      // An empty viewport is "0x0", which Number would parse as hexadecimal.
       const measurements = lines.map(line => Object.fromEntries([...line.matchAll(/(\w+)=([^ ]+)/g)]
-        .map(([,k,v]) => [k,Number.isFinite(+v) ? +v : v]))).filter(row => Object.keys(row).length);
+        .map(([,k,v]) => [k,!k.endsWith("_pt") && Number.isFinite(+v) ? +v : v]))).filter(row => Object.keys(row).length);
       const trace = process.env.OXY_PREVIEW_TRACE === "1"
         ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace ") ||
           line.startsWith("analysis_timing "))

@@ -2162,6 +2162,58 @@ test("keeps Core preview and Full admission separate before counting comparable 
   assert.equal(report.sessions[2].first.fullRequest, "hit");
 });
 
+function fullTrace(start, ...decode) {
+  return [stage(1, 100, "Selected"), ...fitJpeg,
+    "preview_trace us=200 event=request id=full-1", "preview_trace us=205 event=hit id=full-1",
+    stage(1, 250, start), stage(1, 400, "FullBytesReady"), ...decode,
+    stage(1, 3400, "FullPixelsReady storage=Rgb input_bytes=123 pixel_bytes=456"),
+    stage(1, 8300, "SelectionEnded"), "preview_trace dropped=0"];
+}
+
+test("pairs Full input separately from Core hits and preserves the two decode clocks", () => {
+  const a = pairedCapture(30), b = pairedCapture(30, 1);
+  const decode = stage(1, 500, "FullDecodeStarted");
+  for (const sample of [...a.samples, ...b.samples]) sample.trace = fullTrace("FullValidationStarted", decode);
+  b.samples[0].trace = fullTrace("FullReadStarted", stage(1, 800, "FullDecodeStarted"));
+  const [changed, stable] = compare(a, b).byFormatAndDelay["JPG/0"].groups;
+  assert.equal(stable.samples.length, 29);
+  assert.equal(changed.baseline.fullRequest, "hit");
+  assert.equal(changed.candidate.fullRequest, "hit");
+  assert.equal(changed.baseline.fullInput, "shared");
+  assert.equal(changed.candidate.fullInput, "read");
+  const [sample] = changed.samples;
+  assert.equal(sample.baseline.jpegFitDecodeMs, 4);
+  assert.equal(sample.candidate.fullInputMs, 0.15);
+  assert.equal(sample.delta.fullDecodeAtMs, 0.3);
+  assert.equal(sample.delta.fullDecodeMs, -0.3);
+  assert.equal(sample.delta.fullBytesToPixelsMs, 0);
+  b.samples[0].trace = fullTrace("FullValidationStarted");
+  const [combined] = compare(a, b).byFormatAndDelay["JPG/0"].groups;
+  assert.equal(combined.first.baseline.fullDecodeMs, 2.9);
+  assert.ok(!("fullDecodeMs" in combined.first.candidate));
+  assert.ok(!("fullDecodeMs" in combined.deltaMs));
+  assert.equal(combined.baselineMs.jpegFitDecodeMs.count, 30);
+  assert.equal(combined.candidateMs.fullBytesToPixelsMs.p50, 3);
+});
+
+test("keeps missing and ambiguous Full inputs out of known paired paths", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  a.samples[0].trace = fullTrace("FullReadStarted");
+  for (const extra of [stage(1, 250, "FullValidationStarted"), stage(1, 250, "FullReadStarted"),
+    stage(1, 399, "FullDecodeStarted"), stage(1, 500, "FullDecodeStarted us=510"),
+    "preview_trace us=220 event=request id=full-1", stage(1, 300, "FullBytesReady")]) {
+    b.samples[0].trace = fullTrace("FullReadStarted", extra);
+    const [group] = compare(a, b).byFormatAndDelay["JPG/0"].groups;
+    assert.equal(group.candidate.fullInput, "unknown");
+    assert.ok(!("fullInputMs" in group.samples[0].delta));
+    assert.equal(group.samples[0].candidate.jpegFitDecodeMs, 4);
+  }
+  delete b.samples[0].trace;
+  const [legacy] = compare(a, b).byFormatAndDelay["JPG/0"].groups;
+  assert.equal(legacy.candidate.fullInput, "unknown");
+  assert.ok(!("jpegFitDecodeMs" in legacy.samples[0].delta));
+});
+
 test("leaves Core admission unknown on ambiguous, reversed or fallback events", () => {
   const full = "preview_trace us=4 event=request id=full-1";
   const hit = "preview_trace us=5 event=hit id=full-1 job=7";
@@ -2290,6 +2342,39 @@ test("requires both thirty operations and three sessions per matched state, pres
   assert.equal(sparse.sessionPairs, 2);
   assert.equal(sparse.samples.length, 30);
   assert.ok(!("deltaMs" in sparse));
+});
+
+test("matches displays at input and at the response layer even before first layout", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  const setDisplay = capture => {
+    const rows = capture.samples[0].measurements;
+    const input = rows.find(row => "input_ms" in row);
+    const response = rows.find(row => "response_proxy_ms" in row);
+    Object.assign(input, { window_pt: "1080x720", input_view_pt: "0x0", input_scale: 1, refresh_ns: 16666667 });
+    response.layer_view_pt = "574x480";
+    return { input, response };
+  };
+  setDisplay(a).input.input_view_pt = 0;
+  assert.throws(() => compare(a, b), /Different GPUI displays/);
+  const { input, response } = setDisplay(b);
+  assert.deepEqual(compare(a, b).displays, [{ selection: 1, windowPt: "1080x720",
+    inputViewPt: "0x0", layerViewPt: "574x480", scale: 1, refreshNs: 16666667 }]);
+  for (const [row, key, changed] of [[input, "input_view_pt", "574x480"], [input, "window_pt", "1080x721"],
+    [input, "input_scale", 2], [input, "refresh_ns", 8333333], [input, "refresh_ns", "unknown"],
+    [response, "layer_view_pt", "574x481"]]) {
+    const original = row[key];
+    row[key] = changed;
+    assert.throws(() => compare(a, b), /Different GPUI displays at selection 1/);
+    row[key] = original;
+  }
+  for (const invalid of [{ input_view_pt: "0x481" }, { window_pt: "bad" }, { input_scale: 0 },
+    { refresh_ns: undefined }, { refresh_ns: -1 }]) {
+    const copy = structuredClone(b);
+    Object.assign(setDisplay(copy).input, invalid);
+    assert.throws(() => compare(a, copy), /Invalid GPUI display/);
+  }
+  a.samples[0].measurements.push({ sample: 1, scale: 2 });
+  assert.throws(() => compare(a, b), /window scales/);
 });
 
 test("rejects conflicting GPUI window scales in comparisons while allowing missing preview samples", () => {

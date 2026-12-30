@@ -52,6 +52,17 @@ test("GPUI keeps the last complete report and separates timeout evidence from su
   assert.deepEqual(failed(), batch);
 });
 
+test("GPUI saves a pre-layout viewport without parsing it as hexadecimal", async t => {
+  const { reports, path } = fixture(t);
+  const stdout = zoom.replace("input_ms=1", "input_ms=1 window_pt=1080x720 input_view_pt=0x0 input_scale=1 refresh_ns=16666667")
+    .replace("response_proxy_ms=10", "response_proxy_ms=10 layer_view_pt=574x480");
+  await runGpuiPerf(["zoom", "1", "a.jpg"], { reports, measure: () => ({ ...ok, stdout }) });
+  const [input, response] = JSON.parse(readFileSync(path)).samples[0].measurements;
+  assert.equal(input.input_view_pt, "0x0");
+  assert.equal(input.refresh_ns, 16666667);
+  assert.equal(response.layer_view_pt, "574x480");
+});
+
 test("GPUI distinguishes child signals, runner interrupts, stalled windows and missing frames", async t => {
   const { reports, path, failed } = fixture(t);
   for (const [failure, changes] of [

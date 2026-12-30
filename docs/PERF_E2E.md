@@ -1296,7 +1296,11 @@ node tests/perf/gpui-zoom-report.mjs --compare --pan-step old-pan.json new-pan.j
 
 每对文件的会话数、输入次序与场景必须一致。清单、操作、退出检查和已有追踪的完整性会自动核对。
 同一选择编号如有预览回调的 `scale`，所有已知值必须为正且一致。缺失值不参与校验。
-这项记录只覆盖预览回调，仍需另记输入时的显示器、刷新率和视口。
+记录了窗口条件的版本另核对 `window_pt`、`input_view_pt`、`input_scale`、`refresh_ns`
+和首次响应的 `layer_view_pt`。每个位置要在所有会话中一致，结果见 `displays`。
+输入早于布局时保留 `0x0`，兼容旧 JSON 中的数值 0，不能拿响应时的尺寸回填。
+刷新周期可为 `unknown`，这时仍须实机确认刷新率。缺少整套字段的历史记录只与同样的记录比较。
+若尺寸有差异，分别查看单份报告，按实测条件分开配对，保留未匹配样本。
 
 先按两端各自的底图、Full、首个图层、适屏复用、预解码和 Core 请求状态查看 `groups`。
 格式和延迟的总计以及各组的 `baseline`、`candidate` 均给出输入时的 `fullReadyRate`、
@@ -1311,10 +1315,17 @@ node tests/perf/gpui-zoom-report.mjs --compare --pan-step old-pan.json new-pan.j
 `hit` 表示复用通过版本检查的投影，`enqueue` 表示新排队，`join_pending` 和 `join_active`
 分别表示加入排队或执行中的任务。Full 的 `tiff_strip`、`heif` 须有可核对的原生会话。
 缺失或冲突记为 `unknown`。新排队仍可能在磁盘命中，GPUI 已解码像素也需独立核对。
+
+配对报告另按[Full 输入来源](research/2026-12-30-gpui-browse-checks.md#replaying-the-jpeg-comparisons)分组。
+`fullInput` 为 `shared` 时只复核已有输入，`read` 表示独立取得载荷，不能推出物理读盘量。
+仅采用同一选择内从 Full 请求到像素就绪的完整有序记录，缺失、冲突、分页或直接交付记为 `unknown`。
+用 `fullInputMs` 看取得输入的耗时，`fullBytesToPixelsMs` 包含等待接手的时间。
+`fullDecodeAtMs` 从选片起算，`fullDecodeMs` 仅计前台 Full 自行解码。
+适屏 JPEG 解码另看 `jpegFitDecodeMs`。逐条保留单侧计时，整组每对都有该项才算差值和分位数。
 只改分组时可执行以下离线短测。
 
 ```sh
-node --test --test-name-pattern='Core preview and Full|Core admission unknown|direct TIFF sends|out-of-order TIFF sessions|HEIF.*fallback' tests/perf/gpui-zoom-report.test.mjs
+node --test --test-name-pattern='Core preview and Full|Core admission unknown|pairs Full input|ambiguous Full inputs|direct TIFF sends|out-of-order TIFF sessions|HEIF.*fallback' tests/perf/gpui-zoom-report.test.mjs
 ```
 
 直接运行 `--perf-zoom` 留下的[原始窗口日志](research/2026-12-29-loupe-pan.md#replaying-raw-window-logs)

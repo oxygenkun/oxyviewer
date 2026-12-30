@@ -106,3 +106,38 @@ RX0 II had no separate preview callback in the four JPEG runs. A
 separate GH7 and RX0 II smoke window returned both metadata records and
 preview callbacks at 166.92 and 396.66 ms, within the 800 ms cold budget.
 Each file opened once and shutdown returned both lease counts to zero.
+
+## Replaying the JPEG comparisons
+
+The [paired report](../PERF_E2E.md#选择后立即放大) now separates an
+independent Full input from validation of shared bytes even on a Core
+hit. Keep the original input time, foreground decode interval, Fit
+JPEG decode and bytes-to-pixels wait separate. The first new tour
+exposed a `0x0` input viewport parsed as a hexadecimal number. Preserve
+the literal field, accept the older numeric zero and verify both input
+and response sizes before pairing. A refresh period of `unknown` cannot
+establish a particular frame rate.
+
+Reuse 22 earlier windows without relaunching the viewer. The five
+[eleven-photo pairs](2026-12-30-gpui-focus.md#startup-and-a-single-executable-check)
+and six [four-photo pairs](2026-12-30-gpui-foreground.md#switching-only-the-read-guard)
+gave 55 and 24 paired operations, respectively. Recomputing after file
+loading took 39 and 12 ms. These older files lack the new viewport
+measurements. They are diagnostic evidence only.
+
+* GH7 had three read-to-shared pairs and two read-to-read pairs.
+  The three slower Fit decodes took 314.085, 308.898 and 230.197 ms.
+  The first visible-priority thumbnail job started 209.840, 156.412
+  and 144.926 ms into Fit decode. The other seven Fit decodes finished
+  within 65.037 ms. The response preceded the foreground Full decode
+  in all three slow cases. Changing Full admission cannot explain the
+  initial delay. The cause remains open.
+* RX0 II in the four-photo runs joined on both sides only in pairs
+  3, 4 and 6. No second foreground decode duration should be inferred.
+* GFX pair 4 reproduced the Fit decode of 449.693 ms. The 800D in pair
+  5 used shared bytes and took 353.254 ms for foreground Full decode.
+  Keep those stages separate from the cost of reading the input.
+
+No changes to prefetch distance, Full admission, thumbnail priority or
+the 24 MiB delivery queue. These checks do not qualify 120 Hz, Windows,
+system pressure recovery, network storage or sustained mixed workloads.
