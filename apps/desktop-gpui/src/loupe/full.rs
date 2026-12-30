@@ -10,7 +10,7 @@ use oxy_core::{
     OxyApp,
     contracts::{HeifDecodeStatus, HeifFullPresentation, ImageProjection, RenderLevel},
     events::CoreEvent,
-    resources::diagnostics::LoupeStage,
+    resources::diagnostics::{LoupeStage, LoupeTileQueue},
     resources::service::LoupeTiffFull,
 };
 use oxy_media::control::CancellationToken;
@@ -305,6 +305,7 @@ impl Job {
     ) -> Result<(), String> {
         checked(session.width, session.height)?;
         let slots = tile_slots(session.tile_size);
+        let mut queue = LoupeTileQueue::trace(self.request.id, slots);
         self.send(app, selected, Update::Begin(session.width, session.height))?;
         let mut count = 0;
         let deadline = Instant::now() + Duration::from_secs(45);
@@ -345,6 +346,9 @@ impl Job {
                         slots,
                         None,
                     )?;
+                    if let Some(queue) = &mut queue {
+                        queue.sent(self.output.len(), t.width, t.height);
+                    }
                     count += 1;
                 }
                 CoreEvent::HeifStatusUpdated(s)
@@ -550,6 +554,7 @@ impl Job {
         let id = self.request.id;
         let (width, height) = size;
         checked(width, height)?;
+        let mut queue = LoupeTileQueue::trace(id, LARGE_TILE_SLOTS);
         let send = |update| self.send_bounded(app, selected, update, LARGE_TILE_SLOTS, token);
         send(Update::Begin(width, height))?;
         for (index, (x, y, w, h)) in rects.enumerate() {
@@ -559,6 +564,9 @@ impl Job {
             let tile = frame(x, y, w, h).map_err(|e| e.to_string())?;
             let image = Arc::new(RenderImage::new([tile]));
             send(Update::Pixels(Tile { x, y, w, h, image }))?;
+            if let Some(queue) = &mut queue {
+                queue.sent(self.output.len(), w, h);
+            }
             if index == 0 {
                 LoupeStage::FirstTileSent.record(id);
             }

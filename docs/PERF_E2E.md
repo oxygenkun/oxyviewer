@@ -1320,6 +1320,13 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 仅采纳从选择到退出的事件完整有序、整图合并后且退出前瓦片字节数稳定且大于零的记录。
 原生 HEIF、分页和预制瓦片不计。无法复算时返回 `null`。这个下界与逐帧数据分列，不能相加。
 
+开启 `OXY_PREVIEW_TRACE=1` 后，`sessions[].timeline[].tileQueue` 单列
+[成功发送后尚未被取走的瓦片](research/2026-12-30-gpui-return.md#measuring-pending-full-tiles)。
+`slots` 是该次发送上限，`sent` 仅统计成功发送的瓦片。`peakBytes`、`tilesAtPeak` 对应同一次采样，
+`lastBytes`、`lastTiles` 对应最后一次成功发送，取消时也可能有值。接收方在采样前取走的瓦片不计。
+旧日志、追踪丢行、同一选择有多个汇总或尺寸超出上限时不报告。不能把队列与上面的 `delivery` 再相加。
+只改报告时单跑 `node --test --test-name-pattern="valid post-send queue|counts the source and copied tiles" tests/perf/gpui-zoom-report.test.mjs`。
+
 窗口结束记录含 `peak_encoded` 时，`resources.peakEncodedBytes` 表示该会话媒体注册表中
 同时保留的编码数据长度峰值。文件型条目贡献为零。未记录时省略此字段，实测零保留。
 它不包含读取文件时的临时缓冲，也没有对应的帧号。不能与像素峰值或 RSS 相加。

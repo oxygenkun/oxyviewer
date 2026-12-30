@@ -900,6 +900,30 @@ test("requires the complete source lifetime and excludes ambiguous microsecond b
   assert.equal(peak(30, [ready, sent], 2), null);
 });
 
+test("reports only a valid post-send queue sample for the originating selection", () => {
+  const queue = "preview_trace us=160 event=loupe_tile_queue id=full-1 slots=6 sent=8 peak_bytes=4198400 tiles_at_peak=2 last_bytes=4096 last_tiles=1";
+  const report = (rows, dropped = 0) => gpuiZoomReport([[log, stage(1, 100, "Selected"),
+    stage(1, 140, "SelectionEnded"), stage(2, 150, "Selected"), ...rows,
+    stage(1, 200, "FullWorkerEnded"), `preview_trace dropped=${dropped}`].join("\n")]).sessions[0].timeline;
+  const [first, next] = report([queue]);
+  assert.deepEqual(first.tileQueue, {
+    slots: 6, sent: 8, peakBytes: 4198400, tilesAtPeak: 2, lastBytes: 4096, lastTiles: 1,
+  });
+  assert.equal(next.tileQueue, undefined);
+  const small = queue.replace("slots=6", "slots=24").replace("tiles_at_peak=2", "tiles_at_peak=5")
+    .replace("last_bytes=4096 last_tiles=1", "last_bytes=0 last_tiles=0");
+  assert.equal(report([small])[0].tileQueue.lastBytes, 0);
+  assert.equal(report([queue, queue])[0].tileQueue, undefined);
+  assert.equal(report([])[0].tileQueue, undefined);
+  assert.equal(report([queue], 1), null);
+  for (const [from, to] of [
+    ["us=160", "us=50"], ["us=160", "us=220"], ["slots=6", "slots=24"],
+    ["sent=8", "sent=1"], ["tiles_at_peak=2", "tiles_at_peak=7"],
+    ["4198400", "9007199254740993"], ["4198400", "4198401"],
+    ["last_bytes=4096", "last_bytes=4198404"], ["last_tiles=1", "last_tiles=0"],
+  ]) assert.equal(report([queue.replace(from, to)])[0].tileQueue, undefined, from);
+});
+
 test("counts the source and copied tiles together when delivery finishes between two frames", () => {
   const frame = (id, us, tiles) =>
     `offscreen=${id} recent=7 neighbors=6 grid=5 photo=4 tiles=${tiles} interim=0 trace_us=${us}`;

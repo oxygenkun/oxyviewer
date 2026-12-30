@@ -415,6 +415,8 @@ function loupeRequests(trace, measurements) {
       pair[key] = key in pair ? null : Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       if (layer) pair.firstLayer = layer.toLowerCase();
       if (stage === "FullPixelsReady") pair.storage = artifactStorage(line);
+    } else if (kind === "full" && event === "loupe_tile_queue") {
+      pair.queueLine = "queueLine" in pair ? null : line;
     } else if (kind === "full" && event === "loupe_view") {
       pair.viewEvents ??= new Map();
       const [, us, index, stage, token] =
@@ -450,6 +452,24 @@ function loupeRequests(trace, measurements) {
     if (pair.viewEvents) pair.views = viewTimeline(pair);
   }
   return requests;
+}
+
+// Queue occupancy immediately after successful tile sends. Samples can
+// outlive selection changes. A second stream on the same ID is ambiguous.
+function observedTileQueue(pair) {
+  if (!pair.queueLine) return;
+  const fields = /^preview_trace us=(\d+) event=loupe_tile_queue id=full-\d+ slots=(6|24) sent=(\d+) peak_bytes=(\d+) tiles_at_peak=(\d+) last_bytes=(\d+) last_tiles=(\d+)$/.exec(pair.queueLine);
+  if (!fields) return;
+  const values = fields.slice(1).map(Number);
+  if (!values.every(Number.isSafeInteger)) return;
+  const [us, slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles] = values;
+  if (!sent || elapsedMs(pair.Selected, us) === null ||
+      ("FullWorkerEnded" in pair && elapsedMs(us, pair.FullWorkerEnded) === null)) return;
+  const tileBytes = (slots === 6 ? 1024 : 512) ** 2 * 4;
+  const fits = (bytes, tiles) => tiles <= Math.min(slots, sent) &&
+    bytes % 4 === 0 && bytes >= 4 * tiles && bytes <= tileBytes * tiles;
+  if (lastBytes > peakBytes || !fits(peakBytes, tilesAtPeak) || !fits(lastBytes, lastTiles)) return;
+  return { slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles };
 }
 
 // The producer can stop after the focus group. These timestamps describe
@@ -580,6 +600,7 @@ function timeline(results, requests, trace, senders) {
     const cancelled = cancelledRegions(pair);
     const artifact = "strip" in pair ? undefined : artifactDelivery(pair, at);
     const tiffStrip = tiffStripDelivery(pair, at);
+    const tileQueue = observedTileQueue(pair);
     const ended = at("SelectionEnded");
     const worker = at("FullWorkerEnded");
     const tracked = "SelectionEnded" in pair || "FullWorkerEnded" in pair;
@@ -597,6 +618,7 @@ function timeline(results, requests, trace, senders) {
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
       ...(artifact && { artifact }),
       ...(tiffStrip && { tiffStrip }),
+      ...(tileQueue && { tileQueue }),
       ...(neighbors.length && { neighborProducers: neighbors }),
       ...(cancelled.length && { cancelledRegions: cancelled }),
       ...(pair.views && { views: pair.views }),

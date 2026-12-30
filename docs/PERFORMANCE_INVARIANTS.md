@@ -385,6 +385,8 @@ GPUI 每次 Full 交付只有一个发送者。普通 1024² BGRA 瓦片最多�
 UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-heif-delivery.md#queueing-completion-after-the-last-tile)
 不携带像素，可排在所有瓦片之后的空槽位中。通道满 24 项仍等待，不能越过瓦片。
 队列满时，切换选择、关闭接收端和退出都能结束发送等待。
+开启追踪才在成功发送后[按队尾的实际像素尺寸采样](research/2026-12-30-gpui-return.md#measuring-pending-full-tiles)。
+每批交付仅记录一条汇总。保留未取瓦片的字节数即可，不持有额外图像。采样值不含已取走但尚未合并的像素。
 
 macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
 仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。

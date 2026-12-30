@@ -107,6 +107,72 @@ impl LoupePixelStorage {
     }
 }
 
+/// One Full worker sends pixels in FIFO order. Record the observed tail
+/// after successful sends, without retaining an image or querying the UI.
+pub struct LoupeTileQueue {
+    selection: usize,
+    slots: usize,
+    tail: std::collections::VecDeque<usize>,
+    sent: usize,
+    peak_bytes: usize,
+    tiles_at_peak: usize,
+}
+
+impl LoupeTileQueue {
+    pub fn trace(selection: usize, slots: usize) -> Option<Self> {
+        super::preview::trace::enabled().then(|| Self::new(selection, slots))
+    }
+
+    fn new(selection: usize, slots: usize) -> Self {
+        Self {
+            selection,
+            slots,
+            tail: std::collections::VecDeque::with_capacity(slots),
+            sent: 0,
+            peak_bytes: 0,
+            tiles_at_peak: 0,
+        }
+    }
+
+    /// A non-pixel Begin may precede the first tile. Between sends only
+    /// the receiver can remove messages. The suffix length is therefore
+    /// bounded by both the observed depth and the known remaining pixels.
+    pub fn sent(&mut self, depth: usize, width: u32, height: u32) {
+        self.sent += 1;
+        let remaining = depth.saturating_sub(1);
+        while self.tail.len() > remaining {
+            self.tail.pop_front();
+        }
+        if depth > 0 {
+            self.tail.push_back(width as usize * height as usize * 4);
+        }
+        let bytes = self.tail.iter().sum();
+        if bytes > self.peak_bytes {
+            self.peak_bytes = bytes;
+            self.tiles_at_peak = self.tail.len();
+        }
+    }
+}
+
+impl Drop for LoupeTileQueue {
+    fn drop(&mut self) {
+        if self.sent > 0 {
+            super::preview::trace::record(|| {
+                format!(
+                    "event=loupe_tile_queue id=full-{} slots={} sent={} peak_bytes={} tiles_at_peak={} last_bytes={} last_tiles={}",
+                    self.selection,
+                    self.slots,
+                    self.sent,
+                    self.peak_bytes,
+                    self.tiles_at_peak,
+                    self.tail.iter().sum::<usize>(),
+                    self.tail.len()
+                )
+            });
+        }
+    }
+}
+
 /// The same photo can request several native windows. Use the receiver's
 /// revision so a late result cannot be timed against a subsequent pan.
 #[derive(Clone, Copy, Debug)]
@@ -224,6 +290,33 @@ impl DebugSnapshotCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_queue_tracks_edge_sizes_and_ignores_the_begin_message() {
+        let mut queue = LoupeTileQueue::new(1, 6);
+        queue.sent(2, 1024, 1024); // Begin is still in the queue.
+        assert_eq!(queue.tiles_at_peak, 1);
+        queue.sent(2, 16, 1024);
+        assert_eq!((queue.peak_bytes, queue.tiles_at_peak), (1040 * 4096, 2));
+        queue.sent(2, 8, 32); // The first tile has left.
+        assert_eq!(queue.tail, [16 * 4096, 8 * 32 * 4]);
+        queue.sent(0, 1024, 1024); // Already received.
+        assert!(queue.tail.is_empty());
+        assert_eq!(queue.sent, 4);
+        assert_eq!((queue.peak_bytes, queue.tiles_at_peak), (1040 * 4096, 2));
+    }
+
+    #[test]
+    fn tile_queue_preserves_the_byte_limit_for_both_tile_sizes() {
+        for (slots, edge) in [(6, 1024), (24, 512)] {
+            let mut queue = LoupeTileQueue::new(1, slots);
+            for sent in 1..=slots * 2 {
+                queue.sent(sent.min(slots), edge, edge);
+            }
+            assert_eq!(queue.tiles_at_peak, slots);
+            assert_eq!(queue.peak_bytes, 24 * 1024 * 1024);
+        }
+    }
 
     #[test]
     fn busy_snapshot_keeps_the_last_sample_and_marks_it_stale() {

@@ -32,6 +32,8 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   按[实际产物](../../crates/oxy-media/src/pipeline/heif/artifact.rs)核对颜色。标记为 `EmbeddedOrUnknown` 的输出没有转换为 sRGB 的证明。
 - 用 DSC00449.HIF 测冷、热、锐化开关、快速切走、底图缺失和 Full 失败。分别记底图尺寸、原生启动、可见首块、退出和最后归还。
   校验旋转、裁幅、接缝和锐化边缘，区分一次性接收与 WebView 可重复读取的协议。
+  当前 HEIF 会话默认瓦片边长在 Windows 为 1024、macOS 为 512。核对
+  [发送队列](2026-12-30-gpui-return.md#measuring-pending-full-tiles)的 6 和 24 个槽位均遵守 24 MiB 上限，边缘块按实际尺寸计算。
 
 ## 1.2 和 4.1 · HSP 与相机 HDR
 

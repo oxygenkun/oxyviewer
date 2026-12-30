@@ -429,3 +429,44 @@ handoff passed. Eight serial Release checks with Core Image available
 passed in 3.50 s. In the sandbox the three RAW handoff checks had
 failed together. Keep the optimization for the duplicate developments.
 Mixed-format windows, memory under pressure and Windows remain open.
+
+## Measuring pending Full tiles
+
+In the three new five-image tours above, inspect the last fourth-photo
+frame and the first fifth-photo frame. Across the 26.38–28.60 ms between
+samples, logical tiles fell from 160.9 MiB to zero and the atlas reachable
+from held images fell from 178.6 to 15.1 MiB. The corresponding Metal
+device counters changed by −163.5, +23.9 and −122.9 MiB. Clearing the
+old UI references does not prove that an allocation returned to the OS.
+
+Measure the FIFO separately. A single sender samples depth immediately
+after a successful tile send. No later message can enter until this sender
+resumes. Keep the last observed tile sizes still in the FIFO, trimming from
+the front as depth falls. Count a leading Begin as zero bytes. Keep one
+summary per delivery, including partial deliveries on cancellation.
+A receiver that ran before the sample can lower the observed maximum.
+Exclude any tile already received but awaiting UI processing, the blocked
+next send and the native tile store. A queue sample is part of the whole
+set of copied tiles in the [last-send measurement](2026-12-29-gpui-fit-input.md#pixels-held-at-the-last-tile-send).
+
+Release quality build `949f28a7215047b0`, same machine and flags. Use
+the five-image 500 ms tour above, then a separate `--perf-zoom --offscreen`
+replay in the order of the last four rows. Each had a fresh profile.
+Both finished with zero outstanding jobs, pins, reads and trace drops.
+
+| File | Slots | Sent | Tiles at observed byte peak | Peak bytes | Tiles at last send | Pending bytes at last send |
+|---|---:|---:|---:|---:|---:|---:|
+| 2043.ARW, tour | 6 | 48 | 6 | 25165824 | 4 | 2838016 |
+| 2044.ARW, tour | 6 | 48 | 6 | 25165824 | 4 | 2838016 |
+| DSCF1025.JPG | 6 | 20 | 5 | 18874368 | 3 | 3932160 |
+| nikon_d850.tif | 6 | 54 | 4 | 12845056 | 4 | 4816896 |
+| DSC00449.HIF | 24 | 140 | 24 | 25165824 | 18 | 13197312 |
+| 2043.ARW | 6 | 48 | 6 | 25165824 | 5 | 3591680 |
+
+In this tour the fourth selection took the original producer's JPEG
+directly. Its Full merged at 527.31 ms, shortly before leaving at
+537.07 ms. The fifth photo started its own decode and reached the
+viewport at 1070.41 ms. No second neighbor transfer in that run.
+The table confirms that both sizes can reach the existing 24 MiB limit.
+The JPEG and TIFF samples were lower. Keep the existing capacity.
+There is no measurement of savings from this instrumentation.
