@@ -1697,6 +1697,8 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   同一匿名标识多次出现时，无法关联的工作归入 unknown。
 - GPUI 单图首个选片至最后离开达到 3 秒时，`loupeWork.first3s` 和 `throughDrain` 比较
   [同一份追踪的前段和全程](research/2026-12-30-browse-pressure.md#work-in-the-first-three-seconds)。
+  [选片持续不足 3 秒](research/2026-12-30-gpui-hlg.md#completed-runs-under-three-seconds)时，
+  报告 `loupeWork.selectionSpanUs` 和 `throughDrain`，不输出 `first3s`。即使收尾超过 3 秒也不补足选片时间。
   `spanUs` 从首次选中算到区间结束，全程延伸到末次离开和最后一个已启动生产者返回两者中较晚者。
   `workerUs` 累加区间内各工作线程的占用，包含等待。并行时可超过墙钟时间。
   [`busyUs` 和 `parallelUs`](research/2026-12-30-gpui-warm.md#overlapping-workers-during-the-last-zoom)分别累计至少一个、

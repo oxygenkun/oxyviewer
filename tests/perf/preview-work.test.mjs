@@ -793,9 +793,45 @@ test("loupe work clips crossing producers at three seconds and includes a late r
   for (const extra of [rows[1], rows[3], rows[7], "event=shutdown_timeout", "us=999 event=start job=8"]) {
     assert.equal(work(rows.toSpliced(-1, 0, extra)), undefined);
   }
-  for (const [index, bad] of [[7, "us=3000099"], [8, "us=2999999"], [1, "us=invalid"]]) {
+  for (const [index, bad] of [[7, "us=99"], [8, "us=2999999"], [1, "us=invalid"]]) {
     assert.equal(work(rows.with(index, rows[index].replace(/^us=\d+/, bad))), undefined);
   }
+  assert.equal(work(rows.with(-1, "dropped=1")), undefined);
+});
+
+test("a short loupe selection reports its actual span even when draining takes it past three seconds", () => {
+  const rows = [
+    "us=80 event=start job=1",
+    "us=100 event=loupe_stage id=full-1 stage=Selected",
+    "us=200 event=loupe_stage id=full-2 stage=Selected",
+    "us=210 event=loupe_stage id=full-1 stage=SelectionEnded",
+    "us=220 event=session_start id=full-2",
+    "us=240 event=end job=1 cancelled=false",
+    "us=3000099 event=loupe_stage id=full-2 stage=SelectionEnded",
+    "us=3000120 event=session_end id=full-2 cancelled=true",
+    "dropped=0",
+  ];
+  const work = parts => summarizeTrace(parts.map(row => "preview_trace " + row)).loupeWork;
+  const throughDrain = { spanUs: 3000020, workerUs: 3000040, busyUs: 3000020, parallelUs: 20,
+    cancelledWorkerUs: 2999900, completed: 2, inFlight: 0 };
+  assert.deepEqual(work(rows.with(7, rows[7].replace("3000120", "260"))), {
+    selectionSpanUs: 2999999,
+    throughDrain: { spanUs: 2999999, workerUs: 180, busyUs: 160, parallelUs: 20,
+      cancelledWorkerUs: 40, completed: 2, inFlight: 0 },
+  });
+  assert.deepEqual(work(rows), { selectionSpanUs: 2999999, throughDrain });
+  assert.deepEqual(work(rows.with(6, rows[6].replace("3000099", "3000100"))), {
+    first3s: { spanUs: 3000000, workerUs: 3000020, busyUs: 3000000, parallelUs: 20,
+      cancelledWorkerUs: 2999880, completed: 1, inFlight: 1 },
+    throughDrain,
+  });
+  for (const index of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
+    assert.equal(work(rows.toSpliced(index, 1)), undefined);
+  }
+  for (const extra of [rows[2], rows[3], rows[7], "event=shutdown_timeout", "us=240 event=start job=1"]) {
+    assert.equal(work(rows.toSpliced(-1, 0, extra)), undefined);
+  }
+  assert.equal(work(rows.with(3, rows[3] + " us=210")), undefined);
   assert.equal(work(rows.with(-1, "dropped=1")), undefined);
 });
 

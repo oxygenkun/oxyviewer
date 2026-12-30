@@ -637,8 +637,8 @@ function loupeWork(rows, spans) {
   if (!entries.size || entries.size !== leaves.size) return;
   const begin = Math.min(...entries.values());
   const cut = begin + 3_000_000;
-  let finish = Math.max(...leaves.values());
-  if (finish < cut || !Number.isSafeInteger(cut)) return;
+  const selectionEnd = Math.max(...leaves.values());
+  if (selectionEnd <= begin || !Number.isSafeInteger(cut)) return;
   for (const [id, selected] of entries) {
     if (!leaves.has(id) || leaves.get(id) < selected) return;
   }
@@ -647,6 +647,7 @@ function loupeWork(rows, spans) {
     cancelledWorkerUs: 0, completed: 0, inFlight: 0,
   };
   const throughDrain = { ...first3s };
+  let finish = selectionEnd;
   const edges = [];
   const seen = new Set();
   for (const [start, end] of spans) {
@@ -689,6 +690,8 @@ function loupeWork(rows, spans) {
     previous = us;
   }
   throughDrain.spanUs = finish - begin;
+  // A late worker return cannot extend the observed selection window.
+  if (selectionEnd < cut) return { selectionSpanUs: selectionEnd - begin, throughDrain };
   return { first3s, throughDrain };
 }
 
