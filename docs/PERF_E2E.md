@@ -429,6 +429,15 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 ### 网格与胶片栏快速检查
 
+只改[连拍续页](research/2026-12-30-gpui-browse-checks.md#updating-the-grid-after-a-burst-page)时，
+默认回归选 `browsing::bursts::tests`。已跑工作区测试就只补下面的 Release 计时。
+十万条已载入下标，交替执行全量和局部更新，每次核对完整网格顺序。
+这里只计分组结果更新下标的时间，未计文件读取、连拍识别、布局或绘制。
+
+```sh
+cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- burst_page_cost --ignored --nocapture
+```
+
 只改[出队后 Full 提级或迟到取消](research/2026-12-30-gpui-admission.md#a-selected-full-joining-after-dequeue)时，
 第一条命令的四项回归运行 0.11 秒，含 Cargo 启动共 1.36 秒，已纳入 `pnpm test:gpui:browse`。
 涉及真实 Interim 交付时用第二条，需要 `tests/fixtures/cameras/nikon_d850.tif`，十项含启动共 4.16 秒。

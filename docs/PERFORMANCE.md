@@ -217,6 +217,10 @@ thumbnails, selection and viewport. A partial failure, invalidated paging
 cursor or indexed tag query can still require a fresh listing. When burst
 grouping is off, single-photo removal and undo use binary search in the
 visible order. Moving the remaining indices still costs a vector tail copy.
+With grouping on, [later burst pages](research/2026-12-30-gpui-browse-checks.md#updating-the-grid-after-a-burst-page)
+only filter the open run and new indices. A 64-item update among 100,000
+loaded indices took a median 0.016 ms versus 1.390 ms for a full pass in
+an isolated Release check. This excludes burst detection and painting.
 
 GPUI virtualizes the horizontal filmstrip using a fixed thumbnail width and
 gap snapped to device pixels. The scroll offset and viewport determine the

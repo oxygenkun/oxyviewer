@@ -55,12 +55,26 @@ impl Bursts {
     pub(crate) fn rebuild(&mut self, visible: &[usize]) {
         self.tiles.clear();
         if !self.members.is_empty() {
-            self.tiles.extend(visible.iter().copied().filter(|i| {
+            self.replace_page(visible);
+        }
+    }
+
+    fn replace_page(&mut self, page: &[usize]) {
+        let (Some(first), Some(last)) = (page.first(), page.last()) else {
+            return;
+        };
+        // Filters and earlier collapsed groups give the two lists different
+        // offsets. Both still use ordered snapshot indices.
+        let start = self.tiles.partition_point(|i| i < first);
+        let end = self.tiles.partition_point(|i| i <= last);
+        self.tiles.splice(
+            start..end,
+            page.iter().copied().filter(|i| {
                 self.members
                     .get(i)
                     .is_none_or(|(first, _)| first == i || self.expanded.contains(first))
-            }));
-        }
+            }),
+        );
     }
 
     pub fn append(&mut self, index: usize) {
@@ -113,6 +127,7 @@ impl Session {
         if start == 0 {
             // A removal can bridge two previously unrelated runs.
             self.bursts.members.clear();
+            self.bursts.tiles.clear();
         } else if groups.is_empty() {
             return;
         }
@@ -127,7 +142,14 @@ impl Session {
                 }
             }
         }
-        self.bursts.rebuild(&self.visible);
+        if !self.bursts.members.is_empty() {
+            // Until the first group, tiles() borrows the full visible list.
+            // Only the open run and the new page can change on this reply.
+            if self.bursts.tiles.is_empty() {
+                self.bursts.tiles.extend_from_slice(&self.visible);
+            }
+            self.bursts.replace_page(&self.visible[start..end]);
+        }
     }
 }
 
@@ -197,6 +219,83 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn burst_pages_keep_the_filtered_prefix_and_unscanned_tail() {
+        let mut s = Session::default();
+        for i in 0..12 {
+            let ext = if i % 2 == 0 { "jpg" } else { "png" };
+            s.push(format!("{i}.{ext}").into(), Default::default());
+        }
+        s.filter("jpg".into());
+        s.bursts.enabled = true;
+        let group = |indices: &[usize]| BurstGroup {
+            representative: format!("{}.jpg", indices[0]).into(),
+            members: indices.iter().map(|i| format!("{i}.jpg").into()).collect(),
+            release_mode: None,
+        };
+        let generation = s.bursts.generation;
+        s.accept_groups(generation, 2, 1, vec![]);
+        assert!(s.bursts.tiles.is_empty());
+        s.accept_groups(generation, 4, 3, vec![group(&[2, 4])]);
+        assert_eq!(s.tiles(), [0, 2, 6, 8, 10]);
+        s.append(vec!["12.jpg".into()]);
+        s.accept_groups(generation, 5, 3, vec![group(&[6, 8])]);
+        s.selected = Some(8);
+        assert_eq!(s.tile_position(), Some(2));
+        assert_eq!(s.neighbor(1), Some(10));
+        s.accept_groups(generation, 6, 6, vec![group(&[6, 8, 10])]);
+        assert_eq!(s.tiles(), [0, 2, 6, 12]);
+        s.hide_pending(&["6.jpg".into()]);
+        assert_eq!(s.tiles(), [0, 2, 8, 10, 12]);
+        s.accept_groups(s.bursts.generation, 6, 6, vec![]);
+        assert_eq!(s.tiles(), s.visible);
+        assert!(s.bursts.tiles.is_empty());
+    }
+
+    #[test]
+    #[ignore = "compare 32 grid updates with 100,000 loaded indices"]
+    fn burst_page_cost() {
+        use std::time::Instant;
+        let visible: Vec<_> = (0..100_000).collect();
+        let mut full = Bursts::default();
+        let mut paged = Bursts::default();
+        for state in [&mut full, &mut paged] {
+            state.members.extend([(0, (0, 2)), (1, (0, 2))]);
+            state.rebuild(&visible);
+        }
+        for step in 0..32 {
+            let first = 24 + step * 64;
+            let page = &visible[first..first + 64];
+            for state in [&mut full, &mut paged] {
+                state
+                    .members
+                    .extend([(first, (first, 2)), (first + 1, (first, 2))]);
+            }
+            let mut measure_full = || {
+                let start = Instant::now();
+                full.rebuild(&visible);
+                start.elapsed()
+            };
+            let mut measure_page = || {
+                let start = Instant::now();
+                paged.replace_page(page);
+                start.elapsed()
+            };
+            let (all, part) = if step % 2 == 0 {
+                (measure_full(), measure_page())
+            } else {
+                let part = measure_page();
+                (measure_full(), part)
+            };
+            assert_eq!(paged.tiles, full.tiles);
+            println!(
+                "burst_page_cost step={step} full_ns={} page_ns={}",
+                all.as_nanos(),
+                part.as_nanos()
+            );
+        }
+    }
 
     #[test]
     fn extending_the_last_run_preserves_closed_groups_and_expansion() {
