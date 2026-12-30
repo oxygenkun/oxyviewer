@@ -4,9 +4,17 @@ use crate::{browsing::grid::Grid, workspace::Session};
 use oxy_core::contracts::PickLabel;
 use std::{cell::Ref, collections::HashMap};
 
+#[cfg(test)]
+thread_local! {
+    static FILTERED_COUNT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type SelectionKey = (usize, bool, Option<usize>, usize);
+
 #[derive(Default)]
 pub struct Summary {
-    key: Option<(usize, bool, Option<usize>, usize)>,
+    key: Option<SelectionKey>,
+    count_only: bool,
     pub count: usize,
     pub rating: Option<u8>,
     pub pick: Option<PickLabel>,
@@ -33,20 +41,64 @@ impl Summary {
 }
 
 impl Grid {
-    pub fn summary(&self, session: &Session) -> Ref<'_, Summary> {
-        let key = Some((
+    fn selection_key(&self, session: &Session) -> SelectionKey {
+        (
             session.revision,
             self.shown,
             session.selected,
             self.selected.len(),
-        ));
-        if self.summary.borrow().key != key {
+        )
+    }
+
+    pub fn target_count(&self, session: &Session) -> usize {
+        if !self.shown {
+            return usize::from(session.current().is_some());
+        }
+        if !session.filtered() {
+            return self.selected.len();
+        }
+        let key = Some(self.selection_key(session));
+        {
+            let cached = self.summary.borrow();
+            if cached.key == key {
+                return cached.count;
+            }
+        }
+        // The status bar can be the only reader. Keep the count in the
+        // existing selection cache without collecting the inspector's tags.
+        #[cfg(test)]
+        FILTERED_COUNT_SCANS.set(FILTERED_COUNT_SCANS.get() + 1);
+        let count = self
+            .selected
+            .iter()
+            .filter(|i| session.visible.binary_search(i).is_ok())
+            .count();
+        // A caller can still hold the previous summary across a filter edit.
+        if let Ok(mut cached) = self.summary.try_borrow_mut() {
+            *cached = Summary {
+                key,
+                count,
+                count_only: true,
+                ..Default::default()
+            };
+        }
+        count
+    }
+
+    pub fn summary(&self, session: &Session) -> Ref<'_, Summary> {
+        let key = Some(self.selection_key(session));
+        let needs_marks = {
+            let cached = self.summary.borrow();
+            cached.key != key || cached.count_only
+        };
+        if needs_marks {
             let mut result = Summary {
                 key,
                 ..Default::default()
             };
+            let filtered = self.shown && session.filtered();
             let mut add = |i: usize| {
-                if self.shown && session.filtered() && session.visible.binary_search(&i).is_err() {
+                if filtered && session.visible.binary_search(&i).is_err() {
                     return;
                 }
                 let mark = &session.marks[i];
@@ -91,6 +143,82 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_target_count_reuses_the_selection_without_reading_marks() {
+        let mut s = Session::default();
+        s.selected = s.add(vec!["a.jpg".into(), "b.png".into(), "c.jpg".into()]);
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        grid.select(&s.visible, 0, false, false);
+        grid.select(&s.visible, 2, true, false);
+        s.marks[0].tags.push(5);
+        FILTERED_COUNT_SCANS.set(0);
+        assert_eq!(grid.target_count(&s), 3);
+        s.filter("jpg".into());
+        for _ in 0..8 {
+            assert_eq!(grid.target_count(&s), 2);
+        }
+        // A status-only frame needs no tag aggregation. When the inspector
+        // opens, its complete summary also supplies the next status count.
+        assert!(!grid.summary.borrow().partial(5));
+        let marks = grid.summary(&s);
+        assert!(marks.partial(5));
+        assert_eq!(grid.target_count(&s), 2);
+        assert_eq!(FILTERED_COUNT_SCANS.get(), 1);
+
+        s.filters.minimum = 3;
+        s.filter("jpg".into());
+        assert_eq!(grid.target_count(&s), 0);
+        drop(marks);
+        grid.shown = false;
+        assert_eq!(grid.target_count(&s), 1);
+        grid.shown = true;
+        assert_eq!(grid.target_count(&s), 0);
+        s.marks[2].rating = 5;
+        s.refresh_match(2);
+        assert_eq!(grid.target_count(&s), 1);
+        s.filters.minimum = 0;
+        s.filter(String::new());
+        assert_eq!(grid.target_count(&s), 3);
+        grid.select(&s.visible, 1, false, false);
+        s.filter("jpg".into());
+        assert_eq!(grid.target_count(&s), 0);
+        grid.select(&s.visible, 0, false, false);
+        assert_eq!(grid.target_count(&s), 1);
+    }
+
+    #[test]
+    #[ignore = "local filtered grid count timing with 100,000 selected paths"]
+    fn filtered_target_count_on_a_large_grid() {
+        use std::{hint::black_box, time::Instant};
+        let mut s = Session::default();
+        let mut grid = Grid {
+            shown: true,
+            ..Default::default()
+        };
+        for i in 0..100_000 {
+            let ext = if i % 2 == 0 { "jpg" } else { "png" };
+            s.push(format!("{i}.{ext}").into(), Default::default());
+        }
+        grid.select(&s.visible, 0, false, false);
+        grid.select(&s.visible, 99_999, true, false);
+        s.filter("jpg".into());
+        FILTERED_COUNT_SCANS.set(0);
+        let start = Instant::now();
+        assert_eq!(grid.target_count(&s), 50_000);
+        let first = start.elapsed();
+        let start = Instant::now();
+        for _ in 0..32 {
+            assert_eq!(black_box(&grid).target_count(black_box(&s)), 50_000);
+        }
+        let repeated = start.elapsed();
+        let scans = FILTERED_COUNT_SCANS.get();
+        println!("filtered_count first={first:?} next_32={repeated:?} scans={scans}");
+    }
+
     #[test]
     fn color_toggle_and_clear_follow_visible_labels_including_custom_xmp_values() {
         let mut s = Session::default();

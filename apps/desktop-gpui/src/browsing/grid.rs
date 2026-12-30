@@ -172,19 +172,6 @@ impl Grid {
             .or_else(|| session.tiles().first().copied())
     }
 
-    pub fn target_count(&self, session: &crate::workspace::Session) -> usize {
-        if !self.shown {
-            return usize::from(session.current().is_some());
-        }
-        if !session.filtered() {
-            return self.selected.len();
-        }
-        self.selected
-            .iter()
-            .filter(|i| session.visible.binary_search(i).is_ok())
-            .count()
-    }
-
     // Stable display order. A filter can hide an old selection while summaries arrive.
     pub fn targets(&self, session: &crate::workspace::Session) -> Vec<PathBuf> {
         if !self.shown {

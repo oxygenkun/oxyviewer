@@ -79,6 +79,8 @@
   在每批 64 项内优先核对可见的选中照片，保留已安排的摘要和重试。
   新版摘要的星级、旗标和颜色均未变化时，只推进该行拒绝旧回复的版本，
   [保留多选统计](research/2026-12-29-gpui-stages.md#unchanged-marks-in-newer-summaries)。标签仍单独核对。
+  筛选后[状态栏的多选数量](research/2026-12-30-browse-pressure.md#counting-selected-photos-in-a-filtered-grid)和检查器共用失效条件。
+  只读数量时不提前汇总标签。检查器须补齐缺失的标记，切换同样大小的选区也要重新核对。
 
 - 手动标签扫描核对[缺失分支](research/2026-12-29-browse-admission.md#between-missing-tag-branches)
   时，在逐个复查路径前让行。等待期间不占用读写连接和快照锁。恢复后复核取消和路径，

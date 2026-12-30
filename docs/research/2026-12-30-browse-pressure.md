@@ -139,3 +139,37 @@ overlapping workers and time before cancellation. Process user plus
 kernel time was 8.13 and 7.92 s. Neither window closed at the
 three-second boundary. A separate early-exit test is needed to
 measure teardown at that point.
+
+## Counting selected photos in a filtered grid
+
+The status bar asks for the number of visible selections on every
+render. The inspector and tag controls can read the same count.
+With a filter, each call searched the visible index once for every
+selected item, even when the inspector already held a complete
+[selection summary](../../apps/desktop-gpui/src/browsing/selection.rs).
+
+Use the same key and invalidation as the summary. A count-only read
+can populate just the count. The first request for marks still
+collects tags, colors, flags and ratings. Subsequent readers can
+use its count. Single-photo and unfiltered reads keep their constant
+time paths. When a caller holds the old summary during a filter
+change, compute the new count without replacing that borrowed value.
+
+Select 100,000 synthetic paths in display order and filter to 50,000
+JPEG names. Compare the Release test at `d28b44b5` with the same test
+after reuse. Count scans and time one lookup followed by 32 more
+unchanged lookups. Use fresh processes in AB, BA, AB order.
+
+| Pair | First A / B (ms) | Next 32 A (ms) | Next 32 B (ns) | Total scans A / B |
+|---|---:|---:|---:|---:|
+| 1 | 1.959 / 1.577 | 50.993 | 166 | 33 / 1 |
+| 2 | 1.504 / 1.504 | 48.783 | 250 | 33 / 1 |
+| 3 | 1.492 / 1.451 | 48.836 | 166 | 33 / 1 |
+
+The repeated calls avoid 3.2 million index searches. The very short
+cached timings are near clock resolution. Use the deterministic scan
+count for regression checks. This measures lookup cost alone. The
+test does not load images or measure frame rate. The small regression
+originally observed nine scans where one sufficed. It now also checks
+tag aggregation, changing filters, a rating update, an equal-size
+selection replacement and returning from the loupe.

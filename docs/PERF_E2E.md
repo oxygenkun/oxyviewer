@@ -443,6 +443,11 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
 
+仅修改[筛选后的多选计数](research/2026-12-30-browse-pressure.md#counting-selected-photos-in-a-filtered-grid)时，
+日常入口已覆盖选择变化和摘要失效。要测十万条合成路径，可单跑
+`cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- filtered_target_count --include-ignored --nocapture --test-threads=1`。
+核对 `scans=1` 和筛选结果，计时只覆盖查询。
+
 只改 [Full 临时图升级优先级](research/2026-12-30-gpui-neighbors.md#promoting-the-next-full-call)时，
 普通合并、撤回与再次提级已由上面的 `promoted_full_joins` 覆盖。需要实拍时，另跑
 `cargo test --locked --workspace --features oxy-core/contracts --lib -- joined_tiff_upgrade --ignored`。
