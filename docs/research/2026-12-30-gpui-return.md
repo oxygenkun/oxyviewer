@@ -294,3 +294,36 @@ accounted for. The receiver yields when another wake is ready.
 The per-turn cap bounds UI work on these changes. Distinct paths
 can still accumulate across turns. Making the shared event thread
 wait here would also stall native HEIF delivery.
+
+## Zoom with indexing and a tag scan
+
+Use [the offscreen scan check](../PERF_E2E.md#放大时并行索引和标签扫描)
+with the same Release quality build. Select 2043.ARW, DSCF1025.JPG,
+nikon_z50.JPG, DSCF1025.JPG and 2043.ARW at zero delay. Each position
+has a private copy for the background workload. Extra paths are hard
+links to those copies. No control of the OS file cache. Run one new
+temporary profile per row in the order below. The last RAW always
+hit decoded pixels. Only the first row reused its Fit preview.
+
+| Paths | Load | Sequence ms | Last response / focus / viewport ms | Intervals >50 ms | Max interval ms | Index / tags ms | Embedded progress at exit | Extra wait ms |
+|---:|---|---:|---|---:|---:|---|---|---:|
+| 400 | Control | 3049 | 30.00 / 60.52 / 60.52 | 1 | 80.43 | – | – | – |
+| 400 | Scan | 2678 | 27.89 / 59.69 / 59.70 | 2 | 65.35 | 1306 / 1775 | 400 | 0 |
+| 1100 | Scan | 2755 | 28.50 / 43.27 / 43.28 | 0 | 42.92 | 1297 / 2895 | 1030 | 139 |
+| 1100 | Control | 2777 | 21.85 / 76.23 / 76.23 | 0 | 44.68 | – | – | – |
+
+| Paths | Load | CPU s | Peak RSS MiB | Peak footprint MiB | Mapped bytes | Stream bytes |
+|---:|---|---:|---:|---:|---:|---:|
+| 400 | Control | 3.34 | 1183.0 | 2609.7 | 24746754 | 72069444 |
+| 400 | Scan | 3.61 | 1298.8 | 2634.3 | 28144320 | 72376448 |
+| 1100 | Scan | 4.70 | 1178.4 | 2704.8 | 15770943 | 72376448 |
+| 1100 | Control | 3.41 | 1258.4 | 2682.1 | 24746754 | 72376448 |
+
+The 400-path scan ended before the last zoom. At 220 paths per
+position, scanning was still progressing at foreground exit. In
+that pair the last response took 6.65 ms longer under load while
+viewport detail arrived 32.95 ms earlier. All runs peaked at four
+traced workers and ended without outstanding reads, leases or trace
+drops. The byte columns cover traced inputs only. No estimate of
+physical I/O, display frame loss or a repeatable latency difference.
+These runs did not include video playback or person analysis.

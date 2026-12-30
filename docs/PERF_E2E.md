@@ -1626,6 +1626,7 @@ done
 扫描组的 `embeddedAtExit` 是结束放大时收到的最近一次内嵌标签处理数，可能落后于工作线程。
 旧日志缺少此值时不补零。参见[30 张混合实测](research/2026-12-29-browse-admission.md#zoom-with-an-index-and-a-tag-scan)
 与[持续扫描 7,680 条路径](research/2026-12-29-browse-admission.md#scanning-through-the-last-zoom)。
+复查 [RAW 折返](research/2026-12-30-gpui-return.md#zoom-with-indexing-and-a-tag-scan)可按顺序传入五个位置，设置每个位置 220 条路径。
 
 #### 实窗锁屏与离屏复测
 
