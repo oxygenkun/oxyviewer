@@ -317,3 +317,38 @@ System load was higher, with a one-minute load average of 18.19 just
 after the run. Keep it separate. All 12 pairs still matched. The first
 read, median and maximum in ms were 0.538, 0.451 and 1.131 for a
 single tag and 149.368, 35.595 and 149.368 for a full aggregate.
+
+## Core admission in matched window samples
+
+The [paired report](../PERF_E2E.md#网格与胶片栏快速检查) previously allowed
+two different Core outcomes into one timing distribution even with
+identical first layers and decoded preview reuse. Keep the outcome
+for each side of each pair, for both the base request and the selected
+Full. A hit refers to a current Core projection. A new producer can
+still find an artifact on disk. Direct TIFF and HEIF sessions use
+their validated timelines. Untracked or ambiguous outcomes stay
+unknown.
+
+Check the saved windows with an explicit zoom scenario and a complete
+trace. There were 1,219 inputs across 247 sessions. To locate mixed
+groups, hold the file list, input position and delay, base, Full,
+first layer, preview reuse and predecode state fixed. Of 130 such
+groups, 18 contained multiple admission outcomes.
+
+| Format | Mixed groups | Inputs | Observed admission |
+| --- | ---: | ---: | --- |
+| JPEG | 9 | 60 | Full hit in all 60. The base hit in 49 and was enqueued in 11. |
+| TIFF | 9 | 124 | 103 direct strip sessions, 12 Full enqueues and 9 Full hits. |
+
+Recompute three pairs of saved 30-photo mixed windows. All 90 pairs
+retained the same individual times and deltas. The 15 groups became
+20. In particular, JPEG at 150 ms previously had one group of 18.
+In three pairs both base requests hit. In 15 both were enqueued.
+All 36 Full requests hit. Keep the two sets of raw samples separate.
+The 30-operation and three-session thresholds apply after splitting.
+
+Across 366 saved reports including older captures, all existing
+single-report fields matched on 3,729 zoom inputs after excluding
+the two added fields. One mock report with incomplete events still
+failed. This is an archive compatibility check. The sample count
+does not establish independent performance trials.

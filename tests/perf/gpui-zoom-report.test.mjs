@@ -1502,6 +1502,8 @@ test("keeps GPUI HEIF timing within one process and rejects fallback IDs", () =>
   win.samples[1].trace = [...trace, "preview_trace us=320 event=request id=full-1 level=Full priority=Loupe"];
   const [first, next] = gpuiZoomReport([JSON.stringify(win)]).sessions;
   assert.equal(first.timeline[0].heif.queueMs, 0.08);
+  assert.equal(first.first.fullRequest, "heif");
+  assert.equal(next.first.fullRequest, "unknown");
   assert.equal(first.timeline[0].heif.workerMs, 0.35);
   assert.equal(first.timeline[0].heif.requestToCancelMs, 0.35);
   assert.equal(first.timeline[0].full, null);
@@ -1581,6 +1583,8 @@ test("joins direct TIFF sends to a single Full session in window reports and raw
   assert.equal(entry.heif, null);
   assert.equal(entry.full, null);
   assert.equal(next.timeline[0].tiffStrip, undefined);
+  assert.equal(first.first.fullRequest, "tiff_strip");
+  assert.equal(next.first.fullRequest, "unknown");
   const raw = [stripMarker, log, ...stripTrace].join("\n");
   assert.deepEqual(gpuiZoomReport([raw]).sessions[0].timeline[0].tiffStrip, entry.tiffStrip);
   const early = raw.replace(/^.*stage=Centered.*$/gm, "");
@@ -1614,7 +1618,11 @@ test("keeps cancelled TIFF work and its measured tail separate from completed ti
 
 test("rejects ambiguous, incomplete or out-of-order TIFF sessions without inferring them from HEIF or artifacts", () => {
   const raw = [log, stripMarker, ...stripTrace].join("\n");
-  const absent = text => assert.equal(gpuiZoomReport([text]).sessions[0].timeline?.[0]?.tiffStrip, undefined);
+  const absent = text => {
+    const session = gpuiZoomReport([text]).sessions[0];
+    assert.equal(session.timeline?.[0]?.tiffStrip, undefined);
+    assert.equal(session.first.fullRequest, "unknown");
+  };
   for (const extra of [stripMarker, "delivery=tiff_artifact id=full-1", ...stripTrace.slice(0, 5),
     stripTrace[6], stripTrace[10], stage(1, 270, "FullPixelsReady"),
     "preview_trace us=150 event=heif_request id=full-1 purpose=Selected",
@@ -1944,6 +1952,50 @@ function pairedCapture(count, change = 0) {
 }
 
 const compare = (...captures) => gpuiZoomReport(captures.map(c => JSON.stringify(c)), "zoom", { compare: true });
+
+test("keeps Core preview and Full admission separate before counting comparable zoom pairs", () => {
+  const a = pairedCapture(30), b = pairedCapture(30, 1);
+  const trace = (loupe, full) => [
+    "preview_trace us=1 event=request id=loupe-1",
+    `preview_trace us=2 event=${loupe} id=loupe-1 job=7`,
+    "preview_trace us=3 event=request id=full-1",
+    `preview_trace us=4 event=${full} id=full-1 job=8`,
+    "preview_trace dropped=0",
+  ];
+  for (const sample of [...a.samples, ...b.samples]) sample.trace = trace("hit", "enqueue");
+  a.samples[1].trace = trace("enqueue", "enqueue");
+  b.samples[2].trace = trace("hit", "hit");
+  b.samples[3].trace = trace("join_pending", "join_active");
+  b.samples[4].trace = undefined;
+  const { count, groups } = compare(a, b).byFormatAndDelay["JPG/0"];
+  assert.equal(count, 30);
+  assert.deepEqual(groups.map(g => [g.baseline.loupeRequest, g.candidate.loupeRequest, g.candidate.fullRequest,
+    g.samples?.length]), [
+    ["hit", "hit", "enqueue", 26], ["enqueue", "hit", "enqueue", 1], ["hit", "hit", "hit", 1],
+    ["hit", "join_pending", "join_active", 1], ["hit", "unknown", "unknown", 1],
+  ]);
+  const report = gpuiZoomReport([JSON.stringify(b)]);
+  const states = report.byFormatAndDelay["JPG/0"].byCoreRequest;
+  assert.equal(states["hit/enqueue"].count, 27);
+  assert.equal(states["join_pending/join_active"].count, 1);
+  assert.equal(states["unknown/unknown"].count, 1);
+  assert.equal(report.sessions[2].first.fullRequest, "hit");
+});
+
+test("leaves Core admission unknown on ambiguous, reversed or fallback events", () => {
+  const full = "preview_trace us=4 event=request id=full-1";
+  const hit = "preview_trace us=5 event=hit id=full-1 job=7";
+  const loupe = [full, hit].map(line => line.replace("full-1", "loupe-1"));
+  for (const lines of [[hit], [hit, full], [full, hit, hit], [full, full, hit],
+    [full, hit.replace("us=5", "us=3")], [full, hit.replace("us=5", "us=bad")],
+    [full.replace("event=request", "event=heif_request"), full, hit]]) {
+    const report = pairedCapture(1);
+    report.samples[0].trace = [...loupe, ...lines, "preview_trace dropped=0"];
+    const { first } = gpuiZoomReport([JSON.stringify(report)]).sessions[0];
+    assert.equal(first.loupeRequest, "hit");
+    assert.equal(first.fullRequest, "unknown");
+  }
+});
 
 test("keeps thumbnail-first, photo-first and untraced TIFF pairs separate", () => {
   const a = pairedCapture(3), b = pairedCapture(3, 1);

@@ -1221,10 +1221,22 @@ node tests/perf/gpui-zoom-report.mjs --compare --pan-step old-pan.json new-pan.j
 ```
 
 每对文件的会话数、输入次序与场景必须一致。清单、操作、退出检查和已有追踪的完整性会自动核对。
-每组先比较输入时的就绪率，未知覆盖不能计为未命中。再按两端各自的底图、Full、首个图层、适屏复用和预解码状态
+每组先比较输入时的就绪率，未知覆盖不能计为未命中。再按两端各自的底图、Full、首个图层、适屏复用、预解码和 Core 请求状态
 查看 `groups`。每组不足 30 对操作或 3 对会话时列出全部 `samples`。达到两项数量后同时给出
 首条、最慢条目及 `baselineMs`、`candidateMs`、`deltaMs`。差值为候选减基线，先逐次相减再取分位数。
 报告不推断操作系统和 NAS 缓存状态。应单列中断和失败记录，不能将有效样本的分位数作为自动放行结论。
+
+[Core 请求分组](research/2026-12-30-gpui-foreground.md#core-admission-in-matched-window-samples)用
+`loupeRequest`、`fullRequest` 区分底图和选中 Full。单版报告的 `byDelay` 和
+`byFormatAndDelay` 下，`byCoreRequest` 以“底图/Full”排列。两项都缺证据的整组返回 null。
+`hit` 表示复用通过版本检查的投影，`enqueue` 表示新排队，`join_pending` 和 `join_active`
+分别表示加入排队或执行中的任务。Full 的 `tiff_strip`、`heif` 须有可核对的原生会话。
+缺失或冲突记为 `unknown`。新排队仍可能在磁盘命中，GPUI 已解码像素也需独立核对。
+只改分组时可执行以下离线短测。
+
+```sh
+node --test --test-name-pattern='Core preview and Full|Core admission unknown|direct TIFF sends|out-of-order TIFF sessions|HEIF.*fallback' tests/perf/gpui-zoom-report.test.mjs
+```
 
 直接运行 `--perf-zoom` 留下的[原始窗口日志](research/2026-12-29-loupe-pan.md#replaying-raw-window-logs)
 也可逐份传入，每份只含一次运行。合并保留标准输出和错误输出。检查进程退出状态，

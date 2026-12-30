@@ -516,8 +516,10 @@ function loupeRequests(trace, measurements) {
       const us = Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
       if (kind === "full") pair.heif = !(kind in pair) && event === "heif_request" ? us : null;
       pair[kind] = kind in pair || event !== "request" ? null : us;
-    } else if (kind === "loupe" && ["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
-      pair.outcome = pair.outcome ? "unknown" : event;
+    } else if (["enqueue", "hit", "join_active", "join_pending"].includes(event)) {
+      const us = Number(/ us=(\d+)(?: |$)/.exec(line)?.[1]);
+      const field = kind + "Outcome";
+      pair[field] = field in pair || elapsedMs(pair[kind], us) === null ? "unknown" : event;
     }
     requests.set(id, pair);
   }
@@ -1019,7 +1021,7 @@ function selections(measurements, run, scenario, {
     const format = win32.extname(files?.[i] ?? "").slice(1).toUpperCase() || "unknown";
     return { run, selection, format, delay, base: base === "true", fullReady: ready === "true",
       ...targetAtInput(event),
-      loupeRequest: Number.isSafeInteger(pair.loupe) && pair.outcome ? pair.outcome : "unknown",
+      loupeRequest: Number.isSafeInteger(pair.loupe) ? pair.loupeOutcome ?? "unknown" : "unknown",
       loupeToFullRequestMs: elapsedMs(pair.loupe, pair.full),
       firstLayer,
       selectedToInputMs: elapsedMs(pair.Selected, pair.ZoomInput),
@@ -1045,8 +1047,21 @@ function selections(measurements, run, scenario, {
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
   if (navigation) navigation.neighborWork = neighborWork(all.slice(0, -1));
   const scan = scanSummary(measurements, end.offscreen_finished);
-  return { proxy, results: navigation ? all.slice(-1) : all, navigation,
-    timeline: timeline(all, requests, trace, senders), resources, scan };
+  const results = navigation ? all.slice(-1) : all;
+  const timings = timeline(all, requests, trace, senders);
+  for (const row of results) {
+    row.fullRequest = fullAdmission(requests.get(String(row.selection)), timings?.[row.selection - 1]);
+  }
+  return { proxy, results, navigation, timeline: timings, resources, scan };
+}
+
+// Direct sessions bypass the artifact queue. Require a verified session
+// and leave contradictory traces out of the ordinary hit and enqueue groups.
+function fullAdmission(pair, delivery) {
+  if (!pair) return "unknown";
+  if ("strip" in pair) return delivery?.tiffStrip ? "tiff_strip" : "unknown";
+  if (delivery?.heif) return "fullOutcome" in pair ? "unknown" : "heif";
+  return Number.isSafeInteger(pair.full) ? pair.fullOutcome ?? "unknown" : "unknown";
 }
 
 // A legacy capture or an unknown target cannot be counted as a miss or
@@ -1103,8 +1118,10 @@ function predecodeSource(row) {
 
 function summarizeDelay(rows) {
   const observed = rows.some(row => row.predecodedHit || row.predecodedJoin);
+  const admitted = rows.some(row => row.loupeRequest !== "unknown" || row.fullRequest !== "unknown");
   return { ...summarize(rows), byPreview: group(rows, row => row.preview, zoomSummary),
     byFirstLayer: group(rows, row => row.firstLayer, zoomSummary),
+    byCoreRequest: admitted ? group(rows, row => row.loupeRequest + "/" + row.fullRequest, zoomSummary) : null,
     byPredecode: observed ? group(rows, predecodeSource, zoomSummary) : null };
 }
 
@@ -1126,6 +1143,7 @@ function compareWindows(runs, sizes, scenario, proxy) {
   // With no base at input, a thumbnail and a photo can still win different
   // races. Keep mismatched pairs visible without pooling their latencies.
   const state = row => ({ base: row.base, fullReady: row.fullReady, firstLayer: row.firstLayer,
+    loupeRequest: row.loupeRequest, fullRequest: row.fullRequest,
     preview: row.preview, predecode: predecodeSource(row) });
   const key = ({ baseline, candidate }) =>
     JSON.stringify([state(baseline), state(candidate), "fit" in baseline, "rezoom" in baseline]);
