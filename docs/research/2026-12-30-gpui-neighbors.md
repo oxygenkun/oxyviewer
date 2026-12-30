@@ -568,3 +568,48 @@ times in µs, default / larger, were 52,742 / 40,058, 51,863 / 54,954,
 Three pairs favored each size. This test excludes source reads, compression,
 publication and GPUI. Keep the default buffer. It avoids another
 allocation increase without relying on a timing win from the call count.
+
+## Promoting the next Full call
+
+Start with `6f73d7fe`. In an isolated Core queue, seed only the
+D850 thumbnail. Dispatch a Full preload and join it with a Loupe
+request before the interim reply. Both received the same address
+and revision, and a single 8256 × 5504 result followed. Before this
+change the upgrade still used the original preload tier and left
+the foreground gate idle. This failed the selected-work assertion.
+
+Snapshot the highest live subscriber position at the handoff from
+Interim to the next Full call. Preserve any higher dispatched priority.
+Release the request lock before entering the foreground gate or calling
+the media layer. Keep the original token and revision. The real-camera
+test now passes with foreground protection. The ordinary queue test
+checks Nearby → Loupe → Nearby on withdrawal, then Loupe again on
+rejoin. Removing a waiter retains the other subscription. Both surviving
+waiters get the original job's reply. The five focused tests ran in
+2.81 s after compilation, including two opt-in camera tests.
+
+### Switching to a different selection
+
+This handoff requires a subscriber on the running job. Keep selection
+changes and late arrivals separate. On a GPUI Release replay with
+Z50 JPEG, D850, Z6 and 2043.ARW, each first drawable layer was a thumbnail.
+Times from input to viewport coverage in ms were 203.009, 733.255,
+639.632 and 832.075. The last three neighbor jobs were cancelled after
+4.130, 5.238 and 3.963 ms. The selected TIFF requests arrived 79.233
+and 53.096 ms after the old workers exited. The previous RAW did not
+enter a decoder. There were no active joins in this run.
+
+Two more isolated Release sessions used a 500 ms interval from the Z50
+to a second photo. The D850 preload ran 77.376 ms before cancellation
+and returned 1.964 ms later. Its selected viewport took 1464.10 ms.
+With the Sony RAW, the selected request reused the earlier development
+and the viewport took 1080.12 ms. Only the neighbor entered the native
+decoder. All three sessions closed with zero reads, leases, open jobs
+and dropped events. These single samples do not show a latency change.
+
+Never keep an old TIFF conversion alive just on a path match.
+The same-source lane serializes new conversions. D850 Full and
+Preview reserve 405,171,888 bytes together, and Z6 needs 269,585,584.
+Both exceed the 268,435,456 byte budget. The first selected Preview
+could wait for the entire conversion. The [RAW transfer](2026-12-29-native-browse.md#selecting-a-raw-during-development)
+requires a live, independently validated foreground consumer.

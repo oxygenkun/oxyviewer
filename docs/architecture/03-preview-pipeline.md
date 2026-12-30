@@ -201,9 +201,12 @@ viewport intent 被释放；已有 consumer 的任务按其余 scope 降级，�
 Grid 预取前后 6 行、filmstrip 前后 12 项。离开窗口的请求取消订阅，
 仍在新旧窗口交集中的 filmstrip 预加载保持进行，不因组件重复 render 重启。
 
-具体任务身份由 canonical path、source revision 和 semantic level 组成；相同请求无论尚在等待
-还是已经运行，通常只挂接新的 consumer。已取消的 active 请求不能接收新 consumer；
-附近任务升级为选中图时取消旧 token、迁移订阅者并重新以 loupe 优先级准入，避免继续等待旧 gate 优先级。
+具体任务身份由 canonical path、source revision 和 semantic level 组成。相同请求无论尚在等待
+还是已经运行，通常只挂接新的 consumer。已取消的 active 请求不能接收新 consumer。
+Thumbnail 和 Preview 从后台升为 Loupe 时可以取消旧 token，迁移订阅者后重新准入。
+运行中的 Full 保留原生产者。若首次调用交付 Interim，下一次调用开始前按仍在订阅的请求
+提高优先级。选中图此时已加入就按 Loupe 申请解码额度，并沿用前台保护。
+已进入原生调用的任务不重启。升级开始后加入的订阅者继续等待原任务。
 Thumbnail 的有效位置取当前各 scope 中最重要的 `(tier, rank)`；没有 scope 时才使用剩余 consumer
 最重要的初始位置。Thumbnail consumer 不再建立独立 request-id scope，避免初始 visible 优先级
 压住更新后的 nearby 排序。Preview/full 保留原有 scope/consumer 合并规则。

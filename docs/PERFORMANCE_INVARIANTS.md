@@ -117,6 +117,9 @@
   validAt，随后错误合并到同一个旧任务。当前按 canonical path/level 使用短生命周期 admission gate。
 - I/O 之后重新校验 selection、目录、generation 和取消状态；取锁前的检查不能代替提交前检查。
   入队期间即使已经释放 scheduling scope，也必须记住取消。
+- [选中图加入运行中的 Full](research/2026-12-30-gpui-neighbors.md#promoting-the-next-full-call)时保留同一个生产者和取消令牌。
+  返回 Interim 后，在请求锁内核对现有订阅者，只提高后续调用的优先级。
+  释放请求锁后再取得前台保护。已撤回的选中订阅不能为后台邻图提级。
 - [TIFF 和 HSP](research/2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority)沿用分派时的转换优先级。
   预读 Full 不得以当前图优先级排队。macOS 的 HSP 和 HEIF 在等待转码锁时、取锁后都要复查取消。
   [大幅 TIFF 的 Full](research/2026-12-30-gpui-cancel.md#staging-a-large-tiff) 先确认预算上限并取得临时文件租约，

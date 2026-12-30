@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.85 秒，GPUI 211 项、Core 41 项和媒体层 29 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.85 秒，GPUI 211 项、Core 42 项和媒体层 29 项通过，
 23 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
@@ -442,6 +442,12 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
+
+只改 [Full 临时图升级优先级](research/2026-12-30-gpui-neighbors.md#promoting-the-next-full-call)时，
+普通合并、撤回与再次提级已由上面的 `promoted_full_joins` 覆盖。需要实拍时，另跑
+`cargo test --locked --workspace --features oxy-core/contracts --lib -- joined_tiff_upgrade --ignored`。
+这项检查只需一张 D850 TIFF，复核队列中的订阅者、前台保护和最终尺寸。
+换图时已取消的任务按[独立的选择代次](research/2026-12-30-gpui-neighbors.md#switching-to-a-different-selection)核对。
 
 只改[首图前放大](research/2026-12-30-gpui-neighbors.md#holding-distant-reads-before-the-first-base)、
 远邻撤销、标签进度或分页时，下面第一组 14 项用时 1.25 秒。只改
@@ -463,7 +469,7 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
 ```
 
 只改离线解析时，可直接运行 `node --test tests/perf/{gpui-zoom-report,preview-work,zoom-smoke}.test.mjs`
-或按需选其中一个文件。在 Bash 或 Zsh 下三组共 114 项，无需打开应用或编译。
+或按需选其中一个文件。在 Bash 或 Zsh 下三组共 117 项，无需打开应用或编译。
 [同帧切图与滚轮](research/2026-12-30-gpui-neighbors.md#a-gesture-between-navigation-and-layout)
 沿用 `pnpm gpui:quality` 的胶片栏场景。
 

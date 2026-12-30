@@ -62,6 +62,16 @@ impl WorkRequest {
             .unwrap_or_else(|| schedule_position(PreviewPriority::Preload, u32::MAX))
     }
 
+    // A selected Full can join while the first media call is in flight.
+    // Only the next call can use that promotion without restarting work.
+    fn upgrade_position(&self, dispatched: SchedulePosition) -> SchedulePosition {
+        if self.source_revision.level == RenderLevel::Full {
+            dispatched.max(self.requested_position())
+        } else {
+            dispatched
+        }
+    }
+
     fn take_waiters_for_restart(&mut self, priority: PreviewPriority) -> Option<Vec<Waiter>> {
         if self.cancellation.is_cancelled()
             || (self.source_revision.level != RenderLevel::Full

@@ -202,7 +202,7 @@ impl RenderQueue {
         request: Arc<Mutex<WorkRequest>>,
         position: SchedulePosition,
     ) {
-        let _foreground = (position.tier <= 1).then(|| self.library.foreground.enter());
+        let mut foreground = (position.tier <= 1).then(|| self.library.foreground.enter());
         let (source_revision, valid_at, cancellation) = {
             let request = request
                 .lock()
@@ -297,27 +297,29 @@ impl RenderQueue {
             && result
                 .as_ref()
                 .is_ok_and(|result| result.satisfaction == Some(MediaSatisfaction::Interim));
-        if is_interim {
-            // Keep the request active after the displayable Interim
-            // reply. Its subscribers and cancellation token continue
-            // to own the no-Interim upgrade and its queue priority.
-            let mut active = request
-                .lock()
-                .expect("active preview request lock poisoned");
-            for waiter in &mut active.waiters {
-                if !waiter.interim_delivered {
-                    let _ = waiter.sender.send(accepted.clone());
-                    waiter.interim_delivered = true;
-                }
-            }
-            drop(active);
-        }
         let final_accepted = if is_interim {
+            let upgrade = {
+                let mut active = request
+                    .lock()
+                    .expect("active preview request lock poisoned");
+                for waiter in &mut active.waiters {
+                    if !waiter.interim_delivered {
+                        let _ = waiter.sender.send(accepted.clone());
+                        waiter.interim_delivered = true;
+                    }
+                }
+                active.upgrade_position(position)
+            };
+            // Keep both calls on the same token. Enter the foreground gate
+            // only after releasing the request lock, including on a join.
+            if upgrade.tier <= 1 {
+                foreground.get_or_insert_with(|| self.library.foreground.enter());
+            }
             match self.run_interim_upgrade(
                 app,
                 &source_revision,
                 valid_at,
-                priority_from_position(position),
+                priority_from_position(upgrade),
                 &cancellation,
             ) {
                 Ok(Some(projection)) => Ok(projection),
@@ -525,7 +527,7 @@ impl RenderQueue {
 #[cfg(test)]
 mod tests {
     use super::super::{
-        PreviewRequest,
+        PreviewIdentity, PreviewRequest, PreviewSubscription,
         tests::{take_loading, thumbnail_queue},
     };
     use super::*;
@@ -699,6 +701,93 @@ mod tests {
         assert!(app.shutdown(Duration::from_secs(3)));
     }
 
+    fn full_request(
+        queue: &RenderQueue,
+        app: &CoreRuntime,
+        path: &std::path::Path,
+        cache: &std::path::Path,
+        id: &str,
+        priority: PreviewPriority,
+    ) -> PreviewSubscription {
+        queue
+            .request(
+                app,
+                PreviewRequest {
+                    selection: None,
+                    request_id: id.into(),
+                    path: path.to_owned(),
+                    preview_dir: cache.to_owned(),
+                    level: RenderLevel::Full,
+                    priority,
+                    rank: 0,
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires the Nikon D850 TIFF"]
+    fn joined_tiff_upgrade_protects_the_selected_full_after_the_interim() {
+        use oxy_media::types::AssetKind;
+        let dir = tempfile::tempdir().unwrap();
+        let mut queue = thumbnail_queue(dir.path());
+        queue.lane = RenderLevel::Full;
+        let (app, events) = CoreRuntime::channel();
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/nikon_d850.tif");
+        let cache = dir.path().join("previews");
+        oxy_media::preview(
+            &path,
+            &cache,
+            RenderLevel::Thumbnail,
+            PreviewPriority::Visible,
+            AssetKind::Tiff,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        let request = |id: &str, priority| full_request(&queue, &app, &path, &cache, id, priority);
+
+        let (replay, first) = request("neighbor", PreviewPriority::Preload);
+        let initial = take_loading(&events, replay);
+        let Some(WorkerTask::Preview(key, active, position)) =
+            queue.work.0.lock().unwrap().start_task()
+        else {
+            panic!("missing producer");
+        };
+        assert_eq!(priority_from_position(position), PreviewPriority::Preload);
+        let (joined, second) = request("selected", PreviewPriority::Loupe);
+        assert_eq!(joined.unwrap().valid_at, initial.valid_at);
+        assert!(!queue.library.foreground.is_busy());
+        queue.run_preview(&app, key, active, position);
+        let protected = queue.library.foreground.is_busy();
+        let replies = [first, second].map(|receiver| {
+            let reply = receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap();
+            assert_eq!(reply.valid_at, initial.valid_at);
+            let interim = reply.result.unwrap();
+            assert_eq!(interim.satisfaction, Some(MediaSatisfaction::Interim));
+            interim.resource.unwrap().resource_id
+        });
+        assert_eq!(replies[0], replies[1]);
+        let full = events
+            .try_iter()
+            .find_map(|event| match event {
+                CoreEvent::ImageProjectionUpdated(p) if p.valid_at == initial.valid_at => p
+                    .result
+                    .filter(|r| r.satisfaction == Some(MediaSatisfaction::Satisfied)),
+                _ => None,
+            })
+            .expect("one producer must complete the upgrade");
+        assert_eq!((full.width, full.height), (8256, 5504));
+        let registry = oxy_media::shared_resource_registry();
+        registry.release(&replies[0]);
+        registry.release(&full.resource.unwrap().resource_id);
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert!(protected, "selected upgrade ran as background work");
+    }
+
     #[test]
     fn promoted_full_joins_the_active_producer_and_keeps_both_waiters() {
         let directory = tempfile::tempdir().unwrap();
@@ -706,22 +795,8 @@ mod tests {
         let (app, events) = CoreRuntime::channel();
         let path = directory.path().join("shared.png");
         image::RgbImage::new(8, 4).save(&path).unwrap();
-        let request = |id: &str, priority| {
-            queue
-                .request(
-                    &app,
-                    PreviewRequest {
-                        selection: None,
-                        request_id: id.into(),
-                        path: path.clone(),
-                        preview_dir: directory.path().join("previews"),
-                        level: RenderLevel::Full,
-                        priority,
-                        rank: 0,
-                    },
-                )
-                .unwrap()
-        };
+        let cache = directory.path().join("previews");
+        let request = |id: &str, priority| full_request(&queue, &app, &path, &cache, id, priority);
         let (replay, first) = request("first", PreviewPriority::Nearby);
         let initial = take_loading(&events, replay);
         let Some(WorkerTask::Preview(key, active, position)) =
@@ -729,7 +804,20 @@ mod tests {
         else {
             panic!("missing producer")
         };
+        let upgrade = || priority_from_position(active.lock().unwrap().upgrade_position(position));
+        assert_eq!(upgrade(), PreviewPriority::Nearby);
+        let _withdrawn = request("brief", PreviewPriority::Loupe);
+        assert_eq!(upgrade(), PreviewPriority::Loupe);
+        assert!(queue.cancel_request(
+            PreviewIdentity {
+                path: path.clone(),
+                level: RenderLevel::Full
+            },
+            "brief"
+        ));
+        assert_eq!(upgrade(), PreviewPriority::Nearby);
         let (promoted, second) = request("second", PreviewPriority::Loupe);
+        assert_eq!(upgrade(), PreviewPriority::Loupe);
         let promoted = promoted.unwrap();
         assert_eq!(promoted.valid_at, initial.valid_at);
         assert_eq!(promoted.state_revision, initial.state_revision);
