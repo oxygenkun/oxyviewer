@@ -544,9 +544,9 @@ Windows GPUI 在专用线程等待[可用内存通知](research/2026-12-30-windo
 最近邻按保留像素预检。[所有支持的邻图](research/2026-12-29-grid-work.md#checking-every-neighbor-after-the-read)
 读取后还须复核代次、交付尺寸和最新余额，因为这时适屏帧可能已经入缓存。
 最近邻按每像素 4 字节计算。[远邻 JPEG](research/2026-12-29-gpui-window.md#compressed-input-and-rgb-during-neighbor-conversion)
-按每像素 7 字节估算 RGB 源和 BGRA，其他远邻按每像素 4 字节。
-读取后、解码前，[所有远邻都要扣除压缩输入容量](research/2026-12-30-gpui-neighbors.md#input-capacity-before-a-distant-decode)，
-包括直接返回 RGBA、无需后续 RGB 转换的图像。
+按每像素 7 字节估算 RGB 源和 BGRA，读取后加上压缩缓冲容量。
+其他远邻按每像素 4 字节预检保留量。[D850 远邻命中](research/2026-12-30-gpui-neighbors.md#returning-to-a-distant-tiff)
+依赖这项区别。压缩输入与直接返回的 RGBA 可能短时共存，单独计量。
 原生解码已交给当前 Full 时不再做邻图转换。仍属预读的 RGB 源在
 [每块转换前](research/2026-12-29-gpui-window.md#losing-space-while-converting-a-neighbor)按实际方向和尺寸复核余额。
 [所有返回 RGB 的远邻](research/2026-12-30-gpui-neighbors.md#rgb-memory-during-predecode)还须计入压缩输入与源图的实际分配容量。

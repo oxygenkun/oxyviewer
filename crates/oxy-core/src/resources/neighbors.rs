@@ -92,14 +92,13 @@ pub fn admission(
     if kind == SKIP || available < 4 {
         return Admission::Skip;
     }
-    // The nearest photo keeps its retained-pixel allowance. Every distant
-    // decode holds its input alongside the pixels, even when the decoder
-    // returns RGBA directly. JPEG also needs RGB while BGRA tiles accumulate.
-    let max_pixels = if rank == 0 {
-        available / 4
+    // The nearest photo keeps its retained-pixel allowance. Farther JPEGs
+    // must also fit the RGB source while BGRA tiles accumulate. Include
+    // the compressed input as soon as the caller knows its capacity.
+    let max_pixels = if rank > 0 && kind == AssetKind::Jpeg {
+        available.saturating_sub(encoded_capacity) / 7
     } else {
-        let bytes_per_pixel = if kind == AssetKind::Jpeg { 7 } else { 4 };
-        available.saturating_sub(encoded_capacity) / bytes_per_pixel
+        available / 4
     };
     if size.is_some_and(|size| !fits(kind, size, max_pixels)) {
         return Admission::Skip;
@@ -215,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn distant_non_jpeg_admission_reserves_the_input_before_decode() {
+    fn distant_non_jpeg_admission_preserves_the_retained_pixel_budget() {
         let size = Some((4096, 2048).into());
         let smaller = Some((4096, 2047).into());
         let pixels = 4096 * 2048 * 4;
@@ -227,16 +226,14 @@ mod tests {
             (AssetKind::Png, Admission::Full),
             (AssetKind::Webp, Admission::Full),
         ] {
-            let check = |rank, free, input| admission(kind, rank, size, free, input);
-            assert_eq!(check(1, pixels, 0), accepted);
-            assert_eq!(check(1, pixels + encoded - 1, encoded), Admission::Skip);
+            // Counting the transient input against the retained output
+            // can turn a distant TIFF hit into a foreground decode.
+            assert_eq!(admission(kind, 1, size, pixels, encoded), accepted);
             assert_eq!(
-                admission(kind, 2, smaller, pixels + encoded - 1, encoded),
-                accepted
+                admission(kind, 1, size, pixels - 1, encoded),
+                Admission::Skip
             );
-            assert_eq!(check(1, pixels + encoded, encoded), accepted);
-            assert_eq!(check(1, pixels, usize::MAX), Admission::Skip);
-            assert_eq!(check(0, pixels, encoded), accepted);
+            assert_eq!(admission(kind, 2, smaller, pixels - 1, encoded), accepted);
         }
     }
 

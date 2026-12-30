@@ -821,12 +821,18 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
-  full_tile_source_matches_every_nikon distant_camera_tiff_skips_ --ignored --test-threads=1
+  full_tile_source_matches_every_nikon distant_camera_tiff_ --ignored --test-threads=1
 ```
 
 只改[远邻解码前的预算](research/2026-12-30-gpui-neighbors.md#input-capacity-before-a-distant-decode)时，
-先过滤 `resources::neighbors::tests`，无需相机样片。实拍只保留 `distant_camera_tiff_skips_`，
-用 D850 检查解码前压缩输入和 RGBA 的合计容量，用 Z6 检查解码后 RGB 与瓦片的重叠。
+先过滤 `resources::neighbors::tests`，无需相机样片。实拍只保留 `distant_camera_tiff_`，
+用 D850 验证临时输入和 RGBA 同时存在时仍可命中，用 Z6 检查解码后 RGB 与瓦片的重叠。
+
+涉及远邻是否解码时，再用[慢切后的 D850 命中](research/2026-12-30-gpui-neighbors.md#returning-to-a-distant-tiff)复核放大。
+在相机目录下取 A 为 `DSCF0075.JPG`、B 为 `canon_eos_800d.JPG`、C 为 `fujifilm_instax_mini_evo.JPG`、
+D 为 `nikon_d850.tif`。开启预览和租约追踪，按 A B B B A B B B C D 顺序运行 `tour` 一次，
+重复点击用于延长停留。检查第 4 次选择的 `neighbor=1` 与第 6 次的 `predecoded=hit`、焦点和视口时间。
+缺少远邻输入时不能归因于预算。重复点击用 `--tour` 报告，普通顺序放大不接受这种日志。
 
 日常短测使用空文件验证 RAW 取消，使用小像素缓冲验证空闲回收。只核对某条实拍路径时，
 可从下列两条命令中选一条，沿用工作区构建。第一条在临时目录中复制 `2043.ARW`，

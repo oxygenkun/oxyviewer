@@ -62,21 +62,24 @@ new control sessions.
 
 The RGB conversion check runs after decode. A Full PNG with an ICC
 profile can return RGBA directly, so that check never sees its input.
-After materializing any distant candidate, subtract the actual input
-capacity from the remaining speculative allowance before decoding. Keep
-the existing seven bytes per JPEG pixel and four for other formats.
+We tried subtracting the actual input capacity before decoding
+every distant candidate. The trial kept seven bytes per JPEG pixel
+and four for other formats. We withdrew the extra restriction after
+the [return test](#returning-to-a-distant-tiff) below.
 The nearest photo and a selected Full keep their existing allowances.
 
 In an isolated GPUI test, generate a Full preview of `nikon_d850.tif`.
 With a 4096 × 2048 RGBA neighbor resident, the 256 MiB cache had
 234,881,024 bytes free. The D850 output alone fit at 181,764,096 bytes.
 The 71,150,465-byte input brought the sum to 252,914,561 bytes, exceeding
-the available space by 18,033,537 bytes. The distant decode was skipped.
-A smaller distant candidate and the D850 in the nearest position were
-both eligible. A separate decode verified the actual RGBA allocation.
+the available space by 18,033,537 bytes. The trial skipped the decode.
+The final [D850 test](../../apps/desktop-gpui/src/loupe/warm.rs)
+decodes the artifact, publishes the RGBA buffer as a distant neighbor,
+checks that only that buffer reduces the remaining capacity and takes
+it back by path, content and geometry. The 32 MiB neighbor survives.
 Z6 also passed its existing RGB tile check. Six Core tests covered the
-exact boundary, a one-byte deficit and continued admission of a smaller
-candidate across TIFF, RAW, HEIF, PNG and WebP.
+retained-pixel boundary, a one-byte deficit and a smaller candidate
+across TIFF, RAW, HEIF, PNG and WebP.
 
 For a separate Release check, leave the EOS 800D and FX3 after about
 500 ms each, then zoom the D850. The initial and revised builds both
@@ -87,10 +90,54 @@ for the remaining photos. The D850 response and viewport took 16.55 and
 799.91 ms before, 16.51 and 249.85 ms after. The last selection stayed
 open for 800.03 and 1316.71 ms respectively. Both exits were clean.
 
-The isolated test prevents one overlapping allocation. The short tour
-did not exercise the changed rank. Do not attribute the callback
-difference to it. A comparison of RSS, GPU residency and the cost of a
-missed predecode needs a confirmed distant admission before switching.
+That short tour did not exercise the changed rank. The callback
+difference cannot be attributed to it. A pilot with consecutive clicks
+in the ordinary zoom runner finished with zero leases and reads but
+the report rejected the repeated selections. Exclude it and use the
+navigation runner, which records clicks separately from selections.
+
+### Returning to a distant TIFF
+
+Run [the ten-click tour](../PERF_E2E.md#网格与胶片栏快速检查) in
+independent temporary profiles with preview and lease traces. Visit
+DSCF0075, EOS 800D three times, DSCF0075 again, EOS 800D three times,
+Instax Mini Evo and D850. Consecutive clicks add 500 ms each without a
+new selection. Only the last photo receives the zoom input. The first
+visit to the 800D gives Core time to finish the D850 artifact. The second
+visit is selection 4. The small Instax is rank 0 and the D850 is rank 1.
+All four windows had 223,817,728 bytes free then, with the same 71,150,465
+input bytes and 181,764,096 RGBA bytes. They retrieved the same Full
+job within each session. The combined cost exceeded that allowance by
+29,096,833 bytes.
+
+| Order | Admission | D850 neighbor decode (ms) | Selected Full decode (ms) | Response (ms) | Focus and viewport (ms) | Peak RSS (bytes) |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| 1 | Retained pixels | 600.295 at rank 1 | Already prepared | 16.43 | 166.41 | 942637056 |
+| 2 | Subtract input | 615.488 at rank 0 | 571.95 | 16.56 | 666.60 | 942702592 |
+| 3 | Subtract input | 610.757 at rank 0 | 575.69 | 16.59 | 683.28 | 943456256 |
+| 4 | Retained pixels | 593.339 at rank 1 | Already prepared | 16.45 | 166.46 | 942866432 |
+
+The restriction moved the decode to the Instax selection. Both nearest
+attempts were stale by completion. The selected Full then needed its
+own decode. In the other two runs the distant decode completed in time
+and both selections reported a prepared hit. An earlier 800D hit
+differed in the first pair. Both windows in the reverse pair had that
+hit. The viewport penalty repeated and peak RSS did not fall. All
+four windows finished with zero leases, zero reads and no trace loss.
+
+In the rebuilt executable with the original rule restored, selection
+4 decoded the 71,150,465-byte input in 613.850 ms. Selection 6 reported
+a prepared hit. Response was 16.41 ms, focus and viewport 166.40 ms,
+peak RSS 973,733,888 bytes and the longest preview 316.66 ms. Exit
+leases, reads and dropped events were zero.
+
+Keep the original predecode rule. Charge retained RGBA to the shared
+cache and measure temporary input separately. Preserve the existing
+JPEG input check, post-decode RGB conversion checks and pressure
+responses. Revisit this case only if measured pressure warrants it
+or a selected Full can safely take a still-running TIFF decode. Any
+such change must check the actual input, complete source revision and
+geometry, cancellation and the foreground fallback.
 
 ## Distant thumbnails during zoom
 

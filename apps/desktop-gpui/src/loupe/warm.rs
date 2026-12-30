@@ -1407,7 +1407,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires nikon_d850.tif"]
-    fn distant_camera_tiff_skips_rgba_decode_when_only_output_fits() {
+    fn distant_camera_tiff_preserves_rgba_hit_when_only_output_fits() {
         let scratch = tempfile::tempdir().unwrap();
         let (result, bytes) = camera_tiff("nikon_d850.tif", scratch.path());
         let encoded = bytes.capacity();
@@ -1432,17 +1432,24 @@ mod tests {
         let free = cache.available(generation).unwrap();
         assert_eq!(free, LIMIT - 32 * 1024 * 1024);
         assert!(allowed(1, size.into(), 0));
-        assert!(!allowed(1, size.into(), encoded));
+        assert!(allowed(1, size.into(), encoded));
         assert!(allowed(2, (4096, 2048).into(), encoded));
         assert!(cache.contains(&paths[0]));
 
-        // Decode once as the nearest slot to verify the actual overlap.
-        assert!(allowed(0, size.into(), encoded));
+        let pending = cache
+            .publishing(generation, 1, paths[1].clone(), size, false)
+            .unwrap();
         let source = oxy_media::zoom_artifact_source(&bytes, &result, || false, || false).unwrap();
         assert_eq!(source.dimensions(), size);
         assert!(matches!(source, NativePixels::Rgba(_)));
-        let rgba = Pixels::Source(source).storage_bytes();
+        let pixels = Pixels::Source(source);
+        let rgba = pixels.storage_bytes();
         assert!(rgba <= free && encoded + rgba > free);
+        pending.put(&bytes, result.geometry, pixels);
+        assert_eq!(cache.available(generation), Some(free - rgba));
+        assert!(cache.contains(&paths[0]));
+        let hit = cache.take(&paths[1], &bytes, result.geometry).unwrap();
+        assert_eq!(hit.dimensions(), size);
         eprintln!("D850 input={encoded} rgba={rgba} free={free}");
     }
 
