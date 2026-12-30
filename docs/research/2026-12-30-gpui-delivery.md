@@ -243,3 +243,71 @@ upright dimensions and tile digests and consumed the published frames.
 Both inputs went to zero capacity before conversion. The combined
 capacities were 144,678,912 bytes for the Z50 and 168,000,000 bytes for
 the 200D. See the [focused command](../PERF_E2E.md#网格与胶片栏快速检查).
+
+## HIF in a 60 Hz window
+
+Use the same two Release binaries and photos as in the
+[offscreen comparison](#release-comparison) on the local SSD. Start
+a separate process and profile per run. Use `OXY_GPUI_BINARY` to
+select A or B and a different `OXY_GPUI_REPORT_DIR` per run.
+
+```sh
+OXY_GPUI_ATLAS=1 OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
+  node tests/perf/gpui-perf.mjs zoom 1 tests/fixtures/DSC00{449,511,526}.HIF
+```
+
+Two pilot pairs (AB, BA) gave 394.95 → 348.19 and 339.42 → 339.16 ms
+for the first viewport. The two unchanged A runs alone differed by
+55.53 ms. On the other inputs a delayed callback sometimes moved the
+input itself one frame. Keep the pilots separate, record actual input
+delay, compare both orders and inspect the first tile on slow runs.
+The measurements still end at the callback following layer construction.
+
+The separate main comparison alternated 15 AB and 15 BA pairs.
+All 180 inputs had a target layer before the recorded callback.
+All 60 windows closed with zero leases, pending reads and trace drops.
+There were no missing samples, failures or timeouts. For 449 the base
+was never ready at input. For 511 and 526 it was always ready. None
+had Full, focus or viewport ready at input. Times below are in ms.
+Input delay starts at selection. The other columns start at input.
+
+| File | Build | Input P50 / P95 | Response P50 / P95 | Focus P50 / P95 | Viewport P50 / P95 | First response / viewport | Worst response / viewport |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 449 | A | 0.18 / 0.36 | 126.43 / 177.87 | 348.52 / 562.82 | 348.64 / 562.82 | 115.65 / 426.79 | 180.71 / 588.65 |
+| 449 | B | 0.18 / 0.33 | 115.75 / 181.89 | 364.55 / 555.46 | 364.55 / 555.46 | 139.88 / 364.96 | 188.82 / 645.72 |
+| 511 | A | 66.64 / 66.70 | 16.64 / 16.70 | 183.31 / 200.00 | 183.31 / 200.00 | 16.63 / 166.62 | 16.76 / 200.01 |
+| 511 | B | 50.04 / 66.71 | 16.64 / 16.67 | 183.29 / 200.00 | 183.29 / 200.00 | 16.65 / 166.67 | 16.67 / 216.63 |
+| 526 | A | 150.02 / 166.66 | 16.65 / 16.66 | 66.63 / 83.30 | 66.63 / 83.30 | 16.65 / 66.64 | 16.68 / 83.31 |
+| 526 | B | 150.02 / 166.66 | 16.65 / 16.66 | 66.63 / 66.65 | 66.63 / 66.65 | 16.65 / 66.64 | 16.66 / 99.99 |
+
+The first and maximum focus times matched the respective viewport
+values. For 511, selection to viewport P50 / P95 was identical at
+233.33 / 250.00 ms despite the different input medians. For 526 it
+moved from 216.65 / 233.33 to 216.65 / 216.67 ms.
+
+### First HIF and the cost before cropping
+
+For 449, the viewport P95 increase from the offscreen runs did not
+recur. The median went up by 15.91 ms and the maximum by 57.07 ms.
+The paired medians were +0.98 ms for AB and +1.19 ms for BA. Splitting
+the pairs chronologically into three groups of ten gave −15.41,
++0.98 and +1.19 ms. Nine pairs were slower by more than one frame
+and eight were faster by more than one frame. Keep the first-image
+variance open.
+
+The [Apple ImageIO branch](../../crates/oxy-media/src/heif_service.rs)
+finishes its decode timer before cropping. Its median was 310 → 315 ms
+and P95 was 509 → 436 ms. In each build's worst viewport sample the
+decoder alone took 547 and 601 ms respectively. The two cases occurred
+in different pairs. From first native tile publication to the viewport
+callback P50 / P95 was 27.78 / 33.54 → 22.98 / 34.23 ms. The paired
+medians in that interval were −1.89 ms for AB and −0.17 ms for BA.
+No pair added a frame in that interval. First tile publication to merge
+P50 fell from 0.22 to 0.17 ms. Do not attribute the earlier wait to a
+specific component inside ImageIO without a separate measurement.
+
+Peak RSS fell by 5.56–42.17 MiB in all 30 pairs. P50 / P95 went from
+1,395.55 / 1,421.83 to 1,380.80 / 1,387.94 MiB. Process CPU moved
+from 1.12 / 1.19 to 1.08 / 1.12 s and wall time from 1.15 / 1.33 to
+1.13 / 1.33 s. Retain the memory change. Zoom latency remains
+unqualified for the first photo.
