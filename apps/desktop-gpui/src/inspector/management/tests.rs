@@ -191,6 +191,95 @@ fn mark_batch_wakes_deferred_summaries_when_an_oversized_label_is_replaced() {
 }
 
 #[test]
+fn refilling_the_first_paths_cannot_hide_waiting_marks_or_tags() {
+    let (tx, wake) = async_channel::bounded(1);
+    let inbox = Inbox::new(tx);
+    let selected = Path::new("selected.jpg");
+    let add = |name: &str, revision| {
+        inbox.projection(colored_mark(name, revision, 1), None);
+        inbox.tags_changed(name.into(), None);
+    };
+    let early = |i| format!("a-{i:04}.jpg");
+    let late = |i| format!("z-{i:04}.jpg");
+    for i in 0..MARK_BATCH - 1 {
+        add(&late(i), 1);
+    }
+    // The selected path arrives again after every turn, as do all
+    // paths that would fill the rest of the batch in lexical order.
+    for revision in 1..=4 {
+        add("selected.jpg", revision);
+        for i in 0..MARK_BATCH - 1 {
+            add(&early(i), revision);
+        }
+        if revision == 2 {
+            add(&late(4), 5);
+            add(&late(4), 3);
+        }
+        wake.try_recv().unwrap();
+        let batch = inbox.take(Some(selected)).unwrap();
+        assert_eq!(batch.projections.entries.len(), MARK_BATCH);
+        assert_eq!(batch.tags.entries.len(), MARK_BATCH);
+        assert_eq!(
+            batch.projections.entries[selected].0.state_revision,
+            revision
+        );
+        assert!(batch.tags.entries.contains_key(selected));
+        for i in 0..MARK_BATCH - 1 {
+            let path = PathBuf::from(if revision == 2 { late(i) } else { early(i) });
+            let expected = if revision == 2 {
+                if i == 4 { 5 } else { 1 }
+            } else {
+                revision
+            };
+            assert_eq!(batch.projections.entries[&path].0.state_revision, expected);
+            assert!(batch.tags.entries.contains_key(&path));
+        }
+        if revision == 2 {
+            assert!(wake.is_full());
+        }
+    }
+    assert!(wake.is_empty());
+    assert!(inbox.take(None).is_none());
+}
+
+#[test]
+fn waiting_paths_keep_their_budget_when_the_selection_changes() {
+    let inbox = Inbox::new(async_channel::bounded(1).0);
+    let add = |path, revision, size| inbox.projection(colored_mark(path, revision, size), None);
+    add("a", 1, MARK_BATCH_BYTES);
+    add("y", 1, 1);
+    add("z", 1, 1);
+    assert_eq!(inbox.take(None).unwrap().projections.entries.len(), 1);
+    add("a", 2, 1);
+    add("b", 2, 1);
+    add("y", 2, MARK_BATCH_BYTES / 2);
+    add("z", 3, MARK_BATCH_BYTES / 2);
+
+    // A waiting path can become the selection. The first waiting
+    // ordinary mark no longer fits next to it, even though a and b do.
+    let next = inbox.take(Some(Path::new("z"))).unwrap().projections;
+    assert_eq!(next.entries.len(), 1);
+    assert_eq!(next.entries[Path::new("z")].0.state_revision, 3);
+    assert!(next.bytes <= MARK_BATCH_BYTES);
+    add("a", 3, MARK_BATCH_BYTES / 2);
+    let next = inbox.take(Some(Path::new("b"))).unwrap().projections;
+    assert_eq!(next.entries.len(), 2);
+    assert!(next.entries.contains_key(Path::new("b")));
+    assert_eq!(next.entries[Path::new("y")].0.state_revision, 2);
+    assert!(next.bytes <= MARK_BATCH_BYTES);
+    let last = inbox.take(None).unwrap().projections;
+    assert_eq!(last.entries.len(), 1);
+    assert_eq!(last.entries[Path::new("a")].0.state_revision, 3);
+    assert_eq!(
+        last.bytes,
+        size_of::<(PathBuf, (MarkUpdate, EditReceipt))>()
+            + last.entries.first_key_value().unwrap().0.capacity()
+            + MARK_BATCH_BYTES / 2
+    );
+    assert!(inbox.take(None).is_none());
+}
+
+#[test]
 fn later_tag_edits_cannot_postpone_summaries_indefinitely() {
     let (tx, _wake) = async_channel::bounded(1);
     let inbox = Inbox::new(tx);

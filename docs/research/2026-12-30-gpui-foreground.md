@@ -484,3 +484,59 @@ read or UI lease remained. First grid callbacks took 236.95 and
 488,308,736 and 506,003,456 bytes. This ordinary browsing check
 did not inject failures. One pair with uncontrolled file caches
 cannot establish a change in speed or memory use.
+
+## Repeated changes to the first paths
+
+A [bounded GPUI inbox](../../apps/desktop-gpui/src/inspector/management.rs)
+used to start at the first path in sort order on every turn. In the
+[regression](../../apps/desktop-gpui/src/inspector/management/tests.rs),
+queue 255 paths starting with z, one selected photo and 255 paths
+starting with a. Provide both a mark and a tag change for each.
+After every turn, update the selected photo and all 255 early paths
+again. The old second turn delivered none of the 255 waiting paths.
+The same pattern can repeat while updates continue.
+
+Keep the unserved paths together across turns. Replace a pending
+revision in its own group. Each turn admits the selection from either
+group first. It uses any remaining room for waiting paths, then new
+ones. Only the admitted prefixes need combining. Each channel still
+uses one budget of 256 paths or 128 KiB. A single oversized item can
+still occupy its turn. Ordinary work requires some remaining capacity.
+
+All 255 waiting paths now arrive on turn two. A newer revision followed
+by a stale one kept the newer mark. Turn three delivered the latest
+early revisions. All four turns included the selected photo. A separate
+test changed selection between the two groups with half-budget colors,
+checking that both groups shared the byte limit. In the isolated
+512-path edit window, 515 refreshes arrived in 1,103 ms and no worker
+was left waiting for a receipt. These checks exercise order and
+accounting, independent of display timing.
+
+### What the two-photo scan exercised
+
+In Release on the same M1, open the 800D and A7R IIIA JPEGs in that
+order at 0 and 50 ms. Stage 256 links per input on the same volume
+for indexing and tag reads. Run the old binary (A), then B with the
+queue change, followed by B and A. Each process used its own profile.
+No dropped trace entries or outstanding read or UI leases remained.
+
+| Version | Directory event (ms) | First viewport (ms) | Second viewport (ms) | Foreground (ms) | Tags (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 3.36 | 544.79 | 422.76 | 1267.73 | 1881.47 |
+| B | 338.11 | 804.60 | 726.47 | 1849.69 | 2437.75 |
+| B | 318.37 | 1104.48 | 1677.19 | 3144.64 | 2710.19 |
+| A | 4.26 | 951.97 | 1079.49 | 2352.90 | 2100.03 |
+
+Both B runs were slower. Compilation overlapped the first A run and
+system load was variable. More importantly, this version of the
+[offscreen setup](../../apps/desktop-gpui/src/diagnostics/offscreen.rs)
+observed the Core event stream without starting the UI tasks that
+receive the selection and drain the inbox. The new scheduling order
+in `Inbox::take` was never exercised. Keep these figures for the
+scan investigation. They cannot compare delivery policies.
+
+A separate B then A window check without the scan ran both receivers.
+The first viewport took 720.92 and 805.35 ms, the second 533.32 and
+433.32 ms respectively. This small input does not force a backlog.
+Keep the change for progress in the controlled test. Concurrent
+window latency remains unverified.

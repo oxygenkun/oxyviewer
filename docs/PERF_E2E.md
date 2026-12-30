@@ -898,12 +898,14 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 ```
 
 改动网格通知或标记交付时，用包含 `quality-check` 的构建检查实际事件双通道和
-[4,096 条标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)。仅改分批策略时可单跑最后一项。
+[4,096 条标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)。只改
+[等待顺序](research/2026-12-30-gpui-foreground.md#repeated-changes-to-the-first-paths)时，
+可只保留最后一行的三个过滤词，覆盖持续补入、切换选择和容量核算。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
   --lib --bin oxyviewer-gpui -- selected_metadata_and_inbox standalone_video_keeps_metadata \
-  selection_precedes_a_backlog
+  selection_precedes_a_backlog refilling_the_first_paths waiting_paths_keep
 ```
 
 只改[内存压力处理](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)时，可用

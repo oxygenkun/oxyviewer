@@ -81,6 +81,9 @@ fn color_bytes((mark, _): &(MarkUpdate, EditReceipt)) -> usize {
 }
 
 struct MarkBatch<T> {
+    // Keep the unserved part of a burst ahead of new paths. Replacements
+    // retain their existing position, even when the path sorts last.
+    waiting: BTreeMap<PathBuf, T>,
     entries: BTreeMap<PathBuf, T>,
     bytes: usize,
 }
@@ -88,6 +91,7 @@ struct MarkBatch<T> {
 impl<T> Default for MarkBatch<T> {
     fn default() -> Self {
         Self {
+            waiting: BTreeMap::new(),
             entries: BTreeMap::new(),
             bytes: 0,
         }
@@ -96,16 +100,25 @@ impl<T> Default for MarkBatch<T> {
 
 impl<T> MarkBatch<T> {
     fn turns(&self) -> usize {
-        self.entries
-            .len()
+        let count = self.waiting.len() + self.entries.len();
+        count
             .div_ceil(MARK_BATCH)
             .max(self.bytes.div_ceil(MARK_BATCH_BYTES))
-            .min(self.entries.len())
+            .min(count)
+    }
+
+    fn get(&self, path: &Path) -> Option<&T> {
+        self.waiting.get(path).or_else(|| self.entries.get(path))
     }
 
     fn insert(&mut self, path: PathBuf, value: T, extra: fn(&T) -> usize) {
         // Replacing an entry retains the original key and its allocation.
-        match self.entries.entry(path) {
+        let entries = if self.waiting.contains_key(&path) {
+            &mut self.waiting
+        } else {
+            &mut self.entries
+        };
+        match entries.entry(path) {
             Entry::Vacant(entry) => {
                 self.bytes += size_of::<(PathBuf, T)>() + entry.key().capacity() + extra(&value);
                 entry.insert(value);
@@ -119,31 +132,45 @@ impl<T> MarkBatch<T> {
     }
 
     fn defer(&mut self, selected: Option<&Path>, extra: fn(&T) -> usize) -> Self {
-        if self.entries.len() <= 1 || self.turns() <= 1 {
+        if self.turns() <= 1 {
+            self.entries.append(&mut self.waiting);
             return Self::default();
         }
-        let selected = selected.and_then(|p| self.entries.remove_entry(p));
-        let mut count = usize::from(selected.is_some());
-        let mut bytes = selected.as_ref().map_or(0, |(key, value)| {
-            size_of::<(PathBuf, T)>() + key.capacity() + extra(value)
-        });
-        let next = self.entries.iter().find_map(|(key, value)| {
-            let cost = size_of::<(PathBuf, T)>() + key.capacity() + extra(value);
-            if count == MARK_BATCH || (count != 0 && bytes + cost > MARK_BATCH_BYTES) {
-                return Some(key.clone());
-            }
-            count += 1;
-            bytes += cost;
-            None
-        });
-        let entries = next.map_or_else(BTreeMap::new, |key| self.entries.split_off(&key));
-        self.entries.extend(selected);
-        let remaining = self.bytes - bytes;
-        self.bytes = bytes;
-        Self {
-            entries,
-            bytes: remaining,
+
+        let mut rest = std::mem::take(self);
+        if let Some((path, value)) = selected.and_then(|p| {
+            rest.waiting
+                .remove_entry(p)
+                .or_else(|| rest.entries.remove_entry(p))
+        }) {
+            self.insert(path, value, extra);
         }
+
+        // Split at most one prefix from each group. Never rebuild the
+        // whole backlog or move a receipt into both groups.
+        let mut count = self.entries.len();
+        for paths in [&mut rest.waiting, &mut rest.entries] {
+            let next = paths.iter().find_map(|(key, value)| {
+                let cost = size_of::<(PathBuf, T)>() + key.capacity() + extra(value);
+                if count == MARK_BATCH || (count != 0 && self.bytes + cost > MARK_BATCH_BYTES) {
+                    return Some(key.clone());
+                }
+                count += 1;
+                self.bytes += cost;
+                None
+            });
+            let tail = next.map_or_else(BTreeMap::new, |key| paths.split_off(&key));
+            self.entries.append(paths);
+            *paths = tail;
+            if !paths.is_empty() {
+                break;
+            }
+        }
+        if rest.waiting.is_empty() {
+            std::mem::swap(&mut rest.waiting, &mut rest.entries);
+        }
+        rest.bytes -= self.bytes;
+        rest
     }
 }
 
@@ -244,12 +271,6 @@ impl Inbox {
     fn take(&self, selected: Option<&Path>) -> Option<Changes> {
         let mut pending = self.pending.lock().unwrap();
         let mut batch = pending.take()?;
-        if batch.mark_batches() <= 1 {
-            // A shorter replacement may have removed the remaining byte debt.
-            batch.redraw |= batch.resume_summaries_after.is_some_and(|turns| turns > 0);
-            return Some(batch);
-        }
-
         // Leave unsent paths in the same inbox so newer revisions can
         // replace them. Progress and configuration always go in this turn.
         let mut rest = Changes {
@@ -257,7 +278,12 @@ impl Inbox {
             tags: batch.tags.defer(selected, |_| 0),
             ..Default::default()
         };
-        rest.redraw = !rest.tags.entries.is_empty();
+        if rest.mark_batches() == 0 {
+            // A shorter replacement may have removed the remaining byte debt.
+            batch.redraw |= batch.resume_summaries_after.is_some_and(|turns| turns > 0);
+            return Some(batch);
+        }
+        rest.redraw = rest.tags.turns() > 0;
         // Even identical marks must wake a deferred cursor. Later arrivals
         // cannot extend the wait or consume the next admission.
         if let Some(turns) = batch.resume_summaries_after {
@@ -332,7 +358,6 @@ impl Inbox {
         self.accumulate(|changes| {
             if changes
                 .projections
-                .entries
                 .get(&path)
                 .is_none_or(|(old, _)| old.state_revision < update.state_revision)
             {
