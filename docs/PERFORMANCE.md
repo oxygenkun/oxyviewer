@@ -446,6 +446,11 @@ session keeps no Full PNG. Repeated visits can read the source again.
 Three window pairs on APFS gave first-visit viewport times of
 716.66–783.53 → 33.28–233.33 ms for the D850 at 50 ms, and
 133.33–166.65 → 16.64–16.67 ms for the Z6 at 150 ms.
+If centered zoom arrives after the strip starts, [prioritize unread
+tiles](research/2026-12-30-gpui-neighbors.md#zoom-arriving-between-tiff-reads)
+once. On a repeated D850 visit, this reduced viewport wait from
+183–200 ms to 33 ms. With fresh APFS clones one Z6 replay stalled
+after input feedback. The retry completed. Keep the failed run separate.
 
 A centered 100% [TIFF upgrade](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
 can borrow the idle JPEG helper for the ICC conversion of an uncropped

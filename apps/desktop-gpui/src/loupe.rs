@@ -1089,9 +1089,11 @@ impl Viewer {
             dimensions = Some(dims);
             let mut layer = layer;
             let kind = self.session.current().and_then(AssetKind::from_path);
-            if matches!(kind, Some(AssetKind::Raw | AssetKind::Tiff))
+            // A TIFF strip can still prioritize unread tiles after Begin.
+            // Artifact upgrades take just one snapshot before delivery.
+            if (kind == Some(AssetKind::Tiff)
+                || (kind == Some(AssetKind::Raw) && self.loupe.size.is_none()))
                 && self.loupe.started.is_some()
-                && self.loupe.size.is_none()
                 && !self.loupe.done
             {
                 self.services

@@ -91,6 +91,14 @@ impl TileLayout {
     }
 }
 
+fn last_tile(width: u32, region: Region) -> usize {
+    tile_index(
+        width,
+        (region.x + region.w).saturating_sub(1),
+        (region.y + region.h).saturating_sub(1),
+    )
+}
+
 // The selected view chooses the order once, after the pixel source is known.
 fn delivery_rects<F: FnMut(LoupeStage)>(
     layout: TileLayout,
@@ -101,13 +109,7 @@ fn delivery_rects<F: FnMut(LoupeStage)>(
     let target = initial.map(|view| view.regions(size)).filter(|(focus, _)| {
         // Prepared hits that already deliver the focus within two batches
         // finish sooner in row order. Begin occupies the first queue slot.
-        !layout.prepared
-            || tile_index(
-                size.0,
-                (focus.x + focus.w).saturating_sub(1),
-                (focus.y + focus.h).saturating_sub(1),
-            ) + 1
-                >= 2 * LARGE_TILE_SLOTS
+        !layout.prepared || last_tile(size.0, *focus) + 1 >= 2 * LARGE_TILE_SLOTS
     });
     // Partition coordinates only. Leave conversion and admission lazy,
     // with no tile copies, extra queue or tracking once the job starts.
@@ -134,6 +136,42 @@ fn delivery_rects<F: FnMut(LoupeStage)>(
             _ => {}
         }
         tile_rects(size).filter(move |tile| rank(tile) == pass)
+    })
+}
+
+// Each TIFF tile is an independent source read. Start immediately in row
+// order. If the first confirmed 100% view arrives between reads, prioritize
+// the untouched suffix once. Never read or enqueue a tile a second time.
+fn strip_rects(
+    size: (u32, u32),
+    mut view: impl FnMut() -> Option<CenteredActual>,
+    completed: impl FnMut(LoupeStage),
+) -> impl Iterator<Item = (u32, u32, u32, u32)> {
+    let mut rows = tile_rects(size).enumerate();
+    let mut select = Some(completed);
+    let mut ranked = None;
+    std::iter::from_fn(move || {
+        if ranked.is_none() {
+            let (sent, next) = rows.next()?;
+            let Some(target) = select.as_ref().and_then(|_| view()) else {
+                return Some(next);
+            };
+            let completed = select.take().expect("first centered target");
+            let (focus, _) = target.regions(size);
+            if focus.w == 0 || focus.h == 0 || sent > last_tile(size.0, focus) {
+                // Already covered. Do not report a second focus completion.
+                return Some(next);
+            }
+            let layout = TileLayout {
+                size,
+                prepared: false,
+            };
+            ranked = Some(
+                delivery_rects(layout, Some(target), completed)
+                    .filter(move |&(x, y, _, _)| tile_index(size.0, x, y) >= sent),
+            );
+        }
+        ranked.as_mut()?.next()
     })
 }
 
@@ -209,16 +247,13 @@ impl Job {
             LoupeTiffFull::Strip(strip, token) => {
                 // Camera quality probes also require delivery evidence without tracing.
                 println!("delivery=tiff_strip id=full-{id}");
-                let layout = TileLayout {
-                    size: strip.dimensions(),
-                    prepared: false,
-                };
+                let size = strip.dimensions();
                 let cancelled = || self.cancelled(app, selected, Some(token));
                 self.send_frames(
                     app,
                     selected,
-                    layout,
-                    selected.upgrade_view(id),
+                    size,
+                    strip_rects(size, || selected.upgrade_view(id), |stage| stage.record(id)),
                     Some(token),
                     |x, y, w, h| strip.bgra_frame(x, y, w, h, cancelled),
                 )
@@ -483,8 +518,10 @@ impl Job {
         self.send_frames(
             app,
             selected,
-            TileLayout::from_pixels(&pixels),
-            target,
+            pixels.dimensions(),
+            delivery_rects(TileLayout::from_pixels(&pixels), target, |stage| {
+                stage.record(id);
+            }),
             None,
             |x, y, w, h| pixels.next_frame(x, y, w, h),
         )
@@ -494,17 +531,16 @@ impl Job {
         &self,
         app: &OxyApp,
         selected: &Selection,
-        layout: TileLayout,
-        target: Option<CenteredActual>,
+        size: (u32, u32),
+        rects: impl Iterator<Item = (u32, u32, u32, u32)>,
         token: Option<&CancellationToken>,
         mut frame: impl FnMut(u32, u32, u32, u32) -> Result<image::Frame, oxy_media::MediaError>,
     ) -> Result<(), String> {
         let id = self.request.id;
-        let (width, height) = layout.size;
+        let (width, height) = size;
         checked(width, height)?;
         let send = |update| self.send_bounded(app, selected, update, LARGE_TILE_SLOTS, token);
         send(Update::Begin(width, height))?;
-        let rects = delivery_rects(layout, target, |stage| stage.record(id));
         for (index, (x, y, w, h)) in rects.enumerate() {
             if self.cancelled(app, selected, token) {
                 return Err("Cancelled".into());
@@ -627,6 +663,57 @@ mod tests {
         assert_eq!(&columns[..4], &[11, 12, 10, 13]);
         columns.sort_unstable();
         assert!(columns.into_iter().eq(0..25));
+    }
+
+    #[test]
+    fn tiff_prioritizes_only_unread_tiles_when_zoom_arrives_between_reads() {
+        for size in [(8256, 5504), (6048, 4024)] {
+            let original: Vec<_> = tile_rects(size).collect();
+            let target = CenteredActual::new((1234., 916.), 2.).unwrap();
+            let (focus, viewport) = target.regions(size);
+            let last = last_tile(size.0, focus);
+            for prefix in 0..=original.len() {
+                let sent = std::cell::Cell::new(0);
+                let mut stages = Vec::new();
+                let mut observed = false;
+                let actual: Vec<_> = strip_rects(
+                    size,
+                    || {
+                        assert!(!observed, "later views cannot move the target");
+                        observed = sent.get() == prefix;
+                        observed.then_some(target)
+                    },
+                    |stage| stages.push((stage, sent.get())),
+                )
+                .inspect(|_| sent.set(sent.get() + 1))
+                .collect();
+                if prefix > last {
+                    assert_eq!(actual, original);
+                    assert!(stages.is_empty());
+                    continue;
+                }
+                let mut expected = original.clone();
+                let rank = |&(x, y, w, h): &(u32, u32, u32, u32)| {
+                    let outside = |r: Region| {
+                        x >= r.x + r.w || y >= r.y + r.h || x + w <= r.x || y + h <= r.y
+                    };
+                    usize::from(outside(focus)) + usize::from(outside(viewport))
+                };
+                expected[prefix..].sort_by_key(rank);
+                assert_eq!(actual, expected, "size {size:?}, sent {prefix}");
+                let covered = |group| {
+                    prefix
+                        + actual[prefix..]
+                            .iter()
+                            .take_while(|tile| rank(tile) <= group)
+                            .count()
+                };
+                assert!(matches!(stages.as_slice(), [
+                    (LoupeStage::CenteredFocusSent, n),
+                    (LoupeStage::CenteredViewportSent, m),
+                ] if *n == covered(0) && *m == covered(1)));
+            }
+        }
     }
 
     #[test]

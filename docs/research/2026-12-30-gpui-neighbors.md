@@ -967,3 +967,76 @@ Both versions drained. The figures are single samples.
   Camera service Full took 457.033 / 58.629 ms for D850 / Z6. The existing
   Metal baseline, video probe and 40 tile checks passed. Windows, remote
   performance and physical display latency remain unmeasured.
+
+## Zoom arriving between TIFF reads
+
+With a recent Fit the native reader can send several tiles before the input.
+On the sixth selection of the first strip experiment, it was still working
+through the top rows while the exact center was known. Keep sending in row
+order until the first confirmed centered 100% target. For independent strip
+reads only, rank the remaining positions once and skip the already sent
+row prefix. No allocation of another raster, restart, or reorder of issued
+reads. Keep ordinary artifact delivery unchanged. Check all 55 + 25
+possible prefix lengths for the two camera dimensions, including a complete
+focus and the end of the stream.
+
+Measure B (`c9e02884`) → C (one opportunity to prioritize the remaining
+reads). Reuse the first B zoom session and B pan session, then run C,
+B, C, C, B, and a C pan session. Same machine, profile isolation, inputs,
+timing proxies and units as [the original pairs](#window-pairs-for-the-strip).
+All focus times match viewport times except the third B Z50, whose focus
+took 465.37 ms. No warm Full hits. Input-time viewport and Full readiness
+were 9/18 → 8/18 on TIFF. The first C visit to Z6 missed. The first C
+process took 4.81 s, compared with the other two at 2.55 s each.
+
+| File | Requested | Actual input | Response | Viewport | Full merge |
+|---|---:|---|---|---|---|
+| Z50 | 0 | 0.88 / 1 / 0.16 → 0.72 / 0.15 / 0.15 | 130.3 / 128 / 132.03 → 137.47 / 138.58 / 132.87 | 313.64 / 311.32 / 482.03 → 348.82 / 321.95 / 299.55 | 348.0 / 353.41 / 527.39 → 383.1 / 337.49 / 323.6 |
+| D850 | 50 | 50.03 / 50.01 / 66.68 → 50 / 50.02 / 50.02 | 16.6 / 16.65 / 16.64 → 16.65 / 16.63 / 16.64 | 33.28 / 33.32 / 33.31 → 183.32 / 33.32 / 33.31 | 521.4 / 523.71 / 542.44 → 1356.36 / 522.67 / 521.63 |
+| Z6 | 150 | 150.02 / 150.01 / 150.03 → 150.02 / 150 / 166.66 | 16.65 / 16.66 / 16.65 → 16.64 / 16.66 / 16.64 | 16.65 / 16.66 / 16.65 → 349.97 / 16.66 / 16.64 | 66.16 / 76.08 / 75.18 → 636.75 / 75.65 / 75.19 |
+| D850 | 500 | 500.01 / 500.01 / 516.64 → 500.02 / 516.66 / 500.01 | 16.62 / 16.65 / 16.66 → 16.64 / 16.65 / 16.66 | 16.62 / 16.65 / 16.66 → 16.64 / 16.65 / 16.66 | 480.2 / 481.43 / 497.99 → 472.82 / 477.14 / 480.12 |
+| Z6 | 0 | 0.82 / 1.07 / 0.96 → 0.94 / 0.94 / 0.93 | 15.81 / 15.57 / 15.67 → 15.7 / 15.7 / 15.7 | 32.49 / 32.21 / 32.34 → 32.35 / 32.34 / 32.34 | 44.3 / 44.66 / 49.18 → 45.41 / 44.49 / 44.44 |
+| D850 | 50 | 50.01 / 66.67 / 66.68 → 50.01 / 66.67 / 50 | 16.65 / 16.65 / 16.64 → 16.64 / 16.65 / 16.65 | 200 / 183.34 / 183.33 → 33.31 / 33.32 / 33.33 | 460.84 / 458.34 / 491.59 → 454.23 / 453.24 / 454.18 |
+| Z6 | 150 | 166.65 / 166.65 / 150.02 → 166.67 / 166.65 / 166.65 | 16.66 / 16.64 / 16.64 → 16.63 / 16.66 / 16.66 | 16.66 / 16.64 / 16.64 → 16.63 / 16.66 / 16.66 | 49.63 / 49.63 / 59.02 → 49.54 / 49.62 / 49.51 |
+| D850 pan | 0 | 0.14 → 0.17 | 132.17 → 128.69 | 165.5 → 162.03 | 626.73 → 651.03 |
+| Z6 pan | 50 | 66.64 → 66.66 | 16.63 → 16.66 | 16.63 → 16.66 | 69.91 → 70.2 |
+
+On visit six the first tile was already sent at 31.129 / 30.713 / 31.112 ms.
+The remaining focus and viewport tiles were all sent within 23.548 /
+25.409 / 23.747 ms of the zoom input. Outward and return pans in C took
+16.67 / 16.64 ms on D850 and 16.65 / 16.65 ms on Z6. The three C zoom runs
+peaked at 823 / 823 / 824 MiB RSS. The Z50 first response in C was slower
+by 7.17 / 10.58 / 0.84 ms than the three B samples. The change runs only
+on TIFF and the first JPEG precedes selection of either TIFF. Keep the
+first-image variation visible.
+
+### New file identities
+
+In the first C run, the Z6 worker spent 131.1 ms before sending a tile.
+The other two took about 2 ms. Repeat the Z50 → D850 → Z6 sequence
+with a new APFS copy-on-write clone of each TIFF in a temporary directory
+for every process. Use the same names and move each test directory aside
+after exit. This changes file identities. It does not flush storage caches
+or prove a physical disk read. A is the original PNG build, B the first
+strip build and C the version that can prioritize unread tiles. Use
+the same 50 / 150 ms target delays. Times below are in ms.
+
+| Run | D850 response / focus / viewport | Z6 response / focus / viewport | D850 / Z6 Full merge | Peak RSS MiB |
+|---|---|---|---|---:|
+| A1 | 16.65 / 1483.39 / 1483.40 | 16.65 / 733.37 / 733.38 | 1555.30 / 888.40 | 1019 |
+| C1 | 16.67 / 183.30 / 183.31 | 16.61 / 333.30 / 333.32 | 1390.71 / 608.52 | 647 |
+| B1 | 16.66 / 683.37 / 683.38 | 16.65 / 350.01 / 350.02 | 1360.07 / 609.20 | 648 |
+| C2 | 16.67 / 333.35 / 333.35 | 16.63 / missing / missing | unavailable | unavailable |
+| C3 | 16.64 / 183.32 / 183.34 | 16.65 / 316.67 / 316.69 | 1476.21 / 591.74 | 649 |
+| A2 | 16.63 / 1633.39 / 1633.41 | 16.62 / 766.67 / 766.69 | 1735.31 / 921.21 | 1021 |
+| B2 | 16.65 / 183.37 / 183.38 | 16.64 / 333.36 / 333.38 | 1360.63 / 590.45 | 649 |
+
+The four successful strip runs spent 131.85–145.95 ms from Z6 worker
+start to first tile. This reproduces the slower first tile in both strip
+builds. It does not isolate the cause of the earlier run. The C2 process
+stopped reporting after responding to Z6. The display was unlocked.
+A one-second process sample found the main thread waiting in AppKit
+and the Full workers idle. The harness stopped it after 120 s. The failed
+report contains the partial measurements and no shutdown trace. C3 used
+another pair of clones and completed. Keep C2 as an unresolved failure.
+All six complete runs ended with zero dropped events, leases and reads.
