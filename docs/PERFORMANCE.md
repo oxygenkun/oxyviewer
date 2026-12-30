@@ -97,6 +97,15 @@ A cached first page can precede background validation. When the listing
 changes, the GPUI grid reloads from the new snapshot for the matching
 session and directory, even if validation finished before the page arrived.
 An unchanged listing keeps the displayed grid and its thumbnails.
+
+On [Windows NTFS](research/2026-12-30-windows-browse.md#ntfs-十万文件首屏与退出复测),
+prepare the directory prefix once and retain the enumerated attributes
+instead of the full directory record. With 100,000 small PNG files, the
+GPUI first-frame P95 fell from 311.18 to 176.79 ms across 30 launches
+per build with tracing and resource sampling disabled on both builds.
+The test retained the system file cache. Removable and network volumes
+require their own measurements.
+
 A fresh grid starts up to four thumbnails before its first layout. The virtual
 list takes over priority once the visible range is known.
 Only rows reaching prepaint report the viewport. Measuring the first

@@ -868,6 +868,25 @@ fn scan_assets_portable(
     scan_assets_portable_cancellable(root, &mut report, || false, &mut ScanContext::Background)
 }
 
+// Joining a leaf to a verbatim Windows path normalizes all of the parent's
+// components. Do that once per directory. Only ReadDir names (one component,
+// never "." or "..") may be appended to this prefix.
+#[cfg(windows)]
+fn scan_path_builder(root: &Path) -> impl Fn(OsString) -> PathBuf {
+    use std::path::Component;
+
+    let prefix = match root.components().next() {
+        Some(Component::Prefix(p)) if p.kind().is_verbatim() => root.join(".").join(""),
+        _ => root.join(""),
+    };
+    move |name| {
+        let mut path = OsString::with_capacity(prefix.as_os_str().len() + name.len());
+        path.push(&prefix);
+        path.push(name);
+        path.into()
+    }
+}
+
 fn scan_assets_portable_cancellable(
     root: &Path,
     mut report: impl FnMut(ScanProgress),
@@ -882,6 +901,8 @@ fn scan_assets_portable_cancellable(
     report(progress);
     let mut entries = Vec::new();
     let mut sidecars = Sidecars::default();
+    #[cfg(windows)]
+    let entry_path = scan_path_builder(root);
     for (entry_index, entry) in fs::read_dir(root)?.enumerate() {
         if cancelled() {
             return Err(FsError::Cancelled);
@@ -894,12 +915,19 @@ fn scan_assets_portable_cancellable(
         if file_type.is_dir() {
             children.add(root, &entry.file_name());
         } else {
+            #[cfg(windows)]
+            let path = entry_path(entry.file_name());
+            #[cfg(not(windows))]
             let path = entry.path();
             match ScanFile::classify(&path) {
                 Some(ScanFile::Sidecar) if file_type.is_file() || path.is_file() => {
                     sidecars.insert(&path);
                 }
                 Some(ScanFile::Asset(format)) => {
+                    // Windows already has the attributes. Drop the large
+                    // find record now, but still resolve links in phase two.
+                    #[cfg(windows)]
+                    let entry = entry.metadata();
                     entries.push((entry, file_type.is_symlink(), path, format));
                     progress.discovered_count += 1;
                 }
@@ -923,7 +951,14 @@ fn scan_assets_portable_cancellable(
         let metadata = if is_symlink {
             fs::metadata(&path)
         } else {
-            entry.metadata()
+            #[cfg(windows)]
+            {
+                entry
+            }
+            #[cfg(not(windows))]
+            {
+                entry.metadata()
+            }
         };
         match metadata {
             Ok(metadata) if metadata.is_file() => {
@@ -1820,6 +1855,30 @@ mod tests {
             || cancelled.get(),
         );
         assert!(matches!(result, Err(FsError::Cancelled)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scan_paths_preserve_exact_windows_spelling_for_asset_ids() {
+        for root in [
+            r"\\?\C:\",
+            r"\\?\C:\Albums\\.\2026\",
+            r"\\?\UNC\host\share\旅",
+            r"\\?\Volume{abc}\dir",
+            r"\\host\share",
+            r"C:\photos",
+            r"C:",
+            r"relative/folder/",
+        ] {
+            let root = Path::new(root);
+            let entry_path = scan_path_builder(root);
+            for name in ["旅.1.JpEg", ".hidden.png", "a b.XMP", "📷.ARW"] {
+                let actual = entry_path(name.into());
+                let expected = root.join(name);
+                assert_eq!(actual.as_os_str(), expected.as_os_str());
+                assert_eq!(asset_id(&actual), asset_id(&expected));
+            }
+        }
     }
 
     #[test]
