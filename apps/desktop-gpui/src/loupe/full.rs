@@ -2,7 +2,7 @@
 //! One worker transforms tiles, never the event receiver or GPUI thread.
 use super::{
     region::{CenteredActual, Region},
-    warm::{Pixels, tile_index, tile_rects},
+    warm::{Pixels, TILE_EDGE, tile_index, tile_rects},
 };
 use crate::app::services::{Request, Selection};
 use gpui::RenderImage;
@@ -77,20 +77,6 @@ pub struct Job {
     pub output: async_channel::Sender<Update>,
 }
 
-struct TileLayout {
-    size: (u32, u32),
-    prepared: bool,
-}
-
-impl TileLayout {
-    fn from_pixels(pixels: &Pixels) -> Self {
-        Self {
-            size: pixels.dimensions(),
-            prepared: matches!(pixels, Pixels::Tiles { .. }),
-        }
-    }
-}
-
 fn last_tile(width: u32, region: Region) -> usize {
     tile_index(
         width,
@@ -101,16 +87,25 @@ fn last_tile(width: u32, region: Region) -> usize {
 
 // The selected view chooses the order once, after the pixel source is known.
 fn delivery_rects<F: FnMut(LoupeStage)>(
-    layout: TileLayout,
+    pixels: &Pixels,
     initial: Option<CenteredActual>,
-    mut completed: F,
+    completed: F,
 ) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<F> {
-    let size = layout.size;
+    let size = pixels.dimensions();
     let target = initial.map(|view| view.regions(size)).filter(|(focus, _)| {
         // Prepared hits that already deliver the focus within two batches
         // finish sooner in row order. Begin occupies the first queue slot.
-        !layout.prepared || last_tile(size.0, *focus) + 1 >= 2 * LARGE_TILE_SLOTS
+        !matches!(pixels, Pixels::Tiles { .. })
+            || last_tile(size.0, *focus) + 1 >= 2 * LARGE_TILE_SLOTS
     });
+    ranked_rects(size, target, completed)
+}
+
+fn ranked_rects<F: FnMut(LoupeStage)>(
+    size: (u32, u32),
+    target: Option<(Region, Region)>,
+    mut completed: F,
+) -> impl Iterator<Item = (u32, u32, u32, u32)> + use<F> {
     // Partition coordinates only. Leave conversion and admission lazy,
     // with no tile copies, extra queue or tracking once the job starts.
     let rank = move |&(x, y, w, h): &(u32, u32, u32, u32)| {
@@ -139,6 +134,18 @@ fn delivery_rects<F: FnMut(LoupeStage)>(
     })
 }
 
+// One 1024-row read touches almost a full band of the mapped RGB strip.
+// Keep the middle half of a tile around the image center when the normal
+// grid would split it. Padding is used for indexing only, never read.
+fn strip_padding(height: u32) -> u32 {
+    let center = height / 2 % TILE_EDGE;
+    if center.abs_diff(TILE_EDGE / 2) <= TILE_EDGE / 4 {
+        0
+    } else {
+        (TILE_EDGE + TILE_EDGE / 2 - center) % TILE_EDGE
+    }
+}
+
 // Each TIFF tile is an independent source read. Start immediately in row
 // order. If the first confirmed 100% view arrives between reads, prioritize
 // the untouched suffix once. Never read or enqueue a tile a second time.
@@ -147,7 +154,9 @@ fn strip_rects(
     mut view: impl FnMut() -> Option<CenteredActual>,
     completed: impl FnMut(LoupeStage),
 ) -> impl Iterator<Item = (u32, u32, u32, u32)> {
-    let mut rows = tile_rects(size).enumerate();
+    let pad = strip_padding(size.1);
+    let grid = (size.0, size.1 + pad);
+    let mut rows = tile_rects(grid).enumerate();
     let mut select = Some(completed);
     let mut ranked = None;
     std::iter::from_fn(move || {
@@ -157,22 +166,21 @@ fn strip_rects(
                 return Some(next);
             };
             let completed = select.take().expect("first centered target");
-            let (focus, _) = target.regions(size);
+            let (mut focus, mut viewport) = target.regions(size);
+            focus.y += pad;
+            viewport.y += pad;
             if focus.w == 0 || focus.h == 0 || sent > last_tile(size.0, focus) {
                 // Already covered. Do not report a second focus completion.
                 return Some(next);
             }
-            let layout = TileLayout {
-                size,
-                prepared: false,
-            };
             ranked = Some(
-                delivery_rects(layout, Some(target), completed)
+                ranked_rects(grid, Some((focus, viewport)), completed)
                     .filter(move |&(x, y, _, _)| tile_index(size.0, x, y) >= sent),
             );
         }
         ranked.as_mut()?.next()
     })
+    .map(move |(x, y, w, h)| (x, y.saturating_sub(pad), w, h - pad.saturating_sub(y)))
 }
 
 fn checked(w: u32, h: u32) -> Result<(), String> {
@@ -519,7 +527,7 @@ impl Job {
             app,
             selected,
             pixels.dimensions(),
-            delivery_rects(TileLayout::from_pixels(&pixels), target, |stage| {
+            delivery_rects(&pixels, target, |stage| {
                 stage.record(id);
             }),
             None,
@@ -579,13 +587,10 @@ mod tests {
         }
         let mut pixels = Pixels::Source(NativePixels::Rgb(rgb));
         let unexpected = |_| panic!("row-order delivery has no centered target");
-        assert!(
-            delivery_rects(TileLayout::from_pixels(&pixels), None, unexpected)
-                .eq(original.iter().copied())
-        );
+        assert!(delivery_rects(&pixels, None, unexpected).eq(original.iter().copied()));
         let sent = std::cell::Cell::new(0usize);
         let mut stages = Vec::new();
-        let mut order: Vec<_> = delivery_rects(TileLayout::from_pixels(&pixels), view, |stage| {
+        let mut order: Vec<_> = delivery_rects(&pixels, view, |stage| {
             stages.push((stage, sent.get()));
         })
         .inspect(|_| sent.set(sent.get() + 1))
@@ -614,7 +619,7 @@ mod tests {
         assert_eq!(order.last(), Some(&(3072, 2048, 1, 3)));
 
         let check = |pixels: &mut Pixels| {
-            for (x, y, w, h) in delivery_rects(TileLayout::from_pixels(pixels), view, |_| {}) {
+            for (x, y, w, h) in delivery_rects(pixels, view, |_| {}) {
                 let tile = pixels.next_frame(x, y, w, h).unwrap();
                 assert_eq!(tile.buffer().dimensions(), (w, h));
                 assert_eq!(
@@ -632,7 +637,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         assert!(matches!(prepared, Pixels::Tiles { .. }));
-        assert!(delivery_rects(TileLayout::from_pixels(&prepared), view, unexpected).eq(original));
+        assert!(delivery_rects(&prepared, view, unexpected).eq(original));
         check(&mut prepared);
     }
 
@@ -650,13 +655,10 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(
-            delivery_rects(TileLayout::from_pixels(&pixels), None, |_| panic!())
-                .eq(tile_rects(size))
-        );
+        assert!(delivery_rects(&pixels, None, |_| panic!()).eq(tile_rects(size)));
         let view = CenteredActual::new((2600., 16.), 1.);
         let mut columns = Vec::new();
-        for (x, y, w, h) in delivery_rects(TileLayout::from_pixels(&pixels), view, |_| {}) {
+        for (x, y, w, h) in delivery_rects(&pixels, view, |_| {}) {
             let frame = pixels.next_frame(x, y, w, h).unwrap();
             columns.push(frame.buffer().get_pixel(0, 0)[0]);
         }
@@ -666,12 +668,56 @@ mod tests {
     }
 
     #[test]
+    fn a_centered_z6_view_reads_one_band_across_the_original_seam() {
+        let size = (6048, 4024);
+        for (viewport, scale) in [((1200., 720.), 1.), ((551., 512.), 2.)] {
+            let target = CenteredActual::new(viewport, scale).unwrap();
+            let (_, visible) = target.regions(size);
+            assert!(visible.y < 2048 && visible.y + visible.h > 2048);
+            let sent = std::cell::Cell::new(0);
+            let mut end = None;
+            let tiles: Vec<_> = strip_rects(
+                size,
+                || Some(target),
+                |stage| {
+                    if matches!(stage, LoupeStage::CenteredViewportSent) {
+                        end = Some(sent.get());
+                    }
+                },
+            )
+            .inspect(|_| sent.set(sent.get() + 1))
+            .collect();
+            let viewport_tiles = &tiles[..end.unwrap()];
+            assert_eq!(viewport_tiles.len(), 2);
+            assert!(
+                viewport_tiles
+                    .iter()
+                    .all(|&(_, y, _, h)| { y <= visible.y && y + h >= visible.y + visible.h })
+            );
+        }
+    }
+
+    #[test]
     fn tiff_prioritizes_only_unread_tiles_when_zoom_arrives_between_reads() {
         for size in [(8256, 5504), (6048, 4024)] {
-            let original: Vec<_> = tile_rects(size).collect();
+            let mut original = Vec::new();
+            let bands: &[u32] = if size.1 == 4024 {
+                &[476, 1024, 1024, 1024, 476]
+            } else {
+                &[1024, 1024, 1024, 1024, 1024, 384]
+            };
+            let mut y = 0;
+            for &height in bands {
+                original.extend(tile_rects((size.0, height)).map(|(x, _, w, h)| (x, y, w, h)));
+                y += height;
+            }
+            assert_eq!(y, size.1);
             let target = CenteredActual::new((1234., 916.), 2.).unwrap();
             let (focus, viewport) = target.regions(size);
-            let last = last_tile(size.0, focus);
+            let last = original
+                .iter()
+                .rposition(|&(x, y, _, _)| x < focus.x + focus.w && y < focus.y + focus.h)
+                .unwrap();
             for prefix in 0..=original.len() {
                 let sent = std::cell::Cell::new(0);
                 let mut stages = Vec::new();
@@ -725,16 +771,14 @@ mod tests {
         // Both tiles touch the focus. Dropping the iterator after one
         // rectangle leaves both groups incomplete.
         assert_eq!(
-            delivery_rects(TileLayout::from_pixels(&pixels), target, |_| panic!())
+            delivery_rects(&pixels, target, |_| panic!())
                 .take(1)
                 .count(),
             1
         );
         let mut stages = Vec::new();
         assert_eq!(
-            delivery_rects(TileLayout::from_pixels(&pixels), target, |stage| stages
-                .push(stage))
-            .count(),
+            delivery_rects(&pixels, target, |stage| stages.push(stage)).count(),
             2
         );
         assert!(matches!(
@@ -942,6 +986,7 @@ mod tests {
                     services.full_with(Default::default(), target)
                 };
                 let mut count = 0;
+                let mut area = 0_u64;
                 loop {
                     match updates.recv_blocking().unwrap() {
                         Update::Paged(_) => panic!("unexpected paged fixture"),
@@ -975,6 +1020,7 @@ mod tests {
                                 );
                             }
                             count += 1;
+                            area += u64::from(key.2) * u64::from(key.3);
                         }
                         Update::Finished(result) => {
                             result.unwrap();
@@ -982,7 +1028,17 @@ mod tests {
                         }
                     }
                 }
-                assert_eq!(count, tile_rects(size.unwrap()).count());
+                let (width, height) = size.unwrap();
+                assert_eq!(area, u64::from(width) * u64::from(height));
+                let size = (width, height);
+                let ordinary = tile_rects(size).count();
+                if count != ordinary {
+                    assert_eq!(AssetKind::from_path(&path), Some(AssetKind::Tiff));
+                    assert_eq!(
+                        count,
+                        strip_rects(size, || None, |_| unreachable!()).count()
+                    );
+                }
                 assert_eq!(services.warm.hits() - hits, usize::from(prepare), "{name}");
             }
             assert!(reference.is_empty());

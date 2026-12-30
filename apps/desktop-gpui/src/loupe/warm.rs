@@ -129,7 +129,7 @@ struct Entry {
     pixels: Pixels,
 }
 
-const TILE_EDGE: u32 = 1024;
+pub(super) const TILE_EDGE: u32 = 1024;
 
 pub(super) fn tile_index(width: u32, x: u32, y: u32) -> usize {
     let cols = width.div_ceil(TILE_EDGE) as usize;

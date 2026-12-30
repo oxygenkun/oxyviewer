@@ -1077,3 +1077,65 @@ A separate visible Release run with fresh file identities completed
 in 2.64 s. D850 and Z6 viewport proxies were 183.31 and 366.69 ms,
 with peak RSS of 647 MiB, no dropped events, active reads or leases.
 Keep this diagnostic check separate from the A/B/C comparisons.
+
+## Centering a Z6 strip band
+
+In the visible check above, the first tile waited 162.78 / 140.80 ms
+after worker start on D850 / Z6. Queue time was 16 / 29 µs and the
+handoff took 44 / 11 µs. Reproduce just the strided read from a new
+APFS clone. Copy 3,072 bytes from the start of each of 1,024 RGB rows
+in a read-only mapping. On this 16 KiB page host that spans 1,212 / 1,134
+pages for 3 MiB of pixels. On Z6 a first pass took 128–140 ms, against
+0.44–0.46 ms one tile to its right. The observed page-fault counters
+do not measure physical storage traffic. A 64 to 256 row `MADV_WILLNEED`
+hint still took 129–132 ms on Z6. Leave file handling unchanged.
+
+At 100% the Z6 center lies 36 pixels above a tile boundary. Keep the
+middle half tile together by shifting the vertical grid for direct reads
+only. Clip both edges and translate the target before ranking the unread
+rectangles. The five bands on Z6 are 476, 1024, 1024, 1024 and 476 rows.
+D850 already covers that middle region. Retain its six bands.
+There are now 30 Z6 tiles instead of 24, with the same number of pixels
+and at most six pending tiles. The two delivery orders match on all 84
+tiles across the two photos. The deterministic order check covers every
+possible prefix, including the last tile.
+
+Compare ordinary Release at `d1302d59` (A) against the shifted grid (B)
+on the same Mac and window. Use new TIFF file identities as above.
+The first six rows select Z50, D850 and Z6 with a 150 ms target for Z6.
+The last two omit D850 and target 50 ms. Each row shows the Z6 selection.
+Use the window's proxy clocks in ms. Worker start to first tile and
+selection to Full merge use the trace. Wall seconds include the process
+outside the trace. The proxy clocks are rounded independently.
+
+| Run | Input | Response | Focus and viewport | First tile | Full merge | Peak RSS MiB | Wall s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| B1 | 150.02 | 16.63 | 249.98 | 49.62 | 604.61 | 649 | 3.67 |
+| A1 | 150.01 | 16.66 | 350.02 | 140.94 | 615.06 | 647 | 3.60 |
+| A2 | 150.00 | 16.65 | 350.00 | 149.24 | 636.61 | 647 | 2.68 |
+| B2 | 166.68 | 16.63 | 266.64 | 63.97 | 648.76 | 648 | 8.20 |
+| A3 | 150.01 | 16.62 | 333.33 | 143.41 | 610.90 | 648 | 2.59 |
+| B3 | 150.01 | 16.64 | 283.34 | 48.27 | 642.84 | 649 | 2.70 |
+| B4 | 66.63 | 16.65 | 216.68 | 59.34 | 612.00 | 505 | 1.20 |
+| A4 | 50.00 | 16.65 | 450.00 | 136.56 | 632.26 | 518 | 1.31 |
+
+The median target wait fell from 350.00 to 266.64 ms for the three
+150 ms pairs. Median Full merge rose from 615.06 to 642.84 ms. B2's
+last timed event was at 2.57 s. Its longer wall time is unexplained.
+The single 50 ms pair also had a one-frame difference at input.
+
+Repeat the existing seven-input sequence with the original files, in
+order A, B, B, A. First Z6 viewport waits were 383.34, 16.66, 16.64
+and 16.66 ms. The first A read took 147.75 ms to send a tile. All other
+first reads took under 3 ms. Revisit waits for the two Z6 steps were
+32.31–32.34 ms and 16.64–16.66 ms. RSS peaks were 824, 826, 832 and
+823 MiB. D850 kept its original layout with a 3,340 ms Full merge
+outlier on the first A run. All twelve windows drained leases and reads
+and reported no trace loss. Keep the change for earlier centered detail
+on this path. These samples cannot establish a P95 or a win on total
+work, large viewports or other storage.
+
+The two-camera quality run reported 54 and 30 tiles. It passed the
+native detail and color checks. First and repeat preview times were
+at most 46.219 and 0.946 ms. The separate Metal suite reported zero
+mismatches in all 40 edge checks.

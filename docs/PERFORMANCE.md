@@ -452,6 +452,12 @@ once. On a repeated D850 visit, this reduced viewport wait from
 183–200 ms to 33 ms. With fresh APFS clones one Z6 replay stalled
 after input feedback. The retry completed. Keep the failed run separate.
 
+The [Z6 strip grid](research/2026-12-30-gpui-neighbors.md#centering-a-z6-strip-band)
+keeps the center of a 100% view in one 1024-row band. On three pairs
+with new file identities, median viewport wait at a 150 ms target fell
+from 350 to 267 ms. Full merge rose from 615 to 643 ms. The six extra
+edge tiles add no pixels or queue slots. D850 keeps the existing grid.
+
 A centered 100% [TIFF upgrade](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
 can borrow the idle JPEG helper for the ICC conversion of an uncropped
 PNG. Recheck the selection and view at conversion time. Split only at
