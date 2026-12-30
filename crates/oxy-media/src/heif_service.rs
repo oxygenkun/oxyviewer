@@ -1209,8 +1209,15 @@ mod tests {
     #[test]
     #[ignore = "requires a Metal device"]
     fn metal_matches_cpu_at_edges_and_tile_boundaries() {
-        for (w, h) in [(1, 1), (1, 31), (517, 523)] {
+        let compare = |w, h| {
             let mut image = RgbaImage::from_fn(w, h, |x, y| {
+                // Exercise both luma extremes across workgroup and tile edges.
+                if matches!(x, 15 | 511) {
+                    return image::Rgba([255, 255, 255, 0]);
+                }
+                if matches!(x, 16 | 512) {
+                    return image::Rgba([0, 0, 0, 255]);
+                }
                 image::Rgba([
                     (x * 17 + y * 31) as u8,
                     (x ^ y) as u8,
@@ -1224,7 +1231,15 @@ mod tests {
             };
             assert!(crate::backends::apple_image_io::sharpen_display(&mut image));
             assert_eq!(image.as_raw().as_slice(), bytes.as_ref());
+        };
+        for (w, h) in [(1, 1), (1, 31), (31, 1)] {
+            compare(w, h);
         }
+        // The queue and pipeline are shared, but each call owns its luma.
+        std::thread::scope(|scope| {
+            scope.spawn(|| compare(517, 523));
+            compare(523, 517);
+        });
     }
 
     #[test]

@@ -266,6 +266,61 @@ shorter lifetime for the writer, with insufficient samples for a peak
 memory or latency claim. Windows needs its own measurement. Tile
 assembly and compressed tile stitching use a separate path.
 
+## Metal buffers for HIF sharpening
+
+The [macOS shader](../../crates/oxy-media/src/backends/apple_image_io/sharpen.metal)
+now saves the original weighted luma of each pixel before updating
+its own copy of RGBA in place. The two [ordered passes](../../crates/oxy-media/src/backends/apple_image_io/sharpen.m)
+need five temporary bytes per pixel, down from eight. For Sony 449
+that is 163,706,880 bytes instead of 261,931,008. If either pass fails,
+the original is untouched and the existing CPU path still works.
+
+On an M1 Mac the bytes matched the CPU result for 1 × 1, 1 × 31,
+31 × 1 and two concurrent images of 517 × 523 and 523 × 517 pixels.
+The tests cover transparent white, opaque black and boundaries at
+16 and 512. The native 449 test also checked frame sharing and
+cache identity.
+
+Use fresh profiles with the Release GPUI atlas, preview and lease
+traces, ImageIO and sharpening on. Compare the original shader (A)
+and the luma buffer (B) before the zoom delivery change. Replay
+`DSC00449.HIF`, `DSC00511.HIF` and `DSC00526.HIF` at 0, 50 and 150 ms.
+In the [window replay](../PERF_E2E.md#网格与胶片栏快速检查) on a 60 Hz
+screen, reverse the files on even pairs. Program order was AB, BA,
+BA, AB, AB, BA. Each row shows A → B for process peak RSS and the
+first photo. Start measures selection to the first native attempt.
+The [decode timer](../../crates/oxy-media/src/heif_service.rs) ends
+before sharpening. Publication includes sharpening. Response and
+viewport start at the zoom input.
+
+| Pair | First | Peak RSS (MiB) | Start (ms) | Decode (ms) | Publish (ms) | Response (ms) | Viewport (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 449 | 1406.22 → 1314.39 | 21.68 → 99.02 | 552 → 651 | 74 → 41 | 127.79 → 259.54 | 677.80 → 818.22 |
+| 2 | 526 | 1381.70 → 1248.83 | 11.12 → 8.80 | 306 → 517 | 46 → 50 | 114.73 → 128.63 | 398.07 → 595.30 |
+| 3 | 449 | 1378.81 → 1250.81 | 16.09 → 301.00 | 298 → 343 | 40 → 40 | 157.30 → 314.89 | 373.50 → 714.87 |
+| 4 | 526 | 1387.27 → 1258.52 | 16.14 → 14.95 | 302 → 302 | 44 → 46 | 114.87 → 113.95 | 381.55 → 397.29 |
+| 5 | 449 | 1374.92 → 1251.64 | 13.66 → 14.90 | 564 → 303 | 42 → 43 | 115.72 → 115.36 | 649.06 → 382.04 |
+| 6 | 526 | 1378.98 → 1254.06 | 18.89 → 11.93 | 301 → 301 | 51 → 42 | 116.92 → 129.84 | 399.74 → 379.83 |
+
+All 36 deliveries shared 130,965,504 bytes each. No trace entries
+were dropped and no leases remained. Peak RSS fell in all six pairs.
+The first four viewports took longer. The three largest increases
+coincide with extra time before the shader, and pairs 5 and 6 went
+the other way. Keep the memory reduction. Repeat first-photo timing
+with matched startup conditions at the release gate. Reconsider the
+change if a slowdown persists.
+
+In a separate offscreen run, alternate AB and BA six times and
+reverse the files only in pairs 5 and 6. The sampled Metal device
+peak fell from 529.72 to 436.05 MiB in every pair. Median peak RSS
+fell from 1458.18 to 1222.28 MiB. These readings can overlap. First
+viewport times in ms were 315.69 → 336.85, 311.77 → 435.21,
+302.81 → 286.70, 290.82 → 284.20, 305.15 → 297.56 and
+291.51 → 285.29. In pair 2 the callback followed a complete layer
+by 131.30 ms. The wait did not recur in the next four pairs.
+Neither experiment establishes a latency improvement. Windows
+requires a separate [backend check](2026-12-30-browse-platforms.md).
+
 ## One tag edited between grid batches
 
 The GPUI grid keeps a vocabulary while the user adds or removes one

@@ -574,7 +574,9 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
 
 只改 [HIF 缓存写入方释放整帧](research/2026-12-30-gpui-foreground.md#releasing-the-hif-frame-after-encoding)时，
 筛选 `session_writer_releases_its_frame cancelled_display_write failed_output_encoder` 即可。
-改共享显示帧或交付路径再用以下实拍检查，macOS 需要 Metal。用 Release 的
+只改 [macOS 锐化缓冲](research/2026-12-30-gpui-foreground.md#metal-buffers-for-hif-sharpening)时，
+可在下例中只保留 `metal_matches_cpu_at_edges_and_tile_boundaries` 和 `native_display_session_shares_one_frame`
+两个过滤词，需 Metal 设备和实拍 HIF。改共享显示帧或交付路径再跑整组。用 Release 的
 `oxyviewer-gpui --quality` 另查未锐化 HIF 的原生和缓存读回，确认日志有 `HEIF full cache`。
 快速切图可能在一秒停留期内取消写入。
 
@@ -583,7 +585,8 @@ OXY_HIF_FIXTURE="$PWD/tests/fixtures/DSC00449.HIF" \
   cargo test --locked --workspace --features oxy-core/contracts --lib -- \
   session_writer_releases_its_frame cancelled_display_write failed_output_encoder \
   display_full_lookup_is_exact cancelled_transient_session source_replacement_during_session_dwell \
-  native_display_session_shares_one_frame --include-ignored --test-threads=1 --nocapture
+  metal_matches_cpu_at_edges_and_tile_boundaries native_display_session_shares_one_frame \
+  --include-ignored --test-threads=1 --nocapture
 ```
 
 只改离线解析时，可直接运行 `node --test tests/perf/{gpui-zoom-report,preview-work,zoom-smoke}.test.mjs`

@@ -133,7 +133,8 @@ pub fn capability() -> Result<(), MediaError> {
     Ok(())
 }
 
-/// Bound each of the two temporary Metal buffers to one native display frame.
+/// Metal uses a copy of the RGBA frame and one luma byte per pixel,
+/// bounded to 256 MiB and 64 MiB respectively.
 /// Failure keeps the CPU input intact for the existing per-tile computation.
 pub(crate) fn sharpen_display(image: &mut RgbaImage) -> bool {
     let (width, height) = image.dimensions();

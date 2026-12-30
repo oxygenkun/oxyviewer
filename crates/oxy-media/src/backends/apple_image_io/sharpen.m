@@ -5,6 +5,8 @@
 // original until the entire command has completed successfully.
 bool oxy_heif_metal_sharpen(uint8_t *pixels, size_t length, uint32_t width,
                             uint32_t height, const char *source) {
+  uint64_t count = (uint64_t)width * height;
+  if (!count || count > 64 * 1024 * 1024 || length != count * 4) return false;
   @autoreleasepool {
     static dispatch_once_t once;
     static id<MTLCommandQueue> queue;
@@ -21,26 +23,31 @@ bool oxy_heif_metal_sharpen(uint8_t *pixels, size_t length, uint32_t width,
       }
     });
     if (!pipeline || !queue || length > queue.device.maxBufferLength) return false;
-    id<MTLBuffer> input = [queue.device newBufferWithBytes:pixels
+    id<MTLBuffer> rgba = [queue.device newBufferWithBytes:pixels
         length:length options:MTLResourceStorageModeShared];
-    id<MTLBuffer> output = [queue.device newBufferWithLength:length
+    if (!rgba) return false;
+    id<MTLBuffer> luma = [queue.device newBufferWithLength:(NSUInteger)count
         options:MTLResourceStorageModeShared];
-    if (!input || !output) return false;
+    if (!luma) return false;
     id<MTLCommandBuffer> command = [queue commandBuffer];
-    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
-    if (!encoder) return false;
-    uint32_t size[] = {width, height};
-    [encoder setComputePipelineState:pipeline];
-    [encoder setBuffer:input offset:0 atIndex:0];
-    [encoder setBuffer:output offset:0 atIndex:1];
-    [encoder setBytes:size length:sizeof(size) atIndex:2];
-    [encoder dispatchThreadgroups:MTLSizeMake((width + 15)/16, (height + 15)/16, 1)
-             threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
-    [encoder endEncoding];
+    // Separate encoders with tracked buffers order all luma writes before
+    // the second pass reads neighbors across threadgroup boundaries.
+    for (uint32_t pass = 0; pass < 2; ++pass) {
+      id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+      if (!encoder) return false;
+      uint32_t params[] = {width, height, pass, 0};
+      [encoder setComputePipelineState:pipeline];
+      [encoder setBuffer:rgba offset:0 atIndex:0];
+      [encoder setBuffer:luma offset:0 atIndex:1];
+      [encoder setBytes:params length:sizeof(params) atIndex:2];
+      [encoder dispatchThreadgroups:MTLSizeMake((width + 15)/16, (height + 15)/16, 1)
+               threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+      [encoder endEncoding];
+    }
     [command commit];
     [command waitUntilCompleted];
     if (command.status != MTLCommandBufferStatusCompleted) return false;
-    memcpy(pixels, output.contents, length);
+    memcpy(pixels, rgba.contents, length);
     return true;
   }
 }
