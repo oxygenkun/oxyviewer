@@ -1839,6 +1839,30 @@ WebView 的 `folder-switch` 通过常规打开入口切换目录。每次检查�
 `OXY_GPUI_LOOP_DWELL_MS=2000 pnpm gpui:perf loop 75 <12 个路径>`
 在每次 Full 后额外停留两秒。loop 使用 smoke 模式，关闭推测性邻图。
 macOS 非 loop 记录独立进程的 user、kernel、wall 秒数和峰值 RSS。
+
+Windows 上另跑一次带采样的回放。使用与普通回放相同的 Release 程序和照片顺序，
+报告目录单独指定。以下环境变量仅在子进程中生效。
+
+```powershell
+node --test tests/perf/gpui-windows.test.mjs
+powershell.exe -NoProfile -Command {
+    $env:OXY_GPUI_WINDOWS_RESOURCES = '1'
+    $env:OXY_GPUI_LOOP_DWELL_MS = '2000'
+    $env:OXY_GPUI_REPORT_DIR = Join-Path $env:TEMP ("oxy-gpui-" + [guid]::NewGuid())
+    pnpm gpui:perf loop 2 tests/fixtures/DSC00529.ARW tests/fixtures/DSC00449.HIF
+    exit $LASTEXITCODE
+}
+```
+
+每轮由一个独立 PowerShell 进程观察目标 PID。退出后 `seconds` 记录墙钟、用户态和内核态秒数。
+`resident` 每条记录含工作集 `bytes`、当时系统报告的历史峰值 `peakWorkingSet`
+与累计 CPU 秒数。`sampledPeakRss` 只取已采到的工作集最大值。`delivered` 是收到样本时
+驱动已读到的 Full 行数。按 `elapsedMs` 检查实际间隔，不能假定等距采样。
+`gpu` 按适配器实例分别记录 `dedicatedBytes` 和 `sharedBytes`，不与工作集相加。
+GPU 查询串行执行，每次结束后至少间隔一秒。短回放可能早于查询结束。
+无计数器、进程提前退出或无法启动观察进程时，缺失值记为 `null`，无样本的序列为空。
+诊断开销会影响计时，正式帧延迟对照关闭该开关。
+
 `OXY_PREVIEW_TRACE=1` 单独开启一次追踪回放，Core 最多记录 16,384 条事件。
 用 requestId 和 job 关联入队、合并、实际生产和取消尾时，先检查 dropped。
 GPUI 报告含 trace 和邻图预算、解码数据，WebView 原生事件在 stderr 日志。

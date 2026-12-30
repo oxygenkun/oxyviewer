@@ -7,6 +7,7 @@ import { once } from "node:events";
 import { replaySelections } from "./gpui-zoom-report.mjs";
 import { completedGridExit } from "./scroll-report.mjs";
 import { checkWindowDisplay, watchWindowProgress } from "./window-display.mjs";
+import { observeWindows } from "./gpui-windows.mjs";
 
 const [scenario, count, ...files] = process.argv.slice(2);
 const mode = ({ jump: "scroll", pan: "zoom", "pan-step": "zoom", tour: "rapid" })[scenario] ?? scenario;
@@ -65,6 +66,10 @@ async function measure(args, variant) {
   }
   const resident = [];
   const start = performance.now();
+  const intervalMs = dwellMs ? Math.min(1000, Math.max(100, dwellMs / 2)) : 100;
+  const finishWindows = process.platform === "win32" && child.pid && process.env.OXY_GPUI_WINDOWS_RESOURCES === "1"
+    ? observeWindows(child.pid, Math.round(intervalMs), () => stdout.match(/^full=/gm)?.length ?? 0)
+    : undefined;
   let sampling = false;
   const sampler = looping && process.platform !== "win32" && child.pid ? setInterval(() => {
     if (sampling || child.exitCode !== null) return;
@@ -77,7 +82,7 @@ async function measure(args, variant) {
         resident.push({ elapsedMs, delivered, bytes: Number(rss) * 1024 });
       }
     });
-  }, dwellMs ? Math.min(1000, Math.max(100, dwellMs / 2)) : 100) : undefined;
+  }, intervalMs) : undefined;
   const timer = setTimeout(stop, 60000 + (20000 + dwellMs) * sequence.length);
   let displayLocked = false;
   const stopWatching = watchWindowProgress(
@@ -92,7 +97,8 @@ async function measure(args, variant) {
   process.once("SIGTERM", stop);
   try {
     const [status, signal] = await once(child, "close");
-    return { status, signal, stdout, stderr, resident, displayLocked };
+    const windows = await finishWindows?.();
+    return { status, signal, stdout, stderr, resident: windows?.resident ?? resident, windows, displayLocked };
   } finally {
     stopWatching();
     clearInterval(sampler);
@@ -140,7 +146,7 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     if (result.displayLocked || (panning && pans.length !== 2 * expected) || !moved ||
         (scenario === "jump" && measurements.filter(m => m.jump).length !== 3) || result.status !== 0 || !lines.includes("core stopped") || !ok || !shared || !delivery || !released) {
       const failed = { run, variant, status: result.status, signal: result.signal,
-        measurements, resident: result.resident, trace };
+        measurements, resident: result.resident, trace, ...result.windows };
       if (result.displayLocked) failed.displayLocked = true;
       writeFileSync(report + ".failed", JSON.stringify(failed, null, 2));
       const reason = result.displayLocked ? "GPUI stopped after the macOS display locked.\n"
@@ -148,13 +154,15 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       throw new Error(reason + result.stdout + "\n" + result.stderr);
     }
     const rss = result.stderr.match(/(\d+)\s+maximum resident set size/);
-    const sample = { run, variant, peakRss: rss ? Number(rss[1]) : null, measurements };
+    const sample = { run, variant, peakRss: rss ? Number(rss[1]) : null, measurements, ...result.windows };
     const cpu = result.stderr.match(/([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys/);
     if (cpu) sample.seconds = { wall: +cpu[1], user: +cpu[2], kernel: +cpu[3] };
     if (trace) sample.trace = trace;
     if (looping) {
       sample.cycles = runs;
       sample.dwellMs = dwellMs;
+    }
+    if (looping || result.windows) {
       sample.resident = result.resident;
       sample.sampledPeakRss = result.resident.reduce((max, p) => Math.max(max, p.bytes), 0) || null;
     }
