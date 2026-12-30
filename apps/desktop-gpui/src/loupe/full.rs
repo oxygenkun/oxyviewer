@@ -859,7 +859,7 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "requires the local Nikon D850 TIFF"]
     fn cancelling_tiff_after_a_recent_fit_hit_unblocks_the_full_tile_queue() {

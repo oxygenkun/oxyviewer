@@ -370,7 +370,9 @@ GPUI 超大 JPEG 的区域和缺块位置均以裁剪后正向坐标表示。无
 EXIF 5～8 在块内转置。需要颜色配置时仍在正向 RGBA 上完成色彩转换。
 解码后、转换每块前和发送前都要检查取消。质量探针的整页 RGBA 对照单独计时。
 
-macOS GPUI 在本地卷上可[逐块读取 D850 与 Z6 的主图](research/2026-12-30-gpui-neighbors.md#reading-the-selected-tiff-strip)。
+macOS 和 Windows GPUI 在已确认的本地卷上可[逐块读取 D850 与 Z6 的主图](research/2026-12-30-gpui-neighbors.md#reading-the-selected-tiff-strip)。
+[Windows](research/2026-12-30-windows-browse.md#尼康-tiff) 只放行直接指向固定磁盘卷的绝对盘符路径。
+逐级检查到普通文件为止，遇到重解析点、路径别名、网络卷或无法核实的来源就走普通 Full。
 仅限正向且经过核验的尼康单条带 RGB8 TIFF。适屏命中近期缓存前就绑定源版本。
 沿用当前 Full 的选择代次、目录、来源与缓存核验。已有可用投影或在途生产者优先，
 无订阅者且已取消的旧任务不阻止新会话。格式回退仍复查原请求的取消、代次与版本。

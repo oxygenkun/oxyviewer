@@ -75,7 +75,11 @@ fn local_strip_source(path: &std::path::Path) -> bool {
     {
         crate::files::macos_volume_is_local(path)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        crate::files::windows_fixed_file(path)
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         let _ = path;
         false

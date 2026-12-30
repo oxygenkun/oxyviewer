@@ -474,7 +474,9 @@ resize or ICC conversion is required. A tagged PNG or alpha channel
 keeps the existing RGBA path.
 
 For [verified local D850 and Z6 TIFFs](research/2026-12-30-gpui-neighbors.md#reading-the-selected-tiff-strip),
-macOS GPUI can read Full tiles directly from the primary RGB strip. A
+macOS and [Windows GPUI](research/2026-12-30-windows-browse.md) can read Full tiles
+directly from the primary RGB strip. On Windows this requires a confirmed fixed
+disk volume and a path free of reparse points. A
 live projected Full or an existing producer takes precedence. The native
 session keeps no Full PNG. Repeated visits can read the source again.
 Three window pairs on APFS gave first-visit viewport times of

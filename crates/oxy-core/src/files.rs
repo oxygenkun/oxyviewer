@@ -1277,6 +1277,79 @@ pub(crate) fn macos_volume_is_local(path: &Path) -> bool {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) fn windows_fixed_file(path: &Path) -> bool {
+    use std::{
+        os::windows::fs::MetadataExt,
+        path::{Component, Prefix},
+    };
+    use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else {
+        return false;
+    };
+    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
+        return false;
+    };
+    if parts.next() != Some(Component::RootDir) || !fixed_disk(letter) {
+        return false;
+    }
+    // A fixed drive can still lead through a mount point or junction. Inspect
+    // parents first, without resolving the final component of each prefix.
+    let mut current = PathBuf::from(prefix.as_os_str());
+    current.push(r"\");
+    let mut file = false;
+    for part in parts {
+        let Component::Normal(name) = part else {
+            return false;
+        };
+        if name.as_encoded_bytes().contains(&b':') {
+            return false;
+        }
+        current.push(name);
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return false;
+        }
+        file = metadata.is_file();
+    }
+    file
+}
+
+#[cfg(windows)]
+fn fixed_disk(letter: u8) -> bool {
+    use windows::{
+        Win32::Storage::FileSystem::{GetDriveTypeW, QueryDosDeviceW},
+        core::PCWSTR,
+    };
+
+    const DRIVE_FIXED: u32 = 3;
+    let root = [u16::from(letter), b':' as u16, b'\\' as u16, 0];
+    let drive = [root[0], root[1], 0];
+    let mut target = [0u16; 512];
+    // SAFETY: both names are NUL-terminated and the target is writable.
+    unsafe {
+        if GetDriveTypeW(PCWSTR(root.as_ptr())) != DRIVE_FIXED
+            || QueryDosDeviceW(PCWSTR(drive.as_ptr()), Some(&mut target)) == 0
+        {
+            return false;
+        }
+    }
+    // SUBST may report DRIVE_FIXED while hiding a redirected parent. Only
+    // accept a direct disk volume, never a path or an unknown device name.
+    let name = target.split(|&unit| unit == 0).next().unwrap_or_default();
+    direct_disk_device(&String::from_utf16_lossy(name))
+}
+
+#[cfg(windows)]
+fn direct_disk_device(name: &str) -> bool {
+    name.strip_prefix(r"\Device\HarddiskVolume")
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+}
+
+#[cfg(target_os = "windows")]
 fn windows_volume_root(path: &Path) -> Option<PathBuf> {
     use std::path::{Component, Prefix};
 
@@ -2710,6 +2783,53 @@ mod tests {
             deletion_mode_for_path(Path::new("/path/that/does/not/exist")),
             FileDeletionMode::Permanent
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_fixed_file_rejects_unverified_paths_and_drive_aliases() {
+        for path in [
+            r"\\server\share\photo.tif",
+            r"\\?\UNC\server\share\photo.tif",
+            r"\\.\C:\photo.tif",
+            r"C:relative.tif",
+            r"\photo.tif",
+            r"photo.tif",
+        ] {
+            assert!(!windows_fixed_file(Path::new(path)), "{path}");
+        }
+        assert!(direct_disk_device(r"\Device\HarddiskVolume12"));
+        for target in [
+            r"\Device\Mup\server\share",
+            r"\??\C:\photos",
+            r"\Device\HarddiskVolume2\photos",
+            r"\Device\HarddiskVolume",
+            "",
+        ] {
+            assert!(!direct_disk_device(target), "{target}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_fixed_file_checks_local_and_verbatim_components() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("相片.tif");
+        assert!(!windows_fixed_file(&file));
+        fs::write(&file, b"image").unwrap();
+        assert!(windows_fixed_file(&file));
+        assert!(windows_fixed_file(&file.canonicalize().unwrap()));
+        assert!(!windows_fixed_file(temp.path()));
+        assert!(!windows_fixed_file(&file.with_extension("tif:stream")));
+        let nested = temp.path().join("nested");
+        fs::create_dir(&nested).unwrap();
+        assert!(!windows_fixed_file(&nested.join("../相片.tif")));
+        // Creating a symlink requires developer mode or a privileged token.
+        let link = temp.path().join("link");
+        fs::write(nested.join("相片.tif"), b"linked").unwrap();
+        if std::os::windows::fs::symlink_dir(&nested, &link).is_ok() {
+            assert!(!windows_fixed_file(&link.join("相片.tif")));
+        }
     }
 
     #[cfg(target_os = "windows")]
