@@ -1432,6 +1432,11 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 `jpeg_fit_selected_dcf_matches_serial_color` 和 `--ignored --test-threads=1`
 核对两张实拍。实窗七图查预读接手，十一图查等待适屏主图。
 逐次确认像素来源、Full 请求和输入时间，不能按图序推断命中或合并不同来源。
+只改[适屏图到达后提交 Full](research/2026-12-30-gpui-focus.md#requesting-full-when-fit-arrives)时，
+GPUI 先用 `jpeg_fit_`、`jpeg_overlap_` 和 `video_between_thumbnail_and_full`。
+对缩略图先画、已响应放大且 Full 尚未启动的样本，
+在同一条 `timeline` 中用 `full.atMs - stagesMs.baseReady` 核对请求间隔。
+另列选片到输入及输入到视口的时间。已启动 Full 或无主图时不要补零。
 
 `inputToRegionRequestMs`、`regionQueueMs`、`regionDecodeMs`、`regionTileMs`、
 `regionMergeMs`、`regionToFocusMs` 依次统计放大输入至请求、排队、原生区域解码、

@@ -384,11 +384,13 @@ impl Viewer {
                                 return true;
                             }
                             viewer.release_interim(cx);
+                            let size = photo.size;
                             if let Some(old) = viewer.photo.replace(photo) {
                                 cx.drop_image(old.image, None);
                             } else {
                                 LoupeStage::BaseReady.record(id);
                                 viewer.measure = Some(started);
+                                viewer.resume_jpeg_zoom(size, cx);
                             }
                             viewer.error = None;
                             viewer.loupe.base_error = None;

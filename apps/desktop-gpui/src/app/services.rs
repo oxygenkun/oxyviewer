@@ -913,6 +913,10 @@ impl Services {
         hint.bytes <= hint.recent.available() && self.selected.prepare_zoom(id, hint.source, None)
     }
 
+    pub(crate) fn waiting_for_fit(&self, id: usize) -> bool {
+        self.selected.waiting_for_fit(id)
+    }
+
     // RAW and TIFF upgrades can start before zoom. A draw must never
     // wait for the worker in order to suggest a tile order.
     pub(crate) fn update_upgrade_view(&self, id: usize, view: Option<CenteredActual>) {

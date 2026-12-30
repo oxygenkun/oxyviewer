@@ -22,6 +22,11 @@ fn focus_frame(estimated: bool) -> Div {
         .when(estimated, gpui::Styled::border_dashed)
 }
 
+// At the preview limit the original may still be larger.
+fn below_preview_limit((width, height): (u32, u32)) -> bool {
+    width.max(height) < 4096
+}
+
 // The desktop stage reserves space around the fitted image. Panning and
 // the navigator still use the entire stage once the photo is magnified.
 fn fitted_scale(viewport: (f32, f32), image: (u32, u32), scale: f32) -> f32 {
@@ -807,13 +812,35 @@ impl Viewer {
         }
     }
 
+    fn can_start_full(&self) -> bool {
+        self.loupe.started.is_none() && (!self.smoke || self.full_smoke)
+    }
+
+    // A previous draw already had a base and requested centered detail.
+    // Recheck visibility and input before using that draw's scale. Leave
+    // small originals and prepared overlap to their usual draw paths.
+    pub(crate) fn resume_jpeg_zoom(&mut self, size: (u32, u32), cx: &mut Context<Self>) {
+        if self.zoom
+            && !self.grid.shown
+            && self.video.is_none()
+            && self.can_start_full()
+            && !below_preview_limit(size)
+            && let Some((_, _, scale)) = self.loupe.drawn_image
+            && self.session.current().and_then(AssetKind::from_path) == Some(AssetKind::Jpeg)
+            && self.loupe.centered_actual(self.zoom, scale).is_some()
+            && self.services.waiting_for_fit(self.count)
+        {
+            self.request_full(scale, cx);
+        }
+    }
+
     fn begin_full(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
         // Full can finish behind the grid or a standalone player. Only
         // the first draw on return starts the deferred neighbor batch.
         if std::mem::take(&mut self.loupe.deferred_neighbors) {
             self.predecode();
         }
-        if self.loupe.started.is_some() || (self.smoke && !self.full_smoke) {
+        if !self.can_start_full() {
             return;
         }
         let Some(photo) = &self.photo else {
@@ -872,7 +899,7 @@ impl Viewer {
         if matches!(
             self.session.current().and_then(AssetKind::from_path),
             Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
-        ) && photo.size.0.max(photo.size.1) < 4096
+        ) && below_preview_limit(photo.size)
         {
             self.loupe.started = Some(Instant::now());
             self.loupe.done = true;
@@ -1493,6 +1520,87 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(tx.receiver_count(), 0);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn jpeg_fit_starts_only_a_still_visible_zoom_before_the_next_draw() {
+        use crate::{
+            app::{
+                preview::drawable,
+                profile::Profile,
+                services::{Request, Services, isolate_preview_registry},
+            },
+            browsing::grid::Thumbnail,
+        };
+        use gpui::{AppContext, size};
+        use gpui_kit::base::Root;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = oxy_core::OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let path = profile.paths().data_dir.join("selected.jpg");
+        image::RgbImage::new(4097, 16).save(&path).unwrap();
+        services.select_grid(Request::new(1, path.clone()));
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(crate::ui::theme::init);
+        let fit = (4096, 16);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut v = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                v.count = 1;
+                v.session.selected = v.session.add(vec![path.clone()]);
+                v.grid.shown = false;
+                v.grid.images.insert(
+                    0,
+                    Some(Thumbnail {
+                        image: drawable(image::RgbaImage::new(512, 2)),
+                        display_size: Some((4097, 16).into()),
+                    }),
+                );
+                v.loupe.factor = 1.;
+                v.zoom = true;
+                v.resume_jpeg_zoom(fit, cx);
+                assert!(v.loupe.started.is_none());
+                v
+            })
+        });
+        let window = cx.open_window(size(px(1000.), px(600.)), |window, cx| {
+            Root::new(model.clone(), window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            model.update(cx, |v, cx| {
+                assert!(v.services.waiting_for_fit(v.count));
+                v.resume_jpeg_zoom((4095, 16), cx);
+                v.grid.shown = true;
+                v.resume_jpeg_zoom(fit, cx);
+                v.grid.shown = false;
+                v.zoom = false;
+                v.resume_jpeg_zoom(fit, cx);
+                v.zoom = true;
+                v.loupe.offset.0 = 10.;
+                v.resume_jpeg_zoom(fit, cx);
+                v.loupe.offset.0 = 0.;
+                v.open_video(path.with_extension("mp4"), cx);
+                v.resume_jpeg_zoom(fit, cx);
+                assert!(v.loupe.started.is_none());
+                v.run(&Command::Escape, window, cx);
+                v.resume_jpeg_zoom(fit, cx);
+                let started = v.loupe.started.unwrap();
+                assert!(!v.services.waiting_for_fit(v.count));
+                v.begin_full(window, cx);
+                assert_eq!(v.loupe.started, Some(started));
+            });
+        })
+        .unwrap();
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
     }

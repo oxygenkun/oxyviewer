@@ -660,3 +660,113 @@ its selected original JPEG. The helper is shared with resizing and Full
 color work. Both real DCF photos matched the serial RGBA result byte
 for byte, including fallback with a busy helper or an ineligible zoom.
 The policy is shared across platforms. Windows timings remain open.
+
+## Requesting Full when Fit arrives
+
+For each selection in the [eight 48-photo windows](2026-12-30-gpui-neighbors.md#repeated-zooms-on-one-jpeg-build),
+compare `full.atMs` with `stagesMs.baseReady` in the same timeline.
+Keep a thumbnail first, a response before the base, and a subsequent Full
+request. All 168 matches out of 384 had a Core Full hit and a separate
+read of the artifact bytes. The median interval was 7.44 ms, the 95th
+percentile 15.38 ms and the maximum 16.70 ms. In 65 cases it exceeded
+8.33 ms. The interval includes submission to Core. It cannot identify
+time spent waiting for a display refresh on its own.
+
+The regular JPEG path started Full in the next photo draw. Try submitting
+it when the first Fit reaches the UI if a previous draw already had a
+base at centered 100% and no overlapping Full was prepared. Check the
+selection, current zoom, visibility and original-size shortcut again.
+Submit via the existing Full path and let the next draw see the started
+request. A busy selection lock leaves the draw in charge.
+
+### Waiting zooms in the eleven-photo sequence
+
+Use the same eleven-photo list and Release settings as the color
+comparison. Both builds include the restricted DCF conversion. A starts
+Full from the draw. B can submit it at Fit delivery. Start with three
+process pairs, then run BA and AB again to investigate first-photo
+variation. Times are in ms. Intervals start at Fit receipt and end at
+the Core Full request. Viewport times start at zoom input.
+
+| Order | 800D interval A → B | 800D viewport A → B | GFX interval A → B | GFX viewport A → B |
+|---|---|---|---|---|
+| AB | 7.940 → 0.053 | 499.97 → 483.35 | 15.847 → 0.053 | 700.01 → 666.68 |
+| BA | 8.082 → 0.051 | 483.36 → 466.67 | 3.992 → 0.051 | 700.02 → 650.01 |
+| AB | 7.585 → 0.102 | 483.33 → 466.68 | 8.483 → 0.096 | 666.67 → 666.68 |
+| BA | 6.037 → 0.058 | 483.33 → 466.70 | 4.907 → 0.051 | 666.67 → 666.66 |
+| AB | 8.394 → 0.051 | 500.00 → 483.34 | 8.444 → 0.059 | 666.67 → 650.01 |
+
+Both photos used a new read of a cached artifact in all ten windows.
+Their responses were 16.64–16.66 ms. For the 800D the producer matched
+only in pairs four and five. Input arrived one refresh later in B for
+pairs one and five. From selection, those two viewport times stayed
+at 550 ms. Pairs two through four went from 550 to 533 ms.
+All GFX producers matched. Its input was later in B in the first pair,
+and Fit arrived 22 ms earlier in B in the second. The direct effect
+supported by these measurements is the shorter interval until the Full
+request. Do not credit the entire viewport difference to submission.
+
+RX0 II delivery switched between prepared tiles and a new read in each
+of the first three pairs. In the fourth both used prepared tiles. In the
+last pair both read from the artifact. The interval fell from 12.478 to
+0.107 ms but Fit arrived 18 ms later and the callbacks stayed within
+one refresh. Keep the different delivery paths separate.
+
+### Startup and a single-executable check
+
+Keep all five GH7 first-photo comparisons. The three slower B responses
+in the table occurred with Full already running before Fit arrived.
+The new post-Fit submission was ineligible. Their long JPEG decodes
+began before the response. The cause of the startup variation remains
+unresolved.
+
+| Order | GH7 Fit decode A → B | Response A → B | Viewport A → B | Full input A → B |
+|---|---|---|---|---|
+| AB | 62.63 → 314.09 | 176.32 → 256.06 | 334.65 → 430.20 | Read → shared |
+| BA | 65.04 → 61.75 | 133.21 → 126.91 | 221.51 → 215.23 | Read → read |
+| AB | 61.21 → 308.90 | 126.26 → 189.77 | 214.99 → 373.11 | Read → shared |
+| BA | 60.06 → 230.20 | 129.12 → 173.81 | 228.73 → 407.15 | Read → shared |
+| AB | 58.95 → 50.07 | 133.14 → 127.04 | 221.90 → 216.36 | Read → read |
+
+To check for differences between builds, use one temporary Release
+executable. Disable just the early submission in A after all eligibility
+checks. Use the same list in AB, BA, AB order. The first photo used a
+fresh read of the Full artifact in all six windows. Decode ranged from
+47.39 to 61.98 ms. Responses were 141.00 → 126.50, 133.72 → 133.98 and
+132.67 → 132.73 ms. Viewports were 223.86 → 215.01, 221.72 → 217.32
+and 216.01 → 221.52 ms. The three slower first photos remain separate
+from this comparison.
+
+Positions 7, 9, 10 and 11 all waited for Fit in both arms, with the same
+producer per position. The 12 paired Fit receipt to Full request
+intervals fell from 0.459–14.217 to 0.046–0.087 ms. Here are all
+individual intervals and corresponding input to viewport callbacks.
+
+| Photo | Order | Interval A → B | Viewport A → B |
+|---|---|---|---|
+| GX800 | AB | 5.720 → 0.059 | 266.64 → 266.65 |
+| GX800 | BA | 5.741 → 0.046 | 266.63 → 249.97 |
+| GX800 | AB | 3.708 → 0.051 | 266.65 → 249.99 |
+| RX0 II | AB | 14.217 → 0.053 | 532.93 → 499.59 |
+| RX0 II | BA | 11.972 → 0.087 | 649.80 → 516.35 |
+| RX0 II | AB | 0.459 → 0.052 | 499.65 → 516.20 |
+| 800D | AB | 7.130 → 0.058 | 483.32 → 483.32 |
+| 800D | BA | 8.084 → 0.070 | 500.02 → 483.31 |
+| 800D | AB | 1.580 → 0.050 | 500.02 → 483.30 |
+| GFX | AB | 2.762 → 0.051 | 683.34 → 666.68 |
+| GFX | BA | 5.989 → 0.056 | 666.69 → 666.67 |
+| GFX | AB | 6.104 → 0.058 | 666.67 → 683.32 |
+
+In the middle pair RX0 II decode took 268.58 → 130.81 ms, accounting
+for most of the viewport difference. In the last pair RX0 II and GFX
+each lost one refresh. Fit arrived 2.12 and 8.37 ms later respectively,
+and Full started later despite the shorter interval. These raw samples
+support earlier submission after Fit. They do not establish a release
+percentile or consistent improvement for every photo.
+
+Across both comparisons all 176 selections had one Full request each,
+a Full merge and response, focus and viewport callbacks. No reported
+leases, reads or dropped trace events remained. With one executable,
+process CPU ranged from 6.41–6.46 to 6.35–6.44 s and peak RSS from
+1,213–1,215 to 1,213–1,217 MiB. The switch was removed. The rebuilt
+executable matched B from the five-pair comparison byte for byte.
