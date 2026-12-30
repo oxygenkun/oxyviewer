@@ -208,3 +208,52 @@ ms and D1 took longer overall. These short samples only support saving
 the duplicate when eligible. Across the 24 ordinary windows in this
 record, all traces closed without drops, outstanding registry reads
 or leases, or active conversion reservations.
+
+## Focus on a cached sensor result
+
+Cached RAW previously sent the top left first even if the current view
+had already requested centered 100%. Build E (`94acb7cfb43ce916`)
+consults the last confirmed target once before delivery for a verified
+sensor Full with random-access pixels. Keep the [existing partition](2026-12-29-gpui-fit-input.md#centered-detail-during-a-raw-upgrade),
+the six large tile limit and the ordering of started streams. An
+embedded camera JPEG keeps its existing route.
+
+In the isolated 2043.ARW test compare the initial sensor upgrade, an
+ordinary cached delivery and a centered cached delivery. The two
+centered passes start at the focus. The ordinary pass starts at the
+top left. Each has all 48 tiles exactly once with identical bytes.
+The five checks including TIFF, the queue limit and disconnect passed
+in 7.27 s with the workspace test profile.
+
+Compare D/E then E/D with the preceding five-photo sequence. Repeat
+with DSCF1025.JPG in place of both D850 visits for a completed prefetch.
+The last RAW had a base and needed Full in every run. Times are ms on
+the last selection. The last two columns start at first tile merge.
+The preceding columns start at zoom input.
+
+| Previous photo | Build | Fit hit | Response | Focus | Viewport | Full | First to focus | First to Full |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| D850 | D4 | Yes | 15.33 | 165.36 | 165.38 | 168.53 | 20.14 | 23.31 |
+| D850 | E4 | No | 15.46 | 165.48 | 165.49 | 176.89 | 10.17 | 21.58 |
+| D850 | E5 | Yes | 15.55 | 165.53 | 165.55 | 193.77 | 6.56 | 34.80 |
+| D850 | D5 | Yes | 15.40 | 165.43 | 165.45 | 170.24 | 18.04 | 22.85 |
+| Fujifilm | D1 | No | 16.49 | 66.50 | 66.52 | 72.20 | 25.68 | 31.38 |
+| Fujifilm | E1 | Yes | 16.54 | 116.56 | 116.57 | 134.75 | 14.09 | 32.28 |
+| Fujifilm | E2 | No | 16.56 | 49.89 | 49.91 | 63.90 | 12.77 | 26.78 |
+| Fujifilm | D2 | No | 16.50 | 66.52 | 66.53 | 77.07 | 28.36 | 38.92 |
+
+Keep focus priority for the verified first tile and shorter time from
+first tile to focus in all four comparisons. From zoom input E5 took
+23.53 ms longer to merge Full. E1 took 50.05 ms longer to reach the
+viewport. It already spent 99.81 ms from selection to pixels, compared
+with D1's 40.37 ms, before the changed ordering. E1 and D1 had different
+Fit states. The two E hits with a completed prefetch also had higher
+peak RSS, 1494 and 1378 MiB against 1148 and 1330. No general latency
+or memory improvement established.
+
+All eight completed windows had zero outstanding reads, leases, active
+conversion reservations and trace drops. An additional E run stopped
+on the first selection with zoom factor 1.616 instead of 1 and a
+nonzero offset. The trace ended before any Full request. The cause of
+the changed view is unknown. Keep this failure outside the completed
+pairs. The program stopped Core and exited. No counterpart was run.

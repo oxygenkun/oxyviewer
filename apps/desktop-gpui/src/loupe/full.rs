@@ -516,9 +516,12 @@ impl Job {
         };
         pixels.record_storage(id, bytes.capacity());
         drop(bytes);
-        // Use the most recent centered view once, after the upgrade has
-        // produced upright pixels. Never reorder a running tile stream.
-        let target = if upgrading {
+        // A cached sensor development can have a confirmed zoom target
+        // just like an upgrade. Sample once before the first tile.
+        let developed = identity.is_some()
+            && result.kind == oxy_core::contracts::PreviewKind::Developed
+            && matches!(pixels, Pixels::Source(_));
+        let target = if upgrading || developed {
             selected.upgrade_view(id)
         } else {
             self.initial
@@ -946,8 +949,15 @@ mod tests {
             );
             let mut reference = std::collections::BTreeMap::new();
             let mut size = None;
-            for pass in 0..2 {
-                let id = 3 * index + 2 * pass + 1;
+            // The third RAW pass has a cached development and a zoom.
+            let passes = if AssetKind::from_path(&path) == Some(AssetKind::Raw) {
+                3
+            } else {
+                2
+            };
+            for pass in 0..passes {
+                let mut remaining = reference.clone();
+                let id = 6 * index + 2 * pass + 1;
                 let hits = services.warm.hits();
                 let prepare = prefetch && pass == 1;
                 if prepare {
@@ -973,7 +983,7 @@ mod tests {
                 services.preview(request).recv_blocking().unwrap().unwrap();
                 // A TIFF strip can start delivering before the next draw.
                 // RAW still receives its target during the interim upgrade.
-                let centered = if upgrade { pass == 0 } else { pass == 1 };
+                let centered = if upgrade { pass != 1 } else { pass == 1 };
                 let target = centered.then(|| CenteredActual::new((534., 400.), 2.).unwrap());
                 let updates = if AssetKind::from_path(&path) == Some(AssetKind::Tiff) {
                     services.update_upgrade_view(id, target);
@@ -1012,7 +1022,7 @@ mod tests {
                             if pass == 0 {
                                 assert!(reference.insert(key, tile.image).is_none());
                             } else {
-                                let expected = reference.remove(&key).unwrap();
+                                let expected = remaining.remove(&key).unwrap();
                                 assert!(
                                     tile.image.as_bytes(0).unwrap()
                                         == expected.as_bytes(0).unwrap(),
@@ -1040,8 +1050,8 @@ mod tests {
                     );
                 }
                 assert_eq!(services.warm.hits() - hits, usize::from(prepare), "{name}");
+                assert!(remaining.is_empty());
             }
-            assert!(reference.is_empty());
         }
         assert!(services.core.shutdown(Duration::from_secs(3)));
     }
