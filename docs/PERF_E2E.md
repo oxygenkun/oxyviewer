@@ -931,7 +931,9 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 ```
 
 改动网格通知或标记交付时，用包含 `quality-check` 的构建检查实际事件双通道和
-[4,096 条标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)。只改
+[4,096 条标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)。
+`selection_precedes_a_backlog` 还会逐张核对[乱序到达后的最新修订和评分](research/2026-12-31-gpui-revisions.md#last-mark-delivered)。
+只改
 [等待顺序](research/2026-12-30-gpui-foreground.md#repeated-changes-to-the-first-paths)时，
 可只保留最后一行的三个过滤词，覆盖持续补入、切换选择和容量核算。
 只改[连续接收的帧预算](research/2026-12-30-gpui-focus.md#marks-and-tiles-in-the-same-window)时，

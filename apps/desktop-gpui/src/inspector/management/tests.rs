@@ -77,12 +77,27 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
         assert!(view.management.dirty.contains(&(COUNT - 2)));
         assert_eq!(view.management.dirty.len(), MARK_BATCH * 2);
     });
+    // Replace both delivered and still pending marks. An unchanged rating
+    // must advance the revision too, even without a visible row update.
+    let latest = |i: usize| {
+        let rating = if i == COUNT - 2 { 1 } else { 3 + (i % 3) as u8 };
+        (10 + i as u64, rating)
+    };
+    for i in 0..COUNT {
+        let (revision, rating) = latest(i);
+        rate(i, revision, rating);
+        rate(i, revision - 1, 0);
+    }
     let _receiver = cx.update(|cx| model.update(cx, Viewer::receive_changes));
     cx.run_until_parked();
     assert!(wake.is_empty());
+    assert!(inbox.pending.lock().unwrap().is_none());
     cx.read(|cx| {
         let view = model.read(cx);
-        assert_eq!(view.session.marks[COUNT - 2].rating, 1);
+        for i in 0..COUNT {
+            let mark = &view.session.marks[i];
+            assert_eq!((mark.revision, mark.rating), latest(i), "photo {i}");
+        }
         assert_eq!(view.session.visible.len(), COUNT - 1);
         assert_eq!(view.management.dirty.len(), COUNT);
     });
