@@ -60,6 +60,11 @@ impl Viewer {
     }
 
     pub(crate) fn notify_metadata(&mut self, cx: &mut Context<Self>) {
+        // Standalone playback hides the entire workspace. Leaving the player
+        // redraws it with the metadata already applied by the caller.
+        if self.video.is_some() && !self.gallery_video {
+            return;
+        }
         if self.grid.shown {
             self.notify_delivery(cx);
         } else {
@@ -949,5 +954,86 @@ mod tests {
         assert_eq!(notifications.len(), 3);
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn standalone_video_keeps_metadata_updates_without_redrawing_the_hidden_photo() {
+        use super::{MetadataProjection, OxyApp, Profile, Services, Viewer};
+        use crate::shell::actions::Command;
+        use gpui::AppContext;
+        use oxy_core::contracts::ResourceLoadStatus;
+        use std::{sync::Arc, time::Duration};
+
+        let profile = Profile::new(true).unwrap();
+        let path = profile.paths().data_dir.join("selected.jpg");
+        let clip = profile.paths().data_dir.join("clip.mp4");
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let (tx, updates) = async_channel::bounded(1);
+        let services = Services::start(Arc::clone(&app), events, tx.clone()).unwrap();
+        let mut cx = gpui::TestAppContext::single();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.count = 1;
+                view.grid.shown = false;
+                view.session.selected = view.session.add(vec![path.clone()]);
+                view.open_video(clip.clone(), cx);
+                assert!(view.video.is_some() && !view.gallery_video);
+                Viewer::receive_metadata(updates, cx);
+                view
+            })
+        });
+        let (wake, notifications) = async_channel::unbounded();
+        let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
+        let projection = MetadataProjection {
+            path: path.clone(),
+            source_revision: "source".into(),
+            state_revision: 2,
+            valid_at: 1,
+            status: ResourceLoadStatus::Ready,
+            rating: Some(4),
+            color_label: None,
+            pick_label: None,
+            error: None,
+        };
+        // Deliver the inbox and selected-photo callbacks in separate UI updates.
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.services.inbox.changed(path.clone(), None);
+                view.services.inbox.changed(path, Some(projection.clone()));
+                view.services.changes.try_recv().unwrap();
+                view.apply_changes(cx);
+                assert!(view.management.dirty.contains(&0));
+                assert_eq!(view.session.marks[0].rating, 4);
+            });
+        });
+        tx.try_send((1, projection)).unwrap();
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(model.read(cx).metadata.as_ref().unwrap().state_revision, 2));
+        let hidden = notifications.len();
+        cx.update_window(window.into(), |_, window, cx| {
+            model.update(cx, |view, cx| {
+                view.run(&Command::Escape, window, cx);
+                assert!(view.video.is_none() && !view.grid.shown);
+                assert_eq!(view.session.marks[0].rating, 4);
+            });
+        })
+        .unwrap();
+        assert_eq!(notifications.len(), hidden + 1);
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.start_video(clip, true, cx);
+                assert!(view.video.is_some() && view.gallery_video);
+            });
+        });
+        let gallery = notifications.len();
+        cx.update(|cx| model.update(cx, Viewer::notify_metadata));
+        assert_eq!(notifications.len(), gallery + 1);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert_eq!(hidden, 0);
     }
 }
