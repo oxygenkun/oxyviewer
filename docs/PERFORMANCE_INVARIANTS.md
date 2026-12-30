@@ -394,6 +394,9 @@ GPUI 的[大幅 RGB8 PNG](research/2026-12-30-gpui-cancel.md#packing-the-z6-full
 
 GPUI 每次 Full 交付只有一个发送者。普通 1024² BGRA 瓦片最多排队 6 块，
 原生 HEIF 会话声明边长不超过 512 时最多排队 24 块，逐块核对实际尺寸。
+Windows FFmpeg 可以交付大于 1024² 的原生网格块。按本次会话已见的最大交付块
+收紧槽位，遇到更小的边缘块也不放宽。单块超过队列预算时，逐块裁为 1024² 以内的
+显示瓦片，原生完成计数仍按原事件核对。
 两者的队列像素上限均为 24 MiB，不含工作线程正在转换的像素、原生会话或已合并的图像。
 UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-heif-delivery.md#queueing-completion-after-the-last-tile)
 不携带像素，可排在所有瓦片之后的空槽位中。通道满 24 项仍等待，不能越过瓦片。
@@ -415,7 +418,12 @@ macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-t
 仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。
 每块按会话和代次领取一次，在锁外生成 BGRA。取消时释放未领取的区域，不能因一个尾块保留整帧。
 原生单次读取会话取消时也要在锁外释放[未领取的独立 JPEG 和 RGBA](research/2026-12-30-gpui-cancel.md#unread-heif-tiles)，已经取走的瓦片由读取方持有。
+macOS 和 Windows 的原生单次读取在关闭锐化时可以原地将独占 RGBA 裁块转换为 BGRA。
+仍有并发读者时保留其 RGBA 原样，另行转换上传缓冲。压缩 JPEG 块和共享协议继续走各自的交付路径。
 延迟写盘仍核对来源、代次和取消，仅写入 Display 变体。WebView 保留按地址重复读取的能力。
+Windows [锐化瓦片拼接后的 RGBA](research/2026-12-30-windows-browse.md#wic-锐化复访)仅在颜色为
+`EmbeddedOrUnknown` 时直接交给 libjpeg，沿用 RGB 路径的质量 95 和 4:4:4 采样。
+不得附加未经转换的 sRGB 标记。保留取消、同步写盘、禁止覆盖和发布前校验。
 启用追踪后，按会话和代次分别记录[撤回、工作线程退出和瓦片仓库归还](research/2026-12-30-gpui-cancel.md#when-the-tile-store-is-empty)。
 发布中的暂空不算归还。旧条目在锁外释放后才通知，单次取用与协议共享的清理条件保持独立。
 取消[延迟写盘](research/2026-12-30-gpui-cancel.md#cancelling-a-delayed-heif-write)后直接归还 Full 工作线程。

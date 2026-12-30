@@ -19,8 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-// A job has a single producer and one tile size throughout. Keep the original
-// 6 × 1024² BGRA budget, including on hosts publishing smaller HEIF tiles.
+// One producer per job. Windows FFmpeg grid cells can exceed the declared edge.
 const LARGE_TILE_SLOTS: usize = 6;
 pub(crate) const SMALL_TILE_SLOTS: usize = LARGE_TILE_SLOTS * 4;
 
@@ -30,6 +29,34 @@ fn tile_slots(edge: u32) -> usize {
     } else {
         LARGE_TILE_SLOTS
     }
+}
+
+const QUEUE_PIXELS: usize = LARGE_TILE_SLOTS * TILE_EDGE as usize * TILE_EDGE as usize;
+
+fn send_heif_frame(
+    frame: image::Frame,
+    slots: &mut usize,
+    mut send: impl FnMut(u32, u32, image::Frame, usize) -> Result<(), String>,
+) -> Result<(), String> {
+    let (w, h) = frame.buffer().dimensions();
+    if w == 0 || h == 0 {
+        return Err("Empty HEIF tile".into());
+    }
+    let pixels = w as usize * h as usize;
+    if pixels <= QUEUE_PIXELS {
+        // Never grow the limit again. A larger predecessor may still be queued
+        // when a smaller edge cell arrives. The sender waits for the new limit.
+        *slots = (*slots).min(QUEUE_PIXELS / pixels);
+        return send(0, 0, frame, *slots);
+    }
+    // A single oversized cell cannot fit even in an empty channel. Copy only
+    // one display block at a time and keep counting the original event once.
+    *slots = (*slots).min(LARGE_TILE_SLOTS);
+    for (x, y, width, height) in tile_rects((w, h)) {
+        let part = image::imageops::crop_imm(frame.buffer(), x, y, width, height).to_image();
+        send(x, y, image::Frame::new(part), *slots)?;
+    }
+    Ok(())
 }
 
 pub struct Tile {
@@ -305,6 +332,7 @@ impl Job {
     ) -> Result<(), String> {
         checked(session.width, session.height)?;
         let slots = tile_slots(session.tile_size);
+        let mut limit = slots;
         let mut queue = LoupeTileQueue::trace(self.request.id, slots);
         self.send(app, selected, Update::Begin(session.width, session.height))?;
         let mut count = 0;
@@ -333,30 +361,34 @@ impl Job {
                     {
                         return Err("Invalid HEIF tile bounds".into());
                     }
-                    if let Some(queue) = &mut queue {
-                        queue.ready(
-                            self.output.len(),
-                            t.width,
-                            t.height,
-                            frame.buffer().as_raw().capacity(),
-                        );
-                    }
-                    self.send_bounded(
-                        app,
-                        selected,
-                        Update::Pixels(Tile {
-                            x: t.x,
-                            y: t.y,
-                            w: t.width,
-                            h: t.height,
-                            image: Arc::new(RenderImage::new([frame])),
-                        }),
-                        slots,
-                        None,
-                    )?;
-                    if let Some(queue) = &mut queue {
-                        queue.sent(self.output.len());
-                    }
+                    send_heif_frame(frame, &mut limit, |dx, dy, frame, allowed| {
+                        let (w, h) = frame.buffer().dimensions();
+                        if let Some(queue) = &mut queue {
+                            queue.ready(
+                                self.output.len(),
+                                w,
+                                h,
+                                frame.buffer().as_raw().capacity(),
+                            );
+                        }
+                        self.send_bounded(
+                            app,
+                            selected,
+                            Update::Pixels(Tile {
+                                x: t.x + dx,
+                                y: t.y + dy,
+                                w,
+                                h,
+                                image: Arc::new(RenderImage::new([frame])),
+                            }),
+                            allowed,
+                            None,
+                        )?;
+                        if let Some(queue) = &mut queue {
+                            queue.sent(self.output.len());
+                        }
+                        Ok(())
+                    })?;
                     count += 1;
                 }
                 CoreEvent::HeifStatusUpdated(s)
@@ -839,6 +871,40 @@ mod tests {
             rx.close();
             assert!(matches!(finish(), Err(TrySendError::Closed(_))));
         }
+    }
+
+    #[test]
+    fn heif_grid_limits_large_cells_and_splits_only_oversized_frames() {
+        let mut slots = LARGE_TILE_SLOTS;
+        for (w, h, expected) in [(1024, 1024, 6), (2200, 2560, 1), (128, 16, 1)] {
+            let frame = image::Frame::new(image::RgbaImage::new(w, h));
+            let original = frame.buffer().as_ptr();
+            send_heif_frame(frame, &mut slots, |x, y, frame, limit| {
+                assert_eq!((x, y, limit), (0, 0, expected));
+                assert_eq!(frame.buffer().as_ptr(), original);
+                Ok(())
+            })
+            .unwrap();
+        }
+        let mut pixels = image::RgbaImage::new(3073, 2048);
+        pixels.put_pixel(3072, 2047, image::Rgba([5, 8, 13, 21]));
+        let mut area = 0;
+        let mut slots = LARGE_TILE_SLOTS;
+        send_heif_frame(
+            image::Frame::new(pixels),
+            &mut slots,
+            |x, y, frame, limit| {
+                let (w, h) = frame.buffer().dimensions();
+                assert!(limit * w as usize * h as usize <= QUEUE_PIXELS);
+                area += w * h;
+                if (x, y) == (3072, 1024) {
+                    assert_eq!(frame.buffer().get_pixel(0, 1023).0, [5, 8, 13, 21]);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(area, 3073 * 2048);
     }
 
     #[test]

@@ -60,7 +60,7 @@ enum StoredTile {
     Ready(HeifTile),
     // Keep the independently cropped buffer movable until the native reader
     // takes it. A concurrent tile() lookup can still borrow the original RGBA.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Native(Arc<RgbaImage>),
     // The published coordinates address the exact pixels used for the
     // Display cache. No tile-sized allocation until the native reader runs.
@@ -72,7 +72,7 @@ enum StoredTile {
 }
 
 impl StoredTile {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn native_crop(
         image: &RgbaImage,
         x: u32,
@@ -89,7 +89,7 @@ impl StoredTile {
     fn into_tile(self, x: u32, y: u32) -> HeifTile {
         match self {
             Self::Ready(tile) => tile,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Native(pixels) => rgba_tile(
                 pixels.width(),
                 pixels.height(),
@@ -113,7 +113,7 @@ impl StoredTile {
     fn into_frame(self, x: u32, y: u32) -> Result<image::Frame, MediaError> {
         match self {
             Self::Ready(tile) => crate::tile_pixels(tile).map(crate::into_bgra_frame),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Self::Native(pixels) => Ok(crate::into_bgra_frame(Arc::unwrap_or_clone(pixels))),
             Self::Display {
                 image,
@@ -495,7 +495,7 @@ impl HeifDecodeService {
                             width,
                             height,
                         },
-                        #[cfg(target_os = "macos")]
+                        #[cfg(any(target_os = "macos", windows))]
                         (HeifTileAccess::Take, false) => {
                             StoredTile::native_crop(rgba, x, y, width, height)?
                         }
@@ -1132,16 +1132,17 @@ mod tests {
         assert_eq!(bytes.len(), 88 * 38 * 4);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn native_crop_reuses_the_allocation_unless_an_rgba_reader_is_active() {
         let service = HeifDecodeService::default();
-        let image = RgbaImage::from_fn(517, 519, |x, y| {
+        let edge = DEFAULT_TILE_SIZE;
+        let image = RgbaImage::from_fn(edge + 5, edge + 7, |x, y| {
             image::Rgba([x as u8, 41, y as u8, (x + y) as u8])
         });
-        for (x, y) in tile_coordinates(517, 519, 512) {
-            let width = 512.min(image.width() - x);
-            let height = 512.min(image.height() - y);
+        for (x, y) in tile_coordinates(image.width(), image.height(), edge) {
+            let width = edge.min(image.width() - x);
+            let height = edge.min(image.height() - y);
             let expected = crate::copy_bgra_frame(&image, x, y, width, height).unwrap();
             for concurrent in [false, true] {
                 let tile = StoredTile::native_crop(&image, x, y, width, height).unwrap();
@@ -1163,7 +1164,7 @@ mod tests {
                 assert!(service.take_tile_frame("test", 7, x, y).unwrap().is_none());
                 if let Some(reader) = reader {
                     assert_ne!(frame.buffer().as_raw().as_ptr(), allocation);
-                    let original = crop_rgba(&image, x, y, 512, false);
+                    let original = crop_rgba(&image, x, y, edge, false);
                     assert_eq!(
                         rgba_payload(&reader.into_tile(x, y)),
                         rgba_payload(&original)
@@ -1435,7 +1436,7 @@ mod tests {
                 .tiles
                 .values()
                 .map(|tile| match tile {
-                    #[cfg(target_os = "macos")]
+                    #[cfg(any(target_os = "macos", windows))]
                     StoredTile::Native(pixels) => pixels.as_raw().len(),
                     #[cfg(not(target_os = "macos"))]
                     StoredTile::Ready(tile) => match &tile.payload {

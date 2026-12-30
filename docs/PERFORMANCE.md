@@ -287,7 +287,12 @@ consumer. The frame must match the declared layout and fit the existing
 256 MiB assembly limit. Per-tile sharpening, unsharpened sessions, other
 layouts and WebView reads keep separate tile payloads. The GPUI queue
 still holds at most 24 MiB of pending pixel data.
-For [unsharpened macOS native crops](research/2026-12-30-gpui-delivery.md#reusing-each-unsharpened-hif-crop),
+On [Windows](research/2026-12-30-windows-browse.md), FFmpeg can publish JPEG
+grid cells larger than the nominal 1024 px tile. GPUI lowers the slot count
+to fit the largest cell seen in the session. A cell larger than the entire
+queue budget is split into display tiles before delivery.
+For unsharpened native RGBA crops on [macOS](research/2026-12-30-gpui-delivery.md#reusing-each-unsharpened-hif-crop)
+and [Windows](research/2026-12-30-windows-browse.md#hif-底图与缓存),
 the producer still crops independent regions. An exclusive reader converts
 the original vector to BGRA in place. Keep RGBA unchanged for shared readers.
 A cancelled native session [drops all unread payloads](research/2026-12-30-gpui-cancel.md#unread-heif-tiles).

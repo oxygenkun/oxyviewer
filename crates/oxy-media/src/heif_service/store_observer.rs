@@ -30,7 +30,7 @@ fn payload(tile: &StoredTile) -> Payload {
                 Payload::Tile(bytes.len())
             }
         },
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         StoredTile::Native(image) => Payload::Tile(image.as_raw().len()),
         StoredTile::Display { image, .. } => Payload::Display(image.as_bytes().len()),
     }

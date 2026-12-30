@@ -74,6 +74,18 @@ pub fn decode_full_rgba8(path: &Path) -> Result<DynamicImage, MediaError> {
     copy_rgba8(&converter)
 }
 
+fn rgba_layout(width: u32, height: u32) -> Result<(u32, usize), MediaError> {
+    // CopyPixels takes both the row stride and the entire slice length as UINT.
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(|| native_error("decoded row stride overflow"))?;
+    let bytes = stride
+        .checked_mul(height)
+        .filter(|&len| len != 0)
+        .ok_or_else(|| native_error("invalid decoded image buffer size"))?;
+    Ok((stride, bytes as usize))
+}
+
 fn copy_rgba8(
     converter: &windows::Win32::Graphics::Imaging::IWICFormatConverter,
 ) -> Result<DynamicImage, MediaError> {
@@ -84,18 +96,13 @@ fn copy_rgba8(
     let mut height = 0;
     unsafe { source.GetSize(&mut width, &mut height) }
         .map_err(|error| wic_stage_error("read decoded dimensions", error))?;
-    let stride = width
-        .checked_mul(4)
-        .ok_or_else(|| native_error("decoded row stride overflow"))?;
-    let buffer_len = usize::try_from(stride)
-        .ok()
-        .and_then(|stride| {
-            usize::try_from(height)
-                .ok()
-                .and_then(|height| stride.checked_mul(height))
-        })
-        .ok_or_else(|| native_error("decoded image buffer size overflow"))?;
-    let mut pixels = vec![0; buffer_len];
+    let (stride, buffer_len) = rgba_layout(width, height)?;
+    let mut pixels = Vec::new();
+    pixels
+        .try_reserve_exact(buffer_len)
+        .map_err(|error| native_error(error.to_string()))?;
+    pixels.resize(buffer_len, 0);
+    // SAFETY: the converter emits straight RGBA8 into this entire live buffer.
     unsafe { source.CopyPixels(ptr::null(), stride, &mut pixels) }
         .map_err(|error| wic_stage_error("copy decoded pixels", error))?;
     let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_vec(width, height, pixels)
@@ -319,6 +326,29 @@ fn native_error(message: impl Into<String>) -> MediaError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rgba_layout_checks_both_wic_uint_arguments_before_allocating() {
+        assert_eq!(rgba_layout(3, 2).unwrap(), (12, 24));
+        assert_eq!(rgba_layout(1, u32::MAX / 4).unwrap(), (4, 0xffff_fffc));
+        for (width, height) in [(0, 1), (1, 0), (1 << 30, 1), (32768, 32768)] {
+            assert!(rgba_layout(width, height).is_err());
+        }
+    }
+
+    #[test]
+    fn wic_preserves_straight_alpha_and_odd_width_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("alpha.png");
+        let expected = image::RgbaImage::from_fn(3, 2, |x, y| {
+            Rgba([201, y as u8 * 99, 17, [0, 128, 255][x as usize]])
+        });
+        expected.save(&path).unwrap();
+        assert_eq!(
+            decode_full_rgba8(&path).unwrap().as_rgba8(),
+            Some(&expected)
+        );
+    }
 
     #[test]
     fn decodes_fixture_when_heif_codec_is_installed() {
