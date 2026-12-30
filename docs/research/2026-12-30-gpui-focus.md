@@ -507,3 +507,29 @@ before the changed exit path ran. Pending slots include work still in the
 decoder. The window probe cannot identify how many contained a queued
 image. Only the isolated test proves earlier release. These timings do
 not establish a speedup or a process memory saving.
+
+## Taking a selected thumbnail during grid draw
+
+A selected grid cell could show the placeholder for one more draw
+despite a successful reply waiting in its slot. The
+[grid](../../apps/desktop-gpui/src/browsing/grid.rs) now resolves the
+visible slot through the current filtered or paged list and tries the
+reply only for the selected photo. The ordinary prepaint callback
+records the viewport and refills available capacity. It neither waits
+for a reply nor starts an extra redraw. GPUI also asks for row zero
+alone to measure the list. That ambiguous range, including a window
+showing only the first row, retains asynchronous delivery.
+
+Run `grid_draw_claims_only` with `oxyviewer-gpui/quality-check`.
+Queue images for the first two photos, scroll off row zero and return
+before the callbacks run. In the old build both replies remained queued
+on return. Now only the second stays queued. The first photo already
+has an atlas entry in the test window. Both callbacks finish with no
+new requests. The 25 grid tests took 0.32 s after compilation.
+
+The 240-photo Release exit check is a separate smoke test. First
+frames in observation order were 206.77 ms (updated), 161.61 ms
+(previous) and 139.04 ms (updated). All closed with four slots
+pending at exit and no thumbnail errors or outstanding leases or reads
+after shutdown. The check does not force the selected-cell race and
+cannot establish a time saving.

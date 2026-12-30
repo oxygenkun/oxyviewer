@@ -667,6 +667,30 @@ impl Viewer {
         }
     }
 
+    fn take_selected_grid_thumbnail(&mut self, index: usize) {
+        let Some(result) = self.grid.take_ready_thumbnail(index) else {
+            return;
+        };
+        let start = self
+            .probe
+            .as_ref()
+            .and_then(crate::perf::GridProbe::start_reply);
+        // Refill in the existing prepaint callback, after it records the
+        // new viewport. A displaced failure remains eligible for retry.
+        self.grid.retain_thumbnail(
+            &self.services.core.resource_service,
+            &self.session,
+            index,
+            result.ok(),
+        );
+        if self.grid.thumbnail_replies.is_empty() {
+            self.grid.prediction_task = None;
+        }
+        if let (Some(start), Some(probe)) = (start, &mut self.probe) {
+            probe.finish_reply(start);
+        }
+    }
+
     pub(crate) fn grid_position(&self) -> Option<usize> {
         if self.snapshot_grid() {
             self.session.selected
@@ -767,8 +791,9 @@ impl Viewer {
                 cx.processor(move |view, range: Range<usize>, _, cx| {
                     let folders = view.grid.folders.len();
                     let slots = folders + count;
-                    // UniformList also builds a single row to measure its size.
-                    // Only the actual visible rows reach prepaint.
+                    // UniformList also builds 0..1 for measurement. If only
+                    // that row is visible, leave delivery to the async task.
+                    let may_be_measurement = range == (0..1);
                     let visible = range.clone();
                     let mut report = Some(cx.processor(move |view, _, _, cx| {
                         if visible.end + 1 >= rows && view.catalog.request_next_page() {
@@ -805,6 +830,11 @@ impl Viewer {
                                     if slot < folders {
                                         view.folder_tile(slot, w, h, cx).into_any_element()
                                     } else if let Some(index) = view.grid_photo(slot - folders) {
+                                        if !may_be_measurement
+                                            && view.session.selected == Some(index)
+                                        {
+                                            view.take_selected_grid_thumbnail(index);
+                                        }
                                         view.tile(index, w, h, cx).into_any_element()
                                     } else {
                                         div()
@@ -1380,6 +1410,96 @@ mod tests {
         assert!(rx.try_recv().unwrap().is_err());
         assert!(grid.claim_reply(2, &rx));
         assert!(grid.take_ready_thumbnail(2).is_none());
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn grid_draw_claims_only_the_visible_selected_thumbnail_before_callbacks() {
+        use crate::app::{
+            preview::drawable,
+            profile::Profile,
+            services::{Services, isolate_preview_registry},
+        };
+        use gpui::{AppContext, size};
+        use gpui_kit::base::Root;
+        use std::time::Duration;
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(crate::ui::theme::init);
+        let mut replies = Vec::new();
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.smoke = true;
+                view.grid.shown = true;
+                view.session.selected = view
+                    .session
+                    .add((0..96).map(|i| format!("{i}.jpg").into()).collect());
+                view.grid.select(&view.session.visible, 0, false, false);
+                for i in 0..2 {
+                    view.grid.thumbnails.started(
+                        i,
+                        view.session.path(i).to_owned(),
+                        format!("grid-0-{i}"),
+                        PreviewPriority::Visible,
+                    );
+                    let (tx, rx) = async_channel::bounded(1);
+                    view.receive_thumbnail(i, rx, cx);
+                    replies.push(tx);
+                }
+                view.grid.images.extend((2..96).map(|i| (i, None)));
+                view
+            })
+        });
+        let window = cx.open_window(size(px(1040.), px(720.)), |window, cx| {
+            Root::new(model.clone(), window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            let draw = |window: &mut gpui::Window, cx: &mut gpui::App| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            };
+            draw(window, cx);
+            model.read(cx).grid.reveal(92);
+            for tx in &replies {
+                tx.try_send(Ok(Thumbnail {
+                    image: drawable(image::RgbaImage::new(8, 8)),
+                    display_size: None,
+                }))
+                .unwrap();
+            }
+            // Row zero is measured even though the viewport moved away.
+            draw(window, cx);
+            let grid = &model.read(cx).grid;
+            assert!(!grid.thumbnail_range().contains(&0));
+            assert_eq!([replies[0].len(), replies[1].len()], [1, 1]);
+
+            grid.reveal(0);
+            draw(window, cx);
+            let grid = &model.read(cx).grid;
+            assert!(grid.thumbnail_range().contains(&0));
+            assert_eq!([replies[0].len(), replies[1].len()], [0, 1]);
+            assert!(window.has_image_atlas_entry(&grid.images[&0].as_ref().unwrap().image));
+            assert_eq!(grid.requests, 0);
+        })
+        .unwrap();
+        drop(replies);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let grid = &model.read(cx).grid;
+            assert_eq!(grid.images.len(), 96);
+            assert!(grid.images[&0].is_some() && grid.images[&1].is_some());
+            assert!(grid.thumbnail_replies.is_empty());
+            assert_eq!(grid.requests, 0);
+        });
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
     }
 
     #[test]

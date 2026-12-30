@@ -1073,6 +1073,8 @@ GPUI 同一次回放的 [`loading`](research/2026-12-29-gpui-window.md#grid-load
 `longestInterval` 同时给出终点、间隔、收到的缩略图回复数和处理总微秒数。
 `mostReplies`、`longestReplyUs`、`mostWorkUs` 含首个回调之前的回复，
 只计 UI 线程接纳回复后保留图片、调度后续请求与通知或唤醒摘要的同步时间。
+[绘制时领取已到达的选中图](research/2026-12-30-gpui-focus.md#taking-a-selected-thumbnail-during-grid-draw)
+只计该次保留和结算，不重复计入之后的预绘调度。启用 `quality-check` 后可单选 `grid_draw_claims_only`。
 绘制和 GPU 上传另计。超过 16,384 次采样时记录丢弃数，复算拒绝不完整记录。
 旧日志没有 `loading` 时仍可复算速度。实窗滚动、放大和冒烟检查共用[退出租约复核](research/2026-12-30-gpui-focus.md#one-early-lease-check)。
 末帧若仍有 UI 或读取租约，保留 `pending_leases` 和 `pending_reads`，约 50 ms 后额外复核一次。
