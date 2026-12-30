@@ -332,7 +332,7 @@ fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
                 view.summaries(cx);
                 assert_eq!(view.management.cursor, 0);
                 assert!(!view.management.reading);
-            })
+            });
         });
         wake
     };
@@ -361,7 +361,7 @@ fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
             view.grid.epoch += 1;
             view.management.reset();
             assert!(view.management.warm_wait.is_none());
-        })
+        });
     });
     cx.run_until_parked();
     assert_eq!(notifications.len(), 1);
