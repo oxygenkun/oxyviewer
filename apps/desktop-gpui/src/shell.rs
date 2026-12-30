@@ -119,6 +119,7 @@ impl Viewer {
 impl Render for Viewer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.delivery_refresh.begin_frame();
+        self.begin_mark_frame(window.refresh_interval(cx));
         if self.closing.is_some() {
             return div()
                 .size_full()

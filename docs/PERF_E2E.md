@@ -904,6 +904,10 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 [4,096 条标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)。只改
 [等待顺序](research/2026-12-30-gpui-foreground.md#repeated-changes-to-the-first-paths)时，
 可只保留最后一行的三个过滤词，覆盖持续补入、切换选择和容量核算。
+只改[连续接收的帧预算](research/2026-12-30-gpui-focus.md#marks-and-tiles-in-the-same-window)时，
+在同一构建下单选 `mark_budget_` 和 `zoom_draw_merges_a_ready_focus_batch`。
+前者检查两种刷新周期的预算计算、选中项和配置插队、等待中的修订替换、绘制与无绘制恢复。
+后者检查焦点瓦片和标签同时就绪时的领取顺序。这些检查不需要相机照片，不能代替实机刷新率对照。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \

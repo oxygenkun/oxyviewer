@@ -105,6 +105,108 @@ fn colored_mark(path: &str, revision: u64, size: usize) -> MetadataProjection {
 }
 
 #[test]
+fn mark_budget_uses_the_display_interval_and_bounds_short_batches() {
+    let mut budget = MarkBudget {
+        interval: Duration::from_micros(16_666),
+        spent: Duration::from_millis(1),
+        ..Default::default()
+    };
+    assert!(!budget.exhausted());
+    budget.interval = Duration::from_micros(8_333);
+    assert!(budget.exhausted());
+    budget.spent = Duration::ZERO;
+    budget.batches = 3;
+    assert!(!budget.exhausted());
+    budget.batches += 1;
+    assert!(budget.exhausted());
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
+fn mark_budget_resumes_on_draw_or_timeout_and_keeps_selection_live() {
+    use crate::app::services::Services;
+    use gpui::AppContext;
+
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let inbox = services.inbox.clone();
+    let wake = services.changes.clone();
+    let cx = gpui::TestAppContext::single();
+    let tick = Duration::from_millis(16);
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            view.session.add(vec!["a.jpg".into(), "z.jpg".into()]);
+            view.session.selected = Some(1);
+            view.begin_mark_frame(Some(tick));
+            view.receive_changes(cx).detach();
+            view
+        })
+    });
+    let expire = || cx.update(|cx| model.update(cx, |v, _| v.management.mark_budget.spent = tick));
+    let revisions = || {
+        cx.read(|cx| {
+            let view = model.read(cx);
+            [
+                view.session.marks[0].revision,
+                view.session.marks[1].revision,
+            ]
+        })
+    };
+
+    expire();
+    inbox.projection(colored_mark("a.jpg", 2, 0), None);
+    cx.run_until_parked();
+    assert!(wake.is_empty());
+    assert_eq!(revisions(), [0, 0]);
+    inbox.projection(colored_mark("a.jpg", 4, 0), None);
+    inbox.projection(colored_mark("a.jpg", 3, 0), None);
+    inbox.tags_changed("a.jpg".into(), None);
+    assert!(wake.is_empty());
+    cx.update(|cx| model.update(cx, |v, _| v.begin_mark_frame(Some(tick))));
+    cx.run_until_parked();
+    assert_eq!(revisions(), [4, 0]);
+    assert!(cx.read(|cx| model.read(cx).management.dirty.contains(&0)));
+
+    expire();
+    inbox.projection(colored_mark("a.jpg", 5, 0), None);
+    cx.run_until_parked();
+    inbox.projection(colored_mark("z.jpg", 6, 0), None);
+    cx.run_until_parked();
+    assert_eq!(revisions(), [5, 6]);
+    inbox.projection(colored_mark("a.jpg", 7, 0), None);
+    cx.run_until_parked();
+    inbox.tags_changed("z.jpg".into(), None);
+    cx.run_until_parked();
+    assert!(cx.read(|cx| model.read(cx).management.dirty.contains(&1)));
+    assert_eq!(revisions(), [7, 6]);
+    inbox.projection(colored_mark("a.jpg", 8, 0), None);
+    cx.run_until_parked();
+    assert_eq!(revisions(), [7, 6]);
+    inbox.progress();
+    cx.run_until_parked();
+    assert_eq!(revisions(), [8, 6]);
+
+    // No redraw is guaranteed in a hidden window. Queue more than one turn.
+    for i in 0..MARK_BATCH {
+        inbox.tags_changed(format!("{i}.jpg").into(), None);
+    }
+    inbox.tags_changed("a.jpg".into(), None);
+    inbox.projection(colored_mark("a.jpg", 9, 0), None);
+    cx.run_until_parked();
+    assert_eq!(revisions(), [8, 6]);
+    cx.executor().advance_clock(tick);
+    cx.run_until_parked();
+    assert_eq!(revisions(), [9, 6]);
+    assert!(inbox.pending.lock().unwrap().is_none());
+    assert!(wake.is_empty());
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[test]
 fn mark_batch_limits_long_labels_and_tag_paths_independently() {
     let (tx, wake) = async_channel::bounded(1);
     let inbox = Inbox::new(tx);
@@ -1596,10 +1698,13 @@ fn check_edit_window(limit: usize) {
                 .unwrap()
                 .as_ref()
                 .map_or(0, |c| c.projections.entries.len());
-            if n >= count {
+            if n >= count && !services.changes.is_empty() {
                 break;
             }
-            assert!(Instant::now() < deadline, "only {n} of {count} updates");
+            assert!(
+                Instant::now() < deadline,
+                "only {n} of {count} updates or no wake"
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
     };
@@ -1615,6 +1720,11 @@ fn check_edit_window(limit: usize) {
     // The edit worker must not own the next path gate while waiting for
     // delivery. A new selection can load that file and publish through Core.
     let next = paths[limit].clone();
+    services.changes.try_recv().unwrap();
+    assert!(!inbox.defer_marks(Some(&selected)));
+    // Change selection while the receiver is over budget. Keep all receipts
+    // in the pending batch until the new foreground read wakes it.
+    assert!(inbox.defer_marks(Some(&next)));
     let (tx, rx) = std::sync::mpsc::channel();
     let service = Arc::clone(&app.metadata_service);
     app.runtime
@@ -1625,6 +1735,7 @@ fn check_edit_window(limit: usize) {
     let details = rx.recv_timeout(timeout).unwrap().unwrap();
     assert_eq!(details.details.metadata.rating, Some(4));
     wait_for(limit + 2);
+    assert!(!inbox.defer_marks(Some(&paths[limit])));
     assert!(matches!(
         result.try_recv(),
         Err(std::sync::mpsc::TryRecvError::Empty)

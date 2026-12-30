@@ -20,6 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 // At capacity fall back to refreshing the entire active view.
@@ -205,9 +206,13 @@ impl WarmWait {
 
 #[derive(Default)]
 struct Changes {
-    // Only metadata projections can prove at merge time that nothing
-    // visible changed. Preserve every other event sharing the same wake.
+    // Non-mark events must wake even when ordinary paths wait for a frame.
+    // Tag batches request a redraw on take. Projections can prove at merge
+    // time that nothing visible changed.
     redraw: bool,
+    // While ordinary changes wait for a frame, a change to this photo
+    // still wakes the receiver immediately.
+    wake_selection: Option<PathBuf>,
     // Turns left in the burst that deferred a warm pass. Zero admits one
     // batch even if more changes have arrived in the meantime.
     resume_summaries_after: Option<usize>,
@@ -224,6 +229,10 @@ struct Changes {
 }
 
 impl Changes {
+    fn includes(&self, path: &Path) -> bool {
+        self.projections.get(path).is_some() || self.tags.get(path).is_some()
+    }
+
     fn mark_batches(&self) -> usize {
         self.projections.turns().max(self.tags.turns())
     }
@@ -242,8 +251,33 @@ impl Inbox {
         }
     }
     fn accumulate(&self, update: impl FnOnce(&mut Changes)) {
-        update(self.pending.lock().unwrap().get_or_insert_default());
-        let _ = self.wake.try_send(());
+        let mut pending = self.pending.lock().unwrap();
+        let first = pending.is_none();
+        let changes = pending.get_or_insert_default();
+        update(changes);
+        // A nonempty inbox already has a wake, a consumer or a scheduled
+        // resume. Do not wake for every path in the same ordinary burst.
+        let notify = first
+            || changes.redraw
+            || changes
+                .wake_selection
+                .as_deref()
+                .is_some_and(|p| changes.includes(p));
+        drop(pending);
+        if notify {
+            let _ = self.wake.try_send(());
+        }
+    }
+    fn defer_marks(&self, selected: Option<&Path>) -> bool {
+        let mut pending = self.pending.lock().unwrap();
+        let Some(changes) = pending.as_mut() else {
+            return false;
+        };
+        if changes.redraw || selected.is_some_and(|p| changes.includes(p)) {
+            return false;
+        }
+        changes.wake_selection = selected.map(Path::to_owned);
+        true
     }
     fn enqueue(&self, update: impl FnOnce(&mut Changes)) {
         self.accumulate(|changes| {
@@ -278,12 +312,12 @@ impl Inbox {
             tags: batch.tags.defer(selected, |_| 0),
             ..Default::default()
         };
+        batch.redraw |= batch.tags.turns() > 0;
         if rest.mark_batches() == 0 {
             // A shorter replacement may have removed the remaining byte debt.
             batch.redraw |= batch.resume_summaries_after.is_some_and(|turns| turns > 0);
             return Some(batch);
         }
-        rest.redraw = rest.tags.turns() > 0;
         // Even identical marks must wake a deferred cursor. Later arrivals
         // cannot extend the wait or consume the next admission.
         if let Some(turns) = batch.resume_summaries_after {
@@ -369,7 +403,7 @@ impl Inbox {
     }
 
     pub fn tags_changed(&self, path: PathBuf, receipt: EditReceipt) {
-        self.enqueue(|changes| changes.tags.insert(path, receipt, |_| 0));
+        self.accumulate(|changes| changes.tags.insert(path, receipt, |_| 0));
     }
 }
 
@@ -393,7 +427,24 @@ pub(crate) struct ScanDelivery {
 }
 
 #[derive(Default)]
+struct MarkBudget {
+    interval: Duration,
+    spent: Duration,
+    batches: usize,
+    resume: Option<gpui::Task<()>>,
+}
+
+impl MarkBudget {
+    fn exhausted(&self) -> bool {
+        // The count also bounds short receives while another thread is
+        // still filling the inbox. One batch may exceed the time budget.
+        !self.interval.is_zero() && (self.batches >= 4 || self.spent >= self.interval / 10)
+    }
+}
+
+#[derive(Default)]
 pub struct Management {
+    mark_budget: MarkBudget,
     #[cfg(feature = "quality-check")]
     pub(crate) scan_delivery: Option<ScanDelivery>,
     pub sync: Option<oxy_core::contracts::TagSyncStatus>,
@@ -904,16 +955,52 @@ impl Write {
 }
 
 impl Viewer {
+    pub(crate) fn begin_mark_frame(&mut self, interval: Option<Duration>) {
+        let budget = &mut self.management.mark_budget;
+        budget.interval = interval.unwrap_or(Duration::from_nanos(16_666_667));
+        budget.spent = Duration::ZERO;
+        budget.batches = 0;
+        if budget.resume.take().is_some() {
+            let _ = self.services.inbox.wake.try_send(());
+        }
+    }
+
+    fn receive_batch(&mut self, cx: &mut Context<Self>) {
+        let budget = &mut self.management.mark_budget;
+        if budget.exhausted() && self.services.inbox.defer_marks(self.session.current()) {
+            if budget.resume.is_none() {
+                // A hidden window or duplicate revisions may never trigger
+                // a draw. Arm one fallback only when work is actually held.
+                let interval = budget.interval;
+                budget.resume = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(interval).await;
+                    let _ = this.update(cx, |view, _| view.begin_mark_frame(Some(interval)));
+                }));
+            }
+            // A manual scan wake carries no payload and can share this turn.
+            if self.catalog.active || self.settings.open {
+                self.notify_metadata(cx);
+            }
+            return;
+        }
+
+        let start = Instant::now();
+        self.apply_changes(cx);
+        let budget = &mut self.management.mark_budget;
+        budget.spent += start.elapsed();
+        budget.batches += 1;
+    }
+
     pub(crate) fn receive_changes(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
         let changes = self.services.changes.clone();
         cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
-                if this.update(cx, Viewer::apply_changes).is_err() {
+                if this.update(cx, Viewer::receive_batch).is_err() {
                     break;
                 }
                 // A ready receive would keep draining on the UI thread.
-                // Give other foreground tasks a turn without waiting for
-                // a visible frame or delaying an ordinary empty inbox.
+                // Yield between batches even while there is still time
+                // for another ordinary receive in this frame.
                 if !changes.is_empty() {
                     let mut yielded = false;
                     std::future::poll_fn(|cx| {
