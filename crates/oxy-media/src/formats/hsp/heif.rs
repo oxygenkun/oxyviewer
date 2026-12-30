@@ -1,4 +1,4 @@
-//! Repackage one probed HLG photo as a HEIF primary item for ImageIO.
+//! Repackage one probed HLG photo as a HEIF primary item.
 //! Keep the camera's coded slices and prefix SEI intact. No pixel conversion.
 
 use super::Frame;

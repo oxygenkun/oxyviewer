@@ -5,7 +5,7 @@ use super::heif::hlg::{self, Range, nal};
 use crate::types::EncodedDimensions;
 use std::io::Cursor;
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) mod heif;
 
 pub(crate) struct Frame<'a> {
@@ -13,7 +13,7 @@ pub(crate) struct Frame<'a> {
     pub(crate) orientation: u8,
     pub(crate) jpeg: &'a [u8],
     pub(crate) header: super::jpeg::Header,
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) hevc: &'a [u8],
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn probe(bytes: &[u8]) -> Option<Frame<'_>> {
         orientation,
         jpeg,
         header,
-        #[cfg(any(target_os = "macos", test))]
+        #[cfg(any(target_os = "macos", windows, test))]
         hevc,
     })
 }

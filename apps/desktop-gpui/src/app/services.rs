@@ -1097,7 +1097,7 @@ impl Services {
         } else {
             self.previews.submit(request, load);
             // A speculative HSP transcode can occupy the conversion budget
-            // until ImageIO returns. Register the selected waiter before Fit
+            // until the decoder returns. Register the selected waiter before Fit
             // finishes, but only with a thumbnail already on screen.
             let full = options
                 .filter(|options| join_hsp && options.has_thumbnail)
@@ -1431,7 +1431,7 @@ mod tests {
         eprintln!("idle pressure, retained (recent, neighbors) in bytes {before:?} -> {after:?}");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn hsp_selection_joins_only_the_matching_producer_with_a_drawable_base() {
         let _registry = isolate_preview_registry();

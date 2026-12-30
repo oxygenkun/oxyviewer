@@ -25,6 +25,8 @@ use std::path::Path;
 
 #[cfg(target_os = "macos")]
 const GRID: &str = "raw-canon-pq-grid-v1";
+#[cfg(windows)]
+const GRID: &str = "raw-canon-pq-ffmpeg-grid-v1";
 
 pub(super) struct Candidate<'a> {
     path: &'a Path,
@@ -35,7 +37,6 @@ pub(super) struct Candidate<'a> {
     facts: ArtifactFacts,
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn full(
     path: &Path,
     artifacts: &ArtifactCache,
@@ -176,7 +177,11 @@ impl<'a> Candidate<'a> {
                 #[cfg(target_os = "macos")]
                 backend: "ImageIO / HEVC".into(),
                 #[cfg(windows)]
-                backend: "FFmpeg / Nikon HLG".into(),
+                backend: match self.picture {
+                    Picture::NikonPreview => "FFmpeg / Nikon HLG",
+                    Picture::CanonPreview | Picture::CanonGrid => "FFmpeg / Canon PQ",
+                }
+                .into(),
             },
             ImageOperation::ColorConvert {
                 target: "sRGB".into(),
@@ -190,10 +195,7 @@ impl<'a> Candidate<'a> {
                 RAW_THUMBNAIL
             }
             RenderLevel::Preview => LARGEST_EMBEDDED_JPEG_TARGET,
-            #[cfg(target_os = "macos")]
             RenderLevel::Full => GRID,
-            #[cfg(windows)]
-            RenderLevel::Full => return Err(MediaError::UnqualifiedFrameRepresentation),
         };
         let mut bytes = Vec::new();
         let profile = lcms2::Profile::new_srgb()
@@ -257,62 +259,74 @@ mod tests {
     #[test]
     #[ignore = "requires the pinned HDR fixtures and native HEVC decoder"]
     fn hdr_preview_and_grid_retain_distinct_cache_identities() {
+        check("DSC_0090.NEF", "nikon-hlg-preview");
+        check("AJKC0638.CR3", "canon-pq-preview");
+    }
+
+    #[test]
+    #[ignore = "requires AJKL0637.CR3 and native HEVC decoding"]
+    fn canon_pq_preview_and_grid_retain_distinct_cache_identities() {
+        check("AJKL0637.CR3", "canon-pq-preview");
+    }
+
+    fn check(name: &str, id: &str) {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
         let cache = tempfile::tempdir().unwrap();
         let token = CancellationToken::default();
-        let check = |name: &str, id: &str| {
-            let path = root.join(name);
-            let load = |level| {
-                super::super::preview(
-                    &path,
-                    cache.path(),
-                    level,
-                    DecodePriority::Foreground,
-                    false,
-                    &token,
-                )
-                .unwrap()
-            };
-            let thumb = load(RenderLevel::Thumbnail);
-            assert_eq!((thumb.width, thumb.height), (512, 341));
-            assert_eq!(thumb.image_facts.unwrap().source.candidate_id, id);
-            let quick = load(RenderLevel::Preview);
-            assert_eq!((quick.width, quick.height), (1620, 1080));
-            let facts = quick.image_facts.unwrap();
-            assert_eq!(facts.source.candidate_id, id);
-            assert!(facts.is_consistent() && !facts.native_detail());
-            assert_eq!(facts.exif_orientation, 1);
-            assert_eq!(facts.byte_integrity, ByteIntegrity::Reencoded);
-            assert_eq!(quick.satisfaction, Some(MediaSatisfaction::Satisfied));
-            if name.ends_with("CR3") {
-                for _ in 0..2 {
-                    let grid = load(RenderLevel::Full);
-                    assert_eq!((grid.width, grid.height), (5472, 3648));
-                    assert_eq!(grid.satisfaction, Some(MediaSatisfaction::Satisfied));
-                    let facts = grid.image_facts.unwrap();
-                    assert_eq!(facts.source.candidate_id, "canon-pq-grid");
-                    assert!(facts.is_consistent() && !facts.native_detail());
-                }
-            }
-            let warm = load(RenderLevel::Preview);
-            assert_eq!(warm.path, quick.path);
-            assert_eq!(warm.image_facts.unwrap().source.candidate_id, id);
-            if name.ends_with("NEF") {
-                assert!(Picture::for_path(&path, true).is_none());
-            }
+
+        let path = root.join(name);
+        let load = |level| {
+            super::super::preview(
+                &path,
+                cache.path(),
+                level,
+                DecodePriority::Foreground,
+                false,
+                &token,
+            )
+            .unwrap()
         };
-        check("DSC_0090.NEF", "nikon-hlg-preview");
-        #[cfg(target_os = "macos")]
-        {
-            check("AJKC0638.CR3", "canon-pq-preview");
-            let path = root.join("3382.CR3");
-            let artifacts = ArtifactCache::new(&path, cache.path()).unwrap();
-            let request = super::super::planner::largest_preview_request(&artifacts);
-            assert!(
-                Candidate::open(&path, &request, RenderLevel::Preview)
-                    .unwrap()
-                    .is_none()
-            );
+        let thumb = load(RenderLevel::Thumbnail);
+        assert_eq!((thumb.width, thumb.height), (512, 341));
+        assert_eq!(thumb.image_facts.unwrap().source.candidate_id, id);
+        let quick = load(RenderLevel::Preview);
+        assert_eq!((quick.width, quick.height), (1620, 1080));
+        let facts = quick.image_facts.unwrap();
+        assert_eq!(facts.source.candidate_id, id);
+        assert!(facts.is_consistent() && !facts.native_detail());
+        assert_eq!(facts.exif_orientation, 1);
+        assert_eq!(facts.byte_integrity, ByteIntegrity::Reencoded);
+        assert_eq!(quick.satisfaction, Some(MediaSatisfaction::Satisfied));
+        if name.ends_with("CR3") {
+            for _ in 0..2 {
+                let grid = load(RenderLevel::Full);
+                assert_eq!((grid.width, grid.height), (5472, 3648));
+                assert_eq!(grid.satisfaction, Some(MediaSatisfaction::Satisfied));
+                let facts = grid.image_facts.unwrap();
+                assert_eq!(facts.source.candidate_id, "canon-pq-grid");
+                assert!(facts.is_consistent() && !facts.native_detail());
+            }
         }
+        let warm = load(RenderLevel::Preview);
+        assert_eq!(warm.path, quick.path);
+        assert_eq!(warm.image_facts.unwrap().source.candidate_id, id);
+        if name.ends_with("NEF") {
+            assert!(Picture::for_path(&path, true).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the ordinary 3382 CR3 fixture"]
+    fn ordinary_cr3_has_no_pq_candidate() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let cache = tempfile::tempdir().unwrap();
+        let path = root.join("3382.CR3");
+        let artifacts = ArtifactCache::new(&path, cache.path()).unwrap();
+        let request = super::super::planner::largest_preview_request(&artifacts);
+        assert!(
+            Candidate::open(&path, &request, RenderLevel::Preview)
+                .unwrap()
+                .is_none()
+        );
     }
 }

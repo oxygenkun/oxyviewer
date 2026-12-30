@@ -25,7 +25,6 @@ pub(super) fn settle(preview: AppPreview) -> PreviewResult {
     preview.result
 }
 
-#[cfg(target_os = "macos")]
 pub(super) fn check_handoff(
     load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
     expected: fn(u64) -> ReusedJpeg,
@@ -55,6 +54,9 @@ pub(super) fn check_handoff_between(
         let deadline = Instant::now() + Duration::from_secs(10);
         #[cfg(windows)]
         let started = || {
+            if matches!(expected(19), ReusedJpeg::Hsp(_)) {
+                return producer.decode_started_at().is_some();
+            }
             producer
                 .wic_copy_started
                 .load(std::sync::atomic::Ordering::Acquire)
@@ -66,6 +68,11 @@ pub(super) fn check_handoff_between(
             thread::sleep(Duration::from_millis(1));
         }
         producer.cancel();
+        #[cfg(windows)]
+        if matches!(expected(19), ReusedJpeg::Hsp(_)) {
+            // A selection without a thumbnail waits for the SDR layer.
+            thread::sleep(Duration::from_millis(125));
+        }
         let current = load(next, &selected);
         (worker.join().unwrap(), current)
     });

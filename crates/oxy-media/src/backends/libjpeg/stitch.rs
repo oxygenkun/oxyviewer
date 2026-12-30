@@ -109,7 +109,17 @@ pub(crate) fn encode_cache_rgba(
     output: &mut dyn Write,
     cancel: &dyn Fn() -> bool,
 ) -> Result<(), MediaError> {
-    encode_cache(image, 95, output, cancel, &[])
+    encode_cache_rgba_with_profile(image, output, cancel, &[])
+}
+
+#[cfg(windows)]
+pub(crate) fn encode_cache_rgba_with_profile(
+    image: &image::RgbaImage,
+    output: &mut dyn Write,
+    cancel: &dyn Fn() -> bool,
+    profile: &[u8],
+) -> Result<(), MediaError> {
+    encode_cache(image, 95, output, cancel, profile)
 }
 
 pub(crate) fn encode_cache_rgb_with_profile(

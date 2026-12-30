@@ -217,7 +217,7 @@ pub(crate) fn full_with_interim(
     )? {
         return Ok(*result);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if !retry_development
         && let Some(result) = hdr::full(path, &artifacts, &plan.embedded, priority, cancellation)?
     {

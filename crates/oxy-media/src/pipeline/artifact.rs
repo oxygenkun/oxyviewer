@@ -134,7 +134,6 @@ impl NativeStage {
 
     // Selection can retire a neighbor before its foreground request arrives.
     // Only a previously registered receiver can prove that handoff ended.
-    #[cfg(any(target_os = "macos", test))]
     pub(super) fn receiver_left(&self) -> bool {
         self.producer.get().is_some_and(|work| {
             work.staged_waiters

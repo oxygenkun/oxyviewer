@@ -2,11 +2,33 @@
 //! its own declared size and the camera's color and codec properties. Only
 //! the rightmost and bottom tiles may have samples outside the active area.
 
-use crate::{MediaError, backends::apple_image_io, formats::heif::single::Item};
+use crate::{MediaError, formats::heif::single::Item};
 use image::{DynamicImage, RgbImage};
 use oxy_metadata_parser::canon_pq;
 
-pub(crate) fn decode(data: &[u8]) -> Result<DynamicImage, MediaError> {
+#[cfg(any(windows, test))]
+mod track;
+
+#[cfg(any(windows, test))]
+fn tile_sequence(
+    item: &Item<'_>,
+    payloads: &[&[u8]],
+    cancelled: &impl Fn() -> bool,
+) -> Result<crate::backends::ffmpeg_heif::hdr::Frames, MediaError> {
+    let mut input = tempfile::Builder::new().suffix(".mp4").tempfile()?;
+    track::write(&mut input, item, payloads, cancelled)?;
+    crate::backends::ffmpeg_heif::hdr::canon_frames(
+        input.path(),
+        item.coded,
+        payloads.len(),
+        cancelled,
+    )
+}
+
+pub(crate) fn decode(
+    data: &[u8],
+    cancelled: impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
     let preview = canon_pq::preview(data).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
     let item = Item {
         coded: preview.coded,
@@ -15,7 +37,7 @@ pub(crate) fn decode(data: &[u8]) -> Result<DynamicImage, MediaError> {
         color: preview.color,
         pixels: preview.pixels,
     };
-    assemble(preview.active, &item, &[preview.payload], || false)
+    assemble(preview.active, &item, &[preview.payload], cancelled)
 }
 
 pub(crate) fn full(data: &[u8], cancelled: impl Fn() -> bool) -> Result<DynamicImage, MediaError> {
@@ -56,21 +78,38 @@ fn assemble(
 
     // Keep only one decoded tile alongside the final RGB canvas. Never
     // flatten the entire grid to a second native-size RGBA frame.
+    #[cfg(windows)]
+    let mut sequence = (payloads.len() > 1)
+        .then(|| tile_sequence(item, payloads, &cancelled))
+        .transpose()?;
     let mut output = RgbImage::new(width, height);
     for (index, payload) in payloads.iter().enumerate() {
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        let bytes = item
-            .wrap(payload)
-            .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
-        let tile = apple_image_io::decode_heif_bytes(&bytes, item.coded)?;
+        #[cfg(target_os = "macos")]
+        let tile = {
+            let bytes = item
+                .wrap(payload)
+                .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+            crate::backends::apple_image_io::decode_heif_bytes(&bytes, item.coded)?.into_rgba8()
+        };
+        #[cfg(windows)]
+        let tile = if let Some(frames) = &mut sequence {
+            frames.read(&cancelled)?
+        } else {
+            let bytes = item
+                .wrap(payload)
+                .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+            crate::backends::ffmpeg_heif::hdr::decode_canon_pq(&bytes, item.coded, &cancelled)?
+                .into_rgba8()
+        };
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
         let x = (index as u32 % columns) * tw;
         let y = (index as u32 / columns) * th;
-        copy_active(&mut output, x, y, &tile.into_rgba8());
+        copy_active(&mut output, x, y, &tile);
     }
     Ok(DynamicImage::ImageRgb8(output))
 }
@@ -98,6 +137,36 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires AJKL0637.CR3 and bundled FFmpeg"]
+    fn canon_pq_sequence_matches_each_independent_tile() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/AJKL0637.CR3");
+        let data = std::fs::read(path).unwrap();
+        let grid = canon_pq::full(&data).unwrap();
+        let item = Item {
+            coded: grid.tile,
+            rotation: 0,
+            config: grid.config,
+            color: grid.color,
+            pixels: grid.pixels,
+        };
+        assert_eq!(grid.items.len(), 4);
+        assert!(matches!(
+            tile_sequence(&item, &grid.items, &|| true),
+            Err(MediaError::Cancelled)
+        ));
+        let mut frames = tile_sequence(&item, &grid.items, &|| false).unwrap();
+        for payload in &grid.items {
+            let bytes = item.wrap(payload).unwrap();
+            let tile =
+                crate::backends::ffmpeg_heif::hdr::decode_canon_pq(&bytes, item.coded, &|| false)
+                    .unwrap();
+            assert!(frames.read(&|| false).unwrap() == tile.into_rgba8());
+        }
+        assert!(frames.read(&|| false).is_err());
+    }
+
+    #[test]
     fn grid_preserves_seams_and_discards_only_trailing_padding() {
         let mut canvas = RgbImage::new(5, 3);
         for y in [0, 2] {
@@ -112,7 +181,7 @@ mod tests {
             assert_eq!(sample.0, [x as u8, y as u8, 42]);
         }
         assert!(matches!(full(&[], || true), Err(MediaError::Cancelled)));
-        assert!(decode(&[]).is_err());
+        assert!(decode(&[], || false).is_err());
     }
 
     #[test]
@@ -126,7 +195,7 @@ mod tests {
             ("7881.CR3", (8192, 5464)),
         ] {
             let input = crate::media_input::MediaInput::open(&root.join(name)).unwrap();
-            let preview = decode(input.bytes()).unwrap();
+            let preview = decode(input.bytes(), || false).unwrap();
             assert_eq!((preview.width(), preview.height()), (1620, 1080));
             let image = full(input.bytes(), || false).unwrap();
             assert_eq!((image.width(), image.height()), size);

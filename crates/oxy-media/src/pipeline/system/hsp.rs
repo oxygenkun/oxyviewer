@@ -1,6 +1,6 @@
 //! HSP stores its camera-rendered SDR view separately from the HLG primary.
 //! Keep the primary canvas for coverage and never promote the JPEG to Full.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 use crate::pipeline::artifact::NativeStage;
 use crate::{
     MediaError, SourceRevision,
@@ -99,7 +99,7 @@ pub(super) fn decode(
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 pub(super) fn full(
     _path: &Path,
     _cache_dir: &Path,
@@ -148,7 +148,58 @@ fn transcode_frame(
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(windows)]
+fn transcode_frame(
+    frame: &hsp::Frame<'_>,
+    destination: &Path,
+    priority: DecodePriority,
+    cost: usize,
+    stage: Option<(&NativeStage, u64)>,
+    cancelled: &impl Fn() -> bool,
+    start_decode: impl FnOnce(),
+) -> Result<(), MediaError> {
+    use crate::backends::ffmpeg_heif::hdr;
+    use std::{
+        cell::OnceCell,
+        time::{Duration, Instant},
+    };
+
+    let _permit = crate::decode_control::acquire_conversion(priority, cost, cancelled)?;
+    let wrapped = hsp::heif::wrap(frame).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    // With no drawable thumbnail, the selected Full waits for the SDR
+    // preview (123 ms in the S5 trace). Bound that gap, but stop promptly
+    // once an actual receiver leaves.
+    let retired = OnceCell::new();
+    let stop = || {
+        cancelled()
+            && (priority == DecodePriority::Foreground
+                || stage.is_none_or(|(s, generation)| {
+                    s.receiver_left()
+                        || (retired.get_or_init(Instant::now).elapsed()
+                            >= Duration::from_millis(200)
+                            && !s.has_recipient(generation))
+                }))
+    };
+    let size = frame.encoded.to_display(frame.orientation).0;
+    start_decode();
+    let image = hdr::decode_hsp(
+        &wrapped,
+        (size.width, size.height),
+        frame.orientation,
+        &stop,
+    )?;
+    drop(wrapped);
+    let profile = lcms2::Profile::new_srgb()
+        .icc()
+        .map_err(|e| MediaError::Color(e.to_string()))?;
+    let mut file = std::fs::File::create(destination)?;
+    libjpeg::stitch::encode_cache_rgba_with_profile(&image.into_rgba8(), &mut file, &stop, &profile)
+}
+
+#[cfg(any(target_os = "macos", windows))]
 pub(super) fn full(
     path: &Path,
     cache_dir: &Path,
@@ -164,7 +215,10 @@ pub(super) fn full(
         types::{ByteIntegrity, ImageOperation, ImageOrigin, RenderLevel},
     };
 
+    #[cfg(target_os = "macos")]
     const TARGET: &str = "hsp-hlg-imageio-srgb-v1";
+    #[cfg(windows)]
+    const TARGET: &str = "hsp-hlg-ffmpeg-srgb-v1";
     let artifacts = ArtifactCache::new(path, cache_dir)?;
     let request = artifacts.request(
         DetailRequirement::NativeDetail,
@@ -176,7 +230,7 @@ pub(super) fn full(
         false,
     );
     // Only an exact live app waiter can take the private JPEG after a
-    // background transcode loses its selection during the ImageIO call.
+    // background transcode loses its selection during conversion.
     let stage = artifacts
         .publishes_to_app()
         .then(|| NativeStage::new(priority));
@@ -207,7 +261,10 @@ pub(super) fn full(
                         &destination,
                         priority,
                         cost,
+                        #[cfg(target_os = "macos")]
                         stage.as_ref(),
+                        #[cfg(windows)]
+                        stage.as_ref().map(|s| (s, generation)),
                         &|| cancellation.is_cancelled(),
                         || cancellation.start_decode(),
                     )?;
@@ -231,7 +288,10 @@ pub(super) fn full(
                 display,
             );
             facts.processing.push(ImageOperation::Decode {
+                #[cfg(target_os = "macos")]
                 backend: "Apple ImageIO".into(),
+                #[cfg(windows)]
+                backend: "FFmpeg / HSP HLG".into(),
             });
             if frame.orientation != 1 {
                 facts.processing.push(ImageOperation::Orient {
@@ -441,9 +501,9 @@ mod tests {
         ));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
-    #[ignore = "requires ImageIO and the Panasonic S5 fixture"]
+    #[ignore = "requires the Panasonic S5 fixture"]
     fn selecting_an_hsp_during_conversion_traces_only_one_decode() {
         use crate::{
             control::ReusedJpeg,
@@ -470,7 +530,7 @@ mod tests {
         assert_eq!((full.width, full.height), (5984, 4000));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     #[ignore = "requires the Panasonic S5 HSP fixture"]
     fn hsp_cached_full_does_not_replace_camera_sdr() {

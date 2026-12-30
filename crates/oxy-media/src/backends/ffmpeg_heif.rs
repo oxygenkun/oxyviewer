@@ -27,8 +27,26 @@ fn run_cancellable(
 fn run_cancellable_with_progress(
     command: &mut Command,
     cancelled: &impl Fn() -> bool,
-    mut progress: impl FnMut() -> Result<(), MediaError>,
+    progress: impl FnMut() -> Result<(), MediaError>,
 ) -> Result<std::process::Output, MediaError> {
+    use std::io::Read;
+    let (status, output, stderr) = run_to_file(command, cancelled, progress)?;
+    let mut stdout = Vec::new();
+    output
+        .take(16 * 1024 * 1024 + 54)
+        .read_to_end(&mut stdout)?;
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn run_to_file(
+    command: &mut Command,
+    cancelled: &impl Fn() -> bool,
+    mut progress: impl FnMut() -> Result<(), MediaError>,
+) -> Result<(std::process::ExitStatus, fs::File, Vec<u8>), MediaError> {
     use std::io::{Read, Seek};
     if cancelled() {
         return Err(MediaError::Cancelled);
@@ -77,16 +95,9 @@ fn run_cancellable_with_progress(
     let mut stderr = Vec::new();
     errors.take(64 * 1024).read_to_end(&mut stderr)?;
     output.rewind()?;
-    let mut stdout = Vec::new();
-    output
-        .take(16 * 1024 * 1024 + 54)
-        .read_to_end(&mut stdout)?;
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
+    Ok((status, output, stderr))
 }
+
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(target_os = "windows")]
@@ -449,72 +460,35 @@ pub(crate) fn decode_embedded(
     Ok(pixels)
 }
 
-/// The NEF adapter supplies a verified single HEIF item, with the active
-/// conformance window and the full-range BT.2100 HLG signal intact.
 #[cfg(any(windows, all(test, target_os = "macos")))]
-pub(crate) fn decode_nikon_hlg(
-    bytes: &[u8],
-    cancelled: &impl Fn() -> bool,
-) -> Result<DynamicImage, MediaError> {
-    use std::io::Write;
-    if cancelled() {
-        return Err(MediaError::Cancelled);
-    }
-    // The MOV demuxer seeks back to the HEIF item. Stage only the verified
-    // preview and keep its owner alive until the child has been reaped.
-    let mut input = tempfile::Builder::new().suffix(".heic").tempfile()?;
-    input.write_all(bytes)?;
-    let output = run_cancellable(
-        media_command(&COMMANDS.0)
-            .args(["-v", "error", "-xerror", "-threads", "2", "-noautorotate", "-i"])
-            .arg(input.path())
-            .args([
-                "-map", "0:v:0", "-frames:v", "1", "-vf",
-                "scale=in_range=full:in_color_matrix=bt2020nc:in_primaries=9:in_transfer=18:out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=bgra",
-                "-c:v", "bmp", "-f", "image2pipe", "pipe:1",
-            ]),
-        cancelled,
-    )?;
-    if cancelled() {
-        return Err(MediaError::Cancelled);
-    }
-    if !output.status.success() {
-        return Err(native_error(String::from_utf8_lossy(&output.stderr)));
-    }
-    let mut pixels = RgbaImage::new(1620, 1080);
-    copy_bmp_tile(&mut pixels, &output.stdout, 0, 0, 1620, 1080)?;
-    Ok(DynamicImage::ImageRgba8(pixels))
-}
+pub(crate) mod hdr;
 
 #[cfg(all(test, any(windows, target_os = "macos")))]
-pub(crate) fn paired_z8_preview(path: &Path) -> image::RgbImage {
-    // Read the matched HIF's 1620px item directly, without the NEF wrapper
+pub(crate) fn paired_preview(
+    path: &Path,
+    stream: &str,
+    (width, height): (u32, u32),
+) -> image::RgbImage {
+    // Read the matched HIF's preview directly, without the RAW wrapper
     // or any input color overrides. Let FFmpeg read the item's own tags.
     let output = run_cancellable(
         media_command(&COMMANDS.0)
             .args(["-v", "error", "-threads", "2", "-i"])
             .arg(path)
             .args([
-                "-map", "0:1", "-frames:v", "1", "-vf",
+                "-map", stream, "-frames:v", "1", "-vf",
                 "scale=out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=rgb24",
                 "-pix_fmt", "bgra", "-c:v", "bmp", "-f", "image2pipe", "pipe:1",
             ]),
         &|| false,
     ).unwrap();
     assert!(output.status.success(), "{:?}", output.stderr);
-    let mut pixels = RgbaImage::new(1620, 1080);
-    copy_bmp_tile(&mut pixels, &output.stdout, 0, 0, 1620, 1080).unwrap();
+    let mut pixels = RgbaImage::new(width, height);
+    copy_bmp_tile(&mut pixels, &output.stdout, 0, 0, width, height).unwrap();
     DynamicImage::ImageRgba8(pixels).into_rgb8()
 }
 
-fn copy_bmp_tile(
-    destination: &mut RgbaImage,
-    bmp: &[u8],
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-) -> Result<(), MediaError> {
+fn bmp_layout(bmp: &[u8], width: u32, height: u32) -> Result<(usize, bool), MediaError> {
     if bmp.get(0..2) != Some(b"BM") || bmp.len() < 54 {
         return Err(native_error("FFmpeg tile output is not a BMP image"));
     }
@@ -532,6 +506,18 @@ fn copy_bmp_tile(
             "FFmpeg produced an unexpected BMP tile layout",
         ));
     }
+    Ok((data_offset, signed_height > 0))
+}
+
+fn copy_bmp_tile(
+    destination: &mut RgbaImage,
+    bmp: &[u8],
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+) -> Result<(), MediaError> {
+    let (data_offset, bottom_up) = bmp_layout(bmp, width, height)?;
     if x.checked_add(width)
         .is_none_or(|right| right > destination.width())
         || y.checked_add(height)
@@ -559,11 +545,7 @@ fn copy_bmp_tile(
         return Err(native_error("FFmpeg BMP tile is truncated"));
     }
     for row in 0..height {
-        let source_row = if signed_height > 0 {
-            height - row - 1
-        } else {
-            row
-        };
+        let source_row = if bottom_up { height - row - 1 } else { row };
         let source_start = data_offset + source_row * source_stride;
         let destination_start = (y + row) * destination_stride + x * 4;
         let source = &bmp[source_start..source_start + source_stride];

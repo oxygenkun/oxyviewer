@@ -22,7 +22,7 @@ pub(crate) fn decode(
     #[cfg(target_os = "macos")]
     return crate::backends::apple_image_io::decode_heif_bytes(&bytes, (frame.width, frame.height));
     #[cfg(windows)]
-    crate::backends::ffmpeg_heif::decode_nikon_hlg(&bytes, &cancelled)
+    crate::backends::ffmpeg_heif::hdr::decode_nikon_hlg(&bytes, &cancelled)
 }
 
 fn wrap(frame: &Frame<'_>) -> Option<Vec<u8>> {
@@ -99,15 +99,18 @@ mod tests {
         let data = std::fs::read(&path).unwrap();
         let frame = nikon_hlg::probe(&data).unwrap();
         let bytes = wrap(&frame).unwrap();
-        use crate::backends::ffmpeg_heif::decode_nikon_hlg;
+        use crate::backends::ffmpeg_heif::hdr::decode_nikon_hlg;
         assert!(matches!(
             decode_nikon_hlg(&bytes, &|| true),
             Err(MediaError::Cancelled)
         ));
         let image = decode_nikon_hlg(&bytes, &|| false).unwrap();
         assert_eq!((image.width(), image.height()), (frame.width, frame.height));
-        let reference =
-            crate::backends::ffmpeg_heif::paired_z8_preview(&path.with_extension("HIF"));
+        let reference = crate::backends::ffmpeg_heif::paired_preview(
+            &path.with_extension("HIF"),
+            "0:1",
+            (1620, 1080),
+        );
         let pixels = image.into_rgb8();
         assert!(
             pixels == reference,

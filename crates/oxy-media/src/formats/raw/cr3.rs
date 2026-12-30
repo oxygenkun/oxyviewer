@@ -1,6 +1,6 @@
 //! CR3 AspectInfo uses coordinates within the uncropped CMT1 image.
 //! Sensor borders include optical black pixels and have a different origin.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod pq;
 use super::RawCrop;
 use crate::{media_input::MediaInput, types::PreviewContentRect};

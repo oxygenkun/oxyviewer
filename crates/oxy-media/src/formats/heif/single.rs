@@ -2,7 +2,7 @@
 //! Codec adapters validate the picture and color properties before wrapping.
 
 /// All boxes are bounded by the 64 MiB stream limit plus a small header.
-fn atom(out: &mut Vec<u8>, kind: &[u8; 4], write: impl FnOnce(&mut Vec<u8>)) {
+pub(crate) fn atom(out: &mut Vec<u8>, kind: &[u8; 4], write: impl FnOnce(&mut Vec<u8>)) {
     let start = out.len();
     out.extend([0; 4]);
     out.extend(kind);
@@ -138,7 +138,7 @@ impl Item<'_> {
         Some(out)
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn wrap(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let mut out = self.header(payload.len())?;
         out.extend_from_slice(payload);
