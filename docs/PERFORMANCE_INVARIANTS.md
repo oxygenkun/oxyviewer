@@ -210,7 +210,10 @@ macOS Core Image 和 ImageIO 还要[复核输入映射与来源版本](research/
 复核后再次检查取消，再发布缓存。
 并发首次创建暂存目录后须复核目录类型，拒绝符号链接。等待许可的时间不计入后端总耗时。
 
-macOS RAW Full 升级在 Core Image 调用期间取消时，旧请求仍返回取消且不发布。
+在 macOS Core Image 或 Windows WIC 调用期间取消 RAW Full 升级时，旧请求仍返回取消且不发布。
+Windows 在 `CopyPixels` 之前不允许替已取消的请求启动显影。返回后只有同一任务仍有接收方，
+才为它保留像素并完成 JPEG 编码。编码中复查接收方，不能持有阻止其退出的强引用。
+随私有 JPEG 转交 WIC 实际显影和方向记录，接收方复核 JPEG 尺寸。LibRaw 不参与这条交接。
 [切走又返回同一张 RAW](research/2026-12-30-gpui-return.md#a-foreground-request-returning-to-the-same-raw)时，
 前台生产者仅可转交明确要求传感器原生细节的终态结果。临时图和其他前台格式不参与。
 [同一显影任务已登记的前台等待者](research/2026-12-29-native-browse.md#selecting-a-raw-during-development)优先领取私有 JPEG。

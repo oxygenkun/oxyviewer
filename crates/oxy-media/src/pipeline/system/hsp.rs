@@ -213,7 +213,7 @@ pub(super) fn full(
                     )?;
                     if cancellation.is_cancelled() {
                         if let Some(stage) = &stage {
-                            stage.offer(generation, destination, cancellation.trace_job());
+                            stage.offer(generation, destination, cancellation.trace_job(), None);
                         }
                         return Err(MediaError::Cancelled);
                     }

@@ -25,6 +25,7 @@ pub(super) fn settle(preview: AppPreview) -> PreviewResult {
     preview.result
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn check_handoff(
     load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
     expected: fn(u64) -> ReusedJpeg,
@@ -52,7 +53,15 @@ pub(super) fn check_handoff_between(
         // Switch on actual native entry. Queued jobs can be cancelled
         // without ever occupying the decoder.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while producer.decode_started_at().is_none() {
+        #[cfg(windows)]
+        let started = || {
+            producer
+                .wic_copy_started
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        #[cfg(target_os = "macos")]
+        let started = || producer.decode_started_at().is_some();
+        while !started() {
             assert!(!worker.is_finished() && Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));
         }

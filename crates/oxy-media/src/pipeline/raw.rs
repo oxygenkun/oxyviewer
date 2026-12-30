@@ -156,7 +156,7 @@ pub(crate) fn preview_with_priority(
                 generation,
                 &request,
                 cancellation,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 None,
             )
         },
@@ -251,9 +251,9 @@ pub(crate) fn full_with_interim(
     if let Some(result) = artifacts.lookup(&plan.developed, RenderLevel::Full)? {
         return Ok(result);
     }
-    // An uninterruptible Core Image call may finish after the selection
+    // An uninterruptible native call may finish after the selection
     // changes. Only matching terminal app requests participate.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let stage = (!allow_interim && artifacts.publishes_to_app())
         .then(|| super::artifact::NativeStage::new(priority));
     artifacts.coordinate_staged_work(
@@ -261,7 +261,7 @@ pub(crate) fn full_with_interim(
         RenderLevel::Full,
         "raw-compatible-development",
         || cancellation.is_cancelled(),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         stage.as_ref(),
         |generation| {
             render_developed(
@@ -274,7 +274,7 @@ pub(crate) fn full_with_interim(
                 generation,
                 &plan.developed,
                 cancellation,
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 stage.as_ref(),
             )
         },
@@ -548,11 +548,12 @@ fn decode_backend(
     backend: RawBackend,
     max_size: Option<u32>,
     cancellation: &CancellationToken,
+    #[cfg(windows)] keep_for_waiter: &dyn Fn() -> bool,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
     cancellation.start_decode();
     match backend {
         #[cfg(target_os = "windows")]
-        RawBackend::WindowsWic => crate::raw_support::decode(path, cancellation),
+        RawBackend::WindowsWic => crate::raw_support::decode(path, cancellation, keep_for_waiter),
         RawBackend::LibRawDevelopment => {
             libraw::developed(path, max_size, cancellation).map_err(|message| MediaError::LibRaw {
                 path: path.into(),
@@ -595,7 +596,14 @@ fn decode_developed_pixels(
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
-        match decode_backend(path, backend, max_size, cancellation) {
+        match decode_backend(
+            path,
+            backend,
+            max_size,
+            cancellation,
+            #[cfg(windows)]
+            &|| false,
+        ) {
             Ok(decoded) => return Ok(decoded),
             Err(MediaError::Cancelled) => return Err(MediaError::Cancelled),
             Err(error) => errors.push(format!("{backend:?}: {error}")),
@@ -613,6 +621,7 @@ fn decode_for_artifact(
     max_size: Option<u32>,
     priority: DecodePriority,
     cancellation: &CancellationToken,
+    #[cfg(windows)] keep_for_waiter: &dyn Fn() -> bool,
 ) -> Result<crate::media_source::DecodedImage, MediaError> {
     if backend == RawBackend::LibRawDevelopment
         && let Some(target) = max_size
@@ -621,7 +630,14 @@ fn decode_for_artifact(
         // Full requests and analysis inputs already hold this permit. A
         // bounded display fallback using the full sensor needs it too.
         let _guard = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
-        let mut decoded = decode_backend(path, backend, None, cancellation)?;
+        let mut decoded = decode_backend(
+            path,
+            backend,
+            None,
+            cancellation,
+            #[cfg(windows)]
+            &|| false,
+        )?;
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
         }
@@ -631,7 +647,14 @@ fn decode_for_artifact(
         decoded.facts.encoded_dimensions = crate::types::EncodedDimensions(size);
         return Ok(decoded);
     }
-    decode_backend(path, backend, max_size, cancellation)
+    decode_backend(
+        path,
+        backend,
+        max_size,
+        cancellation,
+        #[cfg(windows)]
+        keep_for_waiter,
+    )
 }
 
 const fn developed_jpeg_quality(backend: RawBackend, level: RenderLevel) -> u8 {
@@ -660,7 +683,7 @@ fn render_developed(
     generation: u64,
     request: &crate::cache::CacheRequest,
     cancellation: &CancellationToken,
-    #[cfg(target_os = "macos")] stage: Option<&super::artifact::NativeStage>,
+    #[cfg(any(target_os = "macos", windows))] stage: Option<&super::artifact::NativeStage>,
 ) -> Result<PreviewResult, MediaError> {
     let mut errors = initial_error.into_iter().collect::<Vec<_>>();
     let started = std::time::Instant::now();
@@ -670,16 +693,25 @@ fn render_developed(
             return Err(MediaError::Cancelled);
         }
         let quality = developed_jpeg_quality(backend, level);
-        #[cfg(not(target_os = "macos"))]
-        let destination = artifacts.temporary_jpeg()?;
         #[cfg(target_os = "macos")]
-        let (destination, reused, origin_job) = match stage
-            .filter(|_| backend == RawBackend::AppleCoreImage)
-            .and_then(|stage| stage.take(generation))
-        {
-            Some(file) => (file.output, true, file.trace_job),
-            None => (artifacts.temporary_jpeg()?, false, None),
-        };
+        let stage = stage.filter(|_| backend == RawBackend::AppleCoreImage);
+        #[cfg(windows)]
+        let stage = stage.filter(|_| backend == RawBackend::WindowsWic);
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let destination = artifacts.temporary_jpeg()?;
+        #[cfg(any(target_os = "macos", windows))]
+        let (destination, reused, origin_job, mut completed_facts) =
+            match stage.and_then(|stage| stage.take(generation)) {
+                Some(file) => (
+                    file.output,
+                    true,
+                    file.trace_job,
+                    file.facts.map(|facts| *facts),
+                ),
+                None => (artifacts.temporary_jpeg()?, false, None, None),
+            };
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let mut completed_facts = None;
         super::input::check_cancelled(cancellation)?;
         // Neither staging nor opening the Apple input needs a sensor working
         // set. Queue each backend separately, after its input is ready.
@@ -696,12 +728,11 @@ fn render_developed(
             sensor = Some((queued, granted));
             Ok(Some(permit))
         };
-        let mut completed_facts = None;
         let mut decode_ms = None;
         let mut encode_ms = None;
         let result = match backend {
-            #[cfg(target_os = "macos")]
-            RawBackend::AppleCoreImage if reused => Ok(()),
+            #[cfg(any(target_os = "macos", windows))]
+            _ if reused => Ok(()),
             #[cfg(target_os = "macos")]
             RawBackend::AppleCoreImage | RawBackend::AppleImageIo => {
                 // Full has already probed this mapping for its dimensions.
@@ -733,20 +764,33 @@ fn render_developed(
             _ => {
                 let _sensor = enter_sensor()?;
                 let decoding = std::time::Instant::now();
-                decode_for_artifact(path, backend, max_size, priority, cancellation).and_then(
-                    |decoded| {
-                        decode_ms = Some(decoding.elapsed().as_millis() as u64);
-                        let encoding = std::time::Instant::now();
-                        completed_facts = Some(encode_developed(
-                            decoded,
-                            &destination,
-                            quality,
-                            cancellation,
-                        )?);
-                        encode_ms = Some(encoding.elapsed().as_millis() as u64);
-                        Ok(())
-                    },
+                #[cfg(windows)]
+                let keep_for_waiter = || stage.is_some_and(|stage| stage.has_recipient(generation));
+                #[cfg(windows)]
+                let stop_encoding = || cancellation.is_cancelled() && !keep_for_waiter();
+                #[cfg(not(windows))]
+                let stop_encoding = || cancellation.is_cancelled();
+                decode_for_artifact(
+                    path,
+                    backend,
+                    max_size,
+                    priority,
+                    cancellation,
+                    #[cfg(windows)]
+                    &keep_for_waiter,
                 )
+                .and_then(|decoded| {
+                    decode_ms = Some(decoding.elapsed().as_millis() as u64);
+                    let encoding = std::time::Instant::now();
+                    completed_facts = Some(encode_developed(
+                        decoded,
+                        &destination,
+                        quality,
+                        stop_encoding,
+                    )?);
+                    encode_ms = Some(encoding.elapsed().as_millis() as u64);
+                    Ok(())
+                })
             }
         };
         // All backend pixels have been consumed by the encoder. File
@@ -757,12 +801,16 @@ fn render_developed(
         if cancellation.is_cancelled() {
             // The producer publishes nothing. Its waiter validates the
             // private file under its own generation, revision and lease.
-            #[cfg(target_os = "macos")]
-            if backend == RawBackend::AppleCoreImage
-                && result.is_ok()
+            #[cfg(any(target_os = "macos", windows))]
+            if result.is_ok()
                 && let Some(stage) = stage
             {
-                stage.offer(generation, destination, cancellation.trace_job());
+                stage.offer(
+                    generation,
+                    destination,
+                    cancellation.trace_job(),
+                    completed_facts,
+                );
             }
             return Err(MediaError::Cancelled);
         }
@@ -772,6 +820,14 @@ fn render_developed(
                     return Err(MediaError::Cancelled);
                 }
                 let facts = if let Some(facts) = completed_facts {
+                    #[cfg(windows)]
+                    if reused
+                        && crate::types::EncodedDimensions(
+                            image::image_dimensions(&destination)?.into(),
+                        ) != facts.encoded_dimensions
+                    {
+                        return Err(MediaError::UnqualifiedFrameRepresentation);
+                    }
                     facts
                 } else {
                     let dimensions = image::image_dimensions(&destination)?.into();
@@ -832,7 +888,7 @@ fn render_developed(
                     format!("{RAW_PREVIEW}:{backend:?}:{}", max_size.unwrap_or_default())
                 };
                 let geometry = camera_geometry(path, request, &facts)?;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if reused {
                     artifacts.check_generation(generation)?;
                     if cancellation.is_cancelled() {
@@ -851,7 +907,7 @@ fn render_developed(
                     generation,
                     request,
                 )?;
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if let Some(job) = origin_job {
                     cancellation.record_jpeg_reuse(crate::control::ReusedJpeg::Raw(job));
                 }
@@ -894,10 +950,10 @@ fn encode_developed(
     decoded: crate::media_source::DecodedImage,
     destination: &Path,
     quality: u8,
-    cancellation: &CancellationToken,
+    cancelled: impl Fn() -> bool,
 ) -> Result<crate::types::ArtifactFacts, MediaError> {
     let mut facts = decoded.facts;
-    if cancellation.is_cancelled() {
+    if cancelled() {
         return Err(MediaError::Cancelled);
     }
     // Preserve decoder pixels. Display sharpening was validated only for Sony HIF.
@@ -906,9 +962,9 @@ fn encode_developed(
         destination,
         quality,
         RAW_DEVELOPED_JPEG,
-        || cancellation.is_cancelled(),
+        &cancelled,
     )?;
-    if cancellation.is_cancelled() {
+    if cancelled() {
         return Err(MediaError::Cancelled);
     }
     facts.processing.push(crate::types::ImageOperation::Encode {
@@ -1149,31 +1205,31 @@ mod tests {
         assert_eq!(cache.usage().unwrap().artifact_count, 0);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
-    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    #[ignore = "requires cameras/2043.ARW and native RAW development"]
     fn selecting_a_raw_during_neighbor_development_avoids_a_second_decode() {
         use crate::types::PreviewPriority::{Loupe, Preload};
         check_raw_handoff(Preload, Loupe);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
-    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    #[ignore = "requires cameras/2043.ARW and native RAW development"]
     fn advancing_to_the_same_raw_neighbor_avoids_a_second_decode() {
         use crate::types::PreviewPriority::Preload;
         check_raw_handoff(Preload, Preload);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
-    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    #[ignore = "requires cameras/2043.ARW and native RAW development"]
     fn returning_to_a_raw_during_foreground_development_avoids_a_second_decode() {
         use crate::types::PreviewPriority::Loupe;
         check_raw_handoff(Loupe, Loupe);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn check_raw_handoff(
         priority: crate::types::PreviewPriority,
         next: crate::types::PreviewPriority,
@@ -1214,6 +1270,17 @@ mod tests {
         };
         let full = check_handoff_between(priority, next, upgrade, ReusedJpeg::Raw);
         assert_eq!(full.satisfaction, Some(MediaSatisfaction::Satisfied));
+        #[cfg(windows)]
+        {
+            let facts = full.image_facts.as_ref().unwrap();
+            assert!(facts.processing.iter().any(|op| matches!(
+                op, crate::types::ImageOperation::Develop { backend } if backend == "Windows WIC RAW"
+            )));
+            assert!(facts.native_detail());
+            // WIC includes sensor margins that Core Image crops on this ARW.
+            assert_eq!((full.width, full.height), (7968, 5320));
+        }
+        #[cfg(target_os = "macos")]
         assert_eq!((full.width, full.height), (7952, 5304));
         let source = full.image_facts.unwrap().source;
         assert_eq!(source.origin, ImageOrigin::RawSensor);
@@ -1423,7 +1490,7 @@ mod tests {
             image,
         };
         let actual = directory.path().join("output.jpg");
-        let facts = encode_developed(decoded, &actual, 95, &CancellationToken::default()).unwrap();
+        let facts = encode_developed(decoded, &actual, 95, || false).unwrap();
         // Little CMS stamps the creation time in ICC header bytes 24..36.
         // Two encodes may straddle a second. Compare every other byte,
         // including the color transform and the complete JPEG scan.

@@ -46,6 +46,7 @@ pub fn raw_backend(
             let decoded = crate::backends::windows_wic::raw::decode(
                 path,
                 &crate::control::CancellationToken::default(),
+                &|| false,
             )?;
             (decoded.image, serde_json::to_value(decoded.facts)?)
         }

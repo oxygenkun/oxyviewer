@@ -190,6 +190,7 @@ mod windows {
     pub(crate) fn decode(
         path: &Path,
         cancellation: &CancellationToken,
+        keep_for_waiter: &dyn Fn() -> bool,
     ) -> Result<DecodedImage, MediaError> {
         if cancellation.is_cancelled() {
             return Err(MediaError::Cancelled);
@@ -211,9 +212,13 @@ mod windows {
             }
             state.epoch
         };
-        let outcome = raw::decode(path, cancellation);
+        let outcome = raw::decode(path, cancellation, keep_for_waiter);
         if cancellation.is_cancelled() {
-            return Err(MediaError::Cancelled);
+            // Do not record a codec attempt on behalf of the departed job.
+            return match outcome {
+                Ok(frame) if keep_for_waiter() => Ok(frame),
+                _ => Err(MediaError::Cancelled),
+            };
         }
         let value = match &outcome {
             Ok(_) => RawSystemAttempt {

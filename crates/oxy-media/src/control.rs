@@ -68,6 +68,8 @@ struct CancelSignal {
 #[derive(Debug, Clone, Default)]
 pub struct CancellationToken {
     cancelled: Arc<AtomicBool>,
+    #[cfg(all(test, windows))]
+    pub(crate) wic_copy_started: Arc<AtomicBool>,
     timings: Option<Arc<Timings>>,
     signal: Option<Arc<CancelSignal>>,
 }
@@ -111,12 +113,12 @@ impl CancellationToken {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn trace_job(&self) -> Option<u64> {
         self.timings.as_ref()?.job.get().copied()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(crate) fn record_jpeg_reuse(&self, source: ReusedJpeg) {
         if let Some(timings) = &self.timings {
             let _ = timings.reused_jpeg.set(source);
@@ -249,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     fn raw_reuse_only_links_traced_jobs() {
         let plain = CancellationToken::default();
         plain.set_trace_job(7);

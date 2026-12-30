@@ -34,7 +34,7 @@ struct RunningWork {
     cache_root: std::path::PathBuf,
     promise: CacheRequest,
     cache_generation: u64,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     staged_waiters: Mutex<StagedWaiters>,
     state: Mutex<RunningWorkState>,
     ready: Condvar,
@@ -54,31 +54,32 @@ enum WorkRole {
 
 // A failed record can outlive both calls. Only a live waiter owns its
 // slot. A new prefetch must never claim the foreground receiver's slot.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 type StagedWaiter = Mutex<Option<StagedJpeg>>;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 #[derive(Default)]
 struct StagedWaiters {
     foreground: Option<std::sync::Weak<StagedWaiter>>,
     raw_neighbor: std::sync::Weak<StagedWaiter>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(super) struct StagedJpeg {
     generation: u64,
     pub(super) output: BackendOutput,
     pub(super) trace_job: Option<u64>,
+    pub(super) facts: Option<Box<crate::types::ArtifactFacts>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(super) struct NativeStage {
     priority: crate::decode_control::DecodePriority,
     producer: std::cell::OnceCell<Arc<RunningWork>>,
     receiver: std::cell::OnceCell<Arc<StagedWaiter>>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 impl NativeStage {
     pub(super) fn new(priority: crate::decode_control::DecodePriority) -> Self {
         Self {
@@ -91,7 +92,7 @@ impl NativeStage {
     fn register(&self, role: &WorkRole, request: &CacheRequest, root: &Path) {
         use crate::decode_control::DecodePriority;
         // Both a quick return and advancing towards the same RAW can
-        // overlap a cancelled Core Image call for that exact development.
+        // overlap a cancelled native call for that exact development.
         let raw_full = !request.allow_interim
             && request.detail == DetailRequirement::NativeDetail
             && matches!(
@@ -133,6 +134,7 @@ impl NativeStage {
 
     // Selection can retire a neighbor before its foreground request arrives.
     // Only a previously registered receiver can prove that handoff ended.
+    #[cfg(any(target_os = "macos", test))]
     pub(super) fn receiver_left(&self) -> bool {
         self.producer.get().is_some_and(|work| {
             work.staged_waiters
@@ -144,15 +146,12 @@ impl NativeStage {
         })
     }
 
-    pub(super) fn offer(&self, generation: u64, output: BackendOutput, trace_job: Option<u64>) {
-        let Some(work) = self
+    fn recipient(&self, generation: u64) -> Option<Arc<StagedWaiter>> {
+        let work = self
             .producer
             .get()
-            .filter(|work| work.cache_generation == generation)
-        else {
-            return;
-        };
-        let slot = {
+            .filter(|work| work.cache_generation == generation)?;
+        {
             let waiters = work
                 .staged_waiters
                 .lock()
@@ -168,9 +167,26 @@ impl NativeStage {
             } else {
                 foreground
             }
-        };
-        if let Some(slot) = slot {
+        }
+    }
+
+    // Never hold a strong reference while the WIC producer encodes. A waiter
+    // leaving must still be able to cancel the remaining scanlines.
+    #[cfg(any(windows, test))]
+    pub(super) fn has_recipient(&self, generation: u64) -> bool {
+        self.recipient(generation).is_some()
+    }
+
+    pub(super) fn offer(
+        &self,
+        generation: u64,
+        output: BackendOutput,
+        trace_job: Option<u64>,
+        facts: Option<crate::types::ArtifactFacts>,
+    ) {
+        if let Some(slot) = self.recipient(generation) {
             let staged = StagedJpeg {
+                facts: facts.map(Box::new),
                 generation,
                 output,
                 trace_job,
@@ -456,7 +472,7 @@ impl ArtifactCache {
         self.async_publication
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) fn check_generation(&self, expected: u64) -> Result<(), MediaError> {
         if self.cache.generation()? != expected {
             return Err(MediaError::StaleCacheGeneration);
@@ -483,7 +499,7 @@ impl ArtifactCache {
             level,
             lane,
             cancelled,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             None,
             produce,
         )
@@ -495,7 +511,7 @@ impl ArtifactCache {
         level: RenderLevel,
         lane: &str,
         cancelled: impl Fn() -> bool,
-        #[cfg(target_os = "macos")] stage: Option<&NativeStage>,
+        #[cfg(any(target_os = "macos", windows))] stage: Option<&NativeStage>,
         produce: impl FnOnce(u64) -> Result<PreviewResult, MediaError>,
     ) -> Result<PreviewResult, MediaError> {
         if cancelled() {
@@ -508,7 +524,7 @@ impl ArtifactCache {
         let lock_key = self.source_lock_key(lane);
         let work_key = format!("{}:{}", lock_key, self.cache.root().display());
         let role = running_work_role(&work_key, self.cache.root(), request, cache_generation);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if let Some(stage) = stage {
             stage.register(&role, request, self.cache.root());
         }
@@ -1118,7 +1134,7 @@ fn running_work_role(
         cache_root: cache_root.to_owned(),
         promise: request.clone(),
         cache_generation,
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         staged_waiters: Mutex::default(),
         state: Mutex::new(RunningWorkState::Pending),
         ready: Condvar::new(),
@@ -1474,7 +1490,7 @@ mod tests {
         Arc::from(bytes.into_inner())
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn native_stage_only_reuses_terminal_raw_sensor_output_between_neighbors() {
         use crate::decode_control::DecodePriority::{Background, Foreground};
@@ -1512,28 +1528,42 @@ mod tests {
             owner.register(&role, &request, root);
             let waiter = NativeStage::new(Foreground);
             waiter.register(&WorkRole::Waiter(Arc::clone(work)), &request, root);
+            assert_eq!(owner.has_recipient(generation), eligible);
+            assert!(!owner.has_recipient(generation + 1));
             let output = artifacts.temporary_jpeg().unwrap();
             std::fs::write(&*output, jpeg()).unwrap();
             let path = output.to_path_buf();
-            owner.offer(generation, output, Some(19));
+            owner.offer(generation, output, Some(19), None);
             let job = waiter.take(generation).and_then(|file| file.trace_job);
             assert_eq!(job, eligible.then_some(19));
             assert!(!path.exists());
             drop(waiter);
+            assert!(!owner.has_recipient(generation));
 
             let neighbor = NativeStage::new(Background);
             neighbor.register(&WorkRole::Waiter(Arc::clone(work)), &request, root);
-            owner.offer(generation, artifacts.temporary_jpeg().unwrap(), Some(23));
+            assert!(!owner.has_recipient(generation));
+            owner.offer(
+                generation,
+                artifacts.temporary_jpeg().unwrap(),
+                Some(23),
+                None,
+            );
             assert!(neighbor.take(generation).is_none());
             let preload = NativeStage::new(Background);
             preload.register(&role, &request, root);
-            preload.offer(generation, artifacts.temporary_jpeg().unwrap(), Some(27));
+            preload.offer(
+                generation,
+                artifacts.temporary_jpeg().unwrap(),
+                Some(27),
+                None,
+            );
             let job = neighbor.take(generation).and_then(|file| file.trace_job);
             assert_eq!(job, eligible.then_some(27));
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn cancelled_native_stage_requires_a_live_exact_waiter() {
         use crate::decode_control::DecodePriority::{Background, Foreground};
@@ -1561,7 +1591,7 @@ mod tests {
             let output = artifacts.temporary_jpeg().unwrap();
             std::fs::write(&*output, jpeg()).unwrap();
             let path = output.to_path_buf();
-            owner.offer(generation, output, None);
+            owner.offer(generation, output, None, None);
             path
         };
         let wait = |priority, request: &CacheRequest, root: &Path| {

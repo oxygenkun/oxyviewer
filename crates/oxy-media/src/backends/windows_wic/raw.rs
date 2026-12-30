@@ -210,6 +210,7 @@ fn rgb_layout(format: GUID, width: u32, height: u32) -> Result<(u32, usize), Med
 pub(crate) fn decode(
     path: &Path,
     cancellation: &CancellationToken,
+    keep_for_waiter: &dyn Fn() -> bool,
 ) -> Result<DecodedImage, MediaError> {
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
@@ -249,10 +250,14 @@ pub(crate) fn decode(
     if cancellation.is_cancelled() {
         return Err(MediaError::Cancelled);
     }
-    // WIC has no reliable cancellation API. Recheck immediately after the native
-    // call and never publish its result after the request has been cancelled.
+    // WIC has no reliable cancellation API. A matching waiter may use
+    // completed pixels, but may never start CopyPixels for a cancelled job.
+    #[cfg(test)]
+    cancellation
+        .wic_copy_started
+        .store(true, std::sync::atomic::Ordering::Release);
     unsafe { frame.CopyPixels(ptr::null(), stride, &mut pixels) }.map_err(wic_error)?;
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled() && !keep_for_waiter() {
         return Err(MediaError::Cancelled);
     }
     let mut image = DynamicImage::ImageRgb8(
@@ -260,7 +265,7 @@ pub(crate) fn decode(
             .ok_or_else(|| native_error("invalid RAW pixel extent"))?,
     );
     image.apply_orientation(orientation);
-    if cancellation.is_cancelled() {
+    if cancellation.is_cancelled() && !keep_for_waiter() {
         return Err(MediaError::Cancelled);
     }
     let actual = DisplayDimensions((image.width(), image.height()).into());
@@ -342,8 +347,31 @@ mod tests {
         let token = CancellationToken::default();
         token.cancel();
         assert!(matches!(
-            decode(Path::new("missing.arw"), &token),
+            decode(Path::new("missing.arw"), &token, &|| true),
             Err(MediaError::Cancelled)
         ));
+    }
+
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and Windows WIC RAW"]
+    fn cancelled_wic_copy_without_a_waiter_discards_the_frame() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/2043.ARW")
+            .canonicalize()
+            .unwrap();
+        let token = CancellationToken::default();
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| decode(&path, &token, &|| false));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !token
+                .wic_copy_started
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                assert!(!worker.is_finished() && std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            token.cancel();
+            assert!(matches!(worker.join().unwrap(), Err(MediaError::Cancelled)));
+        });
     }
 }
