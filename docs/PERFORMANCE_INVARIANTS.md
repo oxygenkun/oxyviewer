@@ -588,12 +588,14 @@ Full 探测未命中时，不能为保留的临时图注册或续租。重放只
 原生读者持有的地址可能已经归还。RAW 升级发现最大嵌入图仍不够清晰时，
 沿用选择结果直接显影，不再为这次探测发布同一张小图。
 
-GPUI 选中 JPEG 或[已显影的 RAW](research/2026-12-30-gpui-return.md#joining-a-developed-jpeg-on-the-way-back)时，
+GPUI 选中 JPEG、[已显影的 RAW](research/2026-12-30-gpui-return.md#joining-a-developed-jpeg-on-the-way-back)
+或[正在解码的 TIFF 主图](research/2026-12-30-gpui-neighbors.md#joining-an-in-flight-tiff-decode)时，
 Full 在独立核对来源、投影版本、处理记录、几何和压缩字节后，
 可以一次性接管同一份正在解码的邻图。比较和等待都在工作线程、缓存锁外完成。
 只有成功接管后才在锁外[改用生产者的压缩输入](research/2026-12-30-gpui-foreground.md#sharing-compressed-bytes-while-waiting)并放下自己的副本。
 仍在读取的适屏图继续持有原副本。接手期间生产者失败时，Full 用已核验的字节回退。
-RAW 限已满足原生细节的传感器显影结果。临时图、机内图和适屏缓存不使用此身份。
+RAW 限已满足原生细节的传感器显影结果。TIFF 限已满足原生细节的完整主图，当前只接手
+`Decoded` 的 Full 产物。临时图、机内图、直接分带读取和适屏缓存不使用此身份。
 旧等待者退出且生产者尚未交付时，快速折返可重新核验并接管。
 同时只允许一个等待者。解码结束先关闭领取入口，即使没有等待者也不得再次交付。
 切图或清空时按请求编号和选择代次在缓存锁外[唤醒旧等待者](research/2026-12-29-gpui-handoff.md#waking-a-superseded-jpeg-consumer)。

@@ -43,8 +43,8 @@ impl Identity {
         Self::verified(projection, false)
     }
 
-    // Only an in-progress Full decode can share a developed RAW. Its
-    // fitted preview has a separate projection and cache identity.
+    // A developed RAW or decoded TIFF primary is shareable only during
+    // Full decode. Its fitted preview has a separate cache identity.
     pub(crate) fn for_decode(projection: &ImageProjection) -> Option<Self> {
         if projection.level != RenderLevel::Full {
             return None;
@@ -52,17 +52,23 @@ impl Identity {
         Self::verified(projection, true)
     }
 
-    fn verified(projection: &ImageProjection, allow_developed: bool) -> Option<Self> {
+    fn verified(projection: &ImageProjection, in_flight: bool) -> Option<Self> {
         let result = projection.result.as_ref()?;
         let facts = result.image_facts.as_ref()?;
         let eligible = match (AssetKind::from_path(&projection.path)?, projection.level) {
             (AssetKind::Jpeg, RenderLevel::Full) | (AssetKind::Raw, RenderLevel::Preview) => {
                 result.satisfaction != Some(MediaSatisfaction::Interim)
             }
-            (AssetKind::Raw, RenderLevel::Full) if allow_developed => {
+            (AssetKind::Raw, RenderLevel::Full) if in_flight => {
                 result.kind == PreviewKind::Developed
                     && result.satisfaction == Some(MediaSatisfaction::Satisfied)
                     && facts.source.origin == ImageOrigin::RawSensor
+                    && facts.native_detail()
+            }
+            (AssetKind::Tiff, RenderLevel::Full) if in_flight => {
+                result.kind == PreviewKind::Decoded
+                    && result.satisfaction == Some(MediaSatisfaction::Satisfied)
+                    && facts.source.origin == ImageOrigin::PrimaryImage
                     && facts.native_detail()
             }
             // Cache only a stable HEIF primary preview. The temporary embedded
@@ -636,8 +642,37 @@ pub(crate) mod tests {
         result.satisfaction = Some(MediaSatisfaction::Interim);
         assert!(Identity::for_decode(&p).is_none());
         p.result.as_mut().unwrap().satisfaction = Some(MediaSatisfaction::Satisfied);
-        assert!(Identity::from_projection(&p).is_none());
+        check_native_handoff(p);
+    }
 
+    #[test]
+    fn tiff_handoff_requires_a_complete_decoded_primary() {
+        let mut p = projection();
+        p.path = "test.tif".into();
+        assert!(Identity::for_decode(&p).is_none());
+        p.level = RenderLevel::Full;
+        let result = p.result.as_mut().unwrap();
+        result.render_level = p.level;
+        result.kind = PreviewKind::Decoded;
+        // An embedded rendition must never stand in for a native primary.
+        assert!(Identity::for_decode(&p).is_none());
+        let result = p.result.as_mut().unwrap();
+        let facts = result.image_facts.as_mut().unwrap();
+        facts.source.origin = ImageOrigin::PrimaryImage;
+        facts.source.candidate_id = "primary".into();
+        facts.byte_integrity = ByteIntegrity::Reencoded;
+        result.satisfaction = Some(MediaSatisfaction::Interim);
+        assert!(Identity::for_decode(&p).is_none());
+        let result = p.result.as_mut().unwrap();
+        result.satisfaction = Some(MediaSatisfaction::Satisfied);
+        result.kind = PreviewKind::System;
+        assert!(Identity::for_decode(&p).is_none());
+        p.result.as_mut().unwrap().kind = PreviewKind::Decoded;
+        check_native_handoff(p);
+    }
+
+    fn check_native_handoff(mut p: ImageProjection) {
+        assert!(Identity::from_projection(&p).is_none());
         let neighbor = Arc::new(vec![1, 2, 3]);
         let mut bytes = Arc::new(vec![1, 2, 3]);
         let original = Arc::downgrade(&bytes);

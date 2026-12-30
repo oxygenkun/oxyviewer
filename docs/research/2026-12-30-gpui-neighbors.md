@@ -134,10 +134,55 @@ leases, reads and dropped events were zero.
 Keep the original predecode rule. Charge retained RGBA to the shared
 cache and measure temporary input separately. Preserve the existing
 JPEG input check, post-decode RGB conversion checks and pressure
-responses. Revisit this case only if measured pressure warrants it
-or a selected Full can safely take a still-running TIFF decode. Any
-such change must check the actual input, complete source revision and
-geometry, cancellation and the foreground fallback.
+responses. Treat pressure as a separate constraint. The following
+experiment keeps the original admission policy.
+
+### Joining an in-flight TIFF decode
+
+Leave out the second visit to the 800D. Run the [shorter
+tour](../PERF_E2E.md#网格与胶片栏快速检查) with DSCF0075, the 800D
+three times, Instax Mini Evo and D850. Selection 3 now starts the
+nearest D850 decode. Both that request and selection 4 hit the same
+Full artifact within each process. In the previous build the neighbor
+took 612.672 ms, lost its selection and retained no pixels. The
+foreground decoded the same artifact again. Response was 16.55 ms
+and viewport 666.60 ms. With the original cache rule restored, this
+still happened, at 16.56 and 699.94 ms.
+
+[Allow the existing handoff](../../apps/desktop-gpui/src/loupe/warm/recent.rs)
+for a satisfied, native-detail TIFF primary with a decoded Full
+artifact. Keep it out of the fitted cache. The normal selection still
+has to read the artifact through its own lease. The transfer requires
+a matching revision, source facts, geometry, processing and exact
+input bytes. The worker compares bytes outside the cache lock.
+Failure or a missed claim retains the normal Full path. Direct strip
+reads, interim previews, system renditions and embedded previews are
+ineligible. The producer and waiter still use the same cancellation
+and selection generation checks as the other Full transfers.
+
+Use the restored build as A and the handoff build as B, with independent
+temporary profiles, tracing on and the order A B B A A B. The first A
+is the restored run above. The earlier build was also checked before
+the first B and is excluded from these pairs.
+
+| Pair | Neighbor decode A / B (ms) | Response A / B (ms) | Focus and viewport A / B (ms) | Peak RSS A / B (bytes) |
+| --- | --- | --- | --- | --- |
+| 1 | 624.102 / 613.223 | 16.56 / 16.56 | 699.94 / 199.92 | 1007665152 / 942194688 |
+| 2 | 635.061 / 610.342 | 16.58 / 16.56 | 716.59 / 216.57 | 1008173056 / 870367232 |
+| 3 | 616.128 / 610.197 | 16.55 / 16.57 | 683.27 / 216.58 | 1007173632 / 870400000 |
+
+All three B producers reported `handed_to=4` and the selected Full
+reported `predecoded=joined`. It never started another decode. The
+time from selection to Full pixel readiness fell from 670.75, 672.88
+and 652.23 ms to 159.97, 175.07 and 174.95 ms. The longest preview
+callback among these six windows was 349.97 ms. The ten-click control
+still reported `predecoded=hit`, with a 16.47 ms response and 166.47 ms
+focus and viewport. All seven windows ended with zero UI leases, reads
+and dropped events. The D850 and Z6 tile comparison also passed.
+It checks tile ordering and pixels separately from the in-flight
+transfer. These macOS window checks establish the mechanism. They
+are too few for the release gate. Check Windows artifact identity
+and timing separately.
 
 ## Distant thumbnails during zoom
 

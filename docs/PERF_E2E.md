@@ -834,6 +834,13 @@ D 为 `nikon_d850.tif`。开启预览和租约追踪，按 A B B B A B B B C D �
 重复点击用于延长停留。检查第 4 次选择的 `neighbor=1` 与第 6 次的 `predecoded=hit`、焦点和视口时间。
 缺少远邻输入时不能归因于预算。重复点击用 `--tour` 报告，普通顺序放大不接受这种日志。
 
+只改[在途 TIFF 解码接手](research/2026-12-30-gpui-neighbors.md#joining-an-in-flight-tiff-decode)时，
+用 `tiff_handoff_requires developed_raw_can_share jpeg_decode_handoff only_matching_jpeg_full` 覆盖身份、
+取消、过期与回退。实窗缩短到 A B B B C D，最后放大 D。先核对第 3 次选择的 `neighbor=0`
+与 `full-4` 命中同一产物。接手成功时生产者报 `handed_to=4`，前台报 `predecoded=joined`，
+没有另一次 `FullDecodeStarted`。已完成的 `hit` 和直接分带读取要分组。按上面的较长顺序确认
+仍能命中已准备的像素。不需要对全部相机重复本项回放。
+
 日常短测使用空文件验证 RAW 取消，使用小像素缓冲验证空闲回收。只核对某条实拍路径时，
 可从下列两条命令中选一条，沿用工作区构建。第一条在临时目录中复制 `2043.ARW`，
 检查[已取消的邻图没有开始提取](research/2026-12-29-gpui-pressure.md#cancelling-a-raw-neighbor-during-lookup)。
