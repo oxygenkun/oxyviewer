@@ -1705,6 +1705,12 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 
 `grid-exit` 从请求打开目录起定时 3 秒，继续正常分页和预热，不等待全目录排空。
 `grid_first_ms` 是首屏帧回调，`grid_exit_ms` 是执行关闭时的实际耗时，可能晚于 3 秒。
+用同一条记录的 `grid_page_ms`（界面接收首个有效页）、`grid_render_ms`（首次进入网格绘制探针）、
+`grid_frame1_ms`（第一次帧回调）和 `grid_first_ms`（第二次帧回调）定位慢段。
+四者均从打开目录请求起算。未接到有效页时不输出页面耗时。
+`grid_core_ms` 是 Core 报告的列表处理时间，`grid_resolve_ms`、`grid_enum_ms`、
+`grid_attributes_ms` 和 `grid_sort_ms` 沿用目录进度中的整数毫秒计数。
+这些计数不覆盖所有阶段，排序也可能发生在快照构建中，不要把计数之和当成首屏时间。
 定时器若提前唤醒，按原截止时间继续等待。已到期就立即关闭，不等待在途请求完成。
 `pending` 是尚未领取的缩略图回复通道数。关窗后按正常时限等待工作线程退出，
 `grid_join_ms` 包括调度关闭任务和等待退出，不含保存配置与退出进程的耗时。

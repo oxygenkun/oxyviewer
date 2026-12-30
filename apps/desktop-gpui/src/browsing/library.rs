@@ -75,6 +75,7 @@ impl PageJob {
 }
 
 pub struct Page {
+    timing: crate::perf::ListingTiming,
     activation: Option<oxy_core::browse::PreparedMediaDirectory>,
     total: usize,
     snapshot_revision: Option<u64>,
@@ -266,6 +267,7 @@ pub fn page(
         && oxy_core::files::deletion_mode_for_path(&root)
             == oxy_core::contracts::FileDeletionMode::Permanent;
     Ok(Page {
+        timing: (&result.progress).into(),
         activation,
         total: result.page.total,
         snapshot_revision: result.snapshot_revision,
@@ -415,6 +417,9 @@ impl crate::Viewer {
                 });
                 match result {
                     Ok(page) => {
+                        if !more && let Some(probe) = &mut view.probe {
+                            probe.accept_page(page.timing);
+                        }
                         view.library.failed = None;
                         if let Some(activation) = page.activation {
                             activation.activate();

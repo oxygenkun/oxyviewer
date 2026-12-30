@@ -3,10 +3,33 @@ use crate::Viewer;
 use gpui::{Context, ScrollStrategy, UniformListScrollHandle, Window};
 use std::time::{Duration, Instant};
 
+/// Retain the core counters, without the directory path or session ID.
+#[derive(Clone, Copy)]
+pub(crate) struct ListingTiming {
+    core: u64,
+    resolve: u64,
+    enumeration: u64,
+    attributes: u64,
+    sort: u64,
+}
+
+impl From<&oxy_core::contracts::DirectoryBrowseProgress> for ListingTiming {
+    fn from(p: &oxy_core::contracts::DirectoryBrowseProgress) -> Self {
+        Self {
+            core: p.elapsed_ms,
+            resolve: p.resolve_ms,
+            enumeration: p.enumeration_ms,
+            attributes: p.attributes_ms,
+            sort: p.sort_ms,
+        }
+    }
+}
+
 pub struct GridProbe {
     pub scroll: bool,
     pub(crate) early_exit: bool,
     start: Instant,
+    page: Option<(Duration, ListingTiming)>,
     armed: bool,
     last: Option<Instant>,
     samples: Vec<f64>,
@@ -71,6 +94,7 @@ impl GridProbe {
             scroll,
             early_exit: false,
             start: Instant::now(),
+            page: None,
             armed: false,
             last: None,
             samples: Vec::new(),
@@ -78,6 +102,12 @@ impl GridProbe {
             first: None,
             trace: std::env::var_os("OXY_GPUI_SCROLL_TRACE").map(|_| Box::default()),
             jump: std::env::var_os("OXY_GPUI_JUMP").map(|_| (0, Instant::now())),
+        }
+    }
+
+    pub(crate) fn accept_page(&mut self, timing: ListingTiming) {
+        if self.page.is_none() && !self.armed {
+            self.page = Some((self.start.elapsed(), timing));
         }
     }
 
@@ -218,16 +248,29 @@ impl Viewer {
                 }
             }).detach();
         }
-        cx.on_next_frame(window, |_, window, cx| {
-            cx.on_next_frame(window, |view, window, cx| {
+        let start = probe.start;
+        let render = start.elapsed();
+        cx.on_next_frame(window, move |_, window, cx| {
+            let frame = start.elapsed();
+            cx.on_next_frame(window, move |view, window, cx| {
                 let probe = view.probe.as_ref().unwrap();
+                let first = start.elapsed();
                 println!(
-                    "grid_first_ms={:.2} items={} rows={} columns={}",
-                    probe.start.elapsed().as_secs_f64() * 1000.,
+                    "grid_first_ms={:.2} items={} rows={} columns={} grid_render_ms={:.2} grid_frame1_ms={:.2}",
+                    first.as_secs_f64() * 1000.,
                     view.session.len(),
                     view.grid.max_rows,
-                    view.grid.columns
+                    view.grid.columns,
+                    render.as_secs_f64() * 1000.,
+                    frame.as_secs_f64() * 1000.,
                 );
+                if let Some((arrival, timing)) = probe.page {
+                    println!(
+                        "grid_page_ms={:.2} grid_core_ms={} grid_resolve_ms={} grid_enum_ms={} grid_attributes_ms={} grid_sort_ms={}",
+                        arrival.as_secs_f64() * 1000.,
+                        timing.core, timing.resolve, timing.enumeration, timing.attributes, timing.sort
+                    );
+                }
                 if probe.early_exit {
                     return;
                 }
@@ -398,6 +441,30 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grid_timing_keeps_the_first_accepted_page_before_render() {
+        let mut probe = GridProbe::new(false);
+        let progress = oxy_core::contracts::DirectoryBrowseProgress {
+            elapsed_ms: 123,
+            enumeration_ms: 80,
+            attributes_ms: 32,
+            ..Default::default()
+        };
+        probe.accept_page((&progress).into());
+        let empty = oxy_core::contracts::DirectoryBrowseProgress::default();
+        probe.accept_page((&empty).into());
+        let (_, first) = probe.page.unwrap();
+        assert_eq!(
+            (first.core, first.enumeration, first.attributes),
+            (123, 80, 32)
+        );
+
+        let mut late = GridProbe::new(true);
+        late.armed = true;
+        late.accept_page((&progress).into());
+        assert!(late.page.is_none());
+    }
 
     #[test]
     fn grid_exit_rechecks_an_early_wakeup_against_the_original_deadline() {
