@@ -331,6 +331,55 @@ fn run_before_validation(worker: &mut Worker<'_>, turn: Turn) {
 }
 
 #[test]
+fn provisional_page_allows_index_progress_during_continuous_browsing() {
+    let temp = tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    fill_directory(&root, 2);
+    let queue = manual_queue(&[&root]);
+    let app = CoreRuntime::default();
+    let mut worker = Worker {
+        queue: &queue,
+        app: &app,
+        plans: HashMap::new(),
+    };
+    let snapshots = &queue.library.snapshots;
+    let names = snapshots.test_name_listing(&root);
+    queue.schedule(app.clone(), root.clone());
+    worker.run_turn(queue.next().unwrap());
+    let scan = queue.asset_search_state(&root).0.unwrap();
+    std::thread::scope(|scope| {
+        // The ordinary completion worker starts before an index needs the
+        // listing. A failed assertion must release the foreground guard.
+        let _foreground = queue.library.foreground.enter_continuation();
+        let completion = scope.spawn(|| snapshots.complete_test_listing(&root, &names));
+        let turn = queue.next().unwrap();
+        run_before_validation(&mut worker, turn);
+        assert!(queue.library.index_gate.try_lock().is_some());
+        assert_eq!(committed_assets(&queue, scan), 0);
+        let resumed = queue.next().unwrap();
+        assert!(resumed.deferred);
+        // Stop at the same boundary as Worker::run_turn so the file below
+        // can arrive between validation and the next index admission.
+        let started = Instant::now();
+        worker.plans[&root].wait_for_resume(|| started.elapsed() >= Duration::from_secs(2));
+        assert!(
+            snapshots.pending_listing(&root, &root).is_none(),
+            "index could not resume without a foreground filter or an idle gap"
+        );
+        completion.join().unwrap();
+        assert!(started.elapsed() >= crate::jobs::ForegroundGate::QUIET_PERIOD);
+        // The index must reuse the completed snapshot, not scan again.
+        fs::write(root.join("late.jpg"), b"late").unwrap();
+        worker.run_turn(resumed);
+        assert_eq!(committed_assets(&queue, scan), 2);
+    });
+    while let Some(turn) = queue.next() {
+        worker.run_turn(turn);
+    }
+    assert_eq!(committed_assets(&queue, scan), 2);
+}
+
+#[test]
 fn provisional_page_leaves_the_worker_and_migration_gate_available_to_another_root() {
     let temp = tempdir().unwrap();
     let base = temp.path().canonicalize().unwrap();

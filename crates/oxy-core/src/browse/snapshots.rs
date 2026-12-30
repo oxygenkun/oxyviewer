@@ -46,6 +46,9 @@ const SNAPSHOT_PERSIST_QUEUE_CAPACITY: usize = 64;
 pub(crate) struct DirectorySnapshots {
     slots: Mutex<HashMap<DirectoryKey, Arc<Slot>>>,
     pub background_scan: Mutex<()>,
+    // A scan already using background_scan may be ahead of the directory
+    // needed by the index. Only that in-flight scan may share its admission.
+    index_waiting: AtomicUsize,
     persistence: SnapshotPersistence,
 }
 
@@ -65,6 +68,7 @@ struct Slot {
     scan: Mutex<()>,
     completed: parking_lot::Condvar,
     foreground_waiting: AtomicUsize,
+    index_waiting: AtomicUsize,
     persistence: Mutex<PendingPersistence>,
     persistence_fence: Mutex<()>,
 }
@@ -216,6 +220,7 @@ impl DirectorySnapshots {
         Self {
             slots: Mutex::new(HashMap::new()),
             background_scan: Mutex::new(()),
+            index_waiting: AtomicUsize::new(0),
             persistence: SnapshotPersistence { sender, runtime },
         }
     }
@@ -640,8 +645,8 @@ impl BrowseSnapshots {
         epoch: u64,
         mut report: impl FnMut(crate::files::ScanProgress),
     ) -> Result<Validation, BrowseError> {
-        let _background = self.directory_snapshots.background_scan.lock();
-        self.foreground.wait_for_background();
+        let mut admitted_until = None;
+        let _background = self.begin_validation(&mut admitted_until, None);
         let slot = self.directory_slot(root, directory)?;
         let previous = {
             let state = slot.state.lock();
@@ -652,7 +657,11 @@ impl BrowseSnapshots {
         };
         let result = self
             .scan_browse_directory(root, directory, &mut ScanContext::Background, |progress| {
-                self.foreground.wait_for_background();
+                self.admit_validation(
+                    &mut admitted_until,
+                    &self.directory_snapshots.index_waiting,
+                    None,
+                );
                 report(progress);
             })
             .and_then(|assets| {

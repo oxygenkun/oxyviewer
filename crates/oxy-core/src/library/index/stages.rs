@@ -71,7 +71,7 @@ impl AssetPlan<'_> {
         if let Some(directory) = self.directories.front() {
             library
                 .snapshots
-                .wait_for_listing(&self.reservation.root, directory, stop);
+                .wait_for_index_listing(&self.reservation.root, directory, stop);
         } else {
             library.foreground.wait_for_background_or_cancel(&stop);
         }
@@ -299,8 +299,8 @@ impl Library {
             checkpoint();
             plan.admission.checkpoint(&self.foreground, &cancelled);
             if matches!(plan.admission, ScanAdmission::Background(_)) {
-                // A first name page can wait for quiet indefinitely. Keep the
-                // same visit at the front and wait outside the migration gate.
+                // Keep the same visit at the front. Only an actual wait
+                // outside the migration gate can request validation slices.
                 plan.pending_listing = self.snapshots.pending_listing(root, &directory);
                 if plan.pending_listing.is_some() {
                     plan.directories.push_front(directory);

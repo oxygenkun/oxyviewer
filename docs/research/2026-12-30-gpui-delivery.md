@@ -545,3 +545,35 @@ The final interval has a median of 3–7 µs in these windows and
 16.7–17.4 ms in the offscreen replay. Keep the window measurements
 for frame decisions. A slower offscreen tail alone cannot justify a
 change to how many tiles the live viewer receives per frame.
+
+## Index progress after a provisional page
+
+The first page of a large directory can list names before file attributes
+are known. The previous [completion worker](../../crates/oxy-core/src/browse/snapshots/deferred.rs)
+could wait indefinitely for quiet while the only index plan needed the
+same listing. With two isolated files, a forced name page and continuous
+foreground activity, the initial regression test reached the two-second
+timeout without completing the listing.
+
+The [index worker](../../crates/oxy-core/src/library/index/stages.rs)
+signals demand only when it reaches the deferred wait outside the
+migration gate. A queued hint alone has no effect. Under continuous
+activity the requested listing can reuse the existing 300 ms yield and
+8 ms scan slice. An earlier scan already holding the shared scan lock
+can finish in slices too. New unrelated scans wait outside the lock and
+recheck on entry. The counters expire when the wait ends, including
+cancellation and a change of root. No queue lock spans a filesystem read.
+
+The [regression](../../crates/oxy-core/src/library/scheduling/worker/tests.rs)
+now exercises the worker's deferred turn and waits at the actual resume
+boundary. The listing completed after at least one yield and within two
+seconds. A third file introduced after completion stayed out of that
+scan. The index committed the original two entries during browsing.
+Final cleanup still requires idle time. A second runnable root, cancelled
+demand, a competing validation and an explicit foreground read passed
+in the same focused run. The full 12-test group took 3.30 seconds.
+
+The test forces the provisional state without creating thousands of
+files. Production uses a directory size hint on non-Windows systems,
+including APFS. Windows skips this entry point. Its enumeration and
+continuous indexing need a separate machine check.
