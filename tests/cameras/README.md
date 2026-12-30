@@ -112,6 +112,18 @@ cargo test --locked -p oxy-media hdr_preview_and_grid_retain_distinct_cache_iden
 cargo test --locked -p oxy-media decodes_canon_pq_native_extents_before_orientation -- --ignored
 ```
 
+For the Windows camera paths, point `OXY_FFMPEG_DIR` at the directory
+containing the packaged `oxy-ffmpeg` and `oxy-ffprobe`. The following checks
+use the S5, AJKL0637 and DSC_0090 fixtures, including both matched HIFs.
+The padding check additionally needs 6585.CR3 and 7881.CR3. On macOS the
+FFmpeg comparisons exercise the Windows adapter directly, while the cache
+and handoff tests still use ImageIO.
+
+```sh
+cargo test --locked -p oxy-media --lib -- --ignored --test-threads=1 canon_pq_matches canon_pq_sequence hsp_ffmpeg nikon_hlg_ffmpeg canon_pq_preview_and_grid selecting_an_hsp hsp_cached_full
+cargo test --locked -p oxy-media --lib canon_pq_discards_only_the_verified_sps_padding -- --ignored
+```
+
 The fixed **regression** set is a correctness gate with 337.6 MiB of public
 inputs. It checks four real EXIF orientations, three RAW/JPEG pairs and HIF
 from four camera brands. It includes a Canon CR2 with an embedded bitmap, a square

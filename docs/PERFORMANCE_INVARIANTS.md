@@ -162,7 +162,7 @@
   除了逐行复查，底层文件每次写入前也要复查，防止析构时刷新未写完的块。
   在途写入仍允许返回。只在输出放弃后统计累计写入，不能记成已成功发布。
   已进入的原生调用仍持有额度，直到返回。
-  macOS GPUI 选中[正在预读的 HSP](research/2026-12-29-native-browse.md#selecting-an-hsp-during-neighbor-conversion)时，
+  macOS 和 Windows GPUI 选中[正在预读的 HSP](research/2026-12-29-native-browse.md#selecting-an-hsp-during-neighbor-conversion)时，
   有可画缩略图才提前申请普通 Full。已取消的后台转码不能发布，只可交给精确匹配的在等前台。
   接收者重验尺寸、来源和缓存代次，预览与 Full 必须属于同一文件版本。
   macOS 的 [HSP 原图 sRGB 转换](research/2026-12-30-gpui-hlg.md#sharing-the-draw)和 HEIF 共用一组最多四带的并行绘制。
@@ -171,6 +171,10 @@
   [跳过 HSP](research/2026-12-30-gpui-hlg.md#leaving-the-hsp-before-jpeg-encoding)时，解码后、每批绘制结束及编码前在原调用线程检查取消。
   已取消的前台绘制直接退出。已取消的邻图只有在精确匹配的接收者曾登记且已经离开时才在绘制中退出。
   还未登记不能视为已离开。先归还并行名额，取消不得触发串行重绘或写入残缺 JPEG。
+  Windows 的 HSP Full 只转换已核验的限幅 HLG 主图。禁用 FFmpeg 自动旋转，按相机方向转一次。
+  解码期间轮询取消，退出时回收子进程。位图先核对尺寸与长度，再逐行读入同一 RGBA 缓冲，
+  交给带 sRGB ICC 的 JPEG 编码器。后台转码观察到取消后最多给前台 200 ms 登记，之后仅为同代、
+  同请求的在等前台继续。前台取消或已登记的接收者离开时立即响应。未接手的私有文件不可发布。
   [HSP 原图解码追踪](research/2026-12-30-gpui-hlg.md#identifying-the-original-hsp-decoder)从实际调用转码器时开始。等许可、命中缓存或接手成品均不算解码。
   暂存任务号只用于诊断。接收方成功发布后才能报告来源，报告还须核对取消、接受和资源编号。
   只有实测尺寸符合 1620 × 1080 的[原尺寸 SDR 预览](research/2026-12-29-native-browse.md#streaming-the-camera-sdr-preview-during-hsp-full)
@@ -211,6 +215,9 @@ macOS Core Image 和 ImageIO 还要[复核输入映射与来源版本](research/
 追踪首个取得许可并完成调用的后端，取消后仍可有记录。发布和退出均可能晚于下一任务的首次解码。
 [Canon HDR PQ](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)
 的缩略图、预览和全尺寸网格以及 Nikon HLG 缩略图和预览均在复核几何前归还各自的许可。
+Windows 的 Canon PQ 网格按行优先写成单轨，每个已校验的 IDR 块为一帧，同一子进程复用颜色转换。
+临时输出按帧数核对总长度，逐块读取，单独核对 SPS 对齐高度与相机声明高度。
+只丢弃已证实的填充，最后一列和最后一行按有效画幅裁边。网格不能充当传感器显影结果。
 复核后再次检查取消，再发布缓存。
 并发首次创建暂存目录后须复核目录类型，拒绝符号链接。等待许可的时间不计入后端总耗时。
 

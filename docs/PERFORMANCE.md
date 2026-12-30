@@ -844,7 +844,7 @@ preview，完整 tile session 仍由 Loupe 持有；其他格式沿用现有大�
 2026-10-02 实机验收发现 60MP JPEG 的现有缩略图转换会触及 256 MiB
 转换预算；人物历史明确显示失败，不把它表述为已解决的媒体性能问题。
 
-On macOS, confirmed PQ CR3 and HLG NEF previews use the camera's HEVC
+On macOS and Windows, confirmed PQ CR3 and HLG NEF previews use the camera's HEVC
 picture before LibRaw extraction. Full can decode a separate CR3 grid
 one tile at a time under the full RAW permit. Its cache identity and work
 lane are independent of the quick preview.

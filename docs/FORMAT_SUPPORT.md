@@ -44,29 +44,29 @@ See the [tested matrix](research/2026-12-22-in-process-video.md) for 4K60 and 8K
 | ARW/ARQ/CR2/CR3/NEF/NRW/DNG/RAF/RW2/ORF | Implemented | Bundled LibRaw 0.22.3 embedded preview; macOS then prefers ImageIO at 512 px and Core Image RAW at 4096/full before the alternate Apple backend and LibRaw development; Windows full development tries qualified WIC then LibRaw (optional system extension); Linux uses LibRaw | Unified native EXIF/XMP/IPTC/ICC/MakerNote reader; embedded XMP with adjacent sidecar override | Embedded XMP rating/color/flag read; adjacent XMP sidecar write and override |
 | PNG/WebP | Implemented as secondary formats | Original file in WebView | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
 | Sigma Quattro X3F 4.x | Camera JPEG | Full-size JPEG only when directory, section and JPEG dimensions agree. No Foveon development | EXIF in the camera rendering | RAW sidecar path |
-| LUMIX HSP | Selected TIFF-based HLG photos | Camera SDR JPEG for thumbnail and preview. On macOS the full path passes the verified Main 10 primary to ImageIO for sRGB delivery | TIFF EXIF | TIFF sidecar path |
+| LUMIX HSP | Selected TIFF-based HLG photos | Camera SDR JPEG for thumbnail and preview. Full converts the verified Main 10 HLG primary to sRGB using ImageIO on macOS or bundled FFmpeg on Windows | TIFF EXIF | TIFF sidecar path |
 | TIFF | Implemented as a secondary format | PNG thumbnail up to 512 px and native-size PNG for Full. Preview up to 1620 px uses PNG or a [verified Nikon camera JPEG](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg). Portable RGB strip path for eligible large files. Otherwise ImageIO on macOS with portable raster fallback within budget | Unified native EXIF/XMP/IPTC/ICC reader | XMP sidecar rating/color/flag |
 
 Nikon COOLPIX NRW and Sony Pixel Shift ARQ use the RAW reader. ARQ is a
 composite. A successful preview does not verify the compositing process.
 The [camera integration suite](../tests/cameras/README.md) records original
 extensions. The X3F samples are from the sd Quattro H. The HSP samples
-are from the DC-S1R and DC-S5. Mirrored HSP primaries, different stream
-layouts and full HSP delivery outside macOS are unqualified.
+are from the DC-S1R and DC-S5. Windows verification covers the DC-S5.
+Mirrored HSP primaries, different stream layouts and Linux Full are unqualified.
 Crop metadata for Canon CR3, Panasonic RW2 and developed Sony ARW is applied
 when the source frame and encoded dimensions establish the coordinate system.
 
-On macOS the viewer can decode embedded 10-bit HEVC from Canon HDR PQ
-CR3 and Nikon HLG NEF with ImageIO. These camera previews are displayed
-in SDR sRGB. Full on the verified EOS-1D X Mark III, R5 Mark II and R8
-layouts uses the separate camera grid when its dimensions match the
-camera metadata. The tested Z8 HLG strip covers only the preview.
-Full still develops the NEF, with visible differences from the paired HIF.
-On Windows, a verified Nikon Z HLG NEF can use its separate 1620 × 1080
-preview for thumbnails and previews. The bundled FFmpeg maps the validated
-full-range 10-bit BT.2020 HLG signal to sRGB. The viewer applies orientation
-once. A failed probe or decode leaves the existing RAW fallback available.
-The preview cannot satisfy Full. Canon PQ grids still require macOS.
+Canon HDR PQ CR3 and Nikon HLG NEF can use a verified 10-bit HEVC preview
+for thumbnails and previews. ImageIO on macOS and bundled FFmpeg on Windows
+map the camera signal to SDR sRGB. The viewer applies orientation once.
+The tested Z8 strip covers only the preview. Full still develops the NEF,
+with visible differences from the paired HIF.
+
+Canon Full can use the separate PQ grid when its active dimensions match
+the camera metadata. The grid remains an embedded picture. A request for
+sensor development still uses the RAW pipeline. A failed probe or decode
+leaves the ordinary RAW fallback available. Grid checks cover EOS-1D X
+Mark III on both platforms and R5 Mark II and R8 on macOS.
 
 For a 512 px HEIF thumbnail on macOS, ImageIO can decode a verified
 associated picture from a Canon PQ, Nikon HLG, LUMIX or Fujifilm file.

@@ -53,9 +53,10 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   [分批转换并在批间取消](2026-12-30-gpui-hlg.md#leaving-the-hsp-before-jpeg-encoding)，
   [等待写入时让出转换预算](2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)。
   [Canon HDR PQ 和 Nikon HLG](2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)另有原生解码与许可边界。
-- Windows 的 HSP SDR 机内 JPEG 可作缩略图和预览，当前非 macOS Full 返回 `NativeDecoderUnavailable`。
-  先按[支持范围](../FORMAT_SUPPORT.md)确认是否具备等价原图解码及色彩映射，再考虑分带、复用与早停。
-  [RAW HDR](../../crates/oxy-media/src/pipeline/raw/hdr.rs)中的尼康 HLG 预览先核对有效画幅，再与配对 HIF 的等尺寸图逐像素比较。佳能 PQ 预览和原图网格仍单列。
+- Windows 的 [HSP Full 和 Canon PQ](2026-12-30-windows-browse.md#hsp-和-raw-hdr)使用随包 FFmpeg。
+  S5 以限幅 HLG 主图转 sRGB，机内 SDR JPEG 仅供缩略图和预览。等待子进程、逐行读回和编码时均检查取消。
+  [RAW HDR](../../crates/oxy-media/src/pipeline/raw/hdr.rs)分别核对尼康 HLG 和佳能 PQ 的独立预览。
+  佳能 Full 另取全范围 PQ 网格，逐块校验尺寸，保留相机内嵌来源。
 - 分别验证松下 S5、佳能 CR3 和尼康 NEF。核对方向、亮度、色彩与细节后再比快速切换。
   不用 SDR 预览替代 Full，不把不同后端的同名缓存当成等价像素。
 
