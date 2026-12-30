@@ -876,6 +876,7 @@ impl Viewer {
             self.loupe.started = Some(Instant::now());
             self.loupe.done = true;
             self.loupe.size = Some(photo.size);
+            LoupeStage::OriginalAsFull.record(self.count);
             self.predecode();
             return;
         }

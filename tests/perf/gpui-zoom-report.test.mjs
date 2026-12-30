@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gpuiZoomReport, replaySelections } from "./gpui-zoom-report.mjs";
+import { gpuiNeighborOrder, gpuiZoomReport, replaySelections } from "./gpui-zoom-report.mjs";
 
 const measurements = [0, 50, 150, 500].flatMap((delay, index) => {
   const selection = index + 1;
@@ -1141,6 +1141,34 @@ test("joins GPUI requests to the right producer and follows both addresses of a 
   const cancelled = run(trace.map(row => row.replace("serial=Some(11) cancelled=false",
     "serial=Some(11) cancelled=true cancelled_us=Some(490)")));
   assert.equal(cancelled[1].full.producer.cancelToEndUs, 20);
+});
+
+test("orders neighbor requests against the current Full without inferring a decode from a hit", () => {
+  const selected = stage(1, 100, "Selected");
+  const merged = stage(1, 130, "FullMerged");
+  const original = stage(1, 120, "OriginalAsFull");
+  const request = "preview_trace us=150 event=request id=neighbor-1-0-4 level=Full priority=Preload epoch=Some(1)";
+  const next = request.replace("us=150", "us=135").replace("-0-4", "-1-4");
+  const hit = "preview_trace us=160 event=hit id=neighbor-1-0-4 job=19";
+  const footer = "preview_trace dropped=0";
+  const trace = [request, next, selected, original, hit, footer];
+  const expected = { requests: 2, stage: "OriginalAsFull", firstRequestMs: 0.035, firstRequestMinusReadyUs: 15 };
+  assert.deepEqual(gpuiNeighborOrder(trace), [{ selection: 1, ...expected }]);
+  const first = gpuiZoomReport([[log, ...trace].join("\n")]).sessions[0].timeline[0];
+  assert.deepEqual(first.neighborOrder, expected);
+  assert.equal(first.stagesMs.fullMerged, null);
+  assert.equal(first.neighborProducers, undefined);
+  const gap = (...events) => gpuiNeighborOrder([selected, request, ...events, footer])[0].firstRequestMinusReadyUs;
+  assert.equal(gap(merged), 20);
+  assert.equal(gap(stage(1, 150, "FullMerged")), 0);
+  assert.equal(gap(stage(1, 160, "FullMerged")), -10);
+  for (const events of [[stage(1, 110, "BaseReady")], [merged, original], [merged, merged],
+    [merged, request], [merged, selected], [stage(2, 140, "FullMerged")], [stage(1, 50, "OriginalAsFull")],
+    [merged, next.replace("Some(1)", "Some(2)")], [merged, next.replace("us=135", "us=90")]]) {
+    assert.equal(gap(...events), null);
+  }
+  assert.equal(gpuiNeighborOrder([request, "preview_trace dropped=1"]), null);
+  assert.deepEqual(gpuiNeighborOrder([selected, merged, footer]), []);
 });
 
 test("separates a neighbor producer's cancellation from selection exit and both lease endpoints", () => {

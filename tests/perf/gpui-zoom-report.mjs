@@ -387,6 +387,19 @@ function loupeRequests(trace, measurements) {
   }
   for (const line of trace) {
     if (!line.startsWith("preview_trace ")) continue;
+    // Count requests before Core decides to hit, join or start a producer.
+    // A single selection may issue several ranks and generations.
+    if (line.includes(" event=request id=neighbor-")) {
+      const [, id, key] = / id=neighbor-(\d+)-(\d+-\d+)(?: |$)/.exec(line) ?? [];
+      if (!id) continue;
+      const pair = requests.get(id) ?? {};
+      pair.neighborRequests ??= new Map();
+      const [, stamp, epoch] = /^preview_trace us=(\d+) event=request id=neighbor-\d+-\d+-\d+ level=Full priority=Preload(?: epoch=Some\((\d+)\))?$/.exec(line) ?? [];
+      const valid = stamp && (!epoch || epoch === id) && !pair.neighborRequests.has(key);
+      pair.neighborRequests.set(key, valid ? Number(stamp) : null);
+      requests.set(id, pair);
+      continue;
+    }
     const [, kind, id] = / id=(loupe|full)-(\d+)(?: |$)/.exec(line) ?? [];
     if (!id) continue;
     const event = / event=(\w+)(?: |$)/.exec(line)?.[1];
@@ -407,7 +420,7 @@ function loupeRequests(trace, measurements) {
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
       if (!layer && !artifactStages.includes(stage) &&
         !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
-        "FirstTileMerged", "FirstZoomTileLayer", "FullMerged", "SelectionEnded", "FullWorkerEnded",
+        "FirstTileMerged", "FirstZoomTileLayer", "FullMerged", "OriginalAsFull", "SelectionEnded", "FullWorkerEnded",
         "BaseReadStarted", "BaseBytesReady", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
       // These layers are mutually exclusive. Even two different types
       // invalidate the sample, regardless of the order of the trace lines.
@@ -452,6 +465,32 @@ function loupeRequests(trace, measurements) {
     if (pair.viewEvents) pair.views = viewTimeline(pair);
   }
   return requests;
+}
+
+// A small original can supply Full without a separate worker. BaseReady on
+// its own does not establish this. Keep missing and ambiguous samples visible.
+function neighborOrder(pair) {
+  const stamps = [...pair.neighborRequests.values()];
+  const ready = ["FullMerged", "OriginalAsFull"].filter(stage => stage in pair);
+  const stage = ready.length === 1 && elapsedMs(pair.Selected, pair[ready[0]]) !== null ? ready[0] : null;
+  const valid = stamps.every(us => elapsedMs(pair.Selected, us) !== null);
+  const first = valid ? Math.min(...stamps) : null;
+  return {
+    requests: stamps.length,
+    stage,
+    firstRequestMs: elapsedMs(pair.Selected, first),
+    firstRequestMinusReadyUs: stage && valid ? first - pair[stage] : null,
+  };
+}
+
+// A request-order audit can also use traces without a completed zoom.
+export function gpuiNeighborOrder(trace) {
+  if (!completeTrace(trace)) return null;
+  const audit = [];
+  for (const [selection, pair] of loupeRequests(trace, [])) {
+    if (pair.neighborRequests) audit.push({ selection: Number(selection), ...neighborOrder(pair) });
+  }
+  return audit;
 }
 
 // The queue payload after a send and the capacities held before attempting
@@ -589,6 +628,7 @@ function timeline(results, requests, trace, senders) {
     const sender = senders.get(selection);
     if (sender) target.handedOffFrom = sender;
     const pair = requests.get(String(selection));
+    if (pair?.neighborRequests) target.neighborOrder = neighborOrder(pair);
     if (!Number.isSafeInteger(pair?.Selected)) return { selection, ...target, stagesMs: null };
     const at = key => key === null ? null : elapsedMs(pair.Selected, pair[key]);
     const request = kind => {

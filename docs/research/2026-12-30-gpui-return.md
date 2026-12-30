@@ -600,3 +600,36 @@ than the 128 MiB retained-pixel ceiling under Critical. The test did
 not induce system pressure or turn that ceiling into a temporary-memory
 budget. Unit checks cover loss of admission, shutdown and a Full consuming
 the same path during the digest, plus a second reference to the input.
+
+## Admission after the current Full
+
+The [GPUI caller](../../apps/desktop-gpui/src/loupe.rs) checks a successful
+completed Full before dispatching neighbors. A grid or player can postpone
+the batch until return. JPEG, PNG and WebP with a longest side below 4096
+can use the decoded original directly. Mark that decision as
+`OriginalAsFull` instead of inventing a tile merge. A preview alone
+cannot establish readiness.
+
+Use 158 distinct prior logs containing a first decode time and a single
+zero-drop footer. This archive comprised 143 offscreen and 15 window
+captures with completion and returned leases. Remove exact copies before
+counting. Of these, 155 contained neighbor requests from 551 selections.
+All 551 requests followed `FullMerged` on the **same selection** by 25 to
+7,822 µs. Only 514 had a matching worker start, all after the merge.
+Another 22 had an enqueue without a start, five hit cache and ten had
+no later admission. These counts do not establish 551 native decodes.
+
+A later set of 28 captures included 22 requests with a recorded merge
+and 84 requests from 62 selections without a Full readiness marker.
+Those early small-original captures remain unclassified. In Release
+`52b146e2e972c163`, replay DSCF0075.JPG, nikon_z50.JPG and DSCF1025.JPG
+with a 500 ms dwell. The first selection used the small-original path
+at 148,063 µs. It requested neighbors at 148,301 and 425,945 µs. Both
+subsequent selections hit prepared pixels. No reads, leases or dropped
+trace entries remained.
+
+This check says nothing about the time a running neighbor holds a
+permit after a later selection. In one 80 ms run, the previous job
+ended at 1,461,780 µs, **after** the next native decode began at
+1,460,735 µs. Using worker exit as permit release would overstate the
+overlap. Measure acquisition separately.

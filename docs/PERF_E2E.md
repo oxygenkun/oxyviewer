@@ -1270,6 +1270,19 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `decodeUs`。它可能在选中当前照片前已经开始，与接收端的 `artifact.bytesToPixelsMs`
 有重叠。两段时间分开查看。同一路径反复选择仍按同一会话内的编号配对。
 
+`sessions[].timeline[].neighborOrder` 核对[同次选择的准入顺序](research/2026-12-30-gpui-return.md#admission-after-the-current-full)。
+按选择、预读序号和代次统计唯一请求，包含命中与合并。只用 `FullMerged` 或小原图直达的 `OriginalAsFull` 判定就绪。
+`firstRequestMinusReadyUs` 为首次申请减去就绪时间。负数表示申请早于就绪，零表示同一微秒，
+`null` 表示缺项或冲突。单份未完成的原始日志也可单独检查时序，不能据此认定放大成功。
+
+```sh
+node --input-type=module -e '
+import { readFileSync } from "node:fs"
+import { gpuiNeighborOrder } from "./tests/perf/gpui-zoom-report.mjs"
+console.table(gpuiNeighborOrder(readFileSync(process.argv[1], "utf8").split(/\r?\n/)))
+' "$log"
+```
+
 `neighborWork` 按发起预读的选择统计。只计有 `decode_us` 的返回记录，分别报告
 仍选中原图的 `current`、已切图的 `superseded`、已确认接管的 `handedOff` 和
 无法配对的 `unconfirmed`。没有记录时为 `null`。直接交给 Full 的原始像素没有
