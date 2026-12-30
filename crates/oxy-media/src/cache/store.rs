@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
-    io::Write,
+    io::{BufWriter, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
@@ -1099,9 +1099,7 @@ impl DiskMediaCache {
     fn write_manifest(&self, source_dir: &Path, manifest: &Manifest) -> Result<(), MediaError> {
         ensure_owned_directory(source_dir)?;
         let mut temporary = NamedTempFile::new_in(source_dir)?;
-        serde_json::to_writer(&mut temporary, manifest)
-            .map_err(|error| MediaError::CacheManifest(error.to_string()))?;
-        temporary.write_all(b"\n")?;
+        serialize_manifest(&mut temporary, manifest, b"\n")?;
         temporary.as_file().sync_all()?;
         temporary
             .persist(source_dir.join(MANIFEST_FILE))
@@ -1423,6 +1421,21 @@ fn empty_manifest(source_revision: SourceRevision, cache_generation: u64) -> Man
         source_revision,
         artifacts: Vec::new(),
     }
+}
+
+fn serialize_manifest(
+    output: &mut impl Write,
+    manifest: &Manifest,
+    suffix: &[u8],
+) -> Result<(), MediaError> {
+    // Both publication and repair hold a lock while writing. Batch JSON
+    // tokens and report any buffered write failure before syncing the file.
+    let mut writer = BufWriter::new(output);
+    serde_json::to_writer(&mut writer, manifest)
+        .map_err(|error| MediaError::CacheManifest(error.to_string()))?;
+    writer.write_all(suffix)?;
+    writer.flush()?;
+    Ok(())
 }
 
 fn ensure_owned_directory(path: &Path) -> Result<(), MediaError> {
@@ -1882,8 +1895,7 @@ fn repair_manifest(source_dir: &Path, generation: u64) -> Result<(), MediaError>
         return Ok(());
     }
     let mut temporary = NamedTempFile::new_in(source_dir)?;
-    serde_json::to_writer(&mut temporary, &manifest)
-        .map_err(|error| MediaError::CacheManifest(error.to_string()))?;
+    serialize_manifest(&mut temporary, &manifest, b"")?;
     temporary.as_file().sync_all()?;
     temporary
         .persist(manifest_path)
@@ -2039,6 +2051,71 @@ mod tests {
             },
             policy_revision: MEDIA_CACHE_POLICY_REVISION,
             allow_interim: false,
+        }
+    }
+
+    #[test]
+    fn manifest_serialization_batches_writes_and_reports_io_errors() {
+        #[derive(Default)]
+        struct Output {
+            bytes: Vec<u8>,
+            writes: usize,
+            fail_write: bool,
+            fail_flush: bool,
+        }
+
+        impl Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.fail_write {
+                    return Err(std::io::Error::other("write"));
+                }
+                self.writes += 1;
+                self.bytes.write(bytes)
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                if self.fail_flush {
+                    return Err(std::io::Error::other("flush"));
+                }
+                Ok(())
+            }
+        }
+
+        let (_directory, source) = fixture();
+        let image = pending(&source, 16, 1);
+        let mut manifest = empty_manifest(source, image.cache_generation);
+        let artifact_id = artifact_id(&image);
+        manifest.artifacts.push(ManifestArtifact {
+            file_name: format!("{artifact_id}.jpg"),
+            artifact_id,
+            variant: image.variant,
+            facts: image.facts,
+            byte_size: image.bytes.len() as u64,
+            media_type: image.media_type,
+            last_used_unix_ms: 1,
+        });
+        // Repair writes the JSON alone. Publication appends a newline.
+        for suffix in [b"".as_slice(), b"\n"] {
+            let mut direct = Output::default();
+            serde_json::to_writer(&mut direct, &manifest).unwrap();
+            direct.write_all(suffix).unwrap();
+            let mut buffered = Output::default();
+            serialize_manifest(&mut buffered, &manifest, suffix).unwrap();
+            assert_eq!(buffered.bytes, direct.bytes);
+            assert_eq!(buffered.writes, 1);
+            assert!(buffered.writes < direct.writes);
+            eprintln!("manifest writes {} -> {}", direct.writes, buffered.writes);
+        }
+        for fail_write in [true, false] {
+            let mut output = Output {
+                fail_write,
+                fail_flush: !fail_write,
+                ..Default::default()
+            };
+            assert!(matches!(
+                serialize_manifest(&mut output, &manifest, b"\n"),
+                Err(MediaError::Io(_))
+            ));
         }
     }
 
