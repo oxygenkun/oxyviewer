@@ -165,6 +165,7 @@ pub fn run() {
                     if let Err(error) = window.show() {
                         eprintln!("failed to show the main window: {error}");
                         window.app_handle().exit(1);
+                        #[cfg(target_os = "macos")]
                         return;
                     }
                     // A CLI launch can show an inactive window with suspended

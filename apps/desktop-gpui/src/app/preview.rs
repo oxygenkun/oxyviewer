@@ -512,6 +512,11 @@ mod tests {
             (4, true, false),
         ] {
             let path = profile.paths().data_dir.join("selected.jpg");
+            // The preceding selection can still have the same path mapped.
+            #[cfg(windows)]
+            if id != 1 {
+                std::fs::rename(&path, path.with_file_name(format!("prior-{id}.jpg"))).unwrap();
+            }
             image::RgbImage::from_pixel(4097, 16, image::Rgb([210, 110, id]))
                 .save(&path)
                 .unwrap();
@@ -541,6 +546,9 @@ mod tests {
             );
             if replace {
                 // Replace the file without changing its aspect or selection.
+                // Windows cannot truncate the live mapping held by the old lease.
+                #[cfg(windows)]
+                std::fs::rename(&path, path.with_file_name(format!("old-{id}.jpg"))).unwrap();
                 image::RgbImage::new(4097, 16).save(&path).unwrap();
                 assert!(matches!(
                     services.full().recv_blocking().unwrap(),
