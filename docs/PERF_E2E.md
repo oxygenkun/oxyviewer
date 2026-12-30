@@ -572,6 +572,20 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
   cancelled_session_does_not_publish_completion successful_begin_supersedes_old_session
 ```
 
+只改 [HIF 缓存写入方释放整帧](research/2026-12-30-gpui-foreground.md#releasing-the-hif-frame-after-encoding)时，
+筛选 `session_writer_releases_its_frame cancelled_display_write failed_output_encoder` 即可。
+改共享显示帧或交付路径再用以下实拍检查，macOS 需要 Metal。用 Release 的
+`oxyviewer-gpui --quality` 另查未锐化 HIF 的原生和缓存读回，确认日志有 `HEIF full cache`。
+快速切图可能在一秒停留期内取消写入。
+
+```sh
+OXY_HIF_FIXTURE="$PWD/tests/fixtures/DSC00449.HIF" \
+  cargo test --locked --workspace --features oxy-core/contracts --lib -- \
+  session_writer_releases_its_frame cancelled_display_write failed_output_encoder \
+  display_full_lookup_is_exact cancelled_transient_session source_replacement_during_session_dwell \
+  native_display_session_shares_one_frame --include-ignored --test-threads=1 --nocapture
+```
+
 只改离线解析时，可直接运行 `node --test tests/perf/{gpui-zoom-report,preview-work,zoom-smoke}.test.mjs`
 或按需选其中一个文件。在 Bash 或 Zsh 下三组共 119 项，无需打开应用或编译。
 [同帧切图与滚轮](research/2026-12-30-gpui-neighbors.md#a-gesture-between-navigation-and-layout)

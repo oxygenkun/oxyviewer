@@ -227,3 +227,41 @@ processes finished without UI or read leases. The sibling file survived
 and the temporary image was unmounted. These checks establish placement
 and cleanup only. Separate physical devices, removable media, SMB scan
 writes and display latency remain unmeasured.
+
+## Releasing the HIF frame after encoding
+
+The [cache writer](../../crates/oxy-media/src/pipeline/heif/artifact.rs)
+now takes the [session's](../../crates/oxy-media/src/heif_service.rs)
+reference to the original or shared display frame. It releases that
+reference as soon as JPEG encoding ends. The writer needs only the
+staged JPEG during validation and publication. Unread display regions
+keep their own references. The one-second dwell, write permit, source
+check and cache generation fence are unchanged.
+
+The [short checks](../PERF_E2E.md#网格与胶片栏快速检查) observe the first
+cancellation check with a nonempty staged JPEG. An exclusive frame
+has no owner left. A shared frame has just its simulated reader.
+Validation failure and cancellation both discard the staged file.
+The eight focused checks also include a Metal display session and a
+source replacement during the dwell.
+
+One GPUI Release `--quality` process per version used the same M1 Mac
+and `DSC00449.HIF` with sharpening disabled. The 4672 × 7008 RGBA
+frame occupies 130,965,504 bytes. The previous writer kept it through
+commit. The new one no longer does. Encoder timing includes release
+of the writer's reference. The separate commit timer excludes earlier
+validation.
+
+| Writer | Encode (ms) | Commit (ms) | Process peak footprint (bytes) |
+| --- | ---: | ---: | ---: |
+| Borrow frame | 229.29 | 25.28 | 1,675,724,984 |
+| Release after encoding | 225.23 | 31.41 | 1,521,764,464 |
+
+Both runs delivered 140 native tiles and 35 on cache revisit.
+The native versus cached mean absolute RGB errors were identical
+at 0.896, 0.768 and 0.992 on the 0–255 scale. All 40 coverage and
+readback checks per run reported zero mismatches. The process includes
+other workspace scenes. This pair establishes pixel equivalence and a
+shorter lifetime for the writer, with insufficient samples for a peak
+memory or latency claim. Windows needs its own measurement. Tile
+assembly and compressed tile stitching use a separate path.

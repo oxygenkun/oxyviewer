@@ -31,7 +31,6 @@ use crate::{
 };
 use image::DynamicImage;
 use std::{
-    borrow::Cow,
     fs::OpenOptions,
     path::{Path, PathBuf},
     sync::Arc,
@@ -546,7 +545,7 @@ pub(crate) fn cache_full(path: &Path, cache_dir: &Path) -> Result<PathBuf, Media
 pub(crate) fn cache_full_image(
     source_revision: &crate::cache::SourceRevision,
     cache_dir: &Path,
-    image: &DynamicImage,
+    image: Arc<DynamicImage>,
     presentation: ArtifactPresentation,
     backend: &str,
     cancelled: impl Fn() -> bool,
@@ -557,19 +556,19 @@ pub(crate) fn cache_full_image(
         presentation,
         backend,
         cancelled,
-        || Ok(Cow::Borrowed(image)),
+        || Ok(image),
     )
 }
 
 /// Admit before assembling pixels, so clearing the cache during assembly cannot
 /// resurrect an artifact from the old generation. The producer runs only on a miss.
-pub(crate) fn cache_full_image_from<'a>(
+pub(crate) fn cache_full_image_from(
     source_revision: &crate::cache::SourceRevision,
     cache_dir: &Path,
     presentation: ArtifactPresentation,
     backend: &str,
     cancelled: impl Fn() -> bool,
-    produce: impl FnOnce() -> Result<Cow<'a, DynamicImage>, MediaError>,
+    produce: impl FnOnce() -> Result<Arc<DynamicImage>, MediaError>,
 ) -> Result<PathBuf, MediaError> {
     cache_full_output(
         source_revision,
@@ -580,6 +579,9 @@ pub(crate) fn cache_full_image_from<'a>(
         |destination| {
             let image = produce()?;
             write_session_jpeg(&image, destination, presentation, &cancelled)?;
+            // Validation and commit need only the JPEG. Unread display
+            // regions can still hold their own references to the frame.
+            drop(image);
             Ok(vec![crate::types::ImageOperation::Encode {
                 format: "jpeg".into(),
             }])
@@ -1025,6 +1027,8 @@ mod delivery_tests {
         let token = CancellationToken::default();
         let frame_ready = Cell::new(false);
         let encoded = Cell::new(None);
+        let frame = Arc::new(DynamicImage::new_rgba8(32, 16));
+        let source_frame = Arc::downgrade(&frame);
         let result = cache_full_image_from(
             &revision,
             directory.path(),
@@ -1050,12 +1054,74 @@ mod delivery_tests {
             },
             || {
                 frame_ready.set(true);
-                Ok(Cow::Owned(DynamicImage::new_rgba8(32, 16)))
+                Ok(frame)
             },
         );
         assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(source_frame.upgrade().is_none());
         assert_eq!(encoded.get(), Some(0));
         assert!(std::fs::read_dir(staging).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn session_writer_releases_its_frame_before_validation() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("session.heif");
+        // If the write isn't cancelled, the invalid source fails the
+        // dimensions check after encoding and must discard the staged JPEG.
+        std::fs::write(&source, b"source revision fixture").unwrap();
+        let revision = crate::cache::SourceRevision::observe(&source).unwrap();
+        let cache = crate::DiskMediaCache::new(directory.path(), 8).unwrap();
+        let staging = cache.staging_directory().unwrap();
+        let encoded = || {
+            std::fs::read_dir(&staging).unwrap().any(|entry| {
+                let file = entry.unwrap().metadata().unwrap();
+                file.is_file() && file.len() > 0
+            })
+        };
+        for (shared, cancel) in [(false, false), (true, true)] {
+            #[cfg(target_os = "macos")]
+            let mut presentation = applied_srgb();
+            #[cfg(not(target_os = "macos"))]
+            let mut presentation = unconverted_presentation();
+            if shared {
+                presentation.sharpening = SharpeningState::Display;
+            }
+            let frame = Arc::new(DynamicImage::new_rgba8(32, 16));
+            let weak = Arc::downgrade(&frame);
+            let reader = shared.then(|| Arc::clone(&frame));
+            let checked = std::cell::Cell::new(false);
+            let result = cache_full_image(
+                &revision,
+                directory.path(),
+                frame,
+                presentation,
+                "test decoder",
+                || {
+                    if !encoded() {
+                        return false;
+                    }
+                    // First cancellation check after the synchronous encoder.
+                    checked.set(true);
+                    if let Some(reader) = &reader {
+                        assert_eq!(Arc::strong_count(reader), 1);
+                        assert_eq!(reader.as_bytes().len(), 32 * 16 * 4);
+                    } else {
+                        assert!(weak.upgrade().is_none());
+                    }
+                    cancel
+                },
+            );
+            assert!(checked.get());
+            if cancel {
+                assert!(matches!(result, Err(MediaError::Cancelled)));
+            } else {
+                assert!(matches!(result, Err(MediaError::Heif { .. })));
+            }
+            assert!(!encoded());
+            drop(reader);
+            assert!(weak.upgrade().is_none());
+        }
     }
 
     #[test]

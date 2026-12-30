@@ -540,12 +540,12 @@ impl HeifDecodeService {
             None
         } else {
             cache_session_artifact_if_stable(&cancellation, &source_revision, || {
-                if let Some((image, presentation)) = cache_image.as_ref() {
+                if let Some((image, presentation)) = cache_image {
                     crate::pipeline::heif::artifact::cache_full_image(
                         &source_revision,
                         cache_dir,
                         image,
-                        *presentation,
+                        presentation,
                         codec,
                         // Only Display writes were previously cancellable
                         // after their cache permit had been acquired.
@@ -900,7 +900,7 @@ fn cache_session_image_if_stable(
     cancellation: &CancellationToken,
     source_revision: &crate::cache::SourceRevision,
     cache_dir: &Path,
-    image: &DynamicImage,
+    image: Arc<DynamicImage>,
     presentation: crate::cache::ArtifactPresentation,
 ) -> bool {
     cache_session_artifact_if_stable(cancellation, source_revision, || {
@@ -1613,7 +1613,7 @@ mod tests {
             &cancellation,
             &source_revision,
             &cache,
-            &DynamicImage::new_rgb8(8, 4),
+            Arc::new(DynamicImage::new_rgb8(8, 4)),
             crate::pipeline::heif::artifact::backend_presentation(PlannedHeifBackend::Libheif,),
         ));
         assert!(
@@ -1650,7 +1650,7 @@ mod tests {
             &cancellation,
             &revision,
             &cache,
-            &image,
+            Arc::new(image),
             crate::pipeline::heif::artifact::backend_presentation(PlannedHeifBackend::Libheif,),
         ));
         replacer.join().unwrap();
