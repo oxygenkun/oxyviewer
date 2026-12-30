@@ -659,6 +659,87 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the Z50 and EOS 200D JPEG fixtures"]
+    fn nearest_jpeg_pressure_during_conversion_keeps_orientation_and_adoption() {
+        use oxy_core::resources::neighbors::MemoryPressure::Critical;
+        use oxy_media::types::{PreviewPriority, RenderLevel};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for (name, size, rotated) in [
+            ("nikon_z50.JPG", (3712, 5568), true),
+            ("canon_eos_200d.JPG", (6000, 4000), false),
+        ] {
+            let path = root.join(name);
+            let scratch = tempfile::tempdir().unwrap();
+            let artifact = oxy_media::preview(
+                &path,
+                scratch.path(),
+                RenderLevel::Full,
+                PreviewPriority::Preload,
+                AssetKind::Jpeg,
+                &Default::default(),
+            )
+            .unwrap();
+            let original = std::fs::read(&artifact.path).unwrap();
+            let mut reference = None;
+            for (pressure_at, selected_at) in [(None, None), (Some(0), None), (Some(1), Some(2))] {
+                let cache = Warm::default();
+                let generation = cache.begin(std::slice::from_ref(&path));
+                let mut encoded = Arc::new(original.clone());
+                // Decoding just the stored RGB silently ignores the Z50's EXIF rotation.
+                let source =
+                    oxy_media::zoom_artifact_source(&encoded, &artifact, || false, || false)
+                        .unwrap();
+                assert_eq!(source.dimensions(), size);
+                assert_eq!(matches!(source, NativePixels::Transposed(..)), rotated);
+                let mut pending = cache
+                    .publishing(generation, 0, path.clone(), size, true)
+                    .unwrap();
+                let total = size.0 as usize * size.1 as usize * 4;
+                assert!(pending.release_input(&mut encoded, total, || Some(true)));
+                assert_eq!(encoded.capacity(), 0);
+                let mut trace = PreparationTrace::default();
+                let mut index = 0;
+                let result = Pixels::prepare_with_trace(
+                    source,
+                    AssetKind::Jpeg,
+                    0,
+                    encoded.capacity(),
+                    Some(&mut trace),
+                    || {
+                        if pressure_at == Some(index) {
+                            cache.pressure_changed(Critical);
+                        }
+                        if selected_at == Some(index) {
+                            cache.select_for(&path, true);
+                        }
+                        let current = selected_at.is_none_or(|step| index < step);
+                        index += 1;
+                        pending.available(current)
+                    },
+                );
+                assert_eq!(trace.encoded, 0);
+                eprintln!(
+                    "{name} pressure={pressure_at:?} selected={selected_at:?}{}",
+                    trace.fields(&result)
+                );
+                let pixels = result.unwrap().unwrap();
+                assert_eq!(pixels.storage_bytes(), total);
+                pending.put(&encoded, artifact.geometry, pixels);
+                let mut hit = cache.take(&path, &original, artifact.geometry).unwrap();
+                let mut digest = Sha256::new();
+                for (x, y, w, h) in tile_rects(size) {
+                    let frame = hit.next_frame(x, y, w, h).unwrap();
+                    assert_eq!(frame.buffer().dimensions(), (w, h));
+                    digest.update(frame.buffer().as_raw());
+                }
+                let digest = digest.finalize();
+                assert_eq!(reference.get_or_insert(digest), &digest);
+            }
+        }
+    }
+
+    #[test]
     fn preparing_neighbors_stops_between_tiles_and_keeps_rgba_in_place() {
         let started = std::cell::Cell::new(false);
         let rgb = NativePixels::Rgb(image::RgbImage::new(1025, 1));

@@ -873,6 +873,15 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   distant_jpeg_ neighbor_stops_converting
 ```
 
+只改[最近邻 JPEG 转换与内存压力](research/2026-12-30-gpui-delivery.md#rejected-rgb-row-trimming)时，
+用 Z50 和 EOS 200D 原图检查方向、预制前与中途收到严重压力、被选中后继续交付。
+两张照片各三次，无需打开窗口。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \
+  nearest_jpeg_pressure_during_conversion --ignored --nocapture --test-threads=1
+```
+
 运行 `pnpm test:browse` 并行检查 WebView 和 Rust。只改一端时可选
 `pnpm test:browse:web` 或 `pnpm test:browse:rust`。覆盖十万项选择与翻页、
 视口和共享请求优先级、目录副本传输与失效、取消后补取、筛选与摘要唤醒、

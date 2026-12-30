@@ -193,3 +193,53 @@ The producer currently holds the decode permit while cropping regions.
 Waiting there for UI consumption could block the next selection. Any
 future limit must also preserve cancellation before a reader starts,
 cache ownership and the [earlier focus constraint](2026-12-29-heif-delivery.md#rejected-sharing-without-sharpening).
+
+## Rejected RGB row trimming
+
+The [nearest JPEG](2026-12-30-gpui-return.md#releasing-the-nearest-jpeg-input-before-conversion)
+can retain up to 128 MiB of BGRA frames under critical pressure. The
+temporary sum of RGB input and BGRA tiles can be higher. A prototype
+converted tiles from the bottom up and shrank the input once at the
+midpoint rounded up to a tile boundary. It checked adoption, pressure
+and cancellation between tiles and kept the original publication order.
+
+A first test decoded the stored Z50 raster without applying EXIF. It
+reported a drop from 138.0 to 111.5 MiB. The app actually decodes
+this file with a deferred 270° rotation, so it skipped the prototype.
+A Release replay verified the unchanged 138.0 MiB in both arms.
+Use the same artifact and orientation path as the app in future tests.
+
+Repeat with an upright EOS 200D. In one temporary Release build,
+inject critical pressure into the neighbor cache immediately before
+preparation in both arms. Enable the shrink only for B. Use
+`--perf-rapid --offscreen` with `OXY_GPUI_SLOW_TOUR=1`, the atlas,
+preview and lease traces, a fresh profile and the same local SSD.
+Switch from DSCF0075.JPG to canon_eos_200d.JPG after 500 ms.
+The observed buffer capacity dropped from 168,000,000 to 132,864,000
+bytes. Each row is one pair. Times are ms from the final zoom input
+to its viewport callback. RSS is the process maximum in MiB.
+
+| Order | RSS A | RSS B | Viewport A | Viewport B |
+| --- | ---: | ---: | ---: | ---: |
+| AB | 376.19 | 438.58 | 40.89 | 54.30 |
+| BA | 409.67 | 438.14 | 56.01 | 40.67 |
+| BA | 376.31 | 445.47 | 39.84 | 44.38 |
+| AB | 376.14 | 435.12 | 39.69 | 39.55 |
+| AB | 376.31 | 445.44 | 56.38 | 57.32 |
+
+Every run hit the cache and ended with zero leases, pending reads
+and dropped events. Peak RSS and peak footprint were higher in all
+five pairs. The traces do not identify the allocator's internal
+copies or the exact cause of the process peak. The shrink and the
+temporary switches were removed. Reopen only with evidence of lower
+process memory and comparable zoom on both orientations. The tests
+inject the application signal without applying OS memory pressure.
+
+The retained regression uses the original Full artifact from each
+camera with `zoom_artifact_source`. Check normal pressure, critical
+pressure before the first tile and critical pressure after one tile
+with selection after the second. All six runs matched the respective
+upright dimensions and tile digests and consumed the published frames.
+Both inputs went to zero capacity before conversion. The combined
+capacities were 144,678,912 bytes for the Z50 and 168,000,000 bytes for
+the 200D. See the [focused command](../PERF_E2E.md#网格与胶片栏快速检查).
