@@ -38,12 +38,6 @@ pub(super) fn execute(
     let result = pipeline::execute(
         &operation.foreground,
         || {
-            if !people
-                .person_analysis_is_current(&run.run_id)
-                .map_err(|e| e.to_string())?
-            {
-                return Ok(None);
-            }
             let Some(task) = people
                 .claim_person_analysis_stage(&run.run_id, catalog::DETECTOR, None)
                 .map_err(|e| e.to_string())?

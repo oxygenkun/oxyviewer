@@ -19,14 +19,12 @@ fn valid_fingerprint(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-/// The run a worker may still act on: it is the folder's head, and unfinished.
-///
-/// Both halves are one rule rather than two, because a superseded run is not
-/// partially current — it is closed, and a late result must be refused.
-fn current_run(
+/// Only a fully settled head can report exhaustion. Cancellation and
+/// supersession always conflict, even if an older run has no tasks left.
+fn unfinished_head(
     transaction: &Transaction<'_>,
     run_id: &str,
-) -> Result<PersonAnalysisRun, PeopleError> {
+) -> Result<Option<PersonAnalysisRun>, PeopleError> {
     let run = crate::people::repo::cache::analysis_run(transaction, run_id)?
         .ok_or(PeopleError::MissingPersonAnalysis)?;
     let is_head = crate::people::repo::cache::analysis_head_matches(
@@ -35,15 +33,27 @@ fn current_run(
         &run.run_id,
         run.generation,
     )?;
-    if !is_head
-        || !matches!(
-            run.state,
-            PersonAnalysisState::Queued | PersonAnalysisState::Running
-        )
-    {
+    if !is_head {
         return Err(PeopleError::PersonAnalysisConflict);
     }
-    Ok(run)
+    match run.state {
+        PersonAnalysisState::Queued | PersonAnalysisState::Running => Ok(Some(run)),
+        PersonAnalysisState::Completed | PersonAnalysisState::Failed
+            if run.enumeration_complete
+                && run.completed_tasks.checked_add(run.failed_tasks) == Some(run.total_tasks) =>
+        {
+            Ok(None)
+        }
+        _ => Err(PeopleError::PersonAnalysisConflict),
+    }
+}
+
+/// Claims for specific assets and every mutation require an unfinished run.
+fn current_run(
+    transaction: &Transaction<'_>,
+    run_id: &str,
+) -> Result<PersonAnalysisRun, PeopleError> {
+    unfinished_head(transaction, run_id)?.ok_or(PeopleError::PersonAnalysisConflict)
 }
 
 impl People {
@@ -262,7 +272,15 @@ impl People {
     ) -> Result<Option<PersonAnalysisTask>, PeopleError> {
         let mut connection = self.store.write();
         let transaction = connection.transaction().map_err(StoreError::from)?;
-        current_run(&transaction, run_id)?;
+        if stage_id.is_some() && asset_path.is_none() {
+            // A detector scan may yield to viewing while the save stage
+            // commits the last asset. Recheck inside this claim transaction.
+            if unfinished_head(&transaction, run_id)?.is_none() {
+                return Ok(None);
+            }
+        } else {
+            current_run(&transaction, run_id)?;
+        }
         let mut task =
             crate::people::repo::cache::claimable_task(&transaction, run_id, stage_id, asset_path)?;
         if let Some(task) = &mut task {
@@ -608,6 +626,34 @@ mod tests {
             .unwrap();
         assert!(matches!(
             people.claim_person_analysis_task(&run.run_id),
+            Err(PeopleError::PersonAnalysisConflict)
+        ));
+    }
+
+    #[test]
+    fn only_a_finished_current_detector_scan_can_end_with_an_empty_claim() {
+        let people = testing::in_memory();
+        let run = people.begin_person_analysis(&input("empty")).unwrap();
+        people.seal_person_analysis_tasks(&run.run_id).unwrap();
+        let detector = |id: &str| people.claim_person_analysis_stage(id, "detect", None);
+        assert!(detector(&run.run_id).unwrap().is_none());
+        assert!(matches!(
+            people.claim_person_analysis_task(&run.run_id),
+            Err(PeopleError::PersonAnalysisConflict)
+        ));
+        assert!(matches!(
+            people.claim_person_analysis_stage(&run.run_id, "encode", Some(Path::new("a.jpg"))),
+            Err(PeopleError::PersonAnalysisConflict)
+        ));
+
+        let next = people.begin_person_analysis(&input("next")).unwrap();
+        assert!(matches!(
+            detector(&run.run_id),
+            Err(PeopleError::PersonAnalysisConflict)
+        ));
+        people.cancel_person_analysis(&next.run_id, "stop").unwrap();
+        assert!(matches!(
+            detector(&next.run_id),
             Err(PeopleError::PersonAnalysisConflict)
         ));
     }

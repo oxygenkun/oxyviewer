@@ -602,6 +602,14 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   retrieval_uses_only_confirmed cancellation_during_grouping_read_admission
 ```
 
+只改[检测任务让行后收尾](research/2026-12-30-browse-pressure.md#a-detector-claim-after-the-last-save)时，
+可在隔离库内单跑以下检查。用通道固定最后一次领取晚于保存的顺序，另查空任务、取消和代次替换。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib -- \
+  preparation_failure_does_not_prevent_other_assets_from_finishing only_a_finished_current_detector_scan
+```
+
 只改[移除成功后的预览回收](research/2026-12-29-gpui-pressure.md#releasing-hidden-photos-after-successful-removal)
 时可只运行 GPUI 二进制的 8 项检查，含撤销和延迟写回，复用构建用时 0.39 秒。
 单独核对实际像素时，将过滤词换为 `standalone_jpeg_interim_yields_to_fit --include-ignored`，

@@ -233,11 +233,24 @@ fn preparation_failure_does_not_prevent_other_assets_from_finishing() {
     let run = enroll(&people, &folder, "begin");
     let operations = PersonOperations::default();
     let work = operation(&operations);
+    // Model a delayed detector claim while the previous two results drain.
+    // The producer may resume after the last save closes this generation.
+    let (saved, drained) = std::sync::mpsc::channel();
+    let reader = &people;
+    let run_id = &run.run_id;
+    let mut prepared = 0;
+    let mut persisted = 0;
     pipeline::execute(
         &work.foreground,
-        || {
-            people
-                .claim_person_analysis_stage(&run.run_id, "detect", None)
+        move || {
+            if prepared == 2 {
+                drained
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|e| e.to_string())?;
+            }
+            prepared += 1;
+            reader
+                .claim_person_analysis_stage(run_id, "detect", None)
                 .map_err(|e| e.to_string())
         },
         |task| {
@@ -251,7 +264,14 @@ fn preparation_failure_does_not_prevent_other_assets_from_finishing() {
             };
             InferredAsset { task, output }
         },
-        |asset| save(&people, asset, "encode", &work),
+        |asset| {
+            save(&people, asset, "encode", &work)?;
+            persisted += 1;
+            if persisted == 2 {
+                saved.send(()).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        },
         || work.is_cancelled(),
     )
     .unwrap();

@@ -38,3 +38,25 @@ with `quality-check`. They passed in 0.62 s after compilation.
 The separate Release Metal run passed 40 edge checks and received three
 video frames. These tests measure notifications and check rendering.
 They do not establish a frame-rate improvement.
+
+## A detector claim after the last save
+
+The workspace suite reported a generation conflict in the two-photo
+preparation failure test. The original test passed in isolation. Force
+the third detector claim to wait on the return of the second save.
+At `4b723d9f` this deterministically raised the same conflict. Sealing an
+empty run before the first detector claim reproduced it independently.
+
+The producer can yield to foreground work as the saver finishes. Check
+the current head and generation inside the claim transaction. A probe
+for the next detector can return an empty result when enumeration has
+closed and every task is accounted for in that same completed or failed
+run. Remove the redundant preliminary read in the face worker.
+The ledger still rejects a cancelled or superseded run, a public claim
+on a closed run, and an encoder claim for a specific asset after closure.
+
+Both forced interleavings passed. The two-asset case ended with two
+completed stages and two failed stages, preserving the failure of one
+photo and completion of the other. All 24 execution tests passed in
+1.11 s using isolated state. These checks do not need a model or a GPU.
+Windows DirectML throughput under browsing load remains unmeasured.
