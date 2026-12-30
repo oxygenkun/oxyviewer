@@ -78,7 +78,7 @@ impl ProjectionSourceRevision {
             .is_none_or(|facts| facts.source.revision_id != self.media_revision.revision_id)
         {
             oxy_media::shared_resource_registry()
-                .release_unpublished_full(self.kind, &preview.result);
+                .release_unpublished_preview(self.kind, &preview.result);
             return Err(oxy_media::MediaError::StaleSourceRevision);
         }
         Ok(preview)
@@ -536,7 +536,7 @@ mod tests {
         );
         assert!(!queue.projections.read().unwrap().contains_key(&key));
         let registry = oxy_media::shared_resource_registry();
-        registry.release_unpublished_original(&result);
+        registry.release_unpublished_preview(AssetKind::Png, &result);
         let restored = queue.cached_projection(&key, &source).unwrap().unwrap();
         let fresh = restored.result.unwrap().resource.unwrap().resource_id;
         assert_ne!(id, fresh);

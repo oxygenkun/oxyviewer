@@ -178,8 +178,7 @@ impl RenderQueue {
         cancellation: &CancellationToken,
     ) -> Result<ImageProjection, String> {
         let guarded = result.is_guarded_embedded_full(source_revision.kind)
-            || (result.render_level == RenderLevel::Full
-                && result.kind == oxy_media::types::PreviewKind::Original);
+            || result.is_direct_original(source_revision.kind);
         let projection = if cancellation.is_cancelled() {
             Err("preview request cancelled".to_owned())
         } else {
@@ -206,7 +205,7 @@ impl RenderQueue {
                 .is_none_or(|live| live.resource_id != resource.resource_id)
         {
             oxy_media::shared_resource_registry()
-                .release_unpublished_full(source_revision.kind, result);
+                .release_unpublished_preview(source_revision.kind, result);
         }
         projection
     }
@@ -565,6 +564,57 @@ mod tests {
     };
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn cancelling_a_direct_thumbnail_spares_other_originals_and_active_reads() {
+        use oxy_media::types::{AssetKind, PreviewKind};
+        let dir = tempfile::tempdir().unwrap();
+        let queue = thumbnail_queue(dir.path());
+        let path = dir.path().join("small.png");
+        image::RgbImage::new(64, 64).save(&path).unwrap();
+        let cache = dir.path().join("cache");
+        let registry = oxy_media::shared_resource_registry();
+        for level in [RenderLevel::Thumbnail, RenderLevel::Preview] {
+            let source =
+                ProjectionSourceRevision::observe(&path, &cache, AssetKind::Png, level).unwrap();
+            let token = CancellationToken::default();
+            let lookup = || {
+                oxy_media::preview_for_app(
+                    &path,
+                    &cache,
+                    level,
+                    PreviewPriority::Visible,
+                    AssetKind::Png,
+                    &token,
+                )
+                .unwrap()
+            };
+            // Same source, generation and running-work promise. A direct
+            // original is registered again even on the second call.
+            let current = lookup();
+            let rejected = lookup();
+            let renewed = lookup();
+            assert_eq!(rejected.kind, PreviewKind::Original);
+            assert_eq!(rejected.persistence, Some(MediaPersistence::NotApplicable));
+            let live = &current.resource.as_ref().unwrap().resource_id;
+            let stale = &rejected.resource.as_ref().unwrap().resource_id;
+            let other = &renewed.resource.as_ref().unwrap().resource_id;
+            assert_ne!(live, stale);
+            assert_ne!(other, stale);
+            let read = registry.resolve(stale).unwrap();
+            assert!(registry.renew(other));
+            token.cancel();
+            for result in [&rejected, &renewed] {
+                assert!(queue.transition_ready(&source, 1, result, &token).is_err());
+            }
+            let leases = [live, stale, other].map(|id| registry.has_ui_lease(id));
+            for id in [live, stale, other] {
+                registry.release(id);
+            }
+            assert_eq!(leases, [true, false, true], "{level:?}");
+            assert!(!registry.materialize(&read).unwrap().is_empty());
+        }
+    }
 
     #[test]
     #[ignore = "requires the Nikon D850 TIFF"]

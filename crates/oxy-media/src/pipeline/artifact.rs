@@ -271,6 +271,15 @@ pub(crate) fn register_original_resource(
 }
 
 impl PreviewResult {
+    /// Only for a dispatcher reply, before it enters a projection. A direct
+    /// raster has no persistence job. Even a running-work waiter registers
+    /// its own original. Only Skipped output can reuse a producer's ID.
+    pub fn is_direct_original(&self, source: AssetKind) -> bool {
+        self.kind == PreviewKind::Original
+            && self.persistence == Some(crate::types::MediaPersistence::NotApplicable)
+            && matches!(source, AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
+    }
+
     /// An embedded interim can be a fresh registration of a cached thumbnail.
     /// The consuming Full request must guard its handoff to the projection.
     pub fn is_guarded_embedded_full(&self, source: AssetKind) -> bool {
@@ -281,32 +290,18 @@ impl PreviewResult {
 }
 
 impl crate::publication::ResourceRegistry {
-    /// End only the dispatcher's initial grace when Core rejected a Full
-    /// result. A concurrent active hit refreshes grace under the same lock.
-    pub fn release_unpublished_full(&self, kind: AssetKind, result: &PreviewResult) {
+    /// End only the dispatcher's initial grace when Core rejects a result.
+    /// A concurrent active hit refreshes grace under the same lock.
+    pub fn release_unpublished_preview(&self, kind: AssetKind, result: &PreviewResult) {
         use crate::types::MediaPersistence;
-        if result.is_guarded_embedded_full(kind)
-            // Skipped output can be handed directly to another decoder waiter
-            // without going through active_hit and refreshing the deadline.
-            && matches!(result.persistence, Some(MediaPersistence::Pending | MediaPersistence::Persisted))
-            && let Some(resource) = &result.resource
-        {
-            self.release_initial_grace(&resource.resource_id);
-        } else {
-            self.release_unpublished_original(result);
-        }
-    }
-
-    /// Only for a fresh dispatcher reply rejected before entering a projection.
-    /// Full originals get a new ID per call. Smaller levels can return an
-    /// original through shared work, so even their grace period must survive.
-    pub fn release_unpublished_original(&self, result: &PreviewResult) {
-        if result.render_level == RenderLevel::Full
-            && result.kind == PreviewKind::Original
+        // Backpressure-skipped output can go directly to another waiter
+        // without passing through active_hit and refreshing the deadline.
+        let embedded = result.is_guarded_embedded_full(kind)
             && matches!(
-                AssetKind::from_path(&result.path),
-                Some(AssetKind::Jpeg | AssetKind::Png | AssetKind::Webp)
-            )
+                result.persistence,
+                Some(MediaPersistence::Pending | MediaPersistence::Persisted)
+            );
+        if (result.is_direct_original(kind) || embedded)
             && let Some(resource) = &result.resource
         {
             self.release_initial_grace(&resource.resource_id);
@@ -1720,20 +1715,20 @@ mod tests {
             let held = &renewed.resource.as_ref().unwrap().resource_id;
             assert!(registry.refresh_publication_grace(live));
             assert!(registry.renew(held));
-            registry.release_unpublished_full(source, &shared);
-            registry.release_unpublished_full(source, &renewed);
-            registry.release_unpublished_full(AssetKind::Heif, &rejected);
+            registry.release_unpublished_preview(source, &shared);
+            registry.release_unpublished_preview(source, &renewed);
+            registry.release_unpublished_preview(AssetKind::Heif, &rejected);
             rejected.render_level = RenderLevel::Preview;
-            registry.release_unpublished_full(source, &rejected);
+            registry.release_unpublished_preview(source, &rejected);
             rejected.render_level = RenderLevel::Full;
             rejected.persistence = Some(MediaPersistence::Skipped);
-            registry.release_unpublished_full(source, &rejected);
+            registry.release_unpublished_preview(source, &rejected);
             assert_eq!(registry.stats().ui_leased, 3);
 
             rejected.persistence = Some(persistence);
             let id = &rejected.resource.as_ref().unwrap().resource_id;
             let read = registry.resolve(id).unwrap();
-            registry.release_unpublished_full(source, &rejected);
+            registry.release_unpublished_preview(source, &rejected);
             let stats = registry.stats();
             assert_eq!((stats.ui_leased, stats.read_leased), (2, 1));
             assert!(!registry.materialize(&read).unwrap().is_empty());
@@ -1765,18 +1760,21 @@ mod tests {
             .unwrap();
         assert_eq!(registry.stats().ui_leased, 2);
         // The dispatcher succeeded before the queue noticed cancellation.
-        registry.release_unpublished_original(&rejected);
+        registry.release_unpublished_preview(AssetKind::Jpeg, &rejected);
         let stats = registry.stats();
         assert_eq!((stats.ui_leased, stats.read_leased), (1, 1));
         drop(read);
 
+        // A persistence-skipped reply can share an ID. No caller can
+        // treat that ID as its private registration.
+        live.persistence = Some(crate::types::MediaPersistence::Skipped);
         for level in [RenderLevel::Thumbnail, RenderLevel::Preview] {
             live.render_level = level;
-            registry.release_unpublished_original(&live);
+            registry.release_unpublished_preview(AssetKind::Jpeg, &live);
         }
         live.render_level = RenderLevel::Full;
         live.kind = PreviewKind::Embedded;
-        registry.release_unpublished_original(&live);
+        registry.release_unpublished_preview(AssetKind::Jpeg, &live);
         assert_eq!(registry.stats().ui_leased, 1);
         registry.release(&live.resource.unwrap().resource_id);
         let stats = registry.stats();

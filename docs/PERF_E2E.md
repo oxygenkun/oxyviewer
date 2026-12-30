@@ -1691,6 +1691,11 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 检查首帧、缩略图错误、正常关闭、读取和界面租约。开启预览追踪时另查丢行和未结生产者。
 仅改报告时可运行 `node --test tests/perf/scroll-report.test.mjs`。测试总工作量和热滚动仍用 `scroll`。
 
+只改[直返原图的取消](research/2026-12-30-gpui-delivery.md#closing-a-grid-of-small-originals)时，先跑
+`cargo test --locked --workspace --features oxy-core/contracts --lib -- cancelling_a_direct_thumbnail rejected_full_original_ rejected_embedded_full_`。
+复查关窗需用预热三秒仍未完成的小图目录，确认 `pending` 大于零。数千张小图会超出追踪容量，
+大目录只核对退出结果，另用 100 张不同实拍开启完整追踪。不能通过额外等待或清空注册表消除残留。
+
 `jump` 接受一个目录，依次跳到 45%、末页和 20%，等待可见缩略图齐备，
 再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。
 窗口遮挡会暂停帧回调，各窗口测试应串行。失败的采样另存为 `.json.failed`。

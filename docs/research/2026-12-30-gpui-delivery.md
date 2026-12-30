@@ -914,3 +914,58 @@ absent extension. The current wake restores one batch of 32 even with
 an empty grid. An older wake has no effect. Five focused tests took
 0.06 s after compilation. This measures submissions. It does not bound
 outstanding work for filters that require metadata.
+
+## Closing a grid of small originals
+
+The [NTFS shutdown case](2026-12-30-windows-browse.md#目录播放和人物分析)
+prompted a smaller reproducer. GPUI can close with a PNG registered
+after the worker's last cancellation check but before the UI can read
+its reply. The queue cancels the request and releases its waiters. A
+rejected producer used to leave the original's initial five-second
+publication grace in the final count. This does not establish a
+permanent leak.
+
+[Direct JPEG, PNG and WebP replies](../../crates/oxy-media/src/pipeline/artifact.rs)
+carry Original and NotApplicable. A waiter joining the same running
+work checks the cache again and registers its own original. Only a
+persistence-skipped handoff may reuse the producer's ID directly. A
+pixel reader joining the producer holds its own read lease. Extend
+the existing [Full rejection check](../../crates/oxy-core/src/resources/preview/worker.rs)
+to the direct thumbnail and preview, including cancellation during
+the SQLite write and a stale source. The registry ends only the
+fresh producer's grace. Reuse or renewal wins under the registry lock.
+Keep active reads, accepted replies and unrelated entries intact.
+
+With a live original, rejected reply and renewed reply for the same
+64 × 64 PNG, the old thumbnail check found all three UI leases. The
+expected result is the first and third only. The test also reads the
+second address through a lease held across cancellation. It repeats
+at Preview level without a sleep.
+
+### Three seconds with four thumbnails pending
+
+Mac mini M1, 16 GiB, 60 Hz, local APFS, fresh temporary profiles.
+Release with quality checks enabled. Binary prefixes 403761c6 and
+14cd50ad. Run `--perf-grid-exit DIR`. All listed runs had four requests
+in flight, zero thumbnail errors and zero final reads. The existing
+[exit check](../../tests/perf/scroll-report.mjs) still rejects a single
+remaining UI lease.
+
+| Folder and order | Thumbnails delivered | Final UI leases | Join time (ms) |
+| --- | --- | --- | --- |
+| 12,288 PNGs, old × 3 | 6526, 6136, 6427 | 1, 1, 1 | 3.57, 3.13, 2.20 |
+| Same, new × 3 | 5108, 6064, 4956 | 0, 0, 0 | 1.95, 3.26, 0.41 |
+| Same, new / old / old / new | 6632, 5915, 6463, 6324 | 0, 0, 1, 0 | 0.89, 2.99, 0.66, 0.62 |
+| 100 different JPEGs, new / old / old / new | 71, 73, 72, 73 | 0, 0, 0, 0 | 0.99, 2.45, 4.12, 12.46 |
+
+The synthetic files are independent copies of one 312-byte RGB PNG.
+At 4,096 paths the old build finished all thumbnails before the timer.
+That preliminary trace overflowed the 16,384-row limit. The larger
+case used the final registry counters without event tracing. JPEGs
+ran with both preview and lease traces, with no dropped rows or
+unfinished producers. JPEG first callbacks took 164.13, 147.64,
+164.85 and 153.79 ms. The smaller PNG count in the first three new
+runs did not repeat in the interleaved check. Keep the 12.46 ms join
+as the slowest JPEG case. No claim about throughput, the first frame
+on NTFS or the cause of every previous nonzero exit. Repeat with the
+100,000-file Windows case before platform acceptance.

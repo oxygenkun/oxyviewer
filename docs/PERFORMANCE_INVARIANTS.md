@@ -560,11 +560,11 @@ GPUI 网格和快速底图同时等待[同路径的 HEIF 缩略图](research/202
 
 JPEG、PNG 和 WebP 原文件在读取尺寸和方向后、注册新地址后各检查一次取消。
 注册期间失效时，只结束尚未交给订阅者的本次新地址的发布宽限期。
-Core 收到返回值后、提交投影前发现请求已取消或源版本不符时，也要结束本次
-Full 原图新地址的宽限期。SQLite 写入后、更新内存投影前重新检查取消。
-数据库只保留可恢复的信息。已有投影胜出时，不能释放胜出者的地址。
-缩略图和适屏预览即使返回原图，也可能来自共享任务。
-同路径已有的地址、共享结果和其他读者的租约保持有效。
+Core 在提交前发现取消、源版本不符或另一投影胜出时，结束本次新地址的初始宽限期。
+[直返原图](research/2026-12-30-gpui-delivery.md#closing-a-grid-of-small-originals)仅限调度器刚返回的
+Original 与 NotApplicable 组合。小图即使共享生产协调，等待者仍要独立注册原图。
+Skipped 可能直接共享地址，不能套用此规则。SQLite 写入后、更新内存投影前重新检查取消。
+数据库只保留可恢复的信息。同路径其他地址、已经再次发布或续租的地址、活动读取均受保护。
 
 [RAW 内嵌 Full](research/2026-12-29-gpui-window.md#rejected-raw-full-handoffs) 和
 [TIFF 内嵌 Full](research/2026-12-30-gpui-cancel.md#rejecting-the-d850-interim)
