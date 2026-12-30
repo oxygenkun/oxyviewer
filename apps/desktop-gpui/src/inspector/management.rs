@@ -14,13 +14,16 @@ use oxy_core::{
     tags::AssetTagSummary,
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 // At capacity fall back to refreshing the entire active view.
 const SCAN_DIRECTORY_LIMIT: usize = 64;
+// Keep bulk edits from running an entire folder's worth of UI work
+// before the selected photo or a ready tile gets another turn.
+const MARK_BATCH: usize = 256;
 
 #[derive(Default)]
 struct Changes {
@@ -35,7 +38,7 @@ struct Changes {
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
     scanned: BTreeSet<PathBuf>,
     sync: Option<oxy_core::contracts::EmbeddedSyncProgress>,
-    projections: HashMap<PathBuf, MetadataProjection>,
+    projections: BTreeMap<PathBuf, MetadataProjection>,
     tags: BTreeSet<PathBuf>,
 }
 #[derive(Clone)]
@@ -60,8 +63,35 @@ impl Inbox {
             update(changes);
         });
     }
-    fn take(&self) -> Option<Changes> {
-        self.pending.lock().unwrap().take()
+    fn take(&self, selected: Option<&Path>) -> Option<Changes> {
+        let mut pending = self.pending.lock().unwrap();
+        let mut batch = pending.take()?;
+        if batch.projections.len() <= MARK_BATCH && batch.tags.len() <= MARK_BATCH {
+            return Some(batch);
+        }
+
+        // Leave unsent paths in the same inbox so newer revisions can
+        // replace them. Progress and configuration always go in this turn.
+        let mut rest = Changes::default();
+        if batch.projections.len() > MARK_BATCH {
+            let selected = selected.and_then(|path| batch.projections.remove_entry(path));
+            let split = MARK_BATCH - usize::from(selected.is_some());
+            let next = batch.projections.keys().nth(split).unwrap().clone();
+            rest.projections = batch.projections.split_off(&next);
+            batch.projections.extend(selected);
+        }
+        if batch.tags.len() > MARK_BATCH {
+            let selected = selected.and_then(|path| batch.tags.take(path));
+            let split = MARK_BATCH - usize::from(selected.is_some());
+            let next = batch.tags.iter().nth(split).unwrap().clone();
+            rest.tags = batch.tags.split_off(&next);
+            batch.tags.extend(selected);
+            rest.redraw = true;
+        }
+        *pending = Some(rest);
+        drop(pending);
+        let _ = self.wake.try_send(());
+        Some(batch)
     }
     pub fn progress(&self) {
         // Input configuration changes require a refresh even without a payload.
@@ -564,10 +594,36 @@ impl Write {
 }
 
 impl Viewer {
+    pub(crate) fn receive_changes(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        let changes = self.services.changes.clone();
+        cx.spawn(async move |this, cx| {
+            while changes.recv().await.is_ok() {
+                if this.update(cx, Viewer::apply_changes).is_err() {
+                    break;
+                }
+                // A ready receive would keep draining on the UI thread.
+                // Give other foreground tasks a turn without waiting for
+                // a visible frame or delaying an ordinary empty inbox.
+                if !changes.is_empty() {
+                    let mut yielded = false;
+                    std::future::poll_fn(|cx| {
+                        if std::mem::replace(&mut yielded, true) {
+                            std::task::Poll::Ready(())
+                        } else {
+                            cx.waker().wake_by_ref();
+                            std::task::Poll::Pending
+                        }
+                    })
+                    .await;
+                }
+            }
+        })
+    }
+
     pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
         // A scan progress wake carries no payload and can share this batch.
         let scan_visible = self.catalog.active || self.settings.open;
-        let Some(changes) = self.services.inbox.take() else {
+        let Some(changes) = self.services.inbox.take(self.session.current()) else {
             if scan_visible {
                 self.notify_metadata(cx);
             }

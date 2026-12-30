@@ -276,3 +276,21 @@ the preparation interval only. A synchronous native call already
 in progress still owns the permit through encoding. Publication
 still requires its own source check. Seven serial Release checks
 including real Sony handoffs and Canon HDR ran in 3.33 s after build.
+
+## A backlog of marks and tags
+
+On an isolated GPUI test application, queue a four-star mark and
+a tag change for each of 4,096 paths. Filter for at least three
+stars and select the last path in sort order. A single wake used
+to merge all 4,096 paths in one turn (8,956 µs). The first turn
+now applied 256 of each including the selection (613 µs). These
+are single debug callback measurements, without a display.
+
+Change the selection before the second turn. Send a newer one-star
+mark and then an older five-star mark for that selection. Its newer
+revision won in the second batch. The production receiver drained
+the rest, leaving 4,095 visible paths and all 4,096 tag changes
+accounted for. The receiver yields when another wake is ready.
+The per-turn cap bounds UI work on these changes. Distinct paths
+can still accumulate across turns. Making the shared event thread
+wait here would also stall native HEIF delivery.

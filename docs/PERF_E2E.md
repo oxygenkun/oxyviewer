@@ -851,11 +851,13 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   --ignored --test-threads=1
 ```
 
-仅在改动网格通知时追加实际事件双通道检查，选用包含 `quality-check` 的构建。
+改动网格通知或标记交付时，用包含 `quality-check` 的构建检查实际事件双通道和
+[4,096 条标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)。仅改分批策略时可单跑最后一项。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
-  --lib --bin oxyviewer-gpui -- selected_metadata_and_inbox standalone_video_keeps_metadata
+  --lib --bin oxyviewer-gpui -- selected_metadata_and_inbox standalone_video_keeps_metadata \
+  selection_precedes_a_backlog
 ```
 
 只改[内存压力处理](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)时，可用

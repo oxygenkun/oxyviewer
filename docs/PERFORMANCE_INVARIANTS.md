@@ -401,6 +401,9 @@ macOS 的锐化帧和瓦片回退图在[等待共享编码器](research/2026-12-
 也共用这次通知，各通道仍立即处理有效数据。单图的元数据、输入和选择变化独立通知。
 批量通道[再次收到选中图已应用的标记](research/2026-12-30-gpui-return.md#a-selected-photo-receiving-the-same-metadata-twice)时，
 仍推进有效版本。没有标记或失败状态变化时跳过额外重绘。与其合并的输入配置、可见进度和其他事件仍要通知。
+当[多个文件的标记和标签积压](research/2026-12-30-gpui-return.md#a-backlog-of-marks-and-tags)时，
+每次更新最多取 256 个标记路径和 256 个标签路径，两组都优先取出当前选中图。
+进度和配置随首批交付。余下路径仍在原队列合并修订。下批已就绪时让出主线程，不阻塞共用的 Core 事件线程。
 只有[手动标签扫描进度](research/2026-12-30-gpui-cancel.md#hidden-manual-scan-progress)变化时，
 设置和标签目录均关闭的视图无需重绘或重读配置。与进度合并的目录、元数据、输入配置变化仍须处理。
 放大时[可见瓦片通知](research/2026-12-29-gpui-pressure.md#visible-tile-updates)使用与绘制相同的设备像素边界。

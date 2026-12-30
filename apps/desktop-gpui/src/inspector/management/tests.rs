@@ -4,6 +4,94 @@ use std::time::Duration;
 
 #[cfg(feature = "quality-check")]
 #[test]
+fn selection_precedes_a_backlog_of_marks_and_tags() {
+    use crate::app::services::Services;
+    use gpui::AppContext;
+    use std::time::Instant;
+
+    const COUNT: usize = 4096;
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let inbox = services.inbox.clone();
+    let wake = services.changes.clone();
+    let path = |i: usize| PathBuf::from(format!("photo-{i:04}.jpg"));
+    let cx = gpui::TestAppContext::single();
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            view.session.add((0..COUNT).map(path).collect());
+            view.session.selected = Some(COUNT - 1);
+            view.session.filters.minimum = 3;
+            view.session.filter(String::new());
+            view.grid.shown = false;
+            view.zoom = true;
+            view
+        })
+    });
+    let rate = |i, state_revision, rating| {
+        inbox.changed(
+            path(i),
+            Some(MetadataProjection {
+                path: path(i),
+                source_revision: "source".into(),
+                state_revision,
+                valid_at: 1,
+                status: ResourceLoadStatus::Ready,
+                rating: Some(rating),
+                color_label: None,
+                pick_label: None,
+                error: None,
+            }),
+        );
+    };
+    for i in 0..COUNT {
+        rate(i, 2, 4);
+        inbox.changed(path(i), None);
+    }
+    let drain = || {
+        wake.try_recv().unwrap();
+        cx.update(|cx| model.update(cx, Viewer::apply_changes));
+    };
+    let start = Instant::now();
+    drain();
+    let first = start.elapsed();
+    let merged = cx.read(|cx| {
+        let view = model.read(cx);
+        assert_eq!(view.session.marks[COUNT - 1].rating, 4);
+        assert!(view.management.dirty.contains(&(COUNT - 1)));
+        view.session.visible.len()
+    });
+    println!("first={merged} elapsed_us={}", first.as_micros());
+    assert_eq!(merged, MARK_BATCH);
+    assert_eq!(wake.len(), 1);
+    // Selection and revisions can change before the next turn.
+    cx.update(|cx| model.update(cx, |v, _| v.session.selected = Some(COUNT - 2)));
+    rate(COUNT - 2, 4, 1);
+    rate(COUNT - 2, 3, 5);
+    drain();
+    cx.read(|cx| {
+        let view = model.read(cx);
+        assert_eq!(view.session.marks[COUNT - 2].revision, 4);
+        assert!(view.management.dirty.contains(&(COUNT - 2)));
+        assert_eq!(view.management.dirty.len(), MARK_BATCH * 2);
+    });
+    let _receiver = cx.update(|cx| model.update(cx, Viewer::receive_changes));
+    cx.run_until_parked();
+    assert!(wake.is_empty());
+    cx.read(|cx| {
+        let view = model.read(cx);
+        assert_eq!(view.session.marks[COUNT - 2].rating, 1);
+        assert_eq!(view.session.visible.len(), COUNT - 1);
+        assert_eq!(view.management.dirty.len(), COUNT);
+    });
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
 fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
     use crate::app::services::{Services, isolate_preview_registry};
     use gpui::{AppContext, px, size};
@@ -155,7 +243,7 @@ fn scans_elsewhere_refresh_picker_without_restarting_photo_summaries() {
     for name in ["b", "c", "b"] {
         inbox.scanned(name.into());
     }
-    let changes = inbox.take().unwrap();
+    let changes = inbox.take(None).unwrap();
     assert_eq!(changes.scanned.len(), 2);
     let revision = state.tag_revision;
     state.apply_scans(&changes.scanned, Some(Path::new("a")), Some(3));
@@ -168,7 +256,7 @@ fn scans_elsewhere_refresh_picker_without_restarting_photo_summaries() {
 
     inbox.scanned("a".into());
     inbox.scanned("b".into());
-    let changes = inbox.take().unwrap();
+    let changes = inbox.take(None).unwrap();
     state.apply_scans(&changes.scanned, Some(Path::new("a")), Some(3));
     assert_eq!(state.dirty, [3].into());
     assert_eq!(state.cursor, 0);
@@ -187,7 +275,7 @@ fn unknown_or_overflowing_scan_scope_keeps_full_refresh() {
     for i in 0..=SCAN_DIRECTORY_LIMIT {
         inbox.scanned(i.to_string().into());
     }
-    let changes = inbox.take().unwrap();
+    let changes = inbox.take(None).unwrap();
     assert_eq!(changes.scanned.len(), SCAN_DIRECTORY_LIMIT);
     state.cursor = 64;
     state.apply_scans(&changes.scanned, Some(Path::new("other")), None);

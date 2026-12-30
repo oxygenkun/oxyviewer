@@ -1700,18 +1700,7 @@ b = ["marking.rating5", "marking.colorGreen"]
             });
             // Moving the selection cancels the old details request. Consume
             // the same background projections as the production window.
-            let changes = cx.update(|cx| {
-                model.update(cx, |view, cx| {
-                    let updates = view.services.changes.clone();
-                    cx.spawn(async move |this, cx| {
-                        while updates.recv().await.is_ok() {
-                            if this.update(cx, crate::Viewer::apply_changes).is_err() {
-                                break;
-                            }
-                        }
-                    })
-                })
-            });
+            let changes = cx.update(|cx| model.update(cx, crate::Viewer::receive_changes));
             press(&mut cx, "v")?;
             cx.update(|cx| assert_eq!(model.read(cx).session.selected, Some(1)));
             wait(&mut cx, "combined file binding", |v| {
@@ -2893,18 +2882,7 @@ b = ["marking.rating5", "marking.colorGreen"]
         } else if stage == "grid" {
             let file = data.join("input.toml");
             let original = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
-            let changes = cx.update(|cx| {
-                model.update(cx, |view, cx| {
-                    let updates = view.services.changes.clone();
-                    cx.spawn(async move |this, cx| {
-                        while updates.recv().await.is_ok() {
-                            if this.update(cx, crate::Viewer::apply_changes).is_err() {
-                                break;
-                            }
-                        }
-                    })
-                })
-            });
+            let changes = cx.update(|cx| model.update(cx, crate::Viewer::receive_changes));
             std::fs::write(&file, "[grid]\ne = false\nv = 'invalid'").map_err(|e| e.to_string())?;
             wait(&mut cx, "rejected shortcuts", |v| {
                 !v.input_config.issues.is_empty()

@@ -834,15 +834,7 @@ pub fn run() -> Result<(), String> {
                                 cx,
                             );
                         }
-                        let changes = view.services.changes.clone();
-                        cx.spawn(async move |this, cx| {
-                            while changes.recv().await.is_ok() {
-                                if this.update(cx, Viewer::apply_changes).is_err() {
-                                    break;
-                                }
-                            }
-                        })
-                        .detach();
+                        view.receive_changes(cx).detach();
                         if !smoke && !perf {
                             view.check_roots(cx);
                         }
