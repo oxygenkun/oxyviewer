@@ -60,27 +60,31 @@ function scanSummary(rows, count) {
   const [summary] = reports;
   const { zoom_scan: mode, files, repeats = 1, embedded_at_exit: embeddedAtExit, zoom_us: zoom, directories_us: directories,
     index_us: index, embedded_us: embedded, tags_us: tags } = summary;
-  const loaded = mode === "scan";
+  const withTags = mode === "scan";
+  const indexing = withTags || mode === "index";
   // Earlier captures always staged one file per input and only reported
   // completion. An absent progress count cannot be interpreted as zero.
   const extended = "repeats" in summary;
-  const extra = extended ? (loaded ? 2 : 1) : 0;
-  const times = loaded ? [zoom, directories, index, embedded, tags] : [zoom];
+  const extra = extended ? (withTags ? 2 : 1) : 0;
+  const times = indexing ? [zoom, directories, index] : [zoom];
+  if (withTags) times.push(embedded, tags);
   if (reports.length !== 1 || summary !== rows.at(-2) || !Number.isSafeInteger(files) || files !== count * repeats ||
       !Number.isSafeInteger(repeats) || repeats < 1 || repeats > 1024 ||
-      (loaded && extended && (!Number.isSafeInteger(embeddedAtExit) || embeddedAtExit < 0 || embeddedAtExit > files)) ||
-      (!loaded && mode !== "control") || Object.keys(summary).length !== times.length + 2 + extra ||
+      (mode === "index" && !extended) ||
+      (withTags && extended && (!Number.isSafeInteger(embeddedAtExit) || embeddedAtExit < 0 || embeddedAtExit > files)) ||
+      (!indexing && mode !== "control") || Object.keys(summary).length !== times.length + 2 + extra ||
       times.some(time => !Number.isSafeInteger(time) || time < 0) ||
-      (loaded && (index < directories || tags < embedded))) {
+      (indexing && index < directories) || (withTags && tags < embedded)) {
     throw new Error("Invalid GPUI offscreen scan summary");
   }
   const frames = rows.filter(row => "offscreen" in row);
   const gaps = frames.slice(1).map((row, i) => elapsedMs(frames[i].trace_us, row.trace_us));
   const timed = gaps.length > 0 && gaps.every(Number.isFinite);
   return { mode, files, repeats, zoomMs: zoom / 1000,
-    ...(extended && loaded && { embeddedAtExit }),
-    ...(loaded && { directoriesMs: directories / 1000, indexMs: index / 1000, embeddedMs: embedded / 1000,
-      tagsMs: tags / 1000, drainMs: (Math.max(index, tags, zoom) - zoom) / 1000 }),
+    ...(extended && withTags && { embeddedAtExit }),
+    ...(indexing && { directoriesMs: directories / 1000, indexMs: index / 1000 }),
+    ...(withTags && { embeddedMs: embedded / 1000, tagsMs: tags / 1000 }),
+    ...(indexing && { drainMs: (Math.max(index, tags ?? 0, zoom) - zoom) / 1000 }),
     frameIntervalsMs: timed ? distribution(gaps) : null,
     intervalsOver50Ms: timed ? gaps.filter(ms => ms > 50).length : null };
 }

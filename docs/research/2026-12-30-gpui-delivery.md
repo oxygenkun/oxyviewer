@@ -837,3 +837,60 @@ does not establish equivalent behavior. The next discriminating
 check is separate indexing and tag reading with matched host load,
 keeping staging and inputs fixed. Until then retain existing admission
 and the original Full start time.
+
+## Separating indexing from tag reads
+
+Use [the same eight SSD files](#independent-hif-inputs-during-a-local-scan)
+and [one private copy per input](../PERF_E2E.md#放大时并行索引和标签扫描).
+The [offscreen probe](../../apps/desktop-gpui/src/diagnostics/offscreen/scan.rs)
+now accepts `OXY_GPUI_ZOOM_SCAN=index`. This mode registers the staged
+root, waits for the full index count and rejects unexpected manual tag
+progress. The same operation in `scan` also starts a manual tag scan.
+The control only stages files. Index versus control measures registration
+plus indexing. Scan versus index measures the incremental effect of tag
+reads during indexing. Neither requires a production scheduling change.
+A standalone tag scan on a previously registered root is a different
+workload.
+
+The [report](../../tests/perf/gpui-zoom-report.mjs) keeps modes separate,
+validates their required stages and omits tag fields for index-only runs.
+The original 20 reports covering 124 selections were identical after
+reprocessing. To check the probe alone use `zoom_scan_` in the GPUI
+quality tests and the Node pattern `offscreen scans|index-only zoom`.
+
+A single Release binary ran the three modes in both orders on local
+storage. Host pressure level was 1 and used swap was 2,331 MiB at
+all 12 process boundaries. Free disk was 1,299–1,309 MiB and one-minute
+load was 8.98–9.51. Times are ms except the ordinary queue maximum (µs).
+Frames are simulated. All 48 targets were covered, with no trace loss,
+unmatched jobs, outstanding reads or leases.
+
+| Run | First response | First native decode | Viewports in input order | Interval P95 | Over 50 ms | Peak RSS MiB | Queue max µs | Tags done | Drain |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0-ssd-control | 118.86 | 485 | 510.55, 162.55, 70.87, 19.73, 242.51, 180.71, 46.81, 19.44 | 28.316 | 2 | 1926.91 | 127 | — | — |
+| 1-ssd-index | 119.90 | 471 | 491.39, 157.37, 60.51, 19.86, 206.57, 190.51, 71.09, 19.19 | 29.845 | 2 | 1947.09 | 284 | — | 295.718 |
+| 2-ssd-scan | 147.37 | 488 | 514.19, 156.80, 85.85, 20.14, 214.21, 161.46, 46.37, 19.24 | 30.847 | 2 | 1930.61 | 210 | 1005.634 | 291.525 |
+| 3-ssd-scan | 114.05 | 477 | 493.80, 322.73, 84.05, 19.64, 219.37, 157.50, 50.53, 19.39 | 31.064 | 3 | 1939.23 | 82 | 648.439 | 292.051 |
+| 4-ssd-index | 114.10 | 454 | 484.23, 176.35, 68.07, 19.55, 216.66, 157.32, 42.04, 22.15 | 28.93 | 2 | 1929.28 | 73 | — | 291.804 |
+| 5-ssd-control | 120.07 | 482 | 501.45, 170.62, 65.21, 19.87, 219.00, 169.31, 68.68, 17.44 | 29.273 | 2 | 1930.22 | 47 | — | — |
+
+On the first viewport, index versus control was −19.16 and −17.22 ms.
+Scan versus index was +22.80 and +9.57 ms. Scan versus control was
++3.64 and −7.65 ms. Index completions in execution order arrived at
+3,638.006, 3,648.125, 3,738.945 and 3,566.117 ms. Both scans finished
+all eight tag reads during the zooms. CPU totals were 3.08, 3.09, 3.13,
+3.16, 3.00 and 3.00 s. Each run recorded 189,805 streamed bytes and
+245,349 cache write bytes through the observed paths.
+
+Keep the second viewport in run 3. It took 322.73 ms. The first tile
+merged 37.065 ms before its layer and the focus callback followed
+119.242 ms after that layer. Its ImageIO attempt took 205.054 ms to
+the first tile, close to the next index-only run's 210.666 ms. That
+sample calls for a window timing comparison if reproduced. It cannot
+justify changing decoder concurrency.
+
+This short sequence did not reproduce the earlier first-photo penalty
+against the control in both orders. Keep normal admission. Use the
+three-arm check after a change to index or tag scheduling. Preserve
+the earlier outliers for formal testing and keep the separate-volume,
+removable, person analysis and playback workloads open.

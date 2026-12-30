@@ -96,6 +96,28 @@ test("compares offscreen scans only with the same workload and reports the drain
   }
 });
 
+test("keeps index-only zoom timing separate from tag scans and controls", () => {
+  const start = "offscreen_zoom_start=after_open\n";
+  const timing = "files=8 repeats=2 zoom_us=1200000";
+  const indexed = `zoom_scan=index ${timing} directories_us=220000 index_us=1510000`;
+  const withLoad = line => start + log.replace("offscreen_finished", line + "\noffscreen_finished");
+  const read = line => gpuiZoomReport([withLoad(line)]).sessions[0].scan;
+  assert.deepEqual(read(indexed), {
+    mode: "index", files: 8, repeats: 2, zoomMs: 1200, directoriesMs: 220, indexMs: 1510,
+    drainMs: 310, frameIntervalsMs: null, intervalsOver50Ms: null,
+  });
+  assert.equal(read(indexed.replace("1510000", "520000")).drainMs, 0);
+  for (const invalid of [indexed.replace("1510000", "1"), indexed.replace(" index_us=1510000", ""),
+    indexed.replace("files=8 repeats=2", "files=4"), indexed.replace("index ", "scan "),
+    indexed + " tags_us=2000000", indexed + " embedded_at_exit=0"]) {
+    assert.throws(() => read(invalid), /scan/);
+  }
+  for (const other of [`zoom_scan=control ${timing}`,
+    indexed.replace("index ", "scan ") + " embedded_at_exit=8 embedded_us=300000 tags_us=900000"]) {
+    assert.throws(() => gpuiZoomReport([withLoad(indexed), withLoad(other)]), /mix.*scan/);
+  }
+});
+
 test("counts consecutive repeat inputs without inventing a second media selection", () => {
   const files = ["a", "a", "b", "b", "a"];
   const steps = [

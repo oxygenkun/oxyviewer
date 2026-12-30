@@ -12,8 +12,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Load {
+    Control,
+    Index,
+    IndexAndTags,
+}
+
 pub(super) struct Workload {
-    root: Option<PathBuf>,
+    root: PathBuf,
+    load: Load,
     files: usize,
     repeats: usize,
     embedded_at_exit: OnceCell<usize>,
@@ -76,10 +84,11 @@ impl Workload {
         else {
             return Err("OXY_GPUI_ZOOM_SCAN requires --perf-zoom --offscreen".into());
         };
-        let scan = match value.to_str() {
-            Some("control") => false,
-            Some("scan") => true,
-            _ => return Err("Expected OXY_GPUI_ZOOM_SCAN=control or scan".into()),
+        let load = match value.to_str() {
+            Some("control") => Load::Control,
+            Some("index") => Load::Index,
+            Some("scan") => Load::IndexAndTags,
+            _ => return Err("Expected OXY_GPUI_ZOOM_SCAN=control, index or scan".into()),
         };
         let repeats = match repeats {
             None => 1,
@@ -89,13 +98,13 @@ impl Workload {
                 .filter(|n| (1..=1024).contains(n))
                 .ok_or("Expected OXY_GPUI_ZOOM_SCAN_REPEATS between 1 and 1024")?,
         };
-        Self::stage(paths, profile, scan, repeats).map(Some)
+        Self::stage(paths, profile, load, repeats).map(Some)
     }
 
     fn stage(
         paths: &[PathBuf],
         profile: &Profile,
-        scan: bool,
+        load: Load,
         repeats: usize,
     ) -> Result<Self, String> {
         // Both arms stage identical files before opening the window. Never
@@ -119,7 +128,8 @@ impl Workload {
             }
         }
         Ok(Self {
-            root: scan.then_some(root),
+            root,
+            load,
             files,
             repeats,
             embedded_at_exit: OnceCell::new(),
@@ -128,9 +138,11 @@ impl Workload {
     }
 
     pub fn start(&self, app: &Arc<OxyApp>) -> Result<(), String> {
-        let Some(root) = self.root.clone() else {
+        if self.load == Load::Control {
             return Ok(());
-        };
+        }
+        let root = self.root.clone();
+        let scan_tags = self.load == Load::IndexAndTags;
         let core = Arc::clone(app);
         let events = Arc::clone(&self.events);
         app.runtime
@@ -140,7 +152,10 @@ impl Workload {
                     let [registered] = roots.as_slice() else {
                         return Err("Expected one isolated scan root".into());
                     };
-                    core.tag_scan.start(Some(registered.clone()))
+                    if scan_tags {
+                        core.tag_scan.start(Some(registered.clone()))?;
+                    }
+                    Ok(())
                 }) {
                     let _ = events.error.set(e);
                 }
@@ -159,33 +174,57 @@ impl Workload {
         let elapsed = |at: Instant| at.duration_since(start).as_micros();
         let zoom = elapsed(left);
         let repeats = self.repeats;
-        if self.root.is_none() {
+        if self.load == Load::Control {
             println!(
                 "zoom_scan=control files={} repeats={repeats} zoom_us={zoom}",
                 self.files
             );
             return Ok(true);
         }
-        // The event stream reports periodically. Freeze its last count on
-        // leaving the photos, before dispatching any frames during the drain.
-        let observed = self
-            .embedded_at_exit
-            .get_or_init(|| progress.embedded_count.load(Ordering::Relaxed));
-        let (Some(&(index, indexed)), Some(&(tags, scanned))) =
-            (progress.index.get(), progress.tags.get())
-        else {
+        // Freeze the last periodic count before dispatching frames during
+        // the drain. Index-only runs never report tag progress.
+        let observed = (self.load == Load::IndexAndTags).then(|| {
+            *self
+                .embedded_at_exit
+                .get_or_init(|| progress.embedded_count.load(Ordering::Relaxed))
+        });
+        let pending = || {
             if left.elapsed() > Duration::from_secs(60) {
-                return Err("Background zoom work did not finish".into());
+                Err("Background zoom work did not finish".into())
+            } else {
+                Ok(false)
             }
-            return Ok(false);
         };
-        if indexed != self.files || scanned != self.files {
+        let Some(&(index, indexed)) = progress.index.get() else {
+            return pending();
+        };
+        if indexed != self.files {
             return Err(format!(
-                "Expected {} background photos, indexed {indexed}, scanned {scanned}",
+                "Expected {} background photos, indexed {indexed}",
                 self.files
             ));
         }
         let directories = *progress.directories.get().ok_or("Missing index stage")?;
+        let Some(observed) = observed else {
+            if progress.tags.get().is_some() || progress.embedded.get().is_some() {
+                return Err("Unexpected tag scan during index replay".into());
+            }
+            println!(
+                "zoom_scan=index files={indexed} repeats={repeats} zoom_us={zoom} directories_us={} index_us={}",
+                elapsed(directories),
+                elapsed(index),
+            );
+            return Ok(true);
+        };
+        let Some(&(tags, scanned)) = progress.tags.get() else {
+            return pending();
+        };
+        if scanned != self.files {
+            return Err(format!(
+                "Expected {} background photos, scanned {scanned}",
+                self.files
+            ));
+        }
         let embedded = *progress.embedded.get().ok_or("Missing tag stage")?;
         println!(
             "zoom_scan=scan files={indexed} repeats={repeats} embedded_at_exit={observed} zoom_us={zoom} directories_us={} index_us={} embedded_us={} tags_us={}",
@@ -200,15 +239,25 @@ impl Workload {
 
 #[test]
 fn zoom_scan_registers_only_the_staged_photos_and_waits_for_both_events() {
+    check_load(Load::IndexAndTags);
+}
+
+#[test]
+fn zoom_scan_index_finishes_without_starting_a_tag_read() {
+    check_load(Load::Index);
+}
+
+#[cfg(test)]
+fn check_load(load: Load) {
     let input = tempfile::tempdir().unwrap();
     let path = input.path().join("test.jpg");
     image::RgbImage::new(20, 10).save(&path).unwrap();
     let profile = Profile::new(true).unwrap();
-    let scan = Workload::stage(&[path.clone(), path.clone()], &profile, true, 3).unwrap();
+    let scan = Workload::stage(&[path.clone(), path.clone()], &profile, load, 3).unwrap();
     assert_eq!(scan.files, 6);
     // Updating a private file must never modify the supplied original.
     let original = std::fs::read(&path).unwrap();
-    let root = scan.root.as_ref().unwrap();
+    let root = &scan.root;
     std::fs::write(root.join("2.jpg"), b"private").unwrap();
     assert_eq!(std::fs::read(root.join("0.jpg")).unwrap(), b"private");
     assert_eq!(std::fs::read(&path).unwrap(), original);
@@ -226,17 +275,26 @@ fn zoom_scan_registers_only_the_staged_photos_and_waits_for_both_events() {
         let ready = scan.finished(start, Some(start)).unwrap();
         assert_eq!(
             ready,
-            scan.events.index.get().is_some() && scan.events.tags.get().is_some()
+            scan.events.index.get().is_some()
+                && (load == Load::Index || scan.events.tags.get().is_some())
         );
         if ready {
             break;
         }
     }
     assert!(!scan.finished(start, None).unwrap());
-    assert_eq!(scan.events.embedded_count.load(Ordering::Relaxed), 6);
-    assert_eq!(scan.embedded_at_exit.get(), Some(&0));
+    if load == Load::Index {
+        assert!(scan.events.embedded.get().is_none() && scan.events.tags.get().is_none());
+        assert!(!app.tag_scan.status().running);
+    } else {
+        assert_eq!(scan.events.embedded_count.load(Ordering::Relaxed), 6);
+    }
+    assert_eq!(
+        scan.embedded_at_exit.get(),
+        (load == Load::IndexAndTags).then_some(&0)
+    );
     let registered = app.library_service.roots().unwrap();
-    assert_eq!(registered, [scan.root.unwrap().canonicalize().unwrap()]);
+    assert_eq!(registered, [scan.root.canonicalize().unwrap()]);
     assert_eq!(std::fs::read_dir(input.path()).unwrap().count(), 1);
     assert!(app.shutdown(Duration::from_secs(3)));
 }
