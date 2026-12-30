@@ -438,6 +438,8 @@ Windows FFmpeg 可以交付大于 1024² 的原生网格块。按本次会话已
 UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-heif-delivery.md#queueing-completion-after-the-last-tile)
 不携带像素，可排在所有瓦片之后的空槽位中。通道满 24 项仍等待，不能越过瓦片。
 队列满时，切换选择、关闭接收端和退出都能结束发送等待。
+重置单图或关闭窗口时，[先关闭旧 Full 通道](research/2026-12-31-gpui-revisions.md#pending-full-tiles)，
+再以非阻塞方式丢弃尚未合并的消息。即使旧接收任务还持有通道，也不能等它调度后才释放排队像素。
 开启追踪才在成功发送后[按队尾的实际像素尺寸采样](research/2026-12-30-gpui-return.md#measuring-pending-full-tiles)。
 [发送前的容量](research/2026-12-30-gpui-return.md#before-sending-a-tile)只合并同一时刻仍在队列和工作线程中持有的缓冲。
 取消可以发生在首块发出前。不要把预制或原生交接的像素作为新分配，也不要与成功发送后的值相加。

@@ -549,6 +549,7 @@ impl Viewer {
         }
         self.closing = Some(false);
         self.grid.close_thumbnail_replies();
+        self.loupe.close_full_updates();
         // Remove the window immediately but keep the event loop alive for the
         // join. GPUI's on_app_quit budget is too short for in-flight native work.
         cx.set_quit_mode(QuitMode::Explicit);

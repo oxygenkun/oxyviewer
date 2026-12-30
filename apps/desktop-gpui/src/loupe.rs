@@ -149,6 +149,16 @@ pub struct Loupe {
 }
 
 impl Loupe {
+    pub(crate) fn close_full_updates(&mut self) {
+        // The detached UI task still owns a receiver. Close first to stop
+        // the worker, then release the bounded queue of never-drawn images
+        // even if the sender already closed it.
+        if let Some(updates) = self.full_updates.take() {
+            updates.close();
+            while updates.try_recv().is_ok() {}
+        }
+    }
+
     // The filmstrip can refill after the thumbnail arrives but before
     // the next draw resolves Space into a zoom level.
     fn zoom_requested(&self, zoom: bool) -> bool {
@@ -749,6 +759,7 @@ impl Viewer {
     }
 
     pub fn reset_loupe(&mut self, cx: &mut Context<Self>) {
+        self.loupe.close_full_updates();
         self.release_interim(cx);
         self.video = None;
         self.gallery_video = false;
@@ -1388,6 +1399,38 @@ impl Viewer {
 mod tests {
     use super::*;
 
+    #[test]
+    fn closing_full_updates_releases_queued_tiles_before_the_receiver_runs() {
+        let (tx, detached) = async_channel::bounded(full::SMALL_TILE_SLOTS);
+        let mut loupe = Loupe {
+            full_updates: Some(detached.clone()),
+            ..Default::default()
+        };
+        let mut images = Vec::new();
+        for i in 0..full::SMALL_TILE_SLOTS {
+            let frame = image::Frame::new(image::RgbaImage::new(512, 512));
+            let image = Arc::new(gpui::RenderImage::new([frame]));
+            images.push(Arc::downgrade(&image));
+            tx.try_send(Update::Pixels(Tile {
+                x: (i % 6) as u32 * 512,
+                y: (i / 6) as u32 * 512,
+                w: 512,
+                h: 512,
+                image,
+            }))
+            .unwrap();
+        }
+        drop(tx);
+        assert!(images.iter().all(|image| image.strong_count() == 1));
+        loupe.close_full_updates();
+        assert!(images.iter().all(|image| image.strong_count() == 0));
+        assert!(loupe.full_updates.is_none());
+        assert!(matches!(
+            detached.try_recv(),
+            Err(async_channel::TryRecvError::Closed)
+        ));
+    }
+
     #[cfg(feature = "quality-check")]
     #[test]
     fn zoom_draw_merges_a_ready_focus_batch_before_the_receiver_runs() {
@@ -1498,8 +1541,12 @@ mod tests {
                 view.receive_full(Instant::now(), next, cx);
             });
         });
-        assert!(old.try_send(Update::Begin(1, 1)).is_ok());
+        assert!(matches!(
+            old.try_send(Update::Begin(1, 1)),
+            Err(async_channel::TrySendError::Closed(_))
+        ));
         cx.run_until_parked();
+        assert_eq!(old.receiver_count(), 0);
         cx.update(|cx| {
             model.update(cx, |view, cx| {
                 assert!(view.loupe.size.is_none());

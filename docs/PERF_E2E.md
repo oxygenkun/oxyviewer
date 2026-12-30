@@ -940,7 +940,9 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 在同一构建下单选 `mark_budget_` 和 `zoom_draw_merges_a_ready_focus_batch`。
 前者检查两种刷新周期的预算计算、选中项和配置插队、等待中的修订替换、绘制与无绘制恢复，
 以及[切图时复核积压](research/2026-12-30-gpui-focus.md#a-changed-selection-while-marks-wait)、排空后无额外唤醒和部分交付后保留原期限。
-后者检查焦点瓦片和标签同时就绪时的领取顺序。这些检查不需要相机照片，不能代替实机刷新率对照。
+后者检查焦点瓦片和标签同时就绪时的领取顺序，以及重置后旧通道拒收、新通道继续交付。
+默认工作区测试已含 `closing_full_updates` 的 24 MiB 队列释放检查。
+这些检查不需要相机照片，不能代替实机刷新率对照。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \

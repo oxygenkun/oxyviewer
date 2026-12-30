@@ -293,6 +293,9 @@ consumer. The frame must match the declared layout and fit the existing
 256 MiB assembly limit. Per-tile sharpening, unsharpened sessions, other
 layouts and WebView reads keep separate tile payloads. The GPUI queue
 still holds at most 24 MiB of pending pixel data.
+On a Loupe reset or window close, GPUI [closes the old Full channel](research/2026-12-31-gpui-revisions.md#pending-full-tiles)
+and discards its queued updates before the pending receive task runs.
+Already drawn tiles follow the existing texture retirement path.
 On [Windows](research/2026-12-30-windows-browse.md), FFmpeg can publish JPEG
 grid cells larger than the nominal 1024 px tile. GPUI lowers the slot count
 to fit the largest cell seen in the session. A cell larger than the entire
