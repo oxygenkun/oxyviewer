@@ -373,6 +373,14 @@ impl RenderQueue {
                     writes.bytes,
                 )
                 .expect("write to trace string");
+            } else if let Some(writes) = cancellation.tiff_partial_writes() {
+                write!(
+                    line,
+                    " tiff_partial_write_us={} tiff_partial_write_bytes={}",
+                    writes.elapsed.as_micros(),
+                    writes.bytes,
+                )
+                .expect("write to trace string");
             }
             line
         });

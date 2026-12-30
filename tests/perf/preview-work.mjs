@@ -93,6 +93,37 @@ function tiffTimings(start, end) {
   return { tiff, ...(us <= tiff.encodeUs && bytes > 0 && { tiffWrites: { us, bytes } }) };
 }
 
+// An abandoned PNG reports all writes before it stopped, including work
+// before cancellation. Charge its original enqueue once, regardless of joins.
+function partialTiffWrites(rows, requests, admissions, group) {
+  const ends = rows.filter(row => row.event === "end" && row.cancelled === "true" && "tiff_partial_write_us" in row);
+  if (!ends.length) return;
+  const jobs = new Set(ends.map(row => row.job));
+  const spans = Map.groupBy(rows.filter(row => jobs.has(row.job) &&
+    (row.event === "start" || row.event === "end")), row => row.job);
+  const owners = Map.groupBy(rows.filter(row =>
+    ["enqueue", "hit", "join_pending", "join_active"].includes(row.event)), row => row.id);
+  for (const end of ends) {
+    const span = spans.get(end.job);
+    const start = span.find(row => row.event === "start");
+    const enqueue = admissions.get(end.job);
+    const request = requests.get(enqueue?.id);
+    if (!isU64(end.job) || span.length !== 2 || start?.level !== "Full" || request?.level !== "Full" ||
+        !enqueue?.id || enqueue.id === "other" || owners.get(enqueue.id)?.length !== 1 ||
+        [request, enqueue, start, end].some(row => row.malformed) ||
+        Object.keys(end).some(key => key.startsWith("tiff_") && !key.startsWith("tiff_partial_"))) continue;
+    const requested = quantity(request.us), queued = quantity(enqueue.queued_us);
+    const begin = quantity(start.us), finish = quantity(end.us);
+    const us = quantity(end.tiff_partial_write_us), bytes = quantity(end.tiff_partial_write_bytes);
+    if (!(requested <= begin && us <= finish - begin) || bytes === undefined ||
+        ("queued_us" in enqueue && !(requested <= queued && queued <= begin))) continue;
+    const totals = group(request).tiffPartialWrites ??= { jobs: 0, bytes: 0, us: 0 };
+    totals.jobs++;
+    totals.bytes += bytes;
+    totals.us += us;
+  }
+}
+
 // Full sessions and file producers use the same workers. Compute the time
 // all slots spent on cancelled work once, then intersect each selected
 // producer's wait with it. An overlap of individual tails can span many waits.
@@ -717,7 +748,11 @@ export function summarizeTrace(lines, thumbnailStarts) {
       }
     }
   }
+  if (footer[0]?.dropped === "0" && !footer[0].malformed) partialTiffWrites(rows, requests, admissions, group);
   for (const stats of Object.values(groups)) {
+    if (stats.tiffPartialWrites && !Object.values(stats.tiffPartialWrites).every(Number.isSafeInteger)) {
+      delete stats.tiffPartialWrites;
+    }
     for (const field of ["queueWaitUs", "mediaCallUs", "tailsUs", "workerUs", "consumersAtEnd",
       "startToSourceUs", "startToDecodeUs", "sourceToDecodeUs", "interimToDecodeUs", "decodeMs", "decodeGateWaitMs"]) {
       stats[field] = distribution(stats[field]);

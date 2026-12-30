@@ -232,13 +232,40 @@ pub(super) fn stage_full(
 
 // Measure below BufWriter. Small header writes can stay in memory until
 // the next chunk. Only the worker that owns this file updates its counts.
-struct PngFile {
+struct PngFile<'a> {
     file: File,
+    token: &'a CancellationToken,
     writes: Option<TiffWrites>,
 }
 
-impl Write for PngFile {
+impl<'a> PngFile<'a> {
+    fn create(
+        destination: &Path,
+        token: &'a CancellationToken,
+    ) -> std::io::Result<BufWriter<Self>> {
+        Ok(BufWriter::new(Self {
+            file: File::create_new(destination)?,
+            token,
+            writes: token.tiff_probe().map(|_| TiffWrites::default()),
+        }))
+    }
+}
+
+impl Drop for PngFile<'_> {
+    fn drop(&mut self) {
+        if let (Some(writes), Some(t)) = (self.writes, self.token.tiff_probe()) {
+            let _ = t.writes.set(writes);
+        }
+    }
+}
+
+impl Write for PngFile<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        // Both PNG and BufWriter may flush on drop, after the row loop
+        // observed cancellation. Interrupted would make write_all retry.
+        if self.token.is_cancelled() {
+            return Err(std::io::Error::other("TIFF output cancelled"));
+        }
         let Some(writes) = &mut self.writes else {
             return self.file.write(buf);
         };
@@ -263,15 +290,35 @@ fn write_full(
     check_cancelled(cancellation)?;
     let mut facts = facts(frame)?;
     let size = facts.display_dimensions.0;
+    let encoded = stream_png(frame, size, destination, cancellation);
+    // Cancellation during a file write can surface as an encoder error.
+    check_cancelled(cancellation)?;
+    encoded?;
+    if frame.orientation != 1 {
+        facts.processing.push(ImageOperation::Orient {
+            exif: frame.orientation,
+        });
+    }
+    facts.processing.push(ImageOperation::Encode {
+        format: "png".into(),
+    });
+    facts.byte_integrity = ByteIntegrity::Reencoded;
+    facts.encoded_dimensions = EncodedDimensions(size);
+    facts.exif_orientation = 1;
+    Ok(facts)
+}
+
+fn stream_png(
+    frame: &Frame<'_>,
+    size: crate::types::PixelDimensions,
+    destination: &Path,
+    cancellation: &CancellationToken,
+) -> Result<(), MediaError> {
     let mut info = png::Info::with_size(size.width, size.height);
     info.color_type = png::ColorType::Rgb;
     info.icc_profile = frame.icc.map(Cow::Borrowed);
     let error = |e: png::EncodingError| MediaError::CacheArtifact(e.to_string());
-    let timing = cancellation.tiff_probe();
-    let mut output = BufWriter::new(PngFile {
-        file: File::create_new(destination)?,
-        writes: timing.map(|_| TiffWrites::default()),
-    });
+    let mut output = PngFile::create(destination, cancellation)?;
     let mut encoder = png::Encoder::with_info(&mut output, info).map_err(error)?;
     encoder.set_compression(png::Compression::Fastest);
     encoder.set_filter(png::Filter::Up);
@@ -285,22 +332,7 @@ fn write_full(
     stream.finish().map_err(error)?;
     writer.finish().map_err(error)?;
     output.flush()?;
-    if let (Some(t), Some(writes)) = (timing, output.get_ref().writes) {
-        let _ = t.writes.set(writes);
-    }
-    check_cancelled(cancellation)?;
-    if frame.orientation != 1 {
-        facts.processing.push(ImageOperation::Orient {
-            exif: frame.orientation,
-        });
-    }
-    facts.processing.push(ImageOperation::Encode {
-        format: "png".into(),
-    });
-    facts.byte_integrity = ByteIntegrity::Reencoded;
-    facts.encoded_dimensions = EncodedDimensions(size);
-    facts.exif_orientation = 1;
-    Ok(facts)
+    Ok(())
 }
 
 // The validated strip is exactly width × height × 3 bytes. Rotated images
@@ -525,6 +557,7 @@ mod tests {
             assert!(stages.is_sorted());
             assert!(writes.elapsed <= stages[4] - stages[3]);
             assert!(writes.bytes > 0);
+            assert_eq!(token.tiff_partial_writes(), None);
             assert!((stages[2]..=stages[3]).contains(&token.source_started_at().unwrap()));
             assert_eq!(token.decode_started_at(), None);
             let hit = CancellationToken::timed();
@@ -545,6 +578,51 @@ mod tests {
                     assert_eq!(token.tiff_full_stages(), None);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cancelled_png_writer_drops_the_partial_chunk_without_a_final_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.png");
+        let token = CancellationToken::timed();
+        {
+            let mut output = PngFile::create(&path, &token).unwrap();
+            let mut encoder = png::Encoder::new(&mut output, 128, 64);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header().unwrap();
+            let mut stream = writer.stream_writer_with_size(64 * 1024).unwrap();
+            stream.write_all(&[25; 128 * 3]).unwrap();
+            assert_eq!(path.metadata().unwrap().len(), 0);
+            token.cancel();
+        }
+        assert_eq!(path.metadata().unwrap().len(), 0);
+        assert_eq!(token.tiff_partial_writes(), Some(TiffWrites::default()));
+        assert_eq!(token.tiff_full_stages(), None);
+    }
+
+    #[test]
+    fn cancelled_png_writer_counts_only_chunks_already_written() {
+        let dir = tempfile::tempdir().unwrap();
+        for timed in [true, false] {
+            let path = dir.path().join(format!("{timed}.png"));
+            let token = if timed {
+                CancellationToken::timed()
+            } else {
+                CancellationToken::default()
+            };
+            let mut output = PngFile::create(&path, &token).unwrap();
+            output.write_all(&[7; 64 * 1024]).unwrap();
+            output.flush().unwrap();
+            output.write_all(&[8; 64]).unwrap();
+            token.cancel();
+            assert!(output.flush().is_err());
+            drop(output);
+            assert_eq!(path.metadata().unwrap().len(), 64 * 1024);
+            assert_eq!(
+                token.tiff_partial_writes().map(|w| w.bytes),
+                timed.then_some(64 * 1024)
+            );
         }
     }
 

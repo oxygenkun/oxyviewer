@@ -431,7 +431,7 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.85 秒，GPUI 211 项、Core 42 项和媒体层 29 项通过，
+沿用工作区的构建配置。复用编译产物时本机用时 2.37 秒，GPUI 211 项、Core 42 项和媒体层 31 项通过，
 23 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
@@ -469,7 +469,7 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
 ```
 
 只改离线解析时，可直接运行 `node --test tests/perf/{gpui-zoom-report,preview-work,zoom-smoke}.test.mjs`
-或按需选其中一个文件。在 Bash 或 Zsh 下三组共 117 项，无需打开应用或编译。
+或按需选其中一个文件。在 Bash 或 Zsh 下三组共 119 项，无需打开应用或编译。
 [同帧切图与滚轮](research/2026-12-30-gpui-neighbors.md#a-gesture-between-navigation-and-layout)
 沿用 `pnpm gpui:quality` 的胶片栏场景。
 
@@ -1577,6 +1577,11 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   RAW 显影和 HDR、HEIF 预览与转码，记录的是首次尝试。直接交付原图或机内 JPEG、
   从缓存派生以及未布点的后端可能缺少一项或两项。独立 HEIF 会话另计。
   大幅 TIFF、HSP 也记录打开源映射的时刻。直接读取未压缩 RGB 条带时没有原生解码入口。
+- [大幅 TIFF 写到一半取消](research/2026-12-30-gpui-neighbors.md#stopping-a-partial-tiff-write)时，
+  `groups.neighbor.tiffPartialWrites` 按最初入队的预读任务统计作业数 `jobs`、累计写入的
+  `bytes` 和底层写调用的累计耗时 `us`。其他优先级看各自分组。共享生产按作业计一次。
+  统计包括取消前已经写入的内容。未生成暂存文件、任务无法关联或追踪丢行时不补零。
+  成功发布的写入另见 `producer.tiffWrites`。
 - macOS RAW 邻图取消后，如果选中请求使用已完成的显影并成功发布，结束事件带
   `reused_raw_job`。在同一进程中核对原解码、取消、当前 Full 和发布编号。
   [GPUI 时间线](research/2026-12-29-native-browse.md#tracing-reused-development)用

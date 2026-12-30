@@ -149,6 +149,16 @@ impl CancellationToken {
         Some((stages, *t.writes.get()?))
     }
 
+    /// Logical output discarded when cancellation interrupted PNG streaming.
+    pub fn tiff_partial_writes(&self) -> Option<TiffWrites> {
+        let t = self.timings.as_ref()?.tiff.get()?;
+        if self.is_cancelled() && t.written.get().is_none() {
+            t.writes.get().copied()
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn start_source(&self) {
         if let Some(timings) = &self.timings {
             timings.source.get_or_init(Instant::now);

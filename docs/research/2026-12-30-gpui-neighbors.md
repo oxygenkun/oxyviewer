@@ -613,3 +613,35 @@ Preview reserve 405,171,888 bytes together, and Z6 needs 269,585,584.
 Both exceed the 268,435,456 byte budget. The first selected Preview
 could wait for the entire conversion. The [RAW transfer](2026-12-29-native-browse.md#selecting-a-raw-during-development)
 requires a live, independently validated foreground consumer.
+
+## Stopping a partial TIFF write
+
+At `31446cca` the row loop checked for cancellation. On early return
+both the PNG writer and the buffered file could still flush. Feed one
+row to a 128 × 64 RGB stream, check the file is empty and cancel
+before dropping the stream. The resulting file grew to 83 bytes.
+With a cancellation check immediately before the file write, it stays
+empty. After a completed 64 KiB write and 64 more buffered bytes,
+cancellation leaves the length at 64 KiB with and without tracing.
+In-flight OS calls can still finish. The encoder returns cancellation
+to its caller, and the private output is discarded. The normal write
+path retains its buffer, filter, compression and final flush.
+
+Repeat the Z50 to D850 switch above three times at 500 ms. Use an
+independent GPUI Release process each time. Record actual writes
+from the original preload, including bytes accepted before cancellation.
+These bytes are a cost of the abandoned attempt. They do not measure
+the bytes avoided by the cancellation check. Each selected request
+still wrote 71,150,465 bytes. No lease, active read, job or dropped
+event remained at shutdown.
+
+| Trial | Abandoned file bytes | Write µs | Cancel to worker exit µs | Zoom response ms | Viewport ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 38,935,834 | 20,148 | 3,553 | 22.65 | 788.56 |
+| 2 | 38,280,354 | 20,048 | 3,815 | 25.03 | 770.11 |
+| 3 | 46,015,018 | 21,768 | 3,370 | 24.75 | 763.82 |
+
+The earlier run saw 11,396 process page faults and had no partial-write
+counter. The new three saw 636, 0 and 0. These runs cannot establish
+a zoom speedup or a reduction in total writes. The controlled regression
+isolates the extra flush on cancellation.

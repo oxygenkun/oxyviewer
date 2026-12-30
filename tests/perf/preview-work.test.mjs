@@ -619,6 +619,45 @@ test("keeps TIFF staging writes inside the encoding interval and out of the phas
   assert.ok(!("tiff" in invalid) && !("tiffWrites" in invalid));
 });
 
+test("counts partial TIFF staging writes once under the producer's original priority", () => {
+  const lines = nativeTrace(
+    "10 event=request id=web level=Full priority=Preload",
+    "30 event=start job=7 level=Full priority=Loupe",
+    "31 event=enqueue id=web job=7 queued_us=20",
+    "40 event=request id=full-2 level=Full priority=Loupe",
+    "50 event=join_active id=full-2 job=7",
+    "80 event=end job=7 cancelled=true tail_us=Some(1) tiff_partial_write_us=20 tiff_partial_write_bytes=456",
+    "90 event=request id=neighbor-1-1-2 level=Full priority=Preload",
+    "92 event=enqueue id=neighbor-1-1-2 job=8 queued_us=91",
+    "93 event=start job=8 level=Full",
+    "95 event=end job=8 cancelled=true tiff_partial_write_us=0 tiff_partial_write_bytes=0",
+  );
+  const { groups } = summarizeTrace(lines);
+  assert.deepEqual(groups.neighbor.tiffPartialWrites, { jobs: 2, us: 20, bytes: 456 });
+  assert.ok(!("tiffPartialWrites" in groups.selected));
+  assert.ok(!("tiff" in nativeZoomSessions(lines).full.get("full-2").producer));
+  assert.ok(!("tiffPartialWrites" in summarizeTrace(lines.with(-1, "preview_trace dropped=1")).groups.neighbor));
+});
+
+test("requires a complete unambiguous cancelled Full job for partial TIFF writes", () => {
+  const rows = tiffProducer.slice(0, 3);
+  const end = "400 event=end job=7 cancelled=true tiff_partial_write_us=300 tiff_partial_write_bytes=100";
+  const read = lines => summarizeTrace(nativeTrace(...lines)).groups.selected.tiffPartialWrites;
+  assert.deepEqual(read([...rows, end]), { jobs: 1, bytes: 100, us: 300 });
+  for (const [from, to] of [["true", "false"], ["300", "301"], ["300", "-1"], ["=100", "=1.1"],
+    ["=100", "=9007199254740992"], [" tiff_partial_write_bytes=100", ""]]) {
+    assert.equal(read([...rows, end.replace(from, to)]), undefined);
+  }
+  for (const invalid of [[...rows, end, end], [...rows, rows[2], end], [...rows, rows[1], end],
+    [rows[0], rows[2], end], [...rows, end + " tiff_partial_write_us=5"],
+    [...rows, rows[1].replace("job=7", "job=9"), end], [...rows.with(1, rows[1].replace("queued_us=40", "queued_us=101")), end],
+    [...rows, end + " tiff_stage_us=123"], [...rows.map(line => line.replace("level=Full", "level=Preview")), end]]) {
+    assert.equal(read(invalid), undefined);
+  }
+  const next = [...rows, end].map(line => line.replace("loupe-3", "loupe-4").replace("job=7", "job=8"));
+  assert.equal(read([...rows, end.replace("=100", "=9007199254740991"), ...next]), undefined);
+});
+
 const storeEvents = [
   "100 event=heif_request id=full-7 generation=8 purpose=Selected",
   "130 event=session_start id=full-7",
