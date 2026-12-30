@@ -108,6 +108,36 @@ pub(super) fn full(
 }
 
 #[cfg(target_os = "macos")]
+fn transcode_frame(
+    frame: &hsp::Frame<'_>,
+    destination: &Path,
+    priority: DecodePriority,
+    cost: usize,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(), MediaError> {
+    use crate::backends::apple_image_io::JpegWriter;
+
+    // Never wait for one resource while holding the other. If ImageIO is
+    // busy, sleep on its cancellable lock and rejoin at the original priority.
+    let (_permit, writer) = loop {
+        let permit = crate::decode_control::acquire_conversion(priority, cost, cancelled)?;
+        if let Some(writer) = JpegWriter::try_acquire() {
+            break (permit, writer);
+        }
+        drop(permit);
+        drop(JpegWriter::acquire(cancelled)?);
+    };
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    let wrapped = hsp::heif::wrap(frame).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    writer.transcode(&wrapped, destination, 95)
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn full(
     path: &Path,
     cache_dir: &Path,
@@ -115,7 +145,6 @@ pub(super) fn full(
     cancellation: &CancellationToken,
 ) -> Result<crate::types::PreviewResult, MediaError> {
     use crate::{
-        backends::apple_image_io,
         cache::{ArtifactRequirement, DetailRequirement},
         pipeline::{
             artifact::{ArtifactCache, applied_srgb, applied_srgb_requirement},
@@ -162,17 +191,9 @@ pub(super) fn full(
                 // only while producing the JPEG, after staging its output.
                 let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
                 let destination = artifacts.temporary_jpeg()?;
-                {
-                    let _permit =
-                        crate::decode_control::acquire_conversion(priority, cost, &|| {
-                            cancellation.is_cancelled()
-                        })?;
-                    let wrapped = hsp::heif::wrap(&frame)
-                        .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
-                    apple_image_io::transcode_jpeg_bytes(&wrapped, &destination, 95, &|| {
-                        cancellation.is_cancelled()
-                    })?;
-                }
+                transcode_frame(&frame, &destination, priority, cost, &|| {
+                    cancellation.is_cancelled()
+                })?;
                 if cancellation.is_cancelled() {
                     if let Some(stage) = &stage {
                         stage.offer(generation, destination, None);
@@ -225,6 +246,69 @@ pub(super) fn full(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires the S5 HSP fixture and exclusive conversion slots (--test-threads=1)"]
+    fn hsp_full_waits_for_the_writer_without_reserving_conversion_space() {
+        use crate::{backends::apple_image_io::JpegWriter, decode_control};
+        use std::cell::Cell;
+
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/_PAN0301.HSP");
+        let input = MediaInput::open(&path).unwrap();
+        let frame = hsp::probe(input.bytes()).unwrap();
+        let cost = pixels::estimate(frame.encoded.0, 8, frame.hevc.len() as u64).unwrap();
+        let output = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
+        let run = |cancelled: &dyn Fn() -> bool| {
+            transcode_frame(
+                &frame,
+                output.path(),
+                DecodePriority::Background,
+                cost,
+                &cancelled,
+            )
+        };
+
+        // A different HEIF session owns ImageIO. Ignore cancellation checks
+        // inside the admission mutex and stop on the next writer poll.
+        let writer = JpegWriter::acquire(&|| false).unwrap();
+        let waiting = Cell::new(None);
+        let result = run(&|| {
+            let Some(usage) = decode_control::conversion_usage() else {
+                return false;
+            };
+            waiting.replace(Some(usage)).is_some()
+        });
+        drop(writer);
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(output.as_file().metadata().unwrap().len(), 0);
+        assert_eq!(decode_control::conversion_usage(), Some((0, 0)));
+        assert_eq!(waiting.get(), Some((0, 0)), "HSP Full charge {cost}");
+
+        // On retry, release the writer at its first poll. The last check
+        // before ImageIO must see the original priority and the full charge.
+        let writer = Cell::new(Some(JpegWriter::acquire(&|| false).unwrap()));
+        let running = Cell::new(None);
+        run(&|| {
+            if let Some(usage) = decode_control::conversion_usage() {
+                drop(writer.take());
+                running.set(Some(usage));
+            }
+            false
+        })
+        .unwrap();
+        assert_eq!(running.get(), Some((1, cost)));
+        assert_eq!(
+            decode_control::LAST_CONVERSION_PRIORITY.take(),
+            Some(DecodePriority::Background)
+        );
+        assert_eq!(decode_control::conversion_usage(), Some((0, 0)));
+        assert_eq!(
+            image::image_dimensions(output.path()).unwrap(),
+            (5984, 4000)
+        );
+    }
 
     #[test]
     fn hsp_thumbnail_fits_the_camera_preview_workspace() {

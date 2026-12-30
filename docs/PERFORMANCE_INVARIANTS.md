@@ -126,6 +126,8 @@
   释放请求锁后再取得前台保护。已撤回的选中订阅不能为后台邻图提级。
 - [TIFF 和 HSP](research/2026-12-29-browse-admission.md#tiff-and-hsp-conversion-priority)沿用分派时的转换优先级。
   预读 Full 不得以当前图优先级排队。macOS 的 HSP 和 HEIF 在等待转码锁时、取锁后都要复查取消。
+  [HSP 等待 ImageIO 写锁](research/2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)前先归还转换许可，
+  唤醒后不持写锁等待许可。按原优先级重新申请，两者都可用时才封装 HEVC，原生调用返回前保留许可。
   [大 TIFF 缩略图发布时](research/2026-12-30-gpui-neighbors.md#conversion-space-while-publishing-a-thumbnail)
   只有在缩放和编码缓冲区释放、PNG 已移入最终的共享缓冲区后才缩减预约。保留原文件映射和 PNG 的
   字节额度及原有槽位，等发布返回再归还。不得提前放行仍在使用的内存。

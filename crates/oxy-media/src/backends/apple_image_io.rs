@@ -350,7 +350,7 @@ pub fn write_jpeg(
 ) -> Result<(), MediaError> {
     // A delayed display write can lose its selection while an HSP or HEIF
     // transcode owns ImageIO. Leave the Full worker available on cancellation.
-    let _guard = crate::decode_control::acquire_file_lock(&HEIF_TRANSCODE_LOCK, cancelled)?;
+    let _writer = JpegWriter::acquire(cancelled)?;
     let converted;
     let rgba = if let Some(rgba) = image.as_rgba8() {
         rgba
@@ -396,7 +396,7 @@ pub fn transcode_jpeg(
     transcode_jpeg_bytes(input.bytes(), destination, quality, cancelled)
 }
 
-pub(crate) fn transcode_jpeg_bytes(
+fn transcode_jpeg_bytes(
     source_bytes: &[u8],
     destination: &Path,
     quality: u8,
@@ -404,24 +404,50 @@ pub(crate) fn transcode_jpeg_bytes(
 ) -> Result<(), MediaError> {
     // The previous writer may outlast the selection. Recheck on handoff
     // before committing to a synchronous ImageIO call.
-    let _guard = crate::decode_control::acquire_file_lock(&HEIF_TRANSCODE_LOCK, cancelled)?;
-    let destination_bytes = destination.as_os_str().as_bytes();
-    let status = unsafe {
-        oxy_apple_image_io_transcode_jpeg(
-            source_bytes.as_ptr(),
-            source_bytes.len(),
-            destination_bytes.as_ptr(),
-            destination_bytes.len(),
-            quality,
-        )
-    };
-    if status != 0 {
-        return Err(native_error(format!("native stage {status}")));
+    JpegWriter::acquire(cancelled)?.transcode(source_bytes, destination, quality)
+}
+
+pub(crate) struct JpegWriter {
+    _guard: parking_lot::MutexGuard<'static, ()>,
+}
+
+impl JpegWriter {
+    pub(crate) fn acquire(cancelled: &impl Fn() -> bool) -> Result<Self, MediaError> {
+        let guard = crate::decode_control::acquire_file_lock(&HEIF_TRANSCODE_LOCK, cancelled)?;
+        Ok(Self { _guard: guard })
     }
-    if has_complete_jpeg_markers(destination)? {
-        Ok(())
-    } else {
-        Err(native_error("native finalize produced a truncated JPEG"))
+
+    pub(crate) fn try_acquire() -> Option<Self> {
+        HEIF_TRANSCODE_LOCK
+            .try_lock()
+            .map(|guard| Self { _guard: guard })
+    }
+
+    pub(crate) fn transcode(
+        &self,
+        source_bytes: &[u8],
+        destination: &Path,
+        quality: u8,
+    ) -> Result<(), MediaError> {
+        let destination_bytes = destination.as_os_str().as_bytes();
+        // SAFETY: both slices and the exclusive writer outlive this synchronous call.
+        let status = unsafe {
+            oxy_apple_image_io_transcode_jpeg(
+                source_bytes.as_ptr(),
+                source_bytes.len(),
+                destination_bytes.as_ptr(),
+                destination_bytes.len(),
+                quality,
+            )
+        };
+        if status != 0 {
+            return Err(native_error(format!("native stage {status}")));
+        }
+        if has_complete_jpeg_markers(destination)? {
+            Ok(())
+        } else {
+            Err(native_error("native finalize produced a truncated JPEG"))
+        }
     }
 }
 

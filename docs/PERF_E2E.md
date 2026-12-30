@@ -457,6 +457,8 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 先跑 `cargo test --locked --workspace --features oxy-core/contracts --lib -- hsp_thumbnail_fits_the_camera_preview_workspace`。
 本地有 `_PAN0301.HSP` 和 `_PAN0766.HSP` 时可把过滤参数替换为
 `hsp_thumbnail_fits --include-ignored --test-threads=1`，单独检查真实发布的额度、像素和 ICC。
+macOS 可在同一次命令的 `--include-ignored` 前追加 `hsp_full_waits_for_the_writer cancelled_transcode_stops`，
+覆盖[等待写锁、撤销及重新取得额度](research/2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)。
 
 仅修改[筛选后的多选计数](research/2026-12-30-browse-pressure.md#counting-selected-photos-in-a-filtered-grid)时，
 日常入口已覆盖选择变化和摘要失效。要测十万条合成路径，可单跑
