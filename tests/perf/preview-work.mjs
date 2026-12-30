@@ -75,6 +75,18 @@ function interimToDecodeUs(start, media, end) {
     start >= 0 && start <= returned && returned <= decoded && decoded <= finished ? decoded - returned : null;
 }
 
+// Only the first backend that actually entered the RAW sensor slot is
+// timed. Its release precedes validation, publication and worker teardown.
+function rawPermitTimings(start, end) {
+  if (start?.level !== "Full" || end?.raw_permit_request_us === undefined) return;
+  const times = [start.us, end.raw_permit_request_us, end.raw_permit_grant_us,
+    end.raw_permit_return_us, end.us].map(quantity);
+  if (!times.every((us, i) => us !== undefined && (!i || times[i - 1] <= us))) return;
+  const [begin, request, grant, returned, finish] = times;
+  return { rawPermit: { startToRequestUs: request - begin, waitUs: grant - request,
+    grantToReturnUs: returned - grant, returnToEndUs: finish - returned } };
+}
+
 // TIFF conversion can run after an interim reply. The row writer spans
 // both source processing and PNG output, so keep decode timing separate.
 function tiffTimings(start, end) {
@@ -589,6 +601,7 @@ function imageRequests(rows) {
       ...(end?.first_decode_us !== undefined ?
         { interimToDecodeUs: interimToDecodeUs(Number(start.us), media, end) } : {}),
       ...tiffTimings(start, end),
+      ...rawPermitTimings(start, end),
       mediaUs: elapsed(start.us, media?.us),
       workerUs: elapsed(start.us, end?.us),
       ...(end?.cancelled === "true" && end.cancelled_us !== undefined ?
@@ -616,6 +629,7 @@ function imageRequests(rows) {
       const firstResource = media?.serial !== end?.serial && neighborLease(media);
       const entries = neighborProducers.get(selection) ?? [];
       entries.push({ job: Number(job), rank, generation, requested, queued, started, finished,
+        ...(producer.rawPermit && { rawPermit: producer.rawPermit }),
         ...consumerWithdrawal(byId.get(enqueue.id)),
         cancelled: producer.cancelled, cancelledUs: requested <= cancelled && cancelled <= finished ? cancelled : null,
         resource: neighborLease(end), ...(firstResource && { firstResource }) });

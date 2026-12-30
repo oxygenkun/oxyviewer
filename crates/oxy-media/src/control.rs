@@ -33,6 +33,7 @@ struct Timings {
     cancel: OnceLock<Instant>,
     source: OnceLock<Instant>,
     decode: OnceLock<Instant>,
+    raw_permit: OnceLock<Box<[Instant; 3]>>,
     tiff: OnceLock<Box<TiffProbe>>,
 }
 
@@ -145,6 +146,20 @@ impl CancellationToken {
         self.timings.as_ref()?.decode.get().copied()
     }
 
+    pub(crate) fn raw_permit_returned(&self, queued: Instant, granted: Instant) {
+        if let Some(timings) = &self.timings {
+            timings
+                .raw_permit
+                .get_or_init(|| Box::new([queued, granted, Instant::now()]));
+        }
+    }
+
+    /// First Full RAW backend to acquire and return the sensor permit.
+    /// Samples bracket acquisition and follow release, before publication.
+    pub fn raw_permit_times(&self) -> Option<[Instant; 3]> {
+        Some(**self.timings.as_ref()?.raw_permit.get()?)
+    }
+
     pub(crate) fn tiff_probe(&self) -> Option<&TiffProbe> {
         Some(self.timings.as_ref()?.tiff.get_or_init(Box::default))
     }
@@ -212,6 +227,26 @@ impl CancellationToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_timed_job_reports_the_first_raw_permit() {
+        let queued = Instant::now();
+        let granted = Instant::now();
+        let plain = CancellationToken::default();
+        plain.raw_permit_returned(queued, granted);
+        assert!(plain.raw_permit_times().is_none());
+
+        let job = CancellationToken::timed();
+        let worker = job.clone();
+        assert!(job.raw_permit_times().is_none());
+        worker.cancel();
+        worker.raw_permit_returned(queued, granted);
+        let first = job.raw_permit_times().unwrap();
+        assert_eq!(first[..2], [queued, granted]);
+        assert!(first[2] >= granted);
+        worker.raw_permit_returned(Instant::now(), Instant::now());
+        assert_eq!(job.raw_permit_times(), Some(first));
+    }
 
     #[test]
     #[cfg(target_os = "macos")]

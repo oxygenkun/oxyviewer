@@ -683,14 +683,17 @@ fn render_developed(
         super::input::check_cancelled(cancellation)?;
         // Neither staging nor opening the Apple input needs a sensor working
         // set. Queue each backend separately, after its input is ready.
+        let mut sensor = None;
         let mut enter_sensor = || -> Result<_, MediaError> {
             if level != RenderLevel::Full {
                 return Ok(None);
             }
             let queued = std::time::Instant::now();
             let permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
-            sensor_wait += queued.elapsed();
+            let granted = std::time::Instant::now();
+            sensor_wait += granted.duration_since(queued);
             super::input::check_cancelled(cancellation)?;
+            sensor = Some((queued, granted));
             Ok(Some(permit))
         };
         let mut completed_facts = None;
@@ -748,6 +751,9 @@ fn render_developed(
         };
         // All backend pixels have been consumed by the encoder. File
         // validation and publication no longer need a sensor working set.
+        if let Some((queued, granted)) = sensor {
+            cancellation.raw_permit_returned(queued, granted);
+        }
         if cancellation.is_cancelled() {
             // The producer publishes nothing. Its waiter validates the
             // private file under its own generation, revision and lease.

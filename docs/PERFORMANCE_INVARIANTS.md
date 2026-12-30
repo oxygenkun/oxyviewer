@@ -194,6 +194,8 @@ RAW Full 显影[先取得临时文件租约](research/2026-12-29-native-browse.m
 macOS Core Image 和 ImageIO 还要[复核输入映射与来源版本](research/2026-12-30-gpui-return.md#opening-a-raw-before-taking-the-sensor-permit)，
 再按优先级排队申请唯一显影许可。打开映射后与取得许可后都要检查取消。原生后端借用已验证的映射。
 原生调用和编码返回后释放许可，回退到下一后端时重新排队。
+[RAW 许可等待](research/2026-12-30-gpui-return.md#waiting-for-the-raw-sensor-permit-across-selections)只按申请到取得许可计时。
+追踪首个取得许可并完成调用的后端，取消后仍可有记录。发布和退出均可能晚于下一任务的首次解码。
 [Canon HDR PQ](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)
 的缩略图、预览和全尺寸网格以及 Nikon HLG 缩略图和预览均在复核几何前归还各自的许可。
 复核后再次检查取消，再发布缓存。
@@ -389,6 +391,8 @@ UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-
 [发送前的容量](research/2026-12-30-gpui-return.md#before-sending-a-tile)只合并同一时刻仍在队列和工作线程中持有的缓冲。
 取消可以发生在首块发出前。不要把预制或原生交接的像素作为新分配，也不要与成功发送后的值相加。
 每批交付仅记录一条汇总。保留未取瓦片的字节数即可，不持有额外图像。采样值不含已取走但尚未合并的像素。
+[接收循环](../apps/desktop-gpui/src/loupe.rs)逐条取出、合并后才取下一条。每条交付流最多有一块已取未合并的瓦片。
+按 1024² 或 512² BGRA 估算，队列加两端各一块的理论上限分别为 32 或 26 MiB。不能据此推断进程峰值。
 
 macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
 仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。

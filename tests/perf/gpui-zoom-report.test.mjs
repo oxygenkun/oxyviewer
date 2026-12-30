@@ -1217,6 +1217,34 @@ test("separates a neighbor producer's cancellation from selection exit and both 
   assert.equal(report(rows, 1), null);
 });
 
+test("separates a foreground RAW permit wait from a cancelled neighbor's worker tail", () => {
+  const event = (us, fields) => `preview_trace us=${us} event=${fields}`;
+  const rows = [
+    stage(1, 10, "Selected"),
+    event(15, "request id=neighbor-1-0-4 level=Full priority=Preload"),
+    event(18, "enqueue id=neighbor-1-0-4 job=19 queued_us=17"),
+    event(20, "start job=19 level=Full"),
+    stage(2, 100, "Selected"),
+    event(110, "request id=full-2 level=Full priority=Loupe"),
+    event(117, "enqueue id=full-2 job=20 queued_us=115"),
+    event(120, "start job=20 level=Full"),
+    event(300, "end job=19 cancelled=true cancelled_us=Some(103) raw_permit_request_us=25 raw_permit_grant_us=26 raw_permit_return_us=199"),
+    event(450, "end job=20 cancelled=false raw_permit_request_us=140 raw_permit_grant_us=200 raw_permit_return_us=400"),
+    "preview_trace dropped=0",
+  ];
+  const timeline = entries => gpuiZoomReport([[log, ...entries].join("\n")]).sessions[0].timeline;
+  const [previous, current] = timeline(rows);
+  assert.deepEqual(previous.neighborProducers[0].rawPermit,
+    { startToRequestUs: 5, waitUs: 1, grantToReturnUs: 173, returnToEndUs: 101 });
+  assert.deepEqual(current.full.producer.rawPermit,
+    { startToRequestUs: 20, waitUs: 60, grantToReturnUs: 200, returnToEndUs: 50 });
+  for (const [from, to] of [["140", "119"], ["140", "201"], ["200", "401"], ["400", "451"],
+    [" raw_permit_return_us=400", ""], ["140", "9007199254740993"]]) {
+    const changed = rows.map(r => r.includes("end job=20 ") ? r.replace(from, to) : r);
+    assert.equal(timeline(changed)[1].full.producer.rawPermit, undefined, from);
+  }
+});
+
 test("tracks a shared neighbor resource through a later hit without repeating the producer", () => {
   const rows = [
     "preview_trace us=1 event=lease_begin",

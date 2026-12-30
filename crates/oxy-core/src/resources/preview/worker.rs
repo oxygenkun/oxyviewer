@@ -377,6 +377,13 @@ impl RenderQueue {
                 };
                 write!(line, " {key}={job}").expect("write to trace string");
             }
+            if let Some(stages) = cancellation.raw_permit_times() {
+                for (name, instant) in ["request", "grant", "return"].into_iter().zip(stages) {
+                    if let Some(us) = trace::timestamp_us(Some(instant)) {
+                        write!(line, " raw_permit_{name}_us={us}").expect("write to trace string");
+                    }
+                }
+            }
             if let Some((stages, writes)) = cancellation.tiff_full_stages() {
                 let names = ["stage", "wait", "source", "encode", "written", "published"];
                 for (name, instant) in names.into_iter().zip(stages) {

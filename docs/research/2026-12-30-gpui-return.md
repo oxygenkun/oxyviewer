@@ -633,3 +633,45 @@ permit after a later selection. In one 80 ms run, the previous job
 ended at 1,461,780 µs, **after** the next native decode began at
 1,460,735 µs. Using worker exit as permit release would overstate the
 overlap. Measure acquisition separately.
+
+## Waiting for the RAW sensor permit across selections
+
+Time the first Full backend that obtains the sole sensor permit and
+returns from its render. Capture the start of acquisition, the grant
+and the observation immediately after release. A reused result did
+not acquire the producer's permit again. Missing markers cannot be
+interpreted as a zero wait. A cancelled producer can still report a
+complete interval. Staging, input validation, later backend attempts
+and publication are outside this first interval.
+
+Run the [same three small JPEGs and two Sony RAWs](#advancing-toward-the-same-raw)
+with `17e73025d7e45ab3` (A). In a temporary build `24b271cb3941a11b` (B)
+keep the prefetch count and selected behavior, but allow **only cached**
+RAW neighbors, including the nearest. The four-photo version ends at
+2043.ARW. Each input list used a new temporary profile. Order was A
+five fast, A five slow, B five fast, B five slow, B four fast and A four fast. Times in ms
+are offscreen observations. Focus and viewport coincided.
+
+| List, interval | A response / viewport | B response / viewport | A last permit wait | B last permit wait |
+|---|---:|---:|---:|---:|
+| Five, 80 ms | 27.05 / 1927.26 | 27.03 / 2138.88 | 836.878 | 1035.676 |
+| Five, 500 ms | 25.53 / 747.48 | 32.50 / 1276.12 | Reused | 369.394 |
+| Four, 80 ms | 29.31 / 1166.13 | 29.60 / 1173.99 | Reused | 0.003 |
+
+In A five fast, the old 2043.ARW neighbor obtained the permit at
+266,857 µs. Cancellation came at 287,217 µs. The 2044.ARW foreground
+worker ran for 4,299 µs before requesting this permit at 501,472 µs.
+The old backend returned the permit by 1,338,342 µs. The new grant was
+at 1,338,350 µs. The cancelled worker exited a further 1,747 µs later.
+In B the fourth **selection** still started 2043.ARW and held the same
+permit through the fifth selection. Both builds developed two files
+in each five-photo tour and one file in each four-photo tour.
+
+Withdraw the cache-only trial. It moves the synchronous call to the
+selected path and loses useful handoffs. All six runs completed with
+zero leases, reads and trace drops. This identifies the cause of the
+wait, without establishing a latency distribution. Keep the existing
+single permit, same-selection order and immediate selected Full. Revisit
+this case if native work can release resources earlier or be interrupted
+safely. Do not shorten the queue or add a second permit based on these
+observations.

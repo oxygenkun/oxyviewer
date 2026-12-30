@@ -606,6 +606,7 @@ function neighborTimeline(entries, selected) {
       lastReleaseAtMs: at(lease.released), lastUnpinAtMs: at(lease.unpinned),
     } : null;
     producers.push({ job, rank, generation, requestAtMs: at(requested), queuedAtMs: at(entry.queued), startAtMs: at(started),
+      ...(entry.rawPermit && { rawPermit: entry.rawPermit }),
       ...(entry.reusedRawJob !== undefined && { reusedRawJob: entry.reusedRawJob }),
       ...(entry.withdrawal && { withdrawal: entry.withdrawal }),
       endAtMs: at(finished), cancelled, cancelledAtMs: at(cancelledUs),

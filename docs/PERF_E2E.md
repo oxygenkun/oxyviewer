@@ -1283,6 +1283,13 @@ console.table(gpuiNeighborOrder(readFileSync(process.argv[1], "utf8").split(/\r?
 ' "$log"
 ```
 
+RAW 的 `full.producer.rawPermit` 和 `neighborProducers[].rawPermit` 记录
+[首次显影许可](research/2026-12-30-gpui-return.md#waiting-for-the-raw-sensor-permit-across-selections)。
+`startToRequestUs` 从工作线程启动到申请，`waitUs` 是申请到取得许可，
+`grantToReturnUs` 到释放后的采样点，`returnToEndUs` 到任务结束。它们不包含入队前的时间。
+同一生产任务被接手或命中时按任务号只计一次。旧记录、未取得许可及缺失或逆序的事件留空。
+首个后端失败后回退的开销可能在尾段。不能把整个尾段算作许可占用。
+
 `neighborWork` 按发起预读的选择统计。只计有 `decode_us` 的返回记录，分别报告
 仍选中原图的 `current`、已切图的 `superseded`、已确认接管的 `handedOff` 和
 无法配对的 `unconfirmed`。没有记录时为 `null`。直接交给 Full 的原始像素没有

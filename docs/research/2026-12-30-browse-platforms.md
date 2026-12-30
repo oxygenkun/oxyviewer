@@ -20,6 +20,8 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   核对两次预读是否重复显影。已登记的当前图优先领取。记录第四张提前完成增加的纹理、内存及写入费用。
   记录原生启动次数、许可等待、焦点和视口清晰。覆盖 WIC 可用与回退 LibRaw 两组。取消后不得继续下一个后端。
   已显影 JPEG 的 GPUI 预解码接手与焦点排序可直接复测，和原生显影接手分开计数。
+  用 [`rawPermit.waitUs`](2026-12-30-gpui-return.md#waiting-for-the-raw-sensor-permit-across-selections) 分开看 80 ms 快切、500 ms 切图与同图接手。
+  只计首次实际获得许可并返回的后端。不要由旧任务结束时间反推许可等待，也不要把复用结果当成零等待样本。
 
 ## 1.2 和 3.2 · HIF 底图、原图与锐化
 
@@ -34,6 +36,7 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   校验旋转、裁幅、接缝和锐化边缘，区分一次性接收与 WebView 可重复读取的协议。
   当前 HEIF 会话默认瓦片边长在 Windows 为 1024、macOS 为 512。核对
   [发送队列](2026-12-30-gpui-return.md#measuring-pending-full-tiles)的 6 和 24 个槽位均遵守 24 MiB 上限，边缘块按实际尺寸计算。
+  [发送前持有的一块](2026-12-30-gpui-return.md#before-sending-a-tile)另计，工作线程与队列合计可高于该上限。
 
 ## 1.2 和 4.1 · HSP 与相机 HDR
 
@@ -91,6 +94,9 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 已显影 RAW 的 [JPEG 接手](2026-12-30-gpui-return.md#joining-a-developed-jpeg-on-the-way-back)、选中标记优先、
 缩放锚点、邻图选择与提级、网格槽位、普通 Full 瓦片上限、JPEG 和 TIFF 缩略图预算、清单缓冲和跳帧逻辑先复测共享实现。
 Windows 2026-12-22 的历史数据可用于定位样本，本轮仍需在同一台 Windows 机器上建立对照。
+共享实现还包括[标记积压时的后台摘要让行](2026-12-30-gpui-return.md#pausing-idle-summary-reads-during-a-burst)、
+[最近邻 JPEG 独占输入释放](2026-12-30-gpui-return.md#releasing-the-nearest-jpeg-input-before-conversion)和
+[同次选择的邻图准入记录](2026-12-30-gpui-return.md#admission-after-the-current-full)。Windows 复测要区分 RGB 转换、RGBA 原位交接和缓存命中。
 
 已按仓库说明准备依赖、实拍文件和 Release 构建时，可从相应短测任选一条开始。每次使用独立报告目录以保留对照。
 
@@ -98,6 +104,7 @@ Windows 2026-12-22 的历史数据可用于定位样本，本轮仍需在同一�
 $env:OXY_GPUI_REPORT_DIR = Join-Path $env:TEMP ("oxy-zoom-" + [guid]::NewGuid())
 $photos = "tests/fixtures/cameras"
 pnpm gpui:perf rapid 1 "$photos/2043.ARW" "$photos/2043.ARW" "$photos/2043.ARW" "$photos/nikon_z50.JPG" "$photos/2043.ARW"
+pnpm gpui:perf rapid 1 "$photos/DSCF0075.JPG" "$photos/fujifilm_instax_mini_evo.JPG" "$photos/fujifilm_instax_mini_liplay_plus.JPG" "$photos/2043.ARW" "$photos/2044.ARW"
 pnpm gpui:perf tour 1 "$photos/DSCF0075.JPG" "$photos/fujifilm_instax_mini_evo.JPG" "$photos/fujifilm_instax_mini_liplay_plus.JPG" "$photos/2043.ARW" "$photos/2044.ARW"
 pnpm gpui:perf pan 1 "$photos/nikon_d850.tif" "$photos/nikon_z_6.tif"
 pnpm gpui:perf heif 1 tests/fixtures/DSC00449.HIF
