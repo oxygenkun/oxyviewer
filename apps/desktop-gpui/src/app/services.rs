@@ -137,6 +137,20 @@ impl Selection {
             .is_some_and(|a| a.request.id == id)
     }
 
+    // Only lend the helper to a centered zoom still waiting for Fit.
+    // A prepared overlap can launch Full on the next draw. After it
+    // consumes the hint, the Full receiver still identifies that work.
+    pub(super) fn waiting_for_fit(&self, id: usize) -> bool {
+        self.0.try_lock().is_ok_and(|slot| {
+            slot.as_ref().is_some_and(|active| {
+                active.request.id == id
+                    && active.upgrade_view.is_some()
+                    && active.overlap.is_none()
+                    && active.full.is_none()
+            })
+        })
+    }
+
     fn detail_revision(&self, id: usize) -> Option<u64> {
         self.0
             .lock()
@@ -1145,6 +1159,38 @@ mod tests {
     use super::*;
     use oxy_core::contracts::ResourceLoadStatus;
     use std::time::Duration;
+
+    #[test]
+    fn jpeg_fit_helper_yields_to_prepared_and_active_full() {
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let selected = &services.selected;
+        let projection = recent::tests::projection();
+        let key = recent::Identity::from_projection(&projection).unwrap();
+        services.select_grid(Request::new(1, projection.path.clone()));
+        let target = CenteredActual::new((880., 640.), 2.);
+        assert!(!selected.waiting_for_fit(1));
+        services.update_upgrade_view(1, target);
+        assert!(selected.waiting_for_fit(1));
+        services.update_upgrade_view(1, None);
+        assert!(!selected.waiting_for_fit(1));
+        services.update_upgrade_view(1, target);
+        assert!(selected.waiting_for_fit(1));
+        {
+            let _busy = selected.0.lock().unwrap();
+            assert!(!selected.waiting_for_fit(1));
+        }
+        assert!(selected.prepare_zoom(1, key, None));
+        assert!(!selected.waiting_for_fit(1));
+        let _full = services.full_receiver(None);
+        assert!(selected.take_original(1, &projection).unwrap().is_none());
+        assert!(!selected.waiting_for_fit(1));
+        services.select_grid(Request::new(2, projection.path));
+        assert!(!selected.waiting_for_fit(1));
+        assert!(!selected.waiting_for_fit(2));
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
 
     #[test]
     fn verified_tiff_preview_pins_only_the_selected_file_across_full_variants() {

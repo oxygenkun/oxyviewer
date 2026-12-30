@@ -238,9 +238,20 @@ pub fn load(
     };
     let pixels = reduced
         .unwrap_or_else(|| {
-            oxy_media::selected_preview_pixels(&bytes, result.geometry, cancelled, |stage| {
-                LoupeStage::jpeg_fit(request.id, stage);
-            })
+            // Do not compete with the Full worker or a neighbor decode
+            // that can hand the selected photo straight to that worker.
+            let waiting_for_fit = || {
+                result.kind == oxy_media::types::PreviewKind::Original
+                    && !recent.finishing_prefetch(&request.path)
+                    && selection.waiting_for_fit(request.id)
+            };
+            oxy_media::selected_preview_pixels(
+                &bytes,
+                result.geometry,
+                waiting_for_fit,
+                cancelled,
+                |stage| LoupeStage::jpeg_fit(request.id, stage),
+            )
         })
         .map_err(|e| e.to_string())?;
     drop(bytes);

@@ -1230,11 +1230,15 @@ impl Viewer {
             let kind = self.session.current().and_then(AssetKind::from_path);
             // A TIFF strip can still prioritize unread tiles after Begin.
             // Artifact upgrades take just one snapshot before delivery.
-            if (kind == Some(AssetKind::Tiff)
-                || (kind == Some(AssetKind::Raw) && self.loupe.size.is_none()))
-                && self.loupe.started.is_some()
-                && !self.loupe.done
-            {
+            // A JPEG waiting for Fit may borrow the color helper only
+            // while an explicit centered zoom has a drawable base.
+            let waiting_for_fit = kind == Some(AssetKind::Jpeg)
+                && self.photo.is_none()
+                && self.loupe.started.is_none();
+            let upgrading = self.loupe.started.is_some()
+                && (kind == Some(AssetKind::Tiff)
+                    || (kind == Some(AssetKind::Raw) && self.loupe.size.is_none()));
+            if (waiting_for_fit || upgrading) && !self.loupe.done {
                 self.services
                     .update_upgrade_view(self.count, self.loupe.centered_actual(zoom, scale));
             }

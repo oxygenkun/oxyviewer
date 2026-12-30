@@ -171,11 +171,12 @@ pub enum JpegFitStage {
     ColorReady,
 }
 
-/// Observe the regular JPEG fit path without timing unrelated images,
-/// reduced page sources or the Full decoder.
+/// Decode the current photo's preview. Only this foreground Fit may
+/// borrow a second color worker. Report stages for regular RGB JPEGs.
 pub fn selected_preview_pixels(
     bytes: &[u8],
     geometry: Option<PreviewGeometry>,
+    waiting_for_fit: impl Fn() -> bool,
     cancelled: impl Fn() -> bool + Sync,
     observe: impl Fn(JpegFitStage),
 ) -> Result<RgbaImage, MediaError> {
@@ -184,6 +185,7 @@ pub fn selected_preview_pixels(
         geometry,
         PREVIEW_EDGE,
         DecodeCheck::Fit {
+            waiting_for_fit: &waiting_for_fit,
             cancelled: &cancelled,
             observe: &observe,
         },
@@ -250,6 +252,7 @@ pub fn zoom_artifact_source(
 enum DecodeCheck<'a> {
     Single(&'a dyn Fn() -> bool),
     Fit {
+        waiting_for_fit: &'a dyn Fn() -> bool,
         cancelled: &'a (dyn Fn() -> bool + Sync),
         observe: &'a dyn Fn(JpegFitStage),
     },
@@ -425,25 +428,28 @@ fn pixels(
             fit(image, geometry, edge)?
         }
     };
-    // Keep the established RGBA allocation and profile transform. The
-    // selected TIFF upgrade can borrow the existing idle color helper.
-    if matches!(read, DecodeCheck::Zoom { .. })
-        && let Some(profile) = profile.as_deref()
-        && geometry.is_none()
-        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        && !is_generated_srgb(profile)
+    // A zoom waiting for JPEG Fit can use the same idle helper as a
+    // TIFF upgrade. Keep the RGBA allocation and profile transform.
+    let mut color = profile.as_deref();
+    if let Some(icc) = color
+        && ((jpeg_preview
+            && matches!(read, DecodeCheck::Fit { .. })
+            && is_generated_adobe_rgb(icc))
+            || (matches!(read, DecodeCheck::Zoom { .. })
+                && geometry.is_none()
+                && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                && !is_generated_srgb(icc)))
     {
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        if let Some(result) =
-            jpeg::parallel_color(pixels.as_mut(), profile, PixelFormat::RGBA_8, read)
+        if let Some(result) = jpeg::parallel_color(pixels.as_mut(), icc, PixelFormat::RGBA_8, read)
         {
             result?;
-            return finish_pixels(pixels, None, &cancelled).map(NativePixels::Rgba);
+            color = None;
         }
     }
-    let finished = finish_pixels(pixels, profile.as_deref(), &cancelled)?;
+    let finished = finish_pixels(pixels, color, &cancelled)?;
     if jpeg_preview {
         read.jpeg_stage(JpegFitStage::ColorReady);
     }
@@ -1200,7 +1206,7 @@ mod tests {
             stages.borrow_mut().push(stage);
             stop.store(stage == Decoded, std::sync::atomic::Ordering::Relaxed);
         };
-        let frame = selected_preview_pixels(&bytes, None, || false, observe).unwrap();
+        let frame = selected_preview_pixels(&bytes, None, || true, || false, observe).unwrap();
         assert_eq!(frame, preview_pixels(&bytes, None).unwrap());
         assert_eq!(
             stages.take(),
@@ -1209,6 +1215,7 @@ mod tests {
         let result = selected_preview_pixels(
             &bytes,
             None,
+            || true,
             || stop.load(std::sync::atomic::Ordering::Relaxed),
             observe,
         );

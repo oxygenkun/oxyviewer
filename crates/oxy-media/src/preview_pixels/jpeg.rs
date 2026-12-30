@@ -52,13 +52,22 @@ pub(super) fn parallel_color(
     layout: PixelFormat,
     read: super::DecodeCheck<'_>,
 ) -> Option<Result<(), MediaError>> {
-    if let super::DecodeCheck::Zoom {
-        requested,
-        cancelled,
-    } = read
-        && pixels.len() >= layout.bytes_per_pixel() * 32 * 1024 * 1024
-        && requested()
-        && thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
+    // Fit is capped at 4096 per side. Leave smaller previews on the
+    // cached serial transform, and keep the separate Full threshold.
+    let count = pixels.len() / layout.bytes_per_pixel();
+    let cancelled = match read {
+        super::DecodeCheck::Fit {
+            waiting_for_fit,
+            cancelled,
+            ..
+        } if count >= 8 * 1024 * 1024 && waiting_for_fit() => cancelled,
+        super::DecodeCheck::Zoom {
+            requested,
+            cancelled,
+        } if count >= 32 * 1024 * 1024 && requested() => cancelled,
+        _ => return None,
+    };
+    if thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
         && let Ok(_slot) = HELPER.try_lock()
     {
         return convert_halves(pixels, profile, layout, cancelled);
@@ -447,6 +456,45 @@ mod tests {
     use crate::{full_pixels, preview_pixels, preview_pixels_cancellable};
     use image::{ImageEncoder, codecs::jpeg::JpegEncoder};
     use std::cell::Cell;
+
+    #[test]
+    #[ignore = "requires the pinned Sony and Canon DCF JPEGs and an idle helper"]
+    fn jpeg_fit_selected_dcf_matches_serial_color_and_never_waits_for_the_helper() {
+        let cameras =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        for name in ["sony_rx0_ii.JPG", "canon_eos_800d.JPG"] {
+            let bytes = std::fs::read(cameras.join(name)).unwrap();
+            let serial = preview_pixels(&bytes, None).unwrap();
+            let caller = thread::current().id();
+            let helper = AtomicBool::new(false);
+            let cancelled = || {
+                if thread::current().id() != caller
+                    && thread::current().name() == Some("zoom-color")
+                {
+                    helper.store(true, Ordering::Relaxed);
+                }
+                false
+            };
+            let actual =
+                crate::selected_preview_pixels(&bytes, None, || true, cancelled, |_| {}).unwrap();
+            assert!(serial == actual, "{name}");
+            drop(actual);
+            assert_eq!(
+                helper.swap(false, Ordering::Relaxed),
+                thread::available_parallelism().is_ok_and(|n| n.get() >= 4),
+                "{name}"
+            );
+            for idle in [false, true] {
+                // Full already running, or another decode holds the helper.
+                let _busy = idle.then(|| HELPER.lock().unwrap());
+                let fallback =
+                    crate::selected_preview_pixels(&bytes, None, || idle, cancelled, |_| {})
+                        .unwrap();
+                assert!(serial == fallback, "{name}");
+                assert!(!helper.load(Ordering::Relaxed));
+            }
+        }
+    }
 
     #[test]
     fn full_tile_source_converts_large_dcf_halves_exactly_and_stops_both() {

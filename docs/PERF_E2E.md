@@ -1427,6 +1427,12 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 `pageSourceHandoffMs` 从工作线程发出分页来源算到主线程接收。
 三项可能与输入和窗口启动重叠，不能再加到响应时间上。
 
+[适屏图转色](research/2026-12-30-gpui-focus.md#color-conversion-with-and-without-a-full-handoff)改动先跑 GPUI
+`jpeg_fit_helper_yields_to_prepared_and_active_full`。改像素路径再用 oxy-media
+`jpeg_fit_selected_dcf_matches_serial_color` 和 `--ignored --test-threads=1`
+核对两张实拍。实窗七图查预读接手，十一图查等待适屏主图。
+逐次确认像素来源、Full 请求和输入时间，不能按图序推断命中或合并不同来源。
+
 `inputToRegionRequestMs`、`regionQueueMs`、`regionDecodeMs`、`regionTileMs`、
 `regionMergeMs`、`regionToFocusMs` 依次统计放大输入至请求、排队、原生区域解码、
 构造瓦片、交付并合入视口、等待焦点帧回调。新日志按首次放大覆盖回调标出的 `revision`

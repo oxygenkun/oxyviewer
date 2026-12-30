@@ -566,3 +566,97 @@ arrived while the preview was unfinished. Keep those zoom samples and
 omit the incomplete conversions. There were no remaining leases or
 reads. The earlier slow RX0 II base did not recur. Only the repeatable
 color cost on the selected DCF previews warrants a separate experiment.
+
+## Color conversion with and without a Full handoff
+
+On a local 60 Hz GPUI Release build, use the
+[same JPEG sequence](2026-12-30-gpui-neighbors.md#repeated-zooms-on-one-jpeg-build)
+with preview, lease and atlas traces on, sharpening off and a fresh
+profile for each process. For the short handoff test take positions
+13–17 and append `canon_eos_800d.JPG` and `fujifilm_gfx_50s_ii.JPG`.
+The RX0 II at position 5 used prepared Full tiles in all six initial
+windows. Its Fit conversions never completed. The 800D at position 6
+had a thumbnail and requested 100% after a nominal 50 ms.
+
+The first experiment let any selected large DCF Fit borrow the existing
+idle JPEG helper for Little CMS. It reduced the color pass but delayed
+the 800D viewport in both orders. A is the serial build and B is that
+discarded experiment. All times are ms.
+
+| Order | Color A → B | Selection to base A → B | Input to viewport A → B | Full source A → B |
+|---|---|---|---|---|
+| AB | 99.69 → 55.19 | 277.14 → 249.85 | 250.00 → 283.34 | Joined → joined |
+| BA | 99.52 → 54.80 | 275.99 → 244.44 | 250.00 → 266.69 | Joined → joined |
+| AB | 99.42 → 51.36 | 278.93 → 234.11 | 249.99 → 500.02 | Joined → new read |
+
+In the first two pairs Full input validation started about 84 ms after
+selection, before color conversion started at 170–189 ms. The joined
+decode took 309 → 331 and 311 → 318 ms. In the last B window Full read
+started at 250 ms and the previous neighbor did not hand off its pixels.
+The last pair changed delivery state. It cannot isolate the cost of
+color work. Keep the first-photo outlier too, 416.46 → 575.12 ms with
+no significant color pass. The next two went from 344.33 → 333.92 and
+349.82 → 321.32 ms.
+
+### Lending a worker only when zoom waits for Fit
+
+Run the serial build and the guarded build in AB, BA, AB order for each
+list. Use the seven photos above, then prepend positions 9–12 for the
+eleven-photo test. The extra photos change the space left for neighbors.
+Check actual delivery in each trace. A Full cache hit alone does not
+say whether a neighbor delivered decoded pixels.
+
+On the short list the RX0 II used prepared tiles all six times. Its
+viewport callback came in 66.47–66.52 ms. All six 800D selections joined
+the neighbor, with serial color passes of 97.61–115.57 ms. The following
+times are in ms. Input is relative to selection.
+
+| Pair | Input A → B | Input to 800D viewport A → B | Selection to 800D viewport A → B |
+|---|---|---|---|
+| AB | 66.65 → 66.65 | 250.01 → 250.00 | 316.681 → 316.668 |
+| BA | 66.63 → 66.65 | 266.69 → 266.66 | 333.345 → 333.335 |
+| AB | 66.64 → 50.00 | 250.01 → 266.64 | 316.674 → 316.665 |
+
+In the last pair input arrived one refresh earlier. Keep the 16.63 ms
+increase from input even though the callbacks were at almost the same
+time from selection. The first photo varied from 312.51 to 431.67 ms.
+
+On the longer list, every 800D selection waited for Fit and read Full
+bytes without a pixel handoff. The middle pair also matched the producer
+of the cached Full artifact. In the other two, the producer changed
+from selected to neighbor and back respectively. The focused tile and
+viewport callbacks coincided to two decimals in all the following pairs.
+
+| Photo and order | Color A → B | Selection to base A → B | Selection to Full request A → B | Input to viewport A → B |
+|---|---|---|---|---|
+| 800D AB | 98.12 → 58.98 | 278.24 → 237.28 | 283.57 → 250.25 | 533.33 → 516.69 |
+| 800D BA | 97.77 → 53.98 | 271.45 → 236.02 | 283.53 → 250.21 | 533.33 → 500.00 |
+| 800D AB | 96.20 → 51.48 | 272.20 → 226.67 | 283.57 → 233.57 | 533.33 → 483.32 |
+| RX0 II BA | 94.22 → 50.83 | 273.13 → 248.21 | 283.52 → 250.16 | 533.12 → 516.33 |
+
+The 800D response took 16.64–16.66 ms. The RX0 II response in the
+middle pair took 16.43 → 16.32 ms. Keep the two other RX0 II viewport
+pairs separate. One side used prepared pixels, with 549.81 → 66.53 ms
+and 66.47 → 532.87 ms respectively. Neither compares two color passes.
+
+On the eleven-photo list the first viewport ranged from 214.19 to
+316.38 ms. The last GFX viewport took 666.70 → 683.36, 666.67 → 683.34
+and 683.33 → 683.33 ms. Its color pass took at most 0.002 ms. In each
+of the first two pairs its base arrived just across the 400 ms boundary
+and the Full request started at 417 ms instead of 400 ms. On the shorter
+list the GFX viewport took 666.68 → 666.65, 700.02 → 666.68 and
+666.68 → 666.67 ms. Retain this variation when checking later builds.
+
+All 108 selections in the guarded comparison had response, focus,
+viewport and Full merge timestamps. Every process ended with zero
+reported leases, reads and dropped trace records. On the long list
+process CPU was 6.29–6.31 → 6.30–6.48 s and peak RSS was
+1,182–1,262 → 1,185–1,260 MiB. These runs establish neither a CPU
+saving nor a release percentile. The callbacks do not measure display
+presentation.
+
+Keep the borrowed worker limited to a centered 100% zoom waiting for
+its selected original JPEG. The helper is shared with resizing and Full
+color work. Both real DCF photos matched the serial RGBA result byte
+for byte, including fallback with a busy helper or an ineligible zoom.
+The policy is shared across platforms. Windows timings remain open.

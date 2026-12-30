@@ -349,7 +349,7 @@ GPUI [居中放大 JPEG](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-
 已核验的传感器原始细节也在开始交付前读取一次当前目标。
 已开始交付的整图、直接满足 Full 的内嵌预览和预转换帧保持原顺序。
 
-居中 100% 放大时，两类颜色转换可以借用已有的 JPEG 辅助槽。
+居中 100% 放大时，两类 Full 颜色转换可以借用已有的 JPEG 辅助槽。
 [DCF Adobe RGB 大图](research/2026-12-29-native-browse.md#color-conversion-during-a-centered-zoom)
 要求正向、未裁剪、无需缩放且匹配内置配置的 RGB8 JPEG。
 [TIFF 临时图升级](research/2026-12-30-gpui-neighbors.md#color-conversion-on-the-original-rgba-buffer)
@@ -360,6 +360,12 @@ GPUI [居中放大 JPEG](research/2026-12-29-gpui-fit-input.md#centered-jpeg-at-
 辅助槽繁忙或线程未启动则串行处理。普通预读和适屏请求不借用该槽做颜色转换。
 [选中 Full 接手邻图解码](research/2026-12-29-native-browse.md#when-a-selected-zoom-joins-the-jpeg-decoder)时，
 校验相同来源和压缩字节后传递居中目标，在颜色转换前复查接手者、选择代次及当前请求。
+
+[GPUI 放大仍在等适屏主图](research/2026-12-30-gpui-focus.md#color-conversion-with-and-without-a-full-handoff)时，
+仅当已有可画底图、当前为居中 100% 且未准备并行放大、没有预读接手或活动 Full，
+才允许选中原图借用同一辅助槽转色。限未裁剪、匹配内置 DCF Adobe RGB 的普通 RGB JPEG，
+适屏后至少 8 × 1024² 像素且可用并行度至少四。转色前复查选片和目标，
+选择锁或辅助槽忙则串行。复用当前 RGBA 缓冲，分段、取消与回退规则同上。
 
 GPUI 超大 JPEG 缺少可画底图时，只允许使用同一份已校验原图内、方向和裁幅匹配的
 临时预览。[单独打开 Nikon JPEG](research/2026-12-29-grid-work.md#one-jpeg-without-a-filmstrip)
