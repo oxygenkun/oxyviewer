@@ -153,6 +153,9 @@
   macOS 的 [HSP 原图 sRGB 转换](research/2026-12-30-gpui-hlg.md#sharing-the-draw)和 HEIF 共用一组最多四带的并行绘制。
   HSP 一批最多 128 行。HEIF 可预约下一批，另一方逐段推进，不能让后来的 HEIF 整幅退回串行。
   先应用方向，完整绘制后将同一份像素交给 JPEG 编码。分带失败先释放缓冲再以原流程整图重绘。
+  [跳过 HSP](research/2026-12-30-gpui-hlg.md#leaving-the-hsp-before-jpeg-encoding)时，解码后、每批绘制结束及编码前在原调用线程检查取消。
+  已取消的前台绘制直接退出。已取消的邻图只有在精确匹配的接收者曾登记且已经离开时才在绘制中退出。
+  还未登记不能视为已离开。先归还并行名额，取消不得触发串行重绘或写入残缺 JPEG。
   只有实测尺寸符合 1620 × 1080 的[原尺寸 SDR 预览](research/2026-12-29-native-browse.md#streaming-the-camera-sdr-preview-during-hsp-full)
   才按分块 PNG 写入估算临时空间。每 64 KiB 复查取消。预览和 Full 仍须一起满足两槽和 256 MiB 总限制。
   [HSP 标准 512 缩略图](research/2026-12-30-gpui-warm.md#a-thumbnail-beside-an-s5-full)按相同的 18 字节每像素预约，

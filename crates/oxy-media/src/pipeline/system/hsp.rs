@@ -1,5 +1,7 @@
 //! HSP stores its camera-rendered SDR view separately from the HLG primary.
 //! Keep the primary canvas for coverage and never promote the JPEG to Full.
+#[cfg(target_os = "macos")]
+use crate::pipeline::artifact::NativeStage;
 use crate::{
     MediaError, SourceRevision,
     backends::libjpeg,
@@ -113,6 +115,7 @@ fn transcode_frame(
     destination: &Path,
     priority: DecodePriority,
     cost: usize,
+    stage: Option<&NativeStage>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<(), MediaError> {
     use crate::backends::apple_image_io::JpegWriter;
@@ -134,7 +137,13 @@ fn transcode_frame(
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
-    writer.transcode_hsp(&wrapped, destination)
+    // Leave time for a cancelled neighbor's handoff. A foreground draw
+    // cannot offer its result, nor can a neighbor whose receiver has left.
+    writer.transcode_hsp(&wrapped, destination, &|| {
+        cancelled()
+            && (priority == DecodePriority::Foreground
+                || stage.is_some_and(NativeStage::receiver_left))
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -168,7 +177,7 @@ pub(super) fn full(
     // background transcode loses its selection during the ImageIO call.
     let stage = artifacts
         .publishes_to_app()
-        .then(|| crate::pipeline::artifact::NativeStage::new(priority));
+        .then(|| NativeStage::new(priority));
     artifacts.coordinate_staged_work(
         &request,
         RenderLevel::Full,
@@ -191,9 +200,14 @@ pub(super) fn full(
                 // only while producing the JPEG, after staging its output.
                 let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
                 let destination = artifacts.temporary_jpeg()?;
-                transcode_frame(&frame, &destination, priority, cost, &|| {
-                    cancellation.is_cancelled()
-                })?;
+                transcode_frame(
+                    &frame,
+                    &destination,
+                    priority,
+                    cost,
+                    stage.as_ref(),
+                    &|| cancellation.is_cancelled(),
+                )?;
                 if cancellation.is_cancelled() {
                     if let Some(stage) = &stage {
                         stage.offer(generation, destination, None);
@@ -266,6 +280,7 @@ mod tests {
                 output.path(),
                 DecodePriority::Background,
                 cost,
+                None,
                 &cancelled,
             )
         };

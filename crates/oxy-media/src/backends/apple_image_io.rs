@@ -57,7 +57,8 @@ unsafe extern "C" {
         destination_path_len: usize,
         max_size: u32,
         quality: u8,
-        hdr_bands: bool,
+        context: *const c_void,
+        hsp_cancelled: Option<extern "C" fn(*const c_void) -> bool>,
     ) -> i32;
     fn oxy_apple_image_io_write_jpeg(
         path: *const u8,
@@ -325,7 +326,8 @@ pub fn render_jpeg(
             destination.len(),
             max_size.unwrap_or(0),
             quality,
-            false,
+            ptr::null(),
+            None,
         )
     };
     if status == 0 {
@@ -399,7 +401,7 @@ fn transcode_jpeg_bytes(
 ) -> Result<(), MediaError> {
     // The previous writer may outlast the selection. Recheck on handoff
     // before committing to a synchronous ImageIO call.
-    JpegWriter::acquire(cancelled)?.transcode(source_bytes, destination, quality, false)
+    JpegWriter::acquire(cancelled)?.transcode(source_bytes, destination, quality, false, cancelled)
 }
 
 pub(crate) struct JpegWriter {
@@ -422,22 +424,25 @@ impl JpegWriter {
         &self,
         wrapped: &[u8],
         destination: &Path,
+        cancelled: &impl Fn() -> bool,
     ) -> Result<(), MediaError> {
         let bands = std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4);
-        self.transcode(wrapped, destination, 95, bands)
+        self.transcode(wrapped, destination, 95, bands, cancelled)
     }
 
-    fn transcode(
+    fn transcode<F: Fn() -> bool>(
         &self,
         source_bytes: &[u8],
         destination: &Path,
         quality: u8,
         hdr_bands: bool,
+        cancelled: &F,
     ) -> Result<(), MediaError> {
         let destination_bytes = destination.as_os_str().as_bytes();
         // Native size, without a RAW type hint. ImageIO applies orientation
         // before the sRGB draw so the cached tile coordinates stay upright.
-        // SAFETY: both slices and the exclusive writer outlive this synchronous call.
+        // SAFETY: both slices, the writer and the callback outlive this
+        // synchronous call. Only the calling thread polls between batches.
         let status = unsafe {
             oxy_apple_image_io_render_jpeg(
                 source_bytes.as_ptr(),
@@ -448,9 +453,13 @@ impl JpegWriter {
                 destination_bytes.len(),
                 0,
                 quality,
-                hdr_bands,
+                ptr::from_ref(cancelled).cast(),
+                hdr_bands.then_some(poll_cancelled::<F>),
             )
         };
+        if status == 8 {
+            return Err(MediaError::Cancelled);
+        }
         if status != 0 {
             return Err(native_error(format!("native stage {status}")));
         }
@@ -504,6 +513,35 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires ImageIO HLG support and the Panasonic S5 fixture"]
+    fn cancelled_hsp_draw_stops_before_fallback_or_jpeg_creation() {
+        use crate::{formats::hsp, media_input::MediaInput};
+
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras/_PAN0301.HSP");
+        let input = MediaInput::open(&path).unwrap();
+        let frame = hsp::probe(input.bytes()).unwrap();
+        let wrapped = hsp::heif::wrap(&frame).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("cancelled.jpg");
+        let caller = std::thread::current().id();
+        let writer = JpegWriter::acquire(&|| false).unwrap();
+        // Stop after decode, after the first joined group and during a
+        // later group. A cancelled draw must not retry the whole image.
+        for stop in [1, 2, 5] {
+            let polls = std::cell::Cell::new(0);
+            let result = writer.transcode(&wrapped, &output, 95, true, &|| {
+                assert_eq!(std::thread::current().id(), caller);
+                polls.set(polls.get() + 1);
+                polls.get() == stop
+            });
+            assert!(matches!(result, Err(MediaError::Cancelled)));
+            assert_eq!(polls.get(), stop);
+            assert!(!output.exists());
+        }
+    }
+
+    #[test]
     #[ignore = "requires ImageIO access and the Panasonic S5 and S1R fixtures"]
     fn hsp_full_bands_match_the_serial_jpeg_including_rotation() {
         use crate::{formats::hsp, media_input::MediaInput};
@@ -525,8 +563,10 @@ mod tests {
             let size = frame.encoded.to_display(frame.orientation).0;
             let wrapped = hsp::heif::wrap(&frame).unwrap();
             let writer = JpegWriter::acquire(&|| false).unwrap();
-            writer.transcode(&wrapped, &reference, 95, false).unwrap();
-            writer.transcode_hsp(&wrapped, &output).unwrap();
+            writer
+                .transcode(&wrapped, &reference, 95, false, &|| false)
+                .unwrap();
+            writer.transcode_hsp(&wrapped, &output, &|| false).unwrap();
             drop(writer);
             assert_eq!(
                 image::image_dimensions(&output).unwrap(),

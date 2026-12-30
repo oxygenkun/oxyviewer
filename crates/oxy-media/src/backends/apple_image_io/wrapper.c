@@ -106,9 +106,16 @@ static void oxy_hdr_draw_band(void *context, size_t index) {
   draw->complete[index] = oxy_hdr_draw_rows(draw, draw->top + y, rows);
 }
 
+// Borrowed on the ImageIO calling thread. Never pass the callback to a band.
+typedef struct {
+  const void *context;
+  bool (*cancelled)(const void *);
+  bool stopped;
+} OxyHspDraw;
+
 static bool oxy_try_hdr_draw(CGImageRef image, CGColorSpaceRef space,
                              uint8_t *data, size_t width, size_t height,
-                             bool hsp) {
+                             OxyHspDraw *hsp) {
   if (height < OXY_HDR_BANDS ||
       CGImageGetBitsPerPixel(image) != 32 ||
       CGImageGetAlphaInfo(image) != kCGImageAlphaNoneSkipFirst) return false;
@@ -142,6 +149,10 @@ static bool oxy_try_hdr_draw(CGImageRef image, CGColorSpaceRef space,
       ok = oxy_hdr_draw_rows(&draw, draw.top, draw.rows);
     }
     if (hsp && parallel) atomic_fetch_and(&active, ~HSP_BATCH);
+    if (hsp && hsp->cancelled(hsp->context)) {
+      hsp->stopped = true;
+      return false;
+    }
     draw.top += draw.rows;
   }
   if (!hsp) atomic_fetch_and(&active, ~HEIF);
@@ -217,7 +228,7 @@ int32_t oxy_apple_image_io_decode_rgba8(const uint8_t *bytes, size_t bytes_len,
   CGColorSpaceRef color_space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
   // A failed band setup falls back to overwriting the entire destination.
   bool drawn = (hdr_candidate && image_width * image_height >= hdr_min_pixels && oxy_try_hdr_draw(
-      image, color_space, data, image_width, image_height, false)) ||
+      image, color_space, data, image_width, image_height, NULL)) ||
       oxy_draw_srgb(image, color_space, data, image_width, image_height);
   CGColorSpaceRelease(color_space);
   if (!drawn) {
@@ -259,11 +270,12 @@ static void oxy_release_srgb(void *info, const void *data, size_t size) {
 // Give the encoder the final bitmap. Taking a snapshot of a context whose
 // mutable data was exposed to the bands can copy the entire raster.
 static CGImageRef oxy_hsp_in_srgb(CGImageRef image, CGColorSpaceRef space,
-                                  CGBitmapInfo info, size_t width, size_t height) {
+                                  CGBitmapInfo info, size_t width, size_t height,
+                                  OxyHspDraw *hsp) {
   size_t length = width * height * 4;
   uint8_t *data = calloc(length, 1);
   if (!data) return NULL;
-  if (!oxy_try_hdr_draw(image, space, data, width, height, true)) {
+  if (!oxy_try_hdr_draw(image, space, data, width, height, hsp)) {
     free(data);
     return NULL;
   }
@@ -279,7 +291,7 @@ static CGImageRef oxy_hsp_in_srgb(CGImageRef image, CGColorSpaceRef space,
   return result;
 }
 
-static CGImageRef oxy_image_in_srgb(CGImageRef image, bool hdr_bands) {
+static CGImageRef oxy_image_in_srgb(CGImageRef image, OxyHspDraw *hsp) {
   size_t width = CGImageGetWidth(image);
   size_t height = CGImageGetHeight(image);
   if (width == 0 || height == 0 || width > SIZE_MAX / 4 ||
@@ -290,9 +302,9 @@ static CGImageRef oxy_image_in_srgb(CGImageRef image, bool hdr_bands) {
   if (!color_space) return NULL;
   CGBitmapInfo bitmap_info =
       kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big;
-  if (hdr_bands) {
-    CGImageRef result = oxy_hsp_in_srgb(image, color_space, bitmap_info, width, height);
-    if (result) {
+  if (hsp) {
+    CGImageRef result = oxy_hsp_in_srgb(image, color_space, bitmap_info, width, height, hsp);
+    if (result || hsp->stopped) {
       CGColorSpaceRelease(color_space);
       return result;
     }
@@ -313,7 +325,8 @@ int32_t oxy_apple_image_io_render_jpeg(
     const uint8_t *source_bytes, size_t source_bytes_len,
     const uint8_t *extension, size_t extension_len,
     const uint8_t *destination_path, size_t destination_path_len,
-    uint32_t max_size, uint8_t quality, bool hdr_bands) {
+    uint32_t max_size, uint8_t quality,
+    const void *context, bool (*hsp_cancelled)(const void *)) {
   CGImageSourceRef source = oxy_image_source(source_bytes, source_bytes_len, extension, extension_len);
   if (source == NULL || CGImageSourceGetCount(source) == 0) {
     if (source != NULL) {
@@ -370,8 +383,17 @@ int32_t oxy_apple_image_io_render_jpeg(
   if (image == NULL) {
     return 3;
   }
-  CGImageRef srgb_image = oxy_image_in_srgb(image, hdr_bands);
+  if (hsp_cancelled && hsp_cancelled(context)) {
+    CGImageRelease(image);
+    return 8;
+  }
+  OxyHspDraw hsp = {context, hsp_cancelled, false};
+  CGImageRef srgb_image = oxy_image_in_srgb(image, hsp_cancelled ? &hsp : NULL);
   CGImageRelease(image);
+  if (hsp.stopped || (hsp_cancelled && hsp_cancelled(context))) {
+    if (srgb_image) CGImageRelease(srgb_image);
+    return 8;
+  }
   if (srgb_image == NULL) {
     return 4;
   }

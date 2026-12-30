@@ -35,7 +35,7 @@ struct RunningWork {
     promise: CacheRequest,
     cache_generation: u64,
     #[cfg(target_os = "macos")]
-    staged_waiter: Mutex<std::sync::Weak<StagedWaiter>>,
+    staged_waiter: Mutex<Option<std::sync::Weak<StagedWaiter>>>,
     state: Mutex<RunningWorkState>,
     ready: Condvar,
 }
@@ -94,12 +94,24 @@ impl NativeStage {
                     .staged_waiter
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if waiter.strong_count() == 0 {
-                    *waiter = Arc::downgrade(self.receiver.get_or_init(Default::default));
+                if waiter.as_ref().is_none_or(|slot| slot.strong_count() == 0) {
+                    *waiter = Some(Arc::downgrade(self.receiver.get_or_init(Default::default)));
                 }
             }
             _ => {}
         }
+    }
+
+    // Selection can retire a neighbor before its foreground request arrives.
+    // Only a previously registered receiver can prove that handoff ended.
+    pub(super) fn receiver_left(&self) -> bool {
+        self.producer.get().is_some_and(|work| {
+            work.staged_waiter
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|slot| slot.strong_count() == 0)
+        })
     }
 
     pub(super) fn offer(&self, generation: u64, output: BackendOutput, trace_job: Option<u64>) {
@@ -114,7 +126,8 @@ impl NativeStage {
             .staged_waiter
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .upgrade();
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade);
         if let Some(slot) = slot {
             let staged = StagedJpeg {
                 generation,
@@ -1474,8 +1487,10 @@ mod tests {
         for rejected in [stale, elsewhere, background, preview] {
             assert!(rejected.take(generation).is_none());
         }
+        assert!(!owner.receiver_left());
 
         let receiver = wait(Foreground, &request, root);
+        assert!(!owner.receiver_left());
         let staged = offer(generation);
         let file = receiver.take(generation).unwrap();
         assert_eq!(file.output.as_ref(), staged.as_path());
@@ -1483,16 +1498,20 @@ mod tests {
         drop(file);
         assert!(!staged.exists());
         drop(receiver);
+        assert!(owner.receiver_left());
 
         let first = wait(Foreground, &request, root);
+        assert!(!owner.receiver_left());
         let duplicate = wait(Foreground, &request, root);
         let staged = offer(generation);
         assert!(staged.is_file());
         assert!(duplicate.take(generation).is_none());
         drop(first);
+        assert!(owner.receiver_left());
         assert!(!staged.exists());
 
         let current = wait(Foreground, &request, root);
+        assert!(!owner.receiver_left());
         assert!(!offer(generation + 1).exists());
         let staged = offer(generation);
         guard.finish(&Err(MediaError::Cancelled));
