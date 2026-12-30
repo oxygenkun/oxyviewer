@@ -1041,20 +1041,23 @@ mod tests {
         // and to the selected photo. Run the UI callbacks in separate updates
         // so GPUI itself cannot fold both notifications into one.
         app.runtime
-            .publish(CoreEvent::AssetTagsUpdated(path.clone()))
+            .publish(CoreEvent::AssetTagsUpdated(path.clone(), None))
             .unwrap();
         app.runtime
-            .publish(CoreEvent::MetadataProjectionUpdated(MetadataProjection {
-                path,
-                source_revision: "source".into(),
-                state_revision: 2,
-                valid_at: 1,
-                status: ResourceLoadStatus::Ready,
-                rating: Some(4),
-                color_label: None,
-                pick_label: None,
-                error: None,
-            }))
+            .publish(CoreEvent::MetadataProjectionUpdated(
+                MetadataProjection {
+                    path,
+                    source_revision: "source".into(),
+                    state_revision: 2,
+                    valid_at: 1,
+                    status: ResourceLoadStatus::Ready,
+                    rating: Some(4),
+                    color_label: None,
+                    pick_label: None,
+                    error: None,
+                },
+                None,
+            ))
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
         while updates.is_empty() {
@@ -1104,7 +1107,7 @@ mod tests {
         // Reverse the order in the loupe. The selected-photo callback
         // already applied the marks before the inbox gets a UI turn.
         let mut value = cx.read(|cx| model.read(cx).metadata.clone().unwrap());
-        let queue = |p: &MetadataProjection| inbox.changed(p.path.clone(), Some(p.clone()));
+        let queue = |p: &MetadataProjection| inbox.changed(p.path.clone(), Some(p.clone()), None);
         value.state_revision = 3;
         value.rating = Some(5);
         queue(&value);
@@ -1195,8 +1198,10 @@ mod tests {
         // Deliver the inbox and selected-photo callbacks in separate UI updates.
         cx.update(|cx| {
             model.update(cx, |view, cx| {
-                view.services.inbox.changed(path.clone(), None);
-                view.services.inbox.changed(path, Some(projection.clone()));
+                view.services.inbox.changed(path.clone(), None, None);
+                view.services
+                    .inbox
+                    .changed(path, Some(projection.clone()), None);
                 view.services.changes.try_recv().unwrap();
                 view.apply_changes(cx);
                 assert!(view.management.dirty.contains(&0));

@@ -11,6 +11,8 @@ use oxy_core::{
         CustomTag, EditableMetadata, MetadataPatch, MetadataProjection, MetadataRequestPriority,
         PickLabel, ResourceLoadStatus, TagPresence,
     },
+    events::EditReceipt,
+    metadata::EditRefreshWindow,
     tags::AssetTagSummary,
 };
 use std::{
@@ -23,7 +25,7 @@ use std::{
 const SCAN_DIRECTORY_LIMIT: usize = 64;
 // Keep bulk edits from running an entire folder's worth of UI work
 // before the selected photo or a ready tile gets another turn.
-const MARK_BATCH: usize = 256;
+pub(crate) const MARK_BATCH: usize = 256;
 
 #[derive(Default)]
 struct Changes {
@@ -41,8 +43,8 @@ struct Changes {
     tag_status: Option<oxy_core::contracts::TagSyncStatus>,
     scanned: BTreeSet<PathBuf>,
     sync: Option<oxy_core::contracts::EmbeddedSyncProgress>,
-    projections: BTreeMap<PathBuf, MetadataProjection>,
-    tags: BTreeSet<PathBuf>,
+    projections: BTreeMap<PathBuf, (MetadataProjection, EditReceipt)>,
+    tags: BTreeMap<PathBuf, EditReceipt>,
 }
 
 impl Changes {
@@ -111,9 +113,9 @@ impl Inbox {
             batch.projections.extend(selected);
         }
         if batch.tags.len() > MARK_BATCH {
-            let selected = selected.and_then(|path| batch.tags.take(path));
+            let selected = selected.and_then(|path| batch.tags.remove_entry(path));
             let split = MARK_BATCH - usize::from(selected.is_some());
-            let next = batch.tags.iter().nth(split).unwrap().clone();
+            let next = batch.tags.keys().nth(split).unwrap().clone();
             rest.tags = batch.tags.split_off(&next);
             batch.tags.extend(selected);
             rest.redraw = true;
@@ -180,20 +182,25 @@ impl Inbox {
     pub fn sync(&self, value: oxy_core::contracts::EmbeddedSyncProgress) {
         self.enqueue(|changes| changes.sync = Some(value));
     }
-    pub fn changed(&self, path: PathBuf, projection: Option<MetadataProjection>) {
+    pub fn changed(
+        &self,
+        path: PathBuf,
+        projection: Option<MetadataProjection>,
+        receipt: EditReceipt,
+    ) {
         if let Some(value) = projection {
             self.accumulate(|changes| {
                 if changes
                     .projections
                     .get(&path)
-                    .is_none_or(|old| old.state_revision < value.state_revision)
+                    .is_none_or(|(old, _)| old.state_revision < value.state_revision)
                 {
-                    changes.projections.insert(path, value);
+                    changes.projections.insert(path, (value, receipt));
                 }
             });
         } else {
             self.enqueue(|changes| {
-                changes.tags.insert(path);
+                changes.tags.insert(path, receipt);
             });
         }
     }
@@ -558,7 +565,23 @@ fn ensure_path(core: &OxyApp, mut parent: Option<i64>, path: &str) -> Result<i64
     parent.ok_or_else(|| "Invalid tag path".into())
 }
 impl Write {
+    #[cfg(test)]
     fn apply(self, core: &OxyApp, paths: Vec<PathBuf>) -> Result<Applied, String> {
+        self.apply_in_view(
+            core,
+            paths,
+            EditRefreshWindow::new(&core.runtime, MARK_BATCH * 2),
+            None,
+        )
+    }
+
+    fn apply_in_view(
+        self,
+        core: &OxyApp,
+        paths: Vec<PathBuf>,
+        refreshes: EditRefreshWindow,
+        selected: Option<PathBuf>,
+    ) -> Result<Applied, String> {
         if paths
             .iter()
             .any(|p| oxy_media::video::is_video_candidate(p))
@@ -572,7 +595,7 @@ impl Write {
         match self {
             Self::Metadata(patch) => {
                 core.metadata_service
-                    .patch(paths, patch)?
+                    .patch_in_view(paths, patch, refreshes, selected)?
                     .recv()
                     .map_err(|e| e.to_string())??;
             }
@@ -601,7 +624,7 @@ impl Write {
             Self::NewTag(parent, name) => {
                 let id = ensure_path(core, parent, &name)?;
                 if !paths.is_empty() {
-                    return Self::Tag(id, true).apply(core, paths);
+                    return Self::Tag(id, true).apply_in_view(core, paths, refreshes, selected);
                 }
             }
             Self::Tag(id, on) => {
@@ -739,7 +762,7 @@ impl Viewer {
         // Keep checking revisions and failure state even on a duplicate.
         let mut redraw = changes.redraw || scan_visible;
         let mut updated = Vec::new();
-        for projection in changes.projections.values() {
+        for (projection, _) in changes.projections.values() {
             if let Some(i) = self.session.index(&projection.path)
                 && projection.state_revision >= self.session.marks[i].revision
             {
@@ -753,7 +776,7 @@ impl Viewer {
         }
         redraw |= !updated.is_empty();
         self.session.refresh_matches(updated);
-        for path in changes.tags {
+        for path in changes.tags.into_keys() {
             if let Some(i) = self.session.index(&path) {
                 self.management.dirty.insert(i);
             }
@@ -1316,6 +1339,8 @@ impl Viewer {
             Vec::new()
         };
         let count = targets.len();
+        let refreshes = self.services.edit_refreshes.clone();
+        let selected = path.clone();
         let epoch = self.grid.epoch;
         let (tx, rx) = async_channel::bounded(1);
         if let Err(e) = self
@@ -1323,14 +1348,16 @@ impl Viewer {
             .core
             .runtime
             .spawn_named("gpui-edit".into(), move || {
-                let result = write.apply(&app, targets).and_then(|applied| {
-                    let tags = if hierarchy {
-                        Some(app.tags.custom_tags().map_err(|e| e.to_string())?)
-                    } else {
-                        None
-                    };
-                    Ok((applied.roots, tags, applied.tag))
-                });
+                let result = write
+                    .apply_in_view(&app, targets, refreshes, selected)
+                    .and_then(|applied| {
+                        let tags = if hierarchy {
+                            Some(app.tags.custom_tags().map_err(|e| e.to_string())?)
+                        } else {
+                            None
+                        };
+                        Ok((applied.roots, tags, applied.tag))
+                    });
                 let _ = tx.try_send(result);
             })
         {

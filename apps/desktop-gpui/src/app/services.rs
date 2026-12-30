@@ -382,18 +382,25 @@ impl Selection {
                 CoreEvent::TagAssignmentsScanned(directory) => inbox.scanned(directory),
                 CoreEvent::TagSyncStatusChanged(status) => inbox.tag_status(status),
                 CoreEvent::TagScanProgress(_) => inbox.scan_progress(),
-                CoreEvent::AssetTagsUpdated(path) => inbox.changed(path, None),
-                CoreEvent::MetadataProjectionUpdated(value) => {
-                    if value.status != oxy_core::contracts::ResourceLoadStatus::Loading {
-                        inbox.changed(value.path.clone(), Some(value.clone()));
-                    }
+                CoreEvent::AssetTagsUpdated(path, receipt) => inbox.changed(path, None, receipt),
+                CoreEvent::MetadataProjectionUpdated(value, receipt) => {
                     let mut slot = self.0.lock().unwrap();
-                    if let Some(active) = slot.as_mut()
-                        && value.path == active.request.path
-                        && active.revision.is_none_or(|rev| value.state_revision > rev)
-                    {
-                        active.revision = Some(value.state_revision);
-                        let _ = updates.force_send((active.request.id, value));
+                    let selected = slot
+                        .as_mut()
+                        .filter(|active| {
+                            value.path == active.request.path
+                                && active.revision.is_none_or(|rev| value.state_revision > rev)
+                        })
+                        .map(|active| {
+                            active.revision = Some(value.state_revision);
+                            (active.request.id, value.clone())
+                        });
+                    drop(slot);
+                    if value.status != oxy_core::contracts::ResourceLoadStatus::Loading {
+                        inbox.changed(value.path.clone(), Some(value), receipt);
+                    }
+                    if let Some(update) = selected {
+                        let _ = updates.force_send(update);
                     }
                 }
                 _ => {}
@@ -480,6 +487,7 @@ pub struct Services {
     pressure_tx: Sender<MemoryPressure>,
     pub changes: Receiver<()>,
     pub inbox: crate::inspector::management::Inbox,
+    pub edit_refreshes: oxy_core::metadata::EditRefreshWindow,
     pub pages: Sender<crate::browsing::library::PageJob>,
     thumbnails: Sender<ThumbnailJob>,
     pending_thumbnails: Receiver<ThumbnailJob>,
@@ -833,6 +841,10 @@ impl Services {
             thumbnails,
             pending_thumbnails,
             inbox,
+            edit_refreshes: oxy_core::metadata::EditRefreshWindow::new(
+                &core.runtime,
+                2 * crate::inspector::management::MARK_BATCH,
+            ),
             core,
             regions: None,
             neighbors,
@@ -1992,17 +2004,20 @@ mod tests {
             .unwrap();
         for (path, rev) in [("current.jpg", 2), ("old.jpg", 8), ("current.jpg", 1)] {
             app.runtime
-                .publish(CoreEvent::MetadataProjectionUpdated(MetadataProjection {
-                    path: path.into(),
-                    source_revision: "source".into(),
-                    state_revision: rev,
-                    valid_at: 7,
-                    status: ResourceLoadStatus::Ready,
-                    rating: None,
-                    color_label: None,
-                    pick_label: None,
-                    error: None,
-                }))
+                .publish(CoreEvent::MetadataProjectionUpdated(
+                    MetadataProjection {
+                        path: path.into(),
+                        source_revision: "source".into(),
+                        state_revision: rev,
+                        valid_at: 7,
+                        status: ResourceLoadStatus::Ready,
+                        rating: None,
+                        color_label: None,
+                        pick_label: None,
+                        error: None,
+                    },
+                    None,
+                ))
                 .unwrap();
         }
         assert!(app.shutdown(Duration::from_secs(3)));

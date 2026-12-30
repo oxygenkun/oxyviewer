@@ -18,7 +18,11 @@ use crate::tags::{
     observations::{EmbeddedInput, Source, TagCollector},
     xmp_sync::TagXmpSync,
 };
-use crate::{events::CoreEvent, runtime::CoreRuntime};
+use crate::{
+    events::{CoreEvent, EditReceipt},
+    metadata::EditRefreshWindow,
+    runtime::CoreRuntime,
+};
 use oxy_media::types::{AssetKind, EditableMetadata};
 use std::{
     collections::HashMap,
@@ -38,7 +42,29 @@ struct RequestKey {
     path_generation: u64,
 }
 
+struct Delivery<'a> {
+    app: &'a CoreRuntime,
+    receipt: EditReceipt,
+}
+
+impl Delivery<'_> {
+    fn projection(&self, projection: MetadataProjection) {
+        let _ = self.app.publish(CoreEvent::MetadataProjectionUpdated(
+            projection,
+            self.receipt.clone(),
+        ));
+    }
+
+    fn tags(&self, asset: &AssetSummary) {
+        let _ = self.app.publish(CoreEvent::AssetTagsUpdated(
+            asset.path.clone(),
+            self.receipt.clone(),
+        ));
+    }
+}
+
 struct Request {
+    receipt: EditReceipt,
     asset: AssetSummary,
     observation: MetadataObservation,
     detail_waiters: Vec<Sender<AssetDetailsResult>>,
@@ -132,7 +158,7 @@ impl MetadataQueue {
 
     fn collect_tags(
         &self,
-        app: &CoreRuntime,
+        delivery: &Delivery<'_>,
         asset: &AssetSummary,
         key: &RequestKey,
         input: EmbeddedInput<'_>,
@@ -141,11 +167,11 @@ impl MetadataQueue {
     ) {
         if let (Some((collector, sync)), Some(revision)) = (&self.tag_collection, revision)
             && let Ok(result) = collector.collect(asset, input, sidecar, revision, || {
-                app.is_stopping() || !self.is_current(key)
+                delivery.app.is_stopping() || !self.is_current(key)
             })
         {
             if result.assignments_changed {
-                let _ = app.publish(CoreEvent::AssetTagsUpdated(asset.path.clone()));
+                delivery.tags(asset);
             }
             if result.mirror_pending {
                 sync.schedule();
@@ -165,17 +191,55 @@ impl MetadataQueue {
         paths
             .into_iter()
             .filter(|path| !oxy_media::video::is_video_candidate(path))
-            .map(|path| self.with_path_gate(&path, || self.request_summary(app, &path, priority)))
+            .map(|path| {
+                self.with_path_gate(&path, || {
+                    self.request_summary(Delivery { app, receipt: None }, &path, priority)
+                })
+            })
             .collect()
+    }
+
+    /// Writes and invalidations have finished. Wait only here, outside the
+    /// path gate. The selected path can use the reserved foreground reader.
+    pub(crate) fn refresh_edits(
+        &self,
+        app: &CoreRuntime,
+        paths: Vec<PathBuf>,
+        window: Option<&EditRefreshWindow>,
+        selected: Option<&Path>,
+    ) -> Result<(), String> {
+        let refresh = |path: &Path, window: Option<&EditRefreshWindow>| {
+            let receipt = window.map(EditRefreshWindow::reserve).transpose()?;
+            let priority = if window.is_some() {
+                MetadataRequestPriority::Visible
+            } else {
+                MetadataRequestPriority::Selected
+            };
+            self.with_path_gate(path, || {
+                self.request_summary(Delivery { app, receipt }, path, priority)
+            })
+            .map(drop)
+        };
+        // Only reads move ahead. Keep write order and partial failure semantics.
+        let first = selected.and_then(|path| paths.iter().position(|p| p == path));
+        let mut foreground = first.map(|i| refresh(&paths[i], None));
+        for (i, path) in paths.into_iter().enumerate() {
+            if Some(i) == first {
+                foreground.take().unwrap()?;
+            } else {
+                refresh(&path, window)?;
+            }
+        }
+        Ok(())
     }
 
     fn request_summary(
         &self,
-        app: &CoreRuntime,
+        delivery: Delivery<'_>,
         path: &Path,
         priority: MetadataRequestPriority,
     ) -> Result<MetadataProjection, String> {
-        if app.is_stopping() {
+        if delivery.app.is_stopping() {
             return Err("application is shutting down".into());
         }
         let generation = self.request_generation.load(Ordering::Relaxed);
@@ -189,7 +253,7 @@ impl MetadataQueue {
             .metadata_projection_for_asset(&asset)
             .map_err(|error| error.to_string())?;
         if let Some(projection) = &optimistic {
-            let _ = app.publish(CoreEvent::MetadataProjectionUpdated(projection.clone()));
+            delivery.projection(projection.clone());
         }
         let source = summary_metadata_source(&asset);
         let key = RequestKey {
@@ -212,31 +276,31 @@ impl MetadataQueue {
                 .sidecar_editable()
                 .map_err(|error| error.to_string())?
             {
-                self.import_sidecar_tags(app, &asset, &key, &source, &editable);
+                self.import_sidecar_tags(&delivery, &asset, &key, &source, &editable);
             }
             if optimistic.as_ref().map(|value| value.state_revision) != Some(cached.state_revision)
             {
-                let _ = app.publish(CoreEvent::MetadataProjectionUpdated(cached.clone()));
+                delivery.projection(cached.clone());
             }
             return Ok(cached);
         }
-        self.enqueue_admitted(app, asset, key, source, priority, None)
+        self.enqueue_admitted(delivery, asset, key, source, priority, None)
     }
 
     fn import_sidecar_tags(
         &self,
-        app: &CoreRuntime,
+        delivery: &Delivery<'_>,
         asset: &AssetSummary,
         key: &RequestKey,
         source: &SummaryMetadataSource,
         editable: &EditableMetadata,
     ) {
-        if !asset.has_sidecar || app.is_stopping() {
+        if !asset.has_sidecar || delivery.app.is_stopping() {
             return;
         }
         if let Some((collector, _)) = &self.tag_collection {
             self.collect_tags(
-                app,
+                delivery,
                 asset,
                 key,
                 EmbeddedInput::Deferred,
@@ -251,7 +315,7 @@ impl MetadataQueue {
             &editable.hierarchical_keywords,
         ) {
             Ok(true) => {
-                let _ = app.publish(CoreEvent::AssetTagsUpdated(asset.path.clone()));
+                delivery.tags(asset);
             }
             Ok(false) => {}
             Err(error) => eprintln!("failed to import hierarchical tags: {error}"),
@@ -412,13 +476,20 @@ impl MetadataQueue {
         };
         let path = key.path.clone();
         self.with_path_gate(&path, || {
-            self.enqueue_admitted(app, asset, key, source, priority, detail_waiter)
+            self.enqueue_admitted(
+                Delivery { app, receipt: None },
+                asset,
+                key,
+                source,
+                priority,
+                detail_waiter,
+            )
         })
     }
 
     fn enqueue_admitted(
         &self,
-        app: &CoreRuntime,
+        delivery: Delivery<'_>,
         asset: AssetSummary,
         key: RequestKey,
         source: SummaryMetadataSource,
@@ -504,6 +575,7 @@ impl MetadataQueue {
             .accept_metadata_projection(self.metadata.mark_observation_loading(&observation))
             .map_err(|error| error.to_string())?;
         let request = Request {
+            receipt: delivery.receipt.clone(),
             asset,
             observation,
             detail_waiters: detail_waiter.into_iter().collect(),
@@ -523,7 +595,7 @@ impl MetadataQueue {
             .push_or_merge(key, request, priority, |_, _| unreachable!());
         drop(work);
         self.work.1.notify_all();
-        let _ = app.publish(CoreEvent::MetadataProjectionUpdated(loading.clone()));
+        delivery.projection(loading.clone());
         Ok(loading)
     }
 
@@ -560,7 +632,7 @@ impl MetadataQueue {
         if !self.is_current(key) {
             return false;
         }
-        let (asset, observation, needs_details) = {
+        let (asset, observation, needs_details, delivery) = {
             let request = request
                 .lock()
                 .expect("active metadata request lock poisoned");
@@ -568,6 +640,10 @@ impl MetadataQueue {
                 request.asset.clone(),
                 request.observation.clone(),
                 !request.detail_waiters.is_empty(),
+                Delivery {
+                    app,
+                    receipt: request.receipt.clone(),
+                },
             )
         };
         if !needs_details {
@@ -587,7 +663,13 @@ impl MetadataQueue {
             }
             let candidate = match read {
                 Ok((editable, projection)) => {
-                    self.import_sidecar_tags(app, &asset, key, &observation.source, &editable);
+                    self.import_sidecar_tags(
+                        &delivery,
+                        &asset,
+                        key,
+                        &observation.source,
+                        &editable,
+                    );
                     projection
                 }
                 Err(error) => self
@@ -609,7 +691,7 @@ impl MetadataQueue {
                 }
             };
             if projection.error.as_deref() != Some("invalidated") {
-                let _ = app.publish(CoreEvent::MetadataProjectionUpdated(projection));
+                delivery.projection(projection);
             }
             let should_upgrade = {
                 let mut work = self.work.0.lock().expect("metadata queue lock poisoned");
@@ -661,7 +743,7 @@ impl MetadataQueue {
         }
         if let Some((_, revision, source)) = &tag_source {
             self.collect_tags(
-                app,
+                &delivery,
                 &asset,
                 key,
                 if cache_hit {
@@ -676,7 +758,13 @@ impl MetadataQueue {
         if self.tag_collection.is_none()
             && let Ok(document) = &document
         {
-            self.import_sidecar_tags(app, &asset, key, &observation.source, &document.editable);
+            self.import_sidecar_tags(
+                &delivery,
+                &asset,
+                key,
+                &observation.source,
+                &document.editable,
+            );
         }
         let candidate = match &document {
             Ok(document) => self
@@ -710,7 +798,7 @@ impl MetadataQueue {
                 },
             );
         if projection.error.as_deref() != Some("invalidated") {
-            let _ = app.publish(CoreEvent::MetadataProjectionUpdated(projection));
+            delivery.projection(projection);
         }
         let waiters = {
             let mut work = self.work.0.lock().expect("metadata queue lock poisoned");
@@ -898,7 +986,10 @@ mod tests {
             };
             queue
                 .enqueue_admitted(
-                    &runtime,
+                    Delivery {
+                        app: &runtime,
+                        receipt: None,
+                    },
                     asset,
                     key.clone(),
                     source,
@@ -982,11 +1073,15 @@ mod tests {
             )
             .unwrap();
         let (sender, receiver) = mpsc::channel();
+        let window = EditRefreshWindow::new(&runtime, 1);
+        let receipt = window.reserve().unwrap();
+        let outstanding = Arc::downgrade(&receipt);
         {
             let mut work = queue.work.0.lock().unwrap();
             work.pending.push_or_merge(
                 key,
                 Request {
+                    receipt: Some(receipt),
                     asset,
                     observation,
                     detail_waiters: vec![sender],
@@ -1005,6 +1100,7 @@ mod tests {
         assert_eq!(result.details.metadata.rating, Some(5));
         assert_eq!(result.metadata_projection.rating, Some(5));
         assert!(runtime.shutdown(std::time::Duration::from_secs(3)));
+        assert!(outstanding.upgrade().is_none());
     }
 
     #[test]
@@ -1049,11 +1145,11 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(3))
                 .unwrap()
             {
-                CoreEvent::AssetTagsUpdated(updated) => {
+                CoreEvent::AssetTagsUpdated(updated, _) => {
                     assert_eq!(updated, path);
                     imported = true;
                 }
-                CoreEvent::MetadataProjectionUpdated(projection)
+                CoreEvent::MetadataProjectionUpdated(projection, _)
                     if projection.status != ResourceLoadStatus::Loading =>
                 {
                     assert_eq!(projection.status, ResourceLoadStatus::Ready);
@@ -1084,7 +1180,7 @@ mod tests {
         assert!(
             !events
                 .try_iter()
-                .any(|event| matches!(event, CoreEvent::AssetTagsUpdated(_)))
+                .any(|event| matches!(event, CoreEvent::AssetTagsUpdated(..)))
         );
 
         // Selecting the same file must retain its sidecar markings even when
@@ -1138,7 +1234,7 @@ mod tests {
         assert!(
             events
                 .try_iter()
-                .any(|event| matches!(event, CoreEvent::AssetTagsUpdated(_)))
+                .any(|event| matches!(event, CoreEvent::AssetTagsUpdated(..)))
         );
         assert!(
             tags.asset_tag_assignments(&[path])

@@ -1,6 +1,6 @@
 //! Metadata read and edit use cases, with application-owned write workers.
 use super::{
-    MetadataFacade,
+    EditRefreshWindow, MetadataFacade,
     provider::{ExiftoolStatus, ProviderManager},
     types::{AssetDetailsResult, EmbeddedSyncOptions, EmbeddedSyncResult, MetadataPatch},
 };
@@ -39,8 +39,10 @@ enum ProviderWork {
     Install,
 }
 
-enum Edit {
-    Patch(MetadataPatch),
+struct Edit {
+    patch: MetadataPatch,
+    window: Option<EditRefreshWindow>,
+    selected: Option<PathBuf>,
 }
 
 struct EditingJob {
@@ -146,7 +148,36 @@ impl MetadataService {
         paths: Vec<PathBuf>,
         patch: MetadataPatch,
     ) -> Result<Receiver<Result<JobId, String>>, String> {
-        self.start_edit(paths, Edit::Patch(patch))
+        self.start_edit(
+            paths,
+            Edit {
+                patch,
+                window: None,
+                selected: None,
+            },
+        )
+    }
+
+    /// For hosts that return edit receipts when their view consumes each update.
+    /// A single-photo edit never waits behind a previous batch.
+    pub fn patch_in_view(
+        self: &Arc<Self>,
+        paths: Vec<PathBuf>,
+        patch: MetadataPatch,
+        window: EditRefreshWindow,
+        selected: Option<PathBuf>,
+    ) -> Result<Receiver<Result<JobId, String>>, String> {
+        if paths.len() <= 1 {
+            return self.patch(paths, patch);
+        }
+        self.start_edit(
+            paths,
+            Edit {
+                patch,
+                window: Some(window),
+                selected,
+            },
+        )
     }
 
     pub fn sync_to_embedded(
@@ -231,16 +262,12 @@ impl MetadataService {
                     .files
                     .get_asset(&path)
                     .map_err(|error| error.to_string())?;
-                match &edit {
-                    Edit::Patch(patch) => {
-                        self.metadata
-                            .edit_sidecar(&asset.path, || {
-                                self.runtime.is_stopping() || ticket.is_cancelled()
-                            })
-                            .and_then(|edit| edit.patch(patch))
-                            .map_err(|error| error.to_string())?;
-                    }
-                }
+                self.metadata
+                    .edit_sidecar(&asset.path, || {
+                        self.runtime.is_stopping() || ticket.is_cancelled()
+                    })
+                    .and_then(|sidecar| sidecar.patch(&edit.patch))
+                    .map_err(|error| error.to_string())?;
                 // The file write has already succeeded. Invalidate it even if
                 // a later member of this batch fails or shutdown intervenes.
                 if let Some(parent) = asset.path.parent() {
@@ -254,8 +281,12 @@ impl MetadataService {
         let refresh = if changed.is_empty() || self.runtime.is_stopping() {
             Ok(())
         } else {
-            self.request(changed, MetadataRequestPriority::Selected)
-                .map(|_| ())
+            self.queue.refresh_edits(
+                &self.runtime,
+                changed,
+                edit.window.as_ref(),
+                edit.selected.as_deref(),
+            )
         };
         result.and(refresh)
     }
@@ -387,7 +418,7 @@ mod tests {
         let ready = events
             .try_iter()
             .find_map(|event| match event {
-                CoreEvent::MetadataProjectionUpdated(p)
+                CoreEvent::MetadataProjectionUpdated(p, _)
                     if p.path == photo
                         && p.status == crate::contracts::ResourceLoadStatus::Ready =>
                 {
@@ -559,6 +590,54 @@ done
                 .is_err()
         );
         assert!(app.metadata_service.provider_status().is_err());
+    }
+
+    #[test]
+    fn shutdown_releases_an_edit_waiting_for_an_unread_projection() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let (app, events) =
+            OxyApp::open(AppPaths::from_roots(root.join("data"), root.join("cache"))).unwrap();
+        let photos = [root.join("a.jpg"), root.join("b.jpg")];
+        for path in &photos {
+            image::RgbImage::new(8, 8).save(path).unwrap();
+        }
+        let timeout = Duration::from_secs(3);
+        let result = app
+            .metadata_service
+            .patch_in_view(
+                photos.to_vec(),
+                MetadataPatch {
+                    rating: Some(Some(3)),
+                    ..Default::default()
+                },
+                EditRefreshWindow::new(&app.runtime, 1),
+                None,
+            )
+            .unwrap();
+        let unread = loop {
+            if let CoreEvent::MetadataProjectionUpdated(value, Some(receipt)) =
+                events.recv_timeout(timeout).unwrap()
+                && value.rating == Some(3)
+            {
+                break receipt;
+            }
+        };
+        assert!(
+            photos
+                .iter()
+                .all(|p| crate::files::sidecar_path(p).is_file())
+        );
+        assert!(matches!(result.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(app.shutdown(timeout));
+        assert!(
+            result
+                .recv_timeout(timeout)
+                .unwrap()
+                .unwrap_err()
+                .contains("shutting down")
+        );
+        drop(unread);
     }
 
     #[test]

@@ -1122,6 +1122,15 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 这些时间只到图层构建及其后的回调，未测量屏幕呈现。
 仅改报告时跑 `node --test --test-name-pattern='retains old GPUI callbacks|separates layer and state' tests/perf/gpui-zoom-report.test.mjs`。
 
+[批量评分积压](research/2026-12-30-gpui-delivery.md#holding-back-post-edit-refreshes)日常使用小容量检查。
+涉及容量、事件交付和刷新优先级时追加 515 张临时图片的整批检查，测试不会修改仓库相机样片。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- batch_refresh_leaves_the_selection
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- batch_refresh_at_view_capacity --ignored --nocapture
+cargo test --locked --workspace --features oxy-core/contracts --lib -- shutdown_releases_an_edit_waiting partial_batch_refreshes_written
+```
+
 已有两组窗口 JSON 时，可[离线逐次配对](research/2026-12-30-gpui-neighbors.md#pairing-saved-window-samples)。
 始终按「基线、候选」成对传入，即使录制先后顺序交替也一样。先用同一版本的重复记录检查波动。
 同一次调用使用相同的照片清单、窗口、机器与负载。按录制场景在 `--compare` 后加

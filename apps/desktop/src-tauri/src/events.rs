@@ -32,13 +32,13 @@ pub(crate) fn forward(app: AppHandle, events: Receiver<CoreEvent>) {
                     CoreEvent::ImageProjectionUpdated(value) => {
                         let _ = app.emit("image-projection-updated", value);
                     }
-                    CoreEvent::MetadataProjectionUpdated(value) => {
+                    CoreEvent::MetadataProjectionUpdated(value, _) => {
                         let _ = app.emit("metadata-projection-updated", value);
                     }
                     CoreEvent::EmbeddedSyncProgress(value) => {
                         let _ = app.emit("embedded-sync-progress", value);
                     }
-                    CoreEvent::AssetTagsUpdated(path) => {
+                    CoreEvent::AssetTagsUpdated(path, _) => {
                         let _ = app.emit("asset-tags-updated", path);
                     }
                     CoreEvent::TagAssignmentsScanned(_) => {

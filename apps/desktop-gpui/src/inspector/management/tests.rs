@@ -44,11 +44,12 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
                 pick_label: None,
                 error: None,
             }),
+            None,
         );
     };
     for i in 0..COUNT {
         rate(i, 2, 4);
-        inbox.changed(path(i), None);
+        inbox.changed(path(i), None, None);
     }
     let drain = || {
         wake.try_recv().unwrap();
@@ -94,7 +95,7 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
 fn later_tag_edits_cannot_postpone_summaries_indefinitely() {
     let (tx, _wake) = async_channel::bounded(1);
     let inbox = Inbox::new(tx);
-    let add = |i: usize| inbox.changed(format!("photo-{i:04}.jpg").into(), None);
+    let add = |i: usize| inbox.changed(format!("photo-{i:04}.jpg").into(), None, None);
     (0..MARK_BATCH).for_each(add);
     assert!(!inbox.defer_summaries());
     add(MARK_BATCH);
@@ -146,6 +147,7 @@ fn background_summaries_wait_for_duplicate_marks_and_resume_once() {
                         pick_label: None,
                         error: None,
                     }),
+                    None,
                 );
             }
             view.grid.shown = false;
@@ -241,7 +243,7 @@ fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
         for i in 0..=MARK_BATCH {
             view.services
                 .inbox
-                .changed(folder.join(format!("{i}.jpg")), None);
+                .changed(folder.join(format!("{i}.jpg")), None, None);
         }
     });
     // Redraw before allowing a worker reply to reach the UI.
@@ -902,4 +904,120 @@ fn viewport_admission_precedes_thumbnails_and_is_not_repeated_by_warming() {
     assert_eq!(state.cursor, 11);
     state.reset();
     assert_eq!(state.summary_batch(&visible, 0, false).0, first);
+}
+
+#[test]
+fn batch_refresh_leaves_the_selection_and_shared_event_thread_free() {
+    check_edit_window(2);
+}
+
+#[test]
+#[ignore = "writes two batches of isolated sidecars"]
+fn batch_refresh_at_view_capacity() {
+    check_edit_window(MARK_BATCH * 2);
+}
+
+fn check_edit_window(limit: usize) {
+    use crate::app::services::Services;
+    use std::time::Instant;
+
+    let temp = tempfile::tempdir().unwrap();
+    let (app, events) = OxyApp::open(Profile::under(temp.path()).paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let inbox = &services.inbox;
+    let timeout = Duration::from_secs(10);
+    let root = temp.path().canonicalize().unwrap();
+    let paths: Vec<_> = (0..limit + 3)
+        .map(|n| {
+            let path = root.join(format!("{n:04}.jpg"));
+            image::RgbImage::new(8, 8).save(&path).unwrap();
+            path
+        })
+        .collect();
+    let selected = paths.last().unwrap().clone();
+    let mut edits = paths.clone();
+    // A failure after the last good file must not strand any of the writes.
+    edits.push(root.join("missing.jpg"));
+    let window = if limit == MARK_BATCH * 2 {
+        services.edit_refreshes.clone()
+    } else {
+        EditRefreshWindow::new(&app.runtime, limit)
+    };
+    let started = Instant::now();
+    let result = app
+        .metadata_service
+        .patch_in_view(
+            edits,
+            MetadataPatch {
+                rating: Some(Some(4)),
+                ..Default::default()
+            },
+            window,
+            Some(selected.clone()),
+        )
+        .unwrap();
+    let wait_for = |count| {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let n = inbox
+                .pending
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map_or(0, |c| c.projections.len());
+            if n >= count {
+                break;
+            }
+            assert!(Instant::now() < deadline, "only {n} of {count} updates");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait_for(limit + 1);
+    {
+        let pending = inbox.pending.lock().unwrap();
+        let marks = &pending.as_ref().unwrap().projections;
+        assert_eq!(marks.len(), limit + 1);
+        assert!(marks[&selected].1.is_none());
+        assert_eq!(marks[&selected].0.rating, Some(4));
+        assert_eq!(marks.values().filter(|(_, r)| r.is_some()).count(), limit);
+    }
+    // The edit worker must not own the next path gate while waiting for
+    // delivery. A new selection can load that file and publish through Core.
+    let next = paths[limit].clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let service = Arc::clone(&app.metadata_service);
+    app.runtime
+        .spawn_named("test-foreground".into(), move || {
+            tx.send(service.details(next)).unwrap();
+        })
+        .unwrap();
+    let details = rx.recv_timeout(timeout).unwrap().unwrap();
+    assert_eq!(details.details.metadata.rating, Some(4));
+    wait_for(limit + 2);
+    assert!(matches!(
+        result.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
+    let mut delivered = BTreeSet::new();
+    let deadline = Instant::now() + timeout;
+    while delivered.len() < paths.len() {
+        assert!(Instant::now() < deadline);
+        if let Some(changes) = inbox.take(Some(&selected)) {
+            for (path, (value, _)) in changes.projections {
+                assert_eq!(value.rating, Some(4));
+                delivered.insert(path);
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    assert_eq!(delivered, paths.into_iter().collect());
+    assert!(result.recv_timeout(timeout).unwrap().is_err());
+    println!(
+        "paused_bulk={limit} delivered={} elapsed_ms={}",
+        delivered.len(),
+        started.elapsed().as_millis()
+    );
+    assert!(app.shutdown(timeout));
 }
