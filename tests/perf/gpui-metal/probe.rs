@@ -33,13 +33,22 @@ static SCENES: [Slot; N] = [const { Slot::empty() }; N];
 static FRAMES: [Slot; N] = [const { Slot::empty() }; N];
 static DRAW: AtomicUsize = AtomicUsize::new(0);
 static SUBMIT: AtomicUsize = AtomicUsize::new(0);
-pub fn stamp(window: &mut gpui::Window, selection: usize, level: u8, input: f64) {
+pub fn stamp(
+    window: &mut gpui::Window,
+    selection: usize,
+    level: u8,
+    input: f64,
+    view: u8,
+    visit: usize,
+) {
     let key = DRAW.fetch_add(1, AcqRel);
     let Some(row) = SCENES.get(key) else { return };
     row.set(0, selection as u64);
     row.set(1, u64::from(level));
     row.set(2, input.to_bits());
     row.set(3, now().to_bits());
+    row.set(4, u64::from(view));
+    row.set(5, visit as u64);
     window.oxy_stamp(key, record);
 }
 fn record(key: usize, stage: u8, host: f64) -> usize {
@@ -78,7 +87,7 @@ pub fn snapshot(late: bool) -> bool {
     assert!(draws <= N && submitted <= N, "Metal timing buffer overflow");
     let scenes: Vec<_> = SCENES[..draws]
         .iter()
-        .map(|r| (r.get(0), r.get(1), r.time(2), r.time(3)))
+        .map(|r| (r.get(0), r.get(1), r.time(2), r.time(3), r.get(4), r.get(5)))
         .collect();
     let frames: Vec<_> = FRAMES[..submitted]
         .iter()

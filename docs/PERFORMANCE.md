@@ -551,11 +551,12 @@ reduced time from Fit receipt to the Full request. Two viewport
 callbacks still took one refresh longer.
 
 The [macOS diagnostic build](research/2026-12-30-gpui-focus.md#matching-a-zoom-layer-to-metal-presentation)
-pairs a centered zoom with the scene submitted to Metal. On the 60 Hz
-Mac the first visible response sometimes arrived two or three refreshes
+pairs each zoom, pan and timed visit with its scene submitted to Metal.
+On the 60 Hz Mac the first response sometimes arrived two or three refreshes
 after the GPUI callback. Use the drawable's positive presentation time
-for that scene. A fixed offset from the callback is unreliable. The measurement
-ends at system presentation and excludes panel response.
+for that scene. A [return pan](research/2026-12-30-gpui-focus.md#presentation-across-pans-and-timed-visits)
+was presented before its callback. A fixed offset is unreliable. The
+measurement ends at system presentation and excludes panel response.
 
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits

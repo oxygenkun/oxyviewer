@@ -809,8 +809,8 @@ lockfile matched the main workspace. No instrumentation is enabled by
 the ordinary replay.
 
 * Read `CACurrentMediaTime()` when the replay sets its input instant.
-  Restrict this measurement to the original centered 100% zoom without
-  pan or rapid switching. During layout record the current selection, input timestamp and
+  Start with the original centered 100% zoom. The final check below
+  also follows view changes and timed switches. During layout record the current selection, input timestamp and
   the result of `drawn_layer` for that scene. Recompute coverage on
   each draw. A prior draw reaching the target is insufficient.
 * Put an optional index on `Window::next_frame.scene`. Clear it when
@@ -905,5 +905,64 @@ In the second window the last Z6 submission finished on the GPU at
 presentation at 32.654 ms. The extra wait belongs to the diagnostic
 process and is excluded from the measured presentation time.
 All eight windows ended with zero UI leases, zero reads and no dropped
-trace rows. Windows, WebView, 120 Hz displays, panning and rapid
-switches still require separate measurements.
+trace rows. Windows, WebView and 120 Hz displays still need separate measurements.
+
+### Presentation across pans and timed visits
+
+Extend the same isolated measurement to the other four window
+scenarios. Keep the selection ID and the current [LoupeView](../../crates/oxy-core/src/resources/diagnostics.rs)
+on every draw. Each view has its own input time. Fit keeps the same
+clock from the first visible base through the fitted preview. A second
+click can reset the visit clock without selecting a new producer. For
+timed visits also record the input position, starting at one. Associate
+the presentation with the scene even if the user has since moved on.
+
+Use the same two JPEGs in this order, GFX 100RF then GFX 100 II.
+Each cell gives callback → confirmed presentation in ms from that
+step. Fit lists base and preview separately. The first and second pans
+move out and back respectively. `pan` goes to a corner and `pan-step`
+moves 1,024 pixels horizontally. Both windows used a 60 Hz display.
+
+| Replay | JPEG | Zoom viewport | Out | Back | Fit base | Fit preview | Rezoom viewport |
+|---|---|---|---|---|---|---|---|
+| pan | 100RF | 205.12 → 217.563 | 46.31 → 62.422 | 99.99 → 116.096 | — | — | — |
+| pan | 100 II | 83.25 → 99.369 | 33.33 → 49.425 | 83.30 → 99.413 | — | — | — |
+| pan-step | 100RF | 353.24 → 369.354 | 49.99 → 66.091 | 49.98 → 49.426 | 16.65 → 32.763 | 433.32 → unconfirmed | 66.69 → 82.781 |
+| pan-step | 100 II | 49.99 → 66.097 | 49.99 → 66.092 | 49.99 → 66.088 | 16.64 → 32.754 | 149.99 → 166.090 | 50.00 → 66.089 |
+
+For the 100RF step back, the scene already covered the target at
+0.209 ms. It was submitted at 2.317 ms, finished GPU work at
+3.389 ms and was presented **before** the application's callback.
+After returning to Fit, the base was presented, but the upgrade's
+only qualifying scene gave a zero presentation time after GPU work
+ended at 429.152 ms. Keep the preview unconfirmed even though its
+callback fired and the next zoom was presented. The replay advances
+on callbacks. It cannot establish that an observer saw the upgrade.
+
+Use Z50, the same Z50 again, GFX 50S II, Z50 and 800D for both timed
+windows. Only the last visit zooms. The preceding cells give
+milliseconds to first base / fitted preview, relative to each click.
+
+| Visit | Selection | 80 ms minimum dwell | 500 ms minimum dwell |
+|---|---:|---|---|
+| Z50 | 1 | zero / no layer | 238.501 / no layer |
+| Z50 again | 1 | 41.979 / no layer | 32.774 / 32.774 |
+| GFX 50S II | 2 | no layer / no layer | 49.429 / 432.775 |
+| Z50 | 3 | 49.434 / no layer | 32.763 / 49.430 |
+| 800D zoom | 4 | viewport 415.986 | viewport 382.643 |
+
+In the fast sequence the first click lasted 132.74 ms and the
+second 92.54 ms. The first click had a submitted base with zero
+presentation time. The third lacked a qualifying draw altogether.
+Neither can take credit for a frame from another visit. In the slow
+sequence one base for the GFX had zero presentation time but another
+confirmed coverage.
+
+The four windows submitted 13, 19, 10 and 20 scenes respectively.
+Each had one final outstanding presentation at the first check.
+The second snapshots at +55.110, +52.687, +69.078 and +66.577 ms
+confirmed those four. Across 62 submissions, three zero timestamps
+remained. All GPU end times were available. Each window exited with
+zero UI leases, zero reads and zero dropped trace rows. These single
+replays check attribution. They do not establish percentiles for
+continuous input or for other displays.

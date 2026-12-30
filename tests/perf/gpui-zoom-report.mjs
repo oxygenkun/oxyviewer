@@ -1118,7 +1118,9 @@ function selections(measurements, run, scenario, {
 // Validate a single window before the runner publishes the batch. The
 // completion counter counts selections, including those left before zoom.
 export function windowReplayCount(measurements, run, scenario, files) {
-  return selections(measurements, run, scenario, { files }).results.at(-1).selection;
+  const session = selections(measurements, run, scenario, { files });
+  metalZoomReport(measurements, session);
+  return session.results.at(-1).selection;
 }
 
 // Direct sessions bypass the artifact queue. Require a verified session
@@ -1267,12 +1269,12 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
   const sessions = [];
   const settings = {};
   function addSession(session, measurements) {
-    const metal = metalZoomReport(measurements, session.results);
+    const metal = metalZoomReport(measurements, session);
     if (sessions.length && Boolean(metal) !== Boolean(settings.metalPresentation)) {
       throw new Error("Cannot mix ordinary and Metal-instrumented GPUI windows");
     }
     if (metal) {
-      if (scenario !== "zoom" || source === "offscreen") throw new Error("Metal requires a window zoom replay");
+      if (source === "offscreen") throw new Error("Metal requires a window zoom replay");
       settings.metalPresentation = true;
       session.metal = metal;
     }

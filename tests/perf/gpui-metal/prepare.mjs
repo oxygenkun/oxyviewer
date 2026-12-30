@@ -86,20 +86,40 @@ const src = app + "/src/";
 cpSync(new URL("probe.rs", import.meta.url), join(dir, src, "metal_probe.rs"));
 replace(src + "main.rs", "mod diagnostics;", "mod diagnostics;\nmod metal_probe;");
 const probe = src + "loupe/probe.rs";
-replace(probe, "    input: Option<Instant>,", "    input: Option<Instant>,\n    host_input: f64,");
-replace(probe, "            input: None,", "            input: None,\n            host_input: 0.,");
+replace(probe, "    input: Option<Instant>,", `    input: Option<Instant>,
+    host_input: f64,
+    host_view: LoupeView,
+    visit: usize,`);
+const selected = "        let selected = Instant::now();";
+replace(probe, selected, "        let host_input = crate::metal_probe::now();\n" + selected);
+replace(probe, "            input: None,", `            input: None,
+            host_input,
+            host_view: LoupeView::Fit,
+            visit: usize::from(rapid),`);
+const next = "            let mut next_probe = ZoomProbe::new(probe.rapid);";
+replace(probe, next, next + `
+            if probe.rapid {
+                next_probe.visit = probe.visit + 1;
+            }`);
 const input = "            probe.input = Some(Instant::now());";
 replace(probe, input, "            probe.host_input = crate::metal_probe::now();\n" + input);
+replace(probe, "        view.input(id);", `        self.host_view = view;
+        if !matches!(view, LoupeView::Actual) {
+            self.host_input = crate::metal_probe::now();
+        }
+        view.input(id);`);
 replace(probe, "impl ZoomProbe {", `impl ZoomProbe {
     pub(super) fn stamp(&self, window: &mut Window, id: usize, loupe: &Loupe, frame: &geometry::Frame, zoom: bool, photo: bool) {
-        if self.input.is_some() && self.pan.is_none() && !self.rapid {
-            let level = match drawn_layer(LoupeView::Actual, loupe, frame, zoom, photo) {
+        if self.input.is_some() || self.rapid {
+            let level = match drawn_layer(self.host_view, loupe, frame, zoom, photo) {
                 Drawn::Empty => 0,
                 Drawn::Base => 1,
                 Drawn::Focus => 2,
                 Drawn::Target => 3,
             };
-            crate::metal_probe::stamp(window, id, level, self.host_input);
+            // Zero is the Fit before a timed switch, outside the zoom sequence.
+            let view = if self.input.is_some() { self.host_view as u8 } else { 0 };
+            crate::metal_probe::stamp(window, id, level, self.host_input, view, self.visit);
         }
     }`);
 const layer = "                probe.observe_layer(self.count, &self.loupe, frame, zoom, self.photo.is_some());";

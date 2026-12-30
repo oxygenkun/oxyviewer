@@ -1846,12 +1846,35 @@ node tests/perf/gpui-zoom-report.mjs "$out/gpui-zoom.json"
 )
 ```
 
-仅用于单图居中 100% 的 `zoom` 窗口报告。`metalPresentation=true` 时查看
-`sessions[].metal[]`。第一份快照在正常租约检查后采集，仍有回调未到才额外等
+窗口支持 `zoom`、`pan`、`pan-step`、`rapid` 和 `tour`。[平移和连续选片实测](research/2026-12-30-gpui-focus.md#presentation-across-pans-and-timed-visits)
+构建一次后直接复用同一个诊断程序。按改动范围选择要运行的场景。
+将 `pan-step` 同时换成 `pan` 可测角落折返。将 `rapid` 同时换成 `tour` 可测长停留。
+
+```sh
+(
+set -e
+out=$(mktemp -d "$PWD/target/browse-zoom/timing.XXXXXXXX")
+c=tests/fixtures/cameras
+export OXY_GPUI_BINARY="$PWD/target/release/oxyviewer-gpui-mtl" OXY_GPUI_REPORT_DIR="$out"
+export OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 OXY_GPUI_ATLAS=1 OXY_GPUI_HIF_SHARPEN=0
+node tests/perf/gpui-perf.mjs pan-step 1 "$c/fujifilm_gfx_100rf.JPG" "$c/fujifilm_gfx_100_ii.JPG"
+node tests/perf/gpui-zoom-report.mjs --pan-step "$out/gpui-pan-step.json"
+node tests/perf/gpui-perf.mjs rapid 1 "$c/nikon_z50.JPG" "$c/nikon_z50.JPG" \
+  "$c/fujifilm_gfx_50s_ii.JPG" "$c/nikon_z50.JPG" "$c/canon_eos_800d.JPG"
+node tests/perf/gpui-zoom-report.mjs --rapid "$out/gpui-rapid.json"
+)
+```
+
+`metalPresentation=true` 时查看 `sessions[].metal[]`。第一份快照在正常租约检查后采集，仍有回调未到才额外等
 50 ms 复查一次。复查另列 `late=true` 和实际间隔。原始耗时和缺值保留。
 每个选择在 `selections` 中有 `proxyMs` 与 `response`、`focus`、`viewport`。
-`layerMs`、`submitMs`、`gpuEndMs`、`presentedMs` 均从这次放大输入算起。
-无可确认的呈现则目标为空。未提交、重复提交、GPU 或呈现回调未到及返回零均单列。
+从本次输入起算 `layerMs`、`submitMs`、`gpuEndMs`、`presentedMs`。
+`panOut`、`panBack`、`fit`、`rezoom` 各自重新计时。适屏的底图 `response` 与
+预览 `preview` 共用一个起点。连续切图先按点击次序看 `visits`，包括同图重选。
+最后一次放大在 `selections`。即使结果在切图后才到，也归到原来的场景。
+没有确认呈现的目标保持为空。新版 `missing` 按目标单列达到覆盖的绘制次数
+`drawn`、提交次数 `submitted`、尚未回调 `pending` 和返回零 `zero`。
+整窗另外记录未提交、重复提交及 GPU 和呈现回调的缺失或零值。
 系统时间表示 Metal 报告呈现该画面，无法测量面板发光。
 汇总和 `--compare` 仍按 GPUI 回调计算。带探针的会话不可与普通会话混组。
 
