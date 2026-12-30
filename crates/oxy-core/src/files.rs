@@ -2665,4 +2665,11 @@ mod tests {
             Some(PathBuf::from(r"Z:\")),
         );
     }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn normalizes_verbatim_unc_to_a_share_root_with_trailing_separator() {
+        let root = windows_volume_root(Path::new(r"\\?\UNC\server\share\photos\2026")).unwrap();
+        assert_eq!(root.as_os_str(), r"\\server\share\");
+    }
 }
