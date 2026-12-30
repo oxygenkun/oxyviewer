@@ -1202,7 +1202,7 @@ node tests/perf/gpui-zoom-report.mjs --compare --pan-step old-pan.json new-pan.j
 ```
 
 每对文件的会话数、输入次序与场景必须一致。清单、操作、退出检查和已有追踪的完整性会自动核对。
-每组先比较输入时的就绪率，未知覆盖不能计为未命中。再按两端各自的底图、Full、适屏复用和预解码状态
+每组先比较输入时的就绪率，未知覆盖不能计为未命中。再按两端各自的底图、Full、首个图层、适屏复用和预解码状态
 查看 `groups`。每组不足 30 对操作或 3 对会话时列出全部 `samples`。达到两项数量后同时给出
 首条、最慢条目及 `baselineMs`、`candidateMs`、`deltaMs`。差值为候选减基线，先逐次相减再取分位数。
 报告不推断操作系统和 NAS 缓存状态。应单列中断和失败记录，不能将有效样本的分位数作为自动放行结论。
@@ -1607,6 +1607,15 @@ response、focus 和 viewport 的 proxy_ms 均从 Actual 起算，分别观察�
 可画图层、中心 256 × 256 原始像素和整个可见区域的分块覆盖。它们不测 GPU
 呈现或物理显示延迟。用 OXY_GPUI_BINARY 选择另存的同协议构建，
 OXY_GPUI_REPORT_DIR 隔离各版本报告。失败、缺帧和租约未释放均应调查。
+
+`response_layer_ms` 从 Actual 输入计到首次构造出符合该次输入的可画图层。
+同期的 `response_proxy_ms` 仍在回调时读取。相减得到图层构造后到回调的间隔，
+不能单独归因于 GPU。比较首次响应时核对 `base`、`input_ms`、照片顺序和预读状态，
+第二张的目标输入延时为 50 ms，不能并入首张立即放大的样本。
+报告中的 `responseLayerMs` 和 `layerToResponseMs` 分别统计这两段。
+对照组内任一输入缺少图层时间，就只比较原有时间项。
+开启 `OXY_PREVIEW_TRACE=1` 后用 `byFormatAndDelay["TIF/0"].byFirstLayer` 区分
+缩略图先到和预览图先到。首个图层相对选图，可能早于放大输入。没有有效记录时单列 `unknown`。
 
 [已有的连续切图记录](research/2026-12-29-native-browse.md#replaying-rapid-navigation)可直接复算。
 窗口 JSON、原始窗口日志、离屏日志分开传入，每组保持输入顺序和重复点击位置相同。

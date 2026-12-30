@@ -39,6 +39,20 @@ test("summarizes comparable runs, grouping by requested delay, not actual input 
   assert.equal(report.sessions[1].slowestViewport.run, 2);
 });
 
+test("separates Actual layer construction from the response callback without inventing legacy timings", () => {
+  const captured = JSON.parse(windowReport);
+  const response = captured.samples[0].measurements.find(row => "response_proxy_ms" in row);
+  const read = () => gpuiZoomReport([JSON.stringify(captured)]);
+  assert.equal(read().total.responseLayerMs, null);
+  response.response_layer_ms = 7.88;
+  assert.deepEqual(read().byDelay[0].layerToResponseMs, { count: 1, p50: 2.12, p95: 2.12, max: 2.12 });
+  assert.equal(read().sessions[0].first.responseLayerMs, 7.88);
+  for (const invalid of [-1, 10.01, null, "7.88"]) {
+    response.response_layer_ms = invalid;
+    assert.throws(read, /response_layer_ms/);
+  }
+});
+
 test("a stalled window fails even after all four proxy measurements and a clean shutdown", () => {
   const saved = JSON.parse(windowReport);
   const rows = saved.samples[0].measurements;
@@ -1896,6 +1910,35 @@ function pairedCapture(count, change = 0) {
 }
 
 const compare = (...captures) => gpuiZoomReport(captures.map(c => JSON.stringify(c)), "zoom", { compare: true });
+
+test("keeps thumbnail-first, photo-first and untraced TIFF pairs separate", () => {
+  const a = pairedCapture(3), b = pairedCapture(3, 1);
+  for (const report of [a, b]) {
+    report.files[0] = "private/nikon_d850.tif";
+    for (const i of [0, 1]) {
+      const first = report === b && i === 0 ? "FirstThumbnailLayer" : "FirstPhotoLayer";
+      report.samples[i].trace = [stage(1, 100, "Selected"), stage(1, 140, first), "preview_trace dropped=0"];
+    }
+  }
+  const groups = compare(a, b).byFormatAndDelay["TIF/0"].groups;
+  assert.deepEqual(groups.map(g => [g.baseline.firstLayer, g.candidate.firstLayer, g.count]),
+    [["photo", "thumbnail", 1], ["photo", "photo", 1], ["unknown", "unknown", 1]]);
+  const byLayer = gpuiZoomReport([JSON.stringify(b)]).byFormatAndDelay["TIF/0"].byFirstLayer;
+  assert.equal(byLayer.thumbnail.response.count, 1);
+  assert.equal(byLayer.photo.response.count, 1);
+  assert.equal(byLayer.unknown.response.count, 1);
+});
+
+test("only compares layer times from fully instrumented pairs", () => {
+  const a = pairedCapture(1), b = pairedCapture(1, 1);
+  const layer = report => report.samples[0].measurements.find(row => "response_proxy_ms" in row);
+  const delta = () => compare(a, b).byFormatAndDelay["JPG/0"].groups[0].samples[0].delta;
+  layer(b).response_layer_ms = 4;
+  assert.ok(!("layerToResponseMs" in delta()));
+  layer(a).response_layer_ms = 7;
+  assert.equal(delta().responseLayerMs, -3);
+  assert.equal(delta().layerToResponseMs, 3);
+});
 
 test("pairs saved GPUI windows by capture and run, keeping short samples and changes at input", () => {
   const a = pairedCapture(2), b = pairedCapture(2, 4);

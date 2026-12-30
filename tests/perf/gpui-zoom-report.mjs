@@ -979,7 +979,12 @@ function selections(measurements, run, scenario, {
     };
     const event = take("input_ms");
     const { delay_ms: delay, base, full_ready: ready, input_ms: input } = event;
-    const response = take("response_proxy_ms").response_proxy_ms;
+    const responseEvent = take("response_proxy_ms");
+    const { response_proxy_ms: response, response_layer_ms: layer } = responseEvent;
+    if ("response_layer_ms" in responseEvent &&
+        (!Number.isFinite(layer) || layer < 0 || layer > response)) {
+      throw new Error(`Run ${run}: invalid response_layer_ms at selection ${selection}`);
+    }
     const focus = take("focus_proxy_ms").focus_proxy_ms;
     const viewport = take("viewport_proxy_ms").viewport_proxy_ms;
     const motion = panning ?
@@ -1008,6 +1013,8 @@ function selections(measurements, run, scenario, {
       selectedToInputMs: elapsedMs(pair.Selected, pair.ZoomInput),
       selectedToFirstLayerMs,
       selectedToBaseReadyMs: elapsedMs(pair.Selected, pair.BaseReady),
+      ...(layer === undefined ? {} : { responseLayerMs: layer,
+        layerToResponseMs: Number((response - layer).toFixed(2)) }),
       zoomInputToResponseProxyMs: elapsedMs(pair.ZoomInput, pair.ResponseProxy),
       selectedToFullMergedMs: elapsedMs(pair.Selected, pair.FullMerged),
       // A Full already present at input has no post-input merge to time.
@@ -1051,7 +1058,7 @@ function zoomSummary(rows) {
   const fullReady = rows.filter(row => row.fullReady).length;
   return { count: rows.length, fullReady, fullReadyRate: fullReady / rows.length,
     ...targetRates(rows), ...zoomResponses(rows),
-    ...distributions(rows, ["input", "response", "focus", "viewport",
+    ...distributions(rows, ["input", "response", "responseLayerMs", "layerToResponseMs", "focus", "viewport",
       "selectedToFullMergedMs", "zoomInputToFullMergedMs"]) };
 }
 
@@ -1085,6 +1092,7 @@ function predecodeSource(row) {
 function summarizeDelay(rows) {
   const observed = rows.some(row => row.predecodedHit || row.predecodedJoin);
   return { ...summarize(rows), byPreview: group(rows, row => row.preview, zoomSummary),
+    byFirstLayer: group(rows, row => row.firstLayer, zoomSummary),
     byPredecode: observed ? group(rows, predecodeSource, zoomSummary) : null };
 }
 
@@ -1103,7 +1111,9 @@ function compareWindows(runs, sizes, scenario, proxy) {
     }
     offset += n * 2;
   }
-  const state = row => ({ base: row.base, fullReady: row.fullReady,
+  // With no base at input, a thumbnail and a photo can still win different
+  // races. Keep mismatched pairs visible without pooling their latencies.
+  const state = row => ({ base: row.base, fullReady: row.fullReady, firstLayer: row.firstLayer,
     preview: row.preview, predecode: predecodeSource(row) });
   const key = ({ baseline, candidate }) =>
     JSON.stringify([state(baseline), state(candidate), "fit" in baseline, "rezoom" in baseline]);
@@ -1122,6 +1132,9 @@ function pairedTimes(rows, state) {
   const group = { count: rows.length, sessionPairs, baseline: state(baseline), candidate: state(candidate) };
   const keys = ["input", "response", "focus", "viewport", "panOut", "panBack", "fit", "fitPreview", "rezoom"]
     .filter(key => key in baseline);
+  if (rows.every(pair => "responseLayerMs" in pair.baseline && "responseLayerMs" in pair.candidate)) {
+    keys.push("responseLayerMs", "layerToResponseMs");
+  }
   const times = row => ({ fullReady: row.fullReady, focusReady: row.focusReady ?? null,
     viewportReady: row.viewportReady ?? null, ...Object.fromEntries(keys.map(key => [key, row[key]])) });
   const samples = rows.map(({ session, baseline: a, candidate: b }) => ({

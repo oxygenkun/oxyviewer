@@ -27,6 +27,7 @@ pub(crate) struct ZoomProbe {
     drawn: Drawn,
     first_layer: bool,
     first_zoom_tile: bool,
+    response_layer: Option<Duration>,
     response: bool,
     focus: bool,
     viewport: bool,
@@ -52,6 +53,7 @@ impl ZoomProbe {
             drawn: Drawn::Empty,
             first_layer: false,
             first_zoom_tile: false,
+            response_layer: None,
             response: false,
             focus: false,
             viewport: false,
@@ -87,6 +89,12 @@ impl ZoomProbe {
         }
         if let Some(view) = self.awaiting_layer {
             self.drawn = self.drawn.max(drawn_layer(view, loupe, frame, zoom, photo));
+            if matches!(view, LoupeView::Actual)
+                && self.drawn >= Drawn::Base
+                && self.response_layer.is_none()
+            {
+                self.response_layer = self.input.map(|input| input.elapsed());
+            }
             if self.drawn == Drawn::Target {
                 view.target_layer(id);
                 self.awaiting_layer = None;
@@ -359,7 +367,13 @@ impl Viewer {
                 let viewport = probe.drawn == Drawn::Target;
                 if !probe.response && probe.drawn >= Drawn::Base {
                     LoupeStage::ResponseProxy.record(id);
-                    println!("selection={id} response_proxy_ms={ms:.2}");
+                    let layer = probe.response_layer.ok_or_else(|| {
+                        format!("selection={id} missing actual zoom layer timestamp")
+                    })?;
+                    println!(
+                        "selection={id} response_proxy_ms={ms:.2} response_layer_ms={:.2}",
+                        layer.as_secs_f64() * 1000.
+                    );
                     probe.response = true;
                 }
                 if !probe.focus && probe.drawn >= Drawn::Focus {
@@ -531,6 +545,7 @@ mod tests {
         let preview = drawable(RgbaImage::new(48, 16));
         let frame = geometry::Frame::resolve(Some((&preview, None)), &loupe, None, None).unwrap();
         let mut probe = ZoomProbe::new(false);
+        probe.input = Some(Instant::now());
         probe.begin_view(1, LoupeView::Actual);
         let draw = |loupe: &mut Loupe, probe: &mut ZoomProbe, zoom| {
             loupe.layer(frame.image.as_ref(), size, zoom, viewport, 1., 0.5);
@@ -539,8 +554,10 @@ mod tests {
         // A fitted thumbnail cannot establish a response at Actual.
         draw(&mut loupe, &mut probe, false);
         assert_eq!(probe.drawn, Drawn::Empty);
+        assert!(probe.response_layer.is_none());
         draw(&mut loupe, &mut probe, true);
         assert_eq!(probe.drawn, Drawn::Base);
+        let response = probe.response_layer.unwrap();
 
         // Simulate replies between a layout and the next frame callback.
         loupe.tiles.push(tile(256, 0, 256, 256));
@@ -560,6 +577,7 @@ mod tests {
         assert_eq!(probe.drawn, Drawn::Empty);
         draw(&mut loupe, &mut probe, true);
         assert_eq!(probe.drawn, Drawn::Target);
+        assert_eq!(probe.response_layer, Some(response));
     }
 
     #[test]
