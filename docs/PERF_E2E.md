@@ -458,6 +458,14 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- tiff_full
 cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- cancelling_tiff_after centered_tiff_upgrade --ignored --test-threads=1
 ```
 
+只改[缩略图发布时的转换额度](research/2026-12-30-gpui-neighbors.md#conversion-space-while-publishing-a-thumbnail)时，
+日常入口已覆盖额度缩减、保留槽位及最终归还。以下单项在 D850 缩略图交给注册表时核对
+实际保留字节和 Z6 下一块所需的空间。测试独占转换额度并监听注册表。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib -- publishing_a_d850_thumbnail --ignored --test-threads=1
+```
+
 只改[尼康 TIFF 适屏预览](research/2026-12-30-gpui-neighbors.md#preserving-the-camera-jpeg)时，
 日常入口已覆盖 `camera_payload_requires` 的回退条件。用以下单项复核 D850 和 Z 6 的
 冷、热缓存、ICC 和全部 RGBA 像素，同时比较 1600、512 两种分析输入。无需跑相机全集。

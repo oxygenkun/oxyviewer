@@ -17,7 +17,7 @@ use crate::{
     },
     policy::SYSTEM_PREVIEW,
 };
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 pub use tiff::TiffFull;
 pub(super) use tiff::is_camera_payload;
 
@@ -127,7 +127,7 @@ pub(crate) fn preview_with_size(
             } else {
                 cost
             };
-            let _permit = decode_control::acquire_conversion(priority, reservation, &|| {
+            let mut permit = decode_control::acquire_conversion(priority, reservation, &|| {
                 cancellation.is_cancelled()
             })?;
             let frame = if large {
@@ -164,8 +164,17 @@ pub(crate) fn preview_with_size(
                 format: "png".into(),
             });
             facts.byte_integrity = crate::types::ByteIntegrity::Reencoded;
+            let bytes: Arc<[u8]> = bytes.into();
+            if large
+                && level == RenderLevel::Thumbnail
+                && let Ok(mapped) = usize::try_from(source.size_bytes)
+            {
+                // The resize and encoder buffers are gone. MediaReadScope can
+                // retain the TIFF mapping alongside the PNG during publication.
+                permit.shrink_bytes_to(mapped.saturating_add(bytes.len()));
+            }
             artifacts.publish_encoded(
-                bytes.into(),
+                bytes,
                 facts,
                 ArtifactPresentation {
                     geometry: None,

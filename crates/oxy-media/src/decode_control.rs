@@ -190,6 +190,23 @@ fn selected_ticket(waiters: &VecDeque<DecodeWaiter>) -> Option<u64> {
         .map(|waiter| waiter.ticket)
 }
 
+impl DecodePermit<'_> {
+    /// Return unused working memory without giving up the active slot.
+    pub(crate) fn shrink_bytes_to(&mut self, bytes: usize) {
+        if bytes >= self.bytes {
+            return;
+        }
+        let mut state = self
+            .gate
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.active_bytes -= self.bytes - bytes;
+        self.bytes = bytes;
+        self.gate.ready.notify_all();
+    }
+}
+
 impl Drop for DecodePermit<'_> {
     fn drop(&mut self) {
         let mut state = self
@@ -208,6 +225,12 @@ thread_local! {
     // Observe the calling worker's admission without saturating the shared gate.
     pub(crate) static LAST_CONVERSION_PRIORITY: std::cell::Cell<Option<DecodePriority>> =
         const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn conversion_usage() -> Option<(usize, usize)> {
+    let state = CONVERSION_GATE.state.try_lock().ok()?;
+    Some((state.active, state.active_bytes))
 }
 
 /// Shared admission for thumbnail pixel conversions. Estimated temporary bytes
@@ -411,6 +434,37 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn conversion_shrink_keeps_the_slot_and_returns_only_unused_bytes() {
+        let gate = DecodeGate::with_budget(2, 100);
+        let mut thumbnail = gate
+            .acquire_bytes(DecodePriority::Background, 80, &|| false)
+            .unwrap();
+        thumbnail.shrink_bytes_to(10);
+        thumbnail.shrink_bytes_to(99);
+        let attempted = std::cell::Cell::new(false);
+        let selected = gate
+            .acquire_bytes(DecodePriority::Foreground, 90, &|| attempted.replace(true))
+            .unwrap();
+        {
+            let state = gate.state.lock().unwrap();
+            assert_eq!((state.active, state.active_bytes), (2, 100));
+        }
+        drop(selected);
+        assert_eq!(gate.state.lock().unwrap().active_bytes, 10);
+
+        let mut slot = gate.acquire(DecodePriority::Visible, &|| false).unwrap();
+        slot.shrink_bytes_to(5);
+        thumbnail.shrink_bytes_to(0);
+        {
+            let state = gate.state.lock().unwrap();
+            assert_eq!((state.active, state.active_bytes), (2, 0));
+        }
+        drop((slot, thumbnail));
+        let state = gate.state.lock().unwrap();
+        assert_eq!((state.active, state.active_bytes), (0, 0));
     }
 
     #[test]

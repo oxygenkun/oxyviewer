@@ -1139,3 +1139,32 @@ The two-camera quality run reported 54 and 30 tiles. It passed the
 native detail and color checks. First and repeat preview times were
 at most 46.219 and 0.946 ms. The separate Metal suite reported zero
 mismatches in all 40 edge checks.
+
+## Conversion space while publishing a thumbnail
+
+Large TIFF thumbnails reserve the source plus the larger of the resize
+and encoding workspaces. Once the PNG enters its final allocation, the
+RGB intermediate, RGBA input and encoder have gone away. Publication
+can still wait on source verification and the resource registry. Protect
+the mapping retained by the read scope and the encoded PNG during that
+wait. Keep the slot. Only a smaller byte reservation wakes waiters.
+
+The D850 thumbnail initially reserves 184,788,480 bytes. One foreground
+Z6 strip tile needs 95,237,376 bytes. Together they exceed the 256 MiB
+gate by 11,590,400 bytes even with a second free slot. At publication,
+the D850 reservation now covers 142,059,008 source bytes plus the exact
+PNG length. With a single slot occupied, the next Z6 tile fits.
+
+The isolated test observes actual retained bytes and slots in the
+registry's publication callback and checks the Z6 reader's requirement.
+A separate gate test admits foreground work against the returned bytes,
+rejects increases and verifies the final counters after both permits
+drop. The two tests took 0.16 s after compilation. This establishes
+capacity in this overlap. It does not measure a user-visible delay or
+guarantee isolation while the thumbnail is still encoding, with two
+slots in use, or for other decoders.
+The combined ordinary Release passed the separate 1024-pixel pan and
+return replay. The four coverage callbacks took 16.71, 16.65, 16.64
+and 16.65 ms. The initial D850 response was 212 ms before a base was
+available. The run finished with zero dropped events, leases and reads.
+This non-paged replay does not include Fit and rezoom.

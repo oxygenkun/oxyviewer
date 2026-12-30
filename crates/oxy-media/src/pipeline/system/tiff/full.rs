@@ -320,6 +320,58 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires Nikon TIFF fixtures and exclusive conversion slots (--test-threads=1)"]
+    fn publishing_a_d850_thumbnail_leaves_room_for_a_z6_strip() {
+        use crate::ResourceLeaseEvent;
+        use std::{cell::Cell, time::Duration};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let selected = root.join("nikon_z_6.tif");
+        let neighbor = root.join("nikon_d850.tif");
+        let token = CancellationToken::default();
+        let revision = SourceRevision::observe(&selected).unwrap();
+        let full = TiffFull::open(&selected, &revision, &token)
+            .unwrap()
+            .unwrap();
+        let source = SourceRevision::observe(&neighbor).unwrap();
+        let peak = reservation(&source, RenderLevel::Thumbnail).unwrap();
+        assert!(peak + full.cost > decode_control::CONVERSION_BYTES);
+
+        // Observe the actual handoff on this worker without blocking the registry.
+        thread_local! {
+            static AT_PUBLICATION: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+        }
+        let registry = crate::shared_resource_registry();
+        assert!(registry.observe_leases(|_, event| {
+            if matches!(event, ResourceLeaseEvent::Published(_)) && AT_PUBLICATION.get().is_some() {
+                AT_PUBLICATION.set(decode_control::conversion_usage());
+            }
+        }));
+        let cache = tempfile::tempdir().unwrap();
+        AT_PUBLICATION.set(Some((0, 0)));
+        let preview = crate::preview_for_app_with_completion(
+            &neighbor,
+            cache.path(),
+            RenderLevel::Thumbnail,
+            PreviewPriority::Preload,
+            AssetKind::Tiff,
+            &token,
+        )
+        .unwrap();
+        let (slots, retained) = AT_PUBLICATION.take().unwrap();
+        let id = preview.result.resource.unwrap().resource_id;
+        let lease = registry.resolve(&id).unwrap();
+        registry.release(&id);
+        let expected = source.size_bytes as usize + registry.materialize(&lease).unwrap().len();
+        drop(lease);
+        for completion in preview.completions {
+            completion.recv_timeout(Duration::from_secs(2)).unwrap();
+        }
+        assert_eq!((slots, retained), (1, expected));
+        assert!(retained + full.cost <= decode_control::CONVERSION_BYTES);
+    }
+
+    #[test]
     #[ignore = "requires Nikon D850 and Z6 camera TIFF fixtures"]
     fn tiff_full_matches_every_camera_png_tile() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
