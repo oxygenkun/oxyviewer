@@ -807,6 +807,17 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   idle_pressure_preserves_the_nearest_camera_predecode --ignored
 ```
 
+只改 macOS RAW 显影交接时，运行以下短测。前两项不依赖样本，后三项包含折返、普通预读和 HSP。
+复用 Release 构建。实窗只需 `rapid 1` 顺序传入三次 2043.ARW、nikon_z50.JPG、2043.ARW，
+核对末次 `full.reusedRawJob` 指向首次选中图、两次 Full 只有一次进入原生显影。必须在显影仍在进行时折返。
+
+```sh
+cargo test --locked --release -p oxy-media --lib -- foreground_native_stage_only \
+  cancelled_native_stage_requires returning_to_a_raw_during_foreground_development \
+  selecting_a_raw_during_neighbor_development selecting_an_hsp_during_conversion \
+  --include-ignored --test-threads=1
+```
+
 改动原生 HEIF 缩略图或 macOS RAW 显影交接时，可将两张实拍的回归合在一次调用中。
 需要 `tests/fixtures/DSC00449.HIF` 和 `tests/fixtures/cameras/2043.ARW`。
 本次两项分别运行 0.05 和 1.18 秒，编译另计。若只改报告，直接复算
@@ -1784,7 +1795,8 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   `gpui-rapid.json`。用 `preview-work.mjs` 查 `groups.selected.tiffPartialWrites`，
   再用 `gpui-zoom-report.mjs --compare --rapid` 对照末张放大。确认所有 Full 请求都直接读条带后，
   才能将暂存 PNG 写入记为零。
-- macOS 邻图取消后，选中请求接手成品且发布成功时，结束事件带原任务号。
+- macOS 邻图取消或[显影期间切走再折返](research/2026-12-30-gpui-return.md#three-pairs-at-100-percent)后，
+  选中请求接手成品且发布成功时，结束事件带原任务号。原任务可能也是选中图。
   [RAW 显影](research/2026-12-29-native-browse.md#tracing-reused-development)用
   `reused_raw_job`，核对升级时的首次解码。[HSP 原图](research/2026-12-30-gpui-hlg.md#identifying-the-original-hsp-decoder)用
   `reused_hsp_job`，核对首次媒体调用中取得写锁并开始转码的时刻。

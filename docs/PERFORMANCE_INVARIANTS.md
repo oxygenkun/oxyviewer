@@ -197,7 +197,9 @@ RAW Full 显影[先取得临时文件租约](research/2026-12-29-native-browse.m
 复核后再次检查取消，再发布缓存。
 并发首次创建暂存目录后须复核目录类型，拒绝符号链接。等待许可的时间不计入后端总耗时。
 
-macOS 后台 RAW Full 升级在 Core Image 调用期间取消时，旧请求仍返回取消且不发布。
+macOS RAW Full 升级在 Core Image 调用期间取消时，旧请求仍返回取消且不发布。
+[切走又返回同一张 RAW](research/2026-12-30-gpui-return.md#a-foreground-request-returning-to-the-same-raw)时，
+前台生产者仅可转交明确要求传感器原生细节的终态结果。临时图和其他前台格式不参与。
 仅当[同一显影任务已有匹配的前台等待者](research/2026-12-29-native-browse.md#selecting-a-raw-during-development)时，
 媒体层才可把刚完成的私有 JPEG 交由该等待者校验。缓存根、代次和完整显影请求必须一致。
 前台请求独立核对来源、尺寸、细节要求和取消状态，使用自己的发布和租约流程。

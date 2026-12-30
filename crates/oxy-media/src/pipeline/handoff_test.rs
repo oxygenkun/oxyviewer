@@ -29,27 +29,35 @@ pub(super) fn check_handoff(
     load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
     expected: fn(u64) -> ReusedJpeg,
 ) -> PreviewResult {
-    let neighbor = CancellationToken::timed();
-    neighbor.set_trace_job(19);
+    check_handoff_from(PreviewPriority::Preload, load, expected)
+}
+
+pub(super) fn check_handoff_from(
+    priority: PreviewPriority,
+    load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
+    expected: fn(u64) -> ReusedJpeg,
+) -> PreviewResult {
+    let producer = CancellationToken::timed();
+    producer.set_trace_job(19);
     let selected = CancellationToken::timed();
     selected.set_trace_job(27);
     let (old, current) = thread::scope(|scope| {
-        let worker = scope.spawn(|| load(PreviewPriority::Preload, &neighbor));
+        let worker = scope.spawn(|| load(priority, &producer));
         // Switch on actual native entry. Queued jobs can be cancelled
         // without ever occupying the decoder.
         let deadline = Instant::now() + Duration::from_secs(10);
-        while neighbor.decode_started_at().is_none() {
+        while producer.decode_started_at().is_none() {
             assert!(!worker.is_finished() && Instant::now() < deadline);
             thread::sleep(Duration::from_millis(1));
         }
-        neighbor.cancel();
+        producer.cancel();
         let current = load(PreviewPriority::Loupe, &selected);
         (worker.join().unwrap(), current)
     });
     let old = old.map(settle);
     let full = settle(current.unwrap());
     assert!(matches!(old, Err(MediaError::Cancelled)));
-    assert_eq!(neighbor.reused_jpeg(), None);
+    assert_eq!(producer.reused_jpeg(), None);
     assert_eq!(selected.reused_jpeg(), Some(expected(19)));
     assert_eq!(
         selected.decode_started_at(),

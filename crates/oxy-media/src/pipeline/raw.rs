@@ -1051,10 +1051,22 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
     fn selecting_a_raw_during_neighbor_development_avoids_a_second_decode() {
+        check_raw_handoff(crate::types::PreviewPriority::Preload);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    fn returning_to_a_raw_during_foreground_development_avoids_a_second_decode() {
+        check_raw_handoff(crate::types::PreviewPriority::Loupe);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_raw_handoff(priority: crate::types::PreviewPriority) {
         use crate::{
             control::ReusedJpeg,
-            pipeline::handoff_test::{check_handoff, settle},
-            types::{AssetKind, MediaSatisfaction, PreviewPriority},
+            pipeline::handoff_test::{check_handoff_from, settle},
+            types::{AssetKind, MediaSatisfaction},
         };
 
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1067,7 +1079,7 @@ mod tests {
                 &path,
                 cache.path(),
                 RenderLevel::Full,
-                PreviewPriority::Preload,
+                priority,
                 AssetKind::Raw,
                 &CancellationToken::default(),
             )
@@ -1085,7 +1097,7 @@ mod tests {
                 token,
             )
         };
-        let full = check_handoff(upgrade, ReusedJpeg::Raw);
+        let full = check_handoff_from(priority, upgrade, ReusedJpeg::Raw);
         assert_eq!(full.satisfaction, Some(MediaSatisfaction::Satisfied));
         assert_eq!((full.width, full.height), (7952, 5304));
         let source = full.image_facts.unwrap().source;

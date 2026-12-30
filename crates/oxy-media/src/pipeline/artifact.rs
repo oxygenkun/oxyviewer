@@ -83,8 +83,22 @@ impl NativeStage {
 
     fn register(&self, role: &WorkRole, request: &CacheRequest, root: &Path) {
         use crate::decode_control::DecodePriority;
+        // A user can return to the same RAW before the cancelled foreground
+        // Core Image call finishes. Its private JPEG can serve that waiter.
+        let returning_raw = self.priority == DecodePriority::Foreground
+            && !request.allow_interim
+            && request.detail == DetailRequirement::NativeDetail
+            && matches!(
+                request.artifact,
+                ArtifactRequirement::ExactVariant {
+                    origin: ImageOrigin::RawSensor,
+                    ..
+                }
+            );
         match (self.priority, role) {
-            (DecodePriority::Background, WorkRole::Producer(work)) => {
+            (priority, WorkRole::Producer(work))
+                if priority == DecodePriority::Background || returning_raw =>
+            {
                 self.producer.get_or_init(|| Arc::clone(work));
             }
             (DecodePriority::Foreground, WorkRole::Waiter(work))
@@ -1436,6 +1450,48 @@ mod tests {
             .write_to(&mut bytes, ImageFormat::Jpeg)
             .unwrap();
         Arc::from(bytes.into_inner())
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn foreground_native_stage_only_hands_off_raw_sensor_output() {
+        use crate::decode_control::DecodePriority::Foreground;
+
+        let directory = tempfile::tempdir().unwrap();
+        let source = directory.path().join("source.arw");
+        std::fs::write(&source, b"source revision").unwrap();
+        let artifacts = ArtifactCache::new(&source, directory.path()).unwrap();
+        let root = artifacts.cache.root();
+        let generation = artifacts.cache.generation().unwrap();
+        let mut request = crate::pipeline::raw::planner::full_developed_request(&artifacts);
+        for origin in [ImageOrigin::PrimaryImage, ImageOrigin::RawSensor] {
+            let ArtifactRequirement::ExactVariant { origin: kind, .. } = &mut request.artifact
+            else {
+                panic!("expected an exact RAW target");
+            };
+            *kind = origin;
+            let role = running_work_role(
+                &artifacts.source_lock_key("return"),
+                root,
+                &request,
+                generation,
+            );
+            let WorkRole::Producer(work) = &role else {
+                panic!("isolated cache must start with a producer");
+            };
+            let _guard = RunningWorkProducerGuard::new(Arc::clone(work));
+            let owner = NativeStage::new(Foreground);
+            owner.register(&role, &request, root);
+            let waiter = NativeStage::new(Foreground);
+            waiter.register(&WorkRole::Waiter(Arc::clone(work)), &request, root);
+            let output = artifacts.temporary_jpeg().unwrap();
+            std::fs::write(&*output, jpeg()).unwrap();
+            let path = output.to_path_buf();
+            owner.offer(generation, output, Some(19));
+            let job = waiter.take(generation).and_then(|file| file.trace_job);
+            assert_eq!(job, (origin == ImageOrigin::RawSensor).then_some(19));
+            assert!(!path.exists());
+        }
     }
 
     #[cfg(target_os = "macos")]
