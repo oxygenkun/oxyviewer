@@ -78,6 +78,22 @@ impl WorkState {
     }
 }
 
+impl WorkRequest {
+    fn deliver_interim(
+        &mut self,
+        accepted: &Result<ImageProjection, String>,
+        dispatched: SchedulePosition,
+    ) -> SchedulePosition {
+        for waiter in &mut self.waiters {
+            if !waiter.interim_delivered {
+                let _ = waiter.sender.send(accepted.clone());
+                waiter.interim_delivered = true;
+            }
+        }
+        self.media_position(dispatched)
+    }
+}
+
 impl RenderQueue {
     pub(super) fn worker_count(&self) -> usize {
         if self.lane == RenderLevel::Full {
@@ -200,10 +216,11 @@ impl RenderQueue {
         app: &CoreRuntime,
         key: RequestKey,
         request: Arc<Mutex<WorkRequest>>,
-        position: SchedulePosition,
+        dispatched: SchedulePosition,
     ) {
-        let mut foreground = (position.tier <= 1).then(|| self.library.foreground.enter());
-        let (source_revision, valid_at, cancellation) = {
+        // A Loupe waiter can join a Full after dequeue. Sample each media
+        // call against the original dispatch so a withdrawn boost can expire.
+        let (source_revision, valid_at, cancellation, first) = {
             let request = request
                 .lock()
                 .expect("active preview request lock poisoned");
@@ -211,14 +228,16 @@ impl RenderQueue {
                 request.source_revision.clone(),
                 request.valid_at,
                 request.cancellation.clone(),
+                request.media_position(dispatched),
             )
         };
+        let mut foreground = (first.tier <= 1).then(|| self.library.foreground.enter());
+        let priority = priority_from_position(first);
         trace::record(|| {
             cancellation.set_trace_job(valid_at);
             format!(
-                "event=start job={valid_at} level={:?} priority={:?} slots={} volume={:?}",
+                "event=start job={valid_at} level={:?} priority={priority:?} slots={} volume={:?}",
                 source_revision.level,
-                priority_from_position(position),
                 self.worker_count(),
                 source_revision.diagnostic_volume(),
             )
@@ -227,7 +246,7 @@ impl RenderQueue {
             &source_revision.path,
             &source_revision.preview_dir,
             source_revision.level,
-            priority_from_position(position),
+            priority,
             source_revision.kind,
             &cancellation,
         )
@@ -298,22 +317,16 @@ impl RenderQueue {
                 .as_ref()
                 .is_ok_and(|result| result.satisfaction == Some(MediaSatisfaction::Interim));
         let final_accepted = if is_interim {
-            let upgrade = {
-                let mut active = request
-                    .lock()
-                    .expect("active preview request lock poisoned");
-                for waiter in &mut active.waiters {
-                    if !waiter.interim_delivered {
-                        let _ = waiter.sender.send(accepted.clone());
-                        waiter.interim_delivered = true;
-                    }
-                }
-                active.upgrade_position(position)
-            };
+            let upgrade = request
+                .lock()
+                .expect("active preview request lock poisoned")
+                .deliver_interim(&accepted, dispatched);
             // Keep both calls on the same token. Enter the foreground gate
             // only after releasing the request lock, including on a join.
             if upgrade.tier <= 1 {
                 foreground.get_or_insert_with(|| self.library.foreground.enter());
+            } else {
+                drop(foreground.take());
             }
             match self.run_interim_upgrade(
                 app,
@@ -714,7 +727,7 @@ mod tests {
         assert!(app.shutdown(Duration::from_secs(3)));
     }
 
-    fn full_request(
+    fn request_in_lane(
         queue: &RenderQueue,
         app: &CoreRuntime,
         path: &std::path::Path,
@@ -730,7 +743,7 @@ mod tests {
                     request_id: id.into(),
                     path: path.to_owned(),
                     preview_dir: cache.to_owned(),
-                    level: RenderLevel::Full,
+                    level: queue.lane,
                     priority,
                     rank: 0,
                 },
@@ -749,7 +762,7 @@ mod tests {
         let (app, events) = CoreRuntime::channel();
         let epoch = queue.work.0.lock().unwrap().select_full(&path);
         let cache = dir.path().join("previews");
-        let (initial, first) = full_request(
+        let (initial, first) = request_in_lane(
             &queue,
             &app,
             &path,
@@ -909,7 +922,8 @@ mod tests {
             &CancellationToken::default(),
         )
         .unwrap();
-        let request = |id: &str, priority| full_request(&queue, &app, &path, &cache, id, priority);
+        let request =
+            |id: &str, priority| request_in_lane(&queue, &app, &path, &cache, id, priority);
 
         let (replay, first) = request("neighbor", PreviewPriority::Preload);
         let initial = take_loading(&events, replay);
@@ -955,12 +969,14 @@ mod tests {
     #[test]
     fn promoted_full_joins_the_active_producer_and_keeps_both_waiters() {
         let directory = tempfile::tempdir().unwrap();
-        let queue = thumbnail_queue(directory.path());
+        let mut queue = thumbnail_queue(directory.path());
+        queue.lane = RenderLevel::Full;
         let (app, events) = CoreRuntime::channel();
         let path = directory.path().join("shared.png");
         image::RgbImage::new(8, 4).save(&path).unwrap();
         let cache = directory.path().join("previews");
-        let request = |id: &str, priority| full_request(&queue, &app, &path, &cache, id, priority);
+        let request =
+            |id: &str, priority| request_in_lane(&queue, &app, &path, &cache, id, priority);
         let (replay, first) = request("first", PreviewPriority::Nearby);
         let initial = take_loading(&events, replay);
         let Some(WorkerTask::Preview(key, active, position)) =
@@ -968,7 +984,7 @@ mod tests {
         else {
             panic!("missing producer")
         };
-        let upgrade = || priority_from_position(active.lock().unwrap().upgrade_position(position));
+        let upgrade = || priority_from_position(active.lock().unwrap().media_position(position));
         assert_eq!(upgrade(), PreviewPriority::Nearby);
         let _withdrawn = request("brief", PreviewPriority::Loupe);
         assert_eq!(upgrade(), PreviewPriority::Loupe);
@@ -987,7 +1003,9 @@ mod tests {
         assert_eq!(promoted.state_revision, initial.state_revision);
         assert!(!active.lock().unwrap().cancellation.is_cancelled());
         assert!(queue.work.0.lock().unwrap().start_task().is_none());
+        assert!(!queue.library.foreground.is_busy());
         queue.run_preview(&app, key, active, position);
+        let protected = queue.library.foreground.is_busy();
         for receiver in [first, second] {
             let reply = receiver
                 .recv_timeout(Duration::from_secs(2))
@@ -1000,6 +1018,110 @@ mod tests {
             }
         }
         assert!(app.shutdown(Duration::from_secs(3)));
+        assert!(protected, "the first Full call ignored the selected waiter");
+    }
+
+    #[test]
+    fn first_call_ignores_a_withdrawn_full_boost_and_a_visible_preview_join() {
+        for (level, priority) in [
+            (RenderLevel::Full, PreviewPriority::Loupe),
+            (RenderLevel::Preview, PreviewPriority::Visible),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut queue = thumbnail_queue(directory.path());
+            queue.lane = level;
+            let (app, events) = CoreRuntime::channel();
+            let path = directory.path().join("shared.png");
+            image::RgbImage::new(8, 4).save(&path).unwrap();
+            let cache = directory.path().join("previews");
+            let request =
+                |id: &str, priority| request_in_lane(&queue, &app, &path, &cache, id, priority);
+            let (replay, first) = request("first", PreviewPriority::Preload);
+            let initial = take_loading(&events, replay);
+            let Some(WorkerTask::Preview(key, active, dispatched)) =
+                queue.work.0.lock().unwrap().start_task()
+            else {
+                panic!("missing producer");
+            };
+            let (replay, second) = request("second", priority);
+            assert_eq!(replay.unwrap().valid_at, initial.valid_at);
+            if level == RenderLevel::Full {
+                assert!(queue.cancel_request(PreviewIdentity { path, level }, "second"));
+            }
+            queue.run_preview(&app, key, active, dispatched);
+            assert!(!queue.library.foreground.is_busy(), "{level:?}");
+            let reply = first.try_recv().unwrap().unwrap();
+            assert_eq!(reply.valid_at, initial.valid_at);
+            if level == RenderLevel::Preview {
+                assert_eq!(
+                    second.try_recv().unwrap().unwrap().valid_at,
+                    initial.valid_at
+                );
+            }
+            if let Some(resource) = reply.result.unwrap().resource {
+                oxy_media::shared_resource_registry().release(&resource.resource_id);
+            }
+            assert!(app.shutdown(Duration::from_secs(3)));
+        }
+    }
+
+    #[test]
+    fn interim_resamples_full_joins_and_withdrawals_since_the_first_call() {
+        for withdraw in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut queue = thumbnail_queue(directory.path());
+            queue.lane = RenderLevel::Full;
+            let (app, events) = CoreRuntime::channel();
+            let path = directory.path().join("shared.png");
+            image::RgbImage::new(8, 4).save(&path).unwrap();
+            let cache = directory.path().join("previews");
+            let request =
+                |id: &str, priority| request_in_lane(&queue, &app, &path, &cache, id, priority);
+            let (replay, first) = request("first", PreviewPriority::Preload);
+            let initial = take_loading(&events, replay);
+            let Some(WorkerTask::Preview(key, active, dispatched)) =
+                queue.work.0.lock().unwrap().start_task()
+            else {
+                panic!("missing producer");
+            };
+            let sample =
+                || priority_from_position(active.lock().unwrap().media_position(dispatched));
+            let select = || request("selected", PreviewPriority::Loupe).1;
+            let selected = if withdraw {
+                let selected = select();
+                assert_eq!(sample(), PreviewPriority::Loupe);
+                assert!(queue.cancel_request(
+                    PreviewIdentity {
+                        path,
+                        level: RenderLevel::Full
+                    },
+                    "selected"
+                ));
+                selected
+            } else {
+                assert_eq!(sample(), PreviewPriority::Preload);
+                select()
+            };
+            // Use the producer's projection as a marker and drive the same
+            // handoff without racing a decoder thread.
+            let upgrade = active
+                .lock()
+                .unwrap()
+                .deliver_interim(&Ok(initial), dispatched);
+            let reply = first.try_recv().unwrap().unwrap();
+            if withdraw {
+                assert_eq!(priority_from_position(upgrade), PreviewPriority::Preload);
+            } else {
+                assert_eq!(priority_from_position(upgrade), PreviewPriority::Loupe);
+                assert_eq!(
+                    selected.try_recv().unwrap().unwrap().valid_at,
+                    reply.valid_at
+                );
+            }
+            let waiters = queue.work.0.lock().unwrap().finish_preview(&key, &active);
+            assert!(waiters.iter().all(|waiter| waiter.interim_delivered));
+            assert!(app.shutdown(Duration::from_secs(3)));
+        }
     }
 
     #[test]

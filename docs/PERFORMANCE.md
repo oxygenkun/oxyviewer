@@ -2171,6 +2171,10 @@ so its callers must keep speculative Full at Preload.
 
 `LoupePreviews` replaces pending host submissions. The preview queue handles
 same-source admission, validation after I/O, consumers and cancellation.
+An obsolete consumer cannot move a replacement to the back of its tier.
+For a [Full joined after dequeue](research/2026-12-30-gpui-admission.md#a-selected-full-joining-after-dequeue),
+the worker samples live waiters before the first media call and again
+at an interim upgrade. Both use the original dispatch as the baseline.
 Schedule intents change ordering without starting a producer. HEIF base
 callbacks belong to the selected consumer. A native call holds its execution
 permit until return. Presentation readiness belongs to the host.

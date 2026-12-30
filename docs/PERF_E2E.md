@@ -429,6 +429,17 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 
 ### 网格与胶片栏快速检查
 
+只改[出队后 Full 提级或迟到取消](research/2026-12-30-gpui-admission.md#a-selected-full-joining-after-dequeue)时，
+第一条命令的四项回归运行 0.11 秒，含 Cargo 启动共 1.36 秒，已纳入 `pnpm test:gpui:browse`。
+涉及真实 Interim 交付时用第二条，需要 `tests/fixtures/cameras/nikon_d850.tif`，十项含启动共 4.16 秒。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --lib -- \
+  late_full_cancellation promoted_full_joins first_call_ignores interim_resamples
+cargo test --locked --workspace --features oxy-core/contracts --lib -- \
+  resources::preview::worker::tests:: --include-ignored --test-threads=1
+```
+
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
 沿用工作区的构建配置。复用编译产物时本机用时 2.81 秒，GPUI 213 项、Core 42 项和媒体层 32 项通过，

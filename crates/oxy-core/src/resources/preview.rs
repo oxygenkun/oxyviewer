@@ -62,9 +62,9 @@ impl WorkRequest {
             .unwrap_or_else(|| schedule_position(PreviewPriority::Preload, u32::MAX))
     }
 
-    // A selected Full can join while the first media call is in flight.
-    // Only the next call can use that promotion without restarting work.
-    fn upgrade_position(&self, dispatched: SchedulePosition) -> SchedulePosition {
+    // A selected Full can join after dispatch. Only calls that have not
+    // started can use a later promotion without restarting the producer.
+    fn media_position(&self, dispatched: SchedulePosition) -> SchedulePosition {
         if self.source_revision.level == RenderLevel::Full {
             dispatched.max(self.requested_position())
         } else {
@@ -722,19 +722,22 @@ impl RenderQueue {
             .cloned()
             .unwrap_or_default();
         for key in pending_keys {
+            // A late cancellation can refer to an earlier request for this path.
+            // Updating the replacement would move it behind its FIFO peers.
+            let Some(request) = work.pending.get(&key) else {
+                continue;
+            };
+            if !request.waiters.iter().any(|waiter| waiter.id == request_id) {
+                continue;
+            }
             let mut remove_key = false;
-            let updated = work.pending.update_or_remove_if_present(&key, |request| {
-                let previous_len = request.waiters.len();
+            changed |= work.pending.update_or_remove_if_present(&key, |request| {
                 request.waiters.retain(|waiter| waiter.id != request_id);
-                changed |= request.waiters.len() != previous_len;
                 remove_key = request.waiters.is_empty();
                 (!remove_key)
                     .then(|| remaining_position.unwrap_or_else(|| request.requested_position()))
             });
-            if updated
-                && remove_key
-                && let Some(keys) = work.pending_keys.get_mut(&schedule_key)
-            {
+            if remove_key && let Some(keys) = work.pending_keys.get_mut(&schedule_key) {
                 keys.remove(&key);
                 if keys.is_empty() {
                     work.pending_keys.remove(&schedule_key);
@@ -1419,6 +1422,50 @@ mod tests {
                 .unwrap()
                 .take_early_cancellation("admitting")
         );
+    }
+
+    #[test]
+    fn late_full_cancellation_keeps_the_new_subscriber_in_fifo_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let queue = RenderQueue {
+            lane: RenderLevel::Full,
+            ..thumbnail_queue(directory.path())
+        };
+        let app = CoreRuntime::default();
+        let request = |name: &str| {
+            let path = directory.path().join(name);
+            std::fs::write(&path, b"source").unwrap();
+            queue
+                .request(
+                    &app,
+                    PreviewRequest {
+                        selection: None,
+                        request_id: name.into(),
+                        path,
+                        preview_dir: directory.path().join("previews"),
+                        level: RenderLevel::Full,
+                        priority: PreviewPriority::Nearby,
+                        rank: 0,
+                    },
+                )
+                .unwrap()
+        };
+        let _first = request("a.hif");
+        let _second = request("b.hif");
+        assert!(!queue.cancel_request(
+            PreviewIdentity {
+                path: directory.path().join("a.hif"),
+                level: RenderLevel::Full,
+            },
+            "previous-a"
+        ));
+        let mut work = queue.work.0.lock().unwrap();
+        assert!(work.take_early_cancellation("previous-a"));
+        for id in ["a.hif", "b.hif"] {
+            let (_, request, _) = work.pending.pop().unwrap();
+            assert_eq!(request.waiters[0].id, id);
+            assert!(!request.cancellation.is_cancelled());
+        }
     }
 
     #[test]

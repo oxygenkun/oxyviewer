@@ -390,6 +390,10 @@ where
         self.pending.contains_key(key)
     }
 
+    pub(crate) fn get(&self, key: &K) -> Option<&V> {
+        self.pending.get(key).map(|entry| &entry.value)
+    }
+
     pub fn update_if_present(&mut self, key: &K, priority: P, update: impl FnOnce(&mut V)) -> bool {
         let Some(current) = self.pending.get_mut(key) else {
             return false;
