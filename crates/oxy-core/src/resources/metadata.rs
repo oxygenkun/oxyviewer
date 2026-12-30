@@ -91,18 +91,18 @@ pub struct SummaryWake {
 struct WorkState {
     stopping: bool,
     pending: CoalescingPriorityQueue<RequestKey, Request, MetadataRequestPriority>,
-    pending_xmp_bytes: usize,
+    retained_xmp_bytes: usize,
     active: HashMap<RequestKey, Arc<Mutex<Request>>>,
     active_directory: Option<crate::resources::MediaScope>,
     warm_waiters: Vec<WarmWaiter>,
 }
 
 impl WorkState {
-    // Count snapshots once per pending read. Joining an existing request
-    // changes its priority or waiters, without retaining another snapshot.
+    // Count each packet once from admission until the reader releases
+    // it. Joining a request or claiming it does not add another packet.
     fn push_pending(&mut self, key: RequestKey, request: Request) {
-        self.pending_xmp_bytes = self
-            .pending_xmp_bytes
+        self.retained_xmp_bytes = self
+            .retained_xmp_bytes
             .saturating_add(request.observation.source.xmp_capacity());
         let priority = request.priority;
         self.pending
@@ -111,9 +111,6 @@ impl WorkState {
 
     fn pop_pending(&mut self, minimum: MetadataRequestPriority) -> Option<(RequestKey, Request)> {
         let (key, mut request, priority) = self.pending.pop_if(|priority| priority >= minimum)?;
-        self.pending_xmp_bytes = self
-            .pending_xmp_bytes
-            .saturating_sub(request.observation.source.xmp_capacity());
         request.priority = priority;
         Some((key, request))
     }
@@ -126,8 +123,8 @@ impl WorkState {
             if !remove(key) {
                 return false;
             }
-            self.pending_xmp_bytes = self
-                .pending_xmp_bytes
+            self.retained_xmp_bytes = self
+                .retained_xmp_bytes
                 .saturating_sub(request.observation.source.xmp_capacity());
             true
         })
@@ -138,7 +135,7 @@ impl WorkState {
     }
 
     fn xmp_backlogged(&self) -> bool {
-        self.pending_xmp_bytes > MetadataQueue::SUMMARY_XMP_BYTES
+        !self.stopping && self.retained_xmp_bytes > MetadataQueue::SUMMARY_XMP_BYTES
     }
 
     fn take_warm_waiters(&mut self) -> Vec<WarmWaiter> {
@@ -216,7 +213,8 @@ impl MetadataQueue {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             work.stopping = true;
             let removed = work.remove_pending(|_| true);
-            for request in work.active.values() {
+            let active = std::mem::take(&mut work.active);
+            for request in active.values() {
                 request
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -227,6 +225,7 @@ impl MetadataQueue {
             let waiters = work.take_warm_waiters();
             drop(work);
             drop(removed);
+            drop(active);
             resume_warming(waiters);
         });
         // Keep background I/O serial. The reserved worker can pick up a
@@ -939,16 +938,17 @@ impl MetadataQueue {
         app.clone()
             .spawn_named(name.into(), move || {
                 loop {
-                    let (key, request, waiters) = {
+                    let (key, request, bytes, waiters) = {
                         let mut work = queue.work.0.lock().expect("metadata queue lock poisoned");
                         loop {
                             if app.is_stopping() || work.stopping {
                                 return;
                             }
                             if let Some((key, request)) = work.pop_pending(minimum) {
+                                let bytes = request.observation.source.xmp_capacity();
                                 let request = Arc::new(Mutex::new(request));
                                 work.active.insert(key.clone(), Arc::clone(&request));
-                                break (key, request, work.take_warm_waiters());
+                                break (key, request, bytes, work.take_warm_waiters());
                             }
                             work = queue
                                 .work
@@ -962,6 +962,18 @@ impl MetadataQueue {
                         .with_path_gate(&key.path, || queue.process_request(&app, &key, &request));
                     if !current {
                         queue.requeue_waiters(&app, &key, &request);
+                    }
+                    // Cover the active read, late upgrades and stale-result
+                    // retries. Release outside both the path and queue locks.
+                    drop(request);
+                    if bytes != 0 {
+                        let waiters = {
+                            let mut work =
+                                queue.work.0.lock().expect("metadata queue lock poisoned");
+                            work.retained_xmp_bytes = work.retained_xmp_bytes.saturating_sub(bytes);
+                            work.take_warm_waiters()
+                        };
+                        resume_warming(waiters);
                     }
                 }
             })
@@ -1075,7 +1087,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_xmp_pauses_warming_until_dequeue_or_scope_change() {
+    fn pending_xmp_pauses_warming_through_active_reads_and_wakes_on_shutdown() {
         let mut sidecar =
             br#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
             xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/>"#
@@ -1104,12 +1116,13 @@ mod tests {
             None,
         );
         let timeout = Duration::from_secs(3);
-        let (background, resumed, _interest) = queue.with_path_gate(&blocked, || {
+        // The caller holds the path gate until it has inspected the claim.
+        let claim_background = |blocked: &Path| {
             let (tx, rx) = mpsc::channel();
-            let asset = queue.files.get_asset(&blocked).unwrap();
+            let asset = queue.files.get_asset(blocked).unwrap();
             let source = summary_metadata_source(&asset);
             let key = RequestKey {
-                path: blocked.clone(),
+                path: blocked.to_owned(),
                 source_revision: source.fingerprint.source_revision(),
                 generation: 0,
                 path_generation: 0,
@@ -1132,6 +1145,10 @@ mod tests {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
+            rx
+        };
+        let (background, resumed, _interest) = queue.with_path_gate(&blocked, || {
+            let rx = claim_background(&blocked);
             // Loading is delivered even while the reader is blocked. No
             // consumer needs to drain projection events to release this wait.
             let warm = |directory: &Path, start: usize| {
@@ -1169,7 +1186,7 @@ mod tests {
             if let Some(bytes) = sidecar {
                 let pending = || {
                     let work = queue.work.0.lock().unwrap();
-                    (work.pending.len(), work.pending_xmp_bytes)
+                    (work.pending.len(), work.retained_xmp_bytes)
                 };
                 let before = pending();
                 assert_eq!(before.0, 1);
@@ -1199,7 +1216,7 @@ mod tests {
             );
             resumed.recv_timeout(timeout).unwrap();
             assert!(resumed.try_recv().is_err());
-            assert_eq!(queue.work.0.lock().unwrap().pending_xmp_bytes, 0);
+            assert_eq!(queue.work.0.lock().unwrap().retained_xmp_bytes, 0);
             assert!(!queue.warming_batch_full());
             assert!(pause().is_none());
             warm(root.path(), 2 * batch);
@@ -1225,9 +1242,9 @@ mod tests {
         );
         resumed.recv_timeout(timeout).unwrap();
         assert!(queue.work.0.lock().unwrap().pending.len() <= MetadataQueue::SUMMARY_BATCH);
-        assert_eq!(queue.work.0.lock().unwrap().pending_xmp_bytes, 0);
+        assert_eq!(queue.work.0.lock().unwrap().retained_xmp_bytes, 0);
         assert!(!queue.warming_batch_full());
-        if sidecar.is_some() {
+        if let Some(bytes) = sidecar {
             let path = root.path().join(format!("{}.jpg", 2 * batch));
             loop {
                 if let CoreEvent::MetadataProjectionUpdated(projection, _) =
@@ -1240,8 +1257,36 @@ mod tests {
                     break;
                 }
             }
+
+            // A reader can hold a packet even with nothing left in the queue.
+            // Check both completion and shutdown while the gate is still held.
+            for stop in [false, true] {
+                let held = root.path().join(format!("held-{stop}.jpg"));
+                std::fs::copy(&selected, &held).unwrap();
+                std::fs::write(crate::files::sidecar_path(&held), bytes).unwrap();
+                let (done, woke, _interest) = queue.with_path_gate(&held, || {
+                    let done = claim_background(&held);
+                    assert!(queue.work.0.lock().unwrap().pending.is_empty());
+                    assert!(queue.warming_batch_full());
+                    let (wake, woke) = mpsc::channel();
+                    let interest = queue.defer_warming(move || wake.send(()).unwrap()).unwrap();
+                    assert!(woke.try_recv().is_err());
+                    if stop {
+                        runtime.stop();
+                        woke.recv_timeout(timeout).unwrap();
+                    }
+                    (done, woke, interest)
+                });
+                if !stop {
+                    assert_eq!(done.recv_timeout(timeout).unwrap().details.asset.path, held);
+                    woke.recv_timeout(timeout).unwrap();
+                }
+                assert!(woke.try_recv().is_err());
+                assert!(!queue.warming_batch_full());
+            }
         }
         assert!(runtime.shutdown(timeout));
+        assert_eq!(queue.work.0.lock().unwrap().retained_xmp_bytes, 0);
     }
 
     #[test]

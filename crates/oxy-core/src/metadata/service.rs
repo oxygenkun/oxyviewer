@@ -66,8 +66,8 @@ impl MetadataService {
     }
 
     /// Check on the submitting worker after admitting a batch. If queued
-    /// paths or XMP buffers exceed the idle warming budget, keep the returned
-    /// handle until the next wake.
+    /// paths or XMP retained by queued and active reads exceed the idle
+    /// warming budget, keep the returned handle until the next wake.
     /// Dropping it cancels this view's interest. The one-shot callback runs
     /// outside the queue lock and must not block a reader.
     pub fn defer_warming(&self, wake: impl Fn() + Send + Sync + 'static) -> Option<SummaryWake> {

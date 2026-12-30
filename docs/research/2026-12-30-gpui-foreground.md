@@ -352,3 +352,44 @@ single-report fields matched on 3,729 zoom inputs after excluding
 the two added fields. One mock report with incomplete events still
 failed. This is an archive compatibility check. The sample count
 does not establish independent performance trials.
+
+## XMP held by active readers
+
+The [pending queue check](#xmp-buffers-in-the-reader-queue) had a gap
+after a worker claimed a request. With a path gate held, an empty queue
+and a 262,145-byte sidecar still held by the reader, the next ordinary
+warm request was eligible. The new assertion failed on that path.
+
+Keep each admitted packet charged through processing, including late
+upgrades and the requeue of stale detail waiters. Drop the worker's
+reference before returning the bytes. A request discarded before
+claim still gives up its charge on removal. The count limit applies
+only to pending paths. The byte limit includes both readers. A request
+without a packet needs no extra lock on completion. The thresholds
+apply to the next ordinary warm request. An individual packet, a read
+under construction and priority requests can still exceed them.
+
+With the same gate held, ordinary warming now waits. Completion wakes
+the view after release. Shutdown wakes it even while the path is
+blocked. After the worker exits the charge is zero. The [focused checks](../PERF_E2E.md#网格与胶片栏快速检查)
+also cover selection with a busy reader, scope changes, promotion and
+invalidation.
+
+One Release `gpui-perf.mjs scroll 1` window per version used the same
+100 camera JPEGs with distinct file sizes and a 262,145-byte rating-4
+XMP beside each private copy. Use a fresh profile per window, preview
+and lease tracing, a local SSD and the 60 Hz display. Both windows
+were active with nominal thermal state.
+
+| Charge until | First grid callbacks (ms) | Warm (ms) | Warm intervals | P95 / max (ms) | Peak RSS (bytes) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Dequeue | 258.84 | 3158.92 | 13 | 16.68 / 16.69 | 463,536,128 |
+| Reader release | 139.58 | 2456.22 | 48 | 16.68 / 16.69 | 463,978,496 |
+
+At the progress check both windows reported 100 thumbnails, 100
+summaries and no outstanding summary read. Neither had a repeat,
+error, dropped trace entry, interval over 50 ms or remaining read or UI
+lease. The first check overlapped compilation, with one-minute system
+load averages of 8.67 and 3.93 at launch respectively. Keep this as
+a completion check. Only the controlled test establishes the admission
+change. It sets no bound on process memory.
