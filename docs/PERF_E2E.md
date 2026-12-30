@@ -1014,6 +1014,13 @@ OXY_HIF_FIXTURE="$PWD/tests/fixtures/DSC00449.HIF" cargo test --locked --workspa
   --features oxy-core/contracts --lib --bin oxyviewer-gpui -- native_display_ --include-ignored
 ```
 
+只改[首图可用前的 WebView 滚轮平移](research/2026-12-30-gpui-admission.md#wheel-input-before-a-portrait-has-dimensions)时，
+用以下四种组合检查竖图锚点、连续平移、换图和触边回拖。
+
+```sh
+pnpm --filter @oxyviewer/desktop exec vitest run src/components/loupe/Loupe.test.tsx -t 'early vertical anchor|accumulates early wheel pans'
+```
+
 仅修改放大期间的目录预热、邻图像素预算或 GPUI 空格补位时，可按宿主单跑对应命令。
 WebView 覆盖在途任务、超时恢复、适屏、RAW 交接、保护像素占满与腾出空间。
 Rust 覆盖首张 JPEG 到达前的空格输入、回到适屏及胶片栏每次只补一个空槽的规则。

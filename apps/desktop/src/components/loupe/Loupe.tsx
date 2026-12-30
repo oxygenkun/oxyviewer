@@ -567,10 +567,13 @@ function PhotoLoupe({
     if (dragRef.current) return;
     setView((current) => {
       if (current.zoom <= 1) return current;
-      const offset = clampPan({
+      const next = {
         x: current.offset.x + delta.x,
         y: current.offset.y + delta.y,
-      }, current.zoom, stageSize, fittedImageSize);
+      };
+      // Until the first usable layout, even a horizontal pan could clamp
+      // the zoom anchor to the placeholder's vertical edges.
+      const offset = imageBounds ? clampPan(next, current.zoom, stageSize, imageBounds) : next;
       if (!current.pendingFocus && offset.x === current.offset.x && offset.y === current.offset.y) return current;
       return { ...current, offset, anchor: undefined, pendingFocus: undefined };
     });

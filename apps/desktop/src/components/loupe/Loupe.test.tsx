@@ -617,19 +617,37 @@ it.each(["wheel", "pinch", "pan", "actual"])("keeps the RAW point selected by %s
   } else expect(normalizedX()).toBeCloseTo(before, 5);
 });
 
-it("does not clamp an early vertical anchor to the landscape placeholder", async () => {
-  useWorkspaceStore.setState({ loupeZoomSensitivity: 100 });
+it.each([false, true])("does not clamp an early vertical anchor to the landscape placeholder (pan = %s)", async pan => {
   await act(async () => layout());
-  const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
-  await act(async () => stage.dispatchEvent(new WheelEvent("wheel", {
-    clientX: 444, clientY: 488, deltaY: -Math.log(1.25) / 0.002, ctrlKey: true, cancelable: true,
-  })));
+  await wheelZoom(1.25, 444, 488);
+  if (pan) {
+    const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+    await act(async () => stage.dispatchEvent(new WheelEvent("wheel", { deltaX: -10 })));
+  }
   await act(async () => {
     client.setQueryData(assetDetailsQueryKey(assets[0]), { width: 4000, height: 6000 });
     await new Promise(resolve => setTimeout(resolve, 0));
   });
   const translation = host.querySelector<HTMLElement>(".loupe__image")!.style.transform;
   expect(parseFloat(translation.split(",")[1])).toBeCloseTo(-40);
+  expect(translateX()).toBe(0);
+});
+
+it.each([false, true])("accumulates early wheel pans only for the same selection (switch = %s)", async moved => {
+  await wheelZoom(2, 444, 328);
+  const stage = host.querySelector<HTMLElement>(".loupe__stage")!;
+  const pan = (deltaX: number) => act(async () => stage.dispatchEvent(new WheelEvent("wheel", { deltaX })));
+  await pan(-60);
+  await pan(-30);
+  if (moved) await press("ArrowRight");
+  await act(async () => layout());
+  await details(assets[moved ? 1 : 0]);
+  expect(translateX()).toBe(moved ? 0 : 90);
+  if (moved) return;
+  await pan(-1000);
+  expect(translateX()).toBe(356);
+  await pan(20);
+  expect(translateX()).toBe(336);
 });
 
 it("applies a button step to an early Actual target instead of the fitted placeholder", async () => {
