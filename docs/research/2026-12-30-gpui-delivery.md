@@ -86,3 +86,75 @@ The limit counts post-edit paths. It excludes unrelated foreground
 requests, bytes in a single metadata value, and the input list of paths
 required to execute the edit. Shared photo tiles have a separate byte
 limit. Directory and root notifications retain their own coalescing.
+
+## Reusing each unsharpened HIF crop
+
+The [previous whole-frame experiment](2026-12-29-heif-delivery.md#rejected-sharing-without-sharpening)
+moved cropping to the consumer and hurt zoom. Keep the producer's
+independent crops. On macOS the unsharpened native Take session now keeps
+each crop in its original vector. An exclusive reader uses the same
+allocation for BGRA. A concurrent RGBA reader gets an independent result
+and keeps the original channels. Shared protocol reads, sharpening,
+Windows JPEG tiles and cache policy are unchanged.
+
+For a complete 7,008 × 4,672 frame this removes two copies of
+130,965,504 bytes if every tile is exclusively taken. That is cumulative
+copy work. It cannot predict RSS. A pointer check also covers alpha,
+an edge crop and concurrent access. Cancelling after taking one 512²
+tile released 129,916,928 unread bytes.
+
+### Release comparison
+
+Use a fresh profile per process on the M1 with a local SSD. Run the
+[offscreen replay](../PERF_E2E.md#网格与胶片栏快速检查) with the same
+layer probe on both binaries. The binaries differ only in the HEIF
+implementation. The OS cache was already warm. A is the previous
+crop and B is the new one. In preliminary runs the third photo
+occasionally cost another simulated frame. Two runs of A alone had
+153.5 and 169.3 ms actual input delays and 62.90 and 40.83 ms viewport
+callbacks. Keep the pilot separate. Repeat 30 pairs, alternating AB
+and BA, and check both orders for a reproducible slowdown.
+
+```sh
+OXY_GPUI_ATLAS=1 OXY_GPUI_HIF_SHARPEN=0 OXY_PREVIEW_TRACE=1 \
+  OXY_PREVIEW_LEASE_TRACE=1 /usr/bin/time -l target/release/oxyviewer-gpui \
+  --perf-zoom --offscreen tests/fixtures/DSC00{449,511,526}.HIF
+```
+
+Use `node tests/perf/gpui-zoom-report.mjs` on the combined stdout and
+stderr logs for each version separately. Each row below represents
+30 samples. Units are ms. Focus and viewport times coincided on every
+input. The first photo had no base at input, the other two always did.
+Full, focus and viewport were never ready at input. All 180 traced
+views were ordered. All 60 processes ended with zero outstanding reads,
+leases and dropped events. There were no failures or timeouts.
+
+| File and scheduled delay | Build | Response P50 / P95 | Focus and viewport P50 / P95 | First response / viewport | Worst response / viewport |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 449, 0 | A | 42.46 / 50.61 | 284.19 / 317.20 | 50.61 / 317.20 | 75.42 / 343.97 |
+| 449, 0 | B | 42.40 / 51.97 | 281.03 / 327.26 | 44.51 / 279.28 | 65.34 / 346.18 |
+| 511, 50 | A | 21.97 / 22.86 | 161.19 / 179.97 | 22.01 / 179.97 | 23.04 / 181.07 |
+| 511, 50 | B | 20.87 / 22.57 | 158.17 / 178.76 | 17.27 / 158.81 | 23.04 / 178.87 |
+| 526, 150 | A | 23.07 / 27.16 | 47.85 / 72.85 | 22.87 / 73.69 | 28.03 / 73.69 |
+| 526, 150 | B | 22.98 / 25.95 | 45.87 / 52.83 | 19.80 / 41.54 | 28.10 / 67.43 |
+
+For 526, the median paired viewport change was −3.42 ms in AB and
+−1.67 ms in BA. The preliminary regression did not recur across orders.
+For 449 the P95 increased by 10.06 ms. The paired median shifted
+−3.16 ms in AB and +2.26 ms in BA. The slowest sample of each build
+spent 325.60 and 329.05 ms reaching native first publication. Keep this
+tail open for real window checks. These results establish a memory
+benefit only.
+
+Peak RSS fell in all 30 pairs by 10.92–31.27 MiB. RSS P50 / P95
+moved from 1,368.94 / 1,376.59 to 1,345.61 / 1,349.09 MiB.
+Peak footprint moved from 1,056.66 / 1,064.31 to 1,033.35 / 1,036.80 MiB.
+Process CPU P50 / P95 went from 1.08 / 1.17 to 1.05 / 1.10 seconds.
+Both median wall times were 1.20 seconds. The separate pinned camera
+check with full delivery and enforced budgets passed for all three,
+with maximum first preview 403.20 ms and Full 447.00 ms. Windows
+verification remains [open](2026-12-30-browse-platforms.md).
+
+The Release Metal quality check matched the saved workspace baseline
+and all 40 GPU readback cases. Mean channel differences between HIF
+artifact and native paths were 0.896, 0.768 and 0.992 on the 0–255 scale.

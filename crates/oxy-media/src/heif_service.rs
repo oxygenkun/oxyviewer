@@ -57,6 +57,10 @@ pub enum HeifTileAccess {
 #[derive(Clone)]
 enum StoredTile {
     Ready(HeifTile),
+    // Keep the independently cropped buffer movable until the native reader
+    // takes it. A concurrent tile() lookup can still borrow the original RGBA.
+    #[cfg(target_os = "macos")]
+    Native(Arc<RgbaImage>),
     // The published coordinates address the exact pixels used for the
     // Display cache. No tile-sized allocation until the native reader runs.
     Display {
@@ -67,9 +71,29 @@ enum StoredTile {
 }
 
 impl StoredTile {
+    #[cfg(target_os = "macos")]
+    fn native_crop(
+        image: &RgbaImage,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, MediaError> {
+        let rgba = crop_rgba_bytes(image, x, y, width, height, false);
+        let pixels =
+            RgbaImage::from_raw(width, height, rgba).ok_or(MediaError::InvalidMediaRequest)?;
+        Ok(Self::Native(Arc::new(pixels)))
+    }
+
     fn into_tile(self, x: u32, y: u32) -> HeifTile {
         match self {
             Self::Ready(tile) => tile,
+            #[cfg(target_os = "macos")]
+            Self::Native(pixels) => rgba_tile(
+                pixels.width(),
+                pixels.height(),
+                Arc::from(pixels.as_raw().as_slice()),
+            ),
             Self::Display {
                 image,
                 width,
@@ -88,6 +112,8 @@ impl StoredTile {
     fn into_frame(self, x: u32, y: u32) -> Result<image::Frame, MediaError> {
         match self {
             Self::Ready(tile) => crate::tile_pixels(tile).map(crate::into_bgra_frame),
+            #[cfg(target_os = "macos")]
+            Self::Native(pixels) => Ok(crate::into_bgra_frame(Arc::unwrap_or_clone(pixels))),
             Self::Display {
                 image,
                 width,
@@ -462,22 +488,27 @@ impl HeifDecodeService {
                     let width = session.tile_size.min(rgba.width() - x);
                     let height = session.tile_size.min(rgba.height() - y);
                     let event = tile_event(session, x, y, width, height, false);
-                    let tile = if share_display {
-                        StoredTile::Display {
+                    let tile = match (access, display_sharpening) {
+                        _ if share_display => StoredTile::Display {
                             image: Arc::clone(&image),
                             width,
                             height,
+                        },
+                        #[cfg(target_os = "macos")]
+                        (HeifTileAccess::Take, false) => {
+                            StoredTile::native_crop(rgba, x, y, width, height)?
                         }
-                    } else {
-                        let tile = crop_rgba_rect(rgba, x, y, width, height, sharpen_on_crop);
-                        if display_sharpening {
-                            cache_tiles.push(tile_cache::PositionedTile {
-                                x,
-                                y,
-                                tile: tile.clone(),
-                            });
+                        _ => {
+                            let tile = crop_rgba_rect(rgba, x, y, width, height, sharpen_on_crop);
+                            if display_sharpening {
+                                cache_tiles.push(tile_cache::PositionedTile {
+                                    x,
+                                    y,
+                                    tile: tile.clone(),
+                                });
+                            }
+                            StoredTile::Ready(tile)
                         }
-                        StoredTile::Ready(tile)
                     };
                     if !self.publish_tile_if_current(session, &cancelled, tile, event, &mut publish)
                     {
@@ -945,6 +976,29 @@ fn crop_rgba_rect(
     height: u32,
     display_sharpening: bool,
 ) -> HeifTile {
+    let rgba = crop_rgba_bytes(image, x, y, width, height, display_sharpening);
+    rgba_tile(width, height, Arc::from(rgba))
+}
+
+fn rgba_tile(width: u32, height: u32, bytes: Arc<[u8]>) -> HeifTile {
+    HeifTile {
+        width,
+        height,
+        payload: HeifTileData::Rgba {
+            stride: width * 4,
+            bytes,
+        },
+    }
+}
+
+fn crop_rgba_bytes(
+    image: &RgbaImage,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    display_sharpening: bool,
+) -> Vec<u8> {
     let row_bytes = width as usize * 4;
     let source_stride = image.width() as usize * 4;
     let source = image.as_raw();
@@ -988,14 +1042,7 @@ fn crop_rgba_rect(
             }
         }
     }
-    HeifTile {
-        width,
-        height,
-        payload: HeifTileData::Rgba {
-            stride: width * 4,
-            bytes: Arc::from(rgba),
-        },
-    }
+    rgba
 }
 
 #[inline]
@@ -1082,6 +1129,49 @@ mod tests {
         let (stride, bytes) = rgba_payload(&tile);
         assert_eq!((tile.width, tile.height, stride), (88, 38, 352));
         assert_eq!(bytes.len(), 88 * 38 * 4);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_crop_reuses_the_allocation_unless_an_rgba_reader_is_active() {
+        let service = HeifDecodeService::default();
+        let image = RgbaImage::from_fn(517, 519, |x, y| {
+            image::Rgba([x as u8, 41, y as u8, (x + y) as u8])
+        });
+        for (x, y) in tile_coordinates(517, 519, 512) {
+            let width = 512.min(image.width() - x);
+            let height = 512.min(image.height() - y);
+            let expected = crate::copy_bgra_frame(&image, x, y, width, height).unwrap();
+            for concurrent in [false, true] {
+                let tile = StoredTile::native_crop(&image, x, y, width, height).unwrap();
+                let StoredTile::Native(pixels) = &tile else {
+                    panic!("expected an independent crop");
+                };
+                let allocation = pixels.as_raw().as_ptr();
+                // A tile() reader has cloned the handle but not yet made its RGBA copy.
+                let reader = concurrent.then(|| tile.clone());
+                service
+                    .state
+                    .lock()
+                    .unwrap()
+                    .tiles
+                    .insert(("test".into(), 7, x, y), tile);
+                assert!(service.take_tile_frame("test", 6, x, y).unwrap().is_none());
+                let frame = service.take_tile_frame("test", 7, x, y).unwrap().unwrap();
+                assert_eq!(frame.buffer(), expected.buffer());
+                assert!(service.take_tile_frame("test", 7, x, y).unwrap().is_none());
+                if let Some(reader) = reader {
+                    assert_ne!(frame.buffer().as_raw().as_ptr(), allocation);
+                    let original = crop_rgba(&image, x, y, 512, false);
+                    assert_eq!(
+                        rgba_payload(&reader.into_tile(x, y)),
+                        rgba_payload(&original)
+                    );
+                } else {
+                    assert_eq!(frame.buffer().as_raw().as_ptr(), allocation);
+                }
+            }
+        }
     }
 
     #[test]
@@ -1339,13 +1429,14 @@ mod tests {
             state
                 .tiles
                 .values()
-                .map(|tile| {
-                    let StoredTile::Ready(tile) = tile else {
-                        panic!("expected ready tiles")
-                    };
-                    match &tile.payload {
+                .map(|tile| match tile {
+                    #[cfg(target_os = "macos")]
+                    StoredTile::Native(pixels) => pixels.as_raw().len(),
+                    #[cfg(not(target_os = "macos"))]
+                    StoredTile::Ready(tile) => match &tile.payload {
                         HeifTileData::Jpeg(bytes) | HeifTileData::Rgba { bytes, .. } => bytes.len(),
-                    }
+                    },
+                    _ => panic!("expected independent tiles"),
                 })
                 .sum::<usize>()
         };

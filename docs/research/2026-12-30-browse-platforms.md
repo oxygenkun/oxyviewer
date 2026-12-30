@@ -28,6 +28,9 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 - macOS 的 [ImageIO](../../crates/oxy-media/src/backends/apple_image_io/wrapper.c)读取关联底图、分带转换并在昂贵步骤间检查取消。
   [Metal 锐化画面共享](2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)仅适用于成功锐化且几何与预算满足条件的原生会话。
   [延迟写入取消](2026-12-30-gpui-cancel.md#waiting-to-write-a-sharpened-frame)还要避免等待已忙的编码器。
+- macOS GPUI [关闭锐化时复用每块原缓冲](2026-12-30-gpui-delivery.md#reusing-each-unsharpened-hif-crop)为**半完成**。独占领取原地转换 BGRA，并读保持 RGBA 可用。
+  Windows 先区分 FFmpeg 压缩 JPEG 块和后备解码的 RGBA 块。JPEG 要核对 DCT 缓存复用与并读，RGBA 才适合验证相同的独占转换。
+  保持原有裁块位置、边缘宽高、透明度和 WebView 重复读取能力。实测首张 449 的焦点和视口尾部，同机分开核对锐化开关。
 - Windows 已有 [GPUI 关联底图与 Full 并发](../../crates/oxy-core/src/resources/service/loupe.rs)和
   [既有基准](../PERFORMANCE.md)。核对 [HEIF 后端选择](../../crates/oxy-media/src/pipeline/heif/planner.rs)中的 FFmpeg 及实际回退路径，
   再从[瓦片会话](../../crates/oxy-media/src/heif_service.rs)查重复复制、取消和显示缓存写入。保留 Windows 自己的关联图尺寸规则。

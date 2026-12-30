@@ -263,6 +263,9 @@ consumer. The frame must match the declared layout and fit the existing
 256 MiB assembly limit. Per-tile sharpening, unsharpened sessions, other
 layouts and WebView reads keep separate tile payloads. The GPUI queue
 still holds at most 24 MiB of pending pixel data.
+For [unsharpened macOS native crops](research/2026-12-30-gpui-delivery.md#reusing-each-unsharpened-hif-crop),
+the producer still crops independent regions. An exclusive reader converts
+the original vector to BGRA in place. Keep RGBA unchanged for shared readers.
 A cancelled native session [drops all unread payloads](research/2026-12-30-gpui-cancel.md#unread-heif-tiles).
 A successful delayed write returns its path for cache maintenance.
 When a selection changes during the dwell, the [Full worker can exit](research/2026-12-30-gpui-cancel.md#storage-replay)
