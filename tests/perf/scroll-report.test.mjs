@@ -1,7 +1,32 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scrollReport } from "./scroll-report.mjs";
+import { completedGridExit, scrollReport } from "./scroll-report.mjs";
 import { checkRetention, computeMetrics, parseArgs } from "./perf-e2e.mjs";
+
+test("GPUI short grid visits require the first frame, deadline and clean shutdown in sequence", () => {
+  const frame = { grid_first_ms: 180, rows: 1 };
+  const exit = { grid_exit_ms: 3000, errors: 0, pending: 4 };
+  const join = { grid_join_ms: 70, leases: 0, reads: 0 };
+  const rows = [frame, exit, join];
+  assert.equal(completedGridExit(rows), true);
+  const start = "preview_trace us=5 event=start job=1 level=Thumbnail priority=Visible";
+  const end = "preview_trace us=9 event=end job=1 cancelled=true";
+  const footer = "preview_trace dropped=0";
+  assert.equal(completedGridExit(rows, [start, end, footer]), true);
+  for (const trace of [[], [start, footer], [end, footer], [footer, footer], ["preview_trace dropped=1"],
+    [start, end, footer, "preview_trace event=shutdown_timeout"]]) {
+    assert.equal(completedGridExit(rows, trace), false);
+  }
+  for (const i of [0, 1, 2]) {
+    assert.equal(completedGridExit(rows.toSpliced(i, 1)), false);
+    assert.equal(completedGridExit([...rows, rows[i]]), false);
+  }
+  assert.equal(completedGridExit([frame, join, exit]), false);
+  for (const [i, change] of [[0, { rows: 0 }], [0, { grid_first_ms: 3001 }], [1, { errors: 1 }],
+    [1, { grid_exit_ms: 2999.99 }], [2, { leases: 1 }], [2, { reads: 1 }], [2, { grid_join_ms: NaN }]]) {
+    assert.equal(completedGridExit(rows.with(i, { ...rows[i], ...change })), false);
+  }
+});
 
 test("a short retention run requires an explicit folder and exact count", () => {
   const args = ["--folder", "photos", "--retain-thumbnails"];

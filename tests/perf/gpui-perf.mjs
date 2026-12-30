@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { once } from "node:events";
 import { replaySelections } from "./gpui-zoom-report.mjs";
+import { completedGridExit } from "./scroll-report.mjs";
 import { checkWindowDisplay, watchWindowProgress } from "./window-display.mjs";
 
 const [scenario, count, ...files] = process.argv.slice(2);
@@ -17,11 +18,11 @@ if (!Number.isSafeInteger(dwellMs) || dwellMs < 0 || dwellMs > 60000) {
   throw new Error("OXY_GPUI_LOOP_DWELL_MS must be in 0..60000");
 }
 const replay = mode === "rapid" || mode === "zoom";
-const flags = { zoom: "--perf-zoom", rapid: "--perf-rapid", loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", scroll: "--perf-scroll" };
+const flags = { zoom: "--perf-zoom", rapid: "--perf-rapid", loop: "--smoke-full", preview: "--smoke", full: "--smoke-full", heif: "--smoke-full", grid: "--perf-grid", "grid-exit": "--perf-grid-exit", scroll: "--perf-scroll" };
 if (!Object.hasOwn(flags, mode) || !Number.isSafeInteger(runs) || runs < 1 || !files.length ||
     (looping && (files.length < 2 || files.length * runs > 1000)) ||
-    (["grid","scroll","heif"].includes(mode) && files.length !== 1)) {
-  throw new Error("pnpm gpui:perf <zoom|pan|pan-step|rapid|tour|preview|full|loop|heif|grid|jump|scroll> <runs> <files... or directory>");
+    (["grid","grid-exit","scroll","heif"].includes(mode) && files.length !== 1)) {
+  throw new Error("pnpm gpui:perf <zoom|pan|pan-step|rapid|tour|preview|full|loop|heif|grid|grid-exit|jump|scroll> <runs> <files... or directory>");
 }
 const binary = process.env.OXY_GPUI_BINARY || fileURLToPath(new URL("../../target/release/oxyviewer-gpui" +
   (process.platform === "win32" ? ".exe" : ""), import.meta.url));
@@ -110,10 +111,15 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
       .map(([,k,v]) => [k,Number.isFinite(+v) ? +v : v]))).filter(row => Object.keys(row).length);
     const expected = mode === "rapid" ? 1 : sequence.length;
     const selections = replay ? replaySelections(sequence, measurements) : null;
+    const trace = process.env.OXY_PREVIEW_TRACE === "1"
+      ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace ") ||
+        line.startsWith("analysis_timing "))
+      : undefined;
     const ok = replay ? selections && lines.includes("smoke complete: " + selections.at(-1) + " previews") &&
       ["response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms"].every(key =>
         measurements.filter(m => Number.isFinite(m[key])).length === expected)
       : mode === "grid" ? measurements.some(m => m.grid_first_ms && m.rows > 0)
+      : mode === "grid-exit" ? completedGridExit(measurements, trace)
       : mode === "scroll" ? measurements.some(m => m.scroll_p95_ms && m.errors === 0 && m.repeat_requests === 0)
       : lines.includes("smoke complete: " + sequence.length + " previews") &&
         measurements.filter(m => m.metadata).length === sequence.length &&
@@ -121,16 +127,12 @@ for (let run = 0; run < (looping ? 1 : runs); run++) {
     // Fixed fixtures can be served entirely from caches. A second content
     // open for an unchanged selection indicates a lost shared input.
     const opens = measurements.filter(m => m.media_opens !== undefined);
-    const shared = replay || mode === "grid" || mode === "scroll" ||
+    const shared = replay || mode === "grid" || mode === "grid-exit" || mode === "scroll" ||
       (opens.length === sequence.length && opens.every(m => m.media_opens <= 1));
     const delivery = mode !== "heif" ||
       measurements.filter(m => m.delivery).map(m => m.delivery).join(",") === "tiles,artifact";
     const released = mode === "grid" || mode === "scroll" ||
       measurements.some(m => m.leases === 0 && m.reads === 0);
-    const trace = process.env.OXY_PREVIEW_TRACE === "1"
-      ? result.stderr.split(/\r?\n/).filter(line => line.startsWith("preview_trace ") ||
-        line.startsWith("analysis_timing "))
-      : undefined;
     const pans = measurements.filter(m => m.pan_step);
     const moved = scenario !== "pan-step" || pans.every((row, i) =>
       row.selection === selections?.[Math.floor(i / 2)] && row.pan_step === i % 2 + 1 &&

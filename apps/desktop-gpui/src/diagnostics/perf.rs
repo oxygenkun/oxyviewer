@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 pub struct GridProbe {
     pub scroll: bool,
+    pub(crate) early_exit: bool,
     start: Instant,
     armed: bool,
     last: Option<Instant>,
@@ -62,6 +63,7 @@ impl GridProbe {
     pub fn new(scroll: bool) -> Self {
         Self {
             scroll,
+            early_exit: false,
             start: Instant::now(),
             armed: false,
             last: None,
@@ -142,6 +144,38 @@ impl GridProbe {
 }
 
 impl Viewer {
+    // Start at folder open, even if discovery or the first frame is slow.
+    // Leave ordinary paging active and close without waiting for warmup.
+    pub(crate) fn start_grid_exit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let probe = self.probe.as_mut().unwrap();
+        probe.early_exit = true;
+        let deadline = probe.start + Duration::from_secs(3);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(deadline.saturating_duration_since(Instant::now()))
+                .await;
+            let _ = this.update_in(cx, |view, window, cx| {
+                let probe = view.probe.as_ref().unwrap();
+                let elapsed = probe.start.elapsed();
+                println!(
+                    "grid_exit_ms={:.2} assets={} prefix={} thumbnails={} requests={} pending={} errors={} summaries={} reading={} paging={}",
+                    elapsed.as_secs_f64() * 1000.,
+                    view.session.len(),
+                    view.session.prefix(),
+                    view.grid.images.len(),
+                    view.grid.requests,
+                    view.grid.thumbnail_replies.len(),
+                    view.grid.images.values().filter(|img| img.is_none()).count(),
+                    view.management.cursor,
+                    view.management.reading,
+                    view.library.busy || view.library.next.is_some(),
+                );
+                view.close_window(window, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn probe_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(probe) = &mut self.probe else {
             return;
@@ -150,7 +184,7 @@ impl Viewer {
             return;
         }
         probe.armed = true;
-        if probe.scroll {
+        if probe.scroll && !probe.early_exit {
             // Sample independently of display callbacks. An obscured window
             // can otherwise hide whether the actual work has drained.
             cx.spawn_in(window, async move |this, cx| {
@@ -188,6 +222,9 @@ impl Viewer {
                     view.grid.max_rows,
                     view.grid.columns
                 );
+                if probe.early_exit {
+                    return;
+                }
                 if !probe.scroll {
                     view.close_window(window, cx);
                     return;

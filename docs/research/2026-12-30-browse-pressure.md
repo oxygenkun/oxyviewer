@@ -237,3 +237,57 @@ These three single-file checks cannot establish a suite percentile.
 The grid and tags snapshots were identical to the earlier Release
 baseline. Eight pixels in the filter screenshot differed at the
 right edge scrollbar. All 40 tile and Metal edge checks passed.
+
+## Closing a folder after three seconds
+
+Use [grid-exit](../PERF_E2E.md#gpui-网格首屏与短暂停留) for an actual short
+visit in an ordinary GPUI window. Arm a one-shot timer at folder
+open, independently of the display callback. Keep the normal page
+and thumbnail scheduling. At the deadline record the loaded prefix,
+pending thumbnail reply channels, summary cursor and actual elapsed
+time. Close through the ordinary window path with its three-second
+worker timeout. Read the registry only after a successful join.
+There is no extra wait for a publication grace period.
+
+The driver requires a nonempty first grid callback, the close marker
+after at least three seconds, a successful join and zero outstanding
+leases and reads. The grid may still have pending replies at close.
+With preview tracing enabled, missing, dropped or unpaired producer
+events fail the check. A failed report goes to `.json.failed`.
+
+Open the same 100 distinct local camera JPEGs, about 1,195 MiB,
+in fresh profiles with preview and lease traces on the 60 Hz M1.
+A and B differ in [JPEG publication accounting](#releasing-jpeg-decode-space-before-publication).
+All windows loaded the 100-file prefix. Both builds had four pending
+reply channels and four cancelled folder producers at close every time.
+All joins succeeded with zero remaining leases, reads, open producers
+or dropped events.
+
+| Order | First grid (ms) | Close at (ms) | Thumbnails / requests | Join (ms) | Peak RSS (MiB) | Wall / user / kernel (s) |
+|---|---:|---:|---|---:|---:|---|
+| A1 | 233.46 | 3019.66 | 69 / 73 | 10.99 | 389.2 | 5.00 / 4.13 / 1.09 |
+| B1 | 288.11 | 3138.73 | 72 / 76 | 0.88 | 469.6 | 4.90 / 5.26 / 1.15 |
+| B2 | 163.38 | 3071.38 | 74 / 78 | 7.10 | 463.4 | 3.38 / 5.81 / 0.80 |
+| A2 | 148.62 | 3074.47 | 75 / 79 | 0.78 | 465.5 | 3.39 / 6.17 / 0.69 |
+| A3 | 150.31 | 3074.91 | 74 / 78 | 0.92 | 467.1 | 3.39 / 5.89 / 0.67 |
+| B3 | 164.23 | 3081.05 | 75 / 79 | 4.50 | 464.6 | 3.40 / 6.17 / 0.70 |
+
+The first pair had uncontrolled OS cache, and a build was active
+during A1. Its 80.4 MiB RSS difference did not recur in the two
+pairs without builds. B had a later first callback in all three
+pairs. Check that separately with `grid` on the same files, closing
+after the initial frames. In BA, AB, AB, BA order, A took 149.12,
+148.18, 165.35 and 155.82 ms, B took 153.98, 164.69, 149.50 and
+148.56 ms. Each build was slower twice. These eight checks took a
+combined 3.37 s of process wall time.
+
+For comparison run `scroll` once per build through the final thumbnail
+and summary, then 100 warm frame intervals. A and B reached warm at
+4,592.32 and 4,315.77 ms. Both kept all 100 thumbnails, reported
+884,714,522 logical read bytes, issued zero repeat requests and
+recorded zero intervals over two frames at 60 Hz. Warm P95 was
+16.70 and 16.68 ms. Process peak RSS was 464.3 and 478.1 MiB,
+wall time 6.58 and 6.33 s and user plus kernel time 10.31 and
+10.16 s. These single runs check coverage only. Use the short visit
+for close behavior and keep the full run for total cost and warm
+scrolling.

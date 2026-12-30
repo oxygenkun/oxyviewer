@@ -2,6 +2,31 @@
 import { readFileSync } from "node:fs";
 import { distribution, summarizeTrace } from "./preview-work.mjs";
 
+// A short visit must close with the folder still open. Never accept the
+// first-frame or fully warmed scroll protocol as an early exit.
+export function completedGridExit(measurements, trace) {
+  const frames = measurements.filter(m => "grid_first_ms" in m);
+  const exits = measurements.filter(m => "grid_exit_ms" in m);
+  const joins = measurements.filter(m => "grid_join_ms" in m);
+  if (frames.length !== 1 || exits.length !== 1 || joins.length !== 1) return false;
+  if (trace !== undefined) {
+    try {
+      const work = summarizeTrace(trace);
+      if (work.dropped !== 0 || work.ambiguous || work.openAtSnapshot || work.unmatchedEnds ||
+          trace.includes("preview_trace event=shutdown_timeout")) return false;
+    } catch {
+      // Let the driver save even a malformed run to the failure report.
+      return false;
+    }
+  }
+  const [frame] = frames, [exit] = exits, [join] = joins;
+  return [frame.grid_first_ms, exit.grid_exit_ms, join.grid_join_ms].every(Number.isFinite) &&
+    frame.rows > 0 && frame.grid_first_ms >= 0 && frame.grid_first_ms <= exit.grid_exit_ms &&
+    exit.grid_exit_ms >= 3000 && exit.errors === 0 && join.grid_join_ms >= 0 &&
+    join.leases === 0 && join.reads === 0 && measurements.indexOf(frame) < measurements.indexOf(exit) &&
+    measurements.indexOf(exit) < measurements.indexOf(join);
+}
+
 // Group by host submission order. Only native timestamps enter queue
 // waits. A cache hit or a join does not add another producer start.
 function dispatchByPhase(marks, surface, trace) {

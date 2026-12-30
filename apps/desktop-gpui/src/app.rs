@@ -511,7 +511,27 @@ impl Viewer {
         // join. GPUI's on_app_quit budget is too short for in-flight native work.
         cx.set_quit_mode(QuitMode::Explicit);
         let app = Arc::clone(&self.services.core);
-        let stopped = cx.background_spawn(async move { app.shutdown(Duration::from_secs(3)) });
+        let exit = self
+            .probe
+            .as_ref()
+            .filter(|p| p.early_exit)
+            .map(|_| Instant::now());
+        let stopped = cx.background_spawn(async move {
+            let joined = app.shutdown(Duration::from_secs(3));
+            if joined && let Some(start) = exit {
+                // Only sample the registry after all workers have stopped.
+                let elapsed = start.elapsed();
+                let stats = app.media_resources.stats();
+                println!(
+                    "grid_join_ms={:.2} leases={} reads={} peak_encoded={}",
+                    elapsed.as_secs_f64() * 1000.,
+                    stats.ui_leased,
+                    stats.read_leased,
+                    stats.peak_encoded_bytes
+                );
+            }
+            joined
+        });
         cx.spawn(async move |this, cx| {
             let joined = stopped.await;
             let _ = this.update(cx, |view, _| view.closing = Some(joined));
@@ -599,12 +619,17 @@ pub fn run() -> Result<(), String> {
     {
         return Err("Usage: oxyviewer-gpui [--temporary] [--folder directory | photo ...] | --smoke[-full] photo ...".into());
     }
-    let perf = paths
+    let grid_exit = paths
         .front()
-        .is_some_and(|p| p.as_os_str() == "--perf-grid" || p.as_os_str() == "--perf-scroll");
+        .is_some_and(|p| p.as_os_str() == "--perf-grid-exit");
     let scroll_probe = paths
         .front()
         .is_some_and(|p| p.as_os_str() == "--perf-scroll");
+    let perf = grid_exit
+        || scroll_probe
+        || paths
+            .front()
+            .is_some_and(|p| p.as_os_str() == "--perf-grid");
     let folder = if !smoke && (perf || paths.front().is_some_and(|p| p.as_os_str() == "--folder")) {
         paths.pop_front();
         let offscreen = scroll_probe
@@ -763,7 +788,7 @@ pub fn run() -> Result<(), String> {
                             .detach();
                         }
                         view.paths = paths;
-                        view.probe = perf.then(|| perf::GridProbe::new(scroll_probe));
+                        view.probe = perf.then(|| perf::GridProbe::new(scroll_probe || grid_exit));
                         let initial: Vec<_> = if zoom_probe {
                             let paths = view.paths.iter().cloned().collect();
                             view.paths.pop_front();
@@ -800,6 +825,9 @@ pub fn run() -> Result<(), String> {
                             view.check_roots(cx);
                         }
                         if let Some(dir) = folder {
+                            if grid_exit {
+                                view.start_grid_exit(probe_window, cx);
+                            }
                             view.browse(library::Operation::Open(dir), cx);
                         } else if initial.is_empty() {
                             view.grid.shown = true;

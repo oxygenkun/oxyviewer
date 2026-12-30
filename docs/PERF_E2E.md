@@ -1470,6 +1470,23 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   -- native_tiles_match_full_image loupe::region::
 ```
 
+#### GPUI 网格首屏与短暂停留
+
+只查首帧用 `grid`。只查[大目录短暂停留和关闭](research/2026-12-30-browse-pressure.md#closing-a-folder-after-three-seconds)时，
+在已构建的 GPUI Release 上运行下列命令，给出一个包含可正常解码照片的目录。
+
+```sh
+OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 pnpm gpui:perf grid-exit 1 /absolute/path/to/photos
+node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
+```
+
+`grid-exit` 从请求打开目录起定时 3 秒，继续正常分页和预热，不等待全目录排空。
+`grid_first_ms` 是首屏帧回调，`grid_exit_ms` 是执行关闭时的实际耗时，可能晚于 3 秒。
+`pending` 是尚未领取的缩略图回复通道数。关窗后按正常时限等待工作线程退出，
+`grid_join_ms` 包括调度关闭任务和等待退出，不含保存配置与退出进程的耗时。
+检查首帧、缩略图错误、正常关闭、读取和界面租约。开启预览追踪时另查丢行和未结生产者。
+仅改报告时可运行 `node --test tests/perf/scroll-report.test.mjs`。测试总工作量和热滚动仍用 `scroll`。
+
 `jump` 接受一个目录，依次跳到 45%、末页和 20%，等待可见缩略图齐备，
 再等整目录预热并执行热滚动。60 Hz 下另记超过两帧和 50 ms 的间隔。
 窗口遮挡会暂停帧回调，各窗口测试应串行。失败的采样另存为 `.json.failed`。
