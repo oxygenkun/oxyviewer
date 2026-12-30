@@ -400,6 +400,9 @@ UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-
 macOS [ImageIO 输出 RGBA](research/2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)时，确定方向后的尺寸并复核取消再申请一次归零的 Rust 缓冲。
 C 只在同步调用内借用，所有分带必须在返回前结束。分配失败、绘制失败或取消都由 Rust 收回，禁止跨分配器释放。
 保留 sRGB、透明度还原、返回长度与交付前取消检查。
+GPUI [已显影或重编码的 JPEG](research/2026-12-30-gpui-delivery.md#cancelling-a-cached-jpeg-before-imageio-draws)只有在方向已应用、颜色转换为 sRGB 时才走此原生路径。
+保留压缩数据副本。创建源后、申请最终缓冲前、绘制前及返回后检查取消。取消后不能再进备用解码器。
+归零分配失败要能返回。Rust 向全局分配器申请的长度和对齐须与最终向量一致。
 macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
 仅在 Metal 成功、尺寸和块数符合会话声明、像素不超过原 256 MiB 拼接限制时共享不可变画面。
 每块按会话和代次领取一次，在锁外生成 BGRA。取消时释放未领取的区域，不能因一个尾块保留整帧。

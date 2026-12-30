@@ -11,6 +11,10 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   Core Image 可将刚完成的私有 JPEG 交给仍在等待的同一原生细节请求。
   [快速折返](2026-12-30-gpui-return.md#three-pairs-at-100-percent)的三组原生启动均从两次减为一次。
   [等待映射](2026-12-30-gpui-return.md#opening-a-raw-before-taking-the-sensor-permit)不占许可。已进入原生的调用仍要等返回。
+- GPUI 使用 macOS [缓存 JPEG 取消检查](2026-12-30-gpui-delivery.md#cancelling-a-cached-jpeg-before-imageio-draws)的部分为**半完成**。
+  2043.ARW 显影后提前撤销可省去 168,709,632 字节目标缓冲。已进入系统绘制的工作仍需返回。
+  Windows 区分显影本身和之后的 JPEG 读取。核对实际解码器的分配、取消和失败回退，保护已接手的当前图。
+
 - Windows 从 [后端顺序](../../crates/oxy-media/src/pipeline/raw/planner.rs)、
   [WIC](../../crates/oxy-media/src/backends/windows_wic/raw.rs)和
   [LibRaw](../../crates/oxy-media/src/backends/libraw.rs)核对。保留[扩展可选、颜色、方向、尺寸、重试及回退约束](../windows-raw.md)。

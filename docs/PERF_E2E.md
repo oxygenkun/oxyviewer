@@ -842,6 +842,10 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   --include-ignored --test-threads=1
 ```
 
+只改 [macOS 缓存 JPEG 取消](research/2026-12-30-gpui-delivery.md#cancelling-a-cached-jpeg-before-imageio-draws)时，
+用 `cargo test --locked --workspace --features oxy-core/contracts --lib -- cached_jpeg_ image_io_draw_`。
+加 `--include-ignored --test-threads=1 --nocapture` 可验证 2043.ARW 显影、绘制前取消与正常返回的容量和时刻。需要 Core Image。
+
 只改 [macOS ImageIO 输出缓冲](research/2026-12-30-gpui-delivery.md#drawing-into-the-final-rgba-buffer)时，先检查分配、取消、透明度和方向。
 下面的完整短测还包含 Sony HIF、Nikon HLG、Canon PQ 和首块后取消。需要本机 ImageIO 和相机样片。七项执行 3.68 秒，编译另计。
 

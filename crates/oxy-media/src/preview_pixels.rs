@@ -251,11 +251,9 @@ fn artifact_source(
             bytes,
             facts.encoded_dimensions.0.width,
             facts.encoded_dimensions.0.height,
-        )
+            cancelled,
+        )?
     {
-        if cancelled() {
-            return Err(MediaError::Cancelled);
-        }
         return fit(DynamicImage::ImageRgba8(image), result.geometry, 16_384)
             .map(NativePixels::Rgba);
     }
@@ -1089,14 +1087,18 @@ mod tests {
                 image::ExtendedColorType::Rgb8,
             )
             .unwrap();
-        let output = cached_jpeg(&bytes, 8, 4).unwrap();
+        let output = cached_jpeg(&bytes, 8, 4, || false).unwrap().unwrap();
         assert!(
             output
                 .pixels()
                 .all(|p| p[0] > p[1] && p[1] > p[2] && p[3] == 255)
         );
-        assert!(cached_jpeg(&bytes, 4, 8).is_none());
-        assert!(cached_jpeg(&bytes, 16384, 16384).is_none());
+        assert!(cached_jpeg(&bytes, 4, 8, || false).unwrap().is_none());
+        assert!(
+            cached_jpeg(&bytes, 16384, 16384, || false)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

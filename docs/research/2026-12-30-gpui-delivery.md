@@ -967,8 +967,10 @@ unfinished producers. JPEG first callbacks took 164.13, 147.64,
 164.85 and 153.79 ms. The smaller PNG count in the first three new
 runs did not repeat in the interleaved check. Keep the 12.46 ms join
 as the slowest JPEG case. No claim about throughput, the first frame
-on NTFS or the cause of every previous nonzero exit. Repeat with the
-100,000-file Windows case before platform acceptance.
+on NTFS or the cause of every previous nonzero exit. The subsequent
+[100,000-file NTFS runs](2026-12-30-windows-browse.md#退出时的两处交付检查)
+separate pre-publication rejection from shutdown after a memory-map
+update but before either delivery channel accepts the descriptor.
 
 ## Photo delivery behind a standalone video
 
@@ -986,3 +988,77 @@ Escape restored the 4096 × 16 base and zoom state with one wakeup,
 and the next visible update could still request a frame. UI and read
 leases returned to zero. Seven related checks took 1.63 s after
 compilation. No playback rate or presentation timing was measured.
+
+## Cancelling a cached JPEG before ImageIO draws
+
+This macOS optimization remains [half complete](2026-12-30-browse-platforms.md).
+It covers GPUI's selected and neighboring photos when the stored facts
+prove JPEG re-encoding, applied orientation and conversion to sRGB. Keep
+the compressed CFData copy. After opening the source, after creating the
+image and before drawing, check that the consumer still needs pixels.
+Check cancellation again when the call returns. An unsupported image
+can use the portable decoder. Cancellation skips that fallback.
+An executing CGContextDrawImage still has to return.
+
+The [wrapper](../../crates/oxy-media/src/backends/apple_image_io/wrapper.c)
+now checks the image size before asking for final pixels. It shares the
+[one-shot Rust allocator](../../crates/oxy-media/src/backends/apple_image_io.rs)
+with the ordinary RGBA path. Its first version manually zeroed the
+reserved bytes. The final one requests a checked, zeroed allocation from
+Rust and transfers the same layout and capacity to the vector. Reject
+empty, overflowing and repeated allocations. Width and height limits,
+geometry and the 64-megapixel native JPEG limit stay in place.
+
+The isolated 2043.ARW test developed a 19,898,689-byte JPEG. Withdrawing
+it before allocation at 1.087 ms left capacity zero. A current request
+returned **168,709,632 bytes** at 7952 × 5304. In one debug run the two
+checks bracketing allocation were 1.144 and 14.005 ms with manual zeroing,
+then 1.050 and 1.058 ms with allocator zeroing. The latter can defer page
+faults to the draw. Neither subtraction measures total page cost.
+Synthetic JPEGs cover withdrawal before opening the image, before and
+after allocation, and after drawing. The test also checks that a single
+cancellation does not start a second decoder.
+
+### Two RAW photos in ordinary decode order
+
+Release with quality checks. Run `--perf-zoom --offscreen` on 2043.ARW,
+then 2044.ARW, with atlas, preview and lease tracing on. Use a fresh
+profile per row. Decode spans are FullDecodeStarted to FullPixelsReady.
+Each pair of numbers follows photo order, in ms. Focus and viewport
+callbacks coincided. The timing is synthetic. All 28 selections finished
+with no dropped records, outstanding reads or UI leases.
+
+| Run | Build | Decode (ms) | Viewport (ms) | Peak RSS (MiB) |
+| --- | --- | --- | --- | ---: |
+| A | old | 456 / 654 | 2946 / 1926 | 797 |
+| B | manual | 715 / 534 | 2417 / 1761 | 813 |
+| C | manual | 793 / 595 | 2183 / 1709 | 812 |
+| D | old | 412 / 418 | 1844 / 1449 | 839 |
+| E | manual | 252 / 233 | 1366 / 998 | 1270 |
+| F | old | 248 / 228 | 1420 / 813 | 1109 |
+| G | old | 236 / 230 | 1210 / 793 | 1270 |
+| H | manual | 259 / 235 | 1243 / 833 | 1110 |
+| I | zeroed | 285 / 286 | 1460 / 1129 | 1254 |
+| J | old | 240 / 526 | 1219 / 1133 | 1271 |
+| K | old | 248 / 263 | 1623 / 983 | 1112 |
+| L | zeroed | 256 / 246 | 1357 / 835 | 1272 |
+| M | old | 247 / 233 | 1321 / 801 | 1268 |
+| N | zeroed | 240 / 236 | 1211 / 798 | 1271 |
+
+A–D were followed by a system warning and six concurrent compilers.
+E–N each began and ended at normal system pressure with no compiler
+observed. These builds bypassed the system pressure subscription in
+offscreen mode. Keep the two sets separate. E–H gave two slower second
+viewports with manual zeroing. Retired that version. I–N show both
+directions for the first photo, including a 240 ms slower viewport in I.
+No repeatable second-photo slowdown in the last three pairs. Retain the
+cancellation saving only. No general speed, RSS or release claim. Binary
+prefixes are 403761c6, 14cd50ad and 57ed9031 respectively.
+
+Using the last binary, 40 Metal comparisons were identical. The three
+HIFs 449, 511 and 526 passed camera checks. Their largest first preview
+and Full times were 382.82 and 277.39 ms. For 2043.ARW these were
+24.27 and 1246.23 ms. The independent Full RGB error remains **4.95 > 3**
+as in the [previous run](2026-12-30-gpui-return.md#camera-guard).
+Do not relax the threshold or treat these individual timings as format
+P95s.

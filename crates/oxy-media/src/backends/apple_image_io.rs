@@ -27,11 +27,13 @@ unsafe extern "C" {
     fn oxy_apple_cached_jpeg(
         bytes: *const u8,
         length: usize,
-        output: *mut u8,
-        capacity: usize,
         width: u32,
         height: u32,
-    ) -> bool;
+        context: *const c_void,
+        cancelled: extern "C" fn(*const c_void) -> bool,
+        output: *mut c_void,
+        allocate: unsafe extern "C" fn(*mut c_void, usize) -> *mut u8,
+    ) -> i32;
     fn oxy_apple_image_io_can_decode(bytes: *const u8, bytes_len: usize) -> i32;
     fn oxy_apple_image_io_decode_rgba8(
         bytes: *const u8,
@@ -78,29 +80,53 @@ unsafe extern "C" {
     ) -> i32;
 }
 
-pub(crate) fn cached_jpeg(bytes: &[u8], width: u32, height: u32) -> Option<RgbaImage> {
+pub(crate) fn cached_jpeg(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    cancelled: impl Fn() -> bool,
+) -> Result<Option<RgbaImage>, MediaError> {
+    let mut pixels = Vec::new();
+    if !draw_cached_jpeg(bytes, width, height, &cancelled, &mut pixels)? {
+        return Ok(None);
+    }
+    Ok(RgbaImage::from_raw(width, height, pixels))
+}
+
+fn draw_cached_jpeg<F: Fn() -> bool>(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    cancelled: &F,
+    pixels: &mut Vec<u8>,
+) -> Result<bool, MediaError> {
     if width == 0
         || height == 0
         || width.max(height) > 16_384
         || u64::from(width) * u64::from(height) > 64 * 1024 * 1024
     {
-        return None;
+        return Ok(false);
     }
-    let mut pixels = RgbaImage::new(width, height);
-    let output = pixels.as_mut();
-    // SAFETY: both buffers outlive the synchronous draw. C checks dimensions
-    // against capacity and releases the bitmap context before returning.
-    let ok = unsafe {
+    // SAFETY: the synchronous wrapper polls and borrows the checked raster
+    // on this thread only. It retains no pointers after releasing the draw.
+    let status = unsafe {
         oxy_apple_cached_jpeg(
             bytes.as_ptr(),
             bytes.len(),
-            output.as_mut_ptr(),
-            output.len(),
             width,
             height,
+            ptr::from_ref(cancelled).cast(),
+            poll_cancelled::<F>,
+            ptr::from_mut(pixels).cast(),
+            allocate_output,
         )
     };
-    ok.then_some(pixels)
+    // A failed native decode permits the portable fallback. A withdrawn
+    // selection must never start another decoder for the same bytes.
+    if status == 7 || cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    Ok(status == 0 && pixels.len() == width as usize * height as usize * 4)
 }
 
 pub fn capability() -> Result<(), MediaError> {
@@ -215,13 +241,25 @@ pub(crate) fn decode_heif_bytes(
 // source. Give it the final, zeroed Rust buffer at that point. Allocation
 // failure must still return a native error without unwinding across C.
 unsafe extern "C" fn allocate_output(output: *mut c_void, len: usize) -> *mut u8 {
-    // SAFETY: read_rgba8_bytes lends its local Vec exclusively to this
+    // SAFETY: each caller lends its local Vec exclusively to this
     // synchronous callback. A second call cannot invalidate a live pointer.
     let pixels = unsafe { &mut *output.cast::<Vec<u8>>() };
-    if len == 0 || !pixels.is_empty() || pixels.try_reserve_exact(len).is_err() {
+    if len == 0 || !pixels.is_empty() {
         return ptr::null_mut();
     }
-    pixels.resize(len, 0);
+    let Ok(layout) = std::alloc::Layout::array::<u8>(len) else {
+        return ptr::null_mut();
+    };
+    // Let the allocator supply zero pages. Manually filling the whole
+    // destination before the draw touches up to 256 MiB twice.
+    // SAFETY: the checked non-empty layout is exactly that of len bytes.
+    let base = unsafe { std::alloc::alloc_zeroed(layout) };
+    if base.is_null() {
+        return ptr::null_mut();
+    }
+    // SAFETY: this is a fresh, initialized allocation from Rust's global
+    // allocator. The Vec takes sole ownership with the identical layout.
+    *pixels = unsafe { Vec::from_raw_parts(base, len, len) };
     pixels.as_mut_ptr()
 }
 
@@ -626,6 +664,113 @@ mod tests {
         assert_eq!(image.as_ptr(), raster.cast_const());
         assert_eq!(image[(0, 0)], Rgba([0; 4]));
         assert_eq!(image[(6, 8)], Rgba([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn cached_jpeg_cancellation_before_allocation_and_before_the_draw() {
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode(&[91; 8 * 4 * 3], 8, 4, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let mut output = Vec::new();
+        assert!(!draw_cached_jpeg(&bytes, 4, 8, &|| false, &mut output).unwrap());
+        assert_eq!(output.capacity(), 0);
+        // After source creation, after opening the image, after allocating
+        // the destination, then after the synchronous draw.
+        for stop in 1..=4 {
+            let mut output = Vec::new();
+            let checks = std::cell::Cell::new(0);
+            let cancelled = || {
+                checks.set(checks.get() + 1);
+                checks.get() == stop
+            };
+            let result = draw_cached_jpeg(&bytes, 8, 4, &cancelled, &mut output);
+            assert!(matches!(result, Err(MediaError::Cancelled)));
+            assert_eq!(checks.get(), stop);
+            if stop < 3 {
+                assert_eq!(output.capacity(), 0);
+            } else {
+                assert_eq!(output.len(), 8 * 4 * 4);
+                assert_eq!(output.iter().any(|&v| v != 0), stop == 4);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
+    fn cached_jpeg_stops_before_drawing_a_developed_raw() {
+        use crate::types::{AssetKind, PreviewKind, PreviewPriority, RenderLevel};
+        use std::time::{Duration, Instant};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/2043.ARW")
+            .canonicalize()
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let upgrade = crate::preview_for_app_upgrade(
+            &path,
+            cache.path(),
+            RenderLevel::Full,
+            PreviewPriority::Loupe,
+            AssetKind::Raw,
+            &Default::default(),
+        )
+        .unwrap();
+        let full = upgrade.result;
+        let registry = crate::shared_resource_registry();
+        let id = &full.resource.as_ref().unwrap().resource_id;
+        let lease = registry.resolve(id).unwrap();
+        registry.release(id);
+        let bytes = registry.materialize(&lease).unwrap();
+        drop(lease);
+        for completion in upgrade.completions {
+            assert!(matches!(
+                completion.recv_timeout(Duration::from_secs(10)).unwrap(),
+                crate::PersistenceCompletion::Persisted { .. }
+            ));
+        }
+        assert_eq!(full.kind, PreviewKind::Developed);
+        assert_eq!((full.width, full.height), (7952, 5304));
+        let mut pixels = Vec::new();
+        let checks = std::cell::Cell::new(0);
+        let withdraw = || {
+            checks.set(checks.get() + 1);
+            checks.get() == 2
+        };
+        let result = draw_cached_jpeg(&bytes, full.width, full.height, &withdraw, &mut pixels);
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(pixels.capacity(), 0);
+
+        // GPUI checks ownership once before entering ImageIO. A one-shot
+        // withdrawal must reach the caller without a portable decoder retry.
+        for stop in [Some(3), None] {
+            let polls = Mutex::new(Vec::new());
+            let started = Instant::now();
+            let result = crate::zoom_artifact_source(
+                &bytes,
+                &full,
+                || false,
+                || {
+                    let mut times = polls.lock();
+                    times.push(started.elapsed().as_micros());
+                    Some(times.len()) == stop
+                },
+            );
+            let times = polls.into_inner();
+            assert_eq!(times.len(), stop.unwrap_or(5));
+            let output = match (stop, result) {
+                (Some(_), Err(MediaError::Cancelled)) => 0,
+                (None, Ok(crate::NativePixels::Rgba(image))) => {
+                    assert_eq!(image.dimensions(), (full.width, full.height));
+                    image.as_raw().len()
+                }
+                _ => panic!("unexpected cached JPEG result"),
+            };
+            eprintln!(
+                "2043.ARW JPEG bytes={} output={output} checks_us={times:?}",
+                bytes.len()
+            );
+        }
     }
 
     #[test]

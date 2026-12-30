@@ -23,46 +23,6 @@ int32_t oxy_apple_image_io_can_decode(const uint8_t *bytes, size_t bytes_len) {
   return result;
 }
 
-// The caller has a leased JPEG with applied orientation and sRGB output.
-// Draw directly into the caller's bounded buffer without reopening its path.
-bool oxy_apple_cached_jpeg(const uint8_t *bytes, size_t length,
-                           uint8_t *output, size_t capacity,
-                           uint32_t width, uint32_t height) {
-  if (!length || length > LONG_MAX || !width || !height ||
-      width > 16384 || height > 16384 ||
-      (uint64_t)width * height * 4 != capacity) {
-    return false;
-  }
-  CFDataRef data = CFDataCreate(NULL, bytes, (CFIndex)length);
-  if (!data) return false;
-  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
-  CFRelease(data);
-  if (!source) return false;
-  CFStringRef type = CGImageSourceGetType(source);
-  CGImageRef image = type && CFEqual(type, CFSTR("public.jpeg"))
-      ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
-  CFRelease(source);
-  if (!image) return false;
-  bool ok = false;
-  if (CGImageGetWidth(image) == width && CGImageGetHeight(image) == height) {
-    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    if (space) {
-      CGContextRef context = CGBitmapContextCreate(
-          output, width, height, 8, (size_t)width * 4, space,
-          kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-      CGColorSpaceRelease(space);
-      if (context) {
-        CGContextSetBlendMode(context, kCGBlendModeCopy);
-        CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
-        CGContextRelease(context);
-        ok = true;
-      }
-    }
-  }
-  CGImageRelease(image);
-  return ok;
-}
-
 // ColorSync's HLG/PQ draw is expensive even after ImageIO downsampling.
 // Split only the draw. The image is already decoded, the integer crops share
 // its storage, and every context writes disjoint rows of the final bitmap.
@@ -85,6 +45,50 @@ static bool oxy_draw_srgb(CGImageRef image, CGColorSpaceRef space,
   CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
   CGContextRelease(context);
   return true;
+}
+
+// The caller has a leased JPEG with applied orientation and sRGB output.
+// Keep the compressed copy and defer the full raster until the size is known.
+int32_t oxy_apple_cached_jpeg(const uint8_t *bytes, size_t length,
+                              uint32_t width, uint32_t height,
+                              const void *context, bool (*cancelled)(const void *),
+                              void *output, uint8_t *(*allocate)(void *, size_t)) {
+  if (!length || length > LONG_MAX || !width || !height ||
+      width > 16384 || height > 16384 ||
+      (uint64_t)width * height > 64 * 1024 * 1024) {
+    return 1;
+  }
+  CFDataRef data = CFDataCreate(NULL, bytes, (CFIndex)length);
+  if (!data) return 1;
+  CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
+  CFRelease(data);
+  if (!source) return 1;
+  if (cancelled(context)) {
+    CFRelease(source);
+    return 7;
+  }
+  CFStringRef type = CGImageSourceGetType(source);
+  CGImageRef image = type && CFEqual(type, CFSTR("public.jpeg"))
+      ? CGImageSourceCreateImageAtIndex(source, 0, NULL) : NULL;
+  CFRelease(source);
+  if (!image) return 1;
+  int32_t status = 1;
+  if (cancelled(context)) {
+    status = 7;
+  } else if (CGImageGetWidth(image) == width && CGImageGetHeight(image) == height) {
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (space) {
+      uint8_t *pixels = allocate(output, (size_t)width * height * 4);
+      if (cancelled(context)) {
+        status = 7;
+      } else if (pixels && oxy_draw_srgb(image, space, pixels, width, height)) {
+        status = 0;
+      }
+      CGColorSpaceRelease(space);
+    }
+  }
+  CGImageRelease(image);
+  return status;
 }
 
 static bool oxy_hdr_draw_rows(OxyHdrDraw *draw, size_t y, size_t rows) {
