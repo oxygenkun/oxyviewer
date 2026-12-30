@@ -4,6 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-30 Browsing during zoom and playback](2026-12-30-browse-pressure.md)
 - [2026-12-30 GPUI memory and TIFF zoom](2026-12-30-gpui-neighbors.md)
 - [2026-12-30 GPUI switching away from a photo](2026-12-30-gpui-cancel.md)
 - [2026-12-30 GPUI zoom on a prepared JPEG](2026-12-30-gpui-tiles.md)

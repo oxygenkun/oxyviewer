@@ -134,3 +134,43 @@ it("waits at dispatch during zoom and preserves the queued candidate and current
   await advance(1);
   expect(jobs[1].id).toBe("b");
 });
+
+it("keeps the same candidate paused when a layout replaces a zoom hold synchronously", async () => {
+  await render(assets);
+  const release = holdDirectoryWarmup();
+  await advance();
+  release();
+  const next = holdDirectoryWarmup();
+  await advance(0);
+  const duringReplacement = jobs.length;
+  next();
+  await advance();
+  expect(duringReplacement).toBe(0);
+  expect(jobs.map(job => job.id)).toEqual(["a"]);
+});
+
+it("caps a continuous zoom hold at 500 ms even when its owner changes", async () => {
+  await render(assets);
+  const release = holdDirectoryWarmup();
+  await advance(400);
+  release();
+  const next = holdDirectoryWarmup();
+  await advance(99);
+  const beforeDeadline = jobs.length;
+  await advance(1);
+  next();
+  expect(beforeDeadline).toBe(0);
+  expect(jobs.map(job => job.id)).toEqual(["a"]);
+});
+
+it("never submits an aborted candidate while waiting for a replacement zoom hold", async () => {
+  await render(assets);
+  const release = holdDirectoryWarmup();
+  await advance();
+  release();
+  const next = holdDirectoryWarmup();
+  await render([assets[2]]);
+  next();
+  await advance();
+  expect(jobs.map(job => job.id)).toEqual(["c"]);
+});

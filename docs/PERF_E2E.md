@@ -948,7 +948,7 @@ WebView 覆盖在途任务、超时恢复、适屏、RAW 交接、保护像素�
 Rust 覆盖首张 JPEG 到达前的空格输入、回到适屏及胶片栏每次只补一个空槽的规则。
 
 ```sh
-pnpm --filter @oxyviewer/desktop exec vitest run src/components/loupe/BackgroundPreviewPreloader.test.tsx src/components/loupe/Loupe.test.tsx src/lib/cache/folderThumbnailCache.test.tsx src/lib/cache/browserImageCache.test.ts -t 'waits at dispatch|Fit supersede|RAW point selected|trusted Full dimensions|same live source|declines speculative Full'
+pnpm --filter @oxyviewer/desktop exec vitest run src/components/loupe/BackgroundPreviewPreloader.test.tsx src/components/loupe/Loupe.test.tsx src/lib/cache/folderThumbnailCache.test.tsx src/lib/cache/browserImageCache.test.ts -t 'waits at dispatch|zoom hold|Fit supersede|RAW point selected|trusted Full dimensions|same live source|declines speculative Full'
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- loupe::tests::space_ filmstrip_can_keep_warming
 ```
 
