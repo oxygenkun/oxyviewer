@@ -43,6 +43,16 @@ impl MediaReadScope {
         self.0.opens.load(Ordering::Relaxed)
     }
 
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn hold_mapping_lock(&self) -> impl Drop + '_ {
+        self.0.mapping.lock().unwrap()
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn has_another_reader(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+
     fn slots() -> &'static Mutex<HashMap<PathBuf, Weak<Slot>>> {
         static SLOTS: OnceLock<Mutex<HashMap<PathBuf, Weak<Slot>>>> = OnceLock::new();
         SLOTS.get_or_init(Mutex::default)

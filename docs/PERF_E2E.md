@@ -829,14 +829,16 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   selecting_a_raw_during_neighbor_development --ignored --test-threads=1
 ```
 
-只验证[缓存锁与 RAW 显影许可的先后顺序](research/2026-12-29-native-browse.md#staging-before-the-raw-sensor-permit)
-时，使用下面的 macOS 隔离测试。它独占进程内的许可，不需要窗口和相机文件。
-实拍交接依赖可用的 Core Image，若需一并复查，在 `--ignored` 前加入
+只验证[缓存锁](research/2026-12-29-native-browse.md#staging-before-the-raw-sensor-permit)和
+[映射等待](research/2026-12-30-gpui-return.md#opening-a-raw-before-taking-the-sensor-permit)与 RAW 显影许可的先后顺序时，
+使用下面的 macOS 隔离测试。两项等待测试独占进程内的许可，第三项检查来源替换。均无需窗口和相机文件。
+实拍交接依赖可用的 Core Image，若需一并复查，在 `--include-ignored` 前加入
 `selecting_a_raw_during_neighbor_development`。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyviewer-gpui -- \
-  blocked_neighbor_staging --ignored --test-threads=1
+  blocked_neighbor_staging_leaves_the_raw blocked_neighbor_mapping replaced_raw_source_does_not_reach \
+  --include-ignored --test-threads=1
 ```
 
 只改 [HDR 解码许可和缓存](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)

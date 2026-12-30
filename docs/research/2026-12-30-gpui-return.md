@@ -257,3 +257,22 @@ on the first selection with zoom factor 1.616 instead of 1 and a
 nonzero offset. The trace ended before any Full request. The cause of
 the changed view is unknown. Keep this failure outside the completed
 pairs. The program stopped Core and exited. No counterpart was run.
+
+## Opening a RAW before taking the sensor permit
+
+Block the shared input mapping after the dimensions probe. Start a
+neighbor development and wait until it reaches this mapping. Try the
+only RAW Full permit once for a different foreground file, then cancel
+the neighbor and let the mapping return. The original order denied
+the foreground and recorded decode start for the blocked neighbor.
+With the revision check first, the foreground succeeded and the
+neighbor never entered decode. The scope opened the content once
+and left no artifacts. Replacing the file before mapping returned
+`StaleSourceRevision` without entering the developer.
+
+Core Image and ImageIO now borrow the checked input. Check
+cancellation after mapping and after admission. This protects
+the preparation interval only. A synchronous native call already
+in progress still owns the permit through encoding. Publication
+still requires its own source check. Seven serial Release checks
+including real Sony handoffs and Canon HDR ran in 3.33 s after build.

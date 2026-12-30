@@ -25,11 +25,11 @@ pub(super) fn raw_extension(path: &Path) -> &[u8] {
 
 pub fn render_raw_jpeg(
     source: &Path,
+    input: &crate::media_input::MediaInput,
     destination: &Path,
     max_size: Option<u32>,
     quality: u8,
 ) -> Result<(), MediaError> {
-    let input = crate::media_input::MediaInput::open(source)?;
     let extension = raw_extension(source);
     let source = input.bytes();
     let destination = destination.as_os_str().as_bytes();

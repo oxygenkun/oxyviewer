@@ -191,7 +191,9 @@ RAW 机内图共用同一来源的提取锁。[磁盘查询未命中](research/2
 已命中的资源沿用原交付和租约流程。
 
 RAW Full 显影[先取得临时文件租约](research/2026-12-29-native-browse.md#staging-before-the-raw-sensor-permit)，
-再按优先级排队申请唯一显影许可。原生调用和编码返回后释放许可，回退到下一后端时重新排队。
+macOS Core Image 和 ImageIO 还要[复核输入映射与来源版本](research/2026-12-30-gpui-return.md#opening-a-raw-before-taking-the-sensor-permit)，
+再按优先级排队申请唯一显影许可。打开映射后与取得许可后都要检查取消。原生后端借用已验证的映射。
+原生调用和编码返回后释放许可，回退到下一后端时重新排队。
 [Canon HDR PQ](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)
 的缩略图、预览和全尺寸网格以及 Nikon HLG 缩略图和预览均在复核几何前归还各自的许可。
 复核后再次检查取消，再发布缓存。

@@ -308,11 +308,11 @@ fn read_rgba8_bytes<F: Fn() -> bool>(
 
 pub fn render_jpeg(
     source: &Path,
+    input: &crate::media_input::MediaInput,
     destination: &Path,
     max_size: Option<u32>,
     quality: u8,
 ) -> Result<(), MediaError> {
-    let input = crate::media_input::MediaInput::open(source)?;
     let extension = super::apple_core_image::raw_extension(source);
     let source = input.bytes();
     let destination = destination.as_os_str().as_bytes();

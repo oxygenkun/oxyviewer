@@ -512,11 +512,14 @@ fn writes_raw_backend_comparison_artifacts() {
             let destination = output.join(format!("{backend_name}-{label}.jpg"));
             let started = Instant::now();
             match backend {
-                PlannedRawBackend::AppleCoreImage => {
-                    apple_core_image::render_raw_jpeg(&source, &destination, max_size, 90).unwrap();
-                }
-                PlannedRawBackend::AppleImageIo => {
-                    apple_image_io::render_jpeg(&source, &destination, max_size, 90).unwrap();
+                PlannedRawBackend::AppleCoreImage | PlannedRawBackend::AppleImageIo => {
+                    let input = crate::media_input::MediaInput::open(&source).unwrap();
+                    let render = if backend == PlannedRawBackend::AppleCoreImage {
+                        apple_core_image::render_raw_jpeg
+                    } else {
+                        apple_image_io::render_jpeg
+                    };
+                    render(&source, &input, &destination, max_size, 90).unwrap();
                 }
                 PlannedRawBackend::LibRawDevelopment => {
                     let decoded = libraw::developed(

@@ -671,7 +671,7 @@ fn render_developed(
         }
         let quality = developed_jpeg_quality(backend, level);
         #[cfg(not(target_os = "macos"))]
-        let (destination, reused) = (artifacts.temporary_jpeg()?, false);
+        let destination = artifacts.temporary_jpeg()?;
         #[cfg(target_os = "macos")]
         let (destination, reused, origin_job) = match stage
             .filter(|_| backend == RawBackend::AppleCoreImage)
@@ -680,17 +680,19 @@ fn render_developed(
             Some(file) => (file.output, true, file.trace_job),
             None => (artifacts.temporary_jpeg()?, false, None),
         };
-        // The cache lease can block behind maintenance. Queue only after
-        // staging, and let a selected image pass between backend attempts.
-        let sensor = if level == RenderLevel::Full && !reused {
+        super::input::check_cancelled(cancellation)?;
+        // Neither staging nor opening the Apple input needs a sensor working
+        // set. Queue each backend separately, after its input is ready.
+        let mut enter_sensor = || -> Result<_, MediaError> {
+            if level != RenderLevel::Full {
+                return Ok(None);
+            }
             let queued = std::time::Instant::now();
             let permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
             sensor_wait += queued.elapsed();
-            Some(permit)
-        } else {
-            None
+            super::input::check_cancelled(cancellation)?;
+            Ok(Some(permit))
         };
-        super::input::check_cancelled(cancellation)?;
         let mut completed_facts = None;
         let mut decode_ms = None;
         let mut encode_ms = None;
@@ -698,16 +700,35 @@ fn render_developed(
             #[cfg(target_os = "macos")]
             RawBackend::AppleCoreImage if reused => Ok(()),
             #[cfg(target_os = "macos")]
-            RawBackend::AppleCoreImage => {
+            RawBackend::AppleCoreImage | RawBackend::AppleImageIo => {
+                // Full has already probed this mapping for its dimensions.
+                // Validate the same bytes that the synchronous renderer uses.
+                let input = crate::media_input::MediaInput::open_for_revision(
+                    path,
+                    &request.source_revision,
+                );
+                super::input::check_cancelled(cancellation)?;
+                let input = match input {
+                    Ok(input) => input,
+                    Err(MediaError::StaleSourceRevision) => {
+                        return Err(MediaError::StaleSourceRevision);
+                    }
+                    Err(error) => {
+                        errors.push(format!("{backend:?}: {error}"));
+                        continue;
+                    }
+                };
+                let render = if backend == RawBackend::AppleCoreImage {
+                    apple_core_image::render_raw_jpeg
+                } else {
+                    apple_image_io::render_jpeg
+                };
+                let _sensor = enter_sensor()?;
                 cancellation.start_decode();
-                apple_core_image::render_raw_jpeg(path, &destination, max_size, quality)
-            }
-            #[cfg(target_os = "macos")]
-            RawBackend::AppleImageIo => {
-                cancellation.start_decode();
-                apple_image_io::render_jpeg(path, &destination, max_size, quality)
+                render(path, &input, &destination, max_size, quality)
             }
             _ => {
+                let _sensor = enter_sensor()?;
                 let decoding = std::time::Instant::now();
                 decode_for_artifact(path, backend, max_size, priority, cancellation).and_then(
                     |decoded| {
@@ -727,7 +748,6 @@ fn render_developed(
         };
         // All backend pixels have been consumed by the encoder. File
         // validation and publication no longer need a sensor working set.
-        drop(sensor);
         if cancellation.is_cancelled() {
             // The producer publishes nothing. Its waiter validates the
             // private file under its own generation, revision and lease.
@@ -1012,6 +1032,27 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
+    fn render_neighbor(
+        path: &Path,
+        artifacts: &ArtifactCache,
+        generation: u64,
+        token: &CancellationToken,
+    ) -> Result<PreviewResult, MediaError> {
+        render_developed(
+            path,
+            artifacts,
+            None,
+            RenderLevel::Full,
+            DecodePriority::Background,
+            None,
+            generation,
+            &planner::full_developed_request(artifacts),
+            token,
+            None,
+        )
+    }
+
+    #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "run alone with --test-threads=1 for exclusive use of the RAW sensor slot"]
     fn blocked_neighbor_staging_leaves_the_raw_sensor_slot_free() {
@@ -1026,25 +1067,80 @@ mod tests {
         let generation = cache.generation().unwrap();
         let (artifacts, _) =
             with_app_publication(|| ArtifactCache::new(&path, directory.path()).unwrap());
-        let request = planner::full_developed_request(&artifacts);
         assert_foreground_during_staging(
             &cache,
-            move |neighbor| {
-                render_developed(
-                    &path,
-                    &artifacts,
-                    None,
-                    RenderLevel::Full,
-                    DecodePriority::Background,
-                    None,
-                    generation,
-                    &request,
-                    neighbor,
-                    None,
-                )
-            },
+            move |neighbor| render_neighbor(&path, &artifacts, generation, neighbor),
             |stop| acquire_raw_full_decode(DecodePriority::Foreground, &stop).is_ok(),
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "run alone with --test-threads=1 for exclusive use of the RAW sensor slot"]
+    fn blocked_neighbor_mapping_leaves_the_raw_sensor_slot_free() {
+        use crate::{DiskMediaCache, MediaCache, MediaReadScope};
+        use std::{
+            cell::Cell,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("neighbor.arw");
+        std::fs::write(&path, b"source").unwrap();
+        let cache = DiskMediaCache::new(dir.path(), 8).unwrap();
+        let generation = cache.generation().unwrap();
+        let artifacts = ArtifactCache::new(&path, dir.path()).unwrap();
+        let selected = MediaReadScope::for_path(&path).unwrap();
+        // The earlier Full dimension probe leaves this mapping in the scope.
+        drop(crate::media_input::MediaInput::open(&path).unwrap());
+        let lock = selected.hold_mapping_lock();
+        let token = CancellationToken::timed();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| render_neighbor(&path, &artifacts, generation, &token));
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !selected.has_another_reader()
+                && !worker.is_finished()
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+            // A different file needs the sole sensor slot while this reader
+            // is waiting for its mapping. Try only once before cancellation.
+            let blocked = selected.has_another_reader() && !worker.is_finished();
+            let tried = Cell::new(false);
+            let admitted =
+                acquire_raw_full_decode(DecodePriority::Foreground, &|| tried.replace(true))
+                    .is_ok();
+            token.cancel();
+            drop(lock);
+            let result = worker.join().unwrap();
+            assert!(blocked, "missed the mapping wait");
+            assert!(matches!(result, Err(MediaError::Cancelled)));
+            assert_eq!(
+                (admitted, token.decode_started_at().is_some()),
+                (true, false)
+            );
+        });
+        assert_eq!(selected.content_opens(), 1);
+        assert_eq!(cache.usage().unwrap().artifact_count, 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn replaced_raw_source_does_not_reach_the_native_developer() {
+        use crate::{DiskMediaCache, MediaCache};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("neighbor.arw");
+        std::fs::write(&path, b"source").unwrap();
+        let cache = DiskMediaCache::new(dir.path(), 8).unwrap();
+        let artifacts = ArtifactCache::new(&path, dir.path()).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        let token = CancellationToken::timed();
+        let result = render_neighbor(&path, &artifacts, cache.generation().unwrap(), &token);
+        assert!(matches!(result, Err(MediaError::StaleSourceRevision)));
+        assert!(token.decode_started_at().is_none());
+        assert_eq!(cache.usage().unwrap().artifact_count, 0);
     }
 
     #[cfg(target_os = "macos")]
