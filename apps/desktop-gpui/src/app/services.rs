@@ -474,6 +474,10 @@ pub struct Display {
 
 pub struct Services {
     pub core: Arc<OxyApp>,
+    #[cfg(target_os = "macos")]
+    pub(super) thumbnail_pressure: Receiver<MemoryPressure>,
+    #[cfg(target_os = "macos")]
+    pressure_tx: Sender<MemoryPressure>,
     pub changes: Receiver<()>,
     pub inbox: crate::inspector::management::Inbox,
     pub pages: Sender<crate::browsing::library::PageJob>,
@@ -491,11 +495,16 @@ pub struct Services {
 impl Services {
     #[cfg(any(target_os = "macos", test))]
     pub(super) fn pressure_handler(&self) -> impl Fn(MemoryPressure) + Send + Sync + 'static {
+        #[cfg(target_os = "macos")]
+        let thumbnails = self.pressure_tx.clone();
         let warm = self.warm.clone();
         let neighbors = self.neighbors.clone();
         let selected = self.selected.clone();
         let core = Arc::downgrade(&self.core);
         move |level| {
+            // The UI needs only the latest level, even across a long frame.
+            #[cfg(target_os = "macos")]
+            let _ = thumbnails.force_send(level);
             warm.pressure_changed(level);
             if level != MemoryPressure::Normal {
                 // The worker cannot handle a wake while blocked in resolve_preview.
@@ -801,8 +810,14 @@ impl Services {
                 }
             },
         )?;
+        #[cfg(target_os = "macos")]
+        let (pressure_tx, thumbnail_pressure) = async_channel::bounded(1);
         Ok(Self {
             changes,
+            #[cfg(target_os = "macos")]
+            thumbnail_pressure,
+            #[cfg(target_os = "macos")]
+            pressure_tx,
             pages,
             thumbnails,
             pending_thumbnails,

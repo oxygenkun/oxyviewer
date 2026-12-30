@@ -81,6 +81,28 @@ impl Viewer {
     ) -> Self {
         let input_config = services.core.input_config.snapshot();
         crate::shell::bindings::install(&input_config, cx);
+        #[cfg(target_os = "macos")]
+        {
+            let pressure = services.thumbnail_pressure.clone();
+            cx.spawn(async move |this, cx| {
+                while let Ok(level) = pressure.recv().await {
+                    if this
+                        .update(cx, |view, cx| {
+                            if view.grid.thumbnails.memory_pressure(level)
+                                && view.closing.is_none()
+                                && !view.services.core.runtime.is_stopping()
+                            {
+                                view.pump(cx);
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         Self {
             input_config,
             services,
@@ -874,6 +896,110 @@ pub fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::DeliveryRefresh;
+
+    #[cfg(all(target_os = "macos", feature = "quality-check"))]
+    #[test]
+    #[ignore = "requires real JPEGs in tests/fixtures/cameras"]
+    fn memory_pressure_pauses_only_distant_grid_reads_and_recovers_while_idle() {
+        use super::{OxyApp, Profile, Services, Viewer, services::isolate_preview_registry};
+        use gpui::AppContext;
+        use oxy_core::resources::neighbors::MemoryPressure::{Critical, Normal, Warning};
+        use std::{
+            path::Path,
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let pressure = services.pressure_handler();
+        let cx = gpui::TestAppContext::single();
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
+        let photos = [
+            "nikon_z50.JPG",
+            "DSCF0075.JPG",
+            "DSCF0187.JPG",
+            "DSCF1025.JPG",
+            "DSC_0019.JPG",
+            "DSC_0293.JPG",
+            "L0104435.JPG",
+            "P1013828.JPG",
+        ]
+        .map(|name| root.join(name).canonicalize().unwrap());
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.grid.shown = true;
+                view.session.selected = view.session.add(photos.to_vec());
+                view.photo_viewport(0..1);
+                view
+            })
+        });
+        let drain = || {
+            let start = Instant::now();
+            loop {
+                cx.run_until_parked();
+                if let Some(counts) = cx.read(|cx| {
+                    let grid = &model.read(cx).grid;
+                    grid.thumbnail_replies.is_empty().then(|| {
+                        let mut indices: Vec<_> = grid.images.keys().copied().collect();
+                        indices.sort_unstable();
+                        let bytes: usize = grid
+                            .images
+                            .values()
+                            .map(|thumb| thumb.as_ref().unwrap().image.as_bytes(0).unwrap().len())
+                            .sum();
+                        assert_eq!(grid.requests, indices.len(), "duplicate reads");
+                        (indices, bytes)
+                    })
+                }) {
+                    eprintln!(
+                        "retained indices and pixel bytes {counts:?} after {:?}",
+                        start.elapsed()
+                    );
+                    return counts;
+                }
+                assert!(start.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        pressure(Warning);
+        cx.run_until_parked();
+        cx.update(|cx| model.update(cx, Viewer::pump));
+        let first = drain();
+        // Switch folders without a second signal. One visible photo, one
+        // nearby photo and a separate selection all remain eligible.
+        pressure(Critical);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.clear_folder(cx);
+                view.session.add(photos.to_vec());
+                view.session.selected = Some(6);
+                view.photo_viewport(0..1);
+                view.focus_thumbnail(6, cx);
+                view.pump(cx);
+            });
+        });
+        let next = drain();
+        // Coalescing a recovery followed by a new warning in the same
+        // turn must not refill a slot at the old, higher limit.
+        pressure(Normal);
+        pressure(Warning);
+        assert_eq!(drain(), next);
+        pressure(Normal);
+        let resumed = drain();
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+        assert_eq!(first.0, [0, 1]);
+        assert_eq!(next.0, [0, 1, 6]);
+        assert_eq!(resumed.0, (0..photos.len()).collect::<Vec<_>>());
+        assert!(first.1 < next.1 && next.1 < resumed.1);
+    }
 
     #[test]
     fn delivery_batches_wake_once_until_render_starts() {

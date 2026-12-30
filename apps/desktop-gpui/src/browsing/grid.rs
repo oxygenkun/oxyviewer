@@ -415,6 +415,8 @@ impl Viewer {
             shown: true,
             epoch: self.grid.epoch + 1,
             size: self.grid.size,
+            // The emptied schedule still knows the window's pressure level.
+            thumbnails: std::mem::take(&mut self.grid.thumbnails),
             ..Default::default()
         };
         let hidden = std::mem::take(&mut self.session.hidden);

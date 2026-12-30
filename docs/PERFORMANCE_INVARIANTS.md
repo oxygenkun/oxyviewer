@@ -400,6 +400,10 @@ macOS 的锐化帧和瓦片回退图在[等待共享编码器](research/2026-12-
 同一目录、同一下标的重试也必须按回复通道区分，不能被旧回调提前结束。
 
 macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)。
+网格和胶片栏按 UI 收到的最新状态[暂停新的远处缩略图](research/2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure)。
+警告和严重压力下，继续服务选中图、可见和附近的照片。保留在途读取、已有图片、筛选和重试顺序。
+切目录保留压力级别，重新计算新目录的范围。恢复正常时，因压力等待的目录从原位置续读，
+先允许一个槽位，后台读取每完成一项再增加一个，最多四个。重复绘制和重复正常通知都不增加槽位。
 回调改变准入并撤销未接管的远邻发布，不扫描缓存。警告时只允许第一个方向槽位，
 严重时新邻图还须满足 128 MiB 的保留上限，暂停打包和写回近期预览。
 已开始的[邻图读取和解码](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)

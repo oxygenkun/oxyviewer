@@ -2,6 +2,7 @@
 //! order and retained images. Only outstanding paths and displaced indices are retained here.
 use super::{
     motion::{Movement, ScrollMotion, Speed},
+    neighbors::MemoryPressure,
     service::ResourceService,
     types::SchedulePlacement,
 };
@@ -34,8 +35,19 @@ impl Pending {
 }
 
 #[derive(Default)]
+enum Warmup {
+    #[default]
+    Open,
+    Paused {
+        waiting: bool,
+    },
+    Recovering(usize),
+}
+
+#[derive(Default)]
 pub struct ThumbnailSchedule {
     pub grid_motion: ScrollMotion,
+    warmup: Warmup,
     pending: HashMap<usize, Pending>,
     selected: Option<(usize, PathBuf)>,
     retiring: Option<usize>,
@@ -45,7 +57,24 @@ pub struct ThumbnailSchedule {
 }
 
 impl ThumbnailSchedule {
+    /// A normal signal needs to wake the view only if it stalled here.
+    /// Preserve the pause across changes of folder and pressure severity.
+    pub fn memory_pressure(&mut self, level: MemoryPressure) -> bool {
+        if level != MemoryPressure::Normal {
+            if !matches!(self.warmup, Warmup::Paused { .. }) {
+                self.warmup = Warmup::Paused { waiting: false };
+            }
+        } else if let Warmup::Paused { waiting } = self.warmup {
+            self.warmup = Warmup::Recovering(1);
+            return waiting;
+        }
+        false
+    }
+
     pub fn clear(&mut self, service: &ResourceService) {
+        if let Warmup::Paused { waiting } = &mut self.warmup {
+            *waiting = false;
+        }
         self.grid_motion = ScrollMotion::default();
         self.release(service);
         for (_, request) in self.pending.drain() {
@@ -196,6 +225,17 @@ impl ThumbnailSchedule {
     pub fn finish(&mut self, service: &ResourceService, index: usize, success: bool) -> bool {
         if let Some(request) = self.pending.remove(&index) {
             request.release_override(service);
+            // Restore one slot per completed warm read, never per draw.
+            if request.fallback == PreviewPriority::Preload
+                && self.retiring != Some(index)
+                && let Warmup::Recovering(limit) = self.warmup
+            {
+                self.warmup = if limit + 1 < THUMBNAIL_SLOTS {
+                    Warmup::Recovering(limit + 1)
+                } else {
+                    Warmup::Open
+                };
+            }
         }
         if self.retiring == Some(index) {
             self.retiring = None;
@@ -283,6 +323,16 @@ impl ThumbnailSchedule {
             )
         {
             return Some((index, PreviewPriority::Nearby));
+        }
+        // Hold only distant reads. No filter, retry or sequential cursor
+        // advances while the OS is asking us to reduce speculative work.
+        match &mut self.warmup {
+            Warmup::Paused { waiting } => {
+                *waiting |= self.warm < len || self.retries.first().is_some_and(|&i| i < len);
+                return None;
+            }
+            Warmup::Recovering(limit) if self.pending.len() >= *limit => return None,
+            _ => {}
         }
         // The matching list includes collapsed burst members. A far page
         // may be visible before its intervening pages have arrived. Do not
@@ -591,6 +641,58 @@ mod tests {
                 schedule.next(&order, 3..6, 1, 3, None, |i| i >= 90_000),
                 Some((1, PreviewPriority::Preload))
             );
+            schedule.clear(service);
+        });
+    }
+
+    #[test]
+    fn memory_pressure_preserves_order_and_recovers_per_completed_read() {
+        use super::MemoryPressure::{Critical, Normal, Warning};
+        use PreviewPriority::{Nearby, Preload, Visible};
+        with_service(|service| {
+            let order = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+            let mut schedule = ThumbnailSchedule {
+                warm: 1,
+                preferred: 2,
+                retries: BTreeSet::from([0]),
+                ..Default::default()
+            };
+            assert!(!schedule.memory_pressure(Warning));
+            // Keep the two missing viewport reads eligible, without
+            // consuming a filtered match, a displaced read or a hole.
+            for (missing, expected) in [(7, Some(Visible)), (6, Some(Nearby)), (5, None), (0, None)]
+            {
+                assert_eq!(
+                    schedule.next(&order, 7..8, 1, 9, Some(&[5]), |i| i != missing),
+                    expected.map(|priority| (missing, priority))
+                );
+            }
+            assert!(!schedule.memory_pressure(Critical));
+            assert_eq!((schedule.warm, schedule.preferred), (1, 2));
+            assert!(schedule.retries.contains(&0));
+            assert!(schedule.memory_pressure(Normal));
+            let next = |queue: &mut ThumbnailSchedule| {
+                queue.next(&order, 7..8, 1, 9, Some(&[5]), |i| i >= 6)
+            };
+            let start = |queue: &mut ThumbnailSchedule, i: usize| {
+                assert_eq!(next(queue), Some((i, Preload)));
+                queue.started(i, target(i).1, i.to_string(), Preload);
+            };
+            start(&mut schedule, 5);
+            assert!(!schedule.memory_pressure(Normal));
+            assert_eq!(next(&mut schedule), None);
+            assert_eq!(schedule.select(service, Some(target(8)), &[]), Some(8));
+            assert!(schedule.finish(service, 5, true));
+            schedule.select(service, None, &[]);
+            start(&mut schedule, 0);
+            start(&mut schedule, 1);
+            assert_eq!(next(&mut schedule), None);
+            assert!(schedule.finish(service, 0, true));
+            start(&mut schedule, 2);
+            start(&mut schedule, 3);
+            assert_eq!(next(&mut schedule), None);
+            assert!(schedule.finish(service, 1, true));
+            assert!(matches!(schedule.warmup, Warmup::Open));
             schedule.clear(service);
         });
     }

@@ -442,8 +442,8 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
 
 仅改 GPUI 浏览、选片和放大时，先用 `pnpm test:gpui:browse`。一次 Cargo 调用覆盖
 网格、胶片栏、翻页、选中图、邻图、标签筛选、摘要回写、服务交接和相关 Core 队列。
-沿用工作区的构建配置。复用编译产物时本机用时 2.81 秒，GPUI 213 项、Core 42 项和媒体层 32 项通过，
-23 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
+沿用工作区的构建配置。复用编译产物时本机用时 4.50 秒，GPUI 225 项、Core 52 项和媒体层 37 项通过，
+27 项外部样片、计时或长测默认跳过。包含[缩放前的覆盖、JPEG 瓦片顺序和 HEIF 等待取消](research/2026-12-29-gpui-fit-input.md)、
 [标签批次的重叠请求](research/2026-12-29-gpui-stages.md#overlapping-summary-requests)、
 [多根索引、Adobe RGB 转换、HEIF 共享读取和 RAW 显影复用](research/2026-12-29-native-browse.md)、
 [回到上一个目录、隐藏纹理和文件读取](research/2026-12-29-gpui-handoff.md)、
@@ -451,6 +451,18 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
 按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 154 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
+
+只改[缩略图内存压力和恢复](research/2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure)时，
+上方 Full 提级的四项回归加 `memory_pressure_preserves_order` 即可。五项含启动实测 0.61 秒。
+涉及 macOS 的信号交付、切目录或恢复唤醒时，用下列三项实测网格和胶片栏。
+需要相机目录里的八张 JPEG，使用隔离配置，在 GPUI 测试循环注入压力通知，不改变系统内存压力。
+编译后共 0.79 秒。[普通窗口对照](research/2026-12-30-gpui-admission.md#normal-operation-in-a-60-hz-window)另测。
+
+```sh
+cargo test --locked --release --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --bin oxyviewer-gpui -- memory_pressure_pauses_only filmstrip_holds_distant_reads_when_zoom \
+  filtered_loupe_resumes --include-ignored --test-threads=1 --nocapture
+```
 
 仅修改[首图到达前的限幅和平移](research/2026-12-30-gpui-warm.md#dragging-at-the-zoom-limit)时，
 用一个二进制目标即可，已跑日常入口可省略。这个命令保留工作区特性并跳过其余宿主的测试目标。

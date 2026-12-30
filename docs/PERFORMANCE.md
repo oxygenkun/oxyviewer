@@ -381,6 +381,13 @@ selected Full keeps its original budget. Once pressure returns to normal,
 the first nonempty batch admits one position and subsequent batches add
 one each up to the configured count. There is no background refill.
 
+For [grid and filmstrip thumbnails](research/2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure),
+warning and critical pressure pause new distant reads. Selection,
+visible and nearby work stay eligible. Active reads finish and retained
+images stay available. On recovery a paused folder resumes without
+input, initially with one slot. Each completed background read restores
+one more slot up to four. The final retained directory size is unchanged.
+
 Under ordinary conditions GPUI keeps its two-position default and starts
 the selected Full without waiting for a pause in navigation. A
 [window comparison](research/2026-12-29-gpui-window.md#directional-predecode-with-real-zoom-input)
