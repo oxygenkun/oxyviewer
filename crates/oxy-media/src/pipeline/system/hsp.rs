@@ -117,6 +117,7 @@ fn transcode_frame(
     cost: usize,
     stage: Option<&NativeStage>,
     cancelled: &impl Fn() -> bool,
+    start_decode: impl FnOnce(),
 ) -> Result<(), MediaError> {
     use crate::backends::apple_image_io::JpegWriter;
 
@@ -139,6 +140,7 @@ fn transcode_frame(
     }
     // Leave time for a cancelled neighbor's handoff. A foreground draw
     // cannot offer its result, nor can a neighbor whose receiver has left.
+    start_decode();
     writer.transcode_hsp(&wrapped, destination, &|| {
         cancelled()
             && (priority == DecodePriority::Foreground
@@ -191,31 +193,32 @@ pub(super) fn full(
             let frame =
                 hsp::probe(input.bytes()).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
             let display = frame.encoded.to_display(frame.orientation);
-            let destination = if let Some(staged) = stage.as_ref().and_then(|s| s.take(generation))
-            {
-                artifacts.check_generation(generation)?;
-                staged.output
-            } else {
-                // Reserve the encoded copy, decoded surface and sRGB raster
-                // only while producing the JPEG, after staging its output.
-                let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
-                let destination = artifacts.temporary_jpeg()?;
-                transcode_frame(
-                    &frame,
-                    &destination,
-                    priority,
-                    cost,
-                    stage.as_ref(),
-                    &|| cancellation.is_cancelled(),
-                )?;
-                if cancellation.is_cancelled() {
-                    if let Some(stage) = &stage {
-                        stage.offer(generation, destination, None);
+            let (destination, origin_job) =
+                if let Some(staged) = stage.as_ref().and_then(|s| s.take(generation)) {
+                    artifacts.check_generation(generation)?;
+                    (staged.output, staged.trace_job)
+                } else {
+                    // Reserve the encoded copy, decoded surface and sRGB raster
+                    // only while producing the JPEG, after staging its output.
+                    let cost = pixels::estimate(display.0, 8, frame.hevc.len() as u64)?;
+                    let destination = artifacts.temporary_jpeg()?;
+                    transcode_frame(
+                        &frame,
+                        &destination,
+                        priority,
+                        cost,
+                        stage.as_ref(),
+                        &|| cancellation.is_cancelled(),
+                        || cancellation.start_decode(),
+                    )?;
+                    if cancellation.is_cancelled() {
+                        if let Some(stage) = &stage {
+                            stage.offer(generation, destination, cancellation.trace_job());
+                        }
+                        return Err(MediaError::Cancelled);
                     }
-                    return Err(MediaError::Cancelled);
-                }
-                destination
-            };
+                    (destination, None)
+                };
             check_cancelled(cancellation)?;
             if image::image_dimensions(&destination)? != (display.0.width, display.0.height) {
                 return Err(MediaError::UnqualifiedFrameRepresentation);
@@ -244,7 +247,7 @@ pub(super) fn full(
             facts.encoded_dimensions = EncodedDimensions(display.0);
             facts.exif_orientation = 1;
             facts.byte_integrity = ByteIntegrity::Reencoded;
-            artifacts.publish_staged(
+            let result = artifacts.publish_staged(
                 destination,
                 facts,
                 applied_srgb(),
@@ -252,7 +255,11 @@ pub(super) fn full(
                 RenderLevel::Full,
                 generation,
                 &request,
-            )
+            )?;
+            if let Some(job) = origin_job {
+                cancellation.record_jpeg_reuse(crate::control::ReusedJpeg::Hsp(job));
+            }
+            Ok(result)
         },
     )
 }
@@ -274,6 +281,7 @@ mod tests {
         let frame = hsp::probe(input.bytes()).unwrap();
         let cost = pixels::estimate(frame.encoded.0, 8, frame.hevc.len() as u64).unwrap();
         let output = tempfile::Builder::new().suffix(".jpg").tempfile().unwrap();
+        let entered = Cell::new(false);
         let run = |cancelled: &dyn Fn() -> bool| {
             transcode_frame(
                 &frame,
@@ -282,6 +290,7 @@ mod tests {
                 cost,
                 None,
                 &cancelled,
+                || assert!(!entered.replace(true)),
             )
         };
 
@@ -297,6 +306,7 @@ mod tests {
         });
         drop(writer);
         assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert!(!entered.get());
         assert_eq!(output.as_file().metadata().unwrap().len(), 0);
         assert_eq!(decode_control::conversion_usage(), Some((0, 0)));
         assert_eq!(waiting.get(), Some((0, 0)), "HSP Full charge {cost}");
@@ -314,6 +324,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(running.get(), Some((1, cost)));
+        assert!(entered.get());
         assert_eq!(
             decode_control::LAST_CONVERSION_PRIORITY.take(),
             Some(DecodePriority::Background)
@@ -432,6 +443,35 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    #[ignore = "requires ImageIO and the Panasonic S5 fixture"]
+    fn selecting_an_hsp_during_conversion_traces_only_one_decode() {
+        use crate::{
+            control::ReusedJpeg,
+            pipeline::handoff_test::check_handoff,
+            types::{AssetKind, RenderLevel},
+        };
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/cameras/_PAN0301.HSP")
+            .canonicalize()
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let load = |priority, token: &CancellationToken| {
+            crate::preview_for_app_with_completion(
+                &path,
+                cache.path(),
+                RenderLevel::Full,
+                priority,
+                AssetKind::Tiff,
+                token,
+            )
+        };
+        let full = check_handoff(load, ReusedJpeg::Hsp);
+        assert_eq!((full.width, full.height), (5984, 4000));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     #[ignore = "requires the Panasonic S5 HSP fixture"]
     fn hsp_cached_full_does_not_replace_camera_sdr() {
         use crate::decode_control::{CONVERSION_BYTES, LAST_CONVERSION_PRIORITY};
@@ -454,6 +494,10 @@ mod tests {
             assert_eq!(LAST_CONVERSION_PRIORITY.take(), admission, "{level:?}");
             assert_eq!(token.source_started_at().is_some(), admission.is_some());
             assert_eq!(token.tiff_full_stages(), None);
+            if level == RenderLevel::Full {
+                assert_eq!(token.decode_started_at().is_some(), admission.is_some());
+                assert_eq!(token.reused_jpeg(), None);
+            }
             if level == RenderLevel::Preview && admission.is_some() {
                 let revision = SourceRevision::observe(&path).unwrap();
                 let decoded = decode(&path, &revision, EDGE, &token).unwrap();

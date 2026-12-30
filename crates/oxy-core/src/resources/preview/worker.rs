@@ -356,8 +356,13 @@ impl RenderQueue {
                 )
                 .expect("write to trace string");
             }
-            if let Some(job) = cancellation.reused_raw_job() {
-                write!(line, " reused_raw_job={job}").expect("write to trace string");
+            if let Some(source) = cancellation.reused_jpeg() {
+                use oxy_media::control::ReusedJpeg;
+                let (key, job) = match source {
+                    ReusedJpeg::Raw(job) => ("reused_raw_job", job),
+                    ReusedJpeg::Hsp(job) => ("reused_hsp_job", job),
+                };
+                write!(line, " {key}={job}").expect("write to trace string");
             }
             if let Some((stages, writes)) = cancellation.tiff_full_stages() {
                 let names = ["stage", "wait", "source", "encode", "written", "published"];

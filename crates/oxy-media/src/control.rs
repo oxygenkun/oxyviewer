@@ -19,10 +19,17 @@ pub const fn loupe_worker_count() -> usize {
     2
 }
 
+/// Trace identity of the job that produced a reused, private JPEG.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReusedJpeg {
+    Raw(u64),
+    Hsp(u64),
+}
+
 #[derive(Debug, Default)]
 struct Timings {
     job: OnceLock<u64>,
-    reused_raw: OnceLock<u64>,
+    reused_jpeg: OnceLock<ReusedJpeg>,
     cancel: OnceLock<Instant>,
     source: OnceLock<Instant>,
     decode: OnceLock<Instant>,
@@ -109,15 +116,23 @@ impl CancellationToken {
     }
 
     #[cfg(target_os = "macos")]
-    pub(crate) fn record_raw_reuse(&self, job: u64) {
+    pub(crate) fn record_jpeg_reuse(&self, source: ReusedJpeg) {
         if let Some(timings) = &self.timings {
-            let _ = timings.reused_raw.set(job);
+            let _ = timings.reused_jpeg.set(source);
         }
+    }
+
+    /// Only recorded after the receiver successfully publishes the result.
+    pub fn reused_jpeg(&self) -> Option<ReusedJpeg> {
+        self.timings.as_ref()?.reused_jpeg.get().copied()
     }
 
     /// Original decoder of a successfully published, reused RAW development.
     pub fn reused_raw_job(&self) -> Option<u64> {
-        self.timings.as_ref()?.reused_raw.get().copied()
+        match self.reused_jpeg()? {
+            ReusedJpeg::Raw(job) => Some(job),
+            ReusedJpeg::Hsp(_) => None,
+        }
     }
 
     /// First instrumented source access, including a reused mapping.
@@ -203,17 +218,23 @@ mod tests {
     fn raw_reuse_only_links_traced_jobs() {
         let plain = CancellationToken::default();
         plain.set_trace_job(7);
-        plain.record_raw_reuse(4);
+        plain.record_jpeg_reuse(ReusedJpeg::Raw(4));
         assert_eq!(plain.trace_job(), None);
         assert_eq!(plain.reused_raw_job(), None);
 
         let current = CancellationToken::timed();
         let worker = current.clone();
         worker.set_trace_job(7);
-        worker.record_raw_reuse(4);
+        worker.record_jpeg_reuse(ReusedJpeg::Raw(4));
         assert_eq!(current.trace_job(), Some(7));
         assert_eq!(current.reused_raw_job(), Some(4));
         assert_eq!(current.decode_started_at(), None);
+
+        let selected = CancellationToken::timed();
+        selected.record_jpeg_reuse(ReusedJpeg::Hsp(9));
+        assert_eq!(selected.reused_raw_job(), None);
+        assert_eq!(selected.reused_jpeg(), Some(ReusedJpeg::Hsp(9)));
+        assert_eq!(selected.decode_started_at(), None);
     }
 
     #[test]

@@ -81,6 +81,7 @@ function neighborCoverage(native, samples) {
     if (!row?.native || row.resultToFullFrameMs === null) continue;
     shown.add(row.native.job);
     if (row.native.reusedRawJob !== undefined) shown.add(row.native.reusedRawJob);
+    if (row.native.reusedHspJob !== undefined) shown.add(row.native.reusedHspJob);
   }
   const groups = Map.groupBy(native.neighbors, ([job]) => shown.has(job));
   const summarizeJobs = confirmed => {

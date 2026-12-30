@@ -1,0 +1,60 @@
+//! Real-camera checks for cancellation during a private JPEG handoff.
+use crate::{
+    AppPreview, MediaError,
+    control::{CancellationToken, ReusedJpeg},
+    types::{PreviewPriority, PreviewResult},
+};
+use std::{
+    thread,
+    time::{Duration, Instant},
+};
+
+pub(super) fn settle(preview: AppPreview) -> PreviewResult {
+    let registry = crate::shared_resource_registry();
+    let id = &preview.result.resource.as_ref().unwrap().resource_id;
+    let lease = registry.resolve(id).unwrap();
+    registry.release(id);
+    lease.validate_current().unwrap();
+    drop(lease);
+    for completion in preview.completions {
+        assert!(matches!(
+            completion.recv_timeout(Duration::from_secs(10)).unwrap(),
+            crate::PersistenceCompletion::Persisted { .. }
+        ));
+    }
+    preview.result
+}
+
+pub(super) fn check_handoff(
+    load: impl Fn(PreviewPriority, &CancellationToken) -> Result<AppPreview, MediaError> + Sync,
+    expected: fn(u64) -> ReusedJpeg,
+) -> PreviewResult {
+    let neighbor = CancellationToken::timed();
+    neighbor.set_trace_job(19);
+    let selected = CancellationToken::timed();
+    selected.set_trace_job(27);
+    let (old, current) = thread::scope(|scope| {
+        let worker = scope.spawn(|| load(PreviewPriority::Preload, &neighbor));
+        // Switch on actual native entry. Queued jobs can be cancelled
+        // without ever occupying the decoder.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while neighbor.decode_started_at().is_none() {
+            assert!(!worker.is_finished() && Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        neighbor.cancel();
+        let current = load(PreviewPriority::Loupe, &selected);
+        (worker.join().unwrap(), current)
+    });
+    let old = old.map(settle);
+    let full = settle(current.unwrap());
+    assert!(matches!(old, Err(MediaError::Cancelled)));
+    assert_eq!(neighbor.reused_jpeg(), None);
+    assert_eq!(selected.reused_jpeg(), Some(expected(19)));
+    assert_eq!(
+        selected.decode_started_at(),
+        None,
+        "selected Full started a second decode"
+    );
+    full
+}

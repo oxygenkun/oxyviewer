@@ -635,6 +635,18 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   --include-ignored --test-threads=1
 ```
 
+只改 [HSP 原图交接报告](research/2026-12-30-gpui-hlg.md#identifying-the-original-hsp-decoder)时跑第一条，
+两项离线检查含启动约 0.17 秒。修改原生交接或追踪时再跑第二条。
+后者需要 macOS、`_PAN0301.HSP` 和 `2043.ARW`，六项运行 5.33 秒，编译另计。
+
+```sh
+node --test --test-name-pattern='an HSP' tests/perf/gpui-zoom-report.test.mjs tests/perf/zoom-smoke.test.mjs
+cargo test --locked --release -p oxy-media --lib -- raw_reuse_only_links \
+  selecting_an_hsp_during_conversion selecting_a_raw_during_neighbor_development \
+  hsp_full_waits_for_the_writer cancelled_native_stage_requires hsp_cached_full_does_not_replace \
+  --include-ignored --test-threads=1
+```
+
 只改[连续缩放与导航器](research/2026-12-29-gpui-pressure.md#dragging-the-navigator-between-zoom-steps)、
 [新视口绘制前的远邻预热](research/2026-12-29-gpui-fit-input.md#distant-reads-before-the-new-viewport-is-drawn)
 或[适屏打包与取消](research/2026-12-29-gpui-pressure.md#packing-fit-while-the-selection-can-change)时，
@@ -1742,11 +1754,14 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   `gpui-rapid.json`。用 `preview-work.mjs` 查 `groups.selected.tiffPartialWrites`，
   再用 `gpui-zoom-report.mjs --compare --rapid` 对照末张放大。确认所有 Full 请求都直接读条带后，
   才能将暂存 PNG 写入记为零。
-- macOS RAW 邻图取消后，如果选中请求使用已完成的显影并成功发布，结束事件带
-  `reused_raw_job`。在同一进程中核对原解码、取消、当前 Full 和发布编号。
-  [GPUI 时间线](research/2026-12-29-native-browse.md#tracing-reused-development)用
-  `reusedRawJob` 指向原生产者，不给选中图增加一次解码。WebView 还要匹配终态视口
-  才将原任务计入已显示的邻图。缺少直接关联时不根据文件名或时间重叠推断复用。
+- macOS 邻图取消后，选中请求接手成品且发布成功时，结束事件带原任务号。
+  [RAW 显影](research/2026-12-29-native-browse.md#tracing-reused-development)用
+  `reused_raw_job`，核对升级时的首次解码。[HSP 原图](research/2026-12-30-gpui-hlg.md#identifying-the-original-hsp-decoder)用
+  `reused_hsp_job`，核对首次媒体调用中取得写锁并开始转码的时刻。
+  在同一进程中核对原任务取消、当前 Full 被接受和发布编号匹配后，
+  GPUI 时间线的 `full.reusedRawJob` 或 `full.reusedHspJob` 指向原生产者。
+  保留原生产者的占用和取消尾时，接收者不多计一次解码。WebView 还要匹配终态视口
+  才将原任务计入已显示的邻图。两种编号同时出现或都缺失时，不根据文件名或重叠时间推断。
 - `mediaOutcomes` 按首次媒体调用和源版本复核的结果分类。成功记为 `ok`，
   失败只记录固定类别，不写入路径或后端错误文本。多次尝试取末次失败类别。
   `workerResults` 区分普通工作线程结束时接受或拒绝的结果，独立统计取消。

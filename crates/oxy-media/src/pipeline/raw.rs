@@ -827,7 +827,7 @@ fn render_developed(
                 )?;
                 #[cfg(target_os = "macos")]
                 if let Some(job) = origin_job {
-                    cancellation.record_raw_reuse(job);
+                    cancellation.record_jpeg_reuse(crate::control::ReusedJpeg::Raw(job));
                 }
                 result.diagnostics = Some(crate::types::PreviewDiagnostics {
                     backend: Some(format!("{backend:?}")),
@@ -1051,10 +1051,10 @@ mod tests {
     #[test]
     #[ignore = "requires cameras/2043.ARW and macOS RAW development"]
     fn selecting_a_raw_during_neighbor_development_avoids_a_second_decode() {
-        use crate::types::{AssetKind, MediaSatisfaction, PreviewPriority};
-        use std::{
-            thread,
-            time::{Duration, Instant},
+        use crate::{
+            control::ReusedJpeg,
+            pipeline::handoff_test::{check_handoff, settle},
+            types::{AssetKind, MediaSatisfaction, PreviewPriority},
         };
 
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1062,21 +1062,6 @@ mod tests {
             .canonicalize()
             .unwrap();
         let cache = tempfile::tempdir().unwrap();
-        let settle = |preview: crate::AppPreview| {
-            let registry = crate::shared_resource_registry();
-            let id = &preview.result.resource.as_ref().unwrap().resource_id;
-            let lease = registry.resolve(id).unwrap();
-            registry.release(id);
-            lease.validate_current().unwrap();
-            drop(lease);
-            for completion in preview.completions {
-                assert!(matches!(
-                    completion.recv_timeout(Duration::from_secs(10)).unwrap(),
-                    crate::PersistenceCompletion::Persisted { .. }
-                ));
-            }
-            preview.result
-        };
         let interim = settle(
             crate::preview_for_app_with_completion(
                 &path,
@@ -1100,27 +1085,7 @@ mod tests {
                 token,
             )
         };
-        let neighbor = CancellationToken::timed();
-        neighbor.set_trace_job(19);
-        let selected = CancellationToken::timed();
-        let (old, current) = thread::scope(|scope| {
-            let worker = scope.spawn(|| upgrade(PreviewPriority::Preload, &neighbor));
-            // Switch on actual native entry. Queued jobs can be cancelled
-            // without ever occupying the sensor slot.
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while neighbor.decode_started_at().is_none() {
-                assert!(!worker.is_finished() && Instant::now() < deadline);
-                thread::sleep(Duration::from_millis(1));
-            }
-            neighbor.cancel();
-            let current = upgrade(PreviewPriority::Loupe, &selected);
-            (worker.join().unwrap(), current)
-        });
-        let old = old.map(settle);
-        let full = settle(current.unwrap());
-        assert!(matches!(old, Err(MediaError::Cancelled)));
-        assert_eq!(neighbor.reused_raw_job(), None);
-        assert_eq!(selected.reused_raw_job(), Some(19));
+        let full = check_handoff(upgrade, ReusedJpeg::Raw);
         assert_eq!(full.satisfaction, Some(MediaSatisfaction::Satisfied));
         assert_eq!((full.width, full.height), (7952, 5304));
         let source = full.image_facts.unwrap().source;
@@ -1128,10 +1093,6 @@ mod tests {
         assert_eq!(
             source.revision_id,
             interim.image_facts.unwrap().source.revision_id
-        );
-        assert!(
-            selected.decode_started_at().is_none(),
-            "selected Full started a second sensor decode"
         );
     }
 

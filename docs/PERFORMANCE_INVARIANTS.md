@@ -156,6 +156,8 @@
   [跳过 HSP](research/2026-12-30-gpui-hlg.md#leaving-the-hsp-before-jpeg-encoding)时，解码后、每批绘制结束及编码前在原调用线程检查取消。
   已取消的前台绘制直接退出。已取消的邻图只有在精确匹配的接收者曾登记且已经离开时才在绘制中退出。
   还未登记不能视为已离开。先归还并行名额，取消不得触发串行重绘或写入残缺 JPEG。
+  [HSP 原图解码追踪](research/2026-12-30-gpui-hlg.md#identifying-the-original-hsp-decoder)从实际调用转码器时开始。等许可、命中缓存或接手成品均不算解码。
+  暂存任务号只用于诊断。接收方成功发布后才能报告来源，报告还须核对取消、接受和资源编号。
   只有实测尺寸符合 1620 × 1080 的[原尺寸 SDR 预览](research/2026-12-29-native-browse.md#streaming-the-camera-sdr-preview-during-hsp-full)
   才按分块 PNG 写入估算临时空间。每 64 KiB 复查取消。预览和 Full 仍须一起满足两槽和 256 MiB 总限制。
   [HSP 标准 512 缩略图](research/2026-12-30-gpui-warm.md#a-thumbnail-beside-an-s5-full)按相同的 18 字节每像素预约，

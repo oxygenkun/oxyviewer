@@ -2,6 +2,8 @@
 
 pub(crate) mod artifact;
 pub(crate) mod dispatcher;
+#[cfg(all(test, target_os = "macos"))]
+mod handoff_test;
 pub(crate) mod heif;
 pub(crate) mod jpeg;
 pub(crate) mod jpeg_transform;

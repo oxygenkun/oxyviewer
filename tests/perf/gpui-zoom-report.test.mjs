@@ -1183,6 +1183,42 @@ test("attributes reused RAW development to the cancelled decoder without inventi
   assert.equal(run("job=19 level=Full", "job=19 level=Preview").reusedRawJob, undefined);
   assert.equal(run("cancelled=true", "cancelled=false").reusedRawJob, undefined);
   assert.equal(run("enqueue id=full-2 job=27", "hit id=full-2 job=27 serial=Some(9)").reusedRawJob, undefined);
+  assert.equal(run("reused_raw_job=19", "reused_raw_job=19 reused_hsp_job=19").reusedRawJob, undefined);
+});
+
+test("an HSP handoff uses only the cancelled Full producer's initial media decode", () => {
+  const events = [
+    stage(2, 200, "Selected"),
+    "preview_trace us=100 event=request id=neighbor-1-0-1 level=Full priority=Preload",
+    "preview_trace us=120 event=enqueue id=neighbor-1-0-1 job=19 queued_us=110",
+    "preview_trace us=130 event=start job=19 level=Full",
+    "preview_trace us=210 event=request id=full-2 level=Full priority=Loupe",
+    "preview_trace us=220 event=enqueue id=full-2 job=27 queued_us=215",
+    "preview_trace us=230 event=start job=27 level=Full",
+    "preview_trace us=480 event=media_return job=27 outcome=ok decode_us=None serial=Some(8)",
+    "preview_trace us=490 event=end job=27 accepted=true serial=Some(8) cancelled=false reused_hsp_job=19",
+    "preview_trace us=500 event=media_return job=19 outcome=cancelled decode_us=Some(170)",
+    "preview_trace us=510 event=end job=19 cancelled=true accepted=false cancelled_us=Some(200)",
+    "preview_trace dropped=0",
+  ];
+  const run = (from, to) => gpuiZoomReport([[log, ...events].join("\n").replace(from, to)])
+    .sessions[0].timeline[1].full;
+  const full = run("", "");
+  assert.equal(full.job, 27);
+  assert.equal(full.reusedHspJob, 19);
+  assert.equal(full.producer.startToDecodeUs, null);
+  for (const [from, to] of [
+    [" reused_hsp_job=19", ""], ["reused_hsp_job=19", "reused_hsp_job=19 reused_raw_job=19"],
+    ["outcome=cancelled", "outcome=ok"], ["accepted=false", "accepted=true"],
+    ["outcome=ok", "outcome=cancelled"], ["decode_us=None", "decode_us=Some(300)"],
+    ["decode_us=None serial=Some(8)", "decode_us=None serial=Some(9)"],
+    ["job=19 level=Full", "job=19 level=Preview"], ["cancelled=true", "cancelled=false"],
+    ["cancelled=true", "cancelled=true first_decode_us=None"], ["accepted=true", "accepted=false"],
+    [events[9], ""], ["decode_us=Some(170)", "decode_us=None"], ["Some(170)", "Some(129)"], ["Some(170)", "Some(501)"],
+    ["us=510", "us=499"], ["enqueue id=full-2 job=27", "hit id=full-2 job=27 serial=Some(9)"],
+  ]) {
+    assert.equal(run(from, to).reusedHspJob, undefined, to);
+  }
 });
 
 test("keeps GPUI HEIF timing within one process and rejects fallback IDs", () => {
