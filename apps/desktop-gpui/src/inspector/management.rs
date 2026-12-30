@@ -13,7 +13,7 @@ use oxy_core::{
     },
     events::EditReceipt,
     metadata::{EditRefreshWindow, MetadataService, SummaryWake},
-    tags::{AssetTagSummary, TagSummaries},
+    tags::{AssetTagSummary, TagSummaries, TagVocabulary},
 };
 use std::{
     borrow::Cow,
@@ -360,8 +360,8 @@ pub enum TagOrder {
 pub struct Management {
     pub sync: Option<oxy_core::contracts::TagSyncStatus>,
     pub search: crate::browsing::search::Search,
-    pub tags: Vec<CustomTag>,
-    tag_indices: HashMap<i64, usize>,
+    pub tags: Arc<TagVocabulary>,
+    parents_synced: bool,
     tag_revision: usize,
     pub(crate) picker: Option<super::tags::Picker>,
     pub(super) tag_query: String,
@@ -400,16 +400,49 @@ impl Management {
     }
 
     pub(crate) fn set_tags(&mut self, tags: Vec<CustomTag>) {
-        self.tag_indices = tags
-            .iter()
-            .enumerate()
-            .map(|(i, tag)| (tag.id, i))
-            .collect();
-        self.tags = tags;
+        self.tags = Arc::new(tags.into());
+        self.parents_synced = false;
     }
 
     pub(crate) fn tag(&self, id: i64) -> Option<&CustomTag> {
-        self.tags.get(*self.tag_indices.get(&id)?)
+        self.tags.by_id(id)
+    }
+
+    // A new folder can reuse the same vocabulary but has a fresh parent map.
+    // Saved searches can also restore obsolete IDs between identical batches.
+    fn apply_vocabulary(&mut self, session: &mut Session, tags: Arc<TagVocabulary>) -> bool {
+        let changed = !Arc::ptr_eq(&self.tags, &tags) && self.tags[..] != tags[..];
+        self.tags = tags;
+        self.tags_loaded = true;
+        self.tag_error = None;
+        let mut refilter = false;
+        if changed || !self.parents_synced {
+            let parents = self
+                .tags
+                .iter()
+                .filter_map(|t| Some((t.id, t.parent_id?)))
+                .collect();
+            if session.parents != parents {
+                session.parents = parents;
+                refilter = !session.filters.tags.is_empty();
+            }
+            self.parents_synced = true;
+        }
+        let previous = session.filters.tags.len();
+        session
+            .filters
+            .tags
+            .retain(|id| self.tags.by_id(*id).is_some());
+        if session.filters.tags.len() != previous {
+            if session.filters.tags.is_empty() {
+                session.filters.any = false;
+            }
+            refilter = true;
+        }
+        if refilter {
+            session.filter(session.query.clone());
+        }
+        changed
     }
 
     pub(super) fn show_saving(&self) -> bool {
@@ -497,7 +530,8 @@ impl Management {
     ) -> (BTreeSet<usize>, MetadataRequestPriority) {
         let mut requests = BTreeSet::new();
         for &i in visible {
-            if i >= self.cursor && self.ahead.insert(i) {
+            let first_request = i >= self.cursor && self.ahead.insert(i);
+            if first_request || self.retry.contains(&i) {
                 requests.insert(i);
                 if requests.len() == Self::SUMMARY_BATCH {
                     break;
@@ -519,6 +553,22 @@ impl Management {
                     requests.insert(i);
                 }
                 self.cursor += 1;
+            }
+        }
+        if !self.retry.is_empty() {
+            // Claim any overlap before taking older retries up to the limit.
+            // A new failure after dispatch can still queue another retry.
+            for i in &requests {
+                self.retry.remove(i);
+            }
+            while requests.len() < Self::TAG_BATCH
+                && let Some(i) = self.retry.pop_first()
+            {
+                // A scan can restart the cursor behind an explicit retry.
+                if i >= self.cursor {
+                    self.ahead.insert(i);
+                }
+                requests.insert(i);
             }
         }
         (requests, priority)
@@ -583,6 +633,7 @@ impl Management {
     }
 
     pub fn reset(&mut self) {
+        self.parents_synced = false;
         self.cursor = 0;
         self.ahead.clear();
         self.summary_task = None;
@@ -984,12 +1035,7 @@ impl Viewer {
                 retained
             }
         };
-        let (mut requests, priority) = state.summary_batch(visible, limit, filtering);
-        while requests.len() < Management::TAG_BATCH
-            && let Some(i) = state.retry.pop_first()
-        {
-            requests.insert(i);
-        }
+        let (requests, priority) = state.summary_batch(visible, limit, filtering);
         // Video posters and playback use the media service. Photo summary
         // requests would parse an unrelated same-stem sidecar.
         let photo = |i| {
@@ -1111,35 +1157,12 @@ impl Viewer {
                             view.notify_metadata(cx);
                             return;
                         }
-                        let parents = all
-                            .iter()
-                            .filter_map(|t| Some((t.id, t.parent_id?)))
-                            .collect();
-                        if view.session.parents != parents {
-                            view.session.parents = parents;
-                            if !view.session.filters.tags.is_empty() {
-                                view.session.filter(view.session.query.clone());
-                            }
-                        }
-                        view.management.tags_loaded = true;
-                        view.management.tag_error = None;
-                        if !view.session.filters.tags.is_empty() {
-                            let previous = view.session.filters.tags.len();
-                            view.session
-                                .filters
-                                .tags
-                                .retain(|id| all.iter().any(|tag| tag.id == *id));
-                            if view.session.filters.tags.len() != previous {
-                                if view.session.filters.tags.is_empty() {
-                                    view.session.filters.any = false;
-                                }
-                                view.session.filter(view.session.query.clone());
-                                view.catalog.dirty = view.catalog.active;
-                            }
-                        }
-                        if view.management.tags != all {
-                            view.management.set_tags(all);
+                        let previous = view.session.filters.tags.len();
+                        if view.management.apply_vocabulary(&mut view.session, all) {
                             view.refresh_picker();
+                        }
+                        if view.session.filters.tags.len() != previous {
+                            view.catalog.dirty = view.catalog.active;
                         }
                         if read.failure.is_some() {
                             view.management.notice = read.failure;

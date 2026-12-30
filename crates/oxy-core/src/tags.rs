@@ -15,10 +15,11 @@ use crate::tags::types::{
     AssetTagAssignment, AssetTagAssignmentsByPath, CustomTag, CustomTagId, TagDeleteImpact,
     TagSyncStatus,
 };
+use parking_lot::Mutex;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 use thiserror::Error;
 
@@ -49,11 +50,45 @@ pub enum TagError {
 /// the others.
 pub struct Tags {
     store: Arc<Store>,
+    summary_vocabulary: Mutex<Option<CachedVocabulary>>,
+}
+
+struct CachedVocabulary {
+    version: i64,
+    vocabulary: Weak<TagVocabulary>,
+}
+
+/// Picker order and lookup by ID always describe the same snapshot.
+#[derive(Default)]
+pub struct TagVocabulary {
+    ordered: Vec<CustomTag>,
+    positions: HashMap<CustomTagId, usize>,
+}
+
+impl From<Vec<CustomTag>> for TagVocabulary {
+    fn from(ordered: Vec<CustomTag>) -> Self {
+        let positions = ordered.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
+        Self { ordered, positions }
+    }
+}
+
+impl std::ops::Deref for TagVocabulary {
+    type Target = [CustomTag];
+
+    fn deref(&self) -> &Self::Target {
+        &self.ordered
+    }
+}
+
+impl TagVocabulary {
+    pub fn by_id(&self, id: CustomTagId) -> Option<&CustomTag> {
+        self.ordered.get(*self.positions.get(&id)?)
+    }
 }
 
 /// Native grid summaries share one vocabulary, including global picker statistics.
 pub struct TagSummaries {
-    pub vocabulary: Vec<CustomTag>,
+    pub vocabulary: Arc<TagVocabulary>,
     pub assets: Vec<AssetTagSummary>,
 }
 
@@ -65,7 +100,10 @@ pub struct AssetTagSummary {
 
 impl Tags {
     pub(crate) fn new(store: Arc<Store>) -> Self {
-        Self { store }
+        Self {
+            store,
+            summary_vocabulary: Mutex::default(),
+        }
     }
 
     pub fn asset_tag_source_kinds(
@@ -91,30 +129,54 @@ impl Tags {
         )?)
     }
 
+    // Store::read uses one fixed WAL reader. data_version is only comparable
+    // on that connection, and misses same-connection writes in memory.
+    // The browse revision alone does not cover sort order or assignment times.
+    fn vocabulary_for_snapshot(
+        &self,
+        snapshot: &rusqlite::Transaction<'_>,
+    ) -> Result<Arc<TagVocabulary>, StoreError> {
+        let version = if snapshot.is_readonly(rusqlite::MAIN_DB)? {
+            Some(snapshot.pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))?)
+        } else {
+            None
+        };
+        if let Some(version) = version
+            && let Some(cached) = self.summary_vocabulary.lock().as_ref()
+            && cached.version == version
+            && let Some(vocabulary) = cached.vocabulary.upgrade()
+        {
+            return Ok(vocabulary);
+        }
+        let vocabulary = Arc::new(TagVocabulary::from(repo::list_tags(snapshot)?));
+        if let Some(version) = version {
+            *self.summary_vocabulary.lock() = Some(CachedVocabulary {
+                version,
+                vocabulary: Arc::downgrade(&vocabulary),
+            });
+        }
+        Ok(vocabulary)
+    }
+
     /// Read a visible batch from one snapshot. Return even untagged paths so
     /// an earlier assignment or embedded observation can be cleared.
     pub fn summaries(&self, paths: Vec<PathBuf>) -> Result<TagSummaries, TagError> {
         let paths_json = serde_json::to_string(&paths)?;
         let keys = selection_paths(&paths);
-        let (vocabulary, assignments, embedded) = {
+        let (assignments, embedded, vocabulary) = {
             let mut reader = self.store.read();
             let snapshot = reader.transaction().map_err(StoreError::from)?;
             (
-                repo::list_tags(&snapshot)?,
                 repo::assigned_tag_ids(&snapshot, &keys)?,
                 repo::embedded_tag_versions(&snapshot, &paths_json)?,
+                self.vocabulary_for_snapshot(&snapshot)?,
             )
         };
         // Keep picker order without scanning the vocabulary for every photo.
         let mut by_path = HashMap::<String, Vec<usize>>::new();
         if !assignments.is_empty() {
-            let order: HashMap<_, _> = vocabulary
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (t.id, i))
-                .collect();
             for (path, id) in assignments {
-                if let Some(&index) = order.get(&id) {
+                if let Some(&index) = vocabulary.positions.get(&id) {
                     by_path.entry(path).or_default().push(index);
                 }
             }
@@ -897,6 +959,116 @@ mod tests {
     }
 
     #[test]
+    fn summary_vocabulary_tracks_commits_without_retaining_a_closed_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("tags.sqlite");
+        let store = Arc::new(Store::open(&db).unwrap());
+        let tags = Tags::new(Arc::clone(&store));
+        let first = tags.create_custom_tag(None, "First").unwrap();
+        let second = tags.create_custom_tag(None, "Second").unwrap();
+        let a = PathBuf::from("a.jpg");
+        let b = PathBuf::from("b.jpg");
+        tags.set_asset_tag(std::slice::from_ref(&a), first.id, true)
+            .unwrap();
+        let one = tags.summaries(vec![a.clone()]).unwrap();
+        let two = tags.summaries(vec![b.clone(), a.clone()]).unwrap();
+        assert!(Arc::ptr_eq(&one.vocabulary, &two.vocabulary));
+        assert!(two.assets[0].ids.is_empty());
+        assert_eq!(two.assets[1].ids, [first.id]);
+
+        // A separate writer can change usage and order without changing
+        // the browse revision. Neither change may be missed by the picker.
+        let other = rusqlite::Connection::open(&db).unwrap();
+        {
+            let mut reader = store.read();
+            let snapshot = reader.transaction().unwrap();
+            let assignments = repo::assigned_tag_ids(&snapshot, &["a.jpg".into()]).unwrap();
+            assert_eq!(assignments.len(), 1);
+            other
+                .execute("UPDATE asset_tags SET assigned_at=5", [])
+                .unwrap();
+            let pinned = tags.vocabulary_for_snapshot(&snapshot).unwrap();
+            assert!(Arc::ptr_eq(&one.vocabulary, &pinned));
+        }
+        let timed = tags.summaries(Vec::new()).unwrap();
+        assert_eq!(
+            timed.vocabulary.by_id(first.id).unwrap().last_used_at,
+            Some(5)
+        );
+        other
+            .execute(
+                "UPDATE custom_tags SET sort_order=-1 WHERE id=?1",
+                [second.id],
+            )
+            .unwrap();
+        let sorted = tags.summaries(vec![a.clone()]).unwrap();
+        assert_eq!(sorted.vocabulary[0].id, second.id);
+        assert_eq!(sorted.assets[0].ids, [first.id]);
+        tags.set_asset_tag(&[a.clone(), b], second.id, true)
+            .unwrap();
+        let updated = tags.summaries(vec![a]).unwrap();
+        assert_eq!(updated.assets[0].ids, [second.id, first.id]);
+        assert_eq!(updated.vocabulary[0].usage_count, Some(2));
+        assert_eq!(one.vocabulary[0].id, first.id);
+        assert_eq!(one.vocabulary[1].usage_count, Some(0));
+        let weak = Arc::downgrade(&updated.vocabulary);
+        drop(updated);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    #[ignore = "measures repeated grid batches over 100,000 synthetic tag assignments"]
+    fn summary_vocabulary_cost() {
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(&dir.path().join("tags.sqlite")).unwrap());
+        let tags = Tags::new(Arc::clone(&store));
+        store
+            .write()
+            .execute_batch(
+                "BEGIN;
+             WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<1000)
+             INSERT INTO custom_tags(id,name,name_key,sort_order)
+             SELECT i, 'tag-'||i, 'tag-'||i, i FROM ids;
+             WITH RECURSIVE ids(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM ids WHERE i<99999)
+             INSERT INTO asset_tags(asset_path,tag_id)
+             SELECT 'photo-'||i||'.jpg', 1+i%1000 FROM ids;
+             COMMIT;",
+            )
+            .unwrap();
+        let batch = |start| {
+            let paths = (start..start + 32)
+                .map(|i| PathBuf::from(format!("photo-{i}.jpg")))
+                .collect();
+            let now = Instant::now();
+            let rows = tags.summaries(paths).unwrap();
+            let us = now.elapsed().as_micros();
+            assert_eq!(rows.vocabulary.len(), 1000);
+            assert_eq!(rows.assets.len(), 32);
+            for (i, row) in rows.assets.iter().enumerate() {
+                assert_eq!(row.ids, [1 + (start + i as i64) % 1000]);
+            }
+            (rows.vocabulary, us)
+        };
+        let (mut visible, first) = batch(0);
+        let mut warm = Vec::new();
+        for i in 1..=32 {
+            let (next, us) = batch(i * 32);
+            warm.push(us);
+            visible = next;
+        }
+        assert_eq!(visible[0].usage_count, Some(100));
+        store
+            .write()
+            .execute("UPDATE asset_tags SET assigned_at=1 WHERE tag_id=1", [])
+            .unwrap();
+        let (updated, after_write) = batch(0);
+        assert_eq!(updated[0].last_used_at, Some(1));
+        eprintln!("summary vocabulary us first={first} warm={warm:?} after_write={after_write}");
+    }
+
+    #[test]
     fn summaries_preserve_vocabulary_order_versions_and_empty_rows() {
         let (tags, store) = in_memory_with_store();
         let parent = tags.create_custom_tag(None, "Parent").unwrap();
@@ -918,7 +1090,7 @@ mod tests {
             .unwrap();
         let expected = tags.asset_tag_assignments_by_path(&paths).unwrap();
         let batch = tags.summaries(paths.clone()).unwrap();
-        assert_eq!(batch.vocabulary, tags.custom_tags().unwrap());
+        assert_eq!(&batch.vocabulary[..], tags.custom_tags().unwrap());
         assert_eq!(batch.assets.len(), paths.len());
         for (row, old) in batch.assets.iter().zip(expected) {
             assert_eq!(row.path, old.path);
@@ -933,10 +1105,10 @@ mod tests {
         tags.set_asset_tag(&paths[..1], child.id, false).unwrap();
         let next = tags.summaries(paths).unwrap();
         assert_eq!(next.assets[0].ids, [other.id]);
-        assert_eq!(next.vocabulary, tags.custom_tags().unwrap());
+        assert_eq!(&next.vocabulary[..], tags.custom_tags().unwrap());
         let empty = tags.summaries(Vec::new()).unwrap();
         assert!(empty.assets.is_empty());
-        assert_eq!(empty.vocabulary, next.vocabulary);
+        assert_eq!(empty.vocabulary[..], next.vocabulary[..]);
     }
 
     #[test]

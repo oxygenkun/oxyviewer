@@ -928,6 +928,59 @@ local directory with no known matching tags still requests 32 entries
 immediately. Six focused tests took 0.10 s. These counts describe
 requests at admission, before metadata and file caches.
 
+### Reusing a vocabulary between batches
+
+Each group of 32 GPUI summaries formerly called `list_tags`, counting
+every assignment in the database, resolving paths and building the
+ID-to-position index again. [Core](../../crates/oxy-core/src/tags.rs)
+now shares the ordered vocabulary and index while a consumer holds
+them. A weak reference expires when the last view and reply let go.
+Each request still loads its own assignments and embedded versions in
+one transaction. Only the fixed read-only WAL connection is eligible.
+It checks [SQLite data_version](https://www.sqlite.org/pragma.html#pragma_data_version)
+in that snapshot. Commits from the app writer or another process invalidate
+reuse. An in-memory store writes on the same connection and always reads
+fresh. The browse revision alone misses changes to assignment times
+and sort order. There is no change to the schema, writes or IPC.
+
+The picker takes the returned reference even when fresh statistics equal
+the previous ones. GPUI skips comparing the list and rebuilding the parent
+map for an identical reference in the same folder. It still checks saved
+filter IDs against the index. A new session or direct replacement rebuilds
+parents. Epoch and tag revision checks precede this work.
+
+Run `summary_vocabulary_cost` explicitly following the [short checks](../PERF_E2E.md#网格与胶片栏快速检查).
+The isolated test created 1,000 tags with 100 assigned paths each. Each
+of the 32 consecutive batches read 32 different paths. The test then
+changed the assignment times for one tag and checked its new last use.
+Times are from one default Cargo test run per version on the same Mac,
+in milliseconds. These are worker times, including the SQLite queries.
+
+| Version | First | Next 32 median | Next 32 P95 | Slowest of 32 | Sum of 32 | First after write |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Recount every time | 61.615 | 60.160 | 61.525 | 62.390 | 1930.722 | 60.203 |
+| Share an unchanged list | 60.916 | 0.167 | 0.197 | 0.278 | 5.512 | 60.675 |
+
+These figures apply to a stable database. Even a projection write can
+require a recount. A busy scanner and a cold folder remain separate cases.
+The regression tests also cover another writer, changes outside the
+requested paths, the empty picker batch and release of the final reference.
+
+After a directory scan resets the cursor, an explicit retry ahead of
+the cursor now counts as a request for that position. The 96-row test
+retries index 70 in the first batch and sees each index exactly once.
+With 96 retries and indices 64–95 visible, the first 64 requests cover
+0–31 and 64–95. Only 32–63 remain. A subsequent failure at 70 and edit
+at 71 still reach the next batch. These counts measure admission.
+
+One pair of Release GPUI window checks used the same 100 distinct local
+JPEGs, a new empty profile per run and preview tracing on a 60 Hz M1.
+First grid callbacks were 192.12 and 199.90 ms. Folder warming took
+5608.91 and 4516.74 ms. Both runs had a warm scroll P95 of 16.69 ms,
+a maximum of 16.70 ms, no repeated requests, no errors and zero
+remaining UI and read leases. This verifies ordinary browsing with
+no populated vocabulary. One pair cannot establish a speedup.
+
 ## Closing a grid of small originals
 
 The [NTFS shutdown case](2026-12-30-windows-browse.md#目录播放和人物分析)

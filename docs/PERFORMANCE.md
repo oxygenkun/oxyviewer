@@ -115,7 +115,13 @@ at a batch of 32 or the end of the loaded prefix, including a partial
 last batch. This does not require a scroll or repaint for each thumbnail.
 When Core has more than 32 paths [waiting for a metadata reader](research/2026-12-30-gpui-delivery.md#summary-reads-awaiting-a-worker),
 GPUI pauses the next sequential batch until the queue falls to 32.
-Visible items, selection, filters and retries can still request their data.
+Visible items, selection, retries and local filters that need marks can
+still request their data. [Indexed pages](research/2026-12-30-gpui-delivery.md#filters-applied-by-the-catalog)
+already have their matches. Sequential warming also skips paths covered
+by a retry after a scan. The [tag vocabulary and picker order](research/2026-12-30-gpui-delivery.md#reusing-a-vocabulary-between-batches)
+can be shared across batches on the same unchanged read-only connection.
+Each batch still reads its own assignments and embedded versions.
+
 Selecting an unloaded grid or filmstrip photo puts its thumbnail first, even
 before layout reports the new viewport. A temporary Loupe priority applies
 only to that thumbnail. Queued work is promoted in place and active reads

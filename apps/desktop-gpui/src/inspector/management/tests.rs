@@ -774,6 +774,60 @@ fn tag_batch_keeps_overflow_and_changes_during_the_read() {
 }
 
 #[test]
+fn summary_vocabulary_restores_parents_and_checks_saved_filters_on_reuse() {
+    let mut state = Management::default();
+    let vocabulary = vec![
+        CustomTag {
+            id: 1,
+            parent_id: None,
+            name: "Trip".into(),
+            path: "Trip".into(),
+            sort_order: 0,
+            usage_count: Some(0),
+            last_used_at: None,
+        },
+        CustomTag {
+            id: 7,
+            parent_id: Some(1),
+            name: "Sea".into(),
+            path: "Trip|Sea".into(),
+            sort_order: 0,
+            usage_count: Some(1),
+            last_used_at: Some(12),
+        },
+    ];
+    let tags = Arc::new(TagVocabulary::from(vocabulary.clone()));
+    let folder = || {
+        let mut session = Session::default();
+        session.add(vec!["a.jpg".into()]);
+        session.marks[0].tags = vec![7];
+        session.filters.tags = vec![1];
+        session.filter(String::new());
+        assert!(session.visible.is_empty());
+        session
+    };
+    let mut session = folder();
+    assert!(state.apply_vocabulary(&mut session, Arc::clone(&tags)));
+    assert_eq!(session.visible, [0]);
+    state.reset();
+    let mut next = folder();
+    assert!(!state.apply_vocabulary(&mut next, Arc::clone(&tags)));
+    assert_eq!(next.visible, [0]);
+    next.filters.tags = vec![99];
+    next.filters.any = true;
+    next.filter(String::new());
+    assert!(next.visible.is_empty());
+    assert!(!state.apply_vocabulary(&mut next, Arc::clone(&tags)));
+    assert!(next.filters.tags.is_empty() && !next.filters.any);
+    assert_eq!(next.visible, [0]);
+    state.set_tags(vocabulary);
+    let mut fresh = folder();
+    assert!(!state.apply_vocabulary(&mut fresh, Arc::clone(&tags)));
+    assert!(Arc::ptr_eq(&state.tags, &tags));
+    assert_eq!(fresh.visible, [0]);
+}
+
+#[test]
 fn committed_tag_updates_frozen_targets_and_filmstrip_without_reloading_details() {
     let mut session = Session::default();
     session.add(["a.jpg", "b.jpg", "c.jpg"].map(PathBuf::from).to_vec());
@@ -1235,6 +1289,57 @@ fn viewport_admission_precedes_thumbnails_and_is_not_repeated_by_warming() {
     assert_eq!(state.cursor, 11);
     state.reset();
     assert_eq!(state.summary_batch(&visible, 0, false).0, first);
+}
+
+#[test]
+fn summary_retry_ahead_of_a_restarted_filter_is_read_once() {
+    let mut state = Management {
+        cursor: 96,
+        retry: [70].into(),
+        ..Default::default()
+    };
+    state.apply_scans(&["folder".into()].into(), Some(Path::new("folder")), None);
+    let mut seen = BTreeSet::new();
+    for cursor in [32, 64, 96] {
+        let (requests, priority) = state.summary_batch(&[], 96, true);
+        assert_eq!(priority, MetadataRequestPriority::Filter);
+        assert_eq!(state.cursor, cursor);
+        if cursor == 32 {
+            assert!(requests.contains(&70));
+        }
+        assert!(seen.is_disjoint(&requests));
+        seen.extend(requests);
+    }
+    assert_eq!(seen, (0..96).collect());
+    assert!(state.ahead.is_empty() && state.retry.is_empty());
+}
+
+#[test]
+fn summary_retry_claims_visible_rows_before_overflow_but_keeps_new_changes() {
+    let mut state = Management {
+        retry: (0..96).collect(),
+        dirty: (0..96).collect(),
+        ..Default::default()
+    };
+    let visible: Vec<_> = (64..96).collect();
+    let (first, priority) = state.summary_batch(&visible, 96, true);
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    assert_eq!(first.len(), Management::TAG_BATCH);
+    assert_eq!(first, (0..32).chain(64..96).collect());
+    assert_eq!(state.retry, (32..64).collect());
+    assert_eq!(state.tag_batch(&first, None), first);
+
+    // A fresh failure and an edit can both arrive after this batch was sent.
+    state.retry.insert(70);
+    state.dirty.insert(71);
+    let (next, priority) = state.summary_batch(&visible, 96, true);
+    assert_eq!(priority, MetadataRequestPriority::Visible);
+    assert_eq!(next, (32..64).chain([70]).collect());
+    assert_eq!(
+        state.tag_batch(&next, None),
+        (32..64).chain([70, 71]).collect()
+    );
+    assert!(state.retry.is_empty() && state.dirty.is_empty());
 }
 
 #[test]
