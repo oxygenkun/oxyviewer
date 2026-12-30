@@ -442,3 +442,36 @@ ready at input in the rebuilt window. Its response and viewport timings
 belong in the ready group. Neither window had an outstanding lease at
 the final frame. The builds include other media work and this single
 pair cannot establish a change in performance.
+
+## One early lease check
+
+In the ten four-photo windows above with the original exit check, six
+had one UI owner and zero readers at the last foreground callback.
+Match the outstanding serial at the final `SelectionEnded` to its
+`Released` event. The elapsed times were 1.801, 0.539, 0.498, 3.368,
+10.186 and 1.443 ms. The corresponding `drain_ms` values were 5516.54,
+5384.98, 5516.48, 5357.72, 5493.43 and 5406.98 ms. The old check always
+scheduled the five seconds of publication grace plus 250 ms. Delivery of
+that callback can be later. Filmstrip warming continued in the meantime.
+
+For [window checks](../../apps/desktop-gpui/src/diagnostics.rs), keep
+the initial pending counts. If any UI or read lease exists, take one
+additional snapshot after 50 ms. Report success from that same snapshot
+only if both counts are zero. Otherwise schedule the remaining time to
+the original deadline. Outstanding leases at the deadline still fail
+the run. The probe never releases or renews a lease. It has no extra
+timer during browsing. The separate offscreen and three-second grid
+checks retain their own shutdown observations.
+
+The rebuilt Release executable with timing enabled covered each path.
+Five windows were already clear and reported 0.07–0.14 ms. A 36-wave
+window went from one UI lease to zero and reported 63.38 ms. A control
+still had a UI lease at 57.10 ms, waited for the final check and
+reported 5390.97 ms. All seven ended with zero owners, zero readers
+and complete traces. These are separate windows with different work
+in flight. Do not extrapolate a fixed saving to every run.
+
+The deadline test covers either owner, both owners, a short remaining
+deadline and a late callback. The timing of edits and other background
+work needs a separate observation. An empty registry at a particular
+instant does not certify that work has completed or cannot publish later.

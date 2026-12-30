@@ -1061,7 +1061,12 @@ GPUI 同一次回放的 [`loading`](research/2026-12-29-gpui-window.md#grid-load
 `mostReplies`、`longestReplyUs`、`mostWorkUs` 含首个回调之前的回复，
 只计 UI 线程接纳回复后保留图片、调度后续请求与通知或唤醒摘要的同步时间。
 绘制和 GPU 上传另计。超过 16,384 次采样时记录丢弃数，复算拒绝不完整记录。
-旧日志没有 `loading` 时仍可复算速度。实窗滚动与放大共用原有的退出租约检查。
+旧日志没有 `loading` 时仍可复算速度。实窗滚动、放大和冒烟检查共用[退出租约复核](research/2026-12-30-gpui-focus.md#one-early-lease-check)。
+末帧若仍有 UI 或读取租约，保留 `pending_leases` 和 `pending_reads`，约 50 ms 后额外复核一次。
+两项同时为零才提前结束。任一项未清，仍在原发布宽限期加 250 ms 的期限终检，非零按失败处理。
+`drain_ms` 是到终检的时间，不代表每个地址的实际释放时刻。与调整前比较应把末帧后的工作单列。
+只改这一检查时，沿用同一构建过滤 `lease_check_keeps_the_original_deadline`，再跑
+`node --test tests/perf/gpui-zoom-report.test.mjs`。离屏和 `grid-exit` 各自保留独立的关停检查。
 
 WebView 同时输出各段 [`coverage`](research/2026-12-29-grid-work.md#webview-coverage-after-stopping)。
 每八步观察一次，`photoSamples` 是可见照片或封面数量大于零的采样次数，

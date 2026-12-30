@@ -221,26 +221,36 @@ impl Viewer {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.check_leases(LeaseCheck::Initial, start, window, cx);
+    }
+
+    fn check_leases(
+        &mut self,
+        check: LeaseCheck,
+        start: Instant,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let registry = &self.services.core.media_resources;
         let stats = registry.stats();
-        if stats.ui_leased != 0 || stats.read_leased != 0 {
-            println!(
-                "pending_leases={} pending_reads={}",
-                stats.ui_leased, stats.read_leased
-            );
-            let timeout = registry.limits().publish_grace + Duration::from_millis(250);
+        let timeout = registry.limits().publish_grace + Duration::from_millis(250);
+        let left = timeout.saturating_sub(start.elapsed());
+        if let Some((next, delay)) = check.retry(stats.ui_leased, stats.read_leased, left) {
+            if matches!(check, LeaseCheck::Initial) {
+                println!(
+                    "pending_leases={} pending_reads={}",
+                    stats.ui_leased, stats.read_leased
+                );
+            }
             cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(timeout).await;
-                let _ =
-                    this.update_in(cx, |view, window, cx| view.report_leases(start, window, cx));
+                cx.background_executor().timer(delay).await;
+                let _ = this.update_in(cx, |view, window, cx| {
+                    view.check_leases(next, start, window, cx);
+                });
             })
             .detach();
-        } else {
-            self.report_leases(start, window, cx);
+            return;
         }
-    }
-    fn report_leases(&mut self, start: Instant, window: &mut Window, cx: &mut Context<Self>) {
-        let stats = self.services.core.media_resources.stats();
         println!(
             "leases={} reads={} peak_encoded={} drain_ms={:.2}",
             stats.ui_leased,
@@ -265,6 +275,48 @@ impl Viewer {
 
     // Native GPUI allows only 200 ms in on_app_quit. Join before requesting
     // teardown so a large folder snapshot can finish outside that deadline.
+}
+
+// A publication in flight at the final frame can drain in milliseconds.
+// Take one early snapshot, then keep the original deadline for any owner
+// still holding a UI or read lease. Never poll during the replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LeaseCheck {
+    Initial,
+    Early,
+    Deadline,
+}
+
+impl LeaseCheck {
+    fn retry(self, ui: usize, reads: usize, left: Duration) -> Option<(Self, Duration)> {
+        if (ui == 0 && reads == 0) || left.is_zero() {
+            return None;
+        }
+        let early = Duration::from_millis(50);
+        match self {
+            Self::Initial if left > early => Some((Self::Early, early)),
+            Self::Initial | Self::Early => Some((Self::Deadline, left)),
+            Self::Deadline => None,
+        }
+    }
+}
+
+#[test]
+fn lease_check_keeps_the_original_deadline_for_either_owner() {
+    use LeaseCheck::{Deadline, Early, Initial};
+
+    let timeout = Duration::from_millis(5250);
+    let short = Duration::from_millis(50);
+    let left = timeout - Duration::from_millis(85);
+    assert_eq!(Initial.retry(0, 0, timeout), None);
+    assert_eq!(Initial.retry(1, 0, timeout), Some((Early, short)));
+    assert_eq!(Initial.retry(0, 1, short), Some((Deadline, short)));
+    assert_eq!(Early.retry(0, 0, left), None);
+    for (ui, reads) in [(1, 0), (0, 1), (1, 1)] {
+        assert_eq!(Early.retry(ui, reads, left), Some((Deadline, left)));
+        assert_eq!(Early.retry(ui, reads, Duration::ZERO), None);
+        assert_eq!(Deadline.retry(ui, reads, short), None);
+    }
 }
 
 #[cfg(all(test, feature = "quality-check"))]
