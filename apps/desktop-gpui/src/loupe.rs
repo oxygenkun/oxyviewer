@@ -36,14 +36,31 @@ fn next_zoom(fit: f32, current: f32) -> Option<f32> {
         .find(|&target| target > current.max(fit) + fit * 0.001)
 }
 
-fn resolve_relative_scale(requested: f32, fit: f32, offset: &mut (f32, f32)) -> f32 {
-    let applied = requested.min((4. / fit).max(1.));
-    if applied < requested {
-        let correction = (applied - 1.) / (requested - 1.);
-        offset.0 *= correction;
-        offset.1 *= correction;
+fn resolve_relative_scale(requested: f32, limit: f32, offset: (f32, f32)) -> (f32, (f32, f32)) {
+    if requested <= limit {
+        return (requested, offset);
     }
-    applied
+    let correction = (limit - 1.) / (requested - 1.);
+    (limit, (offset.0 * correction, offset.1 * correction))
+}
+
+fn zoom_offset(offset: (f32, f32), (x, y): (f32, f32), scale: f32) -> (f32, f32) {
+    (x + (offset.0 - x) * scale, y + (offset.1 - y) * scale)
+}
+
+// A step that exceeds 400% can change every later anchor and drag. Keep
+// only the latest inputs, with their accumulated starting position at Fit.
+const MAX_RELATIVE_INPUTS: usize = 128;
+
+pub(super) struct RelativeInput {
+    scale: f32,
+    offset: (f32, f32),
+    motion: RelativeMotion,
+}
+
+enum RelativeMotion {
+    Step(f32, (f32, f32)),
+    Pan(f32, f32),
 }
 
 pub(crate) mod focus;
@@ -65,7 +82,7 @@ use crate::{
 use geometry::Frame;
 use gpui::{Context, Div, MouseButton, Pixels, Point, div, img, prelude::*, px, rgb};
 use oxy_core::{contracts::AssetKind, resources::diagnostics::LoupeStage};
-use std::{sync::Arc, time::Instant};
+use std::{collections::VecDeque, sync::Arc, time::Instant};
 
 pub(super) enum PendingFactor {
     Actual,
@@ -105,6 +122,7 @@ pub struct Loupe {
     pub factor: f32,
     // Steps from Fit can precede both the first frame and the source dimensions.
     pub(super) pending_scale: Option<f32>,
+    pub(super) relative_inputs: VecDeque<RelativeInput>,
     // An absolute zoom can follow those steps before the true Fit is known.
     // Keep their multiplier and offset separate from subsequent drag deltas.
     pub(super) pending_fit_center: Option<(f32, (f32, f32))>,
@@ -301,6 +319,36 @@ impl Loupe {
         }
     }
 
+    fn remember_relative(&mut self, motion: RelativeMotion) {
+        let Some(scale) = self.pending_scale else {
+            return;
+        };
+        // A continuous drag towards one edge clamps to the same endpoint
+        // in one motion. Retain reversals, even on just one axis.
+        if let RelativeMotion::Pan(x, y) = motion
+            && let Some(RelativeInput {
+                motion: RelativeMotion::Pan(dx, dy),
+                ..
+            }) = self.relative_inputs.back_mut()
+            && *dx * x >= 0.
+            && *dy * y >= 0.
+            && (*dx + x).is_finite()
+            && (*dy + y).is_finite()
+        {
+            *dx += x;
+            *dy += y;
+            return;
+        }
+        if self.relative_inputs.len() == MAX_RELATIVE_INPUTS {
+            self.relative_inputs.pop_front();
+        }
+        self.relative_inputs.push_back(RelativeInput {
+            scale,
+            offset: self.offset,
+            motion,
+        });
+    }
+
     fn translate(&mut self, x: f32, y: f32) {
         if x == 0. && y == 0. {
             return;
@@ -309,6 +357,7 @@ impl Loupe {
         if !offset.0.is_finite() || !offset.1.is_finite() {
             return;
         }
+        self.remember_relative(RelativeMotion::Pan(x, y));
         self.pending_focus = false;
         self.zoom_anchor = (0., 0.);
         self.offset = offset;
@@ -405,6 +454,7 @@ impl Loupe {
         self.factor = 1.;
         self.zoom_tile = ZoomTile::AwaitingDraw;
         self.pending_scale = None;
+        self.relative_inputs.clear();
         self.pending_fit_center = None;
         self.pending_cycles = 0;
         self.pending_focus = false;
@@ -421,12 +471,14 @@ impl Loupe {
         let previous = self.factor;
         let offset = self.offset;
         let relative = self.pending_scale;
+        let inputs = std::mem::take(&mut self.relative_inputs);
         let center = self.pending_fit_center;
         self.reset();
         self.factor = factor;
         if !zoom {
             return;
         }
+        self.relative_inputs = inputs;
         if let Some(scale) = relative {
             self.pending_fit_center = Some((scale, offset));
         } else if previous > 0. {
@@ -484,21 +536,15 @@ impl Loupe {
             self.factor = self.fit;
             return false;
         }
-        let scale = next / old;
-        let (x, y) = anchor;
-        let offset = (
-            x + (self.offset.0 - x) * scale,
-            y + (self.offset.1 - y) * scale,
-        );
+        let offset = zoom_offset(self.offset, anchor, next / old);
         if !offset.0.is_finite() || !offset.1.is_finite() {
             return zoom;
         }
         if next != old || self.offset != offset {
             self.zoom_tile = ZoomTile::AwaitingDraw;
         }
-        self.offset = offset;
-        self.zoom_anchor = anchor;
         if relative {
+            self.remember_relative(RelativeMotion::Step(ratio, anchor));
             self.pending_scale = Some(next);
             self.factor = self.fit * next;
         } else {
@@ -506,10 +552,59 @@ impl Loupe {
             self.pending_factor = self.scale_size.is_none().then_some(PendingFactor::Step);
             self.factor = next;
         }
+        self.offset = offset;
+        self.zoom_anchor = anchor;
         // Further zooms or pans can arrive before layout. They must start
         // from the same clamped center as after an intervening draw.
         self.pan_input((0., 0.), true);
         true
+    }
+
+    fn clamp_relative(&self, offset: (f32, f32), size: (u32, u32), scale: f32) -> (f32, f32) {
+        if self.viewport.0 <= 0. || self.viewport.1 <= 0. {
+            return offset;
+        }
+        let ratio = fitted_scale(self.viewport, size, 1.) * scale;
+        self.clamped_offset(offset, (size.0 as f32 * ratio, size.1 as f32 * ratio))
+    }
+
+    fn resolve_relative(
+        &mut self,
+        size: (u32, u32),
+        requested: f32,
+        offset: (f32, f32),
+    ) -> (f32, (f32, f32)) {
+        let limit = (4. / self.fit).max(1.);
+        let inputs = std::mem::take(&mut self.relative_inputs);
+        let Some(first) = inputs.front() else {
+            return resolve_relative_scale(requested, limit, offset);
+        };
+        if requested <= limit && inputs.iter().all(|input| input.scale <= limit) {
+            return (requested, offset);
+        }
+        // Start from the first zoom, or the accumulated prefix if the
+        // source took unusually long. Clamp before each subsequent input.
+        let (mut scale, mut offset) = resolve_relative_scale(first.scale, limit, first.offset);
+        for input in inputs {
+            offset = self.clamp_relative(offset, size, scale);
+            match input.motion {
+                RelativeMotion::Step(ratio, anchor) => {
+                    let next = (scale * ratio).clamp(1., limit);
+                    if next <= 1_f32.next_up() {
+                        scale = 1.;
+                        offset = (0., 0.);
+                    } else {
+                        offset = zoom_offset(offset, anchor, next / scale);
+                        scale = next;
+                    }
+                }
+                RelativeMotion::Pan(x, y) => {
+                    offset.0 += x;
+                    offset.1 += y;
+                }
+            }
+        }
+        (scale, offset)
     }
 
     // Resolve before drawing so a thumbnail alone cannot choose pixel steps.
@@ -530,18 +625,15 @@ impl Loupe {
             self.offset.1 = y + (self.offset.1 - y) * size.1 as f32 / old.1 as f32;
         }
         if let Some(requested) = self.pending_scale.take() {
-            let applied = resolve_relative_scale(requested, fit, &mut self.offset);
+            let (applied, offset) = self.resolve_relative(size, requested, self.offset);
+            self.offset = offset;
             self.factor = fit * applied;
             *zoom = applied > 1.;
-        } else if let Some((requested, mut offset)) = self.pending_fit_center.take() {
-            let applied = resolve_relative_scale(requested, fit, &mut offset);
+        } else if let Some((requested, offset)) = self.pending_fit_center.take() {
+            let (applied, offset) = self.resolve_relative(size, requested, offset);
             // A switch before the first draw skipped the relative layer's
             // pan limits. Clamp in logical pixels before changing zoom modes.
-            if self.viewport.0 > 0. && self.viewport.1 > 0. {
-                let ratio = fitted_scale(self.viewport, size, 1.) * applied;
-                offset =
-                    self.clamped_offset(offset, (size.0 as f32 * ratio, size.1 as f32 * ratio));
-            }
+            let offset = self.clamp_relative(offset, size, applied);
             let previous = fit * applied;
             self.offset.0 += offset.0 * self.factor / previous;
             self.offset.1 += offset.1 * self.factor / previous;
@@ -1687,6 +1779,166 @@ mod tests {
         assert_eq!(state.offset, (-240., 180.));
         assert!(!state.step(0.25, zoom, anchor));
         assert_eq!(state.offset, (0., 0.));
+    }
+
+    #[test]
+    fn capped_relative_zoom_keeps_the_pan_before_source_size_arrives() {
+        let viewport = (888., 656.);
+        let size = (800, 600);
+        let scale = 2.;
+        let fit = fitted_scale(viewport, size, scale);
+        let run = |ready, anchor| {
+            let mut state = Loupe {
+                viewport,
+                ..Default::default()
+            };
+            let mut zoom = false;
+            if ready {
+                state.resolve_input(fit, Some(size), &mut zoom);
+                state.layer(None, size, zoom, viewport, scale, fit);
+            }
+            zoom = state.step(3., zoom, anchor);
+            state.pan_input((42., -30.), zoom);
+            state.resolve_input(fit, Some(size), &mut zoom);
+            state.layer(None, size, zoom, viewport, scale, fit);
+            (state.factor, state.offset)
+        };
+        // Fit is 200%, so the zoom stops at twice Fit. Clamp at the
+        // image edges before applying the drag in logical pixels.
+        for (anchor, offset) in [
+            ((0., 0.), (42., -30.)),
+            ((80., -60.), (-38., 30.)),
+            ((420., -300.), (-314., 242.)),
+        ] {
+            assert_eq!(run(true, anchor), (4., offset));
+            assert_eq!(run(false, anchor), (4., offset));
+        }
+    }
+
+    #[test]
+    fn capped_relative_zoom_replays_steps_and_percentages_from_the_panned_image() {
+        let viewport = (888., 656.);
+        let source = (800, 600);
+        let scale = 2.;
+        let fit = fitted_scale(viewport, source, scale);
+        for (first, then) in [(3., 1.5), (3., 0.75), (3., 0.625), (1.5, 2.), (1.5, 1.25)] {
+            for percent in [false, true] {
+                let run = |frame| {
+                    let mut state = Loupe {
+                        viewport,
+                        ..Default::default()
+                    };
+                    let mut zoom = false;
+                    if let Some(size) = frame {
+                        let preview_fit = fitted_scale(viewport, size, scale);
+                        state.resolve_input(
+                            preview_fit,
+                            (size == source).then_some(size),
+                            &mut zoom,
+                        );
+                        state.layer(None, size, zoom, viewport, scale, preview_fit);
+                    }
+                    zoom = state.step(first, zoom, (80., -60.));
+                    state.pan_input((12., -20.), zoom);
+                    state.pan_input((30., -10.), zoom);
+                    zoom = state.step(then, zoom, (50., -90.));
+                    if percent {
+                        state.set_percent(3.5, &mut zoom);
+                        state.pan_input((7., -4.), zoom);
+                    }
+                    state.resolve_input(fit, Some(source), &mut zoom);
+                    state.layer(None, source, zoom, viewport, scale, fit);
+                    assert!(state.relative_inputs.is_empty());
+                    (zoom, state.factor, state.offset)
+                };
+                let ready = run(Some(source));
+                for frame in [None, Some((80, 60))] {
+                    assert_eq!(run(frame), ready, "{first} {then} {percent} {frame:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capped_relative_zoom_preserves_interleaved_drags_and_different_anchors() {
+        let viewport = (888., 656.);
+        let size = (800, 600);
+        let scale = 2.;
+        let fit = fitted_scale(viewport, size, scale);
+        for drag in [true, false] {
+            let run = |ready| {
+                let mut state = Loupe {
+                    viewport,
+                    ..Default::default()
+                };
+                let mut zoom = false;
+                if ready {
+                    state.resolve_input(fit, Some(size), &mut zoom);
+                    state.layer(None, size, zoom, viewport, scale, fit);
+                }
+                zoom = state.step(3., zoom, (80., -60.));
+                if drag {
+                    state.pan_input((42., -30.), zoom);
+                } else {
+                    zoom = state.step(1.25, zoom, (-40., 30.));
+                }
+                zoom = state.step(0.75, zoom, (50., -90.));
+                if drag {
+                    state.pan_input((10., -10.), zoom);
+                } else {
+                    zoom = state.step(1.125, zoom, (20., 10.));
+                }
+                state.resolve_input(fit, Some(size), &mut zoom);
+                state.layer(None, size, zoom, viewport, scale, fit);
+                (state.factor, state.offset)
+            };
+            let ready = run(true);
+            if drag {
+                assert_eq!(ready, (3., (-6., -10.)));
+            }
+            assert_eq!(run(false), ready);
+        }
+    }
+
+    #[test]
+    fn capped_relative_zoom_bounds_the_history_for_a_slow_source() {
+        let mut state = Loupe {
+            viewport: (888., 656.),
+            ..Default::default()
+        };
+        let mut zoom = state.step(3., false, (80., -60.));
+        for _ in 0..MAX_RELATIVE_INPUTS {
+            state.pan_input((1., 0.), zoom);
+            state.pan_input((-1., 0.), zoom);
+        }
+        assert_eq!(state.relative_inputs.len(), MAX_RELATIVE_INPUTS);
+        state.resolve_input(2., Some((800, 600)), &mut zoom);
+        assert_eq!((state.factor, state.offset), (4., (-80., 60.)));
+        assert!(state.relative_inputs.is_empty());
+
+        // One slow unidirectional drag can exceed the history limit.
+        let mut state = Loupe {
+            viewport: (888., 656.),
+            ..Default::default()
+        };
+        let mut zoom = state.step(3., false, (80., -60.));
+        for _ in 0..256 {
+            state.pan_input((1., -0.5), zoom);
+        }
+        assert_eq!(state.relative_inputs.len(), 1);
+        state.resolve_input(2., Some((800, 600)), &mut zoom);
+        assert_eq!((state.factor, state.offset), (4., (176., -68.)));
+    }
+
+    #[test]
+    fn reset_discards_a_pan_before_the_relative_zoom_limit_is_known() {
+        let mut state = Loupe::default();
+        let zoom = state.step(3., false, (80., -60.));
+        state.pan_input((42., -30.), zoom);
+        state.reset();
+        let mut zoom = state.step(3., false, (0., 0.));
+        state.resolve_input(2., Some((800, 600)), &mut zoom);
+        assert_eq!((state.factor, state.offset), (4., (0., 0.)));
     }
 
     #[test]

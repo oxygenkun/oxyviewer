@@ -237,6 +237,9 @@ GPUI 单图在首帧前按舞台中心记录滚轮和捏合的缩放点，按适
 系统取消捏合或增量无效时，保留原先的空格键和焦点请求。
 [缩放后尚无首图](research/2026-12-29-gpui-pressure.md#panning-before-any-image)时保留后续平移，
 待有效画面到达后再限位。无缩放意图、空格键档位待定或已重置时不积累位移。
+[原图尺寸确定后才发现超出 400%](research/2026-12-30-gpui-warm.md#dragging-at-the-zoom-limit)时，
+先按实际倍率和锚点限位，再叠加逻辑像素平移。只在等待原图尺寸时保留最近 128 次后续操作，
+同方向平移可合并，超出的旧操作保留累计倍率和偏移。
 [相对缩放后切到显式倍率](research/2026-12-29-gpui-fit-input.md#changing-the-zoom-mode-before-layout)时，
 保留相对缩放产生的偏移。原图尺寸确定后，先按[相对倍率下的画面边界](research/2026-12-30-gpui-neighbors.md#switching-zoom-modes-at-the-edge-before-the-first-layer)
 限制旧偏移，再换算到目标倍率，最后叠加显式倍率下的平移和缩放。

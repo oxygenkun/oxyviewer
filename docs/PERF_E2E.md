@@ -440,6 +440,16 @@ OXY_VIDEO_RUNTIME="$PWD/target/release/video" OXY_VIDEO_FIXTURE="$first" OXY_VID
 以及 [HIF 边缘块和代次检查](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)。
 按测试名核对，包含 `test:browse:rust` 和 `test:zoom:rust` 在同一构建上默认运行的全部 154 项 GPUI 测试。
 只改 GPUI 浏览时可省去这两个入口的重复运行。WebView、原生解码器和窗口验收按改动另测。
+
+仅修改[首图到达前的限幅和平移](research/2026-12-30-gpui-warm.md#dragging-at-the-zoom-limit)时，
+用一个二进制目标即可，已跑日常入口可省略。这个命令保留工作区特性并跳过其余宿主的测试目标。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gpui -- \
+  capped_relative_zoom reset_discards_a_pan switching_from_relative_to_pixel_zoom \
+  early_wheel_preserves scroll_after_zoom_before_the_first_image
+```
+
 真实相机检查可单独运行 [RAW 邻图升级](research/2026-12-29-gpui-handoff.md#an-interim-raw-neighbor)。
 只需核对切图和退出时，可用 [JPEG 切到 RAW 的两张离屏回放](research/2026-12-29-gpui-handoff.md#leases-during-a-raw-upgrade)。
 
