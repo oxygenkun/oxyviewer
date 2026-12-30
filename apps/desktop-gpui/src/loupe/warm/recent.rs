@@ -214,10 +214,9 @@ impl Warm {
                 state.publishing = None;
             }
         }
-        // A grid or video change has no Fit worker to release pixels that
-        // the previous selection protected during an earlier pressure wake.
-        let wake = !loupe
-            && state.pressure.is_critical()
+        // A grid click on the same path can supersede a queued Fit before
+        // it trims the previous selection. Wake on the path change itself.
+        let wake = state.pressure.is_critical()
             && state.recent.selected.as_deref() != Some(path)
             && !(state.recent.entries.is_empty() && state.entries.is_empty());
         path.clone_into(state.recent.selected.get_or_insert_default());
@@ -946,6 +945,54 @@ pub(crate) mod tests {
     const BUDGET: usize = LIMIT / 4096;
     fn opaque(w: u32, h: u32) -> Frame {
         Frame::new(RgbaImage::from_pixel(w, h, image::Rgba([23, 97, 201, 255])))
+    }
+
+    #[test]
+    fn idle_pressure_releases_old_previews_when_the_grid_supersedes_fit_for_the_same_path() {
+        use oxy_core::resources::neighbors::MemoryPressure;
+
+        let cache = Warm::default();
+        let frame = opaque(8, 6);
+        let first = cache.select_for(&key(1).path, true);
+        first.remember(key(1), &frame, 101);
+        let reader = first.get(&key(1)).unwrap();
+        cache
+            .select_for(&key(2).path, true)
+            .remember(key(2), &frame, 102);
+        let near = key(4).path;
+        let batch = cache.begin(std::slice::from_ref(&near));
+        let pixels = Pixels::Source(NativePixels::Rgba(RgbaImage::new(8, 6)));
+        cache.put(batch, near.clone(), b"input", None, pixels);
+        cache.pressure_changed(MemoryPressure::Critical);
+        cache.trim_idle();
+        let before = cache.retained_sample().0;
+        assert!(before.0 > 0 && before.1 > 0);
+
+        let path = key(3).path;
+        // A reversal before the wake runs still protects the comparison pair.
+        let (superseded, wake) = cache.select_and_check_trim(&path, true);
+        let returning = cache.select_for(&key(1).path, true);
+        if wake {
+            cache.trim_idle();
+        }
+        superseded.prepare_load();
+        assert_eq!(cache.retained_sample().0, before);
+        assert!(Arc::ptr_eq(&returning.get(&key(1)).unwrap(), &reader));
+
+        // Select another photo, then click it in the grid before its Fit
+        // worker starts. No subsequent pressure event or batch is coming.
+        let (fit, wake) = cache.select_and_check_trim(&path, true);
+        let (_, repeated) = cache.select_and_check_trim(&path, false);
+        assert!(!repeated);
+        fit.prepare_load();
+        assert_eq!(cache.retained_sample().0, before);
+        if wake {
+            cache.trim_idle();
+        }
+        assert_eq!(cache.retained_sample().0, (0, before.1));
+        assert!(cache.contains(&near));
+        assert_eq!(Arc::strong_count(&reader), 1);
+        assert_eq!(reader.source_bytes, 101);
     }
 
     #[test]
