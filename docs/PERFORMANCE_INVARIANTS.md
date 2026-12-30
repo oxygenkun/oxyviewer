@@ -359,6 +359,8 @@ macOS GPUI 在本地卷上可[逐块读取 D850 与 Z6 的主图](research/2026-
 无订阅者且已取消的旧任务不阻止新会话。格式回退仍复查原请求的取消、代次与版本。
 原生会话占用现有 Full 槽和前台保护。每次读块计入映射、16 MiB 工作空间与最多 4 MiB 输出，
 按原 ICC 转换，复核源版本，归还转换许可后才发送。保持全图覆盖和队列反压。
+[条带首遍直接填 BGRA](research/2026-12-30-gpui-return.md#packing-a-nikon-strip-during-its-first-pass)，
+带 ICC 时按 BGRA 顺序就地转换，保持 alpha 不透明。上传前不得再次交换红蓝通道。
 [直读网格](research/2026-12-30-gpui-neighbors.md#centering-a-z6-strip-band)在图像中心上下各保留
 四分之一块的余量。Z6 首尾各 476 行，D850 仍从整块开始。排序时同步偏移目标，交付时裁掉
 虚拟边距，原图坐标和总像素数不变。每次至多排队 6 块。

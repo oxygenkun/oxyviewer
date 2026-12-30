@@ -114,7 +114,7 @@ impl TiffFull {
             .start;
         let transform = frame
             .icc
-            .map(|icc| crate::preview_pixels::srgb_transform(icc, PixelFormat::RGBA_8))
+            .map(|icc| crate::preview_pixels::srgb_transform(icc, PixelFormat::BGRA_8))
             .transpose()?;
         if SourceRevision::observe(path)? != *source {
             return Err(MediaError::StaleSourceRevision);
@@ -157,6 +157,8 @@ impl TiffFull {
         let _permit =
             decode_control::acquire_conversion(DecodePriority::Foreground, self.cost, &stopped)?;
         let input = MediaInput::open_for_revision(&self.path, &self.source)?;
+        // Pack the native upload order once. Little CMS reads and writes BGRA
+        // in the same buffer when the strip carries an ICC profile.
         let mut pixels = RgbaImage::new(width, height);
         // Source bounds and strip length were proven for this exact mapping
         // revision at open. Limit the interval between cancellation checks.
@@ -177,7 +179,7 @@ impl TiffFull {
                 .iter()
                 .zip(output.as_chunks_mut::<4>().0)
             {
-                *out = [r, g, b, 255];
+                *out = [b, g, r, 255];
             }
         }
         if let Some(transform) = &self.transform {
@@ -188,7 +190,6 @@ impl TiffFull {
                 transform.transform_in_place(band);
             }
         }
-        let tile = crate::into_bgra_frame(pixels);
         if stopped() {
             return Err(MediaError::Cancelled);
         }
@@ -198,7 +199,7 @@ impl TiffFull {
         if stopped() {
             return Err(MediaError::Cancelled);
         }
-        Ok(tile)
+        Ok(Frame::new(pixels))
     }
 }
 
@@ -365,9 +366,9 @@ mod tests {
     #[ignore = "requires Nikon D850 and Z6 camera TIFF fixtures"]
     fn tiff_full_matches_every_camera_png_tile() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
-        for (name, size) in [
-            ("nikon_d850.tif", (8256, 5504)),
-            ("nikon_z_6.tif", (6048, 4024)),
+        for (name, size, has_icc) in [
+            ("nikon_d850.tif", (8256, 5504), true),
+            ("nikon_z_6.tif", (6048, 4024), false),
         ] {
             let path = root.join(name);
             let scratch = tempfile::tempdir().unwrap();
@@ -389,6 +390,7 @@ mod tests {
             );
             let full = TiffFull::open(&path, &source, &token).unwrap().unwrap();
             assert_eq!(full.dimensions(), size);
+            assert_eq!(full.transform.is_some(), has_icc);
 
             // This separate Full producer needs the same conversion budget.
             // The open native session must release its permit between calls.

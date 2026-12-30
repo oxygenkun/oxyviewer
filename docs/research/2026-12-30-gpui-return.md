@@ -84,3 +84,55 @@ Its channel errors 3.06/3.11/4.95 reproduce the
 against a 3/255 limit. This separate fresh-profile run checks the
 ordinary 48-tile sensor delivery. The timing probes do not measure
 camera color.
+
+## Packing a Nikon strip during its first pass
+
+Compare A and `a35a37886914759c` (B, TIFF change alone). Each input row
+is packed directly into the final BGRA tile. For the D850, Little CMS
+transforms BGRA in place with the same profile and chunk size. For the
+Z6 there is no profile. Both paths avoid swapping channels across every
+tile after conversion. Keep the same source checks, cancellation points,
+conversion permits, temporary capacity and delivery order.
+
+The release test compared all 69,778,176 pixels with the PNG path, using
+54 and 24 rectangular tiles. Both images matched exactly. In the quality
+build GPUI uses 54 and 30 tiles with the [centered Z6 rows](2026-12-30-gpui-neighbors.md#centering-a-z6-strip-band).
+The two Full checks passed. Metal and CPU agreed in the 512 × 384 sample
+of each photo. Highest Full channel errors against the camera suite
+were 0.022 and 0.062.
+
+Run `gpui-perf.mjs zoom 1` on nikon_z50.JPG followed by three pairs
+of nikon_d850.tif and nikon_z_6.tif. Consecutive visits to each TIFF
+use different input delays. Target a shorter strip worker lifetime.
+Check visible response, viewport and Full readiness independently.
+Worker times include any waits for a consumer. Visit times are ms,
+process times are seconds. Report two repeats of A first.
+
+| Run | D850 workers | Z6 workers | TIFF Full ready on input | CPU | Wall | Peak RSS MiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| First A | 1368 / 449 / 437 | 559 / 25 / 25 | 2/6 | 2.79 | 4.92 | 823 |
+| Repeat A | 464 / 459 / 456 | 34 / 27 / 34 | 3/6 | 2.90 | 2.60 | 838 |
+| A1 | 477 / 532 / 494 | 30 / 29 / 32 | 2/6 | 2.94 | 2.64 | 785 |
+| B1 | 378 / 378 / 387 | 31 / 15 / 31 | 3/6 | 2.59 | 3.42 | 834 |
+| B2 | 405 / 365 / 352 | 18 / 20 / 17 | 3/6 | 2.52 | 2.38 | 859 |
+| A2 | 469 / 518 / 457 | 35 / 27 / 28 | 2/6 | 2.83 | 2.63 | 811 |
+
+D850 worker time fell on all six paired visits. Z6 had one slower
+visit. Both B processes had higher peak RSS. B1 took longer overall.
+Do not infer total memory savings. The slowest first worker on A
+took 163 ms to send its first D850 tile. This is consistent with high
+first-access variation in the [previous mixed sequence](2026-12-30-gpui-admission.md#normal-operation-in-a-60-hz-window).
+The old D850 outlier there waited 0.021 ms in the queue, spent
+178.73 ms to first send and another 179.50 ms to the focus send.
+The Sony RAW in the same sequence spent 1468 ms in the Core worker
+against 906–1149 ms in the other seven. Reading the developed JPEG
+took 3.80 ms and decoding it took 314.50 ms. The cause of the first
+access delays remains unknown.
+
+TIFF viewport times in selection order were 50/15/17/28/45/17 ms
+for A1 and 33/17/17/32/33/17 for B1. For B2 then A2 they were
+28/17/17/32/33/17 and 33/17/33/66/33/33. Keep the packing change for
+the verified pass reduction. There are too few visits for release
+percentiles. In a separate D850 and Z6 `pan-step` pair, all eight pan
+and return callbacks took 16.62–16.71 ms. B already had the Z6 viewport
+ready on zoom input. A did not.
