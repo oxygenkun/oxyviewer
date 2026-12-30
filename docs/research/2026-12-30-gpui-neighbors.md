@@ -1168,3 +1168,39 @@ return replay. The four coverage callbacks took 16.71, 16.65, 16.64
 and 16.65 ms. The initial D850 response was 212 ms before a base was
 available. The run finished with zero dropped events, leases and reads.
 This non-paged replay does not include Fit and rezoom.
+
+## One hundred rapid selections
+
+Compare the ordinary Release before direct strips (`66c1619b`) with
+`4b17f91b` on the same 60 Hz Mac. Run the older version first. Use a
+fresh temporary profile per window and alternate the two original
+local TIFFs D850 → Z6 fifty times. Request the next file after 80 ms
+until the last Z6, then request 100% immediately. Keep the same OS
+cache. This tests repeated selection and cancellation with two real
+files. It cannot represent a folder of 100 different photos.
+
+| Window measurement | PNG | Direct strips |
+|---|---:|---:|
+| Dwell median / slowest (ms) | 83.34 / 110.48 | 83.34 / 123.17 |
+| Full merged out of 100 | 1 | 50 |
+| Selected worker cancellations | 98 | 49 |
+| Cancellation tail median / maximum (µs) | 2,173 / 14,563 | 1,933 / 5,281 |
+| Final response / focus / viewport (ms) | 16.58 / 283.26 / 283.26 | 16.58 / 33.26 / 33.26 |
+| Peak RSS (MiB) | 427 | 418 |
+| Wall / user / kernel (s) | 8.96 / 6.66 / 1.47 | 8.66 / 6.45 / 1.47 |
+
+Run `gpui-zoom-report.mjs --compare --rapid` and `preview-work.mjs`
+on the same two JSON files. Both windows issued 99 Full requests.
+No wait coincided with both Full slots being occupied. In the older
+window, 98 distinct cancelled jobs wrote 1,259,259,851 logical bytes
+to temporary PNGs and spent 534,403 µs in those writes. The successful
+final PNG separately accounted for 26,960,927 bytes. In the new window
+all 99 requests used direct strips. None produced a Full PNG.
+The first selection in each window ended before a Full request started.
+All 50 Z6 selections in the new window merged their Full pixels.
+
+The cancellation populations changed. The selected tail P95 was
+2,743 → 2,912 µs, despite the shorter maximum. Do not infer a general
+improvement in cancellation latency. Both traces ended with zero lost
+events, reads and leases. This is one pair, with one final zoom each.
+There is no measurement here of physical writes or display presentation.

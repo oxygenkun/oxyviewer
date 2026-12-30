@@ -1643,6 +1643,10 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
   `bytes` 和底层写调用的累计耗时 `us`。其他优先级看各自分组。共享生产按作业计一次。
   统计包括取消前已经写入的内容。未生成暂存文件、任务无法关联或追踪丢行时不补零。
   成功发布的写入另见 `producer.tiffWrites`。
+  [快速选片对照](research/2026-12-30-gpui-neighbors.md#one-hundred-rapid-selections)复用两份
+  `gpui-rapid.json`。用 `preview-work.mjs` 查 `groups.selected.tiffPartialWrites`，
+  再用 `gpui-zoom-report.mjs --compare --rapid` 对照末张放大。确认所有 Full 请求都直接读条带后，
+  才能将暂存 PNG 写入记为零。
 - macOS RAW 邻图取消后，如果选中请求使用已完成的显影并成功发布，结束事件带
   `reused_raw_job`。在同一进程中核对原解码、取消、当前 Full 和发布编号。
   [GPUI 时间线](research/2026-12-29-native-browse.md#tracing-reused-development)用
