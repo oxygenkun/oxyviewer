@@ -295,6 +295,41 @@ The per-turn cap bounds UI work on these changes. Distinct paths
 can still accumulate across turns. Making the shared event thread
 wait here would also stall native HEIF delivery.
 
+### Pausing idle summary reads during a burst
+
+A cached metadata request can publish another projection before returning
+the same marks to GPUI. Test `background_summaries_wait_for_duplicate_marks_and_resume_once`
+queues unchanged marks for 513 distinct photos in an isolated application.
+Before the change the first draw advanced the background cursor by 32.
+Afterwards it advanced by zero at both 513 and 257 outstanding marks.
+The last 256-path batch boundary triggered one redraw even though none of
+the marks changed on screen. All 513 revisions advanced and the next
+draw admitted 32 rows. The delay is measured in receiver turns, not frames.
+
+The bound uses the larger count of unique mark and tag paths when GPUI
+first yields. Adding 256 tag edits before each of three turns with 257
+pending paths still allowed an admission after each turn. The UI skips
+this check on lock contention. A selected photo due in the idle batch,
+newly visible cells, filters, retries and committed tag reconciliation
+retain their existing paths. This limits new speculative reads. It does
+not cap distinct changes from user writes already in progress.
+
+| Release order | Foreground ms | Tags ms | Embedded paths at exit | Drain ms | Last RAW response / viewport ms | Decoded hit | Intervals >50 ms |
+|---|---:|---:|---:|---:|---:|---|---:|
+| A | 2817 | 3013 | 844 | 195 | 28.93 / 44.23 | yes | 0 |
+| B | 2755 | 2500 | 1100 | 0 | 28.66 / 62.79 | yes | 0 |
+| B | 2714 | 2467 | 1100 | 0 | 29.32 / 62.44 | yes | 1 |
+| A | 2952 | 2991 | 883 | 39 | 35.89 / 303.51 | no recorded hit | 2 |
+
+Repeat the five-position offscreen scan below with 1,100 paths using
+`949f28a7215047b0` (A) and `f311fb939dbca0e1` (B). All four runs finished
+with zero leases, reads and dropped trace entries. The first pair took
+18.56 ms longer to reach viewport detail. The reverse pair differed in
+decoded reuse. A background scan of a separate directory does not
+establish a backlog of 513 marks in the foreground. These are smoke
+checks only. Neither the shorter scan nor a zoom speedup can be
+attributed to the admission change.
+
 ## Zoom with indexing and a tag scan
 
 Use [the offscreen scan check](../PERF_E2E.md#放大时并行索引和标签扫描)

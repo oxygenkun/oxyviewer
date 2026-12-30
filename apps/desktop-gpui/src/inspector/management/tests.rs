@@ -90,6 +90,107 @@ fn selection_precedes_a_backlog_of_marks_and_tags() {
     assert!(app.shutdown(Duration::from_secs(3)));
 }
 
+#[test]
+fn later_tag_edits_cannot_postpone_summaries_indefinitely() {
+    let (tx, _wake) = async_channel::bounded(1);
+    let inbox = Inbox::new(tx);
+    let add = |i: usize| inbox.changed(format!("photo-{i:04}.jpg").into(), None);
+    (0..MARK_BATCH).for_each(add);
+    assert!(!inbox.defer_summaries());
+    add(MARK_BATCH);
+    for i in 1..=3 {
+        // The admission decision sees 257 paths. Another 256 edits
+        // arrive before the next turn. These must count towards a later wait.
+        assert!(inbox.defer_summaries());
+        (1..=MARK_BATCH).for_each(|j| add(i * MARK_BATCH + j));
+        assert!(inbox.defer_summaries());
+        assert_eq!(inbox.take(None).unwrap().tags.len(), MARK_BATCH);
+        assert!(!inbox.defer_summaries());
+    }
+    // A busy event thread must never block admission on the UI thread.
+    let _busy = inbox.pending.lock().unwrap();
+    assert!(!inbox.defer_summaries());
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
+fn background_summaries_wait_for_duplicate_marks_and_resume_once() {
+    use crate::app::services::Services;
+    use gpui::AppContext;
+
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let inbox = services.inbox.clone();
+    let wake = services.changes.clone();
+    let cx = gpui::TestAppContext::single();
+    let folder = profile.paths().data_dir;
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            for i in 0..=MARK_BATCH * 2 {
+                let path = folder.join(format!("{i}.jpg"));
+                view.session.push(path.clone(), Default::default());
+                view.grid.images.insert(i, None);
+                inbox.changed(
+                    path.clone(),
+                    Some(MetadataProjection {
+                        path,
+                        source_revision: "source".into(),
+                        state_revision: 1,
+                        valid_at: 1,
+                        status: ResourceLoadStatus::Ready,
+                        rating: None,
+                        color_label: None,
+                        pick_label: None,
+                        error: None,
+                    }),
+                );
+            }
+            view.grid.shown = false;
+            view.session.selected = Some(MARK_BATCH * 2);
+            view
+        })
+    });
+    let (tx, notifications) = async_channel::unbounded();
+    let _observer = cx.update(|cx| cx.observe(&model, move |_, _| tx.try_send(()).unwrap()));
+    let drain = || {
+        wake.try_recv().unwrap();
+        cx.update(|cx| model.update(cx, Viewer::apply_changes));
+    };
+
+    for _ in 0..2 {
+        cx.update(|cx| {
+            model.update(cx, |view, cx| {
+                view.summaries(cx);
+                assert_eq!(view.management.cursor, 0);
+                assert!(!view.management.reading);
+            });
+        });
+        assert!(notifications.is_empty());
+        drain();
+    }
+    assert_eq!(notifications.len(), 1);
+    drain();
+    assert_eq!(notifications.len(), 1);
+    assert!(wake.is_empty());
+    cx.update(|cx| {
+        model.update(cx, |view, cx| {
+            assert!(
+                view.session
+                    .indices()
+                    .all(|i| view.session.marks[i].revision == 1)
+            );
+            view.summaries(cx);
+            assert_eq!(view.management.cursor, Management::SUMMARY_BATCH);
+            assert!(view.management.reading);
+        });
+    });
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
 #[cfg(feature = "quality-check")]
 #[test]
 fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
@@ -134,6 +235,15 @@ fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
         })
         .unwrap();
     };
+    // A tag backlog must not delay a new viewport or the standalone loupe.
+    cx.read(|cx| {
+        let view = model.read(cx);
+        for i in 0..=MARK_BATCH {
+            view.services
+                .inbox
+                .changed(folder.join(format!("{i}.jpg")), None);
+        }
+    });
     // Redraw before allowing a worker reply to reach the UI.
     redraw(&mut cx);
     cx.read(|cx| {

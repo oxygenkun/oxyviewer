@@ -30,6 +30,9 @@ struct Changes {
     // Only metadata projections can prove at merge time that nothing
     // visible changed. Preserve every other event sharing the same wake.
     redraw: bool,
+    // Turns left in the burst that deferred a warm pass. Zero admits one
+    // batch even if more changes have arrived in the meantime.
+    resume_summaries_after: Option<usize>,
     trees: HashMap<String, oxy_core::contracts::DirectoryTreeSnapshot>,
     tree_failures: BTreeSet<(String, PathBuf)>,
     updated: BTreeSet<(String, PathBuf, u64)>,
@@ -41,6 +44,16 @@ struct Changes {
     projections: BTreeMap<PathBuf, MetadataProjection>,
     tags: BTreeSet<PathBuf>,
 }
+
+impl Changes {
+    fn mark_batches(&self) -> usize {
+        self.projections
+            .len()
+            .max(self.tags.len())
+            .div_ceil(MARK_BATCH)
+    }
+}
+
 #[derive(Clone)]
 pub struct Inbox {
     pending: Arc<Mutex<Option<Changes>>>,
@@ -63,10 +76,27 @@ impl Inbox {
             update(changes);
         });
     }
+    // A cache hit can publish another projection. Postpone the idle pass
+    // while consuming a burst, without waiting on the shared event thread.
+    fn defer_summaries(&self) -> bool {
+        let Ok(mut pending) = self.pending.try_lock() else {
+            return false;
+        };
+        let Some(changes) = pending.as_mut() else {
+            return false;
+        };
+        let batches = changes.mark_batches();
+        if batches <= 1 || changes.resume_summaries_after == Some(0) {
+            changes.resume_summaries_after = None;
+            return false;
+        }
+        changes.resume_summaries_after.get_or_insert(batches - 1);
+        true
+    }
     fn take(&self, selected: Option<&Path>) -> Option<Changes> {
         let mut pending = self.pending.lock().unwrap();
         let mut batch = pending.take()?;
-        if batch.projections.len() <= MARK_BATCH && batch.tags.len() <= MARK_BATCH {
+        if batch.mark_batches() <= 1 {
             return Some(batch);
         }
 
@@ -87,6 +117,12 @@ impl Inbox {
             rest.tags = batch.tags.split_off(&next);
             batch.tags.extend(selected);
             rest.redraw = true;
+        }
+        // Even identical marks must wake a deferred cursor. Later arrivals
+        // cannot extend the wait or consume the next admission.
+        if let Some(turns) = batch.resume_summaries_after {
+            rest.resume_summaries_after = Some(turns.saturating_sub(1));
+            batch.redraw |= turns == 1;
         }
         *pending = Some(rest);
         drop(pending);
@@ -299,6 +335,10 @@ impl Management {
         true
     }
 
+    fn warm_range(&self, limit: usize) -> std::ops::Range<usize> {
+        self.cursor..(self.cursor + Self::SUMMARY_BATCH).min(limit)
+    }
+
     fn summary_batch(
         &mut self,
         visible: &[usize],
@@ -324,7 +364,7 @@ impl Management {
         // Keep visible work in its own batch. Limit gap traversal even if the
         // viewport has jumped far ahead and visited many disjoint ranges.
         if requests.is_empty() {
-            for i in self.cursor..(self.cursor + Self::SUMMARY_BATCH).min(limit) {
+            for i in self.warm_range(limit) {
                 if !self.ahead.remove(&i) {
                     requests.insert(i);
                 }
@@ -740,7 +780,18 @@ impl Viewer {
         let limit = if filtering {
             self.session.prefix()
         } else {
-            self.grid.images.len().min(self.session.prefix())
+            let retained = self.grid.images.len().min(self.session.prefix());
+            let next = state.warm_range(retained);
+            // The loupe may have no filmstrip. Never defer its next read.
+            let selected_due = self
+                .session
+                .selected
+                .is_some_and(|i| next.contains(&i) && !state.ahead.contains(&i));
+            if !next.is_empty() && !selected_due && self.services.inbox.defer_summaries() {
+                state.cursor
+            } else {
+                retained
+            }
         };
         let (mut requests, priority) = state.summary_batch(visible, limit, filtering);
         while requests.len() < Management::TAG_BATCH
