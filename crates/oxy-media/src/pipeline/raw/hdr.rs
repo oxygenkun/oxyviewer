@@ -4,13 +4,13 @@ use super::planner::LARGEST_EMBEDDED_JPEG_TARGET;
 use crate::{
     MediaError,
     backends::libjpeg::stitch::encode_cache_rgb_with_profile,
-    cache::{ArtifactPresentation, ArtifactRequirement, CacheRequest, ImageOrigin},
+    cache::{ArtifactPresentation, CacheRequest, ImageOrigin},
     control::CancellationToken,
-    decode_control::{DecodePermit, DecodePriority, acquire_decode, acquire_raw_full_decode},
+    decode_control::{DecodePermit, DecodePriority, acquire_decode},
     formats::raw::hdr::Picture,
     media_input::MediaInput,
     pipeline::{
-        artifact::{ArtifactCache, applied_srgb, applied_srgb_requirement},
+        artifact::{ArtifactCache, applied_srgb},
         input::check_cancelled,
         pixels::{fit, orient},
     },
@@ -23,6 +23,7 @@ use crate::{
 use image::metadata::Orientation;
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
 const GRID: &str = "raw-canon-pq-grid-v1";
 
 pub(super) struct Candidate<'a> {
@@ -34,6 +35,7 @@ pub(super) struct Candidate<'a> {
     facts: ArtifactFacts,
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn full(
     path: &Path,
     artifacts: &ArtifactCache,
@@ -41,6 +43,10 @@ pub(super) fn full(
     priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<Option<PreviewResult>, MediaError> {
+    use crate::{
+        cache::ArtifactRequirement, decode_control::acquire_raw_full_decode,
+        pipeline::artifact::applied_srgb_requirement,
+    };
     if Picture::for_path(path, true).is_none() {
         return Ok(None);
     }
@@ -167,7 +173,10 @@ impl<'a> Candidate<'a> {
         }
         facts.processing.extend([
             ImageOperation::Decode {
+                #[cfg(target_os = "macos")]
                 backend: "ImageIO / HEVC".into(),
+                #[cfg(windows)]
+                backend: "FFmpeg / Nikon HLG".into(),
             },
             ImageOperation::ColorConvert {
                 target: "sRGB".into(),
@@ -181,7 +190,10 @@ impl<'a> Candidate<'a> {
                 RAW_THUMBNAIL
             }
             RenderLevel::Preview => LARGEST_EMBEDDED_JPEG_TARGET,
+            #[cfg(target_os = "macos")]
             RenderLevel::Full => GRID,
+            #[cfg(windows)]
+            RenderLevel::Full => return Err(MediaError::UnqualifiedFrameRepresentation),
         };
         let mut bytes = Vec::new();
         let profile = lcms2::Profile::new_srgb()
@@ -243,15 +255,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires the pinned hdr and window fixtures on macOS"]
+    #[ignore = "requires the pinned HDR fixtures and native HEVC decoder"]
     fn hdr_preview_and_grid_retain_distinct_cache_identities() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
         let cache = tempfile::tempdir().unwrap();
         let token = CancellationToken::default();
-        for (name, id) in [
-            ("AJKC0638.CR3", "canon-pq-preview"),
-            ("DSC_0090.NEF", "nikon-hlg-preview"),
-        ] {
+        let check = |name: &str, id: &str| {
             let path = root.join(name);
             let load = |level| {
                 super::super::preview(
@@ -288,14 +297,22 @@ mod tests {
             let warm = load(RenderLevel::Preview);
             assert_eq!(warm.path, quick.path);
             assert_eq!(warm.image_facts.unwrap().source.candidate_id, id);
+            if name.ends_with("NEF") {
+                assert!(Picture::for_path(&path, true).is_none());
+            }
+        };
+        check("DSC_0090.NEF", "nikon-hlg-preview");
+        #[cfg(target_os = "macos")]
+        {
+            check("AJKC0638.CR3", "canon-pq-preview");
+            let path = root.join("3382.CR3");
+            let artifacts = ArtifactCache::new(&path, cache.path()).unwrap();
+            let request = super::super::planner::largest_preview_request(&artifacts);
+            assert!(
+                Candidate::open(&path, &request, RenderLevel::Preview)
+                    .unwrap()
+                    .is_none()
+            );
         }
-        let path = root.join("3382.CR3");
-        let artifacts = ArtifactCache::new(&path, cache.path()).unwrap();
-        let request = super::super::planner::largest_preview_request(&artifacts);
-        assert!(
-            Candidate::open(&path, &request, RenderLevel::Preview)
-                .unwrap()
-                .is_none()
-        );
     }
 }

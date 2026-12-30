@@ -6,7 +6,7 @@ use crate::types::EncodedDimensions;
 #[derive(PartialEq, Eq)]
 pub(crate) enum Range {
     Limited,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     Full,
 }
 

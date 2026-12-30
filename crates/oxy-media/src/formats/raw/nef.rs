@@ -9,7 +9,7 @@ use crate::{
 };
 use oxy_metadata_parser::Tag;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod hlg;
 
 pub(crate) fn is_ifd_icon(size: PixelDimensions) -> bool {

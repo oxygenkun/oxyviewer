@@ -449,6 +449,64 @@ pub(crate) fn decode_embedded(
     Ok(pixels)
 }
 
+/// The NEF adapter supplies a verified single HEIF item, with the active
+/// conformance window and the full-range BT.2100 HLG signal intact.
+#[cfg(any(windows, all(test, target_os = "macos")))]
+pub(crate) fn decode_nikon_hlg(
+    bytes: &[u8],
+    cancelled: &impl Fn() -> bool,
+) -> Result<DynamicImage, MediaError> {
+    use std::io::Write;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    // The MOV demuxer seeks back to the HEIF item. Stage only the verified
+    // preview and keep its owner alive until the child has been reaped.
+    let mut input = tempfile::Builder::new().suffix(".heic").tempfile()?;
+    input.write_all(bytes)?;
+    let output = run_cancellable(
+        media_command(&COMMANDS.0)
+            .args(["-v", "error", "-xerror", "-threads", "2", "-noautorotate", "-i"])
+            .arg(input.path())
+            .args([
+                "-map", "0:v:0", "-frames:v", "1", "-vf",
+                "scale=in_range=full:in_color_matrix=bt2020nc:in_primaries=9:in_transfer=18:out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=bgra",
+                "-c:v", "bmp", "-f", "image2pipe", "pipe:1",
+            ]),
+        cancelled,
+    )?;
+    if cancelled() {
+        return Err(MediaError::Cancelled);
+    }
+    if !output.status.success() {
+        return Err(native_error(String::from_utf8_lossy(&output.stderr)));
+    }
+    let mut pixels = RgbaImage::new(1620, 1080);
+    copy_bmp_tile(&mut pixels, &output.stdout, 0, 0, 1620, 1080)?;
+    Ok(DynamicImage::ImageRgba8(pixels))
+}
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+pub(crate) fn paired_z8_preview(path: &Path) -> image::RgbImage {
+    // Read the matched HIF's 1620px item directly, without the NEF wrapper
+    // or any input color overrides. Let FFmpeg read the item's own tags.
+    let output = run_cancellable(
+        media_command(&COMMANDS.0)
+            .args(["-v", "error", "-threads", "2", "-i"])
+            .arg(path)
+            .args([
+                "-map", "0:1", "-frames:v", "1", "-vf",
+                "scale=out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=rgb24",
+                "-pix_fmt", "bgra", "-c:v", "bmp", "-f", "image2pipe", "pipe:1",
+            ]),
+        &|| false,
+    ).unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let mut pixels = RgbaImage::new(1620, 1080);
+    copy_bmp_tile(&mut pixels, &output.stdout, 0, 0, 1620, 1080).unwrap();
+    DynamicImage::ImageRgba8(pixels).into_rgb8()
+}
+
 fn copy_bmp_tile(
     destination: &mut RgbaImage,
     bmp: &[u8],

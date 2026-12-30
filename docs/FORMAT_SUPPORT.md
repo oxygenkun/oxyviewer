@@ -62,7 +62,11 @@ in SDR sRGB. Full on the verified EOS-1D X Mark III, R5 Mark II and R8
 layouts uses the separate camera grid when its dimensions match the
 camera metadata. The tested Z8 HLG strip covers only the preview.
 Full still develops the NEF, with visible differences from the paired HIF.
-Other platforms and unrecognized layouts retain the usual RAW path.
+On Windows, a verified Nikon Z HLG NEF can use its separate 1620 × 1080
+preview for thumbnails and previews. The bundled FFmpeg maps the validated
+full-range 10-bit BT.2020 HLG signal to sRGB. The viewer applies orientation
+once. A failed probe or decode leaves the existing RAW fallback available.
+The preview cannot satisfy Full. Canon PQ grids still require macOS.
 
 For a 512 px HEIF thumbnail on macOS, ImageIO can decode a verified
 associated picture from a Canon PQ, Nikon HLG, LUMIX or Fujifilm file.

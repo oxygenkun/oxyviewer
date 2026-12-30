@@ -3,7 +3,7 @@
 pub(crate) mod arw;
 mod cr3;
 mod geometry;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) mod hdr;
 mod nef;
 pub(crate) mod preview;

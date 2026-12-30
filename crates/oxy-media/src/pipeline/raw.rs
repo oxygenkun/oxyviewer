@@ -1,4 +1,4 @@
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod hdr;
 mod pixels;
 pub(crate) use pixels::decode_pixels;
@@ -356,7 +356,7 @@ fn produce_embedded_with_request(
     // If selection changed during lookup, let the new reader acquire the
     // extraction lock without waiting for another LibRaw call.
     super::input::check_cancelled(cancellation)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     if (level == RenderLevel::Thumbnail || level == RenderLevel::Preview && max_size == 0)
         && let Some(candidate) = hdr::Candidate::open(path, request, level)?
         && let Some(result) =

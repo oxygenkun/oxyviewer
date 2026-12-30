@@ -138,6 +138,7 @@ impl Item<'_> {
         Some(out)
     }
 
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn wrap(&self, payload: &[u8]) -> Option<Vec<u8>> {
         let mut out = self.header(payload.len())?;
         out.extend_from_slice(payload);

@@ -8,7 +8,11 @@ Raw Image Extension 是可选加速组件，由用户通过 Microsoft Store 安�
 
 普通 `full` 请求先复用合格的完整缓存或提取最大内嵌 JPEG；相机 JPEG 在两个边上
 覆盖参考尺寸的 90% 即满足现有 full 契约。需要显影时，Windows 固定依次尝试
-WIC、内置 LibRaw。Thumbnail 和 Preview 的后端顺序不变。
+WIC、内置 LibRaw。
+
+尼康 Z 系列 HLG NEF 在缩略图和预览阶段先检查独立的 1620 × 1080 HEVC 图。
+仅对通过目录、有效画幅、位深和全范围 BT.2020 HLG 检查的候选，使用随包 FFmpeg
+转为 sRGB 并按 EXIF 方向显示。该图不参与 Full 显影。识别或解码失败时保留普通预览回退。
 
 CR3 的 JPEG track 候选有时只给偏移与长度，宽高为零。选择前按候选范围有界读取 JPEG
 SOF，补齐真实尺寸；不先解码像素。RW2 同时识别 IFD0 `0x002e` / `0x0127`
