@@ -595,13 +595,14 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   successful_begin_supersedes only_standalone_playback_hides_the_thumbnail_viewport pending_tiles_share
 ```
 
-改动独立视频覆盖时，单跑以下 6 项，验证隐藏缩略图、瓦片、[元数据通知](research/2026-12-30-browse-pressure.md#metadata-behind-a-standalone-player)
-和退出后恢复。切换到 `quality-check` 可能需要重新编译。复用构建时测试本身用时 0.62 秒。
+改动独立视频覆盖时，单跑以下 7 项，验证隐藏缩略图、瓦片、[元数据通知](research/2026-12-30-browse-pressure.md#metadata-behind-a-standalone-player)、
+[缩放提示和底图](research/2026-12-30-gpui-delivery.md#photo-delivery-behind-a-standalone-video)和退出后恢复。
+切换到 `quality-check` 可能需要重新编译。复用构建时测试本身用时 1.63 秒。
 
 ```sh
 cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
   --bin oxyviewer-gpui -- standalone_video_retains_thumbnails video_hides_partial_full_updates \
-  standalone_video_keeps_metadata selected_metadata_and_inbox \
+  standalone_video_keeps_metadata standalone_video_keeps_the_zoom_hint selected_metadata_and_inbox \
   video_between_thumbnail only_standalone_playback_hides_the_thumbnail_viewport --test-threads=1
 ```
 

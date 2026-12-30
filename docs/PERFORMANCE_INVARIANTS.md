@@ -438,7 +438,8 @@ macOS 的锐化帧和瓦片回退图在[等待共享编码器](research/2026-12-
 只有[手动标签扫描进度](research/2026-12-30-gpui-cancel.md#hidden-manual-scan-progress)变化时，
 设置和标签目录均关闭的视图无需重绘或重读配置。与进度合并的目录、元数据、输入配置变化仍须处理。
 放大时[可见瓦片通知](research/2026-12-29-gpui-pressure.md#visible-tile-updates)使用与绘制相同的设备像素边界。
-独立视频覆盖单图时继续合并瓦片，部分结果不要求重绘。完成时仍通知，以处理错误和隐藏纹理。
+独立视频覆盖单图时继续合并[缩放提示和底图](research/2026-12-30-gpui-delivery.md#photo-delivery-behind-a-standalone-video)及瓦片，成功的中间结果不要求重绘。
+退出独立播放时显示最新画面。图库视频仍通知。错误和 Full 完成时仍通知以处理失败和隐藏纹理。
 单图尚无底图时，已有的绘制机会可[直接领取选中缩略图](research/2026-12-29-gpui-window.md#drawing-a-ready-selection)。
 只尝试一次非阻塞接收，保留原异步唤醒。每个请求只归还一次槽位，
 同一目录、同一下标的重试也必须按回复通道区分，不能被旧回调提前结束。

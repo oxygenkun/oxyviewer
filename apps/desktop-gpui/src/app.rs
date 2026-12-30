@@ -59,6 +59,14 @@ impl Viewer {
         }
     }
 
+    fn notify_preview(&mut self, cx: &mut Context<Self>) {
+        // Escape redraws the latest base and zoom hints. Errors and Full
+        // completion still use their own wakeups for cleanup while hidden.
+        if self.video.is_none() || self.gallery_video {
+            self.notify_delivery(cx);
+        }
+    }
+
     pub(crate) fn notify_metadata(&mut self, cx: &mut Context<Self>) {
         // Standalone playback hides the entire workspace. Leaving the player
         // redraws it with the metadata already applied by the caller.
@@ -306,7 +314,7 @@ impl Viewer {
                                 viewer.loupe.interim = Some(image);
                                 viewer.loupe.original = original;
                                 parallel = original;
-                                viewer.notify_delivery(cx);
+                                viewer.notify_preview(cx);
                             }
                         }
                         preview::EarlyPage::Paged { source, interim } => {
@@ -316,7 +324,7 @@ impl Viewer {
                                 viewer.loupe.interim = interim;
                             }
                             LoupeStage::PageSourceMerged.record(id);
-                            viewer.notify_delivery(cx);
+                            viewer.notify_preview(cx);
                         }
                         preview::EarlyPage::Original => {
                             viewer.loupe.original = true;
@@ -324,7 +332,7 @@ impl Viewer {
                             // Input may have arrived before validation. Wake
                             // the stage only when it can paint the thumbnail.
                             if viewer.zoom && viewer.loupe_base().is_some() {
-                                viewer.notify_delivery(cx);
+                                viewer.notify_preview(cx);
                             }
                         }
                         preview::EarlyPage::Raw(hint) => {
@@ -332,7 +340,7 @@ impl Viewer {
                             if viewer.loupe.waiting_for_detail(viewer.zoom)
                                 && viewer.loupe_base().is_some()
                             {
-                                viewer.notify_delivery(cx);
+                                viewer.notify_preview(cx);
                             }
                         }
                         preview::EarlyPage::Prefetched => {
@@ -378,7 +386,7 @@ impl Viewer {
                             }
                             viewer.error = None;
                             viewer.loupe.base_error = None;
-                            viewer.notify_delivery(cx);
+                            viewer.notify_preview(cx);
                         }
                         Err(error)
                             if viewer.loupe.started.is_some()
@@ -1150,6 +1158,82 @@ mod tests {
         assert_eq!(notifications.len(), 8);
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn standalone_video_keeps_the_zoom_hint_and_base_without_redrawing_the_hidden_photo() {
+        use super::{
+            OxyApp, Profile, Request, Services, Viewer, preview::drawable,
+            services::isolate_preview_registry,
+        };
+        use crate::shell::actions::Command;
+        use gpui::AppContext;
+        use std::{
+            sync::Arc,
+            time::{Duration, Instant},
+        };
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let path = profile.paths().data_dir.join("selected.jpg");
+        image::RgbImage::new(4097, 16).save(&path).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let mut cx = gpui::TestAppContext::single();
+        let window = cx.add_window(|_, _| gpui::Empty);
+        let interim = drawable(image::RgbaImage::new(256, 1));
+        let previous = Arc::downgrade(&interim);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.count = 1;
+                view.grid.shown = false;
+                view.session.selected = view
+                    .session
+                    .add(vec![path.clone(), path.with_file_name("next.jpg")]);
+                view.loupe.interim = Some(interim);
+                view.zoom = true;
+                view.request_preview(Request::new(1, path), cx);
+                // Cover the photo before dispatching either reply to the UI.
+                view.open_video(profile.paths().data_dir.join("clip.mp4"), cx);
+                assert!(view.video.is_some() && !view.gallery_video);
+                view
+            })
+        });
+        let (wake, notifications) = async_channel::unbounded();
+        let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            cx.run_until_parked();
+            if cx.read(|cx| model.read(cx).photo.is_some()) {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let hidden = notifications.len();
+        assert!(previous.upgrade().is_none());
+        cx.update_window(window.into(), |_, window, cx| {
+            model.update(cx, |view, cx| {
+                assert!(view.loupe.original && view.measure.is_some());
+                view.run(&Command::Escape, window, cx);
+                assert!(view.video.is_none() && view.zoom);
+                assert_eq!(view.photo.as_ref().unwrap().size, (4096, 16));
+            });
+        })
+        .unwrap();
+        assert_eq!(notifications.len(), hidden + 1);
+        // The hidden replies must leave the next visible wakeup available.
+        cx.update(|cx| model.update(cx, Viewer::notify_preview));
+        assert_eq!(notifications.len(), hidden + 2);
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+        let stats = app.media_resources.stats();
+        assert_eq!((stats.ui_leased, stats.read_leased), (0, 0));
+        assert_eq!(hidden, 0);
     }
 
     #[cfg(feature = "quality-check")]

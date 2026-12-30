@@ -969,3 +969,20 @@ runs did not repeat in the interleaved check. Keep the 12.46 ms join
 as the slowest JPEG case. No claim about throughput, the first frame
 on NTFS or the cause of every previous nonzero exit. Repeat with the
 100,000-file Windows case before platform acceptance.
+
+## Photo delivery behind a standalone video
+
+A standalone player covers the workspace. The [photo receiver](../../apps/desktop-gpui/src/app.rs)
+still applies the zoom hint and base, drops replaced pixels and records
+timing. It skips the shared redraw request for those successes while
+covered. Escape draws the latest photo. Gallery playback can still
+show workspace content. Keep its notifications and keep the error
+and Full completion paths active for cleanup.
+
+In an isolated GPUI test, start the 4097 × 16 JPEG preview, then open
+the standalone player before either reply reaches the UI. Notifications
+while hidden fell from **one to zero**. The interim image expired.
+Escape restored the 4096 × 16 base and zoom state with one wakeup,
+and the next visible update could still request a frame. UI and read
+leases returned to zero. Seven related checks took 1.63 s after
+compilation. No playback rate or presentation timing was measured.
