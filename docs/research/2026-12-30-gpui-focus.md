@@ -48,7 +48,7 @@ tiles and produced only a target layer. All five targets preceded their
 callbacks. Neither the page nor Fit reported a new Full tile merge.
 No trace entries, read leases or UI leases were lost or left open.
 
-Recomputing the archived window JSON with the [report](../PERF_E2E.md#网格与胶片栏快速检查)
+Recomputing the archived window JSON with the [report](../PERF_E2E.md#选择后立即放大)
 kept all prior values on 366 reports with 3,729 inputs. The same
 incomplete mock report still failed. A callback measures progress
 through the application. Display scanout remains unmeasured.

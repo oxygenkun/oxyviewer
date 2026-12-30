@@ -285,7 +285,7 @@ Use fresh profiles with the Release GPUI atlas, preview and lease
 traces, ImageIO and sharpening on. Compare the original shader (A)
 and the luma buffer (B) before the zoom delivery change. Replay
 `DSC00449.HIF`, `DSC00511.HIF` and `DSC00526.HIF` at 0, 50 and 150 ms.
-In the [window replay](../PERF_E2E.md#网格与胶片栏快速检查) on a 60 Hz
+In the [window replay](../PERF_E2E.md#选择后立即放大) on a 60 Hz
 screen, reverse the files on even pairs. Program order was AB, BA,
 BA, AB, AB, BA. Each row shows A → B for process peak RSS and the
 first photo. Start measures selection to the first native attempt.
