@@ -902,7 +902,7 @@ at filter priority when a folder of JPEGs was filtered to videos. Neither
 the extension nor the video check needs a rating or a tag. The
 [summary reader](../../apps/desktop-gpui/src/inspector/management.rs) now
 uses the same [membership test](../../apps/desktop-gpui/src/workspace.rs)
-as a batch of arriving marks. A filter on rating, flag, color, tags or
+as a batch of arriving marks. A local filter on rating, flag, color, tags or
 tag presence still requests the loaded prefix immediately, including
 when combined with a path filter. Visible work and retries retain their
 priority. Other photos follow ordinary warming and its existing limits.
@@ -914,6 +914,19 @@ absent extension. The current wake restores one batch of 32 even with
 an empty grid. An older wake has no effect. Five focused tests took
 0.06 s after compilation. This measures submissions. It does not bound
 outstanding work for filters that require metadata.
+
+### Filters applied by the catalog
+
+The [indexed catalog](../../apps/desktop-gpui/src/browsing/catalog.rs)
+already applies tag and rating criteria in Core. Incoming marks cannot
+change membership of these pages. GPUI no longer promotes their entire
+prefix a second time. With 96 matches for a tag and filename, no visible
+tiles and a blocked reader, the old cursor advanced by 32. It now stays
+at zero and advances by 32 on wake. Indices 70–72 in view still bypass
+the wait, as does a selection in the next batch. The same filter in a
+local directory with no known matching tags still requests 32 entries
+immediately. Six focused tests took 0.10 s. These counts describe
+requests at admission, before metadata and file caches.
 
 ## Closing a grid of small originals
 

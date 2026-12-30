@@ -962,7 +962,9 @@ impl Viewer {
         };
         let range = self.grid.thumbnail_range();
         let visible = &order[range.start.min(order.len())..range.end.min(order.len())];
-        let filtering = self.session.filters.depends_on_marks();
+        // Core already filtered indexed pages. Only local matches depend
+        // on offscreen summaries arriving before ordinary warming.
+        let filtering = !self.session.indexed && self.session.filters.depends_on_marks();
         let limit = if filtering {
             self.session.prefix()
         } else {

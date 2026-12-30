@@ -411,6 +411,82 @@ fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
 
 #[cfg(feature = "quality-check")]
 #[test]
+fn indexed_filters_only_promote_visible_and_selected_summaries() {
+    use crate::app::services::Services;
+    use gpui::AppContext;
+
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let cx = gpui::TestAppContext::single();
+    let (wake, ready) = async_channel::bounded(1);
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            view.grid.shown = true;
+            view.session.indexed = true;
+            view.session.filters.tags = vec![7];
+            view.session.filter("photo".into());
+            for i in 0..96 {
+                view.session.push(
+                    profile.paths().data_dir.join(format!("photo-{i}.jpg")),
+                    Default::default(),
+                );
+                view.grid.images.insert(i, None);
+            }
+            // The catalog query supplied these matches before local marks arrived.
+            assert_eq!(view.session.visible.len(), 96);
+            view.wait_for_reader(
+                async move {
+                    ready.recv().await.unwrap();
+                },
+                cx,
+            );
+            view.summaries(cx);
+            assert_eq!(view.management.cursor, 0);
+            assert!(!view.management.reading);
+            view
+        })
+    });
+    wake.try_send(()).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        model.update(cx, |view, cx| {
+            assert!(view.management.warm_wait.is_none());
+            view.summaries(cx);
+            assert_eq!(view.management.cursor, Management::SUMMARY_BATCH);
+            for (indexed, viewport, selected) in [
+                (true, 70..73, None),
+                (true, 0..0, Some(3)),
+                (false, 0..0, None),
+            ] {
+                view.grid.epoch += 1;
+                view.management.reset();
+                view.session.indexed = indexed;
+                view.session.selected = selected;
+                view.session.filter("photo".into());
+                assert_eq!(view.session.visible.is_empty(), !indexed);
+                view.photo_viewport(viewport.clone());
+                view.wait_for_reader(std::future::pending(), cx);
+                view.summaries(cx);
+                assert!(view.management.reading);
+                if viewport.is_empty() {
+                    // Selection and a local tag filter each bypass the backlog.
+                    assert_eq!(view.management.cursor, Management::SUMMARY_BATCH);
+                } else {
+                    assert_eq!(view.management.cursor, 0);
+                    assert_eq!(view.management.ahead, viewport.collect());
+                }
+            }
+        });
+    });
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
 fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
     use crate::app::services::{Services, isolate_preview_registry};
     use gpui::{AppContext, px, size};
