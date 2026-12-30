@@ -298,11 +298,12 @@ impl RenderQueue {
             ),
             Err(error) => (None, Err(error)),
         };
-        if let Some(projection) =
-            projection.filter(|projection| projection.error.as_deref() != Some("invalidated"))
-        {
-            let _ = app.publish(CoreEvent::ImageProjectionUpdated(Box::new(projection)));
-        }
+        let mut delivered = projection
+            .filter(|projection| projection.error.as_deref() != Some("invalidated"))
+            .is_some_and(|projection| {
+                app.publish(CoreEvent::ImageProjectionUpdated(Box::new(projection)))
+                    .is_ok()
+            });
         for completion in completions {
             self.spawn_persistence_completion(
                 app.clone(),
@@ -410,8 +411,19 @@ impl RenderQueue {
         });
         for waiter in waiters {
             if !waiter.interim_delivered {
-                let _ = waiter.sender.send(final_accepted.clone());
+                delivered |= waiter.sender.send(final_accepted.clone()).is_ok();
             }
+        }
+        // Stop can close the event gate and drain the waiters after the map
+        // accepted a fresh original. Only retire the dispatcher's own grace.
+        // A concurrent cache hit or renewal already owns a separate claim.
+        if !delivered
+            && app.is_stopping()
+            && let Ok(result) = &result
+            && result.is_direct_original(source_revision.kind)
+        {
+            oxy_media::shared_resource_registry()
+                .release_unpublished_preview(source_revision.kind, result);
         }
         self.work.1.notify_all();
     }
@@ -564,6 +576,60 @@ mod tests {
     };
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn shutdown_reclaims_a_direct_thumbnail_only_if_neither_delivery_succeeded() {
+        let registry = oxy_media::shared_resource_registry();
+        for (stopped, listening) in [(true, false), (true, true), (false, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let queue = thumbnail_queue(dir.path());
+            let (app, events) = CoreRuntime::channel();
+            let path = dir.path().join("thumbnail.png");
+            image::RgbImage::new(64, 64).save(&path).unwrap();
+            let (replay, reply) = request_in_lane(
+                &queue,
+                &app,
+                &path,
+                &dir.path().join("cache"),
+                "grid",
+                PreviewPriority::Visible,
+            );
+            take_loading(&events, replay);
+            let Some(WorkerTask::Preview(key, active, position)) =
+                queue.work.0.lock().unwrap().start_task()
+            else {
+                panic!("missing thumbnail worker")
+            };
+            // Drive the event gate and subscriber independently. A real stop
+            // closes the gate before its callbacks cancel active producers.
+            let reply = listening.then_some(reply);
+            if stopped {
+                app.stop();
+            }
+            queue.run_preview(&app, key, active, position);
+            let projection = &queue.projections.read().unwrap()[&(path, RenderLevel::Thumbnail)];
+            let id = &projection
+                .result
+                .as_ref()
+                .unwrap()
+                .resource
+                .as_ref()
+                .unwrap()
+                .resource_id;
+            let leased = registry.has_ui_lease(id);
+            registry.release(id);
+            assert_eq!(leased, !stopped || listening);
+            if let Some(reply) = reply {
+                assert!(reply.try_recv().unwrap().is_ok());
+            }
+            assert_eq!(
+                events
+                    .try_iter()
+                    .any(|e| matches!(e, CoreEvent::ImageProjectionUpdated(_))),
+                !stopped,
+            );
+        }
+    }
 
     #[test]
     fn cancelling_a_direct_thumbnail_spares_other_originals_and_active_reads() {

@@ -51,6 +51,12 @@ struct ScrollSample {
 }
 
 impl GridProbe {
+    // A Windows timer may wake just before the requested instant. Check the
+    // same monotonic deadline after each wake, without polling the UI thread.
+    fn exit_delay(deadline: Instant, now: Instant) -> Option<Duration> {
+        (now < deadline).then(|| (deadline - now).max(Duration::from_millis(1)))
+    }
+
     #[cfg(feature = "quality-check")]
     pub(super) fn offscreen() -> Self {
         // Driven by the headless frame loop instead of on_next_frame.
@@ -151,9 +157,9 @@ impl Viewer {
         probe.early_exit = true;
         let deadline = probe.start + Duration::from_secs(3);
         cx.spawn_in(window, async move |this, cx| {
-            cx.background_executor()
-                .timer(deadline.saturating_duration_since(Instant::now()))
-                .await;
+            while let Some(delay) = GridProbe::exit_delay(deadline, Instant::now()) {
+                cx.background_executor().timer(delay).await;
+            }
             let _ = this.update_in(cx, |view, window, cx| {
                 let probe = view.probe.as_ref().unwrap();
                 let elapsed = probe.start.elapsed();
@@ -386,5 +392,21 @@ impl Viewer {
             cx.notify();
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_exit_rechecks_an_early_wakeup_against_the_original_deadline() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs(3);
+        let delay = |us| GridProbe::exit_delay(deadline, start + Duration::from_micros(us));
+        assert_eq!(delay(0), Some(Duration::from_secs(3)));
+        assert_eq!(delay(2_999_940), Some(Duration::from_millis(1)));
+        assert_eq!(delay(3_000_000), None);
+        assert_eq!(delay(3_001_000), None);
     }
 }

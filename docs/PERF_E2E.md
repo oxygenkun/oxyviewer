@@ -1705,13 +1705,15 @@ node tests/perf/preview-work.mjs tests/perf/.reports/gpui-grid-exit.json
 
 `grid-exit` 从请求打开目录起定时 3 秒，继续正常分页和预热，不等待全目录排空。
 `grid_first_ms` 是首屏帧回调，`grid_exit_ms` 是执行关闭时的实际耗时，可能晚于 3 秒。
+定时器若提前唤醒，按原截止时间继续等待。已到期就立即关闭，不等待在途请求完成。
 `pending` 是尚未领取的缩略图回复通道数。关窗后按正常时限等待工作线程退出，
 `grid_join_ms` 包括调度关闭任务和等待退出，不含保存配置与退出进程的耗时。
 检查首帧、缩略图错误、正常关闭、读取和界面租约。开启预览追踪时另查丢行和未结生产者。
 仅改报告时可运行 `node --test tests/perf/scroll-report.test.mjs`。测试总工作量和热滚动仍用 `scroll`。
 
 只改[直返原图的取消](research/2026-12-30-gpui-delivery.md#closing-a-grid-of-small-originals)时，先跑
-`cargo test --locked --workspace --features oxy-core/contracts --lib -- cancelling_a_direct_thumbnail rejected_full_original_ rejected_embedded_full_`。
+`cargo test --locked --workspace --features oxy-core/contracts --lib -- direct_thumbnail rejected_full_original_ rejected_embedded_full_`。
+其中 `direct_thumbnail` 同时覆盖发布前取消，以及关窗时写入投影后事件和订阅回复均未送达。
 复查关窗需用预热三秒仍未完成的小图目录，确认 `pending` 大于零。数千张小图会超出追踪容量，
 大目录只核对退出结果，另用 100 张不同实拍开启完整追踪。不能通过额外等待或清空注册表消除残留。
 

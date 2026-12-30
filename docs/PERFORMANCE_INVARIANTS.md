@@ -572,6 +572,8 @@ Core 在提交前发现取消、源版本不符或另一投影胜出时，结束
 Original 与 NotApplicable 组合。小图即使共享生产协调，等待者仍要独立注册原图。
 Skipped 可能直接共享地址，不能套用此规则。SQLite 写入后、更新内存投影前重新检查取消。
 数据库只保留可恢复的信息。同路径其他地址、已经再次发布或续租的地址、活动读取均受保护。
+退出时还要核对写入内存投影之后的交付结果。事件发布和所有订阅回复都未成功时，
+才结束本次直返原图的初始宽限期。事件成功仍须逐个回复等待者。
 
 [RAW 内嵌 Full](research/2026-12-29-gpui-window.md#rejected-raw-full-handoffs) 和
 [TIFF 内嵌 Full](research/2026-12-30-gpui-cancel.md#rejecting-the-d850-interim)
