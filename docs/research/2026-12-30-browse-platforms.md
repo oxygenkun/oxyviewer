@@ -1,0 +1,104 @@
+# 浏览和放大优化的 Windows 接续记录
+
+本轮运行环境为 macOS、Apple M1、16 GiB、60 Hz。**以下六组 macOS 专用优化均为半完成。**
+Windows 端按实测补足对应行为和验收。先确认当前后端、已有快速路径和回退条件，
+再决定是否需要实现等效优化。已有共享代码在本机验证通过的部分单列在后面。
+本记录覆盖浏览计划涉及的差异，未在 Windows 构建或运行本轮改动。
+
+## 1.1 和 3.2 · RAW 显影接手及优先级
+
+- macOS 的 [RAW 生产](../../crates/oxy-media/src/pipeline/raw.rs)在进入唯一显影许可前核对映射和来源。
+  Core Image 可将刚完成的私有 JPEG 交给仍在等待的同一原生细节请求。
+  [快速折返](2026-12-30-gpui-return.md#three-pairs-at-100-percent)的三组原生启动均从两次减为一次。
+  [等待映射](2026-12-30-gpui-return.md#opening-a-raw-before-taking-the-sensor-permit)不占许可。已进入原生的调用仍要等返回。
+- Windows 从 [后端顺序](../../crates/oxy-media/src/pipeline/raw/planner.rs)、
+  [WIC](../../crates/oxy-media/src/backends/windows_wic/raw.rs)和
+  [LibRaw](../../crates/oxy-media/src/backends/libraw.rs)核对。保留[扩展可选、颜色、方向、尺寸、重试及回退约束](../windows-raw.md)。
+  WIC 接收路径，不能假定复用映射。明确哪些准备工作能移到许可前，私有成品只有在版本、代次、目标和后端身份一致时才可交接。
+- 分开测显影中的 A → B → A、邻图切为当前图、不同文件争用、取消无接手者、换源及清缓存。
+  记录原生启动次数、许可等待、焦点和视口清晰。覆盖 WIC 可用与回退 LibRaw 两组。取消后不得继续下一个后端。
+  已显影 JPEG 的 GPUI 预解码接手与焦点排序可直接复测，和原生显影接手分开计数。
+
+## 1.2 和 3.2 · HIF 底图、原图与锐化
+
+- macOS 的 [ImageIO](../../crates/oxy-media/src/backends/apple_image_io/wrapper.c)读取关联底图、分带转换并在昂贵步骤间检查取消。
+  [Metal 锐化画面共享](2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)仅适用于成功锐化且几何与预算满足条件的原生会话。
+  [延迟写入取消](2026-12-30-gpui-cancel.md#waiting-to-write-a-sharpened-frame)还要避免等待已忙的编码器。
+- Windows 已有 [GPUI 关联底图与 Full 并发](../../crates/oxy-core/src/resources/service/loupe.rs)和
+  [既有基准](../PERFORMANCE.md)。核对 [HEIF 后端选择](../../crates/oxy-media/src/pipeline/heif/planner.rs)中的 FFmpeg 及实际回退路径，
+  再从[瓦片会话](../../crates/oxy-media/src/heif_service.rs)查重复复制、取消和显示缓存写入。保留 Windows 自己的关联图尺寸规则。
+  按[实际产物](../../crates/oxy-media/src/pipeline/heif/artifact.rs)核对颜色。标记为 `EmbeddedOrUnknown` 的输出没有转换为 sRGB 的证明。
+- 用 DSC00449.HIF 测冷、热、锐化开关、快速切走、底图缺失和 Full 失败。分别记底图尺寸、原生启动、可见首块、退出和最后归还。
+  校验旋转、裁幅、接缝和锐化边缘，区分一次性接收与 WebView 可重复读取的协议。
+
+## 1.2 和 4.1 · HSP 与相机 HDR
+
+- macOS [HSP Full](../../crates/oxy-media/src/pipeline/system/hsp.rs)支持接手相同在途生产，
+  [分批转换并在批间取消](2026-12-30-gpui-hlg.md#leaving-the-hsp-before-jpeg-encoding)，
+  [等待写入时让出转换预算](2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)。
+  [Canon HDR PQ 和 Nikon HLG](2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)另有原生解码与许可边界。
+- Windows 的 HSP SDR 机内 JPEG 可作缩略图和预览，当前非 macOS Full 返回 `NativeDecoderUnavailable`。
+  先按[支持范围](../FORMAT_SUPPORT.md)确认是否具备等价原图解码及色彩映射，再考虑分带、复用与早停。
+  从 [RAW HDR](../../crates/oxy-media/src/pipeline/raw/hdr.rs)另查相机路径，佳能覆盖 PQ 预览和原图网格，尼康覆盖 HLG 预览。未支持的组合保留原回退，单列缺口。
+- 分别验证松下 S5、佳能 CR3 和尼康 NEF。核对方向、亮度、色彩与细节后再比快速切换。
+  不用 SDR 预览替代 Full，不把不同后端的同名缓存当成等价像素。
+
+## 1.2 和 4.1 · 尼康 TIFF 直读
+
+- [条带解码、颜色和 BGRA 打包](../../crates/oxy-media/src/pipeline/system/tiff/full.rs)可复用。
+  [选中图直读入口](../../crates/oxy-core/src/resources/service/loupe/tiff.rs)只放行 macOS 已确认本地的来源。
+  [两张原图](2026-12-30-gpui-neighbors.md#reading-the-selected-tiff-strip)的每块都需与普通 PNG Full 一致。
+- Windows 从 [Core 文件模块](../../crates/oxy-core/src/files.rs)接入可靠的本地卷判断，覆盖盘符、UNC、映射盘和未知卷。
+  可参考 `windows_volume_root`。远程和未确认来源沿用普通 Full。不要从文件删除方式推断卷类型。
+  逐块复核文件句柄的开销须另测。命中已有投影或在途请求时继续复用。
+- D850、Z6 对照全部 78 块和边缘像素，检查换源、横移、折返、取消、方向与 ICC。另测读取次数、峰值和焦点到达。
+  已验证机内 JPEG 预览的选择和常规条带解码与这项直接交付分开验收。
+
+## 2.1、2.2 和 4.1 · 系统内存压力与 GPU 计量
+
+- [系统订阅](../../apps/desktop-gpui/src/app/memory_pressure.rs)和
+  [信号入口](../../apps/desktop-gpui/src/app/services.rs)只接了 macOS。
+  [远处缩略图](2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure)暂停和逐槽恢复、
+  [离屏回收](2026-12-29-gpui-pressure.md#idle-memory-pressure)验证使用注入信号。
+  [设备采样](../../apps/desktop-gpui/src/diagnostics/offscreen.rs)仅在能唯一归属 Metal 设备时提供分配值。
+- Windows 先把系统信号接到现有准入和回收规则，覆盖警告、严重、恢复、退出与反复通知。
+  不在 UI 轮询。保留当前画面、倍率、活动租约和最近可用内容。检查远处缩略图从一个槽位逐步恢复到四个，
+  严重时仅保留预算内的最近邻图。另测实际系统压力下的峰值、恢复后的再解码和放大。
+- [回放脚本](../../tests/perf/gpui-perf.mjs)的进程计时依赖 macOS 的 `/usr/bin/time`，Windows 也没有循环模式的 `ps` 采样。
+  按实际 GPU 和进程另记 CPU、工作集、专用与共享分配。保留缺失值，避免把共享内存重复相加。
+  60 Hz、120 Hz 分开量合并、上传、回收与帧间隔。应用帧回调、GPU 回读与上屏时间分列。
+
+## 2.1 和 4.2 · 目录、卷和播放
+
+- macOS 完整目录扫描使用[批量属性](../../crates/oxy-core/src/files/bulk_attributes.rs)，
+  [源版本识别](../../crates/oxy-media/src/source.rs)与 Windows 的文件句柄路径有差异。
+  Windows 按卷记录分页、首屏、积压、取消后占槽与物理读取，分别覆盖本地 SSD、移动盘、SMB。
+  不把源文件所在卷当成缓存卷，不将热 SMB 或硬链接推算成独立冷读取。
+- [播放中定位](2026-12-29-grid-work.md#skipped-frames-during-a-playing-seek)的跳帧逻辑共享，
+  macOS [视频表面](../../crates/oxy-media/src/video/apple.rs)的读回和计时仅适用于本机。
+  Windows 从 [Win32 嵌入](../../crates/oxy-media/src/video/embedded/win32.rs)与
+  [D3D11](../../crates/oxy-media/src/video/d3d11.rs)查首帧、连续定位、音量、切回图片和退出释放。
+- [索引与标签扫描](2026-12-30-gpui-return.md#zoom-with-indexing-and-a-tag-scan)已有独立对照。
+  Windows x64 另用当前清单的 SCRFD、AdaFace 与 DirectML，验证[人物分析](../../crates/oxy-core/src/people/execution/face.rs)
+  让行、持续进展和排空。分别加入视频定位、索引与扫描，再做混合负载对照。
+
+## 共享代码和验收顺序
+
+已显影 RAW 的 [JPEG 接手](2026-12-30-gpui-return.md#joining-a-developed-jpeg-on-the-way-back)、选中标记优先、
+缩放锚点、邻图选择与提级、网格槽位、普通 Full 瓦片上限、JPEG 和 TIFF 缩略图预算、清单缓冲和跳帧逻辑先复测共享实现。
+Windows 2026-12-22 的历史数据可用于定位样本，本轮仍需在同一台 Windows 机器上建立对照。
+
+已按仓库说明准备依赖、实拍文件和 Release 构建时，可从相应短测任选一条开始。每次使用独立报告目录以保留对照。
+
+```powershell
+$env:OXY_GPUI_REPORT_DIR = Join-Path $env:TEMP ("oxy-zoom-" + [guid]::NewGuid())
+$photos = "tests/fixtures/cameras"
+pnpm gpui:perf rapid 1 "$photos/2043.ARW" "$photos/2043.ARW" "$photos/2043.ARW" "$photos/nikon_z50.JPG" "$photos/2043.ARW"
+pnpm gpui:perf pan 1 "$photos/nikon_d850.tif" "$photos/nikon_z_6.tif"
+pnpm gpui:perf heif 1 tests/fixtures/DSC00449.HIF
+```
+
+快速切换先从日志确认有在途显影。未重叠的样本另记。WebView2 只查受影响路径。
+大改动按[验证方法](../PERF_E2E.md)先测同版噪声，再交替新旧版。每个主组至少三轮独立会话、各版本至少 30 次有效操作。
+分别列出放大响应、焦点清晰、视口清晰、就绪率、首次、最慢、超时与失败，保留画质和资源释放检查。
+只有对应平台实现、回退、像素与性能证据齐全才改变半完成状态。

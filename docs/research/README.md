@@ -4,6 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-30 macOS browsing optimizations awaiting Windows work](2026-12-30-browse-platforms.md)
 - [2026-12-30 Returning to a RAW during development in GPUI](2026-12-30-gpui-return.md)
 - [2026-12-30 GPUI thumbnail admission and Full priority](2026-12-30-gpui-admission.md)
 - [2026-12-30 GPUI filmstrip priority and Panasonic HLG zoom](2026-12-30-gpui-hlg.md)
