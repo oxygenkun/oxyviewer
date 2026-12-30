@@ -18,7 +18,9 @@ function consoleLocked(run = execFileSync) {
 
 export function checkWindowDisplay(platform = process.platform, run) {
   if (platform === "darwin" && consoleLocked(run)) {
-    throw new Error("macOS display locked. Unlock before running window checks.");
+    const error = new Error("macOS display locked. Unlock before running window checks.");
+    error.displayLocked = true;
+    throw error;
   }
 }
 

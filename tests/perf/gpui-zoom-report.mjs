@@ -1095,6 +1095,12 @@ function selections(measurements, run, scenario, {
   return { proxy, results, navigation, timeline: timings, resources, scan };
 }
 
+// Validate a single window before the runner publishes the batch. The
+// completion counter counts selections, including those left before zoom.
+export function windowReplayCount(measurements, run, scenario, files) {
+  return selections(measurements, run, scenario, { files }).results.at(-1).selection;
+}
+
 // Direct sessions bypass the artifact queue. Require a verified session
 // and leave contradictory traces out of the ordinary hit and enqueue groups.
 function fullAdmission(pair, delivery) {

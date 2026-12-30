@@ -1930,7 +1930,14 @@ done
 `gpui:perf` 每隔 5 秒检查一次标准输出是否增长，`loop` 的间隔另加设置的停留时间。
 仅当整个间隔没有新输出时复查 macOS 控制台。若确认运行中锁屏，结束该次测试进程，
 在 `.json.failed` 写入 `displayLocked`、已有采样和启用的追踪，保留上次成功报告。
-可用 `node --test tests/perf/zoom-smoke.test.mjs` 检查启动和运行中锁屏处理，无需打开窗口。
+只在全部轮次和 HEIF 变体成功后一次性替换 `.json`。放大回放和离线报告共用逐张时序校验，
+检查目标、离开和归还。每个窗口的追踪完整性和图层顺序仍需用 `--compare` 检查。
+中途失败时 `.json.failed` 分开保存场景、清单、`requestedRuns`、此前完整的 `completedSamples`
+和本次失败的 `run`（零起算）、`variant`、测量与追踪。`failure` 区分 `timeout`（含 `timeoutMs`）、
+驱动收到的 SIGINT 或 SIGTERM、子进程 `signal`、`displayLocked`、`zoom_stall` 和 `invalidReplay` 等。
+首次启动前确认锁屏时保留已有文件。相同输出目录只保留最近一次完整批次与最近一次失败，
+各次对照请分设 `OXY_GPUI_REPORT_DIR`。不要把失败批次的前几轮计入放行样本。
+可用 `node --test tests/perf/gpui-perf.test.mjs tests/perf/zoom-smoke.test.mjs` 检查上述行为，无需打开窗口。
 其他实窗命令运行中锁屏仍可能导致超时。
 
 GPUI 实窗放大回放另检查[帧回调中断](research/2026-12-30-gpui-neighbors.md#when-display-callbacks-stop)。
