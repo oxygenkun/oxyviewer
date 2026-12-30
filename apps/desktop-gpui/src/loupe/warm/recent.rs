@@ -40,11 +40,30 @@ impl Identity {
     }
 
     pub fn from_projection(projection: &ImageProjection) -> Option<Self> {
+        Self::verified(projection, false)
+    }
+
+    // Only an in-progress Full decode can share a developed RAW. Its
+    // fitted preview has a separate projection and cache identity.
+    pub(crate) fn for_decode(projection: &ImageProjection) -> Option<Self> {
+        if projection.level != RenderLevel::Full {
+            return None;
+        }
+        Self::verified(projection, true)
+    }
+
+    fn verified(projection: &ImageProjection, allow_developed: bool) -> Option<Self> {
         let result = projection.result.as_ref()?;
         let facts = result.image_facts.as_ref()?;
         let eligible = match (AssetKind::from_path(&projection.path)?, projection.level) {
             (AssetKind::Jpeg, RenderLevel::Full) | (AssetKind::Raw, RenderLevel::Preview) => {
                 result.satisfaction != Some(MediaSatisfaction::Interim)
+            }
+            (AssetKind::Raw, RenderLevel::Full) if allow_developed => {
+                result.kind == PreviewKind::Developed
+                    && result.satisfaction == Some(MediaSatisfaction::Satisfied)
+                    && facts.source.origin == ImageOrigin::RawSensor
+                    && facts.native_detail()
             }
             // Cache only a stable HEIF primary preview. The temporary embedded
             // base and independently sharpened Full have different contracts.
@@ -600,6 +619,52 @@ pub(crate) mod tests {
         assert!(cache.select().get(&key(&p)).is_none());
         facts(&mut p).source.revision_id.clear();
         assert!(Identity::from_projection(&p).is_none());
+    }
+
+    #[test]
+    fn developed_raw_can_share_an_in_flight_decode_without_reusing_its_fit() {
+        let mut p = projection();
+        assert!(Identity::for_decode(&p).is_none());
+        p.level = RenderLevel::Full;
+        let result = p.result.as_mut().unwrap();
+        result.render_level = p.level;
+        result.kind = PreviewKind::Developed;
+        assert!(Identity::for_decode(&p).is_none());
+        let result = p.result.as_mut().unwrap();
+        let facts = result.image_facts.as_mut().unwrap();
+        facts.source.origin = ImageOrigin::RawSensor;
+        facts.byte_integrity = ByteIntegrity::Reencoded;
+        result.satisfaction = Some(MediaSatisfaction::Interim);
+        assert!(Identity::for_decode(&p).is_none());
+        p.result.as_mut().unwrap().satisfaction = Some(MediaSatisfaction::Satisfied);
+        assert!(Identity::from_projection(&p).is_none());
+
+        let bytes = Arc::new(vec![1, 2, 3]);
+        let cache = Warm::default();
+        let batch = cache.begin(std::slice::from_ref(&p.path));
+        let key = Identity::for_decode(&p).unwrap();
+        let producer = cache.decoding(batch, key, &bytes).unwrap();
+        let selected = cache.select_for(&p.path, true);
+        let key = Identity::for_decode(&p).unwrap();
+        p.valid_at += 1;
+        let other = Identity::for_decode(&p).unwrap();
+        let deliver = || {
+            if producer.owner() == Some(2) {
+                let (_, tx) = producer.finish().unwrap();
+                tx.try_send(NativePixels::Rgba(RgbaImage::new(8, 6)))
+                    .unwrap();
+            }
+            !selected.current()
+        };
+        assert!(cache.join(2, &other, &bytes, false, deliver).is_none());
+        assert!(cache.join(2, &key, &[1, 2, 4], false, deliver).is_none());
+        let received = cache.join(2, &key, &bytes, false, deliver);
+        assert_eq!(received.unwrap().dimensions(), (8, 6));
+        assert!(producer.finish().is_none());
+
+        let facts = p.result.as_mut().unwrap().image_facts.as_mut().unwrap();
+        facts.detail.region.width -= 1;
+        assert!(Identity::for_decode(&p).is_none());
     }
 
     #[test]

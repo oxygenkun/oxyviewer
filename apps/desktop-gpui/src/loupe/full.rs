@@ -371,7 +371,7 @@ impl Job {
         selected: &Selection,
         projection: ImageProjection,
     ) -> Result<(), String> {
-        let identity = super::warm::recent::Identity::from_projection(&projection);
+        let identity = super::warm::recent::Identity::for_decode(&projection);
         let mut shared = selected.take_original(self.request.id, &projection);
         let mut result = projection.result.ok_or("No full artifact")?;
         use oxy_core::contracts::MediaSatisfaction;

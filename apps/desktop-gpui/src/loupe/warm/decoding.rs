@@ -1,4 +1,4 @@
-//! The single neighbor worker can hand an in-progress JPEG to selected Full.
+//! The neighbor worker can hand an in-progress original or developed JPEG to selected Full.
 //! Only the producer owns the conversion. The cache retains no extra pixels.
 use super::{
     Warm,

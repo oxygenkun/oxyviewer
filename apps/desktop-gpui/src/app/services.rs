@@ -665,7 +665,7 @@ impl Services {
                         Ok(None) => continue,
                         Err(_) => break,
                     };
-                    let key = recent::Identity::from_projection(&projection);
+                    let key = recent::Identity::for_decode(&projection);
                     let Some(mut result) = projection.result else {
                         break;
                     };

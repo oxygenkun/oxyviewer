@@ -159,3 +159,52 @@ with the quality feature took 0.14 s after compilation. They cover
 grid delivery, the selected callback, visible scan controls and
 standalone playback. This counts requests to redraw. The render
 thread can coalesce them further.
+
+## Joining a developed JPEG on the way back
+
+A different overlap occurs after the sensor work has finished. The
+neighbor worker can already be decoding the cached 19,898,689-byte
+JPEG when the same RAW is selected again. The earlier in-flight
+handoff required a [matching JPEG projection](2026-12-29-grid-work.md#selecting-a-jpeg-during-neighbor-decode).
+It rejected a developed RAW Full even when both readers validated
+the same input.
+
+Accept a satisfied, native-detail sensor development for this handoff.
+Keep the Fit identity unchanged. The reader checks the projection,
+revision, validity, processing, framing and entire byte sequence outside
+the cache lock. A failed or finished producer falls back to the
+selected worker. Selection changes still withdraw its claim. No extra
+worker or memory allowance. The regression covers camera preview,
+Interim, changed validity, changed bytes, a single-use transfer and
+incomplete detail.
+
+Use C as the control and D (`0661746aa08036ef`) as candidate. In C,
+2043.ARW → nikon_z50.JPG → 2043.ARW did not initiate a reverse prefetch
+before the return. Inserting DSCF1025.JPG before and after the Z50
+gave a completed neighbor hit, with a viewport wait of 66.5 ms. To
+catch the decode in flight use 2043.ARW, nikon_d850.tif, nikon_z50.JPG,
+nikon_d850.tif, 2043.ARW with `gpui-perf.mjs zoom 1` and default
+0/50/150/500/0 ms delays. Target one decode of the final JPEG where
+the work overlaps. First and last viewport columns report ms from
+their own zoom inputs. Time available runs from the preceding D850
+Full merge until leaving that selection. Neighbor and selected columns
+show separate JPEG decode durations in ms.
+
+| Run | First viewport | Time available | Neighbor | Selected | Fit hit | Response | Focus | Last viewport | CPU s | Wall s | RSS MiB |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| C1 | 1497 | 127.4 | 269.8 | 248.3 | No | 15.56 | 315.59 | 315.61 | 3.37 | 4.44 | 1410 |
+| D1 | 1705 | 137.6 | 275.2 | Joined | No | 15.53 | 165.56 | 165.58 | 3.26 | 4.98 | 1250 |
+| C2 | 1673 | 152.9 | 320.6 | 259.7 | Yes | 15.23 | 315.25 | 315.27 | 3.42 | 3.86 | 1448 |
+| D2 | 1346 | 133.9 | 285.9 | Joined | Yes | 14.68 | 181.38 | 181.40 | 3.08 | 3.28 | 1374 |
+| D3 | 1384 | 5.4 | None | 260.7 | No | 15.73 | 299.10 | 299.12 | 3.09 | 3.43 | 1265 |
+| C3 | 1363 | 136.7 | 276.0 | 267.8 | No | 15.73 | 315.75 | 315.77 | 3.34 | 3.48 | 1551 |
+
+All six returned with a base and Full still pending. Both successful
+joins were confirmed by the producer handing pixels to selection 5,
+the matching consumer and absence of a second decoder entry. In D3
+the D850 was still processing at zoom input. No predecode overlapped,
+so retain it as an ordinary read. First visits varied by hundreds of
+ms and D1 took longer overall. These short samples only support saving
+the duplicate when eligible. Across the 24 ordinary windows in this
+record, all traces closed without drops, outstanding registry reads
+or leases, or active conversion reservations.
