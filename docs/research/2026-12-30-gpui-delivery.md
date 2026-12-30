@@ -780,3 +780,60 @@ separate and check time inside the native decoder before changing
 queue concurrency. This comparison covers an SSD background root
 with two foreground sources. A removable device and an independent
 background volume still require their own measurements.
+
+### Repeating the local start after pressure subsided
+
+The next targeted check retained the macOS Release binary, input
+order, per-process profiles and private one-copy staging. First use
+the first two photos (25,468,928 bytes), then all eight. Within each
+set run two control repeats before one control/scan pair and one
+scan/control pair. Read host conditions before and after each process,
+outside the measured loop. The one-minute load average is background
+context and includes the replays themselves.
+
+| Photos | macOS pressure level | Swap used MiB | Free disk MiB | One-minute load |
+| --- | ---: | ---: | ---: | ---: |
+| 2 | 1 | 2,331 | 1,706–1,715 | 3.76–3.91 |
+| 8 | 1 | 2,331 | 1,589–1,782 | 3.67–7.48 |
+
+These boundary samples cannot rule out a transient during a process.
+All 60 views had reconciled HEIF timing. There was no missing target,
+trace loss, unmatched job, open read or lease. Both scan pairs in
+each set completed all tag reads before the last view. Times use
+the same definitions as the preceding table.
+
+| Run | First response | First native decode | Viewports in input order | Interval P95 | Over 50 ms | Peak RSS MiB | Queue max µs | Tags done | Drain |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0-two-control | 179.84 | 389 | 422.29, 192.80 | 27.948 | 1 | 1124.81 | 465 | — | — |
+| 1-two-control | 138.20 | 368 | 394.50, 199.17 | 27.537 | 0 | 1119.06 | 67 | — | — |
+| 2-two-control | 150.12 | 393 | 417.22, 191.47 | 28.801 | 1 | 1119.67 | 43 | — | — |
+| 3-two-scan | 156.74 | 398 | 429.47, 195.91 | 28.723 | 1 | 1119.47 | 82 | 334.034 | 276.91 |
+| 4-two-scan | 141.79 | 379 | 404.94, 202.28 | 27.291 | 0 | 1119.31 | 232 | 325.45 | 284.378 |
+| 5-two-control | 136.13 | 385 | 399.86, 198.05 | 28.452 | 0 | 1119.13 | 50 | — | — |
+| 0-eight-control | 125.56 | 503 | 520.16, 212.84, 93.91, 20.23, 272.39, 228.72, 158.58, 20.86 | 29.096 | 2 | 1812.22 | 77 | — | — |
+| 1-eight-control | 154.11 | 545 | 567.94, 213.96, 169.45, 7.12, 265.89, 206.50, 90.87, 20.36 | 30.235 | 6 | 1984.27 | 907 | — | — |
+| 2-eight-control | 127.12 | 482 | 520.08, 221.77, 116.91, 20.20, 269.49, 221.38, 110.97, 19.88 | 29.845 | 2 | 1559.00 | 1672 | — | — |
+| 3-eight-scan | 152.47 | 521 | 545.49, 209.19, 110.25, 11.15, 512.88, 363.63, 264.90, 24.11 | 31.013 | 4 | 1232.03 | 586 | 961.094 | 270.582 |
+| 4-eight-scan | 219.74 | 880 | 980.02, 471.84, 281.99, 20.22, 235.61, 178.78, 92.42, 17.51 | 42.099 | 8 | 1664.25 | 1400 | 1369.29 | 291.06 |
+| 5-eight-control | 123.51 | 507 | 524.67, 195.22, 88.94, 22.85, 242.54, 178.75, 96.82, 19.66 | 29.847 | 2 | 1938.67 | 74 | — | — |
+
+For two photos the first two controls differed by 27.79 ms on the
+first viewport. The paired changes with a scan were +12.25 and +5.08
+ms. With eight photos the two controls differed by 47.78 ms. The
+paired changes were +25.41 and +455.35 ms. Two repeats give a scale
+for the variation and cannot set a percentile or a release threshold.
+
+In the slowest case, 4-eight-scan, ImageIO attempt to first tile
+rose from 507.762 to 881.331 ms. First tile to merge rose from 4.129
+to 40.854 ms, and merge to viewport from 7.706 to 40.496 ms. The
+HEIF queue accounted for 1.606 ms. Conversely, in 3-eight-scan the
+large delays came later. The fifth selection began 1,905.436 ms
+after the first selection. The replay started before selection one
+and the tag scan finished 961.094 ms after replay start. The active
+tag read therefore cannot explain the full later slowdown.
+
+Keep the eight-photo case as the reproducer. The two-photo shortcut
+does not establish equivalent behavior. The next discriminating
+check is separate indexing and tag reading with matched host load,
+keeping staging and inputs fixed. Until then retain existing admission
+and the original Full start time.
