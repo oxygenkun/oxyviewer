@@ -1,6 +1,9 @@
 //! Start and stop the native window and route selected-photo updates.
 #[cfg(target_os = "macos")]
 mod memory_pressure;
+#[cfg(windows)]
+#[path = "app/windows_pressure.rs"]
+mod memory_pressure;
 pub(crate) mod preview;
 pub(crate) mod profile;
 pub(crate) mod services;
@@ -89,7 +92,7 @@ impl Viewer {
     ) -> Self {
         let input_config = services.core.input_config.snapshot();
         crate::shell::bindings::install(&input_config, cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let pressure = services.thumbnail_pressure.clone();
             cx.spawn(async move |this, cx| {
@@ -708,7 +711,7 @@ pub fn run() -> Result<(), String> {
     let services = Services::start(Arc::clone(&app), events, updates).inspect_err(|_| {
         app.shutdown(Duration::from_secs(2));
     })?;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let _pressure = memory_pressure::Monitor::start(services.pressure_handler());
     // libmpv can embed into an XID, including under XWayland. Preserve
     // Wayland-only desktop startup when an X server is unavailable.
@@ -899,7 +902,7 @@ pub fn run() -> Result<(), String> {
 mod tests {
     use super::DeliveryRefresh;
 
-    #[cfg(all(target_os = "macos", feature = "quality-check"))]
+    #[cfg(all(any(target_os = "macos", windows), feature = "quality-check"))]
     #[test]
     #[ignore = "requires real JPEGs in tests/fixtures/cameras"]
     fn memory_pressure_pauses_only_distant_grid_reads_and_recovers_while_idle() {

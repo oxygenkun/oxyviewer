@@ -479,9 +479,9 @@ pub struct Display {
 
 pub struct Services {
     pub core: Arc<OxyApp>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub(super) thumbnail_pressure: Receiver<MemoryPressure>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pressure_tx: Sender<MemoryPressure>,
     pub changes: Receiver<()>,
     pub inbox: crate::inspector::management::Inbox,
@@ -499,9 +499,9 @@ pub struct Services {
 }
 
 impl Services {
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(super) fn pressure_handler(&self) -> impl Fn(MemoryPressure) + Send + Sync + 'static {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let thumbnails = self.pressure_tx.clone();
         let warm = self.warm.clone();
         let neighbors = self.neighbors.clone();
@@ -510,7 +510,7 @@ impl Services {
         move |level| {
             oxy_core::resources::diagnostics::PressureEvent::Signal(level).record();
             // The UI needs only the latest level, even across a long frame.
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             let _ = thumbnails.force_send(level);
             warm.pressure_changed(level);
             if level != MemoryPressure::Normal {
@@ -828,13 +828,13 @@ impl Services {
                 }
             },
         )?;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let (pressure_tx, thumbnail_pressure) = async_channel::bounded(1);
         Ok(Self {
             changes,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             thumbnail_pressure,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             pressure_tx,
             pages,
             thumbnails,

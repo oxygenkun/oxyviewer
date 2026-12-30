@@ -464,6 +464,10 @@ macOS 的锐化帧和瓦片回退图在[等待共享编码器](research/2026-12-
 同一目录、同一下标的重试也必须按回复通道区分，不能被旧回调提前结束。
 
 macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)。
+Windows GPUI 在专用线程等待[可用内存通知](research/2026-12-30-windows-browse.md#进程与设备采样)。
+低内存先触发警告，一秒后仍低或此后再次变低才进入严重状态。中间区间维持限制，
+高可用内存通知恢复正常。等待时优先响应退出，UI 不轮询也不等待线程结束。
+两端共用缩略图与邻图准入规则。Metal 专用的纹理回收条件仅适用于 macOS。
 网格和胶片栏按 UI 收到的最新状态[暂停新的远处缩略图](research/2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure)。
 警告和严重压力下，继续服务选中图、可见和附近的照片。保留在途读取、已有图片、筛选和重试顺序。
 切目录保留压力级别，重新计算新目录的范围。恢复正常时，因压力等待的目录从原位置续读，

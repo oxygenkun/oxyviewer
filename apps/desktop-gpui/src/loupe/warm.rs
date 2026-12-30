@@ -383,7 +383,7 @@ impl State {
 impl Warm {
     // Change admission without traversing the cache in the system callback.
     // A claimed conversion still belongs to the foreground selection.
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub(crate) fn pressure_changed(&self, level: oxy_core::resources::neighbors::MemoryPressure) {
         let mut state = self.0.lock().unwrap();
         state.pressure.change(level);

@@ -17,6 +17,9 @@ block2 = "=0.6.2"
 dispatch2 = "=0.3.1"
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLDevice"], optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_Security", "Win32_System_Memory", "Win32_System_Threading"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 windows = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging"] }
 

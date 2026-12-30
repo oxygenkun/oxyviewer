@@ -398,7 +398,8 @@ four channels. Seven 4096 × 2731 frames plus a 1920 × 1280 frame use about
 image, temporary buffers, Full tiles and GPU textures have separate lifetimes.
 Grid thumbnails are independent.
 
-On macOS, [memory pressure](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)
+On macOS and [Windows](research/2026-12-30-windows-browse.md),
+[memory pressure](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)
 restricts new predecodes to the nearest position. Critical pressure caps that
 candidate at 128 MiB of retained pixels and pauses new fitted copies. GPUI
 [rechecks that ceiling](research/2026-12-29-gpui-pressure.md#pressure-during-a-neighbor-read)
