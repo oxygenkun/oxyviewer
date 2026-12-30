@@ -533,3 +533,36 @@ frames in observation order were 206.77 ms (updated), 161.61 ms
 pending at exit and no thumbnail errors or outstanding leases or reads
 after shutdown. The check does not force the selected-cell race and
 cannot establish a time saving.
+
+## Timing a fitted JPEG before UI delivery
+
+On the same Release build, the RX0 II at selection 17 took 549.67–733.12 ms
+to cover the viewport. Two of eight windows spent 453.321 and 418.752 ms
+between `BaseBytesReady` and `BaseReady`, compared with 279.261–302.731 ms
+in the other six. No Core thumbnail, preview or Full job overlapped the
+interval. The previous Full worker ended at least 254 ms earlier and the
+current Full decode started at least 8 ms after base readiness. Those
+observations alone do not identify a slow decoder or a slow color pass.
+
+Repeat the first 17 entries of the same JPEG list and append the
+800D and GFX from the [earlier check](#jpeg-work-during-the-two-slow-previews).
+Use `zoom 1` with preview, lease and atlas traces. Three separate Release
+windows recorded the following ranges in ms. The last column runs from
+color completion to receipt in the UI, including BGRA conversion and
+recent-preview handling. For transposed photos the existing conversion
+can combine orientation with RGBA expansion.
+
+| JPEG | Decode | Resize | Orientation and RGBA | Color | Remaining handoff |
+|---|---:|---:|---:|---:|---:|
+| RX0 | 73.05–73.69 | 51.94–52.34 | 6.10–6.14 | <0.01 | 5.57–6.07 |
+| RX0 II | 105.37–129.43 | 51.98–52.44 | 6.03–6.18 | 94.46–95.08 | 5.72–6.06 |
+| 800D | 102.61–105.11 | 54.98–55.67 | 6.04–6.24 | 96.59–104.47 | 5.53–6.05 |
+| GFX | 333.99–336.20 | 36.92–38.22 | 13.29–13.96 | <0.01 | 6.20–6.33 |
+
+54 of 57 conversions had all endpoints. Their six intervals, including
+the time from byte availability to decode start, sum to the base interval
+on the same trace clock. In every run selection 6 left after Full tiles
+arrived while the preview was unfinished. Keep those zoom samples and
+omit the incomplete conversions. There were no remaining leases or
+reads. The earlier slow RX0 II base did not recur. Only the repeatable
+color cost on the selected DCF previews warrants a separate experiment.

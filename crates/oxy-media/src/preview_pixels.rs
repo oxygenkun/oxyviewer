@@ -160,6 +160,37 @@ pub fn preview_pixels_cancellable(
     .into_rgba(cancelled)
 }
 
+/// Milestones of an uncropped RGB JPEG preview. A transpose can write
+/// directly into RGBA, so orientation and channel expansion share a step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JpegFitStage {
+    DecodeStarted,
+    Decoded,
+    Resized,
+    Oriented,
+    ColorReady,
+}
+
+/// Observe the regular JPEG fit path without timing unrelated images,
+/// reduced page sources or the Full decoder.
+pub fn selected_preview_pixels(
+    bytes: &[u8],
+    geometry: Option<PreviewGeometry>,
+    cancelled: impl Fn() -> bool + Sync,
+    observe: impl Fn(JpegFitStage),
+) -> Result<RgbaImage, MediaError> {
+    pixels(
+        bytes,
+        geometry,
+        PREVIEW_EDGE,
+        DecodeCheck::Fit {
+            cancelled: &cancelled,
+            observe: &observe,
+        },
+    )?
+    .into_rgba(cancelled)
+}
+
 /// Native loupe: retain source pixels within the decoder allocation budget.
 /// Callers must split the result before uploading large textures.
 pub fn full_pixels(
@@ -218,6 +249,10 @@ pub fn zoom_artifact_source(
 #[derive(Clone, Copy)]
 enum DecodeCheck<'a> {
     Single(&'a dyn Fn() -> bool),
+    Fit {
+        cancelled: &'a (dyn Fn() -> bool + Sync),
+        observe: &'a dyn Fn(JpegFitStage),
+    },
     Zoom {
         requested: &'a dyn Fn() -> bool,
         cancelled: &'a (dyn Fn() -> bool + Sync),
@@ -228,7 +263,14 @@ impl<'a> DecodeCheck<'a> {
     fn cancellation(self) -> &'a dyn Fn() -> bool {
         match self {
             Self::Single(check) => check,
+            Self::Fit { cancelled, .. } => cancelled,
             Self::Zoom { cancelled, .. } => cancelled,
+        }
+    }
+
+    fn jpeg_stage(self, stage: JpegFitStage) {
+        if let Self::Fit { observe, .. } = self {
+            observe(stage);
         }
     }
 }
@@ -326,7 +368,9 @@ fn pixels(
         return Err(MediaError::Cancelled);
     }
     let mut pixels = if jpeg_preview {
-        jpeg::preview(bytes, decoder, orientation, &cancelled)?
+        let image = jpeg::preview(bytes, decoder, orientation, read)?;
+        read.jpeg_stage(JpegFitStage::Oriented);
+        image
     } else {
         if input.len() != bytes.len() {
             decoder = pixel_decoder(bytes)?;
@@ -399,7 +443,11 @@ fn pixels(
             return finish_pixels(pixels, None, &cancelled).map(NativePixels::Rgba);
         }
     }
-    finish_pixels(pixels, profile.as_deref(), &cancelled).map(NativePixels::Rgba)
+    let finished = finish_pixels(pixels, profile.as_deref(), &cancelled)?;
+    if jpeg_preview {
+        read.jpeg_stage(JpegFitStage::ColorReady);
+    }
+    Ok(NativePixels::Rgba(finished))
 }
 
 fn finish_pixels(
@@ -1135,6 +1183,40 @@ mod tests {
     }
 
     #[test]
+    fn jpeg_fit_reports_completed_stages_until_cancellation() {
+        use JpegFitStage::*;
+        let mut bytes = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut bytes)
+            .encode(
+                &[32, 110, 192].repeat(32),
+                8,
+                4,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        let stages = std::cell::RefCell::new(Vec::new());
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let observe = |stage| {
+            stages.borrow_mut().push(stage);
+            stop.store(stage == Decoded, std::sync::atomic::Ordering::Relaxed);
+        };
+        let frame = selected_preview_pixels(&bytes, None, || false, observe).unwrap();
+        assert_eq!(frame, preview_pixels(&bytes, None).unwrap());
+        assert_eq!(
+            stages.take(),
+            [DecodeStarted, Decoded, Resized, Oriented, ColorReady]
+        );
+        let result = selected_preview_pixels(
+            &bytes,
+            None,
+            || stop.load(std::sync::atomic::Ordering::Relaxed),
+            observe,
+        );
+        assert!(matches!(result, Err(MediaError::Cancelled)));
+        assert_eq!(stages.take(), [DecodeStarted, Decoded]);
+    }
+
+    #[test]
     fn jpeg_fit_keeps_complete_pixels_for_grayscale_and_native_fallback() {
         use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
         for (color, channels) in [(ExtendedColorType::L8, 1), (ExtendedColorType::Rgb8, 3)] {
@@ -1175,7 +1257,8 @@ mod tests {
             let profile =
                 crate::formats::jpeg::color::resolve(&bytes, decoder.icc_profile().unwrap())
                     .unwrap();
-            let frame = jpeg::preview(&bytes, decoder, orientation, &|| false).unwrap();
+            let frame = jpeg::preview(&bytes, decoder, orientation, DecodeCheck::Single(&|| false))
+                .unwrap();
             let reference = finish_pixels(frame, profile.as_deref(), &|| false).unwrap();
             let actual = preview_pixels(&bytes, None).unwrap();
             assert!(actual == reference, "{name}");

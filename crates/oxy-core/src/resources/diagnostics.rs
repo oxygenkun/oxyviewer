@@ -267,6 +267,12 @@ impl LoupeRegionStage {
 }
 
 impl LoupeStage {
+    pub fn jpeg_fit(selection: usize, stage: oxy_media::JpegFitStage) {
+        super::preview::trace::record(|| {
+            format!("event=loupe_stage id=full-{selection} stage=BaseJpeg{stage:?}")
+        });
+    }
+
     pub fn record(self, selection: usize) {
         super::preview::trace::record(|| {
             format!("event=loupe_stage id=full-{selection} stage={self:?}")

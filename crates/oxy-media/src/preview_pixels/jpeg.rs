@@ -95,12 +95,15 @@ pub(super) fn preview(
     bytes: &[u8],
     decoder: impl ImageDecoder,
     orientation: Orientation,
-    cancelled: &impl Fn() -> bool,
+    read: super::DecodeCheck<'_>,
 ) -> Result<RgbaImage, MediaError> {
+    use super::JpegFitStage;
+    let cancelled = &read.cancellation();
     let (width, height) = decoder.dimensions();
     let source = EncodedDimensions((width, height).into());
     let oversized = decoder.total_bytes() > MAX_DECODE_BYTES;
     drop(decoder);
+    read.jpeg_stage(JpegFitStage::DecodeStarted);
     let image = if oversized {
         // The portable decoder owns a copy of the input and would allocate
         // the complete raster. Never fall back to it for oversized originals.
@@ -118,7 +121,10 @@ pub(super) fn preview(
             Err(_) => DynamicImage::from_decoder(super::pixel_decoder(bytes)?)?,
         }
     };
-    present(image, orientation, cancelled)
+    read.jpeg_stage(JpegFitStage::Decoded);
+    present(image, orientation, cancelled, || {
+        read.jpeg_stage(JpegFitStage::Resized);
+    })
 }
 
 pub(super) fn reduced_base(
@@ -136,13 +142,14 @@ pub(super) fn reduced_base(
     } else {
         libjpeg::decode_cancellable(bytes, plan, cancelled)?
     };
-    present(image, orientation, cancelled)
+    present(image, orientation, cancelled, || {})
 }
 
 fn present(
     image: DynamicImage,
     orientation: Orientation,
     cancelled: &impl Fn() -> bool,
+    resized: impl FnOnce(),
 ) -> Result<RgbaImage, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
@@ -151,6 +158,7 @@ fn present(
     // With no content rectangle the long-edge fit is invariant under EXIF.
     // Resize first so portrait previews never rotate the full camera raster.
     let mut image = fit_preview(image, cancelled)?;
+    resized();
     if cancelled() {
         return Err(MediaError::Cancelled);
     }

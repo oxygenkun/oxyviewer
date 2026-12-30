@@ -1418,6 +1418,11 @@ macOS 的 `/usr/bin/time -l` 若同时记录了 `peakRssBytes` 和 `peakFootprin
 
 同一报告可[分解 GPUI 首次请求原尺寸区域的等待](research/2026-12-29-loupe-pan.md#timing-the-first-native-window)。
 `baseReadMs` 包含主图资源的物化与来源复核，可能命中内存。
+[普通 RGB JPEG 适屏图](research/2026-12-30-gpui-focus.md#timing-a-fitted-jpeg-before-ui-delivery)在
+`timeline[].jpegFit` 中单列 `decodeMs`、`resizeMs`、`orientationRgbaMs` 和 `colorMs`。
+方向变换和 RGBA 展开可能一次完成。`bytesToDecodeMs` 从字节就绪到解码开始，
+`colorToBaseMs` 含 BGRA 转换、近期缓存处理和交付。缺外部端点时对应项为 null。
+不完整、冲突、分页解码和复用已解码像素的选择均不推算内部耗时。
 `baseBytesToPageSourceMs` 包含分页来源准备和可选的机内临时预览。
 `pageSourceHandoffMs` 从工作线程发出分页来源算到主线程接收。
 三项可能与输入和窗口启动重叠，不能再加到响应时间上。

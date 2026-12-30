@@ -1922,6 +1922,48 @@ test("never borrows viewport coverage or page timings from an ambiguous or unrel
   assert.deepEqual(overlap.timeline[0].views.map(v => v.elapsedMs), [null, null]);
 });
 
+const fitJpeg = [
+  stage(1, 600, "BaseJpegDecodeStarted"), stage(1, 4600, "BaseJpegDecoded"),
+  stage(1, 6850, "BaseJpegResized"), stage(1, 7500, "BaseJpegOriented"),
+  stage(1, 7650, "BaseJpegColorReady"),
+];
+
+test("times JPEG Fit processing per selection, leaving unobserved handoffs unknown", () => {
+  const capture = JSON.parse(windowReport);
+  capture.samples[0].trace = [
+    stage(1, 100, "Selected"), stage(1, 300, "BaseBytesReady"), ...fitJpeg.toReversed(),
+    stage(1, 8150, "BaseReady"), stage(1, 8300, "SelectionEnded"),
+    stage(2, 8400, "Selected"), ...fitJpeg.map(line => line.replace("full-1", "full-2").replace(/us=\d+/, "us=8500")),
+    stage(3, 9000, "Selected"), stage(3, 9100, "BaseReady"), "preview_trace dropped=0",
+  ];
+  const [first, next, legacy] = gpuiZoomReport([JSON.stringify(capture)]).sessions[0].timeline;
+  assert.deepEqual(first.jpegFit, { bytesToDecodeMs: 0.3, decodeMs: 4, resizeMs: 2.25,
+    orientationRgbaMs: 0.65, colorMs: 0.15, colorToBaseMs: 0.5 });
+  assert.deepEqual(next.jpegFit, { bytesToDecodeMs: null, decodeMs: 0, resizeMs: 0,
+    orientationRgbaMs: 0, colorMs: 0, colorToBaseMs: null });
+  assert.ok(!("jpegFit" in legacy));
+});
+
+test("omits ambiguous, incomplete or contradictory JPEG Fit timings without losing zoom results", () => {
+  const start = stage(1, 100, "Selected");
+  const partial = fitJpeg.slice(0, -1);
+  for (const rows of [
+    partial, [...partial, stage(2, 7650, "BaseJpegColorReady")],
+    [...fitJpeg, fitJpeg[2]], [...fitJpeg, start], [...fitJpeg, stage(1, 7651, "SelectionEnded"), stage(1, 7700, "BaseReady")],
+    [...fitJpeg, stage(1, 601, "BaseBytesReady")], [...fitJpeg, stage(1, 7649, "BaseReady")],
+    [...fitJpeg, stage(1, 300, "BaseBytesReady"), stage(1, 301, "BaseBytesReady")],
+    [...partial, stage(1, 7499, "BaseJpegColorReady")], [...partial, stage(1, 2 ** 53, "BaseJpegColorReady")],
+    [...partial, stage(1, "bad", "BaseJpegColorReady")], [...partial, fitJpeg.at(-1) + " us=8000"],
+    [stage(1, 99, "BaseJpegDecodeStarted"), ...fitJpeg.slice(1)],
+  ]) {
+    const report = gpuiZoomReport([[log, start, ...rows, "preview_trace dropped=0"].join("\n")]);
+    assert.equal(report.sessions[0].timeline?.[0].jpegFit, undefined);
+    assert.equal(report.total.viewport.count, 4);
+  }
+  const lost = gpuiZoomReport([[log, start, ...fitJpeg, "preview_trace dropped=1"].join("\n")]);
+  assert.equal(lost.sessions[0].timeline, null);
+});
+
 test("times the first accepted JPEG window without including a replaced job or later pan", () => {
   const trace = [
     stage(1, 100, "BaseReadStarted"), stage(1, 800, "BaseBytesReady"),

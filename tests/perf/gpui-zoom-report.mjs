@@ -446,6 +446,9 @@ function viewTimeline(pair, tracksLayers, readyAtInput) {
 const pixelStages = ["FullReadStarted", "FullValidationStarted", "FullBytesReady", "FullDecodeStarted", "FullPixelsReady"];
 const tileStages = ["FirstTileSent", "CenteredFocusSent", "CenteredViewportSent", "FullTilesSent"];
 const artifactStages = [...pixelStages, ...tileStages];
+const jpegFitStages = ["BaseJpegDecodeStarted", "BaseJpegDecoded", "BaseJpegResized", "BaseJpegOriented", "BaseJpegColorReady"];
+const baseStages = ["Selected", "BaseReadStarted", "BaseBytesReady", ...jpegFitStages, "BaseReady", "SelectionEnded"];
+const plainStage = /^preview_trace us=\d+ event=loupe_stage id=full-\d+ stage=\w+$/;
 
 // Capacity is sampled once, while the input and returned pixels coexist.
 // A prepared tile is moved into the viewer, so never add its bytes twice.
@@ -505,13 +508,13 @@ function loupeRequests(trace, measurements) {
     }
     if (kind === "full" && event === "loupe_stage") {
       const stage = / stage=(\w+)(?: |$)/.exec(line)?.[1];
-      if (pair.strip && (stage === "Selected" || tileStages.includes(stage)) &&
-          !/^preview_trace us=\d+ event=loupe_stage id=full-\d+ stage=\w+$/.test(line)) pair.strip = null;
+      if (pair.strip && (stage === "Selected" || tileStages.includes(stage)) && !plainStage.test(line)) pair.strip = null;
+      const base = baseStages.includes(stage);
+      if (base && !plainStage.test(line)) pair.invalidJpegFit = true;
       const layer = /^First(Photo|Thumbnail|Interim|Full)Layer$/.exec(stage)?.[1];
-      if (!layer && !artifactStages.includes(stage) &&
-        !["Selected", "BaseReady", "ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy",
-        "FirstTileMerged", "FirstZoomTileLayer", "FullMerged", "OriginalAsFull", "SelectionEnded", "FullWorkerEnded",
-        "BaseReadStarted", "BaseBytesReady", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
+      if (!base && !layer && !artifactStages.includes(stage) &&
+        !["ZoomInput", "ResponseProxy", "FocusProxy", "ViewportProxy", "FirstTileMerged", "FirstZoomTileLayer",
+        "FullMerged", "OriginalAsFull", "FullWorkerEnded", "PageSourceReady", "PageSourceMerged"].includes(stage)) continue;
       // These layers are mutually exclusive. Even two different types
       // invalidate the sample, regardless of the order of the trace lines.
       const key = layer ? "FirstLayer" : stage;
@@ -681,6 +684,20 @@ function tiffStripDelivery(pair, at) {
   };
 }
 
+// Only a complete Fit conversion identifies these phases. The read and UI
+// handoffs may be absent, but must bracket the same conversion if recorded.
+function jpegFitDelivery(pair) {
+  if (pair.invalidJpegFit || !jpegFitStages.every(key => key in pair)) return;
+  const times = baseStages.filter(key => key in pair).map(key => pair[key]);
+  if (!times.every((us, i) => Number.isSafeInteger(us) && (!i || times[i - 1] <= us))) return;
+  const [start, decoded, resized, oriented, color] = jpegFitStages.map(key => pair[key]);
+  return {
+    bytesToDecodeMs: elapsedMs(pair.BaseBytesReady, start), decodeMs: elapsedMs(start, decoded),
+    resizeMs: elapsedMs(decoded, resized), orientationRgbaMs: elapsedMs(resized, oriented),
+    colorMs: elapsedMs(oriented, color), colorToBaseMs: elapsedMs(color, pair.BaseReady),
+  };
+}
+
 function artifactDelivery(pair, at) {
   if (!artifactStages.some(key => key in pair)) return undefined;
   // Validation of an existing buffer and reading another one are exclusive.
@@ -764,6 +781,7 @@ function timeline(results, requests, trace, senders) {
     const heif = at("heif") === null ? null : native.heif.get("full-" + selection);
     const neighbors = neighborTimeline(native.neighborProducers?.get(selection), pair.Selected, pair.SelectionEnded);
     const cancelled = cancelledRegions(pair);
+    const jpegFit = jpegFitDelivery(pair);
     const artifact = "strip" in pair ? undefined : artifactDelivery(pair, at);
     const tiffStrip = tiffStripDelivery(pair, at);
     const summary = observedTileQueue(pair);
@@ -783,6 +801,7 @@ function timeline(results, requests, trace, senders) {
       },
       ...(tracked && { fullWorkerAfterLeaveMs: ended === null || worker === null ? null :
         elapsedMs(pair.SelectionEnded, Math.max(pair.SelectionEnded, pair.FullWorkerEnded)) }),
+      ...(jpegFit && { jpegFit }),
       ...(artifact && { artifact }),
       ...(tiffStrip && { tiffStrip }),
       ...(summary && { tileQueue: summary.queue }),

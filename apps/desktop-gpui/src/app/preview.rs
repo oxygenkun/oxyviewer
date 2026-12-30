@@ -238,7 +238,9 @@ pub fn load(
     };
     let pixels = reduced
         .unwrap_or_else(|| {
-            oxy_media::preview_pixels_cancellable(&bytes, result.geometry, cancelled)
+            oxy_media::selected_preview_pixels(&bytes, result.geometry, cancelled, |stage| {
+                LoupeStage::jpeg_fit(request.id, stage);
+            })
         })
         .map_err(|e| e.to_string())?;
     drop(bytes);
