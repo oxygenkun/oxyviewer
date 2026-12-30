@@ -386,6 +386,8 @@ UI 每批仍最多合并 6 项。最后一条[完成消息](research/2026-12-29-
 不携带像素，可排在所有瓦片之后的空槽位中。通道满 24 项仍等待，不能越过瓦片。
 队列满时，切换选择、关闭接收端和退出都能结束发送等待。
 开启追踪才在成功发送后[按队尾的实际像素尺寸采样](research/2026-12-30-gpui-return.md#measuring-pending-full-tiles)。
+[发送前的容量](research/2026-12-30-gpui-return.md#before-sending-a-tile)只合并同一时刻仍在队列和工作线程中持有的缓冲。
+取消可以发生在首块发出前。不要把预制或原生交接的像素作为新分配，也不要与成功发送后的值相加。
 每批交付仅记录一条汇总。保留未取瓦片的字节数即可，不持有额外图像。采样值不含已取走但尚未合并的像素。
 
 macOS 的 GPUI [整帧锐化 HIF](research/2026-12-29-heif-delivery.md#sharing-the-metal-display-frame)
@@ -461,6 +463,7 @@ macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.m
 [每块转换前](research/2026-12-29-gpui-window.md#losing-space-while-converting-a-neighbor)按实际方向和尺寸复核余额。
 [所有返回 RGB 的远邻](research/2026-12-30-gpui-neighbors.md#rgb-memory-during-predecode)还须计入压缩输入与源图的实际分配容量。
 最近一张仍按整张 BGRA 复核。
+[同时持有的输入、RGB 和 BGRA 容量](research/2026-12-30-gpui-return.md#buffers-during-neighbor-preparation)仅在预制追踪中按最后完成的一块记录，不能当作长期缓存或进程驻留量。
 空间不足只跳过该图，释放局部结果，允许下一张较小的候选继续。失效代次结束整批。
 切到网格新选项或图库视频时，[旧选片的适屏帧](research/2026-12-29-grid-work.md#rechecking-the-shared-preview-budget)
 即使已经开始打包也不能再写入近期缓存。只撤销旧写入，已缓存的访问记录仍可复用。

@@ -454,22 +454,30 @@ function loupeRequests(trace, measurements) {
   return requests;
 }
 
-// Queue occupancy immediately after successful tile sends. Samples can
-// outlive selection changes. A second stream on the same ID is ambiguous.
+// The queue payload after a send and the capacities held before attempting
+// a send are separate peaks. A second stream on the same ID is ambiguous.
 function observedTileQueue(pair) {
   if (!pair.queueLine) return;
-  const fields = /^preview_trace us=(\d+) event=loupe_tile_queue id=full-\d+ slots=(6|24) sent=(\d+) peak_bytes=(\d+) tiles_at_peak=(\d+) last_bytes=(\d+) last_tiles=(\d+)$/.exec(pair.queueLine);
+  const fields = /^preview_trace us=(\d+) event=loupe_tile_queue id=full-\d+ slots=(6|24) sent=(\d+) peak_bytes=(\d+) tiles_at_peak=(\d+) last_bytes=(\d+) last_tiles=(\d+)(?: queued_capacity=(\d+) queued_tiles=(\d+) worker_capacity=(\d+))?$/.exec(pair.queueLine);
   if (!fields) return;
-  const values = fields.slice(1).map(Number);
+  const values = fields.slice(1).filter(value => value !== undefined).map(Number);
   if (!values.every(Number.isSafeInteger)) return;
-  const [us, slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles] = values;
-  if (!sent || elapsedMs(pair.Selected, us) === null ||
+  const [us, slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles,
+    queuedCapacity, queuedTiles, workerCapacity] = values;
+  if (elapsedMs(pair.Selected, us) === null ||
       ("FullWorkerEnded" in pair && elapsedMs(us, pair.FullWorkerEnded) === null)) return;
   const tileBytes = (slots === 6 ? 1024 : 512) ** 2 * 4;
   const fits = (bytes, tiles) => tiles <= Math.min(slots, sent) &&
     bytes % 4 === 0 && bytes >= 4 * tiles && bytes <= tileBytes * tiles;
   if (lastBytes > peakBytes || !fits(peakBytes, tilesAtPeak) || !fits(lastBytes, lastTiles)) return;
-  return { slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles };
+  const queue = { slots, sent, peakBytes, tilesAtPeak, lastBytes, lastTiles };
+  if (workerCapacity === undefined) return sent ? queue : undefined;
+  const totalCapacity = queuedCapacity + workerCapacity;
+  if (!Number.isSafeInteger(totalCapacity) || totalCapacity < peakBytes || workerCapacity < 4 ||
+      queuedTiles > Math.min(slots, sent) || queuedCapacity < queuedTiles * 4 ||
+      (!queuedTiles && queuedCapacity)) return;
+  queue.beforeSend = { queuedCapacity, queuedTiles, workerCapacity, totalCapacity };
+  return queue;
 }
 
 // The producer can stop after the focus group. These timestamps describe
@@ -630,10 +638,26 @@ function timeline(results, requests, trace, senders) {
   });
 }
 
+// Only RGB conversion that reached a tile has three simultaneous capacities.
+function neighborPreparation(row) {
+  const { prepare_encoded_bytes: encodedBytes, prepare_rgb_bytes: rgbBytes,
+    prepare_bgra_bytes: bgraBytes, prepare_status: status } = row;
+  if ([encodedBytes, rgbBytes, bgraBytes, status].every(v => v === undefined)) return;
+  const totalBytes = encodedBytes + rgbBytes + bgraBytes;
+  if (![encodedBytes, rgbBytes, bgraBytes, totalBytes].every(v => Number.isSafeInteger(v) && v > 0) ||
+      !["complete", "cancelled", "skipped", "error"].includes(status) || "handed_to" in row ||
+      !Number.isSafeInteger(row.source_bytes) || encodedBytes < row.source_bytes ||
+      row.pixel_bytes !== (status === "complete" ? bgraBytes : 0)) {
+    throw new Error("Invalid neighbor preparation");
+  }
+  return { status, encodedBytes, rgbBytes, bgraBytes, totalBytes };
+}
+
 // Attribute conversion to the selection that requested it, even when the
 // worker finishes after leave. A returned buffer is not evidence of a hit.
 function neighborDecodes(measurements, count) {
   const grouped = new Map();
+  const preparations = [];
   const joined = new Map();
   const senders = new Map();
   // The two workers can report in either order. Pair them before grouping by delay.
@@ -656,6 +680,8 @@ function neighborDecodes(measurements, count) {
     }
     const entry = { rank, decodeUs: us, current: current === "true",
       sourceBytes: row.source_bytes ?? null, pixelBytes: row.pixel_bytes ?? null };
+    const preparation = neighborPreparation(row);
+    if (preparation) preparations.push({ selection, rank, ...preparation });
     if ("handed_to" in row) {
       const target = row.handed_to;
       if (!Number.isSafeInteger(target) || target <= selection || target > count || senders.has(target) || entry.current) {
@@ -682,7 +708,7 @@ function neighborDecodes(measurements, count) {
       if (!entry.current) entry.handoff ??= "unconfirmed";
     }
   }
-  return { grouped, joined, senders };
+  return { grouped, joined, senders, preparations };
 }
 
 function neighborWork(rows) {
@@ -807,7 +833,9 @@ function selections(measurements, run, scenario, {
   if (!Number.isSafeInteger(count) || count < 1 || events.length < minimum) {
     throw new Error(`Run ${run}: missing or duplicate zoom events`);
   }
-  const { grouped: neighbors, joined, senders } = neighborDecodes(measurements, count);
+  const { grouped: neighbors, joined, senders, preparations } = neighborDecodes(measurements, count);
+  // Earlier selections in a rapid sequence have no zoom sample of their own.
+  if (preparations.length) resources = { ...resources, neighborPreparations: preparations };
   const shared = new Set(measurements.filter(row => row.original === "shared").map(row => row.selection));
   // Only a selected Full consuming the pixels is a hit. Older markers had no selection ID.
   const predecoded = new Set(measurements.filter(row => row.predecoded === "hit").map(row => row.selection));

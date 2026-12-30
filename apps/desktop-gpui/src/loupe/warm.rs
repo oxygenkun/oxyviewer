@@ -156,15 +156,53 @@ pub(crate) enum Pixels {
     },
 }
 
+/// Capacities held together while converting one neighbor, before publication.
+#[derive(Default)]
+pub(crate) struct PreparationTrace {
+    encoded: usize,
+    rgb: usize,
+    bgra: usize,
+}
+
+impl PreparationTrace {
+    pub(crate) fn fields(self, result: &Result<Option<Pixels>, oxy_media::MediaError>) -> String {
+        if self.bgra == 0 {
+            return String::new();
+        }
+        let status = match result {
+            Ok(Some(_)) => "complete",
+            Ok(None) => "skipped",
+            Err(oxy_media::MediaError::Cancelled) => "cancelled",
+            Err(_) => "error",
+        };
+        format!(
+            " prepare_encoded_bytes={} prepare_rgb_bytes={} prepare_bgra_bytes={} prepare_status={status}",
+            self.encoded, self.rgb, self.bgra
+        )
+    }
+}
+
 impl Pixels {
-    // RGB already needs a destination to expand into. Write the final CPU
-    // frames once, without retaining any GPUI IDs or duplicating RGBA inputs.
-    // No space skips this candidate. A lost generation ends the entire batch.
+    #[cfg(test)]
     pub(crate) fn prepare(
         source: NativePixels,
         kind: AssetKind,
         rank: usize,
         encoded_capacity: usize,
+        available: impl FnMut() -> Option<usize>,
+    ) -> Result<Option<Self>, oxy_media::MediaError> {
+        Self::prepare_with_trace(source, kind, rank, encoded_capacity, None, available)
+    }
+
+    // RGB already needs a destination to expand into. Write the final CPU
+    // frames once, without retaining any GPUI IDs or duplicating RGBA inputs.
+    // No space skips this candidate. A lost generation ends the entire batch.
+    pub(crate) fn prepare_with_trace(
+        source: NativePixels,
+        kind: AssetKind,
+        rank: usize,
+        encoded_capacity: usize,
+        mut trace: Option<&mut PreparationTrace>,
         mut available: impl FnMut() -> Option<usize>,
     ) -> Result<Option<Self>, oxy_media::MediaError> {
         let rgb_capacity = match &source {
@@ -190,6 +228,15 @@ impl Pixels {
             let frame = source.bgra_frame(x, y, w, h)?;
             bytes += frame.buffer().as_raw().capacity();
             frames.push(Some(frame));
+            // Both inputs stay live and the frame list only grows. The last
+            // completed tile captures the peak even when the next one stops.
+            if let Some(sample) = trace.as_deref_mut() {
+                *sample = PreparationTrace {
+                    encoded: encoded_capacity,
+                    rgb: rgb_capacity,
+                    bgra: bytes,
+                };
+            }
         }
         Ok(Some(Self::Tiles {
             size,
@@ -522,11 +569,19 @@ mod tests {
             let expected = image::DynamicImage::ImageRgb8(expected).into_rgba8();
             let size = expected.dimensions();
             let generation = cache.begin(std::slice::from_ref(&path));
-            let prepared = Pixels::prepare(source, AssetKind::Jpeg, 0, 0, || {
-                cache.available(generation)
-            })
-            .unwrap()
-            .unwrap();
+            let mut trace = PreparationTrace::default();
+            let prepared = Pixels::prepare_with_trace(
+                source,
+                AssetKind::Jpeg,
+                0,
+                b"same".len(),
+                Some(&mut trace),
+                || cache.available(generation),
+            );
+            assert_eq!(trace.rgb, rgb.as_raw().len());
+            assert_eq!(trace.bgra, expected.as_raw().len());
+            assert!(trace.fields(&prepared).ends_with("prepare_status=complete"));
+            let prepared = prepared.unwrap().unwrap();
             assert_eq!(prepared.dimensions(), size);
             let Pixels::Tiles { ref frames, .. } = prepared else {
                 panic!("expected tiles")
@@ -559,19 +614,67 @@ mod tests {
     fn preparing_neighbors_stops_between_tiles_and_keeps_rgba_in_place() {
         let started = std::cell::Cell::new(false);
         let rgb = NativePixels::Rgb(image::RgbImage::new(1025, 1));
-        assert!(matches!(
-            Pixels::prepare(rgb, AssetKind::Jpeg, 0, 0, || (!started.replace(true))
-                .then_some(LIMIT)),
-            Err(oxy_media::MediaError::Cancelled)
-        ));
+        let mut trace = PreparationTrace::default();
+        let cancelled =
+            Pixels::prepare_with_trace(rgb, AssetKind::Jpeg, 0, 3, Some(&mut trace), || {
+                (!started.replace(true)).then_some(LIMIT)
+            });
+        assert_eq!(trace.bgra, 1024 * 4);
+        assert!(
+            trace
+                .fields(&cancelled)
+                .ends_with("prepare_status=cancelled")
+        );
+        assert!(matches!(cancelled, Err(oxy_media::MediaError::Cancelled)));
         let rgba = image::RgbaImage::new(8, 9);
         let original = rgba.as_ptr();
-        let warm = Pixels::prepare(NativePixels::Rgba(rgba), AssetKind::Raw, 0, 0, || {
-            Some(LIMIT)
-        })
-        .unwrap()
-        .unwrap();
+        let mut trace = PreparationTrace::default();
+        let warm = Pixels::prepare_with_trace(
+            NativePixels::Rgba(rgba),
+            AssetKind::Raw,
+            0,
+            3,
+            Some(&mut trace),
+            || Some(LIMIT),
+        );
+        assert!(trace.fields(&warm).is_empty());
+        let warm = warm.unwrap().unwrap();
         assert!(matches!(warm, Pixels::Source(NativePixels::Rgba(p)) if p.as_ptr() == original));
+    }
+
+    #[test]
+    fn neighbor_preparation_records_only_live_buffers() {
+        let mut encoded = Vec::with_capacity(512);
+        encoded.extend_from_slice(b"input");
+        for allowed in [0, 2] {
+            let mut bytes = Vec::with_capacity(4097 * 3 + 128);
+            bytes.resize(4097 * 3, 1);
+            let rgb = bytes.capacity();
+            let image = image::RgbImage::from_raw(4097, 1, bytes).unwrap();
+            let mut trace = PreparationTrace::default();
+            let mut available = std::iter::repeat_n(LIMIT, allowed);
+            let skipped = Pixels::prepare_with_trace(
+                NativePixels::Rgb(image),
+                AssetKind::Jpeg,
+                1,
+                encoded.capacity(),
+                Some(&mut trace),
+                || Some(available.next().unwrap_or(0)),
+            );
+            assert!(matches!(skipped, Ok(None)));
+            let fields = trace.fields(&skipped);
+            if allowed == 0 {
+                assert!(fields.is_empty());
+            } else {
+                assert_eq!(
+                    fields,
+                    format!(
+                        " prepare_encoded_bytes={} prepare_rgb_bytes={rgb} prepare_bgra_bytes=8192 prepare_status=skipped",
+                        encoded.capacity()
+                    )
+                );
+            }
+        }
     }
 
     #[test]

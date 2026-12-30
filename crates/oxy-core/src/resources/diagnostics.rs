@@ -107,12 +107,27 @@ impl LoupePixelStorage {
     }
 }
 
-/// One Full worker sends pixels in FIFO order. Record the observed tail
-/// after successful sends, without retaining an image or querying the UI.
+#[derive(Default)]
+struct TileSize {
+    bytes: usize,
+    capacity: usize,
+}
+
+#[derive(Default)]
+struct BeforeSend {
+    queued: usize,
+    tiles: usize,
+    worker: usize,
+}
+
+/// One Full worker sends pixels in FIFO order. Observe the payload after
+/// each send and the live buffer capacities just before attempting it.
 pub struct LoupeTileQueue {
     selection: usize,
     slots: usize,
-    tail: std::collections::VecDeque<usize>,
+    tail: std::collections::VecDeque<TileSize>,
+    next: TileSize,
+    before_send: BeforeSend,
     sent: usize,
     peak_bytes: usize,
     tiles_at_peak: usize,
@@ -128,25 +143,52 @@ impl LoupeTileQueue {
             selection,
             slots,
             tail: std::collections::VecDeque::with_capacity(slots),
+            next: TileSize::default(),
+            before_send: BeforeSend::default(),
             sent: 0,
             peak_bytes: 0,
             tiles_at_peak: 0,
         }
     }
 
+    /// A full channel can leave a ready tile on the producer. Include it
+    /// even if cancellation prevents delivery. A receiver may have taken
+    /// more tiles since the previous successful send.
+    pub fn ready(&mut self, depth: usize, width: u32, height: u32, capacity: usize) {
+        self.next = TileSize {
+            bytes: width as usize * height as usize * 4,
+            capacity,
+        };
+        let tiles = depth.min(self.tail.len());
+        let queued = self
+            .tail
+            .iter()
+            .rev()
+            .take(tiles)
+            .map(|t| t.capacity)
+            .sum::<usize>();
+        if queued + capacity > self.before_send.queued + self.before_send.worker {
+            self.before_send = BeforeSend {
+                queued,
+                tiles,
+                worker: capacity,
+            };
+        }
+    }
+
     /// A non-pixel Begin may precede the first tile. Between sends only
     /// the receiver can remove messages. The suffix length is therefore
     /// bounded by both the observed depth and the known remaining pixels.
-    pub fn sent(&mut self, depth: usize, width: u32, height: u32) {
+    pub fn sent(&mut self, depth: usize) {
         self.sent += 1;
         let remaining = depth.saturating_sub(1);
         while self.tail.len() > remaining {
             self.tail.pop_front();
         }
         if depth > 0 {
-            self.tail.push_back(width as usize * height as usize * 4);
+            self.tail.push_back(std::mem::take(&mut self.next));
         }
-        let bytes = self.tail.iter().sum();
+        let bytes = self.tail.iter().map(|t| t.bytes).sum();
         if bytes > self.peak_bytes {
             self.peak_bytes = bytes;
             self.tiles_at_peak = self.tail.len();
@@ -156,17 +198,20 @@ impl LoupeTileQueue {
 
 impl Drop for LoupeTileQueue {
     fn drop(&mut self) {
-        if self.sent > 0 {
+        if self.before_send.worker > 0 {
             super::preview::trace::record(|| {
                 format!(
-                    "event=loupe_tile_queue id=full-{} slots={} sent={} peak_bytes={} tiles_at_peak={} last_bytes={} last_tiles={}",
+                    "event=loupe_tile_queue id=full-{} slots={} sent={} peak_bytes={} tiles_at_peak={} last_bytes={} last_tiles={} queued_capacity={} queued_tiles={} worker_capacity={}",
                     self.selection,
                     self.slots,
                     self.sent,
                     self.peak_bytes,
                     self.tiles_at_peak,
-                    self.tail.iter().sum::<usize>(),
-                    self.tail.len()
+                    self.tail.iter().map(|t| t.bytes).sum::<usize>(),
+                    self.tail.len(),
+                    self.before_send.queued,
+                    self.before_send.tiles,
+                    self.before_send.worker
                 )
             });
         }
@@ -294,13 +339,21 @@ mod tests {
     #[test]
     fn tile_queue_tracks_edge_sizes_and_ignores_the_begin_message() {
         let mut queue = LoupeTileQueue::new(1, 6);
-        queue.sent(2, 1024, 1024); // Begin is still in the queue.
+        let full = 1024 * 4096;
+        queue.ready(1, 1024, 1024, full); // Begin is still in the queue.
+        assert_eq!(queue.before_send.tiles, 0);
+        queue.sent(2);
         assert_eq!(queue.tiles_at_peak, 1);
-        queue.sent(2, 16, 1024);
+        queue.ready(2, 16, 1024, 16 * 4096 + 128);
+        queue.sent(2);
         assert_eq!((queue.peak_bytes, queue.tiles_at_peak), (1040 * 4096, 2));
-        queue.sent(2, 8, 32); // The first tile has left.
-        assert_eq!(queue.tail, [16 * 4096, 8 * 32 * 4]);
-        queue.sent(0, 1024, 1024); // Already received.
+        queue.ready(1, 8, 32, 8 * 32 * 4); // The first tile has left.
+        queue.sent(2);
+        assert_eq!(queue.before_send.queued, full);
+        assert_eq!(queue.before_send.worker, 16 * 4096 + 128);
+        queue.ready(2, 1024, 1024, full);
+        assert_eq!(queue.before_send.queued, 16 * 4096 + 128 + 8 * 32 * 4);
+        queue.sent(0); // Already received.
         assert!(queue.tail.is_empty());
         assert_eq!(queue.sent, 4);
         assert_eq!((queue.peak_bytes, queue.tiles_at_peak), (1040 * 4096, 2));
@@ -310,12 +363,28 @@ mod tests {
     fn tile_queue_preserves_the_byte_limit_for_both_tile_sizes() {
         for (slots, edge) in [(6, 1024), (24, 512)] {
             let mut queue = LoupeTileQueue::new(1, slots);
+            let size = (edge * edge * 4) as usize;
             for sent in 1..=slots * 2 {
-                queue.sent(sent.min(slots), edge, edge);
+                queue.ready((sent - 1).min(slots), edge, edge, size);
+                queue.sent(sent.min(slots));
             }
             assert_eq!(queue.tiles_at_peak, slots);
             assert_eq!(queue.peak_bytes, 24 * 1024 * 1024);
+            assert_eq!(queue.before_send.queued, queue.peak_bytes);
+            assert_eq!(queue.before_send.tiles, slots);
+            assert_eq!(queue.before_send.worker, size);
         }
+    }
+
+    #[test]
+    fn tile_queue_counts_a_cancelled_worker_tile_without_claiming_a_send() {
+        let mut queue = LoupeTileQueue::new(1, 6);
+        queue.ready(0, 16, 16, 1024);
+        assert_eq!(queue.before_send.worker, 1024);
+        assert_eq!(queue.before_send.queued, 0);
+        assert_eq!(queue.sent, 0);
+        assert_eq!(queue.peak_bytes, 0);
+        assert!(queue.tail.is_empty());
     }
 
     #[test]

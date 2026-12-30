@@ -667,6 +667,29 @@ test("attributes late neighbor conversions to the originating input without infe
   assert.equal(work.superseded.sourceBytes, 100);
 });
 
+test("reports simultaneous neighbor preparation capacities even on cancellation", () => {
+  const decode = "selection=1 neighbor=0 decode_us=75 source_bytes=27 pixel_bytes=48 current=true";
+  const ready = decode + " prepare_encoded_bytes=32 prepare_rgb_bytes=40 prepare_bgra_bytes=48 prepare_status=complete";
+  const partial = ready.replace("pixel_bytes=48", "pixel_bytes=0").replace("complete", "cancelled");
+  const read = (line, scenario = "zoom") => gpuiZoomReport([
+    [scenario === "zoom" ? log : rapidLog, line].join("\n"),
+  ], scenario).sessions[0].resources.neighborPreparations?.[0];
+  assert.equal(read(decode), undefined);
+  const sample = { selection: 1, rank: 0, status: "complete", encodedBytes: 32,
+    rgbBytes: 40, bgraBytes: 48, totalBytes: 120 };
+  assert.deepEqual(read(ready), sample);
+  assert.deepEqual(read(ready, "rapid"), sample);
+  for (const status of ["cancelled", "skipped", "error"]) {
+    assert.deepEqual(read(partial.replace("cancelled", status)), { ...sample, status });
+  }
+  assert.throws(() => read(ready + " handed_to=2"), /Invalid neighbor preparation/);
+  assert.throws(() => read(ready.replace("complete", "unknown")), /Invalid neighbor preparation/);
+  for (const [from, to] of [["32", "26"], ["40", "0"], ["=40", "=9007199254740991"],
+    ["prepare_bgra_bytes=48 ", ""], ["pixel_bytes=48", "pixel_bytes=44"], ["complete", "skipped"]]) {
+    assert.throws(() => read(ready.replace(from, to)), /Invalid neighbor preparation/);
+  }
+});
+
 test("pairs a live neighbor transfer with its Full consumer without counting a cache hit or wasted work", () => {
   const sent = "selection=1 neighbor=0 decode_us=141225 source_bytes=123 pixel_bytes=0 current=false handed_to=2";
   const received = "selection=2 predecoded=joined";
@@ -922,6 +945,25 @@ test("reports only a valid post-send queue sample for the originating selection"
     ["4198400", "9007199254740993"], ["4198400", "4198401"],
     ["last_bytes=4096", "last_bytes=4198404"], ["last_tiles=1", "last_tiles=0"],
   ]) assert.equal(report([queue.replace(from, to)])[0].tileQueue, undefined, from);
+});
+
+test("separates pre-send capacity from post-send payload and keeps a cancelled first tile", () => {
+  const queue = "preview_trace us=160 event=loupe_tile_queue id=full-1 slots=6 sent=6 peak_bytes=25165824 tiles_at_peak=6 last_bytes=25165824 last_tiles=6 queued_capacity=25165824 queued_tiles=6 worker_capacity=4194432";
+  const report = row => gpuiZoomReport([[log, stage(1, 100, "Selected"), row,
+    stage(1, 200, "FullWorkerEnded"), "preview_trace dropped=0"].join("\n")]).sessions[0].timeline[0].tileQueue;
+  const peak = report(queue);
+  assert.equal(peak.peakBytes, 25165824);
+  assert.deepEqual(peak.beforeSend, {
+    queuedCapacity: 25165824, queuedTiles: 6, workerCapacity: 4194432, totalCapacity: 29360256,
+  });
+  const cancelled = queue.replaceAll("=25165824", "=0").replaceAll("=6 ", "=0 ").replace("slots=0", "slots=6");
+  assert.equal(report(cancelled).sent, 0);
+  assert.equal(report(cancelled).beforeSend.totalCapacity, 4194432);
+  for (const [from, to] of [["queued_tiles=6", "queued_tiles=7"], ["queued_capacity=25165824", "queued_capacity=20"],
+    ["4194432", "0"], ["4194432", "9007199254740991"], [" queued_tiles=6", ""]]) {
+    assert.equal(report(queue.replace(from, to)), undefined);
+  }
+  assert.equal(report(cancelled.replace("queued_capacity=0", "queued_capacity=4")), undefined);
 });
 
 test("counts the source and copied tiles together when delivery finishes between two frames", () => {

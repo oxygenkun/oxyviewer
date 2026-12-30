@@ -726,6 +726,7 @@ impl Services {
                     let claimed = consumer.is_some();
                     let mut handed_to = None;
                     let mut pending = None;
+                    let mut preparation = trace.then(crate::loupe::warm::PreparationTrace::default);
                     let pixels = source.and_then(|pixels| {
                         if let Some((owner, tx)) = consumer {
                             if !app.runtime.is_stopping()
@@ -748,11 +749,12 @@ impl Services {
                                 return Ok(None);
                             }
                         }
-                        crate::loupe::warm::Pixels::prepare(
+                        crate::loupe::warm::Pixels::prepare_with_trace(
                             pixels,
                             kind,
                             rank,
                             bytes.capacity(),
+                            preparation.as_mut(),
                             || {
                                 if app.runtime.is_stopping() {
                                     return None;
@@ -767,11 +769,12 @@ impl Services {
                         )
                     });
                     if let Some(start) = start {
+                        let decode_us = start.elapsed().as_micros();
                         let handoff = handed_to
                             .map_or_else(String::new, |owner| format!(" handed_to={owner}"));
+                        let prepared = preparation.map_or_else(String::new, |p| p.fields(&pixels));
                         println!(
-                            "selection={id} neighbor={rank} decode_us={} source_bytes={} pixel_bytes={} current={}{handoff}",
-                            start.elapsed().as_micros(),
+                            "selection={id} neighbor={rank} decode_us={decode_us} source_bytes={} pixel_bytes={} current={}{handoff}{prepared}",
                             bytes.len(),
                             pixels
                                 .as_ref()

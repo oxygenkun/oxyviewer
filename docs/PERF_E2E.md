@@ -1282,6 +1282,12 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 不能推断物理磁盘读取量。`pixelBytes` 是返回缓冲总量，不能推断缓存峰值。
 旧记录缺少某一字节字段时，该组对应总量为 `null`。
 
+`sessions[].resources.neighborPreparations` 按发起的 `selection` 和 `rank` 列出
+[预制瓦片的同时占用](research/2026-12-30-gpui-return.md#buffers-during-neighbor-preparation)，包括快切时跳过的选择。
+`encodedBytes`、`rgbBytes` 和 `bgraBytes` 均为同一时刻的缓冲容量，`totalBytes` 只加这三项。
+`complete` 表示预制完成，是否入缓存或被接手另查。`cancelled`、`skipped`、`error` 可保留中止前的部分。
+未完成首块、原位交接或旧日志没有该项。勿与 `neighborWork`、缓存、发送队列或不同转换的峰值累加。
+
 启用 `OXY_PREVIEW_TRACE=1` 后，GPUI 实窗和离屏的 `resources.decodeBudgets` 与
 `preview-work.mjs` 的 `decodeBudgets` 读取同一份[进程预算快照](research/2026-12-30-browse-pressure.md#overlapping-conversion-reservations)。
 `conversion` 是像素转换池，`pixelInput` 是分析输入池。对照 `byteLimit` 和 `slotLimit`，
@@ -1325,6 +1331,10 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 `slots` 是该次发送上限，`sent` 仅统计成功发送的瓦片。`peakBytes`、`tilesAtPeak` 对应同一次采样，
 `lastBytes`、`lastTiles` 对应最后一次成功发送，取消时也可能有值。接收方在采样前取走的瓦片不计。
 旧日志、追踪丢行、同一选择有多个汇总或尺寸超出上限时不报告。不能把队列与上面的 `delivery` 再相加。
+[发送前](research/2026-12-30-gpui-return.md#before-sending-a-tile)另取 `tileQueue.beforeSend` 中
+`queuedTiles` 块的缓冲容量 `queuedCapacity` 及工作线程手中一块的 `workerCapacity`，
+按两者之和 `totalCapacity` 最大的时刻一起报告。首块在等待发送时取消，`sent` 可为零。
+已预制的瓦片或从 HEIF 移交的帧仍只计一份。旧格式没有 `beforeSend`。
 只改报告时单跑 `node --test --test-name-pattern="valid post-send queue|counts the source and copied tiles" tests/perf/gpui-zoom-report.test.mjs`。
 
 窗口结束记录含 `peak_encoded` 时，`resources.peakEncodedBytes` 表示该会话媒体注册表中

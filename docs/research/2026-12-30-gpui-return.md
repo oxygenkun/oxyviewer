@@ -505,3 +505,55 @@ viewport at 1070.41 ms. No second neighbor transfer in that run.
 The table confirms that both sizes can reach the existing 24 MiB limit.
 The JPEG and TIFF samples were lower. Keep the existing capacity.
 There is no measurement of savings from this instrumentation.
+
+### Before sending a tile
+
+Release quality build `cd8ccf340f63a9c3`, one isolated run of the same
+four-file zoom check. The worker observes the FIFO depth after preparing
+the next frame, before attempting to send it. Keep the capacity of that
+frame and the capacities of the tiles still queued **at the same time**.
+A cancelled send can leave a worker sample even if no tile was sent.
+Only the sizes are retained. The older post-send payload measurement
+still uses actual widths and heights.
+
+| File | Post-send peak MiB | Queued tiles before send | Queued MiB | Worker MiB | Together MiB |
+|---|---:|---:|---:|---:|---:|
+| DSCF1025.JPG | 20 | 5 | 20 | 4 | 24 |
+| nikon_d850.tif | 8.25 | 2 | 8 | 0.25 | 8.25 |
+| DSC00449.HIF | 24 | 24 | 24 | 1 | 25 |
+| 2043.ARW | 24 | 6 | 24 | 4 | 28 |
+
+The 24 MiB limit applies to queued image payload. Decoded frames on the
+sender can account for one more tile without increasing that limit.
+A transfer from prepared tiles or the HEIF store changes ownership.
+It does not imply a fresh allocation. Exclude images already received
+but awaiting merge and any remaining native HEIF store. Do not add this
+sample to a full delivery or to a process measurement.
+
+### Buffers during neighbor preparation
+
+In a separate 500 ms tour, pass DSCF0075.JPG, DSCF1025.JPG,
+nikon_z50.JPG and sony_a7c_r.JPG. The first selection prepared the
+next two. Both were consumed as `Tiles`. Report the largest simultaneous
+capacities of the compressed input, RGB source and completed BGRA
+frames for each conversion. Capture the last successful tile even
+on cancellation. A direct handoff or an RGBA source has no such
+conversion. There is no sample before the first completed tile.
+
+| Position | Encoded bytes | RGB bytes | BGRA bytes | Together bytes |
+|---|---:|---:|---:|---:|
+| DSCF1025.JPG, nearest | 3397566 | 47775744 | 63700992 | 114874302 |
+| nikon_z50.JPG, second | 8975811 | 62005248 | 82673664 | 153654723 |
+
+These observations were at different times. The cache retains only
+the BGRA component. Preparing the Z50 required 67.7 MiB more than
+that component alone. Its 146.5 MiB total exceeds half of the shared
+256 MiB budget. This was a normal-pressure second neighbor. Critical
+pressure would already have stopped that rank. It takes a separate
+check of the nearest candidate to assess critical pressure.
+
+Both runs finished with zero outstanding leases and reads and no trace
+drops. Another build was running on the host, so use the buffer counts
+only. Six saved reports using the previous queue format reproduced
+without changes. The measurements exclude temporary buffers private to
+the decoder, allocator overhead and physical residency.

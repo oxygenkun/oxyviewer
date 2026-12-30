@@ -333,6 +333,14 @@ impl Job {
                     {
                         return Err("Invalid HEIF tile bounds".into());
                     }
+                    if let Some(queue) = &mut queue {
+                        queue.ready(
+                            self.output.len(),
+                            t.width,
+                            t.height,
+                            frame.buffer().as_raw().capacity(),
+                        );
+                    }
                     self.send_bounded(
                         app,
                         selected,
@@ -347,7 +355,7 @@ impl Job {
                         None,
                     )?;
                     if let Some(queue) = &mut queue {
-                        queue.sent(self.output.len(), t.width, t.height);
+                        queue.sent(self.output.len());
                     }
                     count += 1;
                 }
@@ -562,10 +570,13 @@ impl Job {
                 return Err("Cancelled".into());
             }
             let tile = frame(x, y, w, h).map_err(|e| e.to_string())?;
+            if let Some(queue) = &mut queue {
+                queue.ready(self.output.len(), w, h, tile.buffer().as_raw().capacity());
+            }
             let image = Arc::new(RenderImage::new([tile]));
             send(Update::Pixels(Tile { x, y, w, h, image }))?;
             if let Some(queue) = &mut queue {
-                queue.sent(self.output.len(), w, h);
+                queue.sent(self.output.len());
             }
             if index == 0 {
                 LoupeStage::FirstTileSent.record(id);
