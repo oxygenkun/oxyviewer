@@ -4,6 +4,7 @@ This directory contains dated experiments, measurements, diagnoses, and local
 qualification evidence. Reports state their fixture, platform, cache, and
 measurement limits; they do not define current product behavior by themselves.
 
+- [2026-12-30 GPUI filmstrip priority and Panasonic HLG zoom](2026-12-30-gpui-hlg.md)
 - [2026-12-30 GPUI first frames and thumbnail work](2026-12-30-gpui-warm.md)
 - [2026-12-30 Browsing during zoom and playback](2026-12-30-browse-pressure.md)
 - [2026-12-30 GPUI memory and TIFF zoom](2026-12-30-gpui-neighbors.md)

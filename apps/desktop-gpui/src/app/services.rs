@@ -292,6 +292,12 @@ impl Selection {
     ) -> bool {
         let media = oxy_media::MediaReadScope::for_path(&request.path);
         let mut slot = self.0.lock().unwrap();
+        // Opening a deferred grid preview reuses the visit. A reset during
+        // that visit must still invalidate the interrupted metadata batch.
+        let detail_revision = slot
+            .as_ref()
+            .filter(|a| a.request.id == request.id)
+            .map_or(0, |a| a.detail_revision);
         let join_hsp = slot
             .as_ref()
             .and_then(|active| active.neighbor.as_ref())
@@ -308,7 +314,7 @@ impl Selection {
             full: None,
             upgrade_view: None,
             neighbor: None,
-            detail_revision: 0,
+            detail_revision,
         });
         drop(slot);
         if let Some(old) = old {
@@ -1540,6 +1546,37 @@ mod tests {
             }
             pressure(Normal);
         }
+        assert!(services.core.shutdown(Duration::from_secs(3)));
+    }
+
+    #[test]
+    fn opening_the_deferred_grid_preview_preserves_a_prefetch_reset() {
+        let profile = crate::app::profile::Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let services = Services::start(Arc::new(app), events, async_channel::bounded(1).0).unwrap();
+        let root = profile.paths().data_dir;
+        let request = Request::new(1, root.join("selected.jpg"));
+        services.select_grid(request.clone());
+        let selection = &services.selected;
+        let pending = || {
+            let revision = selection.detail_revision(1).unwrap();
+            selection.pending_details((
+                1,
+                revision,
+                vec![root.join("one.jpg"), root.join("two.jpg")],
+            ))
+        };
+        let mut stale = pending();
+        assert_eq!(stale.next(), Some(root.join("one.jpg")));
+        services.reset_prefetch();
+        let mut current = pending();
+
+        // The grid deferred its preview. Opening it keeps the same visit ID.
+        services.select(request, true);
+        assert_eq!(stale.next(), None);
+        assert_eq!(current.next(), Some(root.join("one.jpg")));
+        services.select_grid(Request::new(2, root.join("other.jpg")));
+        assert_eq!(current.next(), None);
         assert!(services.core.shutdown(Duration::from_secs(3)));
     }
 

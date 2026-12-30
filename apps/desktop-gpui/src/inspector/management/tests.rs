@@ -4,6 +4,79 @@ use std::time::Duration;
 
 #[cfg(feature = "quality-check")]
 #[test]
+fn filmstrip_summaries_use_the_new_viewport_before_background_reads() {
+    use crate::app::services::{Services, isolate_preview_registry};
+    use gpui::{AppContext, px, size};
+    use gpui_kit::base::Root;
+
+    let _registry = isolate_preview_registry();
+    let profile = Profile::new(true).unwrap();
+    let (app, events) = OxyApp::open(profile.paths()).unwrap();
+    let app = Arc::new(app);
+    let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+    let mut cx = gpui::TestAppContext::single();
+    cx.update(crate::ui::theme::init);
+    let folder = profile.paths().data_dir;
+    let model = cx.update(|cx| {
+        cx.new(|cx| {
+            let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+            for i in 0..128 {
+                view.session
+                    .push(folder.join(format!("{i}.jpg")), Default::default());
+                view.grid.images.insert(i, None);
+            }
+            view.grid.shown = false;
+            view.grid.thumbnail_motion();
+            view.photo_viewport(0..8);
+            view.management.cursor = 32;
+            // The next draw recenters the strip while Full is in progress.
+            view.session.selected = Some(94);
+            view.zoom = true;
+            view.loupe.started = Some(std::time::Instant::now());
+            view
+        })
+    });
+    let window = cx.open_window(size(px(1080.), px(640.)), |window, cx| {
+        Root::new(model.clone(), window, cx)
+    });
+    let redraw = |cx: &mut gpui::TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    };
+    // Redraw before allowing a worker reply to reach the UI.
+    redraw(&mut cx);
+    cx.read(|cx| {
+        let view = model.read(cx);
+        let visible = view.grid.thumbnail_range();
+        assert!(visible.start > 64 && visible.contains(&94));
+        assert!(view.management.reading);
+        assert_eq!(view.management.cursor, 32);
+        assert_eq!(view.management.ahead, visible.collect());
+    });
+    // Without a strip there is no later viewport measurement to start a batch.
+    cx.update(|cx| {
+        model.update(cx, |view, cx| {
+            view.clear_folder(cx);
+            view.grid.shown = false;
+            view.session.selected = view.session.add(vec![folder.join("one.jpg")]);
+            view.grid.images.insert(0, None);
+        });
+    });
+    redraw(&mut cx);
+    cx.read(|cx| {
+        let view = model.read(cx);
+        assert!(view.management.reading);
+        assert_eq!(view.management.cursor, 1);
+    });
+    cx.quit();
+    assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[cfg(feature = "quality-check")]
+#[test]
 fn manual_scan_progress_only_wakes_visible_controls_or_other_changes() {
     use crate::app::services::Services;
     use gpui::AppContext;

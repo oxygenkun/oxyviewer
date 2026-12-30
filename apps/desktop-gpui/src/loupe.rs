@@ -1104,6 +1104,20 @@ impl Viewer {
         } else {
             self.photo_stage(cols, area_h, window, cx)
         };
+        if !show_strip {
+            let removed_strip = self.clear_hidden_filmstrip();
+            // A filter can leave the loupe without a filmstrip. If the last
+            // thumbnail finished during zoom, this draw resumes the cursor.
+            // Reorder pending work once when the old viewport disappears.
+            if !self.smoke
+                && self.session.len() > 1
+                && (removed_strip || self.grid.thumbnail_replies.is_empty())
+                && !self.grid.thumbnails_complete(&self.session)
+            {
+                self.pump(cx);
+            }
+            self.summaries(cx);
+        }
         div()
             .flex()
             .flex_col()

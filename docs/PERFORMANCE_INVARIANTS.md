@@ -50,6 +50,8 @@
   [空格切倍率或超大 JPEG 改变视口](research/2026-12-29-gpui-fit-input.md#distant-reads-before-the-new-viewport-is-drawn)
   时，上一页完成不能代替本次绘制。已完成的非分页整图仍可直接复用。
   有可见细节、结束放大、完成或失败后恢复原预热位置。分页缺口始终按实际载入范围判断。
+  [筛选后不显示胶片栏](research/2026-12-30-gpui-hlg.md#returning-to-a-filtered-folder)也要恢复目录预热。
+  单独打开一张照片仍无需申请整目录缩略图。
   虚拟列表测量行不能改写真实视口。只有整个非空视口等待快照补页时才收紧该场景的
   预热准入，保留选中图提级。空筛选、目录卡片和失败待重试的分页仍能继续预热。
   网格与胶片栏共用四槽调度，按各自视口的位移和耗时给附近照片排序。
@@ -62,6 +64,10 @@
   网格与胶片栏[切换后首次布局前](research/2026-12-29-grid-work.md#switching-between-grid-and-filmstrip)，
   缩略图和摘要都不能沿用另一视图的可见范围。等待新视口时仍允许选中图提级，
   普通预热最多补到一个在途请求。仅真实测量能切换视口归属。
+  [胶片栏重新居中](research/2026-12-30-gpui-hlg.md#reading-summaries-after-the-filmstrip-moves)后，
+  先构建主图并按新视口选择可见摘要，再推进普通摘要。隐藏胶片栏也要读取当前照片的摘要。
+  [网格中重设预读量](research/2026-12-30-gpui-hlg.md#cancelling-a-metadata-batch-in-the-grid)后，
+  打开同一次选择的单图预览不能重新激活旧的邻图详情批次。
   即使[四个缩略图槽位都已占用](research/2026-12-29-grid-work.md#reordering-queued-thumbnails-in-a-full-viewport)，
   仍按同一显示顺序、缺页边界和滚动方向重排等待中的请求。只在优先级变化时批量更新，
   同级按原入队顺序处理。选中图单独提级，已经启动的读取不重启。

@@ -460,6 +460,15 @@ cargo test --locked --workspace --features oxy-core/contracts --bin oxyviewer-gp
 macOS 可在同一次命令的 `--include-ignored` 前追加 `hsp_full_waits_for_the_writer cancelled_transcode_stops`，
 覆盖[等待写锁、撤销及重新取得额度](research/2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)。
 
+仅改 [GPUI 胶片栏、单项筛选或网格预读重置](research/2026-12-30-gpui-hlg.md#reading-summaries-after-the-filmstrip-moves)
+时可单跑以下用例。日常入口已覆盖预读重置，前两项需要 `quality-check` 的测试窗口，无需相机照片。
+
+```sh
+cargo test --locked --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \
+  --bin oxyviewer-gpui -- filmstrip_summaries_use_the_new_viewport \
+  filtered_loupe_resumes opening_the_deferred_grid_preview --test-threads=1
+```
+
 仅修改[筛选后的多选计数](research/2026-12-30-browse-pressure.md#counting-selected-photos-in-a-filtered-grid)时，
 日常入口已覆盖选择变化和摘要失效。要测十万条合成路径，可单跑
 `cargo test --locked --release -p oxyviewer-gpui --bin oxyviewer-gpui -- filtered_target_count --include-ignored --nocapture --test-threads=1`。

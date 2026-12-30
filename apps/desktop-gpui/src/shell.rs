@@ -156,7 +156,11 @@ impl Render for Viewer {
         self.prepare_folders(window, cx);
         self.prepare_suggestions(window, cx);
         self.prepare_settings_inputs(window, cx);
-        self.summaries(cx);
+        // Loupe measures the filmstrip after building the photo stage. A
+        // batch for the previous viewport would block the new visible rows.
+        if self.grid.shown {
+            self.summaries(cx);
+        }
         self.schedule_bursts(window, cx);
         if let Some(started) = self.measure.take() {
             self.after_preview_frames(window, cx, move |view, window, cx| {

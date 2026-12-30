@@ -537,13 +537,15 @@ Decoder scratch, active tiles and textures still have independent costs.
 A normal selection, a smaller image, an unverified original or insufficient
 headroom keeps the previous start time.
 
-Once a JPEG, [TIFF or HSP](research/2026-12-30-gpui-neighbors.md#distant-thumbnails-during-zoom)
-base can be drawn, explicit zoom also [holds new distant
-thumbnail reads](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+Explicit zoom on a JPEG, [TIFF or HSP](research/2026-12-30-gpui-neighbors.md#distant-thumbnails-during-zoom)
+[holds new distant thumbnail reads](research/2026-12-29-gpui-window.md#distant-thumbnails-before-the-first-jpeg-tile)
+from input, [even before the first base](research/2026-12-30-gpui-neighbors.md#holding-distant-reads-before-the-first-base),
 until a detail tile [enters the zoom layer](research/2026-12-29-gpui-fit-input.md#the-first-visible-jpeg-tile).
 The tile must intersect the viewport and pass the crop check. A completed
 load or the end of zoom also releases the hold. The visible filmstrip and
-nearby requests stay eligible. An earlier M1 window comparison with the
+nearby requests stay eligible. A [hidden filmstrip](research/2026-12-30-gpui-hlg.md#returning-to-a-filtered-folder)
+contributes no visible cells. Its absence must still allow folder reads
+to resume. An earlier M1 window comparison with the
 hold ending at the first merge moved four reads per session out
 of that interval with no change in total thumbnail starts. The slowest
 initial response increased from 473 to 498 ms. Keep initial response

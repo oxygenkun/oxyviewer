@@ -643,6 +643,8 @@ impl Viewer {
             index,
             image,
         );
+        // A reply can refill a slot between a filter change and the next draw.
+        self.clear_hidden_filmstrip();
         self.pump(cx);
     }
 
@@ -682,6 +684,18 @@ impl Viewer {
         } else {
             viewport
         };
+    }
+
+    pub(crate) fn clear_hidden_filmstrip(&mut self) -> bool {
+        // A saved grid viewport still belongs to the grid on return.
+        if self.grid.shown
+            || self.session.visible.len() > 1
+            || self.grid.thumbnail_range().is_empty()
+        {
+            return false;
+        }
+        self.photo_viewport(0..0);
+        true
     }
 
     pub fn grid_view(&mut self, width: f32, cx: &mut Context<Self>) -> Div {
@@ -1439,6 +1453,129 @@ mod tests {
                 view
             })
         });
+        cx.quit();
+        assert!(app.shutdown(Duration::from_secs(3)));
+    }
+
+    #[cfg(feature = "quality-check")]
+    #[test]
+    fn filtered_loupe_resumes_distant_reads_without_a_filmstrip() {
+        use crate::{
+            app::{
+                preview::drawable,
+                profile::Profile,
+                services::{Services, isolate_preview_registry},
+            },
+            loupe::full::Tile,
+        };
+        use gpui::AppContext;
+        use std::time::Duration;
+
+        struct Stage(gpui::Entity<Viewer>);
+        impl Render for Stage {
+            fn render(
+                &mut self,
+                window: &mut gpui::Window,
+                cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                self.0.update(cx, |view, cx| {
+                    view.loupe_view(view.layout.columns(1040.), 640., window, cx)
+                })
+            }
+        }
+
+        let _registry = isolate_preview_registry();
+        let profile = Profile::new(true).unwrap();
+        let (app, events) = OxyApp::open(profile.paths()).unwrap();
+        let app = Arc::new(app);
+        let services =
+            Services::start(Arc::clone(&app), events, async_channel::bounded(1).0).unwrap();
+        let dir = profile.paths().data_dir;
+        let mut cx = gpui::TestAppContext::single();
+        cx.update(crate::ui::theme::init);
+        let model = cx.update(|cx| {
+            cx.new(|cx| {
+                let mut view = Viewer::new(services, Default::default(), cx.focus_handle(), cx);
+                view.session.selected = view.session.add(vec![dir.join("selected.jpg")]);
+                view.grid.shown = true;
+                view.grid.thumbnail_motion();
+                view.photo_viewport(0..1);
+                view.grid.shown = false;
+                view
+            })
+        });
+        let window = cx.add_window(|_, _| Stage(model.clone()));
+        cx.update_window(window.into(), |_, window, cx| {
+            let draw = |window: &mut gpui::Window, cx: &mut gpui::App| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            };
+            draw(window, cx);
+            model.update(cx, |view, cx| {
+                // A standalone photo has no use for a grid thumbnail.
+                assert_eq!(view.grid.requests, 0);
+                assert_eq!(view.grid.viewport, 0..1);
+                assert_eq!(view.grid.visible, 0..1);
+                view.session
+                    .append(vec![dir.join("far.jpg"), dir.join("later.jpg")]);
+                view.grid.thumbnail_motion();
+                view.photo_viewport(0..1);
+                view.filter("selected".into());
+                assert_eq!(view.session.visible, [0]);
+                view.loupe.started = Some(Instant::now());
+                view.loupe.size = Some((8000, 6000));
+                view.loupe.set_actual(false);
+                view.zoom = true;
+                // The last outstanding thumbnail finishes before any visible detail.
+                view.grid.thumbnails.started(
+                    0,
+                    dir.join("selected.jpg"),
+                    "grid-0-0".into(),
+                    PreviewPriority::Visible,
+                );
+                view.finish_thumbnail(
+                    0,
+                    Some(Thumbnail {
+                        image: drawable(image::RgbaImage::new(80, 60)),
+                        display_size: Some((8000, 6000).into()),
+                    }),
+                    cx,
+                );
+                assert!(view.grid.thumbnail_range().is_empty());
+            });
+            draw(window, cx);
+            model.update(cx, |view, _| {
+                assert!(view.loupe.waiting_for_zoom_tile(view.zoom));
+                assert!(view.grid.thumbnail_replies.is_empty());
+                // Hide the strip again, this time without a pending reply.
+                // Its old first cell would refer to 1 while the loupe stays on 0.
+                view.filter(String::new());
+                view.grid.thumbnail_motion();
+                view.photo_viewport(0..1);
+                view.filter("far".into());
+                assert_eq!(view.session.selected, Some(0));
+                assert_eq!(view.session.visible, [1]);
+            });
+            draw(window, cx);
+            model.update(cx, |view, _| {
+                assert!(view.grid.thumbnail_replies.is_empty(), "hidden filmstrip");
+                assert!(view.grid.thumbnail_range().is_empty());
+                view.loupe.tiles.push(Tile {
+                    x: 3072,
+                    y: 2048,
+                    w: 1024,
+                    h: 1024,
+                    image: drawable(image::RgbaImage::new(1024, 1024)),
+                });
+            });
+            draw(window, cx);
+            let view = model.read(cx);
+            assert!(!view.loupe.waiting_for_zoom_tile(view.zoom));
+            assert!(view.grid.thumbnail_replies.contains_key(&1));
+            draw(window, cx);
+            assert_eq!(model.read(cx).grid.requests, 1);
+        })
+        .unwrap();
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
     }
