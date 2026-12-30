@@ -457,6 +457,10 @@ cargo test --locked --workspace --features oxy-core/contracts --lib -- \
 涉及 macOS 的信号交付、切目录或恢复唤醒时，用下列三项实测网格和胶片栏。
 需要相机目录里的八张 JPEG，使用隔离配置，在 GPUI 测试循环注入压力通知，不改变系统内存压力。
 编译后共 0.79 秒。[普通窗口对照](research/2026-12-30-gpui-admission.md#normal-operation-in-a-60-hz-window)另测。
+只核对[压力事件合并](research/2026-12-30-gpui-delivery.md#memory-pressure-during-a-replay)时，命令前加 `OXY_PREVIEW_TRACE=1`，
+保留 `memory_pressure_pauses_only` 这一项即可。复用已有 debug 构建可省去 `--release`。
+实窗与离屏的 `memoryPressure` 均保留进程内时间。只有 `subscribed` 时未观测到切换。
+核对 `signal` 和 `grid` 时允许合并，保留没有级别的旧记录。
 
 ```sh
 cargo test --locked --release --workspace --features oxy-core/contracts,oxyviewer-gpui/quality-check \

@@ -36,6 +36,13 @@ pub(super) struct Monitor {
     subscription: Arc<Subscription>,
 }
 
+#[cfg(feature = "quality-check")]
+impl super::Services {
+    pub(crate) fn monitor_offscreen_pressure(&self) -> impl Drop + use<> {
+        Monitor::start(self.pressure_handler())
+    }
+}
+
 impl Monitor {
     pub(super) fn start(handler: impl Fn(MemoryPressure) + Send + Sync + 'static) -> Self {
         // SAFETY: The SDK's static memory pressure type takes a zero handle
@@ -49,7 +56,9 @@ impl Monitor {
                 None,
             )
         };
-        Self::attach(source, handler)
+        let monitor = Self::attach(source, handler);
+        oxy_core::resources::diagnostics::PressureEvent::Subscribed.record();
+        monitor
     }
 
     fn attach(

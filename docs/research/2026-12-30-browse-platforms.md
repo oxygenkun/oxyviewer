@@ -72,6 +72,8 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 
 ## 2.1、2.2 和 4.1 · 系统内存压力与 GPU 计量
 
+- [macOS 离屏回放的压力订阅](2026-12-30-gpui-delivery.md#memory-pressure-during-a-replay)为**半完成**。实窗与离屏均保留订阅时间、处理器信号及网格实际应用的级别。
+  Windows 核对离屏入口能否创建和释放与实窗相同的监听，分别记录订阅成功与失败，信号合并时保留实际应用次序。
 - [系统订阅](../../apps/desktop-gpui/src/app/memory_pressure.rs)和
   [信号入口](../../apps/desktop-gpui/src/app/services.rs)只接了 macOS。
   [远处缩略图](2026-12-30-gpui-admission.md#pausing-distant-thumbnails-under-memory-pressure)暂停和逐槽恢复、

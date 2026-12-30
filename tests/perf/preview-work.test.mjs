@@ -4,6 +4,23 @@ import { nativeZoomSessions, summarizeReport, summarizeTrace } from "./preview-w
 
 const trace = (...events) => events.map((event, i) => `preview_trace us=${i} event=${event}`);
 
+test("memory pressure distinguishes grid coalescing from a missing host signal", () => {
+  const rows = trace("memory_pressure stage=subscribed", "memory_pressure stage=signal level=Normal",
+    "memory_pressure stage=signal level=Warning", "memory_pressure stage=grid level=Warning");
+  const end = "preview_trace dropped=0";
+  assert.deepEqual(summarizeTrace([...rows, end]).memoryPressure, [
+    { traceUs: 0, stage: "subscribed" },
+    { traceUs: 1, stage: "signal", level: "Normal" },
+    { traceUs: 2, stage: "signal", level: "Warning" },
+    { traceUs: 3, stage: "grid", level: "Warning" },
+  ]);
+  for (const lines of [[end], rows, [...rows, "preview_trace dropped=1"],
+    [rows[1].replace("Normal", "private-name"), end], [rows[1] + " level=Warning", end],
+    [rows[1].replace("us=1", "us=9007199254740993"), end], [rows[0] + " id=private", end]]) {
+    assert.equal(summarizeTrace(lines).memoryPressure, undefined);
+  }
+});
+
 test("volume backlog includes only started producers and uses half-open waits on the Core clock", () => {
   const rows = [
     "us=13 event=start job=9007199254740992 level=Full priority=Loupe slots=2 volume=Some(7)",

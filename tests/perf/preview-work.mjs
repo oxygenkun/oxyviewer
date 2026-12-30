@@ -347,6 +347,27 @@ function quantity(value) {
   return isU64(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 }
 
+// A single grid update can consume several signals. Retain the host
+// observations separately and never infer an initial level from silence.
+export function memoryPressureEvents(lines) {
+  const rows = previewRows(lines.filter(line => line.includes("event=memory_pressure") ||
+    line.startsWith("preview_trace dropped=")));
+  if (rows.length < 2 || rows.some(row => row.malformed) || rows.pop().dropped !== "0") return;
+  const events = [];
+  for (const row of rows) {
+    const { stage, level } = row;
+    const traceUs = quantity(row.us);
+    if (row.event !== "memory_pressure" || traceUs === undefined) return;
+    if (stage === "subscribed" && Object.keys(row).length === 3) {
+      events.push({ traceUs, stage });
+    } else if ((stage === "signal" || stage === "grid") && Object.keys(row).length === 4 &&
+        ["Normal", "Warning", "Critical"].includes(level)) {
+      events.push({ traceUs, stage, level });
+    } else return;
+  }
+  return events;
+}
+
 // Each byte pool has its own high-water mark. Snapshotting the two
 // simultaneously does not make their historical peaks additive.
 export function decodeBudgets(lines) {
@@ -945,9 +966,11 @@ export function summarizeTrace(lines, thumbnailStarts) {
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
   const budgets = decodeBudgets(lines);
+  const memoryPressure = memoryPressureEvents(lines);
   const work = footer[0]?.dropped === "0" && !ambiguous && !unmatchedEnds && !active.size && loupeWork(rows, spans);
   return { dropped, peak, fullWaits, peopleAnalysisMs, slowestThumbnailWorker,
     ...(budgets && { decodeBudgets: budgets }),
+    ...(memoryPressure && { memoryPressure }),
     ...(work && { loupeWork: work }),
     storage: footer[0]?.dropped === "0" && !footer[0].malformed ? storageSummary(rows, admissions) : null,
     leases: dropped === 0 ? leaseSummary(rows) : null,

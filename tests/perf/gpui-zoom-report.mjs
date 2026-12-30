@@ -1,7 +1,7 @@
 // One comparable set of saved GPUI zoom runs. Never pool simulated and window frames.
 import { readFileSync } from "node:fs";
 import { win32 } from "node:path";
-import { decodeBudgets, distribution, nativeZoomSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
+import { decodeBudgets, distribution, memoryPressureEvents, nativeZoomSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
 const clocks = [...stages, "pan_proxy_ms", "fit_proxy_ms", "fit_preview_proxy_ms", "rezoom_proxy_ms"];
@@ -896,6 +896,8 @@ function selections(measurements, run, scenario, {
   if (text !== undefined) resources = logResources(text, measurements, requests);
   const budgets = decodeBudgets(trace);
   if (budgets) resources = { ...resources, decodeBudgets: budgets };
+  const memoryPressure = memoryPressureEvents(trace);
+  if (memoryPressure) resources = { ...resources, memoryPressure };
   // The registry counts encoded payload lengths until the lease report.
   // File-backed entries contribute zero. This peak has no frame or selection.
   if ("peak_encoded" in end) {

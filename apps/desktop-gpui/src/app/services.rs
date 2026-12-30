@@ -508,6 +508,7 @@ impl Services {
         let selected = self.selected.clone();
         let core = Arc::downgrade(&self.core);
         move |level| {
+            oxy_core::resources::diagnostics::PressureEvent::Signal(level).record();
             // The UI needs only the latest level, even across a long frame.
             #[cfg(target_os = "macos")]
             let _ = thumbnails.force_send(level);

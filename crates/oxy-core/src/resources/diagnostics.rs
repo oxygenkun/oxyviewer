@@ -1,6 +1,7 @@
 //! Nonblocking queue observations with retained samples for busy queues.
 use super::{
     metadata::MetadataQueue,
+    neighbors::MemoryPressure,
     preview::PreviewQueue,
     types::{DebugQueueSnapshot, DebugQueueState},
 };
@@ -10,6 +11,24 @@ use std::{
     sync::{Arc, Mutex},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
+
+/// The grid can coalesce several host signals while a frame is busy.
+/// Record both points on the producer clock without sampling the registry.
+pub enum PressureEvent {
+    Subscribed,
+    Signal(MemoryPressure),
+    Grid(MemoryPressure),
+}
+
+impl PressureEvent {
+    pub fn record(self) {
+        super::preview::trace::record(|| match self {
+            Self::Subscribed => "event=memory_pressure stage=subscribed".into(),
+            Self::Signal(level) => format!("event=memory_pressure stage=signal level={level:?}"),
+            Self::Grid(level) => format!("event=memory_pressure stage=grid level={level:?}"),
+        });
+    }
+}
 
 /// Native host milestones share the producer clock. Accept only a numeric
 /// selection and a fixed event, never arbitrary UI text or file paths.

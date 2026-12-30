@@ -96,7 +96,9 @@ impl Viewer {
                 while let Ok(level) = pressure.recv().await {
                     if this
                         .update(cx, |view, cx| {
-                            if view.grid.thumbnails.memory_pressure(level)
+                            let resume = view.grid.thumbnails.memory_pressure(level);
+                            oxy_core::resources::diagnostics::PressureEvent::Grid(level).record();
+                            if resume
                                 && view.closing.is_none()
                                 && !view.services.core.runtime.is_stopping()
                             {
@@ -995,6 +997,27 @@ mod tests {
         let resumed = drain();
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
+        if let Some(trace) = app.queue_diagnostics.preview_trace() {
+            // The warning replaced a queued recovery before the next frame.
+            let changes: Vec<_> = trace
+                .lines()
+                .filter_map(|line| {
+                    line.split_once("event=memory_pressure ")
+                        .map(|(_, row)| row)
+                })
+                .collect();
+            assert!(changes.ends_with(&[
+                "stage=signal level=Warning",
+                "stage=grid level=Warning",
+                "stage=signal level=Critical",
+                "stage=grid level=Critical",
+                "stage=signal level=Normal",
+                "stage=signal level=Warning",
+                "stage=grid level=Warning",
+                "stage=signal level=Normal",
+                "stage=grid level=Normal",
+            ]));
+        }
         assert_eq!(first.0, [0, 1]);
         assert_eq!(next.0, [0, 1, 6]);
         assert_eq!(resumed.0, (0..photos.len()).collect::<Vec<_>>());

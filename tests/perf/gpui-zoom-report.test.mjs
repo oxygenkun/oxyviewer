@@ -1937,6 +1937,17 @@ test("keeps the final navigation target and each direction of a paired pan", () 
   assert.equal(result.byFormatAndDelay["TIF/0"].groups[0].samples[0].selection, 3);
 });
 
+test("reports a memory pressure subscription without inferring normal pressure or mixing runs", () => {
+  const saved = JSON.parse(windowReport);
+  const trace = ["preview_trace us=7 event=memory_pressure stage=subscribed", "preview_trace dropped=0"];
+  saved.samples[0].trace = trace;
+  const [first, second] = gpuiZoomReport([JSON.stringify(saved)]).sessions;
+  assert.deepEqual(first.resources.memoryPressure, [{ stage: "subscribed", traceUs: 7 }]);
+  assert.equal(second.resources.memoryPressure, undefined);
+  const offscreen = gpuiZoomReport([[log, ...trace].join("\n")]);
+  assert.deepEqual(offscreen.sessions[0].resources.memoryPressure, first.resources.memoryPressure);
+});
+
 test("reports decode budget snapshots per process without adding them to the frame or encoded bytes", () => {
   const saved = JSON.parse(windowReport);
   saved.samples[0].trace = [

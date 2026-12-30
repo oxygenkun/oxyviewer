@@ -1062,3 +1062,40 @@ and Full times were 382.82 and 277.39 ms. For 2043.ARW these were
 as in the [previous run](2026-12-30-gpui-return.md#camera-guard).
 Do not relax the threshold or treat these individual timings as format
 P95s.
+
+## Memory pressure during a replay
+
+The ordinary macOS window created a dispatch source in its bootstrap.
+[Offscreen replay](../../apps/desktop-gpui/src/diagnostics/offscreen.rs)
+starts its own services and bypassed that subscription. It now holds
+the same [system monitor](../../apps/desktop-gpui/src/app/memory_pressure.rs)
+through the replay. This is a macOS change. Windows still needs a
+separate offscreen check against its host subscription.
+
+When `OXY_PREVIEW_TRACE=1`, the bounded producer trace records the
+subscription, each signal at the host handler and each level the grid
+actually applied. No timer, memory scan or registry lookup is added to
+the handler. The latest level can replace a pending one before the GUI
+turn. Neither the order of two callbacks on different threads nor an
+equal count proves an individual pairing. Keep raw timestamps. A
+subscription record alone says nothing about the current pressure.
+
+Both [preview work](../../tests/perf/preview-work.mjs) and
+[zoom reports](../../tests/perf/gpui-zoom-report.mjs) expose the
+process-local `memoryPressure` list, including `traceUs`, `stage`
+and a level when observed. Old reports and incomplete traces omit it.
+An injected test on eight real JPEGs observed five host signals and
+four grid updates. Warning admitted indices 0 and 1. Critical pressure
+and a folder change kept the separate selection 6 eligible. The grid
+applied only the warning from a rapid Normal / Warning pair. The final
+recovery allowed all eight, with 6,113,280 retained pixel bytes.
+
+Release with quality checks, build 668494a8, Z50 JPEG and 2043.ARW.
+The offscreen and window subscription records arrived at 1,494 and
+388 µs on their respective process clocks. Neither trial reported a
+level change. Both finished both photos with zero UI and read leases,
+and zero dropped events. Viewport callbacks took 189 / 1204 ms in
+offscreen replay and 459 / 1333 ms in the window. Keep these clocks
+separate. A system reading made before or after a process cannot
+establish that the app received a notification. Actual recovery and
+repeat decoding during a sustained system warning remain open.

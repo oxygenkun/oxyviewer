@@ -369,6 +369,10 @@ fn replay(mode: Replay) -> Result<(), String> {
             }
         });
         let services = Services::start(Arc::clone(&app), events, async_channel::bounded(1).0)?;
+        // Offscreen replay bypasses the native window bootstrap. Keep the
+        // system subscription alive for this run, including background work.
+        #[cfg(target_os = "macos")]
+        let _pressure = services.monitor_offscreen_pressure();
         let track_atlas = std::env::var_os("OXY_GPUI_ATLAS").as_deref() == Some("1".as_ref());
         let atlas = Rc::new(OnceCell::new());
         let captured = Rc::clone(&atlas);
