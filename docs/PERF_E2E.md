@@ -1821,6 +1821,40 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
   -- native_tiles_match_full_image loupe::region::
 ```
 
+#### macOS 单独测量 Metal 呈现时间
+
+仅在需要核对系统呈现时使用[独立 GPUI 探针](research/2026-12-30-gpui-focus.md#matching-a-zoom-layer-to-metal-presentation)。
+日常检查用 `node --test tests/perf/gpui-metal.test.mjs`。
+先按通常步骤准备原生依赖和 GPUI 构建缓存。[准备脚本](../tests/perf/gpui-metal/prepare.mjs)
+离线读取已锁定的本机依赖，复制 GPUI 0.3.0、Apple 渲染器和应用源码到
+`target/browse-zoom/metal-*`。只在副本中接入探针。初次独立编译本机约 4 分钟，
+同一源码和设置复用编译后的程序。不要将这个程序打包或当作正式版测吞吐。
+
+```sh
+(
+set -e
+manifest=$(node tests/perf/gpui-metal/prepare.mjs)
+cargo build --release --offline --locked --manifest-path "$manifest" \
+  --target-dir "$PWD/target" -p oxyviewer-gpui-mtl
+out=$(mktemp -d "$PWD/target/browse-zoom/timing.XXXXXXXX")
+OXY_GPUI_BINARY="$PWD/target/release/oxyviewer-gpui-mtl" \
+OXY_GPUI_REPORT_DIR="$out" OXY_PREVIEW_TRACE=1 OXY_PREVIEW_LEASE_TRACE=1 \
+OXY_GPUI_ATLAS=1 OXY_GPUI_HIF_SHARPEN=0 \
+node tests/perf/gpui-perf.mjs zoom 1 tests/fixtures/cameras/nikon_d850.tif \
+  tests/fixtures/DSC00449.HIF tests/fixtures/cameras/nikon_z50.JPG tests/fixtures/cameras/nikon_z_6.tif
+node tests/perf/gpui-zoom-report.mjs "$out/gpui-zoom.json"
+)
+```
+
+仅用于单图居中 100% 的 `zoom` 窗口报告。`metalPresentation=true` 时查看
+`sessions[].metal[]`。第一份快照在正常租约检查后采集，仍有回调未到才额外等
+50 ms 复查一次。复查另列 `late=true` 和实际间隔。原始耗时和缺值保留。
+每个选择在 `selections` 中有 `proxyMs` 与 `response`、`focus`、`viewport`。
+`layerMs`、`submitMs`、`gpuEndMs`、`presentedMs` 均从这次放大输入算起。
+无可确认的呈现则目标为空。未提交、重复提交、GPU 或呈现回调未到及返回零均单列。
+系统时间表示 Metal 报告呈现该画面，无法测量面板发光。
+汇总和 `--compare` 仍按 GPUI 回调计算。带探针的会话不可与普通会话混组。
+
 #### GPUI 网格首屏与短暂停留
 
 只查首帧用 `grid`。只查[大目录短暂停留和关闭](research/2026-12-30-browse-pressure.md#closing-a-folder-after-three-seconds)时，

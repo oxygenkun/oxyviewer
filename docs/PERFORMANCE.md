@@ -539,6 +539,24 @@ converts in place and checks cancellation every 262,144 pixels. The
 portable decoder, pixel limit and four-byte tile budget stay the same.
 Other ICC profiles still follow the existing RGBA path.
 
+When a previous draw has a centered 100% JPEG zoom still waiting for
+the fitted preview, [submit Full when that preview arrives](research/2026-12-30-gpui-focus.md#requesting-full-when-fit-arrives).
+Recheck the selection, zoom, visibility and pending Full state first.
+A small original still completes from the preview. A prepared overlap
+keeps its normal draw callback. For a large fitted original with the
+generated DCF profile, the [idle color helper](research/2026-12-30-gpui-focus.md#color-conversion-with-and-without-a-full-handoff)
+is available to this waiting zoom. Ordinary Fit and prefetch retain
+their serial color pass. On the 60 Hz Mac, all 12 paired zooms
+reduced time from Fit receipt to the Full request. Two viewport
+callbacks still took one refresh longer.
+
+The [macOS diagnostic build](research/2026-12-30-gpui-focus.md#matching-a-zoom-layer-to-metal-presentation)
+pairs a centered zoom with the scene submitted to Metal. On the 60 Hz
+Mac the first visible response sometimes arrived two or three refreshes
+after the GPUI callback. Use the drawable's positive presentation time
+for that scene. A fixed offset from the callback is unreliable. The measurement
+ends at system presentation and excludes panel response.
+
 Run `pnpm gpui:perf loop 3 <jpeg1> <raw1> <jpeg2> <raw2>` on a Release build.
 Read `frame_proxy_ms` and `preview_reused` for each selection. The probe waits
 for Full and metadata before advancing. Most JPEG and RAW Full timers begin

@@ -1,6 +1,7 @@
 // One comparable set of saved GPUI zoom runs. Never pool simulated and window frames.
 import { readFileSync } from "node:fs";
 import { win32 } from "node:path";
+import { metalZoomReport } from "./gpui-metal/report.mjs";
 import { decodeBudgets, distribution, memoryPressureEvents, nativeZoomSessions, zoomReadiness, zoomResponses } from "./preview-work.mjs";
 
 const stages = ["input_ms", "response_proxy_ms", "focus_proxy_ms", "viewport_proxy_ms", "leave_ms"];
@@ -44,7 +45,7 @@ export function replaySelections(files, measurements) {
 }
 
 function logRows(lines) {
-  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|zoom_video|zoom_stall|leases|reads)=/.test(line)
+  return lines.filter(line => /^(selection|reselect|sample|offscreen|offscreen_finished|zoom_scan|zoom_video|zoom_stall|metal_zoom|leases|reads)=/.test(line)
     || /^delivery=\w+ id=full-\d+$/.test(line)).map(line => {
     const row = {};
     const video = line.startsWith("zoom_video=");
@@ -1265,6 +1266,18 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
   let source;
   const sessions = [];
   const settings = {};
+  function addSession(session, measurements) {
+    const metal = metalZoomReport(measurements, session.results);
+    if (sessions.length && Boolean(metal) !== Boolean(settings.metalPresentation)) {
+      throw new Error("Cannot mix ordinary and Metal-instrumented GPUI windows");
+    }
+    if (metal) {
+      if (scenario !== "zoom" || source === "offscreen") throw new Error("Metal requires a window zoom replay");
+      settings.metalPresentation = true;
+      session.metal = metal;
+    }
+    sessions.push(session);
+  }
   let sequence;
   let offscreenZoomStart;
   for (const text of inputs) {
@@ -1290,7 +1303,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
         options.legacy = start === "legacy";
       }
       const measurements = logRows(lines);
-      sessions.push(selections(measurements, run, scenario, options));
+      addSession(selections(measurements, run, scenario, options), measurements);
       continue;
     }
     const { mode, scenario: recorded, files, samples, hifSharpen } = JSON.parse(text);
@@ -1347,7 +1360,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
           }
         }
       }
-      sessions.push(session);
+      addSession(session, sample.measurements);
     }
   }
   const runs = sessions.map(session => session.results);
@@ -1386,6 +1399,7 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
     byLoupeRequest: group(rows, row => row.loupeRequest), byPreview: group(rows, row => row.preview),
     byFirstLayer: group(rows, row => row.firstLayer),
     sessions: runs.map((run, i) => ({ resources: sessions[i].resources, timeline: sessions[i].timeline,
+      ...(sessions[i].metal && { metal: sessions[i].metal }),
       ...(sessions[i].scan && { scan: sessions[i].scan }),
       ...(rapid && { navigation: sessions[i].navigation }),
       first: run[0], last: run.at(-1),

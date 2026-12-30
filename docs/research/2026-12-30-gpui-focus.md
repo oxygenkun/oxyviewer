@@ -770,3 +770,113 @@ leases, reads or dropped trace events remained. With one executable,
 process CPU ranged from 6.41–6.46 to 6.35–6.44 s and peak RSS from
 1,213–1,215 to 1,213–1,217 MiB. The switch was removed. The rebuilt
 executable matched B from the five-pair comparison byte for byte.
+
+## Matching a zoom layer to Metal presentation
+
+Use an isolated Release build on the 60 Hz M1 Mac. Keep the original
+Cargo lockfile, native inputs and the normal GPUI build untouched.
+In a temporary workspace copy the application, GPUI 0.3.0 and
+`gpui_platform_apple` 0.3.0. Point only that workspace at the two
+copies using path patches. All dependency versions in the isolated
+lockfile matched the main workspace. No instrumentation is enabled by
+the ordinary replay.
+
+* Read `CACurrentMediaTime()` when the replay sets its input instant.
+  Restrict this measurement to the original centered 100% zoom without
+  pan or rapid switching. During layout record the current selection, input timestamp and
+  the result of `drawn_layer` for that scene. Recompute coverage on
+  each draw. A prior draw reaching the target is insufficient.
+* Put an optional index on `Window::next_frame.scene`. Clear it when
+  clearing the scene. Only submissions of that exact scene carry the
+  index. Count each submission separately, even for a reused scene.
+* In the Apple renderer, after encoding and before requesting
+  presentation, record a submission identifier and host time. Use that
+  identifier in the command buffer completion handler to read
+  `GPUEndTime`, and in the drawable presentation handler to read
+  `presentedTime`. Use callback arrival times only to decide whether
+  the data was available at each cutoff. Callbacks write to
+  preallocated atomic records. They retain no window,
+  image or drawable. There are 4,096 scene slots and 4,096 submission
+  slots. Reject overflow.
+* Take a first snapshot after the ordinary lease check, without adding
+  any wait. Only if callbacks are pending, request one more snapshot
+  50 ms later in the diagnostic copy. Keep unsubmitted scenes, missing
+  callbacks and reported zero timestamps distinct. For each selection
+  take the earliest positive presentation time with coverage of at least
+  a base, the focus area or the whole viewport respectively. Subtract
+  the input host time. Compare with the existing GPUI callbacks using
+  the same process, selection and target. No pairing across processes.
+
+The [reproduction steps](../PERF_E2E.md#macos-单独测量-metal-呈现时间)
+use a separate executable. Preserve the original callback timings in
+the summary and comparisons. Never infer panel response or add a
+constant offset to a callback. The [atlas write timings](#foreground-results-at-60-hz)
+came from a separate experiment and cannot be joined by photo name.
+
+### First capture and the last drawable
+
+In the prototype use the [seven-photo JPEG sequence](#color-conversion-with-and-without-a-full-handoff)
+with sharpening off. All 33 scenes had one submission and GPU end time
+each. The first base submission for the first photo returned zero from
+`presentedTime`. A later scene confirmed a response. Each pair below
+gives elapsed milliseconds from the same zoom input.
+
+| Photo | Response callback | First response presented | Viewport callback | First complete viewport presented |
+|---|---:|---:|---:|---:|
+| wiki81652598 | 128.71 | 161.39 | 362.05 | 378.07 |
+| GF90 | 16.65 | 32.66 | 99.98 | 116.00 |
+| GX800 | 16.64 | 32.66 | 216.69 | 232.67 |
+| RX0 | 16.63 | 32.64 | 16.63 | 32.64 |
+| RX0 II | 16.53 | 32.53 | 66.53 | 82.53 |
+| 800D | 16.65 | 32.66 | 266.69 | 282.67 |
+| GFX 50S II | 16.65 | 32.63 | 666.67 | 682.66 |
+
+The viewport callback led presentation by 15.98–16.02 ms. For the
+first response the gap reached 32.68 ms. On the first six selections
+the selection end event also preceded viewport presentation by
+15.93–15.99 ms. Use the selection attached to the submitted scene.
+The current selection at callback time may already have advanced.
+
+Switch to D850 TIFF, DSC00449.HIF, Z50 JPEG and Z6 TIFF with nominal
+zoom delays of 0, 50, 150 and 500 ms, respectively. Four prototype
+windows gave 20, 18, 18 and 18 submissions. Each had two zero
+presentation times on the first photo. Only the first window had
+four confirmed viewports at the first check. Leave the second window's
+last viewport unknown. In the next two, inspect a second snapshot.
+
+| Last Z6 input | GPU end (ms) | Viewport callback (ms) | First cutoff (ms) | Actual interval to second check (ms) | Presentation recovered (ms from input) |
+|---|---:|---:|---:|---:|---:|
+| Third window | 5.028 | 16.62 | 18.424 | 64.982 | 32.610 |
+| Fourth window | 5.922 | 16.62 | 19.392 | 63.983 | 32.615 |
+
+Only the last submission changed in each second snapshot. Across these
+five prototype windows, the first snapshots had 107 submissions,
+nine zero presentation times and three outstanding callbacks. They
+confirmed 20 of 23 viewports. For those 20, presentation followed the
+viewport callback by 15.89–16.02 ms. Response gaps ranged from 15.98
+to 49.33 ms.
+
+### Checking the integrated report
+
+Run the four-photo sequence in three separate windows with the
+diagnostic build. Keep the first photo in every window. Times are
+milliseconds from input, with the viewport callback on the left and
+the earliest confirmed presentation on the right. These are functional
+checks of the trace. No comparison between builds is implied.
+
+| Window | Submissions | Zero presentation times | D850 | DSC00449 | Z50 | Z6 |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 20 | 2 | 332.82 → 347.907 | 216.65 → 232.651 | 166.67 → 182.649 | 16.65 → 32.656 |
+| 2 | 19 | 2 | 174.42 → 190.301 | 216.65 → 232.664 | 166.67 → 182.649 | 16.66 → pending, then 32.654 |
+| 3 | 20 | 1 | 377.33 → 393.330 | 250.01 → 265.987 | 183.28 → 199.276 | 16.66 → 32.637 |
+
+Each of the 59 scenes was submitted once and had a GPU end time.
+All five zeros were on D850. Its first response pairs were
+131.91 → 181.233, 134.57 → 173.634 and 160.66 → 193.322 ms.
+In the second window the last Z6 submission finished on the GPU at
+2.682 ms. Only a second snapshot 59.207 ms after the first confirmed
+presentation at 32.654 ms. The extra wait belongs to the diagnostic
+process and is excluded from the measured presentation time.
+All eight windows ended with zero UI leases, zero reads and no dropped
+trace rows. Windows, WebView, 120 Hz displays, panning and rapid
+switches still require separate measurements.
