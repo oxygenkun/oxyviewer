@@ -568,6 +568,11 @@ GPUI [离屏内存采样](research/2026-12-30-gpui-neighbors.md#compressed-input
 采样时间在锁内取得，图集、设备计数与输出均在锁外处理。压缩输入、解码源图和已提交瓦片
 只在可证明同时持有的区间内合计，不叠加异步峰值。
 
+媒体转换和分析输入的[预算快照](research/2026-12-30-browse-pressure.md#overlapping-conversion-reservations)
+只在启用回放追踪时维护。准入沿用已有锁，仅更新整数计数。生成报告时一次尝试取锁，
+不等待工作线程，不增加常驻轮询。两个池各自记录峰值及当时的许可数。多份许可可能预约
+同一映射，不能将预算当作实际驻留字节，也不能把两个历史峰值相加。
+
 - 诊断只按需启动；轮询一次最多一条请求。长请求不能被 setInterval 无限制叠加。
 - 所有被观察的 queue 和 active request 都必须用非阻塞取锁。只修 preview queue 不够，
   metadata 等队列同样可能正在持锁写数据库。

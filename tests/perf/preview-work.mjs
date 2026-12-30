@@ -308,6 +308,36 @@ function quantity(value) {
   return isU64(value) && Number.isSafeInteger(Number(value)) ? Number(value) : undefined;
 }
 
+// Each byte pool has its own high-water mark. Snapshotting the two
+// simultaneously does not make their historical peaks additive.
+export function decodeBudgets(lines) {
+  const rows = previewRows(lines.filter(line => line.includes("event=decode_budget") ||
+    line.startsWith("preview_trace dropped=")));
+  if (rows.some(row => row.malformed) || rows.at(-1)?.dropped !== "0") return;
+  rows.pop();
+  if (rows.length === 1 && rows[0].event === "decode_budget" && rows[0].unavailable === "true" &&
+      Object.keys(rows[0]).length === 2) return { unavailable: true };
+  if (rows.length !== 2) return;
+  const result = {};
+  for (const row of rows) {
+    const pool = row.pool === "conversion" ? "conversion" : row.pool === "pixel_input" ? "pixelInput" : null;
+    if (!pool || pool in result || row.event !== "decode_budget" || Object.keys(row).length !== 9) return;
+    const stats = {
+      slotLimit: quantity(row.slot_limit), byteLimit: quantity(row.byte_limit),
+      active: quantity(row.active), activeBytes: quantity(row.active_bytes),
+      peakActive: quantity(row.peak_active), peakBytes: quantity(row.peak_bytes),
+      activeAtPeakBytes: quantity(row.active_at_peak_bytes),
+    };
+    if (!Object.values(stats).every(Number.isSafeInteger) || !stats.slotLimit || !stats.byteLimit ||
+        stats.active > stats.peakActive || stats.peakActive > stats.slotLimit ||
+        stats.activeAtPeakBytes > stats.peakActive || stats.activeBytes > stats.peakBytes ||
+        stats.peakBytes > stats.byteLimit || (!stats.active && stats.activeBytes) ||
+        Boolean(stats.peakBytes) !== Boolean(stats.activeAtPeakBytes)) return;
+    result[pool] = stats;
+  }
+  return result;
+}
+
 // A producer's source and the file supplying its pixels can live on
 // different volumes. Never infer a file read from a queue event or pin.
 function storageSummary(rows, admissions) {
@@ -590,6 +620,56 @@ function imageRequests(rows) {
   return { full, preview, neighbors, writesTracked, ...(neighborProducers.size && { neighborProducers }) };
 }
 
+// Compare the first three seconds with the same run through the final
+// selection and worker return. Never charge all of a crossing job to
+// the window it started in. Concurrent workers each contribute time.
+function loupeWork(rows, spans) {
+  const entries = new Map(), leaves = new Map();
+  for (const row of rows) {
+    if (row.malformed || row.event === "shutdown_timeout") return;
+    if (row.event !== "loupe_stage") continue;
+    const stamps = row.stage === "Selected" ? entries : row.stage === "SelectionEnded" ? leaves : null;
+    if (!stamps) continue;
+    const us = quantity(row.us);
+    if (us === undefined || !/^full-\d+$/.test(row.id) || stamps.has(row.id)) return;
+    stamps.set(row.id, us);
+  }
+  if (!entries.size || entries.size !== leaves.size) return;
+  const begin = Math.min(...entries.values());
+  const cut = begin + 3_000_000;
+  let finish = Math.max(...leaves.values());
+  if (finish < cut || !Number.isSafeInteger(cut)) return;
+  for (const [id, selected] of entries) {
+    if (!leaves.has(id) || leaves.get(id) < selected) return;
+  }
+  const first3s = { spanUs: cut - begin, workerUs: 0, cancelledWorkerUs: 0, completed: 0, inFlight: 0 };
+  const throughDrain = { ...first3s };
+  const seen = new Set();
+  for (const [start, end] of spans) {
+    const key = producerKey(start), a = quantity(start.us), b = quantity(end.us);
+    if (start.event === "session_start" ? (!start.id || start.id === "other") : !isU64(start.job)) return;
+    if (seen.has(key) || a === undefined || b === undefined || a > b ||
+        !["true", "false"].includes(end.cancelled)) return;
+    seen.add(key);
+    if (b < begin) continue;
+    finish = Math.max(finish, b);
+    const from = Math.max(begin, a);
+    const elapsed = b - from, clipped = Math.max(0, Math.min(b, cut) - from);
+    throughDrain.workerUs += elapsed;
+    first3s.workerUs += clipped;
+    if (end.cancelled === "true") {
+      throughDrain.cancelledWorkerUs += elapsed;
+      first3s.cancelledWorkerUs += clipped;
+    }
+    throughDrain.completed++;
+    if (b <= cut) first3s.completed++;
+    else if (a <= cut) first3s.inFlight++;
+  }
+  if (!Number.isSafeInteger(throughDrain.workerUs)) return;
+  throughDrain.spanUs = finish - begin;
+  return { first3s, throughDrain };
+}
+
 // Optional per-request index stays out of the printable summary. Null
 // distinguishes a known consumer without its own start from another run.
 export function summarizeTrace(lines, thumbnailStarts) {
@@ -603,6 +683,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
   const admissions = new Map();
   const groups = {};
   const active = new Map();
+  const spans = [];
   let slowestThumbnailWorker = null;
   let peak = 0;
   let unmatchedEnds = 0;
@@ -679,7 +760,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
           // The media return below fills in the gate and call times in place.
           thumbnailStarts.set(admission.id, { started, thumbnail });
         }
-        active.set(key, { stats, started, thumbnail });
+        active.set(key, { stats, started, thumbnail, start: row });
         peak = Math.max(peak, active.size);
         break;
       }
@@ -723,6 +804,7 @@ export function summarizeTrace(lines, thumbnailStarts) {
         const producer = active.get(key);
         if (!producer) { unmatchedEnds++; break; }
         active.delete(key);
+        spans.push([producer.start, row]);
         const { stats, started, thumbnail } = producer;
         stats.ends++;
         if (!session && (row.accepted === "true" || row.accepted === "false")) {
@@ -762,7 +844,11 @@ export function summarizeTrace(lines, thumbnailStarts) {
   const dropped = footer.length ? Number(footer[0].dropped) : null;
   const fullWaits = dropped === 0 && !ambiguous && !unmatchedEnds
     ? selectedFullWaits(rows, requests, admissions) : null;
+  const budgets = decodeBudgets(lines);
+  const work = footer[0]?.dropped === "0" && !ambiguous && !unmatchedEnds && !active.size && loupeWork(rows, spans);
   return { dropped, peak, fullWaits, peopleAnalysisMs, slowestThumbnailWorker,
+    ...(budgets && { decodeBudgets: budgets }),
+    ...(work && { loupeWork: work }),
     storage: footer[0]?.dropped === "0" && !footer[0].malformed ? storageSummary(rows, admissions) : null,
     leases: dropped === 0 ? leaseSummary(rows) : null,
     heifSessions: dropped === 0 ? Array.from(heifSessions(rows).values(), session => session.timings) : null,

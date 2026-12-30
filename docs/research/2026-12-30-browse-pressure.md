@@ -60,3 +60,82 @@ completed stages and two failed stages, preserving the failure of one
 photo and completion of the other. All 24 execution tests passed in
 1.11 s using isolated state. These checks do not need a model or a GPU.
 Windows DirectML throughput under browsing load remains unmeasured.
+
+## Overlapping conversion reservations
+
+Use the two byte-limited pools in the [preview pipeline](../architecture/03-preview-pipeline.md).
+On successful admission count estimated bytes under the existing lock.
+Record the permit count at the first byte maximum separately from
+maximum concurrency. Shrinking or dropping a permit returns bytes.
+Only runs with `OXY_PREVIEW_TRACE=1` track the peaks. At report time
+a busy pool makes the whole snapshot unavailable. The two extra lines
+are outside the event buffer. There is no sampling thread.
+
+Compare ordinary GPUI Release A (`4b723d9f`) with B (including the
+counters) on the same 60 Hz M1 Mac. Enable both preview and lease
+traces. Use a fresh profile per window. In S, zoom the local Z50 JPEG,
+D850 TIFF and Z6 TIFF after 0, 50 and 150 ms respectively. In U append
+two more D850 and Z6 pairs with delays of 500, 0, 50 and 150 ms.
+Read the window callbacks in file order.
+
+| Run order | Input to viewport (ms) | Peak RSS (MiB) | Wall / user / kernel (s) |
+|---|---|---:|---|
+| SA1 | 392.57, 350.02, 233.35 | 649 | 3.94 / 1.25 / 0.50 |
+| SB1 | 322.54, 33.31, 16.64 | 685 | 2.25 / 1.28 / 0.24 |
+| SB2 | 636.39, 233.33, 299.99 | 646 | 3.91 / 1.70 / 0.54 |
+| SA2 | 517.08, 83.28, 16.66 | 685 | 1.87 / 1.51 / 0.31 |
+| UA1 | 369.64, 183.32, 249.97, 16.64, 32.44, 33.36, 16.66 | 824 | 9.43 / 2.60 / 0.46 |
+| UB1 | 317.27, 49.99, 16.66, 16.65, 32.43, 33.31, 16.65 | 833 | 3.57 / 2.57 / 0.34 |
+
+In each S pair the first window was slower, including the reversed
+order. Time from worker start to first D850 tile was 178.74, 14.57,
+205.82 and 15.97 ms. OS cache and background build activity were
+uncontrolled. UA1 also took 9.43 s for the whole process despite a
+last selection end 3.78 s into the trace. The remaining time is
+unexplained. Each of the last four U viewport times differed by at
+most 0.05 ms between builds. This is a diagnostic check only.
+
+All three B windows peaked at 246,335,664 bytes with one conversion
+permit. Analysis input stayed idle. Both pools ended empty. All six
+windows reported zero remaining leases, reads and lost events.
+
+A separate offscreen Release run with five real JPEGs (DSCF0075,
+DSC_0293, nikon_z50, DSCF1025 and P1013828) reached **146,585,239
+bytes with two simultaneous conversion permits**. Analysis input
+remained idle. Compare the following independent measurements.
+
+| Measurement | Bytes | Sample |
+|---|---:|---|
+| Recent and neighbor previews | 197,128,192 | 115,924,992 recent and 81,203,200 neighbor at selection 4 |
+| Total logical pixels | 315,179,008 | Same previews, 4,018,176 grid, 50,331,648 photo, 63,700,992 tiles and zero interim at selection 4 |
+| Simultaneous source and logical pixels | 405,078,016 | 136,323,072 source and 268,754,944 logical at selection 2 |
+| Atlas | 122,732,544 | Selection 4 |
+| Metal | 124,207,104 | Includes the atlas at this sample |
+| Process peak RSS | 1,088,978,944 | Whole process |
+| Peak footprint | 1,017,546,288 | Whole process |
+
+Keep those peaks separate. Two permits may charge the same mapping.
+The reservations describe admission estimates, and a process peak
+has no selection identifier. No budget or slot limit changed.
+
+## Work in the first three seconds
+
+Reuse the two [100-selection window recordings](2026-12-30-gpui-neighbors.md#one-hundred-rapid-selections)
+with [preview-work.mjs](../../tests/perf/preview-work.mjs). Start at
+the first selection, clip each producer interval at three seconds,
+then count again through the later of the final selection end and
+the last producer return. Reject incomplete traces.
+
+| Build and interval | Elapsed (µs) | Worker time (µs) | Of which eventually cancelled (µs) | Returned | Still running |
+|---|---:|---:|---:|---:|---:|
+| PNG first 3 s | 3,000,000 | 2,404,716 | 2,283,574 | 38 | 1 |
+| Direct strips first 3 s | 3,000,000 | 1,815,558 | 1,130,304 | 39 | 1 |
+| PNG through drain | 8,604,055 | 6,842,935 | 6,566,392 | 103 | 0 |
+| Direct strips through drain | 8,340,075 | 5,078,305 | 3,313,403 | 104 | 0 |
+
+In this one pair, cumulative preview worker time fell by 24.5% in
+the first three seconds and 25.8% through drain. This includes waits,
+overlapping workers and time before cancellation. Process user plus
+kernel time was 8.13 and 7.92 s. Neither window closed at the
+three-second boundary. A separate early-exit test is needed to
+measure teardown at that point.

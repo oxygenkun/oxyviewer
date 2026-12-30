@@ -51,6 +51,7 @@ pub use cache::{
     PendingStagedArtifact, PixelDimensions, PresentationRequirement, Satisfaction, SharpeningState,
     SourceRevision, VariantIdentity, satisfies,
 };
+pub use decode_control::{DecodeBudgetStats, DecodePoolStats, decode_budget_stats};
 pub use error::MediaError;
 pub use formats::is_hsp;
 pub use heif_service::{

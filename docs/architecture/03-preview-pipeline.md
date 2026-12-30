@@ -272,6 +272,10 @@ decode admission 同样按等级分成两个 gate：thumbnail 容量为可用 CP
 为什么有两层 Rust 调度：projection queue 负责资源身份、consumer 合并、优先级和状态提交；
 `DecodeGate` 负责跨格式原生解码资源竞争。前端只提供视口/选择提示和浏览器预加载。
 
+转换和分析像素输入两个池同时限制槽位和预约字节。开启 `OXY_PREVIEW_TRACE=1` 时，
+每次准入在原锁内记录本池的[预约峰值](../research/2026-12-30-browse-pressure.md#overlapping-conversion-reservations)。
+报告在锁外格式化，两个池任一繁忙则跳过整个快照。它们与只限制槽位的解码通道分开计量。
+
 RAW full development 在 full worker 内仍使用 `RAW_FULL_DECODE_LOCK`，限制大尺寸开发的内存
 占用；该锁与 thumbnail gate 独立。取消会传入 LibRaw 回调，而不是只在整张开发完成后检查。
 

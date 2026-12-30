@@ -18,11 +18,9 @@ static THUMBNAIL_DECODE_GATE: LazyLock<DecodeGate> =
 static FULL_DECODE_GATE: LazyLock<DecodeGate> =
     LazyLock::new(|| DecodeGate::with_capacity(crate::control::loupe_worker_count()));
 pub(crate) const CONVERSION_BYTES: usize = 256 * 1024 * 1024;
-static CONVERSION_GATE: DecodeGate = DecodeGate::with_budget(2, CONVERSION_BYTES);
-// An explicit person-analysis job may read a 60 MP camera JPEG, whose
-// conservative progressive-coefficient estimate exceeds the thumbnail pool.
-// Give that work one separately bounded slot instead of raising preview limits.
-static PIXEL_INPUT_GATE: DecodeGate = DecodeGate::with_budget(1, 512 * 1024 * 1024);
+static BYTE_POOLS: LazyLock<BytePools> = LazyLock::new(|| {
+    BytePools::new(std::env::var_os("OXY_PREVIEW_TRACE").as_deref() == Some("1".as_ref()))
+});
 // A stale selection may finish writing its rebuildable JPEG without blocking
 // the foreground decode gate needed by the newly selected HEIF.
 static HEIF_SESSION_CACHE_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -56,16 +54,75 @@ impl From<crate::types::PreviewPriority> for DecodePriority {
     }
 }
 
+/// Process-wide admission estimates. Shared mappings can be charged by
+/// multiple permits. These peaks do not measure resident memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodePoolStats {
+    pub byte_limit: usize,
+    pub slot_limit: usize,
+    pub active_bytes: usize,
+    pub active: usize,
+    pub peak_bytes: usize,
+    /// Permits held when the byte peak was first reached.
+    pub active_at_peak_bytes: usize,
+    pub peak_active: usize,
+}
+
+/// The two byte pools can reach their peaks at different times. Decoder
+/// lanes that only limit concurrency have no byte reservations to report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodeBudgetStats {
+    pub conversion: DecodePoolStats,
+    pub pixel_input: DecodePoolStats,
+}
+
+/// Take one consistent snapshot. Disabled tracing and busy pools yield None.
+pub fn decode_budget_stats() -> Option<DecodeBudgetStats> {
+    BYTE_POOLS.try_stats()
+}
+
+struct BytePools {
+    conversion: DecodeGate,
+    pixel_input: DecodeGate,
+}
+
+impl BytePools {
+    fn new(trace: bool) -> Self {
+        Self {
+            conversion: DecodeGate::with_budget(2, CONVERSION_BYTES, trace),
+            // The coefficient estimate for a 60 MP camera JPEG may exceed
+            // the conversion budget. Give person analysis its own slot.
+            pixel_input: DecodeGate::with_budget(1, 512 * 1024 * 1024, trace),
+        }
+    }
+
+    fn try_stats(&self) -> Option<DecodeBudgetStats> {
+        if !self.conversion.track_peaks {
+            return None;
+        }
+        let conversion = self.conversion.state.try_lock().ok()?;
+        let pixel_input = self.pixel_input.state.try_lock().ok()?;
+        Some(DecodeBudgetStats {
+            conversion: self.conversion.stats(&conversion),
+            pixel_input: self.pixel_input.stats(&pixel_input),
+        })
+    }
+}
+
 struct DecodeGate {
     state: Mutex<DecodeGateState>,
     ready: Condvar,
     capacity: usize,
     byte_capacity: usize,
+    track_peaks: bool,
 }
 
 struct DecodeGateState {
     active: usize,
     active_bytes: usize,
+    peak_bytes: usize,
+    active_at_peak_bytes: usize,
+    peak_active: usize,
     next_ticket: u64,
     waiters: VecDeque<DecodeWaiter>,
 }
@@ -75,6 +132,9 @@ impl DecodeGateState {
         Self {
             active: 0,
             active_bytes: 0,
+            peak_bytes: 0,
+            active_at_peak_bytes: 0,
+            peak_active: 0,
             next_ticket: 0,
             waiters: VecDeque::new(),
         }
@@ -99,15 +159,28 @@ impl DecodeGate {
     }
 
     const fn with_capacity(capacity: usize) -> Self {
-        Self::with_budget(capacity, usize::MAX)
+        Self::with_budget(capacity, usize::MAX, false)
     }
 
-    const fn with_budget(capacity: usize, byte_capacity: usize) -> Self {
+    const fn with_budget(capacity: usize, byte_capacity: usize, track_peaks: bool) -> Self {
         Self {
             state: Mutex::new(DecodeGateState::new()),
             ready: Condvar::new(),
             capacity,
             byte_capacity,
+            track_peaks,
+        }
+    }
+
+    fn stats(&self, state: &DecodeGateState) -> DecodePoolStats {
+        DecodePoolStats {
+            byte_limit: self.byte_capacity,
+            slot_limit: self.capacity,
+            active_bytes: state.active_bytes,
+            active: state.active,
+            peak_bytes: state.peak_bytes,
+            active_at_peak_bytes: state.active_at_peak_bytes,
+            peak_active: state.peak_active,
         }
     }
 
@@ -158,6 +231,15 @@ impl DecodeGate {
                 state.waiters.retain(|waiter| waiter.ticket != ticket);
                 state.active += 1;
                 state.active_bytes += bytes;
+                // Only admission can raise either peak. Shrink and drop
+                // already reduce the live counters under this same lock.
+                if self.track_peaks {
+                    state.peak_active = state.peak_active.max(state.active);
+                    if state.active_bytes > state.peak_bytes {
+                        state.peak_bytes = state.active_bytes;
+                        state.active_at_peak_bytes = state.active;
+                    }
+                }
                 return Ok(DecodePermit { gate: self, bytes });
             }
             let (next, _) = self
@@ -229,7 +311,7 @@ thread_local! {
 
 #[cfg(test)]
 pub(crate) fn conversion_usage() -> Option<(usize, usize)> {
-    let state = CONVERSION_GATE.state.try_lock().ok()?;
+    let state = BYTE_POOLS.conversion.state.try_lock().ok()?;
     Some((state.active, state.active_bytes))
 }
 
@@ -243,7 +325,9 @@ pub(crate) fn acquire_conversion(
 ) -> Result<DecodePermit<'static>, crate::MediaError> {
     #[cfg(test)]
     LAST_CONVERSION_PRIORITY.set(Some(priority));
-    CONVERSION_GATE.acquire_bytes(priority, bytes, cancelled)
+    BYTE_POOLS
+        .conversion
+        .acquire_bytes(priority, bytes, cancelled)
 }
 
 /// One temporary source-preparation frame for explicit background analysis.
@@ -252,7 +336,8 @@ pub(crate) fn acquire_pixel_input(
     bytes: usize,
     cancelled: &impl Fn() -> bool,
 ) -> Result<DecodePermit<'static>, crate::MediaError> {
-    PIXEL_INPUT_GATE
+    BYTE_POOLS
+        .pixel_input
         .acquire_bytes(DecodePriority::Background, bytes, cancelled)
         .map_err(|error| match error {
             crate::MediaError::ResourceBudgetExhausted {
@@ -437,8 +522,89 @@ mod tests {
     }
 
     #[test]
+    fn decode_budget_peaks_track_overlapping_permits_after_shrink_and_release() {
+        let pools = BytePools::new(true);
+        let mut first = pools
+            .conversion
+            .acquire_bytes(DecodePriority::Visible, 90, &|| false)
+            .unwrap();
+        first.shrink_bytes_to(10);
+        let analysis = pools
+            .pixel_input
+            .acquire_bytes(DecodePriority::Background, 400, &|| false)
+            .unwrap();
+        // Overlap another worker's reservation without timing a race.
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let _second = pools
+                    .conversion
+                    .acquire_bytes(DecodePriority::Foreground, 80, &|| false)
+                    .unwrap();
+                let stats = pools.try_stats().unwrap();
+                assert_eq!(
+                    stats.conversion,
+                    DecodePoolStats {
+                        byte_limit: CONVERSION_BYTES,
+                        slot_limit: 2,
+                        active_bytes: 90,
+                        active: 2,
+                        peak_bytes: 90,
+                        active_at_peak_bytes: 1,
+                        peak_active: 2,
+                    }
+                );
+                assert_eq!(stats.pixel_input.active_bytes, 400);
+            });
+        });
+        assert_eq!(pools.try_stats().unwrap().conversion.active_bytes, 10);
+        let third = pools
+            .conversion
+            .acquire_bytes(DecodePriority::Visible, 95, &|| false)
+            .unwrap();
+        drop((first, third, analysis));
+        let stats = pools.try_stats().unwrap();
+        assert_eq!(stats.conversion.active, 0);
+        assert_eq!(stats.conversion.active_bytes, 0);
+        assert_eq!(stats.conversion.peak_bytes, 105);
+        assert_eq!(stats.conversion.active_at_peak_bytes, 2);
+        assert_eq!(stats.conversion.peak_active, 2);
+        assert_eq!(
+            stats.pixel_input,
+            DecodePoolStats {
+                byte_limit: 512 * 1024 * 1024,
+                slot_limit: 1,
+                active_bytes: 0,
+                active: 0,
+                peak_bytes: 400,
+                active_at_peak_bytes: 1,
+                peak_active: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn decode_budget_snapshot_skips_busy_or_disabled_pools() {
+        let pools = BytePools::new(true);
+        for gate in [&pools.conversion, &pools.pixel_input] {
+            let guard = gate.state.lock().unwrap();
+            assert!(pools.try_stats().is_none());
+            drop(guard);
+            assert!(pools.try_stats().is_some());
+        }
+        let quiet = BytePools::new(false);
+        let _permit = quiet
+            .conversion
+            .acquire_bytes(DecodePriority::Visible, 42, &|| false)
+            .unwrap();
+        assert!(quiet.try_stats().is_none());
+        let state = quiet.conversion.state.lock().unwrap();
+        assert_eq!(state.active_bytes, 42);
+        assert_eq!((state.peak_active, state.peak_bytes), (0, 0));
+    }
+
+    #[test]
     fn conversion_shrink_keeps_the_slot_and_returns_only_unused_bytes() {
-        let gate = DecodeGate::with_budget(2, 100);
+        let gate = DecodeGate::with_budget(2, 100, false);
         let mut thumbnail = gate
             .acquire_bytes(DecodePriority::Background, 80, &|| false)
             .unwrap();
@@ -469,7 +635,7 @@ mod tests {
 
     #[test]
     fn conversion_budget_cancellation_and_unwind_return_capacity() {
-        let gate = DecodeGate::with_budget(2, 100);
+        let gate = DecodeGate::with_budget(2, 100, false);
         assert!(matches!(
             gate.acquire_bytes(DecodePriority::Visible, 101, &|| false),
             Err(crate::MediaError::ResourceBudgetExhausted { .. })

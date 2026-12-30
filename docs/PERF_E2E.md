@@ -1172,6 +1172,13 @@ JPEG 在途解码接管要同时匹配生产端的 `handed_to=N` 和接收端的
 不能推断物理磁盘读取量。`pixelBytes` 是返回缓冲总量，不能推断缓存峰值。
 旧记录缺少某一字节字段时，该组对应总量为 `null`。
 
+启用 `OXY_PREVIEW_TRACE=1` 后，GPUI 实窗和离屏的 `resources.decodeBudgets` 与
+`preview-work.mjs` 的 `decodeBudgets` 读取同一份[进程预算快照](research/2026-12-30-browse-pressure.md#overlapping-conversion-reservations)。
+`conversion` 是像素转换池，`pixelInput` 是分析输入池。对照 `byteLimit` 和 `slotLimit`，
+看同时预约的 `peakBytes`、首次达到该字节峰值时持有的 `activeAtPeakBytes` 和全程最大并发 `peakActive`。
+`active`、`activeBytes` 是报告时的剩余许可和字节。锁忙时显示 `unavailable: true`，
+旧追踪、丢行和异常记录省略此项。这些估算可能重复计算同一映射，并不覆盖只限制并发数的通道。
+
 每轮 `resources` 分开列出进程峰值 RSS、耗时和离屏像素。macOS 可用
 `/usr/bin/time -l` 包住离屏命令。分别捕获标准输出与错误输出，进程退出后再拼接。
 直接重定向到同一文件可能把诊断行插进选择事件。
@@ -1627,6 +1634,13 @@ Core 时间以自身起点为准。报告仍含宿主路径，分享前须脱敏
 - 按初始请求分组。优先读 HEIF 目的及 GPUI 请求标识，其余用入口的
   资源等级与优先级推断。目录预热只统计 Thumbnail 的 Preload。
   同一匿名标识多次出现时，无法关联的工作归入 unknown。
+- GPUI 单图首个选片至最后离开达到 3 秒时，`loupeWork.first3s` 和 `throughDrain` 比较
+  [同一份追踪的前段和全程](research/2026-12-30-browse-pressure.md#work-in-the-first-three-seconds)。
+  `spanUs` 从首次选中算到区间结束，全程延伸到末次离开和最后一个已启动生产者返回两者中较晚者。
+  `workerUs` 累加区间内各工作线程的占用，包含等待。并行时可超过墙钟时间。
+  `cancelledWorkerUs` 是其中最终取消的任务在区间内的占用，含取消前的工作。
+  `completed` 是返回数，`inFlight` 是区间结束时仍在工作的数量，不含排队任务。
+  这不等于 3 秒切目录或关闭的成本。丢行、缺失起止、重复编号、关闭超时和未排空时省略。
 - `requests` 统计消费者，`joins` 统计加入在途工作的次数，`hits` 统计命中。
   按消费者区分加入运行中的 `activeJoins` 和加入排队中的 `pendingJoins`。
   `starts` 只统计生产实际开始，包含 `sessions` 个原生 Full 会话。

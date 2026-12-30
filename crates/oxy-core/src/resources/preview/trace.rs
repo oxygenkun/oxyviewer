@@ -199,6 +199,32 @@ pub(crate) fn id(value: &str) -> &str {
     }
 }
 
+// Process-wide reservations have no selection or frame timestamp. Write them
+// alongside the footer, without consuming the worker event buffer.
+fn budget_summary(output: &mut String, snapshot: Option<oxy_media::DecodeBudgetStats>) {
+    use std::fmt::Write;
+    let Some(snapshot) = snapshot else {
+        output.push_str("preview_trace event=decode_budget unavailable=true\n");
+        return;
+    };
+    for (pool, stats) in [
+        ("conversion", snapshot.conversion),
+        ("pixel_input", snapshot.pixel_input),
+    ] {
+        let _ = writeln!(
+            output,
+            "preview_trace event=decode_budget pool={pool} slot_limit={} byte_limit={} active={} active_bytes={} peak_active={} peak_bytes={} active_at_peak_bytes={}",
+            stats.slot_limit,
+            stats.byte_limit,
+            stats.active,
+            stats.active_bytes,
+            stats.peak_active,
+            stats.peak_bytes,
+            stats.active_at_peak_bytes,
+        );
+    }
+}
+
 pub(crate) fn report() -> Option<String> {
     use std::fmt::Write;
     let trace = TRACE.as_ref()?;
@@ -209,6 +235,7 @@ pub(crate) fn report() -> Option<String> {
         let _ = writeln!(output, "preview_trace us={time} {row}");
         written += 1;
     }
+    budget_summary(&mut output, oxy_media::decode_budget_stats());
     let _ = writeln!(output, "preview_trace dropped={}", count - written);
     Some(output)
 }
@@ -216,6 +243,46 @@ pub(crate) fn report() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_budget_summary_keeps_the_two_peaks_and_unavailable_state_separate() {
+        let mut report = String::new();
+        budget_summary(&mut report, None);
+        assert_eq!(
+            report,
+            "preview_trace event=decode_budget unavailable=true\n"
+        );
+        report.clear();
+        let conversion = oxy_media::DecodePoolStats {
+            slot_limit: 2,
+            byte_limit: 100,
+            active: 1,
+            active_bytes: 3,
+            peak_active: 2,
+            peak_bytes: 98,
+            active_at_peak_bytes: 1,
+        };
+        budget_summary(
+            &mut report,
+            Some(oxy_media::DecodeBudgetStats {
+                conversion,
+                pixel_input: oxy_media::DecodePoolStats {
+                    slot_limit: 1,
+                    byte_limit: 200,
+                    peak_active: 1,
+                    peak_bytes: 170,
+                    ..conversion
+                },
+            }),
+        );
+        assert_eq!(
+            report,
+            concat!(
+                "preview_trace event=decode_budget pool=conversion slot_limit=2 byte_limit=100 active=1 active_bytes=3 peak_active=2 peak_bytes=98 active_at_peak_bytes=1\n",
+                "preview_trace event=decode_budget pool=pixel_input slot_limit=1 byte_limit=200 active=1 active_bytes=3 peak_active=1 peak_bytes=170 active_at_peak_bytes=1\n",
+            )
+        );
+    }
 
     #[test]
     fn file_reads_keep_the_pin_and_volume_separate_from_lease_events() {

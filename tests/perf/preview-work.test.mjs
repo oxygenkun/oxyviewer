@@ -746,3 +746,55 @@ test("keeps withdrawals with unique consumers independently of producer cancella
     assert.ok(!("withdrawal" in read(...extra).full.get("full-4")));
   }
 });
+
+test("decode budgets distinguish reservations, separate peaks and a busy report", () => {
+  const conversion = "preview_trace event=decode_budget pool=conversion slot_limit=2 byte_limit=100 active=1 active_bytes=3 peak_active=2 peak_bytes=98 active_at_peak_bytes=1";
+  const analysis = "preview_trace event=decode_budget pool=pixel_input slot_limit=1 byte_limit=200 active=0 active_bytes=0 peak_active=0 peak_bytes=0 active_at_peak_bytes=0";
+  const footer = "preview_trace dropped=0";
+  const report = (...lines) => summarizeTrace(lines).decodeBudgets;
+  assert.deepEqual(report(analysis, conversion, footer), {
+    conversion: { slotLimit: 2, byteLimit: 100, active: 1, activeBytes: 3, peakActive: 2, peakBytes: 98, activeAtPeakBytes: 1 },
+    pixelInput: { slotLimit: 1, byteLimit: 200, active: 0, activeBytes: 0, peakActive: 0, peakBytes: 0, activeAtPeakBytes: 0 },
+  });
+  const busy = "preview_trace event=decode_budget unavailable=true";
+  assert.deepEqual(report(busy, footer), { unavailable: true });
+  for (const bad of [conversion, busy, analysis.replace("slot_limit=1", "slot_limit=1 slot_limit=2"),
+    analysis.replace("peak_active=0", "peak_active=2"), analysis.replace("active_bytes=0", "active_bytes=1"),
+    analysis.replace("peak_bytes=0", "peak_bytes=201"), analysis.replace("peak_bytes=0", "peak_bytes=1"),
+    analysis.replace("byte_limit=200", "byte_limit=9007199254740993")]) {
+    assert.equal(report(conversion, bad, footer), undefined);
+  }
+  assert.equal(report(conversion, footer), undefined);
+  assert.equal(report(conversion, analysis, "preview_trace dropped=1"), undefined);
+  assert.equal(report(conversion, analysis), undefined);
+});
+
+test("loupe work clips crossing producers at three seconds and includes a late return after leaving", () => {
+  const rows = [
+    "us=10 event=start job=1",
+    "us=100 event=loupe_stage id=full-1 stage=Selected",
+    "us=140 event=join_active id=loupe-1 job=1",
+    "us=200 event=end job=1 cancelled=false",
+    "us=3000000 event=session_start id=full-1",
+    "us=3000020 event=start job=2",
+    "us=3000100 event=end job=2 cancelled=true",
+    "us=3000140 event=loupe_stage id=full-1 stage=SelectionEnded",
+    "us=3000260 event=session_end id=full-1 cancelled=true",
+    "dropped=0",
+  ];
+  const work = parts => summarizeTrace(parts.map(row => "preview_trace " + row)).loupeWork;
+  assert.deepEqual(work(rows), {
+    first3s: { spanUs: 3000000, workerUs: 280, cancelledWorkerUs: 180, completed: 2, inFlight: 1 },
+    throughDrain: { spanUs: 3000160, workerUs: 440, cancelledWorkerUs: 340, completed: 3, inFlight: 0 },
+  });
+  for (const index of [0, 1, 3, 4, 6, 7, 8, 9]) {
+    assert.equal(work(rows.toSpliced(index, 1)), undefined);
+  }
+  for (const extra of [rows[1], rows[3], rows[7], "event=shutdown_timeout", "us=999 event=start job=8"]) {
+    assert.equal(work(rows.toSpliced(-1, 0, extra)), undefined);
+  }
+  for (const [index, bad] of [[7, "us=3000099"], [8, "us=2999999"], [1, "us=invalid"]]) {
+    assert.equal(work(rows.with(index, rows[index].replace(/^us=\d+/, bad))), undefined);
+  }
+  assert.equal(work(rows.with(-1, "dropped=1")), undefined);
+});

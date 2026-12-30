@@ -1635,3 +1635,20 @@ test("keeps the final navigation target and each direction of a paired pan", () 
   assert.equal(result.count, 1);
   assert.equal(result.byFormatAndDelay["TIF/0"].groups[0].samples[0].selection, 3);
 });
+
+test("reports decode budget snapshots per process without adding them to the frame or encoded bytes", () => {
+  const saved = JSON.parse(windowReport);
+  saved.samples[0].trace = [
+    "preview_trace event=decode_budget pool=conversion slot_limit=2 byte_limit=100 active=0 active_bytes=0 peak_active=2 peak_bytes=90 active_at_peak_bytes=1",
+    "preview_trace event=decode_budget pool=pixel_input slot_limit=1 byte_limit=500 active=0 active_bytes=0 peak_active=1 peak_bytes=450 active_at_peak_bytes=1",
+    "preview_trace dropped=0",
+  ];
+  const [first, second] = gpuiZoomReport([JSON.stringify(saved)]).sessions;
+  assert.equal(first.resources.decodeBudgets.conversion.peakBytes, 90);
+  assert.equal(first.resources.decodeBudgets.pixelInput.peakBytes, 450);
+  assert.equal(first.resources.retainedBytes, null);
+  assert.equal(first.resources.peakEncodedBytes, undefined);
+  assert.equal(second.resources.decodeBudgets, undefined);
+  const offscreen = gpuiZoomReport([[log, ...saved.samples[0].trace].join("\n")]);
+  assert.deepEqual(offscreen.sessions[0].resources.decodeBudgets, first.resources.decodeBudgets);
+});
