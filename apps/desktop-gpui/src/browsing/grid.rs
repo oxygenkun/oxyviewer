@@ -278,6 +278,20 @@ impl Grid {
         self.visible.clone()
     }
 
+    fn thumbnail_needs_redraw(&self, session: &crate::workspace::Session, index: usize) -> bool {
+        let visible = self.thumbnail_range();
+        // The loupe can use the selection outside the strip. In the grid,
+        // keep its wake until a real viewport replaces any seed or old axis.
+        if session.selected == Some(index)
+            && (!self.shown || self.viewport.is_empty() || visible.is_empty())
+        {
+            return true;
+        }
+        self.order_for_thumbnails(session)
+            .binary_search(&index)
+            .is_ok_and(|i| visible.contains(&i))
+    }
+
     fn awaiting_viewport(&self, photos: usize) -> bool {
         // An empty grid or a single photo without a strip won't report cells.
         self.tracking_filmstrip == self.shown && (photos > 1 || (self.shown && photos == 1))
@@ -616,13 +630,7 @@ impl Viewer {
                     .as_ref()
                     .and_then(crate::perf::GridProbe::start_reply);
                 view.finish_thumbnail(index, result.ok().and_then(Result::ok), cx);
-                if view.session.selected == Some(index)
-                    || view
-                        .grid
-                        .order_for_thumbnails(&view.session)
-                        .binary_search(&index)
-                        .is_ok_and(|i| view.grid.thumbnail_range().contains(&i))
-                {
+                if view.grid.thumbnail_needs_redraw(&view.session, index) {
                     // Escape redraws the saved viewport. Only gallery playback
                     // still shows the filmstrip while a player is open.
                     if view.video.is_none() || view.gallery_video {
@@ -1487,17 +1495,36 @@ mod tests {
             assert_eq!([replies[0].len(), replies[1].len()], [0, 1]);
             assert!(window.has_image_atlas_entry(&grid.images[&0].as_ref().unwrap().image));
             assert_eq!(grid.requests, 0);
+
+            // Scroll away from the second selection before its callback.
+            model.update(cx, |view, cx| {
+                view.grid.select(view.session.tiles(), 1, false, false);
+                view.session.selected = Some(1);
+                view.focus_thumbnail(1, cx);
+                view.grid.reveal(92);
+            });
+            draw(window, cx);
+            assert!(!model.read(cx).grid.thumbnail_range().contains(&1));
+            assert_eq!(replies[1].len(), 1);
         })
         .unwrap();
+        let (wake, notifications) = async_channel::unbounded();
+        let _observer = cx.update(|cx| cx.observe(&model, move |_, _| wake.try_send(()).unwrap()));
         drop(replies);
         cx.run_until_parked();
-        cx.read(|cx| {
+        assert!(notifications.is_empty());
+        cx.update_window(window.into(), |_, window, cx| {
+            model.read(cx).grid.reveal(0);
+            window.refresh();
+            window.draw(cx).clear(cx);
             let grid = &model.read(cx).grid;
             assert_eq!(grid.images.len(), 96);
-            assert!(grid.images[&0].is_some() && grid.images[&1].is_some());
+            assert!(grid.images[&0].is_some());
+            assert!(window.has_image_atlas_entry(&grid.images[&1].as_ref().unwrap().image));
             assert!(grid.thumbnail_replies.is_empty());
             assert_eq!(grid.requests, 0);
-        });
+        })
+        .unwrap();
         cx.quit();
         assert!(app.shutdown(Duration::from_secs(3)));
     }
@@ -2145,8 +2172,9 @@ mod tests {
 
     #[test]
     fn grid_open_and_inspector_follow_filter_without_forgetting_selection() {
-        let grid = Grid {
+        let mut grid = Grid {
             shown: true,
+            visible: 0..1,
             ..Default::default()
         };
         let mut session = crate::workspace::Session::default();
@@ -2154,15 +2182,26 @@ mod tests {
         assert_eq!(grid.loupe_target(&session), Some(0));
         session.selected = Some(1);
         assert_eq!(grid.loupe_target(&session), Some(1));
+        assert!(grid.thumbnail_needs_redraw(&session, 1)); // Seed only.
+        grid.viewport = 0..1;
+        assert!(!grid.thumbnail_needs_redraw(&session, 1));
         session.filter("missing".into());
         assert_eq!(grid.active_photo(&session), None);
         assert_eq!(grid.loupe_target(&session), None);
         session.filter("jpg".into());
         assert_eq!(grid.active_photo(&session), None);
         assert_eq!(grid.loupe_target(&session), Some(0));
+        assert!(!grid.thumbnail_needs_redraw(&session, 1));
+        session.filter("png".into());
+        assert!(grid.thumbnail_needs_redraw(&session, 1));
         session.filter(String::new());
         assert_eq!(grid.active_photo(&session), Some(session.path(1)));
         assert_eq!(grid.loupe_target(&session), Some(1));
+        grid.shown = false;
+        grid.thumbnail_motion();
+        assert!(grid.thumbnail_needs_redraw(&session, 1)); // Outside the strip.
+        grid.shown = true;
+        assert!(grid.thumbnail_needs_redraw(&session, 1)); // Old axis.
     }
 
     #[test]

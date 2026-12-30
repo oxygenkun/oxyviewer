@@ -534,6 +534,33 @@ pending at exit and no thumbnail errors or outstanding leases or reads
 after shutdown. The check does not force the selected-cell race and
 cannot establish a time saving.
 
+### Scrolling away while a selected reply is pending
+
+Continue the same 96-photo test. Select the second photo and scroll to
+position 92 before its asynchronous reply runs. Previously the saved
+selection forced a redraw despite the visible range excluding it.
+The assertion for an empty notification channel failed in 0.15 s.
+After the change the receiver retains the image and refills the slot.
+It requests no redraw for that hidden cell. Returning to the first
+row puts the second image in the atlas with no new requests. Check the
+filtered order as well. A seed range, an unmeasured viewport, a switch
+between grid and filmstrip and a selection in Loupe still need the
+original wake. The 25 grid tests completed in 0.30 s.
+
+On the 60 Hz Mac put the [48 different JPEGs](2026-12-30-gpui-neighbors.md#repeated-zooms-on-one-jpeg-build)
+in a temporary directory, numbered in replay order. Run the Release
+`scroll` window once per build, updated first. The first page reached
+the UI at 106.89 ms updated and 72.93 ms previous. The first grid
+frame callbacks were 151.24 and 250.24 ms. The updated and previous
+windows both kept 48 thumbnails, with 16.67 / 16.69 / 16.69 ms
+median / P95 / maximum hot scroll intervals. A separate updated
+offscreen check gave 19.38 / 21.50 / 22.98 ms. All three reported
+zero repeat requests, errors, intervals over 50 ms, remaining UI or
+read leases and lost trace rows. This directory is smaller than the
+100,000-path budget fixture. Only the deterministic check forces the
+hidden delivery, so the first-frame difference cannot be attributed
+to suppressing that notification.
+
 ## Timing a fitted JPEG before UI delivery
 
 On the same Release build, the RX0 II at selection 17 took 549.67–733.12 ms

@@ -514,6 +514,11 @@ GPUI 开始绘制后，[普通标记与标签](research/2026-12-30-gpui-focus.md
 只尝试一次非阻塞接收，保留原异步唤醒。每个请求只归还一次槽位，
 同一目录、同一下标的重试也必须按回复通道区分，不能被旧回调提前结束。
 
+GPUI 网格按[缩略图返回时的显示范围](research/2026-12-30-gpui-focus.md#scrolling-away-while-a-selected-reply-is-pending)判断是否重绘。
+已滚离的选中图仍要接收、保留、补位并按原规则推进摘要，折返时直接取图。
+首屏预置范围、视口尚未建立、网格和胶片栏切换期间保留选中项唤醒。
+单图仍可用胶片栏以外的选中缩略图作底图，独立播放器的遮挡规则不变。
+
 macOS GPUI 用系统事件处理[内存压力](research/2026-12-29-gpui-window.md#memory-pressure-during-a-photo-comparison)。
 Windows GPUI 在专用线程等待[可用内存通知](research/2026-12-30-windows-browse.md#进程与设备采样)。
 低内存先触发警告，一秒后仍低或此后再次变低才进入严重状态。中间区间维持限制，
