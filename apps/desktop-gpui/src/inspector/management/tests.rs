@@ -336,8 +336,34 @@ fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
         });
         wake
     };
-    // A visible batch replaced a previous subscription before its wake ran.
     let old = pause();
+    cx.update(|cx| {
+        model.update(cx, |view, cx| {
+            view.grid.shown = true;
+            view.session.selected = None;
+            for filters in [
+                Filters {
+                    videos_only: true,
+                    ..Default::default()
+                },
+                Filters {
+                    extension: Some("arw".into()),
+                    ..Default::default()
+                },
+            ] {
+                view.session.filters = filters;
+                view.session.filter(String::new());
+                assert!(view.session.visible.is_empty());
+                view.summaries(cx);
+                assert_eq!(
+                    view.management.cursor, 0,
+                    "path-only filter bypassed the reader backlog"
+                );
+                assert!(!view.management.reading);
+            }
+        });
+    });
+    // A visible batch replaced a previous subscription before its wake ran.
     old.try_send(()).unwrap();
     let current = pause();
     cx.run_until_parked();
@@ -345,7 +371,21 @@ fn warm_cursor_waits_for_the_latest_reader_wake_without_an_inbox_consumer() {
     current.try_send(()).unwrap();
     cx.run_until_parked();
     assert_eq!(notifications.len(), 1);
-    cx.read(|cx| assert!(model.read(cx).management.warm_wait.is_none()));
+    cx.update(|cx| {
+        model.update(cx, |view, cx| {
+            assert!(view.management.warm_wait.is_none());
+            // Even a grid with no virtual rows must resume warming.
+            assert!(view.session.visible.is_empty());
+            view.summaries(cx);
+            assert_eq!(view.management.cursor, Management::SUMMARY_BATCH);
+            assert!(view.management.reading);
+            view.grid.epoch += 1;
+            view.management.reset();
+            view.session.filters = Filters::default();
+            view.session.filter(String::new());
+            view.grid.shown = false;
+        });
+    });
 
     let _paused = pause();
     cx.update(|cx| {

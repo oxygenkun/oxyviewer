@@ -79,6 +79,16 @@ pub struct Filters {
 }
 
 impl Filters {
+    // Video type and extension are known from the path. A tag selected
+    // through search can still be combined with either of those rules.
+    pub(crate) fn depends_on_marks(&self) -> bool {
+        self.minimum > 0
+            || !self.picks.is_empty()
+            || !self.colors.is_empty()
+            || !self.tags.is_empty()
+            || self.tag_presence != TagPresence::All
+    }
+
     pub fn cycle_tag_presence(&mut self) {
         self.tag_presence = match self.tag_presence {
             TagPresence::All => TagPresence::Tagged,
@@ -346,11 +356,10 @@ impl Session {
     /// insert/remove path. Preserve the stable photo indices and selection.
     pub fn refresh_matches(&mut self, indices: impl IntoIterator<Item = usize>) {
         let mut changed = Vec::new();
+        let check_membership = self.filters.depends_on_marks();
         for i in indices {
             self.revision += 1;
-            if self.filters != Filters::default()
-                && self.visible.binary_search(&i).is_ok() != self.matches(i)
-            {
+            if check_membership && self.visible.binary_search(&i).is_ok() != self.matches(i) {
                 changed.push(i);
             }
         }
@@ -898,6 +907,25 @@ mod tests {
         assert_eq!(s.visible, [0, 1]);
         s.filter(String::new());
         assert_eq!(s.visible, [0, 1, 2]);
+    }
+
+    #[test]
+    fn path_filters_keep_combined_mark_rules_active() {
+        let mut filters = Filters {
+            videos_only: true,
+            ..Default::default()
+        };
+        assert!(!filters.depends_on_marks());
+        filters.tags.push(7);
+        assert!(filters.depends_on_marks());
+
+        let mut filters = Filters {
+            extension: Some("jpg".into()),
+            ..Default::default()
+        };
+        assert!(!filters.depends_on_marks());
+        filters.minimum = 3;
+        assert!(filters.depends_on_marks());
     }
 
     #[test]

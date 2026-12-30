@@ -894,3 +894,23 @@ against the control in both orders. Keep normal admission. Use the
 three-arm check after a change to index or tag scheduling. Preserve
 the earlier outliers for formal testing and keep the separate-volume,
 removable, person analysis and playback workloads open.
+
+## Filters that only use the path
+
+GPUI could send every photo in the loaded prefix to the metadata reader
+at filter priority when a folder of JPEGs was filtered to videos. Neither
+the extension nor the video check needs a rating or a tag. The
+[summary reader](../../apps/desktop-gpui/src/inspector/management.rs) now
+uses the same [membership test](../../apps/desktop-gpui/src/workspace.rs)
+as a batch of arriving marks. A filter on rating, flag, color, tags or
+tag presence still requests the loaded prefix immediately, including
+when combined with a path filter. Visible work and retries retain their
+priority. Other photos follow ordinary warming and its existing limits.
+
+The isolated test held the reader wake with 96 JPEG names, no selection
+and no matching tiles. The first video-only request used to advance the
+cursor by **32**. It now advances by zero for both video-only and an
+absent extension. The current wake restores one batch of 32 even with
+an empty grid. An older wake has no effect. Five focused tests took
+0.06 s after compilation. This measures submissions. It does not bound
+outstanding work for filters that require metadata.
