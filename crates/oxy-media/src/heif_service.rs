@@ -1092,12 +1092,8 @@ mod tests {
         generation: u64,
         display_sharpening: bool,
     ) -> Result<HeifDecodeSession, MediaError> {
-        service.begin(
-            path,
-            Path::new("target/oxy-media-test-empty-cache"),
-            generation,
-            display_sharpening,
-        )
+        let cache = tempfile::tempdir()?;
+        service.begin(path, cache.path(), generation, display_sharpening)
     }
 
     #[test]

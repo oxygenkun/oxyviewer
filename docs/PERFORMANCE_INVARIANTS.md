@@ -118,6 +118,7 @@
   已删除文件的清单修复必须完成后才能退出。后台无需用量时[跳过淘汰后的全库复扫](research/2026-12-29-browse-admission.md#background-eviction-without-a-second-inventory)。
   需要返回用量时，发生过淘汰尝试就按实际文件重新统计，取消时不得返回部分结果。
 - 用共享锁枚举候选；不要在全库遍历期间持有全局独占文件锁。
+- 仅首次缺少缓存代次文件时，才获取清理使用的独占锁并再次核对。迟到的初始化不能将清理后的代次写回零。
 - 删除之前，必须在短独占区内重新验证 generation、文件状态和最新 lease；只修复涉及的清单。
   候选在枚举后可能被替换、被租用或因 clear 失效，枚举结果不是删除授权。
 - [缓存清单发布和修复](research/2026-12-30-gpui-warm.md#writing-one-cache-manifest)合并 JSON 字段写入。

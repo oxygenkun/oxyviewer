@@ -391,15 +391,16 @@ impl DiskMediaCache {
         ensure_owned_directory(&root)?;
         ensure_owned_directory(&root.join(LOCK_FOLDER))?;
         ensure_owned_directory(&root.join(LEASE_FOLDER))?;
-        ensure_generation(&root)?;
-        ensure_regular_control_file(&root.join(GENERATION_FILE))?;
-        OpenOptions::new()
+        let cache_lock = OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(root.join(CACHE_LOCK_FILE))?;
         ensure_regular_control_file(&root.join(CACHE_LOCK_FILE))?;
+        if !generation_exists(&root)? {
+            initialize_generation(&root, cache_lock)?;
+        }
         // Opening a cache is a per-request operation. Orphan staging cleanup
         // belongs to maintenance, never a traversal in the display path.
         Ok(Self {
@@ -1621,9 +1622,19 @@ fn lease_marker_id(path: &Path) -> String {
     hex::encode(hasher.finalize())
 }
 
-fn ensure_generation(root: &Path) -> Result<(), MediaError> {
-    let path = root.join(GENERATION_FILE);
-    if !path.exists() {
+fn generation_exists(root: &Path) -> Result<bool, MediaError> {
+    match ensure_regular_control_file(&root.join(GENERATION_FILE)) {
+        Ok(()) => Ok(true),
+        Err(MediaError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn initialize_generation(root: &Path, cache_lock: File) -> Result<(), MediaError> {
+    // A different opener may already have initialized and cleared this
+    // cache. Only take the clear lock on a miss, then check again under it.
+    FileExt::lock_exclusive(&cache_lock)?;
+    if !generation_exists(root)? {
         write_generation(root, 0)?;
     }
     Ok(())
@@ -2575,6 +2586,33 @@ mod tests {
         drop(publication);
         maintenance.clear().unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn late_cache_initializer_preserves_a_concurrent_clear() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+        let late = cache.open_cache_lock().unwrap();
+        cache.clear().unwrap();
+        // A second opener observed the missing file before the first one
+        // created it, but only resumes initialization after the clear.
+        initialize_generation(cache.root(), late).unwrap();
+        assert_eq!(cache.generation().unwrap(), 1);
+    }
+
+    #[test]
+    fn concurrent_first_opens_share_one_generation() {
+        let directory = tempfile::tempdir().unwrap();
+        let start = std::sync::Barrier::new(8);
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    let cache = DiskMediaCache::new(directory.path(), 8).unwrap();
+                    assert_eq!(cache.generation().unwrap(), 0);
+                });
+            }
+        });
     }
 
     #[test]
