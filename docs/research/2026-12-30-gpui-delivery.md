@@ -710,3 +710,73 @@ The first B run was slower to warm. This did not repeat in reverse
 order. Keep both runs and make no claim about warm-up speed. All four
 retained 100 thumbnails with zero repeat requests, errors, outstanding
 reads and leases. No measured scroll interval exceeded two frames.
+
+## Independent HIF inputs during a local scan
+
+Repeat the [mixed workload](#a-local-scan-during-ssd-and-smb-zooms)
+with eight distinct HIFs, 97,513,472 input bytes. Use the original
+three followed by five others from the same sequence. Compare each
+file with its APFS copy by SHA-256 and check all eight digests differ.
+Use the same order in a fresh process and profile for each row. Set
+`OXY_GPUI_ZOOM_SCAN_REPEATS=1` so every background input is a separate
+file under the private local profile. Staging happens before timing
+on both arms. No hard links and no index or tag writes on SMB. The
+source files were read ahead of each pass. Physical block sharing,
+OS caching, and NAS caching remain uncontrolled.
+
+All runs used one macOS Release build with the filtered summaries.
+The [offscreen procedure](../PERF_E2E.md#放大时并行索引和标签扫描)
+uses the same input delays for each position. The rows below are in
+execution order. Times are ms except the ordinary queue maximum
+in µs. Focus matches viewport at reporting precision. Intervals
+are simulated frames. Drain begins at the last view and ends at
+the final background event.
+
+| Run | First response | First native decode | Viewports in input order | Interval P95 | Over 50 ms | Peak RSS MiB | Queue max µs | Tags done | Drain |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0-ssd-control | 145.84 | 429 | 446.94, 162.16, 41.54, 19.54, 223.20, 178.98, 50.84, 16.61 | 27.983 | 3 | 1868.67 | 192 | — | — |
+| 1-ssd-scan | 111.98 | 465 | 481.88, 152.67, 49.96, 19.72, 215.73, 160.79, 50.81, 19.45 | 29.368 | 2 | 1923.02 | 173 | 942.306 | 294.669 |
+| 2-smb-scan | 122.48 | 437 | 475.84, 255.73, 122.36, 21.12, 270.18, 222.92, 100.05, 20.50 | 24.773 | 2 | 1908.67 | 204 | 641.7 | 289.345 |
+| 3-smb-control | 123.61 | 437 | 457.52, 243.96, 145.36, 21.28, 285.40, 223.66, 92.34, 16.67 | 26.861 | 2 | 1908.77 | 69 | — | — |
+| 4-smb-control | 527.96 | 795 | 843.62, 490.31, 278.06, 30.93, 356.90, 398.67, 572.66, 11.57 | 43.766 | 7 | 1248.27 | 772 | — | — |
+| 5-smb-scan | 194.90 | 525 | 562.89, 388.28, 294.35, 7.34, 437.53, 333.75, 312.79, 11.40 | 31.395 | 3 | 1335.41 | 62 | 640.557 | 279.69 |
+| 6-ssd-scan | 204.15 | 828 | 888.69, 498.64, 154.42, 19.80, 364.07, 289.21, 167.01, 13.43 | 31.694 | 4 | 1207.77 | 2597 | 2728.56 | 295.108 |
+| 7-ssd-control | 192.44 | 566 | 591.54, 417.65, 263.47, 8.36, 481.56, 252.36, 271.41, 19.80 | 34.882 | 4 | 983.61 | 752 | — | — |
+
+All 64 views reached their target, each process sent 1,120 tiles,
+and all eight views per process have a reconciled HEIF handoff.
+No trace loss, open jobs, unmatched ends, reads or leases remained.
+The trace counted 189,805 streamed bytes and 245,349 cache write
+bytes per process. It cannot attribute physical reads inside ImageIO.
+User plus kernel CPU seconds in order were 3.09, 3.12, 3.18, 3.16,
+5.29, 5.14, 5.13 and 5.25.
+
+All four scans reported eight tag reads by the end of browsing.
+Directory discovery completed at 306.900, 324.623, 315.674 and
+347.917 ms respectively. Each final index event followed the last
+view by 279.690–295.108 ms. The [final reconciliation](../../crates/oxy-core/src/library/index/stages.rs)
+can defer until foreground activity stops. These events alone cannot
+time the last row commit or distinguish that wait from other work.
+
+### First local HIF remains open
+
+Both SSD pairs had a slower first viewport with the scan, by 34.94
+and 297.15 ms. ImageIO attempt to first tile rose from 430.055 to
+465.502 ms and from 566.585 to 828.800 ms. The first HEIF job
+waited 0.024, 0.015, 1.428 and 0.010 ms in its queue in SSD
+execution order. There was no measured native gate wait. The SMB
+first viewport changed by +18.32 ms in the first pair and −280.73 ms
+in the reverse pair.
+
+Keep runs 4–7 separate. Memory use, CPU and elapsed times all shifted
+between passes. After the second pass macOS reported pressure level
+2 and 2,331 MiB of swap in use. Disk free space fell below 300 MiB.
+Those snapshots cannot assign pressure to any particular view.
+Stop further large replays under these conditions. Retain the slow
+samples and repeat the same-build noise check with stable available
+memory and disk space before testing a change to background admission.
+Record system conditions at each run boundary. Keep the first HIF
+separate and check time inside the native decoder before changing
+queue concurrency. This comparison covers an SSD background root
+with two foreground sources. A removable device and an independent
+background volume still require their own measurements.
