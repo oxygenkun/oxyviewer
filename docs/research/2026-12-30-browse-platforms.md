@@ -94,6 +94,7 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
 已显影 RAW 的 [JPEG 接手](2026-12-30-gpui-return.md#joining-a-developed-jpeg-on-the-way-back)、选中标记优先、
 缩放锚点、邻图选择与提级、网格槽位、普通 Full 瓦片上限、JPEG 和 TIFF 缩略图预算、清单缓冲和跳帧逻辑先复测共享实现。
 Windows 2026-12-22 的历史数据可用于定位样本，本轮仍需在同一台 Windows 机器上建立对照。
+GPUI 窗口两版均用[等待目标图层构建的放大探针](2026-12-30-gpui-delivery.md#a-draw-for-each-zoom-input)。检查 `proxy=layer`，有追踪时各步 `layerOrder` 都应为 `ordered`。旧 `state` 记录只能单独复算。
 共享实现还包括[标记积压时的后台摘要让行](2026-12-30-gpui-return.md#pausing-idle-summary-reads-during-a-burst)、
 [最近邻 JPEG 独占输入释放](2026-12-30-gpui-return.md#releasing-the-nearest-jpeg-input-before-conversion)和
 [同次选择的邻图准入记录](2026-12-30-gpui-return.md#admission-after-the-current-full)。Windows 复测要区分 RGB 转换、RGBA 原位交接和缓存命中。

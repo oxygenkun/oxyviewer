@@ -1114,6 +1114,14 @@ node tests/perf/gpui-zoom-report.mjs run1.log run2.log run3.log
 窗口 JSON 报告检查文件顺序，按清单扩展名和计划延迟分组到 `byFormatAndDelay`。
 实际选择到输入的耗时见 `input`。缺少扩展名时格式为 `unknown`。
 
+[回放每次输入对应的图层](research/2026-12-30-gpui-delivery.md#a-draw-for-each-zoom-input)后才计响应、焦点和视口回调。
+报告顶层 `proxy=layer` 表示使用这套口径。旧记录标为 `state`，两种口径不能混算。
+有图层追踪的会话按 `sessions[].timeline[].views[].layerOrder` 区分顺序正确的 `ordered`、
+回调过早的 `earlyCallback`、缺层的 `missing` 和无法关联的 `invalid`。
+新口径窗口配对传入追踪时，每步都须有序。关闭追踪也要等本次输入的图层。
+这些时间只到图层构建及其后的回调，未测量屏幕呈现。
+仅改报告时跑 `node --test --test-name-pattern='retains old GPUI callbacks|separates layer and state' tests/perf/gpui-zoom-report.test.mjs`。
+
 已有两组窗口 JSON 时，可[离线逐次配对](research/2026-12-30-gpui-neighbors.md#pairing-saved-window-samples)。
 始终按「基线、候选」成对传入，即使录制先后顺序交替也一样。先用同一版本的重复记录检查波动。
 同一次调用使用相同的照片清单、窗口、机器与负载。按录制场景在 `--compare` 后加

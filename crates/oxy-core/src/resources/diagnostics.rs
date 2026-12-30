@@ -58,13 +58,9 @@ pub enum LoupeView {
 }
 
 impl LoupeView {
-    /// Arm a single layer observation only when tracing this replay.
-    pub fn input(self, selection: usize) -> Option<Self> {
-        if !super::preview::trace::enabled() {
-            return None;
-        }
+    /// The host observes the layer even when trace output is disabled.
+    pub fn input(self, selection: usize) {
         self.record(selection, "Input", None);
-        Some(self)
     }
 
     /// The host built a layer covering this target. The page revision is

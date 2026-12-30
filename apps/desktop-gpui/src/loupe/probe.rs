@@ -6,6 +6,16 @@ use std::time::{Duration, Instant};
 
 const FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
+// On a real window a frame callback can run after a merge but before
+// layout. Only observe_layer knows what was drawn for the current input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Drawn {
+    Empty,
+    Base,
+    Focus,
+    Target,
+}
+
 pub(crate) struct ZoomProbe {
     selected: Instant,
     last_frame: Instant,
@@ -14,6 +24,7 @@ pub(crate) struct ZoomProbe {
     interval: Duration,
     pan: Option<(usize, Instant)>,
     awaiting_layer: Option<LoupeView>,
+    drawn: Drawn,
     first_layer: bool,
     first_zoom_tile: bool,
     response: bool,
@@ -36,12 +47,21 @@ impl ZoomProbe {
             },
             pan: std::env::var_os("OXY_GPUI_PAN").map(|_| (0, Instant::now())),
             awaiting_layer: None,
+            drawn: Drawn::Empty,
             first_layer: false,
             first_zoom_tile: false,
             response: false,
             focus: false,
             viewport: false,
         }
+    }
+
+    fn begin_view(&mut self, id: usize, view: LoupeView) {
+        // The trace is optional. The replay always waits for its own draw,
+        // even when it reuses all the pixels from the previous viewport.
+        view.input(id);
+        self.awaiting_layer = Some(view);
+        self.drawn = Drawn::Empty;
     }
 
     // Observe the constructed layer before a page retarget can change its state.
@@ -61,11 +81,12 @@ impl ZoomProbe {
             LoupeStage::FirstZoomTileLayer.record(id);
             self.first_zoom_tile = true;
         }
-        if let Some(view) = self.awaiting_layer
-            && target_layer(view, loupe, frame, zoom, photo)
-        {
-            view.target_layer(id);
-            self.awaiting_layer = None;
+        if let Some(view) = self.awaiting_layer {
+            self.drawn = self.drawn.max(drawn_layer(view, loupe, frame, zoom, photo));
+            if self.drawn == Drawn::Target {
+                view.target_layer(id);
+                self.awaiting_layer = None;
+            }
         }
         if self.first_layer {
             return;
@@ -96,28 +117,42 @@ impl ZoomProbe {
 
 // Each step needs its own draw. A thumbnail, the first visible tile, or
 // the old page's completion flag cannot establish viewport coverage.
-fn target_layer(
+fn drawn_layer(
     view: LoupeView,
     loupe: &Loupe,
     frame: &geometry::Frame,
     zoom: bool,
     photo: bool,
-) -> bool {
-    let draws_photo = photo
-        && frame
-            .image
-            .as_ref()
-            .is_some_and(|image| loupe.draws_base(image, frame.size, zoom));
+) -> Drawn {
+    let draws_base = frame
+        .image
+        .as_ref()
+        .is_some_and(|image| loupe.draws_base(image, frame.size, zoom));
     if matches!(view, LoupeView::Fit) {
-        return !zoom && draws_photo;
+        return match (!zoom && draws_base, photo) {
+            (false, _) => Drawn::Empty,
+            (true, false) => Drawn::Base,
+            (true, true) => Drawn::Target,
+        };
     }
     if !zoom || loupe.factor != 1. {
-        return false;
+        return Drawn::Empty;
     }
-    let visible =
-        loupe.zoom_tile == super::ZoomTile::Visible || (loupe.tiles.is_empty() && draws_photo);
+    let visible = loupe.zoom_tile == super::ZoomTile::Visible
+        || (loupe.tiles.is_empty() && draws_base && photo);
     let base = frame.image.as_ref().map(|image| (image, None));
-    visible && coverage(loupe, base, photo, None).is_some_and(|(_, viewport)| viewport)
+    if visible && let Some((true, viewport)) = coverage(loupe, base, photo, None) {
+        return if viewport {
+            Drawn::Target
+        } else {
+            Drawn::Focus
+        };
+    }
+    if draws_base {
+        Drawn::Base
+    } else {
+        Drawn::Empty
+    }
 }
 
 // The first Actual always starts from Fit. The last rendered transform
@@ -163,10 +198,6 @@ fn coverage(
     // A mismatched page can replace its base only across the entire viewport.
     let focus = viewport || ((aligned || loupe.paged.is_none()) && focus.covered_by(&loupe.tiles));
     Some((focus, viewport))
-}
-
-fn covered(view: &Viewer) -> (bool, bool) {
-    coverage(&view.loupe, view.loupe_base(), view.photo.is_some(), None).unwrap_or_default()
 }
 
 // A slow source or a pending page can still produce a frame. Keep the
@@ -268,7 +299,7 @@ impl Viewer {
             if !self.zoom || self.loupe.factor != 1. {
                 return Err(format!("selection={id} did not restore Actual"));
             }
-            advance = self.loupe.done && covered(self).1;
+            advance = self.loupe.done && probe.drawn == Drawn::Target;
             if advance {
                 LoupeView::Rezoom.covered(id, self.loupe.merged_region_revision());
                 println!(
@@ -283,7 +314,8 @@ impl Viewer {
                     "selection={id} relative zoom did not return to Fit"
                 ));
             }
-            let fit = self.loupe.done
+            let fit = probe.drawn >= Drawn::Base
+                && self.loupe.done
                 && self.loupe.tiles.is_empty()
                 && (self.loupe.ratio * window.scale_factor() - self.loupe.fit).abs() < 0.001;
             if fit && step == 3 {
@@ -295,14 +327,14 @@ impl Viewer {
             }
             // Fit can initially show the thumbnail while the preview is still
             // decoding. Verify the upgrade and a fresh page on the same selection.
-            if fit && self.photo.is_some() {
+            if fit && probe.drawn == Drawn::Target {
                 LoupeView::Fit.covered(id, None);
                 println!(
                     "selection={id} fit_preview_proxy_ms={:.2}",
                     since.elapsed().as_secs_f64() * 1000.
                 );
                 probe.pan = Some((5, Instant::now()));
-                probe.awaiting_layer = LoupeView::Rezoom.input(id);
+                probe.begin_view(id, LoupeView::Rezoom);
                 self.run(&Command::Actual, window, cx);
             }
         } else if let Some(start) = probe.input {
@@ -320,13 +352,13 @@ impl Viewer {
             if self.loupe.ratio > 0.
                 && (self.loupe.ratio * window.scale_factor() - 1.).abs() < 0.001
             {
-                let (focus, viewport) = covered(self);
-                if !probe.response && (self.loupe_base().is_some() || focus) {
+                let viewport = probe.drawn == Drawn::Target;
+                if !probe.response && probe.drawn >= Drawn::Base {
                     LoupeStage::ResponseProxy.record(id);
                     println!("selection={id} response_proxy_ms={ms:.2}");
                     probe.response = true;
                 }
-                if !probe.focus && focus {
+                if !probe.focus && probe.drawn >= Drawn::Focus {
                     LoupeStage::FocusProxy.record(id);
                     println!("selection={id} focus_proxy_ms={ms:.2}");
                     probe.focus = true;
@@ -354,7 +386,7 @@ impl Viewer {
                         if *step == 2 && single_step && self.loupe.paged.is_some() {
                             *step += 1;
                             *since = Instant::now();
-                            probe.awaiting_layer = LoupeView::Fit.input(id);
+                            probe.begin_view(id, LoupeView::Fit);
                             self.run(&Command::Step(-32), window, cx);
                         } else if *step == 2 {
                             advance = true;
@@ -369,10 +401,11 @@ impl Viewer {
                             } else {
                                 dims
                             };
-                            probe.awaiting_layer = moves[*step].input(id);
-                            l.pan(x, y, dims);
+                            let view = moves[*step];
                             *step += 1;
                             *since = Instant::now();
+                            probe.begin_view(id, view);
+                            l.pan(x, y, dims);
                             cx.notify();
                         }
                     }
@@ -390,14 +423,14 @@ impl Viewer {
             let (focus, viewport) =
                 ready.map_or(("unknown", "unknown"), |(f, v)| (flag(f), flag(v)));
             println!(
-                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={} focus_ready={focus} viewport_ready={viewport}",
+                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={} focus_ready={focus} viewport_ready={viewport} proxy=layer",
                 elapsed.as_secs_f64() * 1000.,
                 base.is_some(),
                 self.loupe.done && self.loupe.paged.is_none() && self.loupe.error.is_none()
             );
             probe.input = Some(Instant::now());
             LoupeStage::ZoomInput.record(id);
-            probe.awaiting_layer = LoupeView::Actual.input(id);
+            probe.begin_view(id, LoupeView::Actual);
             self.run(&Command::Actual, window, cx);
         }
         if advance {
@@ -474,6 +507,49 @@ mod tests {
     }
 
     #[test]
+    fn target_layer_waits_for_draws_after_thumbnail_focus_and_viewport_arrive() {
+        let size = (768, 256);
+        let viewport = (512., 256.);
+        let mut loupe = Loupe {
+            size: Some(size),
+            factor: 1.,
+            ..Default::default()
+        };
+        let preview = drawable(RgbaImage::new(48, 16));
+        let frame = geometry::Frame::resolve(Some((&preview, None)), &loupe, None, None).unwrap();
+        let mut probe = ZoomProbe::new(false);
+        probe.begin_view(1, LoupeView::Actual);
+        let draw = |loupe: &mut Loupe, probe: &mut ZoomProbe, zoom| {
+            loupe.layer(frame.image.as_ref(), size, zoom, viewport, 1., 0.5);
+            probe.observe_layer(1, loupe, &frame, zoom, false);
+        };
+        // A fitted thumbnail cannot establish a response at Actual.
+        draw(&mut loupe, &mut probe, false);
+        assert_eq!(probe.drawn, Drawn::Empty);
+        draw(&mut loupe, &mut probe, true);
+        assert_eq!(probe.drawn, Drawn::Base);
+
+        // Simulate replies between a layout and the next frame callback.
+        loupe.tiles.push(tile(256, 0, 256, 256));
+        assert_eq!(coverage(&loupe, None, false, None), Some((true, false)));
+        assert_eq!(probe.drawn, Drawn::Base);
+        draw(&mut loupe, &mut probe, true);
+        assert_eq!(probe.drawn, Drawn::Focus);
+        loupe
+            .tiles
+            .extend([tile(0, 0, 256, 256), tile(512, 0, 256, 256)]);
+        assert_eq!(coverage(&loupe, None, false, None), Some((true, true)));
+        assert_eq!(probe.drawn, Drawn::Focus);
+        draw(&mut loupe, &mut probe, true);
+        assert_eq!(probe.drawn, Drawn::Target);
+
+        probe.begin_view(1, LoupeView::PanBack);
+        assert_eq!(probe.drawn, Drawn::Empty);
+        draw(&mut loupe, &mut probe, true);
+        assert_eq!(probe.drawn, Drawn::Target);
+    }
+
+    #[test]
     fn target_layer_waits_for_each_viewport_after_the_first_visible_tile() {
         let size = (512, 160);
         let viewport = (256., 160.);
@@ -487,7 +563,7 @@ mod tests {
         let frame = geometry::Frame::resolve(Some((&preview, None)), &loupe, None, None).unwrap();
         let mut probe = ZoomProbe::new(false);
         probe.input = Some(Instant::now());
-        probe.awaiting_layer = Some(LoupeView::Actual);
+        probe.begin_view(1, LoupeView::Actual);
         let draw = |loupe: &mut Loupe, probe: &mut ZoomProbe| {
             loupe.layer(frame.image.as_ref(), size, true, viewport, 1., 0.5);
             probe.observe_layer(1, loupe, &frame, true, true);
@@ -502,7 +578,8 @@ mod tests {
         // The last page was complete, but a pan exposes another 128 pixels.
         loupe.done = true;
         loupe.pan(-128., 0., (512., 160.));
-        probe.awaiting_layer = Some(LoupeView::Pan);
+        probe.begin_view(1, LoupeView::Pan);
+        assert_eq!(probe.drawn, Drawn::Empty);
         draw(&mut loupe, &mut probe);
         assert!(matches!(probe.awaiting_layer, Some(LoupeView::Pan)));
         loupe.tiles.push(tile(384, 0, 128, 160));
@@ -526,16 +603,25 @@ mod tests {
         };
         draw(&mut loupe, false);
         let fit = LoupeView::Fit;
-        assert!(!target_layer(fit, &loupe, &frame, false, false));
-        assert!(target_layer(fit, &loupe, &frame, false, true));
+        assert_eq!(drawn_layer(fit, &loupe, &frame, false, false), Drawn::Base);
+        assert_eq!(drawn_layer(fit, &loupe, &frame, false, true), Drawn::Target);
         let rezoom = LoupeView::Rezoom;
-        assert!(!target_layer(rezoom, &loupe, &frame, false, true));
+        assert_eq!(
+            drawn_layer(rezoom, &loupe, &frame, false, true),
+            Drawn::Empty
+        );
         draw(&mut loupe, true);
-        assert!(!target_layer(fit, &loupe, &frame, true, true));
-        assert!(!target_layer(rezoom, &loupe, &frame, true, false));
-        assert!(target_layer(rezoom, &loupe, &frame, true, true));
+        assert_eq!(drawn_layer(fit, &loupe, &frame, true, true), Drawn::Empty);
+        assert_eq!(
+            drawn_layer(rezoom, &loupe, &frame, true, false),
+            Drawn::Base
+        );
+        assert_eq!(
+            drawn_layer(rezoom, &loupe, &frame, true, true),
+            Drawn::Target
+        );
         loupe.done = false;
-        assert!(!target_layer(rezoom, &loupe, &frame, true, true));
+        assert_eq!(drawn_layer(rezoom, &loupe, &frame, true, true), Drawn::Base);
     }
 
     #[test]

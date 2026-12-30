@@ -329,7 +329,16 @@ function firstRegion(pair) {
     : Object.fromEntries(regionMetrics.map(metric => [metric, null]));
 }
 
-function viewTimeline(pair) {
+// A state-only callback in an old window can precede layout, even when a
+// layer was built later in the same display interval. Keep its measured time.
+function layerOrder(input, layer, covered, ended, elapsed) {
+  if (elapsed === null) return "invalid";
+  if (layer === undefined) return "missing";
+  if (elapsedMs(input, layer) === null || layer > ended) return "invalid";
+  return layer <= covered ? "ordered" : "earlyCallback";
+}
+
+function viewTimeline(pair, tracksLayers) {
   const views = [];
   const events = [...pair.viewEvents].sort(([a], [b]) => a - b);
   for (const [view, { Input, TargetLayer, Covered, revision }] of events) {
@@ -342,14 +351,15 @@ function viewTimeline(pair) {
     const elapsed = overlaps || Covered > pair.SelectionEnded ? null : elapsedMs(Input, Covered);
     // This is the first constructed layer covering the requested viewport.
     // The selection's first visible tile may belong to an earlier step.
-    const targetLayerAtMs = elapsed !== null && Input <= TargetLayer && TargetLayer <= Covered
-      ? elapsedMs(pair.Selected, TargetLayer) : null;
+    const order = layerOrder(Input, TargetLayer, Covered, pair.SelectionEnded, elapsed);
+    const targetLayerAtMs = order === "ordered" ? elapsedMs(pair.Selected, TargetLayer) : null;
     const page = pair.regions?.get(revision);
     const phases = elapsed === null ? null : regionPhases(page, pair.Selected, Covered);
     // A surviving page may cover a return pan without another decode.
     const region = phases ? { revision, requestedAtMs: elapsedMs(pair.Selected, page.Requested),
       mergedAtMs: elapsedMs(pair.Selected, page.Merged), ...(page.Requested >= Input && phases) } : null;
     views.push({ view, action: viewActions[view - 1], inputAtMs,
+      ...(tracksLayers && { layerOrder: order }),
       ...(TargetLayer !== undefined && { targetLayerAtMs }),
       coveredAtMs: elapsed === null ? null : elapsedMs(pair.Selected, Covered), elapsedMs: elapsed, region });
   }
@@ -379,6 +389,9 @@ function completeTrace(trace) {
 function loupeRequests(trace, measurements) {
   const requests = new Map();
   if (!completeTrace(trace)) return requests;
+  // Earlier captures did not instrument layers. Only label a missing marker
+  // if this process advertised the new proxy or observed a layer elsewhere.
+  let tracksLayers = measurements.some(row => row.proxy === "layer");
   // HEIF uses the same session events. Only the host's delivery marker
   // identifies a strip reader, including in logs without a file manifest.
   const deliveries = measurements.filter(row => row.delivery && /^full-\d+$/.test(row.id));
@@ -435,6 +448,7 @@ function loupeRequests(trace, measurements) {
       const [, us, index, stage, token] =
         /^preview_trace us=(\S+) event=loupe_view id=full-\d+ view=([1-5]) stage=(Input|TargetLayer|Covered) region=(.*)$/.exec(line) ?? [];
       if (stage) {
+        if (stage === "TargetLayer") tracksLayers = true;
         const view = Number(index), row = pair.viewEvents.get(view) ?? {};
         const revision = /^[1-9]\d*$/.test(token) ? Number(token) : null;
         const valid = token === "none" || (stage === "Covered" && view !== 4 && Number.isSafeInteger(revision));
@@ -462,7 +476,7 @@ function loupeRequests(trace, measurements) {
     requests.set(id, pair);
   }
   for (const pair of requests.values()) {
-    if (pair.viewEvents) pair.views = viewTimeline(pair);
+    if (pair.viewEvents) pair.views = viewTimeline(pair, tracksLayers);
   }
   return requests;
 }
@@ -836,6 +850,10 @@ function selections(measurements, run, scenario, {
   if (measurements.some(row => ("focus_ready" in row || "viewport_ready" in row) && !("input_ms" in row))) {
     throw new Error("GPUI target coverage outside zoom input");
   }
+  const proxy = measurements.some(row => "proxy" in row) ? "layer" : "state";
+  if (proxy === "layer" && measurements.some(row => "input_ms" in row ? row.proxy !== "layer" : "proxy" in row)) {
+    throw new Error("Expected a layer proxy on every GPUI zoom input");
+  }
   if (interval && files) {
     const ids = replaySelections(files, measurements);
     if (!ids) throw new Error("Invalid GPUI navigation sequence");
@@ -955,7 +973,7 @@ function selections(measurements, run, scenario, {
   if (cursor !== events.length) throw new Error(`Run ${run}: unexpected zoom events`);
   if (navigation) navigation.neighborWork = neighborWork(all.slice(0, -1));
   const scan = scanSummary(measurements, end.offscreen_finished);
-  return { results: navigation ? all.slice(-1) : all, navigation,
+  return { proxy, results: navigation ? all.slice(-1) : all, navigation,
     timeline: timeline(all, requests, trace, senders), resources, scan };
 }
 
@@ -1019,7 +1037,7 @@ function summarizeDelay(rows) {
 
 // Window captures include the file order. Pair by capture, run, then input
 // position so repeated visits to one file retain their own timings.
-function compareWindows(runs, sizes, scenario) {
+function compareWindows(runs, sizes, scenario, proxy) {
   const pairs = [];
   let offset = 0;
   for (let file = 0; file < sizes.length; file += 2) {
@@ -1038,7 +1056,7 @@ function compareWindows(runs, sizes, scenario) {
     JSON.stringify([state(baseline), state(candidate), "fit" in baseline, "rezoom" in baseline]);
   const rates = rows => ({ fullReadyRate: rows.filter(row => row.fullReady).length / rows.length,
     ...targetRates(rows.map(({ focusReady = null, viewportReady = null }) => ({ focusReady, viewportReady }))) });
-  return { mode: "window", scenario, timeUnit: "ms", sessionPairs: offset / 2, count: pairs.length,
+  return { mode: "window", scenario, proxy, timeUnit: "ms", sessionPairs: offset / 2, count: pairs.length,
     byFormatAndDelay: group(pairs, ({ baseline }) => baseline.format + "/" + baseline.delay, rows => ({
       count: rows.length, baseline: rates(rows.map(p => p.baseline)), candidate: rates(rows.map(p => p.candidate)),
       groups: Array.from(Map.groupBy(rows, key).values(), subset => pairedTimes(subset, state)),
@@ -1128,11 +1146,25 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
         }
       }
       const resources = { peakRssBytes: sample.peakRss ?? null, seconds: sample.seconds ?? null, retainedBytes: null };
-      sessions.push(selections(sample.measurements, sessions.length + 1, scenario,
-        { resources, files, trace: sample.trace, legacy: recorded === undefined }));
+      const session = selections(sample.measurements, sessions.length + 1, scenario,
+        { resources, files, trace: sample.trace, legacy: recorded === undefined });
+      if (compare && session.proxy === "layer" && sample.trace) {
+        for (const row of session.results) {
+          const views = session.timeline?.[row.selection - 1]?.views;
+          const expected = "rezoom" in row ? 5 : "panOut" in row ? 3 : 1;
+          if (views?.length !== expected || views.some((v, i) => v.view !== i + 1 || v.layerOrder !== "ordered")) {
+            throw new Error(`Invalid GPUI target layer at selection ${row.selection}`);
+          }
+        }
+      }
+      sessions.push(session);
     }
   }
   const runs = sessions.map(session => session.results);
+  const proxy = sessions[0].proxy;
+  if (sessions.some(session => session.proxy !== proxy)) {
+    throw new Error("Cannot mix GPUI state and layer proxies");
+  }
   if (sessions.some(({ scan }) => scan?.mode !== sessions[0].scan?.mode || scan?.repeats !== sessions[0].scan?.repeats)) {
     throw new Error("Cannot mix GPUI scan workloads, control and ordinary zoom runs");
   }
@@ -1147,10 +1179,10 @@ export function gpuiZoomReport(inputs, scenario = "zoom", { compare = false } = 
       ("fit" in row) !== ("fit" in runs[0][i]) || ("rezoom" in row) !== ("rezoom" in runs[0][i])))) {
     throw new Error("Cannot mix different Fit and rezoom sequences");
   }
-  if (compare) return compareWindows(runs, sizes, scenario);
+  if (compare) return compareWindows(runs, sizes, scenario, proxy);
   const rows = runs.flat();
   const slowest = (run, metric) => run.reduce((a, b) => a[metric] >= b[metric] ? a : b);
-  return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, offscreenZoomStart,
+  return { mode: source === "offscreen" ? "offscreen" : "window", source, scenario, proxy, offscreenZoomStart,
     timeUnit: "ms", total: summarize(rows),
     byBase: group(rows, row => row.base ? "withBase" : "withoutBase"),
     byDelay: group(rows, row => row.delay, summarizeDelay),

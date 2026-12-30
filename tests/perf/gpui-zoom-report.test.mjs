@@ -1568,7 +1568,52 @@ test("pairs viewport inputs with exact page revisions and keeps Fit separate fro
     viewStage(i + 1, us, "TargetLayer")));
   const observed = gpuiZoomReport([JSON.stringify(win)], "pan-step").sessions[0].timeline[0].views;
   assert.deepEqual(observed.map(row => row.targetLayerAtMs), [4.95, 15, 15.29, 16.3, 16.9]);
-  assert.deepEqual(observed.map(({ targetLayerAtMs, ...row }) => row), views);
+  assert.ok(observed.every(row => row.layerOrder === "ordered"));
+  assert.deepEqual(observed.map(({ targetLayerAtMs, layerOrder, ...row }) => row), views);
+});
+
+test("retains old GPUI callbacks before or without a target layer and audits every new step", () => {
+  const old = JSON.parse(panWindow(stepRows, "pan-step"));
+  const trace = [stage(1, 100, "Selected")];
+  for (let view = 1; view <= 5; view++) {
+    const start = view * 1000;
+    trace.push(viewStage(view, start, "Input"), viewStage(view, start + 200, "Covered"));
+    if (view !== 2) trace.push(viewStage(view, start + (view === 1 ? 300 : 100), "TargetLayer"));
+  }
+  trace.push(viewStage(3, 3150, "TargetLayer"), "preview_trace dropped=0");
+  old.samples[0].trace = trace;
+  const read = capture => gpuiZoomReport([JSON.stringify(capture)], "pan-step");
+  const result = read(old);
+  assert.equal(result.proxy, "state");
+  const { views } = result.sessions[0].timeline[0];
+  assert.deepEqual(views.map(row => row.layerOrder), ["earlyCallback", "missing", "invalid", "ordered", "ordered"]);
+  assert.deepEqual(views.map(row => row.elapsedMs), Array(5).fill(0.2));
+  assert.equal(views[0].targetLayerAtMs, null);
+  assert.equal(result.sessions[0].first.viewport, 25);
+
+  const current = structuredClone(old);
+  const sample = current.samples[0];
+  sample.measurements[0].proxy = "layer";
+  const comparePan = other => gpuiZoomReport([current, other].map(row => JSON.stringify(row)), "pan-step", { compare: true });
+  const noTrace = structuredClone(current);
+  delete noTrace.samples[0].trace;
+  assert.equal(read(noTrace).proxy, "layer");
+  assert.throws(() => comparePan(noTrace), /target layer/);
+  sample.trace = trace.filter(line => !line.includes("stage=TargetLayer"));
+  assert.ok(read(current).sessions[0].timeline[0].views.every(row => row.layerOrder === "missing"));
+  sample.trace.unshift(...[1, 2, 3, 4, 5].map(view => viewStage(view, view * 1000 + 150, "TargetLayer")));
+  assert.equal(comparePan(noTrace).proxy, "layer");
+  assert.throws(() => comparePan(old), /state and layer/);
+});
+
+test("separates layer and state proxies without requiring a trace", () => {
+  const measured = log.replaceAll("input_ms=", "proxy=layer input_ms=");
+  assert.equal(gpuiZoomReport([measured]).proxy, "layer");
+  assert.equal(gpuiZoomReport([rapidLog.replace("input_ms=", "proxy=layer input_ms=")], "rapid").proxy, "layer");
+  assert.throws(() => gpuiZoomReport([log, measured]), /state and layer/);
+  assert.throws(() => gpuiZoomReport([measured.replace("proxy=layer ", "")]), /every GPUI zoom input/);
+  assert.throws(() => gpuiZoomReport([measured.replace("proxy=layer", "proxy=unknown")]), /every GPUI zoom input/);
+  assert.throws(() => gpuiZoomReport([measured.replace("leave_ms=", "proxy=layer leave_ms=")]), /every GPUI zoom input/);
 });
 
 test("binds the target layer to one viewport and selection, independently of the first visible tile", () => {
