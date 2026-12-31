@@ -56,11 +56,13 @@ Windows 端按实测补足对应行为和验收。先确认当前后端、已有
   [分批转换并在批间取消](2026-12-30-gpui-hlg.md#leaving-the-hsp-before-jpeg-encoding)，
   [等待写入时让出转换预算](2026-12-30-gpui-warm.md#waiting-for-the-imageio-writer)。
   [Canon HDR PQ 和 Nikon HLG](2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)另有原生解码与许可边界。
-- Windows 的 [HSP Full、Canon PQ 网格和 Nikon HLG 预览](2026-12-30-windows-browse.md#hsp-和-raw-hdr)使用随包 FFmpeg。
-  S5 以限幅 HLG 主图转 sRGB，机内 SDR JPEG 仅供缩略图和预览。等待子进程、逐行读回和编码时均检查取消。
+- Windows 的 [HSP Full 和 Canon PQ 网格](2026-12-30-windows-browse.md#hsp-和-raw-hdr)使用随包 FFmpeg。
+  S5 以限幅 HLG 主图转 sRGB，机内 SDR JPEG 仅供缩略图和预览。等待子进程、
+  [分带读取](2026-12-30-windows-browse.md#full-解码与缓冲)和编码时均检查取消。
   [RAW HDR](../../crates/oxy-media/src/pipeline/raw/hdr.rs)分别核对尼康 HLG 和佳能 PQ 的独立预览。
-  [佳能 PQ 预览](2026-12-30-windows-browse.md#windows-佳能-pq-预览)优先用 libheif 保留 10 位平面，在进程内查表转 sRGB。
-  佳能 Full 另取全范围 PQ 网格，逐块校验尺寸，保留相机内嵌来源。
+  [佳能 PQ](2026-12-30-windows-browse.md#windows-佳能-pq-预览)和[尼康 HLG](2026-12-30-windows-browse.md#尼康-z8-hlg-预览)
+  预览优先用 libheif 保留 10 位平面，在进程内分别查表转 sRGB。
+  佳能 Full 另取全范围 PQ 网格，逐块校验尺寸，逐行写入画布，保留相机内嵌来源。
 - 分别验证松下 S5、佳能 CR3 和尼康 NEF。核对方向、亮度、色彩与细节后再比快速切换。
   不用 SDR 预览替代 Full，不把不同后端的同名缓存当成等价像素。
 

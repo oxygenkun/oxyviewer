@@ -48,6 +48,7 @@ unsafe extern "C" {
         context: *mut c_void,
         cancelled: extern "C" fn(*mut c_void) -> i32,
         write: extern "C" fn(*mut c_void, *const u8, usize) -> i32,
+        read_band: Option<extern "C" fn(*mut c_void, u32, *mut u8, usize) -> i32>,
         message: *mut c_char,
         message_size: usize,
     ) -> i32;
@@ -66,11 +67,32 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+type ReadBand<'a> = dyn FnMut(u32, &mut [u8]) -> std::io::Result<bool> + 'a;
+
 struct Context<'a> {
+    read_band: Option<&'a mut ReadBand<'a>>,
     output: &'a mut dyn Write,
     cancelled: &'a dyn Fn() -> bool,
     error: Option<std::io::Error>,
 }
+extern "C" fn read_band(context: *mut c_void, y: u32, dst: *mut u8, len: usize) -> i32 {
+    // SAFETY: the encoder lends one initialized band and the exclusive context
+    // for this call only. All unwinds stop before returning to libjpeg.
+    let ctx = unsafe { &mut *context.cast::<Context<'_>>() };
+    let bytes = unsafe { std::slice::from_raw_parts_mut(dst, len) };
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ctx.read_band.as_mut().expect("missing JPEG band reader")(y, bytes)
+    }))
+    .unwrap_or_else(|_| Err(std::io::Error::other("JPEG band reader panicked")));
+    match result {
+        Ok(bottom_up) => i32::from(bottom_up),
+        Err(error) => {
+            ctx.error = Some(error);
+            -1
+        }
+    }
+}
+
 extern "C" fn cancelled(context: *mut c_void) -> i32 {
     // SAFETY: the synchronous call retains this uniquely borrowed context.
     let context = unsafe { &*(context.cast::<Context<'_>>()) };
@@ -112,7 +134,7 @@ pub(crate) fn encode_cache_rgba(
     encode_cache_rgba_with_profile(image, output, cancel, &[])
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(test, target_os = "macos")))]
 pub(crate) fn encode_cache_rgba_with_profile(
     image: &image::RgbaImage,
     output: &mut dyn Write,
@@ -148,29 +170,71 @@ fn encode_cache<P: image::Pixel<Subpixel = u8>>(
     cancel: &dyn Fn() -> bool,
     profile: &[u8],
 ) -> Result<(), MediaError> {
+    encode(
+        Source::Pixels(image.as_raw(), P::CHANNEL_COUNT),
+        image.dimensions(),
+        quality,
+        output,
+        cancel,
+        profile,
+    )
+}
+
+enum Source<'a> {
+    Pixels(&'a [u8], u8),
+    #[cfg(any(windows, all(test, target_os = "macos")))]
+    Bands(&'a mut ReadBand<'a>),
+}
+
+#[cfg(any(windows, all(test, target_os = "macos")))]
+pub(crate) fn encode_bgra_bands(
+    size: (u32, u32),
+    reader: &mut impl FnMut(u32, &mut [u8]) -> std::io::Result<bool>,
+    output: &mut dyn Write,
+    cancel: &dyn Fn() -> bool,
+    profile: &[u8],
+) -> Result<(), MediaError> {
+    encode(Source::Bands(reader), size, 95, output, cancel, profile)
+}
+
+fn encode<'a>(
+    source: Source<'a>,
+    (width, height): (u32, u32),
+    quality: u8,
+    output: &'a mut dyn Write,
+    cancel: &'a dyn Fn() -> bool,
+    profile: &[u8],
+) -> Result<(), MediaError> {
+    let (pixels, channels, reader) = match source {
+        Source::Pixels(bytes, channels) => (bytes, channels, None),
+        #[cfg(any(windows, all(test, target_os = "macos")))]
+        Source::Bands(reader) => (&[][..], 4, Some(reader)),
+    };
     let length = u32::try_from(profile.len())
         .map_err(|_| MediaError::Color("JPEG ICC profile too large".into()))?;
     let mut context = Context {
+        read_band: reader,
         output,
         cancelled: cancel,
         error: None,
     };
     let mut message = [0 as c_char; 256];
     // SAFETY: libjpeg reads the borrowed RGB(A) rows and ICC synchronously. The C adapter
-    // checks the length and contains longjmps. Both callbacks contain unwinds.
+    // checks the length and contains longjmps. All callbacks contain unwinds.
     let status = unsafe {
         oxy_libjpeg_encode_cache(
-            image.as_ptr(),
-            image.len(),
-            image.width(),
-            image.height(),
-            P::CHANNEL_COUNT,
+            pixels.as_ptr(),
+            pixels.len(),
+            width,
+            height,
+            channels,
             quality,
             profile.as_ptr(),
             length,
             (&mut context as *mut Context<'_>).cast(),
             cancelled,
             write,
+            context.read_band.is_some().then_some(read_band),
             message.as_mut_ptr(),
             message.len(),
         )
@@ -211,6 +275,7 @@ pub(crate) fn stitch_coefficients(
         })
         .collect();
     let mut context = Context {
+        read_band: None,
         output,
         cancelled: cancel,
         error: None,

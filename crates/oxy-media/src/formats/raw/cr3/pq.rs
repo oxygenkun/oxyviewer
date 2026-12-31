@@ -108,8 +108,8 @@ fn assemble(
         return Err(MediaError::UnqualifiedFrameRepresentation);
     }
 
-    // Keep only one decoded tile alongside the final RGB canvas. Never
-    // flatten the entire grid to a second native-size RGBA frame.
+    // Read the Windows sequence directly into the active canvas. Other
+    // decoders keep at most one tile alongside it.
     #[cfg(windows)]
     let mut sequence = (payloads.len() > 1)
         .then(|| tile_sequence(item, payloads, &cancelled))
@@ -119,6 +119,8 @@ fn assemble(
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
+        let x = (index as u32 % columns) * tw;
+        let y = (index as u32 / columns) * th;
         #[cfg(target_os = "macos")]
         let tile = {
             let bytes = item
@@ -128,7 +130,8 @@ fn assemble(
         };
         #[cfg(windows)]
         let tile = if let Some(frames) = &mut sequence {
-            frames.read(&cancelled)?
+            frames.read_into(&mut output, (x, y), &cancelled)?;
+            continue;
         } else {
             let bytes = item
                 .wrap(payload)
@@ -139,8 +142,6 @@ fn assemble(
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        let x = (index as u32 % columns) * tw;
-        let y = (index as u32 / columns) * th;
         copy_active(&mut output, x, y, &tile);
     }
     Ok(DynamicImage::ImageRgb8(output))
@@ -254,13 +255,22 @@ mod tests {
             Err(MediaError::Cancelled)
         ));
         let mut frames = tile_sequence(&item, &grid.items, &|| false).unwrap();
-        for payload in &grid.items {
+        let mut expected = RgbImage::new(grid.active.0, grid.active.1);
+        let mut direct = RgbImage::new(grid.active.0, grid.active.1);
+        for (index, payload) in grid.items.iter().enumerate() {
             let bytes = item.wrap(payload).unwrap();
             let tile =
                 crate::backends::ffmpeg_heif::hdr::decode_canon_pq(&bytes, item.coded, &|| false)
                     .unwrap();
-            assert!(frames.read(&|| false).unwrap() == tile.into_rgba8());
+            let x = index as u32 % 2 * item.coded.0;
+            let y = index as u32 / 2 * item.coded.1;
+            copy_active(&mut expected, x, y, &tile.into_rgba8());
+            frames.read_into(&mut direct, (x, y), &|| false).unwrap();
         }
+        assert!(
+            direct == expected,
+            "direct grid differs from individual active tiles"
+        );
         assert!(frames.read(&|| false).is_err());
     }
 

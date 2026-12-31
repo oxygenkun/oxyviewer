@@ -70,6 +70,11 @@ sensor development still uses the RAW pipeline. A failed probe or decode
 leaves the ordinary RAW fallback available. Grid checks cover EOS-1D X
 Mark III on both platforms and R5 Mark II and R8 on macOS.
 
+On Windows, the viewer copies the active portion of each Canon grid row
+directly into the RGB canvas. For HSP Full, it feeds the converted bitmap to
+the JPEG encoder in bands of up to 32 rows. These [Full paths](research/2026-12-30-windows-browse.md#full-解码与缓冲)
+keep the bundled converter and the sRGB profile.
+
 For a 512 px HEIF thumbnail on macOS, ImageIO can decode a verified
 associated picture from a Canon PQ, Nikon HLG, LUMIX or Fujifilm file.
 The item must have known dimensions, orientation, color and association

@@ -52,7 +52,17 @@ pub(crate) fn canon_frames(
     convert(path, coded, count, Signal::CanonPq, 1, cancelled)
 }
 
-pub(crate) fn decode_hsp(
+pub(crate) fn hsp_frame(
+    bytes: &[u8],
+    display: (u32, u32),
+    orientation: u8,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Frames, MediaError> {
+    single(bytes, display, Signal::PanasonicHlg, orientation, cancelled)
+}
+
+#[cfg(test)]
+fn decode_hsp(
     bytes: &[u8],
     display: (u32, u32),
     orientation: u8,
@@ -68,6 +78,17 @@ fn decode(
     orientation: u8,
     cancelled: &impl Fn() -> bool,
 ) -> Result<DynamicImage, MediaError> {
+    let mut frames = single(bytes, (width, height), signal, orientation, cancelled)?;
+    Ok(DynamicImage::ImageRgba8(frames.read(cancelled)?))
+}
+
+fn single(
+    bytes: &[u8],
+    size: (u32, u32),
+    signal: Signal,
+    orientation: u8,
+    cancelled: &impl Fn() -> bool,
+) -> Result<Frames, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
@@ -75,9 +96,7 @@ fn decode(
     // alive until the child has been reaped, including on cancellation.
     let mut input = tempfile::Builder::new().suffix(".heic").tempfile()?;
     input.write_all(bytes)?;
-    let size = (width, height);
-    let mut frames = convert(input.path(), size, 1, signal, orientation, cancelled)?;
-    Ok(DynamicImage::ImageRgba8(frames.read(cancelled)?))
+    convert(input.path(), size, 1, signal, orientation, cancelled)
 }
 
 fn convert(
@@ -160,20 +179,96 @@ fn convert(
 }
 
 impl Frames {
-    pub(crate) fn read(&mut self, cancelled: &impl Fn() -> bool) -> Result<RgbaImage, MediaError> {
-        let (width, height, stored) = (self.width, self.height, self.stored);
-        let bmp = &mut self.bmp;
+    fn header(&mut self, cancelled: &impl Fn() -> bool) -> Result<bool, MediaError> {
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
-        // A full HSP exceeds the small tile reader's 16 MiB cap. Read directly
-        // into the destination rows instead of retaining a second native bitmap.
         let mut header = [0; 54];
-        bmp.read_exact(&mut header)?;
-        let (offset, bottom_up) = bmp_layout(&header, width, stored)?;
+        self.bmp.read_exact(&mut header)?;
+        let (offset, bottom_up) = bmp_layout(&header, self.width, self.stored)?;
         if offset != header.len() {
             return Err(native_error("unexpected HDR bitmap offset"));
         }
+        Ok(bottom_up)
+    }
+
+    // Preserve the converter's BGRA byte order. The JPEG encoder requests
+    // logical top-down bands, reversing row pointers for bottom-up bitmaps.
+    pub(crate) fn encode_hsp(
+        mut self,
+        output: &mut dyn Write,
+        cancelled: &impl Fn() -> bool,
+        profile: &[u8],
+    ) -> Result<(), MediaError> {
+        if self.stored != self.height {
+            return Err(native_error("unexpected HSP padding"));
+        }
+        let bottom_up = self.header(cancelled)?;
+        let start = self.bmp.stream_position()?;
+        let stride = u64::from(self.width) * 4;
+        crate::backends::libjpeg::stitch::encode_bgra_bands(
+            (self.width, self.height),
+            &mut |y, band| {
+                if bottom_up {
+                    let end = start + u64::from(self.height - y) * stride;
+                    self.bmp
+                        .seek(std::io::SeekFrom::Start(end - band.len() as u64))?;
+                }
+                self.bmp.read_exact(band)?;
+                Ok(bottom_up)
+            },
+            output,
+            cancelled,
+            profile,
+        )
+    }
+
+    /// Copy only active pixels straight from a sequence into its RGB canvas.
+    /// Consume all coded rows so the next call starts at the next header.
+    pub(crate) fn read_into(
+        &mut self,
+        canvas: &mut image::RgbImage,
+        (x, y): (u32, u32),
+        cancelled: &impl Fn() -> bool,
+    ) -> Result<(), MediaError> {
+        if x >= canvas.width() || y >= canvas.height() {
+            return Err(native_error("invalid grid origin"));
+        }
+        let bottom_up = self.header(cancelled)?;
+        let width = self.width.min(canvas.width() - x) as usize;
+        let height = self.height.min(canvas.height() - y);
+        let stride = canvas.width() as usize * 3;
+        let mut row = vec![0u8; self.width as usize * 4];
+        for index in 0..self.stored {
+            if cancelled() {
+                return Err(MediaError::Cancelled);
+            }
+            self.bmp.read_exact(&mut row)?;
+            let line = if bottom_up {
+                self.stored - 1 - index
+            } else {
+                index
+            };
+            if line < height {
+                let offset = (y + line) as usize * stride + x as usize * 3;
+                let out = &mut canvas.as_mut()[offset..offset + 3 * width];
+                for (dst, &[b, g, r, _]) in out
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(row.as_chunks::<4>().0)
+                {
+                    *dst = [r, g, b];
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read(&mut self, cancelled: &impl Fn() -> bool) -> Result<RgbaImage, MediaError> {
+        let bottom_up = self.header(cancelled)?;
+        let (width, height, stored) = (self.width, self.height, self.stored);
+        let bmp = &mut self.bmp;
         // Skip the validated bottom padding before reading a bottom-up BMP.
         let padding = i64::from(stored - height) * i64::from(width) * 4;
         if bottom_up && padding != 0 {
@@ -236,6 +331,79 @@ mod tests {
             assert_eq!(image.as_raw(), &[0, 2, 1, 255, 1, 2, 1, 255]);
         }
         assert!(frames.read(&|| false).is_err());
+        frames.bmp.rewind().unwrap();
+        for _ in 0..2 {
+            let mut canvas = image::RgbImage::new(2, 3);
+            frames.read_into(&mut canvas, (1, 1), &|| false).unwrap();
+            assert_eq!(canvas.get_pixel(1, 1).0, [0, 2, 1]);
+            assert_eq!(canvas.get_pixel(1, 2).0, [1, 2, 1]);
+            assert_eq!(canvas.get_pixel(0, 2).0, [0; 3]);
+        }
+    }
+
+    #[test]
+    fn hsp_bands_match_whole_frame_and_propagate_failure() {
+        let (width, height) = (73u32, 67u32);
+        let make = |bottom_up: bool| {
+            let mut bmp = tempfile::tempfile().unwrap();
+            let mut header = [0; 54];
+            header[..2].copy_from_slice(b"BM");
+            header[10] = 54;
+            header[18..22].copy_from_slice(&width.to_le_bytes());
+            let signed = if bottom_up {
+                height as i32
+            } else {
+                -(height as i32)
+            };
+            header[22..26].copy_from_slice(&signed.to_le_bytes());
+            header[28] = 32;
+            bmp.write_all(&header).unwrap();
+            for index in 0..height {
+                let y = if bottom_up { height - 1 - index } else { index };
+                for x in 0..width {
+                    bmp.write_all(&[x as u8, y as u8, 200, 255]).unwrap();
+                }
+            }
+            bmp.rewind().unwrap();
+            Frames {
+                bmp,
+                width,
+                height,
+                stored: height,
+            }
+        };
+        let profile = lcms2::Profile::new_srgb().icc().unwrap();
+        let rgb = make(false).read(&|| false).unwrap();
+        let mut expected = Vec::new();
+        crate::backends::libjpeg::stitch::encode_cache_rgba_with_profile(
+            &rgb,
+            &mut expected,
+            &|| false,
+            &profile,
+        )
+        .unwrap();
+        for reverse in [false, true] {
+            let mut actual = Vec::new();
+            make(reverse)
+                .encode_hsp(&mut actual, &|| false, &profile)
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+        let truncated = make(false);
+        truncated.bmp.set_len(55).unwrap();
+        assert!(matches!(
+            truncated.encode_hsp(&mut Vec::new(), &|| false, &profile),
+            Err(MediaError::Io(_))
+        ));
+        let polls = std::cell::Cell::new(0);
+        let stop = || {
+            polls.set(polls.get() + 1);
+            polls.get() > 5
+        };
+        assert!(matches!(
+            make(true).encode_hsp(&mut Vec::new(), &stop, &profile),
+            Err(MediaError::Cancelled)
+        ));
     }
 
     #[test]
@@ -301,6 +469,24 @@ mod tests {
         let original = decode_hsp(&bytes, (5984, 4000), 1, &|| false)
             .unwrap()
             .into_rgba8();
+        let profile = lcms2::Profile::new_srgb().icc().unwrap();
+        let mut expected = Vec::new();
+        crate::backends::libjpeg::stitch::encode_cache_rgba_with_profile(
+            &original,
+            &mut expected,
+            &|| false,
+            &profile,
+        )
+        .unwrap();
+        let mut actual = Vec::new();
+        hsp_frame(&bytes, (5984, 4000), 1, &|| false)
+            .unwrap()
+            .encode_hsp(&mut actual, &|| false, &profile)
+            .unwrap();
+        assert!(
+            actual == expected,
+            "S5 banded JPEG differs from RGBA encoding"
+        );
         frame.orientation = 6;
         let bytes = hsp::heif::wrap(&frame).unwrap();
         let rotated = decode_hsp(&bytes, (4000, 5984), 6, &|| false)

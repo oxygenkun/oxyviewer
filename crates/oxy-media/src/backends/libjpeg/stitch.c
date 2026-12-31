@@ -15,6 +15,8 @@
 typedef struct { const unsigned char *data; size_t length; uint32_t x, y, width, height; } oxy_tile;
 typedef int (*oxy_cancel)(void *);
 typedef int (*oxy_write)(void *, const unsigned char *, size_t);
+/* Return 0 for top-down rows, 1 for bottom-up, -1 on failure. */
+typedef int (*oxy_bgra_band)(void *, uint32_t, unsigned char *, size_t);
 typedef struct { double read_ms, copy_ms, write_ms; uint64_t coefficient_bytes; } oxy_stats;
 typedef struct oxy_state oxy_state;
 typedef struct { struct jpeg_error_mgr base; oxy_state *state; } oxy_error;
@@ -152,11 +154,13 @@ int oxy_libjpeg_encode_cache(const unsigned char *pixels, size_t length,
                     uint32_t width, uint32_t height, uint8_t channels, uint8_t quality,
                     const unsigned char *icc,
                     unsigned int icc_length, void *context,
-                    oxy_cancel cancel, oxy_write write, char *message, size_t message_size) {
-    if (!pixels || (!icc && icc_length) || !width || !height ||
+                    oxy_cancel cancel, oxy_write write, oxy_bgra_band read_band,
+                    char *message, size_t message_size) {
+    if ((!icc && icc_length) || !width || !height ||
         width > JPEG_MAX_DIMENSION || height > JPEG_MAX_DIMENSION ||
         (channels != 3 && channels != 4) || !quality || quality > 100 ||
-        (uint64_t)width * height * channels != length) return 4;
+        (read_band ? (channels != 4 || length != 0)
+                   : (!pixels || (uint64_t)width * height * channels != length))) return 4;
     oxy_state *s = (oxy_state *)calloc(1, sizeof(*s));
     if (!s) return 3;
     s->context = context; s->cancelled = cancel; s->write = write;
@@ -171,7 +175,7 @@ int oxy_libjpeg_encode_cache(const unsigned char *pixels, size_t length,
     j_compress_ptr out = &s->output;
     out->image_width = width; out->image_height = height;
     out->input_components = channels;
-    out->in_color_space = channels == 4 ? JCS_EXT_RGBA : JCS_RGB;
+    out->in_color_space = read_band ? JCS_EXT_BGRA : (channels == 4 ? JCS_EXT_RGBA : JCS_RGB);
     jpeg_set_defaults(out);
     jpeg_set_quality(out, quality, TRUE);
     for (int c = 0; c < out->num_components; c++) {
@@ -179,9 +183,28 @@ int oxy_libjpeg_encode_cache(const unsigned char *pixels, size_t length,
     }
     jpeg_start_compress(out, TRUE);
     if (icc_length) jpeg_write_icc_profile(out, icc, icc_length);
+    const size_t stride = (size_t)width * channels;
+    unsigned char *band = NULL;
+    if (read_band) {
+        /* One initialized scratch band, owned and unwound by libjpeg. */
+        band = out->mem->alloc_large((j_common_ptr)out, JPOOL_IMAGE, 32 * stride);
+        memset(band, 0, 32 * stride);
+    }
     while (out->next_scanline < height) {
-        JSAMPROW row = (JSAMPROW)(pixels + (size_t)out->next_scanline * width * channels);
-        if (jpeg_write_scanlines(out, &row, 1) != 1) oxy_fail(s, 3, "JPEG scanline write failed");
+        const uint32_t y = out->next_scanline;
+        uint32_t count = 1;
+        int reverse = 0;
+        if (read_band) {
+            oxy_check(s);
+            count = height - y < 32 ? height - y : 32;
+            reverse = read_band(context, y, band, count * stride);
+            if (reverse < 0) oxy_fail(s, 3, "JPEG band read failed");
+        }
+        for (uint32_t i = 0; i < count; i++) {
+            JSAMPROW row = band ? band + (reverse ? count - 1 - i : i) * stride
+                                : (JSAMPROW)(pixels + y * stride);
+            if (jpeg_write_scanlines(out, &row, 1) != 1) oxy_fail(s, 3, "JPEG scanline write failed");
+        }
     }
     jpeg_finish_compress(out);
     jpeg_destroy_compress(out);

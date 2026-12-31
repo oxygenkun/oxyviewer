@@ -185,7 +185,7 @@ fn transcode_frame(
     };
     let size = frame.encoded.to_display(frame.orientation).0;
     start_decode();
-    let image = hdr::decode_hsp(
+    let frames = hdr::hsp_frame(
         &wrapped,
         (size.width, size.height),
         frame.orientation,
@@ -196,7 +196,7 @@ fn transcode_frame(
         .icc()
         .map_err(|e| MediaError::Color(e.to_string()))?;
     let mut file = std::fs::File::create(destination)?;
-    libjpeg::stitch::encode_cache_rgba_with_profile(&image.into_rgba8(), &mut file, &stop, &profile)
+    frames.encode_hsp(&mut file, &stop, &profile)
 }
 
 #[cfg(any(target_os = "macos", windows))]
