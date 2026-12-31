@@ -28,7 +28,7 @@ pub(crate) struct ZoomProbe {
     drawn: Drawn,
     first_layer: bool,
     first_zoom_tile: bool,
-    response_layer: Option<Duration>,
+    response_layer: Option<(Duration, (f32, f32))>,
     response: bool,
     focus: bool,
     viewport: bool,
@@ -121,7 +121,7 @@ impl ZoomProbe {
                 && self.drawn >= Drawn::Base
                 && self.response_layer.is_none()
             {
-                self.response_layer = self.input.map(|input| input.elapsed());
+                self.response_layer = self.input.map(|input| (input.elapsed(), loupe.viewport));
             }
             if self.drawn == Drawn::Target {
                 view.target_layer(id);
@@ -395,11 +395,11 @@ impl Viewer {
                 let viewport = probe.drawn == Drawn::Target;
                 if !probe.response && probe.drawn >= Drawn::Base {
                     LoupeStage::ResponseProxy.record(id);
-                    let layer = probe.response_layer.ok_or_else(|| {
+                    let (layer, (width, height)) = probe.response_layer.ok_or_else(|| {
                         format!("selection={id} missing actual zoom layer timestamp")
                     })?;
                     println!(
-                        "selection={id} response_proxy_ms={ms:.2} response_layer_ms={:.2}",
+                        "selection={id} response_proxy_ms={ms:.2} response_layer_ms={:.2} layer_view_pt={width}x{height}",
                         layer.as_secs_f64() * 1000.
                     );
                     probe.response = true;
@@ -458,21 +458,30 @@ impl Viewer {
                 }
             }
         } else if !skipping && elapsed >= Duration::from_millis(delay) {
+            // A zero-delay input can precede the first layout of this photo.
+            // Keep that empty viewport distinct from the first response layer.
+            let window_size = window.viewport_size();
+            let (width, height) = self.loupe.viewport;
+            let scale = window.scale_factor();
+            let refresh = window
+                .refresh_interval(cx)
+                .filter(|interval| !interval.is_zero())
+                .map_or_else(
+                    || "unknown".to_owned(),
+                    |interval| interval.as_nanos().to_string(),
+                );
             let base = self.loupe_base();
-            let ready = coverage(
-                &self.loupe,
-                base,
-                self.photo.is_some(),
-                Some(window.scale_factor()),
-            );
+            let ready = coverage(&self.loupe, base, self.photo.is_some(), Some(scale));
             let flag = |value: bool| if value { "true" } else { "false" };
             let (focus, viewport) =
                 ready.map_or(("unknown", "unknown"), |(f, v)| (flag(f), flag(v)));
             println!(
-                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={} focus_ready={focus} viewport_ready={viewport} proxy=layer",
+                "selection={id} delay_ms={delay} input_ms={:.2} base={} full_ready={} focus_ready={focus} viewport_ready={viewport} proxy=layer window_pt={}x{} input_view_pt={width}x{height} input_scale={scale} refresh_ns={refresh}",
                 elapsed.as_secs_f64() * 1000.,
                 base.is_some(),
-                self.loupe.done && self.loupe.paged.is_none() && self.loupe.error.is_none()
+                self.loupe.done && self.loupe.paged.is_none() && self.loupe.error.is_none(),
+                f32::from(window_size.width),
+                f32::from(window_size.height),
             );
             probe.input = Some(Instant::now());
             LoupeStage::ZoomInput.record(id);
@@ -594,6 +603,7 @@ mod tests {
         draw(&mut loupe, &mut probe, true);
         assert_eq!(probe.drawn, Drawn::Base);
         let response = probe.response_layer.unwrap();
+        assert_eq!(response.1, viewport);
 
         // Simulate replies between a layout and the next frame callback.
         loupe.tiles.push(tile(256, 0, 128, 256));
