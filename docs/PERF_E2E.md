@@ -1791,6 +1791,13 @@ cargo test --locked --workspace --features oxy-core/contracts --lib --bin oxyvie
 用同一进程的 `loupe-N` 和 `full-N` 请求日志比较启动间隔，分别报告
 `frame_proxy_ms`、焦点和视口清晰、峰值 RSS 及退出租约。
 
+在 `quality-check` 构建中，刚生成的相机 HDR 预览在同一条 `sample` 记录中附加
+`hdr_backend`、`hdr_source_wait_ms`、`hdr_probe_ms`、`hdr_queue_ms`、
+`hdr_decode_ms`、`hdr_encode_ms` 和 `hdr_total_ms`。计时取整到毫秒。
+同文件提取锁等待单列，发生在总计之前。总计从打开候选到发布返回，包含方向处理、
+几何复核和缓存发布。不要把并行的详情读取相加。复用像素或读取缓存时不沿用首次生产的计时。
+比较 [0637 冷预览](research/2026-12-30-windows-browse.md#冷预览分段复测)时保留超预算的整条记录。
+
 同一目录用 `loupe-tour` 和 `pnpm gpui:perf tour 1 <照片路径…>` 对照 500 ms
 间隔。GPUI 的 `pan` 在每张 100% 视口就绪后，移至左上角再回中心，
 分别记录覆盖目标区域的应用帧回调。可交替传入相同的几张照片检查往返。

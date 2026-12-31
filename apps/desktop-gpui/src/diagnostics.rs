@@ -10,6 +10,30 @@ pub(crate) mod quality;
 use crate::{Viewer, shell::actions};
 use gpui::{Context, Window, px, size};
 use std::time::{Duration, Instant};
+
+// Keep backend names stable and never print free-form diagnostic strings.
+#[cfg(feature = "quality-check")]
+fn hdr_sample(diag: Option<&oxy_media::types::PreviewDiagnostics>) -> Option<String> {
+    let diag = diag?;
+    let backend = match diag.backend.as_deref()? {
+        "libheif / Canon PQ" => "libheif-pq",
+        "FFmpeg / Canon PQ" => "ffmpeg-pq",
+        "libheif / Nikon HLG" => "libheif-hlg",
+        "FFmpeg / Nikon HLG" => "ffmpeg-hlg",
+        "ImageIO / HEVC" => "imageio",
+        _ => return None,
+    };
+    Some(format!(
+        " hdr_backend={backend} hdr_source_wait_ms={} hdr_probe_ms={} hdr_queue_ms={} hdr_decode_ms={} hdr_encode_ms={} hdr_total_ms={}",
+        diag.source_wait_ms?,
+        diag.probe_ms?,
+        diag.queue_wait_ms?,
+        diag.decode_ms?,
+        diag.encode_ms?,
+        diag.total_ms?
+    ))
+}
+
 impl Viewer {
     /// Drive the deadline independently of the next-frame callbacks being
     /// measured. A hidden window may stop getting frame signals altogether.
@@ -69,12 +93,17 @@ impl Viewer {
     pub(crate) fn frame(&mut self, started: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let Some(photo) = &self.photo else { return };
         let (w, h) = photo.size;
+        let elapsed = started.elapsed();
+        #[cfg(feature = "quality-check")]
+        let hdr = hdr_sample(photo.diagnostics.as_ref()).unwrap_or_default();
+        #[cfg(not(feature = "quality-check"))]
+        let hdr = "";
         println!(
-            "sample={} pixels={w}x{h} scale={} core_ms={:.2} frame_proxy_ms={:.2} pixels_ms={:.2} preview_reused={}",
+            "sample={} pixels={w}x{h} scale={} core_ms={:.2} frame_proxy_ms={:.2} pixels_ms={:.2} preview_reused={}{hdr}",
             self.count,
             window.scale_factor(),
             photo.ready.as_secs_f64() * 1000.,
-            started.elapsed().as_secs_f64() * 1000.,
+            elapsed.as_secs_f64() * 1000.,
             photo.pixels.as_secs_f64() * 1000.,
             photo.reused
         );
@@ -376,4 +405,29 @@ fn preview_frames_reject_both_stale_callbacks_but_keep_the_current_upgrade() {
     .unwrap();
     cx.quit();
     assert!(app.shutdown(Duration::from_secs(3)));
+}
+
+#[cfg(all(test, feature = "quality-check"))]
+#[test]
+fn hdr_sample_reports_the_producer_only() {
+    let mut diag = oxy_media::types::PreviewDiagnostics {
+        backend: Some("libheif / Canon PQ".into()),
+        source_wait_ms: Some(0),
+        probe_ms: Some(15),
+        queue_wait_ms: Some(1),
+        decode_ms: Some(180),
+        encode_ms: Some(20),
+        total_ms: Some(225),
+        ..Default::default()
+    };
+    assert_eq!(
+        hdr_sample(Some(&diag)).unwrap(),
+        " hdr_backend=libheif-pq hdr_source_wait_ms=0 hdr_probe_ms=15 hdr_queue_ms=1 hdr_decode_ms=180 hdr_encode_ms=20 hdr_total_ms=225"
+    );
+    assert!(hdr_sample(None).is_none());
+    diag.backend = Some("unrecognized backend".into());
+    assert!(hdr_sample(Some(&diag)).is_none());
+    diag.backend = Some("FFmpeg / Canon PQ".into());
+    diag.decode_ms = None;
+    assert!(hdr_sample(Some(&diag)).is_none());
 }

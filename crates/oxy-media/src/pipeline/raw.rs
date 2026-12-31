@@ -337,7 +337,11 @@ fn produce_embedded_with_request(
     cancellation: &CancellationToken,
 ) -> Result<PreviewResult, MediaError> {
     let embedded_lock = file_lock(&artifacts.source_lock_key("raw-embedded-extract"));
+    #[cfg(any(target_os = "macos", windows))]
+    let lock_started = std::time::Instant::now();
     let _embedded_guard = acquire_file_lock(&embedded_lock, &|| cancellation.is_cancelled())?;
+    #[cfg(any(target_os = "macos", windows))]
+    let source_wait_ms = super::artifact::duration_ms(lock_started);
     // Ordinary interim previews must not suppress extraction of better pixels.
     // The planner target proves embedded selection is exhausted, even when the
     // largest JPEG is too small for full; reuse it before development fallback.
@@ -359,9 +363,12 @@ fn produce_embedded_with_request(
     #[cfg(any(target_os = "macos", windows))]
     if (level == RenderLevel::Thumbnail || level == RenderLevel::Preview && max_size == 0)
         && let Some(candidate) = hdr::Candidate::open(path, request, level)?
-        && let Some(result) =
+        && let Some(mut result) =
             candidate.preview(artifacts, request, generation, priority, cancellation)?
     {
+        if let Some(diagnostics) = &mut result.diagnostics {
+            diagnostics.source_wait_ms = Some(source_wait_ms);
+        }
         return Ok(result);
     }
     let revision_id = artifacts.source_revision_id();

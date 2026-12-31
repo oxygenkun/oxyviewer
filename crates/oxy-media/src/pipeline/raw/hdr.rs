@@ -6,22 +6,22 @@ use crate::{
     backends::libjpeg::stitch::encode_cache_rgb_with_profile,
     cache::{ArtifactPresentation, CacheRequest, ImageOrigin},
     control::CancellationToken,
-    decode_control::{DecodePermit, DecodePriority, acquire_decode},
+    decode_control::{DecodePriority, acquire_decode, acquire_raw_full_decode},
     formats::raw::hdr::Picture,
     media_input::MediaInput,
     pipeline::{
-        artifact::{ArtifactCache, applied_srgb},
+        artifact::{ArtifactCache, applied_srgb, duration_ms},
         input::check_cancelled,
         pixels::{fit, orient},
     },
     policy::RAW_THUMBNAIL,
     types::{
         ArtifactFacts, ByteIntegrity, DisplayDimensions, EncodedDimensions, ImageOperation,
-        PreviewResult, RenderLevel,
+        PreviewDiagnostics, PreviewResult, RenderLevel,
     },
 };
 use image::metadata::Orientation;
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 #[cfg(target_os = "macos")]
 const GRID: &str = "raw-canon-pq-grid-v1";
@@ -35,6 +35,8 @@ pub(super) struct Candidate<'a> {
     level: RenderLevel,
     orientation: Orientation,
     facts: ArtifactFacts,
+    opened: Instant,
+    probe_ms: u64,
 }
 
 pub(super) fn full(
@@ -44,10 +46,7 @@ pub(super) fn full(
     priority: DecodePriority,
     cancellation: &CancellationToken,
 ) -> Result<Option<PreviewResult>, MediaError> {
-    use crate::{
-        cache::ArtifactRequirement, decode_control::acquire_raw_full_decode,
-        pipeline::artifact::applied_srgb_requirement,
-    };
+    use crate::{cache::ArtifactRequirement, pipeline::artifact::applied_srgb_requirement};
     if Picture::for_path(path, true).is_none() {
         return Ok(None);
     }
@@ -73,10 +72,7 @@ pub(super) fn full(
         level,
         GRID,
         || cancellation.is_cancelled(),
-        |generation| {
-            let permit = acquire_raw_full_decode(priority, &|| cancellation.is_cancelled())?;
-            candidate.publish(artifacts, &request, generation, permit, cancellation)
-        },
+        |generation| candidate.publish(artifacts, &request, generation, priority, cancellation),
     ))
 }
 
@@ -98,8 +94,9 @@ impl<'a> Candidate<'a> {
         let Some(picture) = Picture::for_path(path, level == RenderLevel::Full) else {
             return Ok(None);
         };
+        let opened = Instant::now();
         let input = MediaInput::open_for_revision(path, &request.source_revision)?;
-        Ok(Self::probe(path, input, picture, level, request))
+        Ok(Self::probe(path, input, picture, level, request, opened))
     }
 
     fn probe(
@@ -108,6 +105,7 @@ impl<'a> Candidate<'a> {
         picture: Picture,
         level: RenderLevel,
         request: &CacheRequest,
+        opened: Instant,
     ) -> Option<Self> {
         let (id, size, orientation) = picture.probe(&input)?;
         let reference = DisplayDimensions(input.raw_dimensions().ok()?);
@@ -133,6 +131,8 @@ impl<'a> Candidate<'a> {
             level,
             orientation,
             facts,
+            opened,
+            probe_ms: duration_ms(opened),
         })
     }
 
@@ -144,8 +144,7 @@ impl<'a> Candidate<'a> {
         priority: DecodePriority,
         cancellation: &CancellationToken,
     ) -> Result<Option<PreviewResult>, MediaError> {
-        let permit = acquire_decode(self.level, priority, &|| cancellation.is_cancelled())?;
-        optional(self.publish(artifacts, request, generation, permit, cancellation))
+        optional(self.publish(artifacts, request, generation, priority, cancellation))
     }
 
     fn publish(
@@ -153,13 +152,23 @@ impl<'a> Candidate<'a> {
         artifacts: &ArtifactCache,
         request: &CacheRequest,
         generation: u64,
-        permit: DecodePermit<'_>,
+        priority: DecodePriority,
         cancellation: &CancellationToken,
     ) -> Result<PreviewResult, MediaError> {
+        let queued = Instant::now();
+        let cancelled = || cancellation.is_cancelled();
+        let permit = if self.level == RenderLevel::Full {
+            acquire_raw_full_decode(priority, &cancelled)?
+        } else {
+            acquire_decode(self.level, priority, &cancelled)?
+        };
+        let queue_wait_ms = duration_ms(queued);
         check_cancelled(cancellation)?;
         let data = self.input.bytes();
         cancellation.start_decode();
+        let decoding = Instant::now();
         let decoded = self.picture.decode(data, || cancellation.is_cancelled());
+        let decode_ms = duration_ms(decoding);
         check_cancelled(cancellation)?;
         let (mut image, backend) = match decoded {
             Ok(image) => image,
@@ -190,6 +199,7 @@ impl<'a> Candidate<'a> {
             RenderLevel::Preview => LARGEST_EMBEDDED_JPEG_TARGET,
             RenderLevel::Full => GRID,
         };
+        let encoding = Instant::now();
         let mut bytes = Vec::new();
         let profile = lcms2::Profile::new_srgb()
             .icc()
@@ -204,6 +214,7 @@ impl<'a> Candidate<'a> {
         // The encoder consumed the last pixels. Geometry can wait for the
         // source mapping without blocking the next foreground decode.
         drop(permit);
+        let encode_ms = duration_ms(encoding);
         check_cancelled(cancellation)?;
         facts.exif_orientation = 1;
         facts.encoded_dimensions = EncodedDimensions(facts.display_dimensions.0);
@@ -213,7 +224,7 @@ impl<'a> Candidate<'a> {
         });
         let geometry = super::camera_geometry(self.path, request, &facts)?;
         check_cancelled(cancellation)?;
-        artifacts.publish(
+        let mut result = artifacts.publish(
             bytes.into(),
             facts,
             ArtifactPresentation {
@@ -224,7 +235,18 @@ impl<'a> Candidate<'a> {
             self.level,
             generation,
             request,
-        )
+        )?;
+        // Only this producer did the work. Don't persist its timing on cache hits.
+        result.diagnostics = Some(PreviewDiagnostics {
+            backend: Some(backend.into()),
+            probe_ms: Some(self.probe_ms),
+            queue_wait_ms: Some(queue_wait_ms),
+            decode_ms: Some(decode_ms),
+            encode_ms: Some(encode_ms),
+            total_ms: Some(duration_ms(self.opened)),
+            ..Default::default()
+        });
+        Ok(result)
     }
 }
 
@@ -285,6 +307,18 @@ mod tests {
         let quick = load(RenderLevel::Preview);
         assert_eq!((quick.width, quick.height), (1620, 1080));
         let facts = quick.image_facts.unwrap();
+        let diag = quick.diagnostics.unwrap();
+        assert!(facts.processing.iter().any(|step| matches!(step,
+            ImageOperation::Decode { backend } if Some(backend) == diag.backend.as_ref()
+        )));
+        assert!(diag.source_wait_ms.is_some());
+        assert!(
+            diag.probe_ms.unwrap()
+                + diag.queue_wait_ms.unwrap()
+                + diag.decode_ms.unwrap()
+                + diag.encode_ms.unwrap()
+                <= diag.total_ms.unwrap()
+        );
         assert_eq!(facts.source.candidate_id, id);
         assert!(facts.is_consistent() && !facts.native_detail());
         assert_eq!(facts.exif_orientation, 1);
@@ -305,6 +339,11 @@ mod tests {
             }
         }
         let warm = load(RenderLevel::Preview);
+        assert!(
+            warm.diagnostics
+                .as_ref()
+                .is_none_or(|d| d.decode_ms.is_none() && d.total_ms.is_none())
+        );
         assert_eq!(warm.path, quick.path);
         assert_eq!(warm.image_facts.unwrap().source.candidate_id, id);
         if name.ends_with("NEF") {
