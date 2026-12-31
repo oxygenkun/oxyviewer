@@ -60,6 +60,15 @@ an update. For intentional updates, review and commit the lockfile changes
 and run `pnpm deps:test`. Reinstall with `pnpm install --frozen-lockfile` when
 the pnpm lockfile changes.
 
+### Debug builds
+
+The dev and test profiles keep file and line information for workspace code,
+omit dependency debug information and disable incremental compilation to limit
+disk use. Recompiling edited crates can take longer. For a session that needs
+local variables in the debugger, run `CARGO_PROFILE_DEV_DEBUG=full pnpm gpui:dev`
+on macOS or Linux. Use `CARGO_INCREMENTAL=1` for faster repeated edits when
+disk space permits. Changing these settings can create extra build artifacts.
+
 ### Clearing build caches
 
 Stop builds and dev servers. Preview with `pnpm cache:clear --dry-run`, then

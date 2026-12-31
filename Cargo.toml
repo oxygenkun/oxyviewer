@@ -51,6 +51,16 @@ thiserror = "2.0"
 trash = "5.4"
 windows = "0.62"
 
+# Keep file and line information in workspace backtraces. Disable incremental
+# compilation to limit disk use on development machines with small SSDs.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+# Avoid generating debug information for third-party dependencies.
+[profile.dev.package."*"]
+debug = 0
+
 # Media decoding, pixel conversion, and JPEG encoding are intentionally hot
 # even in Debug builds. Optimizing only these crates keeps fast application
 # rebuilds while making Debug performance diagnostics representative.
