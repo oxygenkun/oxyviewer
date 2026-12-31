@@ -6,6 +6,8 @@ measurement limits; they do not define current product behavior by themselves.
 
 - [2026-12-31 GPUI filtered selections, last mark delivery and Full tile release](2026-12-31-gpui-revisions.md)
 - [2026-12-30 GPUI burst pages, interrupted comparisons and saved zoom pairs](2026-12-30-gpui-browse-checks.md)
+- [2026-12-30 Windows camera HDR strategy comparison](2026-12-30-windows-hdr-strategies.md)
+- [2026-12-30 Windows GPU paths for camera HDR](2026-12-30-windows-hdr-gpu.md)
 - [2026-12-30 Windows browsing and zoom checks](2026-12-30-windows-browse.md)
 - [2026-12-30 macOS and Windows browsing paths](2026-12-30-browse-platforms.md)
 - [2026-12-30 GPUI focus coverage during zoom](2026-12-30-gpui-focus.md)
