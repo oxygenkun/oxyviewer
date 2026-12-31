@@ -4,6 +4,8 @@ This directory contains work that is not complete. Current contracts live in
 the architecture, format, and performance documents; a task plan cannot
 override them.
 
+- [Shared loading policy and browsing performance](browse-zoom-performance-plan.md) consolidates
+  shared decisions in Core before tuning scrolling, zoom readiness and resource use in both hosts.
 - [Tauri and GPUI behavior comparison](gpui-parity.md) tracks module-level differences, acceptance cases and verification evidence.
   See the [40-case UI audit](../research/2026-12-15-gpui-ui-audit.md) for per-case results and outstanding checks.
 - [HIF foreground and background acceleration](hif-performance-plan.md): active
