@@ -56,12 +56,13 @@ FFmpeg prefix digest in its build recipe and verifies the libavcodec and
 libavutil archive paths selected by CMake.
 
 On Windows x64, prepare the sidecars before building `oxy-media`. Its build
-script runs the prepared executable on a synthetic 65 × 65 × 65 lattice of
-full-range BT.2020 PQ samples. It checks the BMP layout and embeds 823,875 RGB
-bytes from `OUT_DIR` in the viewer. The [generator](../crates/oxy-media/src/backends/libheif/pq/table.rs)
-uses the same perceptual conversion as the Canon preview fallback. No camera
+script runs the prepared executable on two synthetic 65 × 65 × 65 lattices
+of full-range BT.2020 samples, PQ for Canon and HLG for Nikon. It checks the
+BMP layout and embeds 823,875 RGB bytes per table from `OUT_DIR` in the viewer.
+The [generator](../crates/oxy-media/src/backends/libheif/hdr/table.rs)
+uses the same perceptual conversions as the preview fallbacks. No camera
 files enter the build. A direct Cargo build without the executable leaves the
-table empty and uses the runtime FFmpeg route. Preparing the executable or
+tables empty and uses the runtime FFmpeg route. Preparing the executable or
 changing the generator triggers a rebuild.
 
 Prerequisites: Node, Rust, curl, tar with xz support, Bash, GNU Make and a C

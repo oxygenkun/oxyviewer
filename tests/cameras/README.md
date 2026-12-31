@@ -120,11 +120,14 @@ FFmpeg comparisons exercise the Windows adapter directly, while the cache
 and handoff tests still use ImageIO.
 
 Run `pnpm ffmpeg:prepare` before compiling on Windows to include the Canon
-PQ table. The pipeline check requires a real libheif hit. The single-picture
+PQ and Nikon HLG tables. The pipeline checks require real libheif hits.
+The Z8 test compares the 10-bit path against the paired HIF with per-channel
+MAE below 3 and checks cancellation during conversion. It also verifies
+the FFmpeg fallback pixel for pixel. The Canon single-picture
 test uses AJKL0637.CR3. The matrix needs the ten CR3s in the HDR scope.
 Both compare the active RGB area before JPEG encoding. Per-channel MAE must
 stay below 1 with matching chroma replication and below 3 against the
-original FFmpeg conversion. macOS generates a temporary table for these
+original FFmpeg conversion. macOS generates temporary tables for these
 tests only.
 
 ```sh

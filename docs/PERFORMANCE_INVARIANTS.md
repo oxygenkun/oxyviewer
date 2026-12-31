@@ -223,7 +223,8 @@ macOS Core Image 和 ImageIO 还要[复核输入映射与来源版本](research/
 追踪首个取得许可并完成调用的后端，取消后仍可有记录。发布和退出均可能晚于下一任务的首次解码。
 [Canon HDR PQ](research/2026-12-29-native-browse.md#returning-the-canon-hdr-slot-before-geometry)
 的缩略图、预览和全尺寸网格以及 Nikon HLG 缩略图和预览均在复核几何前归还各自的许可。
-Windows 的 Canon PQ 独立预览只对已验证的全范围 BT.2020 PQ 10 位 4:2:2 平面查表。
+Windows 的独立预览只对已验证的全范围 BT.2020 10 位平面查表。Canon PQ 要求 4:2:2，
+Nikon HLG 要求 4:2:0。两者分别使用各自的色表，均不得用于限幅 HSP。
 显式请求源 NCLX 并验证解码结果，逐行转换有效画幅并检查取消。色表在构建时生成。
 只在候选不合格或缺表时回退到单帧 FFmpeg，取消后不得再启动子进程。
 Windows 的 Canon PQ 网格按行优先写成单轨，每个已校验的 IDR 块为一帧，同一子进程复用颜色转换。

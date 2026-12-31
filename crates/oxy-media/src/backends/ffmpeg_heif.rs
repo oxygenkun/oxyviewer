@@ -464,8 +464,9 @@ pub(crate) fn decode_embedded(
 pub(crate) mod hdr;
 
 #[cfg(all(test, target_os = "macos"))]
-pub(crate) fn test_pq_table() -> Vec<u8> {
-    super::libheif::pq::table::generate(&COMMANDS.0, tempfile::tempdir().unwrap().path()).unwrap()
+pub(crate) fn test_hdr_table(transfer: u8) -> Vec<u8> {
+    super::libheif::hdr::table::generate(&COMMANDS.0, tempfile::tempdir().unwrap().path(), transfer)
+        .unwrap()
 }
 
 #[cfg(all(test, any(windows, target_os = "macos")))]

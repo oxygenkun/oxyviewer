@@ -4,24 +4,26 @@ use std::{
 };
 
 #[cfg(windows)]
-#[path = "src/backends/libheif/pq/table.rs"]
-mod pq_table;
+#[path = "src/backends/libheif/hdr/table.rs"]
+mod hdr_table;
 
 #[cfg(windows)]
-fn build_canon_table(root: &Path) {
+fn build_preview_tables(root: &Path) {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let ffmpeg =
         root.join("../../apps/desktop/src-tauri/binaries/oxy-ffmpeg-x86_64-pc-windows-msvc.exe");
-    println!("cargo:rerun-if-changed=src/backends/libheif/pq/table.rs");
+    println!("cargo:rerun-if-changed=src/backends/libheif/hdr/table.rs");
     println!("cargo:rerun-if-changed={}", ffmpeg.display());
     // Direct Cargo checks can run before the standalone tools are prepared.
     // In that configuration the existing runtime FFmpeg route remains available.
-    let rgb = if ffmpeg.is_file() {
-        pq_table::generate(&ffmpeg, &output).expect("generate the Canon PQ display table")
-    } else {
-        Vec::new()
-    };
-    fs::write(output.join("canon-pq.rgb"), rgb).unwrap();
+    for (name, transfer) in [("canon-pq.rgb", 16), ("nikon-hlg.rgb", 18)] {
+        let rgb = if ffmpeg.is_file() {
+            hdr_table::generate(&ffmpeg, &output, transfer).expect("generate the HDR preview table")
+        } else {
+            Vec::new()
+        };
+        fs::write(output.join(name), rgb).unwrap();
+    }
 }
 
 fn main() {
@@ -31,7 +33,7 @@ fn main() {
     let bayer = manifest_dir.join("src/backends/libraw/bayer.cpp");
 
     #[cfg(windows)]
-    build_canon_table(&manifest_dir);
+    build_preview_tables(&manifest_dir);
     track_native_archives(&manifest_dir);
     build_apple_media(&manifest_dir);
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {

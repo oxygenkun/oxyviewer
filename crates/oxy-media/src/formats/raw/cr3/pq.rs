@@ -47,7 +47,14 @@ pub(crate) fn native_preview(
     let bytes = item
         .wrap(preview.payload)
         .ok_or(MediaError::UnqualifiedFrameRepresentation)?;
-    crate::backends::libheif::pq::decode(&bytes, item.coded, preview.active, table, cancelled)
+    use crate::backends::libheif::hdr;
+    hdr::decode(
+        &bytes,
+        item.coded,
+        preview.active,
+        hdr::PreviewTable::CanonPq(table),
+        cancelled,
+    )
 }
 
 pub(crate) fn decode(
@@ -188,11 +195,11 @@ mod tests {
         let root =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/cameras");
         #[cfg(target_os = "macos")]
-        let generated = crate::backends::ffmpeg_heif::test_pq_table();
+        let generated = crate::backends::ffmpeg_heif::test_hdr_table(16);
         #[cfg(target_os = "macos")]
         let table = generated.as_slice();
         #[cfg(windows)]
-        let table = crate::backends::libheif::pq::TABLE;
+        let table = crate::backends::libheif::hdr::CANON_PQ;
         for name in names {
             let data = std::fs::read(root.join(name)).unwrap();
             let p = oxy_metadata_parser::canon_pq::preview(&data).unwrap();

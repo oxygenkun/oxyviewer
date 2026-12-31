@@ -57,9 +57,9 @@ Crop metadata for Canon CR3, Panasonic RW2 and developed Sony ARW is applied
 when the source frame and encoded dimensions establish the coordinate system.
 
 Canon HDR PQ CR3 and Nikon HLG NEF can use a verified 10-bit HEVC preview
-for thumbnails and previews. macOS uses ImageIO. On Windows, Canon previews
-use libheif's native 10-bit 4:2:2 planes and a [PQ lookup table](FFMPEG_PACKAGING.md).
-Bundled FFmpeg handles the Canon fallback and Nikon HLG. Each path produces
+for thumbnails and previews. macOS uses ImageIO. On Windows, libheif decodes
+10-bit 4:2:2 planes for Canon and 4:2:0 for Nikon. [Separate lookup tables](FFMPEG_PACKAGING.md)
+map PQ and HLG to sRGB. Bundled FFmpeg handles the fallback. Each path produces
 SDR sRGB. The viewer applies orientation once.
 The tested Z8 strip covers only the preview. Full still develops the NEF,
 with visible differences from the paired HIF.

@@ -13,16 +13,45 @@ use oxy_metadata_parser::nikon_hlg::{self, Frame};
 pub(crate) fn decode(
     data: &[u8],
     cancelled: impl Fn() -> bool,
-) -> Result<image::DynamicImage, MediaError> {
+) -> Result<(image::DynamicImage, &'static str), MediaError> {
     let frame = nikon_hlg::probe(data).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
     let bytes = wrap(&frame).ok_or(MediaError::UnqualifiedFrameRepresentation)?;
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
     #[cfg(target_os = "macos")]
-    return crate::backends::apple_image_io::decode_heif_bytes(&bytes, (frame.width, frame.height));
+    return crate::backends::apple_image_io::decode_heif_bytes(&bytes, (frame.width, frame.height))
+        .map(|image| (image, "ImageIO / HEVC"));
     #[cfg(windows)]
-    crate::backends::ffmpeg_heif::hdr::decode_nikon_hlg(&bytes, &cancelled)
+    {
+        let table = crate::backends::libheif::hdr::NIKON_HLG;
+        if !table.is_empty() {
+            match native_preview(&bytes, table, &cancelled) {
+                Ok(rgb) => return Ok((image::DynamicImage::ImageRgb8(rgb), "libheif / Nikon HLG")),
+                Err(MediaError::UnqualifiedFrameRepresentation) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        crate::backends::ffmpeg_heif::hdr::decode_nikon_hlg(&bytes, &cancelled)
+            .map(|image| (image, "FFmpeg / Nikon HLG"))
+    }
+}
+
+#[cfg(any(windows, all(test, target_os = "macos")))]
+fn native_preview(
+    bytes: &[u8],
+    table: &[u8],
+    cancelled: &impl Fn() -> bool,
+) -> Result<image::RgbImage, MediaError> {
+    use crate::backends::libheif::hdr;
+    let size = (1620, 1080);
+    hdr::decode(
+        bytes,
+        size,
+        size,
+        hdr::PreviewTable::NikonHlg(table),
+        cancelled,
+    )
 }
 
 fn wrap(frame: &Frame<'_>) -> Option<Vec<u8>> {
@@ -36,13 +65,16 @@ fn wrap(frame: &Frame<'_>) -> Option<Vec<u8>> {
         return None;
     }
 
+    // Annex B trailing_zero_8bits belong to the byte stream, not to the
+    // length-prefixed HEIF item. The Z8 strip ends in four such bytes.
+    let rest = &rest[..=rest.iter().rposition(|&b| b != 0)?];
     // A single, layer-zero IDR_W_RADL, first slice, PPS 0. An additional
     // start code would indicate a second NAL or a malformed picture.
     let idr = rest.strip_prefix(hlg::START)?;
     if idr.len() < 4
         || !idr.starts_with(&[38, 1])
         || idr[2] & 0xa0 != 0xa0
-        || idr.windows(3).any(|w| w == [0, 0, 1])
+        || idr.windows(3).any(|w| matches!(w, [0, 0, 0..=2]))
     {
         return None;
     }
@@ -111,11 +143,50 @@ mod tests {
             "0:1",
             (1620, 1080),
         );
+        #[cfg(target_os = "macos")]
+        let generated = crate::backends::ffmpeg_heif::test_hdr_table(18);
+        #[cfg(target_os = "macos")]
+        let table = generated.as_slice();
+        #[cfg(windows)]
+        let table = crate::backends::libheif::hdr::NIKON_HLG;
+        let native = native_preview(&bytes, table, &|| false).unwrap();
+        assert_eq!(native.dimensions(), reference.dimensions());
+        let mut errors = [0u64; 3];
+        for (actual, expected) in native.pixels().zip(reference.pixels()) {
+            for i in 0..3 {
+                errors[i] += u64::from(actual[i].abs_diff(expected[i]));
+            }
+        }
+        let mae = errors.map(|e| e as f64 / f64::from(frame.width * frame.height));
+        eprintln!("Z8 native vs paired HIF MAE {mae:?}");
+        assert!(mae.into_iter().all(|v| v < 3.0));
+        let calls = std::cell::Cell::new(0);
+        assert!(matches!(
+            native_preview(&bytes, table, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == 4
+            }),
+            Err(MediaError::Cancelled)
+        ));
         let pixels = image.into_rgb8();
         assert!(
             pixels == reference,
             "NEF preview differs from the matched HIF"
         );
+    }
+
+    #[test]
+    fn heif_lengths_exclude_annex_b_trailing_zeros_only() {
+        let mut padded = stream();
+        let expected = wrap(&frame(&padded)).unwrap();
+        padded.extend([0; 4]);
+        assert_eq!(wrap(&frame(&padded)).unwrap(), expected);
+        padded.push(16);
+        assert!(wrap(&frame(&padded)).is_none());
+        let mut escaped = stream();
+        escaped.extend([0, 0, 3, 1, 128, 0, 0]);
+        let item = wrap(&frame(&escaped)).unwrap();
+        assert!(item.ends_with(&[0, 0, 0, 9, 38, 1, 172, 16, 0, 0, 3, 1, 128]));
     }
 
     #[test]

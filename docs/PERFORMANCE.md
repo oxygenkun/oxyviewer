@@ -877,8 +877,9 @@ preview，完整 tile session 仍由 Loupe 持有；其他格式沿用现有大�
 转换预算；人物历史明确显示失败，不把它表述为已解决的媒体性能问题。
 
 On macOS and Windows, confirmed PQ CR3 and HLG NEF previews use the camera's HEVC
-picture before LibRaw extraction. The [Windows Canon preview](research/2026-12-30-windows-browse.md#windows-佳能-pq-预览)
-keeps the 10-bit signal in libheif and reuses a build-time color table.
+picture before LibRaw extraction. On Windows, [Canon PQ](research/2026-12-30-windows-browse.md#windows-佳能-pq-预览)
+and [Nikon HLG](research/2026-12-30-windows-browse.md#尼康-z8-hlg-预览)
+keep the 10-bit signal in libheif and use separate build-time color tables.
 Full can decode a separate CR3 grid
 one tile at a time under the full RAW permit. Its cache identity and work
 lane are independent of the quick preview.

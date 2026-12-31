@@ -1,8 +1,8 @@
 //! Sample the packaged converter at build time. There are no camera bytes
-//! in this input, only a regular 10-bit full-range BT.2020 PQ lattice.
+//! in this input, only a regular 10-bit full-range BT.2020 lattice.
 use std::{fs, io, path::Path, process::Command};
 
-pub fn generate(program: &Path, directory: &Path) -> io::Result<Vec<u8>> {
+pub fn generate(program: &Path, directory: &Path, transfer: u8) -> io::Result<Vec<u8>> {
     const N: usize = 65;
     let mut samples = Vec::with_capacity(6 * N.pow(3));
     // Planar Y, Cb, Cr, with Y varying fastest within the lookup table.
@@ -12,14 +12,14 @@ pub fn generate(program: &Path, directory: &Path) -> io::Result<Vec<u8>> {
             samples.extend(value.to_le_bytes());
         }
     }
-    let input = directory.join("canon-pq-lattice.yuv");
+    let input = directory.join("hdr-preview-lattice.yuv");
     fs::write(&input, samples)?;
     let result = Command::new(program)
         .args(["-v", "error", "-xerror", "-nostdin", "-f", "rawvideo", "-pixel_format", "yuv444p10le",
                "-video_size", &format!("{}x{N}", N*N), "-colorspace", "bt2020nc", "-color_range", "pc", "-i"])
         .arg(&input)
         .args(["-frames:v", "1", "-vf",
-            "scale=in_range=full:in_color_matrix=bt2020nc:in_primaries=9:in_transfer=16:out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=bgra",
+            &format!("scale=in_range=full:in_color_matrix=bt2020nc:in_primaries=9:in_transfer={transfer}:out_primaries=1:out_transfer=13:out_range=full:intent=perceptual,format=bgra"),
             "-c:v", "bmp", "-f", "image2pipe", "pipe:1"])
         .output();
     fs::remove_file(input)?;
@@ -37,7 +37,7 @@ pub fn generate(program: &Path, directory: &Path) -> io::Result<Vec<u8>> {
         || bmp[22..26] != (N as u32).to_le_bytes()
         || bmp[28..34] != [32, 0, 0, 0, 0, 0]
     {
-        return Err(io::Error::other("unexpected Canon PQ lattice bitmap"));
+        return Err(io::Error::other("unexpected HDR lattice bitmap"));
     }
     let mut rgb = Vec::with_capacity(3 * N.pow(3));
     for row in bmp[54..].rchunks_exact(4 * N * N) {

@@ -347,6 +347,8 @@ mod tests {
         assert_eq!(warm.path, quick.path);
         assert_eq!(warm.image_facts.unwrap().source.candidate_id, id);
         if name.ends_with("NEF") {
+            #[cfg(windows)]
+            assert_eq!(diag.backend.as_deref(), Some("libheif / Nikon HLG"));
             assert!(Picture::for_path(&path, true).is_none());
         }
     }

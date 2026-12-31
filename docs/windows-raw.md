@@ -11,8 +11,9 @@ Raw Image Extension 是可选加速组件，由用户通过 Microsoft Store 安�
 WIC、内置 LibRaw。
 
 尼康 Z 系列 HLG NEF 在缩略图和预览阶段先检查独立的 1620 × 1080 HEVC 图。
-仅对通过目录、有效画幅、位深和全范围 BT.2020 HLG 检查的候选，使用随包 FFmpeg
-转为 sRGB 并按 EXIF 方向显示。该图不参与 Full 显影。识别或解码失败时保留普通预览回退。
+仅接受通过目录、有效画幅、位深和全范围 BT.2020 HLG 检查的候选。将 Annex B 封装成
+HEIF 时去掉末尾填充。libheif 保留 10 位 4:2:0 平面，每两行共享色度，按 HLG 色表
+转为 sRGB 并按 EXIF 方向显示。缺表或平面不合格时回退随包 FFmpeg。该图不参与 Full 显影。
 
 佳能 HDR PQ CR3 的缩略图和预览使用独立的 HEVC 预览。Windows 优先用 libheif
 保留全范围 BT.2020 PQ 的 10 位 4:2:2 平面，按[构建时生成的色表](FFMPEG_PACKAGING.md)

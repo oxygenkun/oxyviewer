@@ -1,4 +1,4 @@
-//! Windows Canon PQ preview. Decode native 4:2:2 planes without an implicit
+//! Windows HDR previews. Decode native 4:2:2 or 4:2:0 planes without an implicit
 //! SDR conversion. Only the verified active area is converted to RGB.
 use super::{ColorSpace, HeifContext, LibHeif, decoding_options};
 use crate::MediaError::{self, UnqualifiedFrameRepresentation as Invalid};
@@ -8,7 +8,15 @@ use libheif_rs::{Chroma, ColorPrimaries, MatrixCoefficients, Plane, TransferChar
 const SIDE: usize = 65;
 
 #[cfg(windows)]
-pub(crate) const TABLE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/canon-pq.rgb"));
+pub(crate) const CANON_PQ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/canon-pq.rgb"));
+
+#[cfg(windows)]
+pub(crate) const NIKON_HLG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nikon-hlg.rgb"));
+
+pub(crate) enum PreviewTable<'a> {
+    CanonPq(&'a [u8]),
+    NikonHlg(&'a [u8]),
+}
 
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) mod table;
@@ -59,12 +67,26 @@ pub(crate) fn decode(
     bytes: &[u8],
     coded: (u32, u32),
     active: (u32, u32),
-    table: &[u8],
+    profile: PreviewTable<'_>,
     cancelled: &impl Fn() -> bool,
 ) -> Result<RgbImage, MediaError> {
     if cancelled() {
         return Err(MediaError::Cancelled);
     }
+    let (table, transfer, chroma, lines) = match profile {
+        PreviewTable::CanonPq(table) => (
+            table,
+            TransferCharacteristics::ITU_R_BT_2100_0_PQ,
+            Chroma::C422,
+            1,
+        ),
+        PreviewTable::NikonHlg(table) => (
+            table,
+            TransferCharacteristics::ITU_R_BT_2100_0_HLG,
+            Chroma::C420,
+            2,
+        ),
+    };
     if table.len() != 3 * SIDE.pow(3)
         || active.0.min(active.1) == 0
         || active.0 > coded.0
@@ -72,6 +94,7 @@ pub(crate) fn decode(
         || coded.0 > 4096
         || coded.1 > 4096
         || !coded.0.is_multiple_of(2)
+        || !coded.1.is_multiple_of(lines)
     {
         return Err(Invalid);
     }
@@ -90,22 +113,27 @@ pub(crate) fn decode(
         .map_err(|_| Invalid)?;
     let profile = image.color_profile_nclx().ok_or(Invalid)?;
     if profile.color_primaries() != ColorPrimaries::ITU_R_BT_2020_2_and_2100_0
-        || profile.transfer_characteristics() != TransferCharacteristics::ITU_R_BT_2100_0_PQ
+        || profile.transfer_characteristics() != transfer
         || profile.matrix_coefficients() != MatrixCoefficients::ITU_R_BT_2020_2_NonConstantLuminance
         || profile.full_range_flag() == 0
     {
         return Err(Invalid);
     }
     let (w, h) = (image.width(), image.height());
-    if image.color_space() != Some(ColorSpace::YCbCr(Chroma::C422)) || (w, h) != coded {
+    if image.color_space() != Some(ColorSpace::YCbCr(chroma)) || (w, h) != coded {
         return Err(Invalid);
     }
     let planes = image.planes();
     let y = rows(planes.y, w, h)?;
-    let cb = rows(planes.cb, w / 2, h)?;
-    let cr = rows(planes.cr, w / 2, h)?;
+    // 4:2:0 shares chroma across two luma rows. Repeat borrowed row slices,
+    // keeping the source stride and avoiding an upsampled intermediate.
+    let cb = rows(planes.cb, w / 2, h / lines)?;
+    let cr = rows(planes.cr, w / 2, h / lines)?;
+    let chroma = cb
+        .zip(cr)
+        .flat_map(|pair| std::iter::repeat_n(pair, lines as usize));
     let mut rgb = RgbImage::new(active.0, active.1);
-    for (dst, (y, (cb, cr))) in rgb.rows_mut().zip(y.zip(cb.zip(cr))) {
+    for (dst, (y, (cb, cr))) in rgb.rows_mut().zip(y.zip(chroma)) {
         if cancelled() {
             return Err(MediaError::Cancelled);
         }
@@ -145,9 +173,18 @@ mod tests {
         }
         assert!(srgb(&table, 0, 1024, 0).is_err());
         assert!(matches!(
-            decode(&[], (0, 0), (0, 0), &[], &|| true),
+            decode(&[], (0, 0), (0, 0), PreviewTable::CanonPq(&[]), &|| true),
             Err(MediaError::Cancelled)
         ));
-        assert!(decode(&[], (1632, 1088), (1620, 1080), &[], &|| false).is_err());
+        assert!(
+            decode(
+                &[],
+                (1632, 1088),
+                (1620, 1080),
+                PreviewTable::CanonPq(&[]),
+                &|| false
+            )
+            .is_err()
+        );
     }
 }
